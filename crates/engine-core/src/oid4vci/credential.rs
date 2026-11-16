@@ -38,7 +38,10 @@ pub struct CredentialResponse {
     /// array anyway, so the first entry IS the credential (found driving
     /// the GDC issuance, 2026-11-07: the engine read a flat `credential`
     /// and answered "the issuance delivered no credential" while the
-    /// credential sat in `credentials[0]`).
+    /// credential sat in `credentials[0]`). Swept off by the #11
+    /// tests-out-of-src merge's conflict resolution (the branch predated
+    /// 1b78321), found via the wallet-frontend wasm integration
+    /// 2026-11-16 - RESTORED, and the regression test pins it.
     #[serde(default)]
     pub credentials: Vec<CredentialEntry>,
     /// The format-specific member (`jwt`, `sd_jwt`, etc), when present.
