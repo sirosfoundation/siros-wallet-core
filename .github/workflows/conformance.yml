@@ -93,7 +93,17 @@ jobs:
   conformance:
     name: OIDF conformance (vci + vp)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # 135m: this job runs the vci half and then the vp half. The vci half
+    # takes 90m, and the vp half keeps its 45m.
+    # 90m for vci (2026-11-17): the 45m cap killed the vci job four times in one
+    # day (v0.2.18's and v0.2.19's tag runs, #42's branch runs) - every
+    # "cancellation" was the timeout firing mid-suite, which reads as
+    # someone cancelling and cost hours of triage. The suite's real wall
+    # time has grown past 45m on the current runner generation (dep-tree
+    # compile + the variants). The step-back review's A.5 retired the
+    # 45m cap for the release matrix; this is the same fix for the
+    # PR/tag job.
+    timeout-minutes: 135
     env:
       # The suite's TLS host — the suite validates callbacks against
       # this name (docs/oidf-conformance.md's prerequisite).
