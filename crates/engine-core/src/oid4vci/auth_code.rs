@@ -363,6 +363,9 @@ pub async fn exchange_authorization_code(
     exchange_code_with_headers(
         http,
         as_metadata,
+        // The unauthenticated path's client_id: the PKCE public client's
+        // id, carried beside the grant (apigw rejects the grant without
+        // it - see exchange_code_with_headers's form comment).
         client_id,
         code,
         redirect_uri,
@@ -399,6 +402,12 @@ async fn exchange_code_with_headers(
         return Err(TokenError::NoTokenEndpoint);
     }
 
+    // The client_id rides the form beside the grant (the GDC drive fix,
+    // 1b78321: apigw's authorization_code grant refuses a token request
+    // without client_id or client_assertion - "requires client_id or
+    // client_assertion"). Swept off once by the #11 tests-out-of-src
+    // merge's conflict resolution (found via wallet-frontend wasm
+    // integration 2026-11-16); restored here.
     let mut form = format!(
         "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}",
         url_encode(code),
