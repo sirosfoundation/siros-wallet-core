@@ -65,11 +65,13 @@ impl<'k> Args<'k> {
             Field::Number(number) => Given::Number(number),
             Field::Int(value) => Given::Int(value, Digits::of(value)),
         };
-        let args = keys.into_iter().filter_map(|(key, slot)| match fields.get(slot) {
-            Some(field) => Some((key, given(field))),
-            None if omitted(slot) => Some((key, Given::Omitted)),
-            None => None,
-        });
+        let args = keys
+            .into_iter()
+            .filter_map(|(key, slot)| match fields.get(slot) {
+                Some(field) => Some((key, given(field))),
+                None if omitted(slot) => Some((key, Given::Omitted)),
+                None => None,
+            });
         Self(args.collect())
     }
 

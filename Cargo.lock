@@ -3363,6 +3363,7 @@ name = "siros-i18n"
 version = "0.1.0"
 dependencies = [
  "dyn-clone",
+ "icu_normalizer",
  "inventory",
  "rand 0.9.5",
  "rand_chacha 0.9.0",

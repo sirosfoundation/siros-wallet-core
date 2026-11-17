@@ -295,7 +295,6 @@ impl<'m> Chain<'m> {
     pub(crate) fn inner(&self) -> impl Iterator<Item = &'m Call> + '_ {
         self.inner.iter().rev().copied()
     }
-
 }
 
 /// A failure at resolution, under the function of the call that failed.

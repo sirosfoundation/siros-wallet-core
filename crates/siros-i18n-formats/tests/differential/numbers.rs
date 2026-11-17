@@ -111,7 +111,10 @@ fn plural_categories_and_number_texts_equal_icu4x() {
         let numbers =
             DecimalFormatter::try_new((&locale).into(), Default::default()).expect("a formatter");
         for text in &values {
-            let fixed = Fixed::try_from_str(text).expect("a decimal");
+            // `:number` writes and selects on its number without trailing fraction zeros: its
+            // minimum fraction digits is 0 (ECMA-402 SetNumberFormatDigitOptions).
+            let mut fixed = Fixed::try_from_str(text).expect("a decimal");
+            fixed.absolute.trim_end();
             let n = cldr::read("decimal", text).expect("a decimal");
             let at = format!("{language} {text}");
             let ours = plain(&context, &Probe::Cardinal { n: n.clone() });

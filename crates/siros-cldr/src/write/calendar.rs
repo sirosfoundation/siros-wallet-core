@@ -1,5 +1,5 @@
-//! The calendar's names and the formats `date`, `siros:offset`, `time` and `datetime`, their patterns
-//! chosen as ICU4X 2.4's data generator chooses them (icu_provider_source 2.4.0,
+//! The calendar's names and the formats `date`, `siros:offset`, `time` and `datetime`, their
+//! patterns chosen as ICU4X 2.4's data generator chooses them (icu_provider_source 2.4.0,
 //! `datetime/semantic_skeletons.rs`):
 //!
 //! - a date is the field set `YMD` at its length, and `YMDE` long at `full`; its fields take the
@@ -651,6 +651,7 @@ impl Calendar {
             of: "date",
             default: true,
             options: &[&LENGTH],
+            settings: &[],
             declarations: declared,
         };
         let selectors = [
@@ -676,6 +677,7 @@ impl Calendar {
             of: "offset",
             default: false,
             options: &[&WIDTH],
+            settings: &[],
             declarations: declared,
         };
         let selectors = [
@@ -712,6 +714,7 @@ impl Calendar {
             of: "offset_time",
             default: true,
             options: &[&LENGTH],
+            settings: &[],
             declarations: declared,
         };
         let selectors = [
@@ -751,6 +754,7 @@ impl Calendar {
             of: "date_time",
             default: true,
             options: &[&LENGTH],
+            settings: &[],
             declarations: Declarations::default(),
         };
         format.write(out, [Selector::option(&LENGTH)], &|[length]| {

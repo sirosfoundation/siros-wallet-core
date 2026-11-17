@@ -6,7 +6,7 @@
 //!   operands `i v w f t e`, which siros-i18n-formats' `Numbers` reads;
 //! - `[tables]`: currency digits, symbols and names, and the calendar's month, weekday, period
 //!   and era names;
-//! - `[formats.currency]`, `[formats.date]`, `[formats.offset]`, `[formats.time]` and
+//! - `[formats.currency]`, `[formats.date]`, `[formats.siros\:offset]`, `[formats.time]` and
 //!   `[formats.datetime]`: each an MF2 message over a value's fields. Its variants write CLDR's
 //!   patterns, chosen as ICU4X's data generator chooses them.
 //!

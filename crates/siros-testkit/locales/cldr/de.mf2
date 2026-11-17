@@ -678,15 +678,26 @@ of = amount
 default = yes
 option.currencyDisplay = symbol narrowSymbol code name never
 option.currencySign = standard accounting
+option.useGrouping = auto always never min2
+option.fractionDigits = auto :number=maximumFractionDigits
+option.trailingZeroDisplay = auto stripIfInteger
+option.roundingPriority = auto morePrecision lessPrecision
+option.roundingMode = halfExpand ceil floor expand trunc halfCeil halfFloor halfTrunc halfEven
+reads = decimal
+field.currency = currency
+optional.minimumIntegerDigits = :number
+optional.minimumSignificantDigits = :number
+optional.maximumSignificantDigits = :number
+optional.roundingIncrement = :number
 let =
-  digits = currency.digits[currency] else currency.digits['*']
+  digits = if(fractionDigits = 'auto', currency.digits[currency] else currency.digits['*'], fractionDigits)
   symbol = currency.symbol[currency] else currency
   narrow = currency.narrow[currency] else currency
   name_other = currency.name.other[currency] else currency
   name_one = currency.name.one[currency] else name_other
 message =
   .input {$currencyDisplay :string}
-  .local $n = {$number :number minimumFractionDigits=$digits maximumFractionDigits=$digits}
+  .local $n = {$number :number minimumFractionDigits=$digits maximumFractionDigits=$digits useGrouping=$useGrouping trailingZeroDisplay=$trailingZeroDisplay roundingPriority=$roundingPriority roundingMode=$roundingMode minimumIntegerDigits=$minimumIntegerDigits minimumSignificantDigits=$minimumSignificantDigits maximumSignificantDigits=$maximumSignificantDigits roundingIncrement=$roundingIncrement}
   .match $currencyDisplay $n
   narrowSymbol * {{{$n} {$narrow}}}
   code * {{{$n} {$currency}}}

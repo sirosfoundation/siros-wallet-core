@@ -256,7 +256,7 @@ pub enum SyntaxRule {
         /// The markup's name.
         markup: String,
     },
-    /// Markup carries options, which no style takes.
+    /// Markup carries an option other than `u:id`, which no style takes.
     #[error("{id} gives the markup {markup} options")]
     #[explain(id = "syntax.markup_option")]
     MarkupOption {
@@ -446,6 +446,33 @@ pub enum CheckError {
         id: String,
         /// The argument's key.
         key: String,
+    },
+    /// A wording writes a variable name outside NFC.
+    #[error("the wording of {id} writes the name {name} outside NFC")]
+    #[explain(id = "check.name")]
+    Name {
+        /// The message's id, or the format's section.
+        id: String,
+        /// The name.
+        name: String,
+    },
+    /// A wording writes a variant key outside NFC.
+    #[error("the wording of {id} writes the key {key} outside NFC")]
+    #[explain(id = "check.key")]
+    Key {
+        /// The message's id, or the format's section.
+        id: String,
+        /// The key.
+        key: String,
+    },
+    /// A wording writes a literal outside NFC.
+    #[error("the wording of {id} writes the literal {literal} outside NFC")]
+    #[explain(id = "check.literal")]
+    Literal {
+        /// The message's id, or the format's section.
+        id: String,
+        /// The literal.
+        literal: String,
     },
 }
 

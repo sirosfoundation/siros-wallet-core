@@ -26,6 +26,56 @@ const SIGN: Choice = Choice {
     others: &["accounting"],
 };
 
+/// MF2's numeric options of `:currency` (spec/functions/number.md "`:currency` Options") with
+/// a default, which its number takes.
+const NUMERIC: [Choice; 5] = [
+    Choice {
+        name: "useGrouping",
+        default: "auto",
+        others: &["always", "never", "min2"],
+    },
+    Choice {
+        name: "fractionDigits",
+        default: "auto",
+        others: &[":number=maximumFractionDigits"],
+    },
+    Choice {
+        name: "trailingZeroDisplay",
+        default: "auto",
+        others: &["stripIfInteger"],
+    },
+    Choice {
+        name: "roundingPriority",
+        default: "auto",
+        others: &["morePrecision", "lessPrecision"],
+    },
+    Choice {
+        name: "roundingMode",
+        default: "halfExpand",
+        others: &[
+            "ceil",
+            "floor",
+            "expand",
+            "trunc",
+            "halfCeil",
+            "halfFloor",
+            "halfTrunc",
+            "halfEven",
+        ],
+    },
+];
+
+/// The further settings of `:currency`: the decimals it takes beside amounts, the option that
+/// gives a decimal its currency, and the options without a default its number takes.
+const SETTINGS: [(&str, &str); 6] = [
+    ("reads", "decimal"),
+    ("field.currency", "currency"),
+    ("optional.minimumIntegerDigits", ":number"),
+    ("optional.minimumSignificantDigits", ":number"),
+    ("optional.maximumSignificantDigits", ":number"),
+    ("optional.roundingIncrement", ":number"),
+];
+
 /// The `let` field of the currency's name in `category`.
 fn name(category: &str) -> String {
     format!("name_{category}")
@@ -331,22 +381,39 @@ impl Currencies {
     /// the number and its parts.
     fn declarations(&self, categories: &[&str]) -> Declarations {
         let mut declared = Declarations::default();
+        // `fractionDigits=auto` takes the currency's digits.
         declared.field(
             "digits",
-            "currency.digits[currency] else currency.digits['*']",
+            "if(fractionDigits = 'auto', currency.digits[currency] else currency.digits['*'], fractionDigits)",
             &[],
         );
-        let mut rounding = String::new();
         let mut needs = vec!["digits"];
-        if !self.increments.is_empty() {
+        // A call's `roundingIncrement` stands over the currency's.
+        let increment = if self.increments.is_empty() {
+            "roundingIncrement"
+        } else {
             declared.field(
                 "increment",
-                "currency.increment[currency] else currency.increment['*']",
+                "roundingIncrement else currency.increment[currency] else currency.increment['*']",
                 &[],
             );
-            rounding.push_str(" roundingIncrement=$increment");
             needs.push("increment");
+            "increment"
+        };
+        let mut rounding = String::new();
+        for choice in &NUMERIC {
+            if choice.name != "fractionDigits" {
+                rounding.push_str(&format!(" {0}=${0}", choice.name));
+            }
         }
+        for (key, _) in SETTINGS {
+            if let Some(name) = key.strip_prefix("optional.")
+                && name != "roundingIncrement"
+            {
+                rounding.push_str(&format!(" {name}=${name}"));
+            }
+        }
+        rounding.push_str(&format!(" roundingIncrement=${increment}"));
         declared.field("symbol", "currency.symbol[currency] else currency", &[]);
         declared.field("narrow", "currency.narrow[currency] else currency", &[]);
         let has = |category: &str| self.names.iter().any(|list| list.category == category);
@@ -417,11 +484,14 @@ impl Currencies {
     /// The section `[formats.currency]`.
     pub(super) fn format(&self, numbers: &Numbers, out: &mut Out) -> Result<(), CldrError> {
         let categories = numbers.categories();
+        let mut options = vec![&DISPLAY, &SIGN];
+        options.extend(&NUMERIC);
         let format = Format {
             name: "currency",
             of: "amount",
             default: true,
-            options: &[&DISPLAY, &SIGN],
+            options: &options,
+            settings: &SETTINGS,
             declarations: self.declarations(&categories),
         };
         let selectors = [

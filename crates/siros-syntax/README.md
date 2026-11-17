@@ -109,9 +109,9 @@ over a caller's own fields: siros-i18n's formats and plural rules are such lines
 | `amount` | `42.50 EUR` | `number`, `currency` |
 | `date` | `2026-09-02` | `year`, `month`, `day`, `weekday` (1 for Monday), `era`, `era_year` |
 | `time` | `12:30`, `12:30:15.5` | `hour`, `minute`, `second`, `hour12`, `hour11`, `hour24`, `period` |
-| `offset` | `Z`, `+05:30` | `offset` (minutes east), `offset_sign`, `offset_hours`, `offset_minutes` |
+| `offset` | `Z`, `z`, `+05:30`, `-00:00` | `offset` (minutes east), `offset_sign`, `offset_hours`, `offset_minutes` |
 | `offset_time` | `12:30:15.5+02:00` | those of `time` and `offset` |
-| `date_time` | `2026-09-02T12:30:15.5Z` | those of `date`, `time` and `offset` |
+| `date_time` | `2026-09-02T12:30:15.5Z`, `2026-09-02t12:30z` | those of `date`, `time` and `offset` |
 
 A `date_time` holds second 60 at a leap second: 23:59:60 UTC on a month's last day (RFC 3339
 §5.7).

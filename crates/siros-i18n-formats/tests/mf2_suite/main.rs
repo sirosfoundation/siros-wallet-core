@@ -1,237 +1,24 @@
-//! The Unicode MessageFormat 2 test suite (unicode-org/message-format-wg `test/tests`) over a
-//! context of the CLDR tool's formats, [`Numbers`] and the suite's test functions.
+//! The Unicode MessageFormat 2 test suite (unicode-org/message-format-wg `test/tests` at
+//! 16372a6a, in `suite/` under its license) over a context of the CLDR tool's formats,
+//! [`Numbers`] and the suite's test functions. Every case passes except those [`LISTED`]
+//! names; each listed case fails as its class says.
 
+mod functions;
+mod listed;
+
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value as Json;
 use siros_i18n::{
-    Arg, Bidi, Context, Direction, Formatter, FunctionId, LoadError, Message, Operand, OptionValue,
-    Refusal, Resolved, Selection, Setting,
+    Arg, Bidi, CheckError, Context, LoadError, Message, Refusal, ResolveError, SyntaxRule,
 };
 use siros_i18n_formats::Numbers;
-use siros_syntax::{Field, ISO, Schemas};
+use siros_syntax::{ISO, Schemas};
 
-/// `:test:function`, `:test:select` and `:test:format`, as the suite's README defines them.
-#[derive(Debug, Clone, Copy)]
-struct TestFunctions;
-
-const NAMES: [&str; 3] = ["test:function", "test:select", "test:format"];
-
-/// A `:test:*` call's state: its input, its decimal places, and where it fails.
-struct State {
-    input: String,
-    places: u8,
-    fails_format: bool,
-    fails_select: bool,
-}
-
-impl State {
-    /// The value of the input.
-    fn number(&self) -> f64 {
-        self.input.parse().unwrap_or(f64::NAN)
-    }
-
-    /// The options a resolved value carries.
-    fn options(&self) -> Vec<(String, String)> {
-        let fails = match (self.fails_format, self.fails_select) {
-            (true, true) => "always",
-            (true, false) => "format",
-            (false, true) => "select",
-            (false, false) => "never",
-        };
-        vec![
-            ("decimalPlaces".to_owned(), self.places.to_string()),
-            ("fails".to_owned(), fails.to_owned()),
-        ]
-    }
-}
-
-impl TestFunctions {
-    /// The state of a call: the operand's input, and its options, those its value carries
-    /// under the call's own.
-    fn state(operand: Operand<'_>, own: &[(&str, &str)]) -> Result<State, Refusal> {
-        let input = match operand.value {
-            Field::Text(text) => text.to_owned(),
-            Field::Number(number) => number.written().to_owned(),
-            Field::Int(value) => value.to_string(),
-        };
-        if !number_literal(&input) {
-            return Err(Refusal::Operand);
-        }
-        let mut state = State {
-            input,
-            places: 0,
-            fails_format: false,
-            fails_select: false,
-        };
-        for &(name, text) in operand.options.iter().chain(own) {
-            let bad = || Refusal::Option {
-                option: name.to_owned(),
-            };
-            match name {
-                "decimalPlaces" => {
-                    state.places = match text {
-                        "0" => 0,
-                        "1" => 1,
-                        _ => return Err(bad()),
-                    };
-                }
-                "fails" => {
-                    (state.fails_format, state.fails_select) = match text {
-                        "always" => (true, true),
-                        "format" => (true, false),
-                        "select" => (false, true),
-                        "never" => (false, false),
-                        _ => return Err(bad()),
-                    };
-                }
-                _ => {}
-            }
-        }
-        Ok(state)
-    }
-}
-
-/// MF2's `number-literal`.
-fn number_literal(text: &str) -> bool {
-    let rest = text.strip_prefix('-').unwrap_or(text);
-    let (int, rest) = rest.split_at(
-        rest.find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(rest.len()),
-    );
-    if int.is_empty() || (int.len() > 1 && int.starts_with('0')) {
-        return false;
-    }
-    let rest = match rest.strip_prefix('.') {
-        Some(fraction) => {
-            let end = fraction
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(fraction.len());
-            if end == 0 {
-                return false;
-            }
-            &fraction[end..]
-        }
-        None => rest,
-    };
-    match rest.strip_prefix(['e', 'E']) {
-        Some(exponent) => {
-            let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-        }
-        None => rest.is_empty(),
-    }
-}
-
-impl Formatter for TestFunctions {
-    fn reads(&self, _section: &str) -> bool {
-        false
-    }
-
-    fn load(
-        &mut self,
-        _: &str,
-        _: &[Setting<'_>],
-        _: Direction,
-    ) -> Result<(), siros_i18n::FormatRule> {
-        Ok(())
-    }
-
-    fn function(&self, name: &str) -> Option<FunctionId> {
-        let at = NAMES.iter().position(|held| *held == name)?;
-        Some(FunctionId(u32::try_from(at).ok()?))
-    }
-
-    fn name(&self, function: FunctionId) -> &str {
-        NAMES.get(function.0 as usize).copied().unwrap_or_default()
-    }
-
-    fn option(&self, _: FunctionId, name: &str, value: OptionValue<'_>) -> Result<(), Refusal> {
-        let bad = || Refusal::Option {
-            option: name.to_owned(),
-        };
-        match (name, value.text()) {
-            ("decimalPlaces", Some("0" | "1") | None) => Ok(()),
-            ("decimalPlaces", Some(_)) => Err(bad()),
-            ("fails", Some("never" | "select" | "format" | "always") | None) => Ok(()),
-            ("fails", Some(_)) => Err(bad()),
-            _ => Ok(()),
-        }
-    }
-
-    fn literal(&self, _: FunctionId, text: &str) -> Result<(), Refusal> {
-        if number_literal(text) {
-            Ok(())
-        } else {
-            Err(Refusal::Operand)
-        }
-    }
-
-    fn key(&self, _: FunctionId, _: &str) -> Result<(), Refusal> {
-        Ok(())
-    }
-
-    fn selects(&self, function: FunctionId) -> bool {
-        function.0 != 2
-    }
-
-    fn resolve(
-        &self,
-        _: FunctionId,
-        operand: Operand<'_>,
-        options: &[(&str, &str)],
-    ) -> Result<Resolved, Refusal> {
-        let state = Self::state(operand, options)?;
-        Ok(Resolved::new(state.input.clone(), state.options()))
-    }
-
-    fn format(
-        &self,
-        function: FunctionId,
-        operand: Operand<'_>,
-        options: &[(&str, &str)],
-        out: &mut String,
-    ) -> Result<Direction, Refusal> {
-        let state = Self::state(operand, options)?;
-        if function.0 == 1 || state.fails_format {
-            return Err(Refusal::Option {
-                option: "fails".to_owned(),
-            });
-        }
-        let input = state.number();
-        if input < 0.0 {
-            out.push('-');
-        }
-        let magnitude = input.abs();
-        out.push_str(&magnitude.floor().to_string());
-        if state.places == 1 {
-            let tenth = ((magnitude - magnitude.floor()) * 10.0).floor();
-            out.push('.');
-            out.push_str(&tenth.to_string());
-        }
-        Ok(Direction::Unknown)
-    }
-
-    fn select(
-        &self,
-        function: FunctionId,
-        operand: Operand<'_>,
-        options: &[(&str, &str)],
-    ) -> Result<Selection<'_>, Refusal> {
-        let state = Self::state(operand, options)?;
-        if function.0 == 2 || state.fails_select {
-            return Err(Refusal::Selector);
-        }
-        let input = state.number();
-        Ok(if input == 1.0 && state.places == 1 {
-            Selection::new("1.0".to_owned(), Some("1"))
-        } else if input == 1.0 {
-            Selection::new("1".to_owned(), None)
-        } else {
-            Selection::new("\u{0}".to_owned(), None)
-        })
-    }
-}
+use functions::TestFunctions;
+use listed::{LISTED, Listed};
 
 /// A suite case's message: the id `t.m` and the case's parameters.
 struct Case {
@@ -272,8 +59,7 @@ fn resource_value(message: &str) -> String {
             '\n' => value.push_str("\\n"),
             '\r' => value.push_str("\\r"),
             c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => {
-                let code = u32::from(c);
-                let _ = write!(value, "\\u{code:04X}");
+                write!(value, "\\u{:04X}", u32::from(c)).expect("a string takes the text");
             }
             c => value.push(c),
         }
@@ -281,154 +67,295 @@ fn resource_value(message: &str) -> String {
     value
 }
 
-fn formats(locale: &str) -> Option<String> {
-    let language = locale.split('-').next()?;
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let text = std::fs::read_to_string(format!("{dir}/tests/cldr/{language}.mf2")).ok()?;
-    Some(
-        text.lines()
-            .map(|line| {
-                if line.starts_with("@locale") {
-                    format!("@locale {locale}\n")
-                } else {
-                    format!("{line}\n")
-                }
-            })
-            .collect(),
-    )
-}
+/// The languages of the CLDR tool's fixtures. The suite's `ar` and `und` cases call only
+/// `:string` and the test functions.
+const FIXTURES: [&str; 5] = ["de", "en", "es", "fr", "he"];
 
-/// What the context does with a case.
-enum Outcome {
-    Load(LoadError),
-    Resolve(siros_i18n::ResolveError),
-    Text(String),
-}
-
-fn run(locale: &str, bidi: Bidi, src: &str, case: &Case) -> Outcome {
-    let schemas = Schemas::new().source(ISO).expect("the ISO schemas");
+/// The context of `locale` and `bidi`, with the CLDR fixture of its language loaded where the
+/// tool writes one, and the `@dir` line its case modules repeat.
+fn context(locale: &str, bidi: Bidi, schemas: &Schemas) -> (Context, String) {
     let mut context = Context::builder()
         .bidi(bidi)
-        .schemas(schemas)
+        .schemas(schemas.clone())
         .formatter(Numbers::new())
         .formatter(TestFunctions)
         .build();
     let mut head = format!("@locale {locale}\n");
-    if let Some(formats) = formats(locale) {
+    let language = locale.split('-').next().expect("a language");
+    if FIXTURES.contains(&language) {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let formats = std::fs::read_to_string(format!("{dir}/tests/cldr/{language}.mf2"))
+            .expect("the CLDR fixture");
+        let formats: String = formats
+            .lines()
+            .map(|line| match line.starts_with("@locale") {
+                true => format!("@locale {locale}\n"),
+                false => format!("{line}\n"),
+            })
+            .collect();
         if let Some(dir) = formats.lines().find(|line| line.starts_with("@dir")) {
             head.push_str(dir);
             head.push('\n');
         }
-        context = match context.module(&formats) {
-            Ok(context) => context,
-            Err(error) => return Outcome::Load(error),
-        };
+        context = context.module(&formats).expect("the CLDR fixture loads");
     }
-    let module = format!("{head}---\n[t]\nm = {}\n", resource_value(src));
-    match context.module(&module) {
-        Err(error) => Outcome::Load(error),
-        Ok(context) => match context.resolve(case) {
-            Ok(text) => Outcome::Text(text.to_string()),
-            Err(error) => Outcome::Resolve(error),
+    (context, head)
+}
+
+/// What the context does with a case.
+#[derive(Debug)]
+enum Outcome {
+    Load(LoadError),
+    Resolve(ResolveError),
+    Text(String),
+}
+
+/// The MF2 error class (test/README.md "Error Codes") a refusal names; `None` for a refusal
+/// MF2 defines no class for.
+fn class(outcome: &Outcome) -> Option<&'static str> {
+    let refusal = |refusal: &Refusal| match refusal {
+        Refusal::Operand => "bad-operand",
+        Refusal::Option { .. } => "bad-option",
+        Refusal::Key { .. } => "bad-variant-key",
+        Refusal::Selector => "bad-selector",
+    };
+    match outcome {
+        Outcome::Text(_) => None,
+        Outcome::Load(LoadError::Syntax { rule, .. }) => match rule {
+            SyntaxRule::Message { .. } => Some("syntax-error"),
+            SyntaxRule::VariantKeyMismatch { .. } => Some("variant-key-mismatch"),
+            SyntaxRule::MissingFallbackVariant { .. } => Some("missing-fallback-variant"),
+            SyntaxRule::MissingSelectorAnnotation { .. } => Some("missing-selector-annotation"),
+            SyntaxRule::DuplicateDeclaration { .. } => Some("duplicate-declaration"),
+            SyntaxRule::DuplicateOptionName { .. } => Some("duplicate-option-name"),
+            SyntaxRule::DuplicateVariant { .. } => Some("duplicate-variant"),
+            SyntaxRule::MarkupOption { .. } => Some("bad-option"),
+            _ => None,
+        },
+        Outcome::Load(LoadError::Function { .. }) => Some("unknown-function"),
+        Outcome::Load(LoadError::Call { refusal: r, .. }) => Some(refusal(r)),
+        Outcome::Load(_) => None,
+        Outcome::Resolve(error) => match error {
+            ResolveError::Unresolved { .. } => Some("unresolved-variable"),
+            ResolveError::Operand { .. } => Some("bad-operand"),
+            ResolveError::Option { .. } => Some("bad-option"),
+            ResolveError::Selector { .. } => Some("bad-selector"),
+            _ => None,
         },
     }
 }
 
-fn arg(value: &Json) -> Option<Box<dyn Arg>> {
-    match value {
-        Json::String(text) => Some(Box::new(text.clone())),
-        Json::Number(number) => {
-            let schemas = Schemas::new().source(ISO).ok()?;
-            let decimal = schemas.schema("decimal")?.value(&number.to_string()).ok()?;
-            Some(Box::new(decimal))
+/// A suite case, with the test properties its file defaults.
+struct Test<'a> {
+    file: String,
+    index: usize,
+    test: &'a Json,
+    defaults: &'a Json,
+}
+
+impl Test<'_> {
+    fn get(&self, key: &str) -> Option<&Json> {
+        self.test.get(key).or_else(|| self.defaults.get(key))
+    }
+
+    fn src(&self) -> &str {
+        self.test["src"].as_str().expect("a source")
+    }
+
+    fn exp(&self) -> Option<&str> {
+        self.get("exp").map(|exp| exp.as_str().expect("a text"))
+    }
+
+    fn errors(&self) -> Vec<&str> {
+        let errors = self.get("expErrors").and_then(Json::as_array);
+        errors
+            .into_iter()
+            .flatten()
+            .map(|error| error["type"].as_str().expect("an error type"))
+            .collect()
+    }
+
+    fn locale(&self) -> &str {
+        self.get("locale")
+            .map_or("en-US", |locale| locale.as_str().expect("a locale"))
+    }
+
+    fn bidi(&self) -> Bidi {
+        match self
+            .get("bidiIsolation")
+            .map(|bidi| bidi.as_str().expect("a strategy"))
+        {
+            None | Some("default") => Bidi::Default,
+            Some("none") => Bidi::None,
+            Some(other) => panic!("{}#{}: bidiIsolation {other}", self.file, self.index),
         }
-        Json::Bool(flag) => Some(Box::new(*flag)),
-        _ => None,
+    }
+
+    fn case(&self, schemas: &Schemas) -> Case {
+        let params = self.get("params").and_then(Json::as_array);
+        let args = params.into_iter().flatten().map(|param| {
+            let name = param["name"].as_str().expect("a name").to_owned();
+            let value: Box<dyn Arg> = match &param["value"] {
+                Json::String(text) => Box::new(text.clone()),
+                Json::Number(number) => Box::new(
+                    schemas
+                        .schema("decimal")
+                        .expect("the ISO decimal")
+                        .value(&number.to_string())
+                        .expect("a decimal"),
+                ),
+                Json::Bool(flag) => Box::new(*flag),
+                other => panic!("{}#{}: the parameter {other}", self.file, self.index),
+            };
+            (name, value)
+        });
+        Case {
+            args: args.collect(),
+        }
+    }
+
+    /// Whether `outcome` is the case's: its text, or a refusal of a class it expects.
+    fn passes(&self, outcome: &Outcome) -> bool {
+        let errors = self.errors();
+        match (outcome, errors.is_empty()) {
+            (Outcome::Text(text), true) => self.exp().is_none_or(|exp| exp == text),
+            (Outcome::Text(_), false) => false,
+            (refused, false) => {
+                self.exp().is_none() && class(refused).is_some_and(|class| errors.contains(&class))
+            }
+            (_, true) => false,
+        }
+    }
+}
+
+/// The suite's files, relative to `root`, in order.
+fn files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("the directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
+                files.push(
+                    path.strip_prefix(root)
+                        .expect("under the root")
+                        .to_path_buf(),
+                );
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Whether the check tool refuses `src` for a name, key or literal outside NFC.
+fn unnormalized(src: &str) -> bool {
+    let module = format!("@locale en\n---\n[t]\nm = {}\n", resource_value(src));
+    let checked = Context::new()
+        .module(&module)
+        .map(|context| context.check());
+    matches!(
+        checked,
+        Ok(Err(CheckError::Name { .. }
+            | CheckError::Key { .. }
+            | CheckError::Literal { .. }))
+    )
+}
+
+/// Whether a listed case fails as `listed` says; the reason it does not otherwise.
+fn listed_fails(test: &Test<'_>, outcome: &Outcome, listed: Listed) -> Result<(), String> {
+    let class = class(outcome);
+    let errors = test.errors();
+    match listed {
+        Listed::Fallback => match (outcome, test.exp()) {
+            (Outcome::Text(_), _) => Err("formats".into()),
+            (_, None) => Err("the case expects no fallback text".into()),
+            _ if class.is_some_and(|class| errors.contains(&class)) => Ok(()),
+            _ => Err(format!("{class:?} is none of {errors:?}")),
+        },
+        Listed::Refused(expected) => match outcome {
+            Outcome::Text(_) => Err("formats".into()),
+            _ if !errors.is_empty() => Err("the case expects errors".into()),
+            _ if class == expected => Ok(()),
+            _ => Err(format!("names {class:?}")),
+        },
+        Listed::Nfc if test.passes(outcome) => Err("passes".into()),
+        Listed::Nfc if unnormalized(test.src()) => Ok(()),
+        Listed::Nfc => Err("the check tool accepts the source".into()),
+        Listed::Implementation if test.passes(outcome) => Err("passes".into()),
+        Listed::Implementation => Ok(()),
     }
 }
 
 #[test]
-#[ignore = "reads the suite from MF2_SUITE"]
 fn the_unicode_suite() {
-    let root = std::env::var("MF2_SUITE").expect("MF2_SUITE");
-    let report = std::env::var("MF2_REPORT").expect("MF2_REPORT");
-    let mut out = String::new();
-    let mut files: Vec<_> = walk(std::path::Path::new(&root));
-    files.sort();
-    for file in files {
-        let text = std::fs::read_to_string(&file).expect("the file");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mf2_suite/suite");
+    let schemas = Schemas::new().source(ISO).expect("the ISO schemas");
+    let mut contexts: HashMap<(String, Bidi), (Context, String)> = HashMap::new();
+    let mut wrong = String::new();
+    let mut seen = Vec::new();
+    for file in files(&root) {
+        let text = std::fs::read_to_string(root.join(&file)).expect("the file");
         let json: Json = serde_json::from_str(&text).expect("JSON");
-        let defaults = json
-            .get("defaultTestProperties")
-            .cloned()
-            .unwrap_or(Json::Null);
-        let name = file
-            .strip_prefix(&root)
-            .unwrap_or(&file)
-            .display()
-            .to_string();
-        for (at, test) in json["tests"].as_array().expect("tests").iter().enumerate() {
-            let get = |key: &str| test.get(key).or_else(|| defaults.get(key)).cloned();
-            let locale = get("locale")
-                .and_then(|l| l.as_str().map(str::to_owned))
-                .unwrap_or("en-US".into());
-            let bidi = match get("bidiIsolation").as_ref().and_then(Json::as_str) {
-                Some("none") => Bidi::None,
-                _ => Bidi::Default,
+        let defaults = json.get("defaultTestProperties").unwrap_or(&Json::Null);
+        let file = file.to_str().expect("a UTF-8 path").replace('\\', "/");
+        let tests = json["tests"].as_array().expect("tests");
+        let mut passed = 0;
+        for (index, test) in tests.iter().enumerate() {
+            let test = Test {
+                file: file.clone(),
+                index,
+                test,
+                defaults,
             };
-            let src = test["src"].as_str().expect("src");
-            let mut args = Vec::new();
-            let mut unsupported = false;
-            for param in get("params")
-                .and_then(|p| p.as_array().cloned())
-                .unwrap_or_default()
-            {
-                let key = param["name"].as_str().expect("name").to_owned();
-                match param.get("value").and_then(arg) {
-                    Some(value) => args.push((key, value)),
-                    None => unsupported = true,
+            let key = (test.locale().to_owned(), test.bidi());
+            let (context, head) = contexts
+                .entry(key)
+                .or_insert_with(|| context(test.locale(), test.bidi(), &schemas));
+            let module = format!("{head}---\n[t]\nm = {}\n", resource_value(test.src()));
+            let outcome = match context.clone().module(&module) {
+                Err(error) => Outcome::Load(error),
+                Ok(context) => match context.resolve(&test.case(&schemas)) {
+                    Ok(text) => Outcome::Text(text.to_string()),
+                    Err(error) => Outcome::Resolve(error),
+                },
+            };
+            let listed = LISTED
+                .iter()
+                .find(|(at, number, _)| *at == file && *number == index);
+            let verdict = match listed {
+                None if test.passes(&outcome) => Ok(()),
+                None => Err("fails unlisted".to_owned()),
+                Some(&(_, _, listed)) => {
+                    seen.push((file.clone(), index));
+                    listed_fails(&test, &outcome, listed)
                 }
-            }
-            let exp = get("exp").and_then(|e| e.as_str().map(str::to_owned));
-            let errors: Vec<String> = get("expErrors")
-                .and_then(|e| e.as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|e| e.get("type").and_then(Json::as_str).map(str::to_owned))
-                .collect();
-            let tags: Vec<String> = get("tags")
-                .and_then(|e| e.as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|e| e.as_str().map(str::to_owned))
-                .collect();
-            let outcome = run(&locale, bidi, src, &Case { args });
-            let (kind, got) = match &outcome {
-                Outcome::Load(e) => ("load", format!("{e:?}")),
-                Outcome::Resolve(e) => ("resolve", format!("{e:?}")),
-                Outcome::Text(t) => ("text", t.clone()),
             };
-            let row = serde_json::json!({
-                "file": name, "at": at, "src": src, "locale": locale,
-                "exp": exp, "errors": errors, "tags": tags, "unsupported": unsupported,
-                "kind": kind, "got": got,
-            });
-            out.push_str(&row.to_string());
-            out.push('\n');
+            match verdict {
+                Ok(()) => passed += usize::from(listed.is_none()),
+                Err(why) => writeln!(
+                    wrong,
+                    "{file}#{index} {listed:?}: {why}: {:?} gives {outcome:?}",
+                    test.src()
+                )
+                .expect("a string takes the text"),
+            }
+        }
+        println!("{file}: {passed} of {} pass", tests.len());
+    }
+    for (file, index, _) in LISTED {
+        if !seen
+            .iter()
+            .any(|(at, number)| at == file && number == index)
+        {
+            writeln!(wrong, "{file}#{index} is listed and absent")
+                .expect("a string takes the text");
         }
     }
-    std::fs::write(report, out).expect("the report");
-}
-
-fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).expect("the directory") {
-        let path = entry.expect("an entry").path();
-        if path.is_dir() {
-            files.extend(walk(&path));
-        } else if path.extension().is_some_and(|e| e == "json") {
-            files.push(path);
-        }
-    }
-    files
+    assert!(wrong.is_empty(), "{wrong}");
 }

@@ -17,7 +17,7 @@ use crate::chain::{self, Call, Declared, Link, Operand, Opt, Root, Site, Value, 
 use crate::context::Bidi;
 use crate::error::{Fault, Refusal, ResolveError};
 use crate::format::{Formatters, Function};
-use crate::formats::{Frame, Values};
+use crate::formats::Frame;
 use crate::formatter::{Direction, OptionValue, Selection};
 use crate::mf2::ast::{self, MarkupKind};
 use crate::mf2::valid::{Shape, Valid};
@@ -286,7 +286,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
             let value = self.value(&option.value)?;
             match option.name.as_ref() {
                 chain::DIR => {
-                    if value.given().text().is_some_and(|text| chain::dir(text).is_none()) {
+                    if value
+                        .given()
+                        .text()
+                        .is_some_and(|text| chain::dir(text).is_none())
+                    {
                         let option = chain::DIR.to_owned();
                         return Err(refused(Refusal::Option { option }));
                     }
@@ -314,9 +318,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
 
     /// Checks the option `option` of a call of `called`, written `written`, whose value is
     /// `value`. In a format's message, an option whose value is one of the format's options
-    /// takes each value that option takes, an option of a function's values is that function's
-    /// option of the same name alone, and a format's option takes its value from a literal or
-    /// the format's options alone.
+    /// takes each value that option lists, an option that takes a function option's values is
+    /// that function's option alone, and a format's option takes its value from a literal or the
+    /// format's options alone.
     fn checked(
         &self,
         called: Function,
@@ -335,14 +339,18 @@ impl<'c, 'a> Compiler<'c, 'a> {
             return self.formatters.option(called, option, given);
         };
         match frame.options.iter().find(|choice| *choice.name == *source) {
-            Some(choice) => match &choice.values {
-                Values::Listed { values, .. } => values.iter().try_for_each(|text| {
+            Some(choice) => {
+                let values = &choice.values;
+                values.listed.iter().try_for_each(|text| {
                     self.formatters
                         .option(called, option, OptionValue::Literal(text))
-                }),
-                Values::Of(function) if *function == called && *choice.name == *option => Ok(()),
-                Values::Of(_) => Err(refused()),
-            },
+                })?;
+                match &values.of {
+                    Some((function, of)) if *function == called && **of == *option => Ok(()),
+                    Some(_) => Err(refused()),
+                    None => Ok(()),
+                }
+            }
             None if matches!(called, Function::Format(_)) => Err(refused()),
             None => self.formatters.option(called, option, given),
         }
@@ -460,13 +468,15 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     .zip(&variant.keys)
                     .map(|(selector, key)| match key {
                         ast::Key::CatchAll => Ok(Key::CatchAll),
-                        ast::Key::Literal(key) => match self.formatters.key(selector.selecting, key) {
-                            Ok(()) => Ok(Key::Literal(key.as_ref().into())),
-                            Err(refusal) => {
-                                let chain = self.declared.variable(&selector.variable);
-                                Err(fault(&chain.outer, refusal))
+                        ast::Key::Literal(key) => {
+                            match self.formatters.key(selector.selecting, key) {
+                                Ok(()) => Ok(Key::Literal(key.as_ref().into())),
+                                Err(refusal) => {
+                                    let chain = self.declared.variable(&selector.variable);
+                                    Err(fault(&chain.outer, refusal))
+                                }
                             }
-                        },
+                        }
                     })
                     .collect::<Result<_, _>>()?;
                 let pattern = self.pattern(&variant.pattern)?;
@@ -492,14 +502,15 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 }
                 ast::Part::Markup(markup) => {
                     let name = markup.name.as_ref();
+                    // Markup takes `u:id` alone, which a text drops; `u:dir` on markup is a Bad
+                    // Option (spec/u-namespace.md).
+                    if markup.options.iter().any(|option| option.name != "u:id") {
+                        return Err(Fault::MarkupOption(name.to_owned()));
+                    }
                     // A format writes text: its message styles nothing.
                     let style = Style::named(name)
                         .filter(|_| self.frame.is_none())
                         .ok_or_else(|| Fault::Markup(name.to_owned()))?;
-                    // Markup takes `u:id` alone, which a text drops (spec/u-namespace.md).
-                    if markup.options.iter().any(|option| option.name != "u:id") {
-                        return Err(Fault::MarkupOption(name.to_owned()));
-                    }
                     match markup.kind {
                         MarkupKind::Open if open.iter().all(|(earlier, _)| *earlier != style) => {
                             open.push((style, name));

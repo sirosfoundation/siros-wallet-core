@@ -4,7 +4,7 @@ use crate::args::Args;
 use crate::compile;
 #[cfg(feature = "check")]
 use crate::error::CheckError;
-use crate::error::{LoadError, ResolveError};
+use crate::error::{Fault, LoadError, ResolveError};
 use crate::format::Formatters;
 use crate::formats::{Format, section_rule};
 use crate::formatter::Formatter;
@@ -67,6 +67,8 @@ impl Builder {
             bidi: self.bidi,
             formatters: self.formatters,
             messages: Messages::default(),
+            #[cfg(feature = "check")]
+            unnormalized: Vec::new(),
         }
     }
 }
@@ -81,6 +83,10 @@ pub struct Context {
     bidi: Bidi,
     formatters: Formatters,
     messages: Messages,
+    /// Each message, by its id, whose wording writes a name, a key or a literal outside NFC,
+    /// and the first such text, in load order.
+    #[cfg(feature = "check")]
+    unnormalized: Vec<(String, crate::mf2::nfc::Unnormalized)>,
 }
 
 impl Context {
@@ -139,6 +145,10 @@ impl Context {
             }
             if let Some(format) = name.strip_prefix("formats.") {
                 let format = Format::load(format, &settings, resource.direction, &self.formatters)?;
+                #[cfg(feature = "check")]
+                if let Some(unnormalized) = format.unnormalized.clone() {
+                    self.unnormalized.push((name.to_string(), unnormalized));
+                }
                 self.formatters.define(format);
                 continue;
             }
@@ -167,12 +177,17 @@ impl Context {
                 if slot.is_some() {
                     return Err(LoadError::Repeated { id: id() });
                 }
-                let message = mf2::parse::parse(&entry.text)
-                    .and_then(|message| {
-                        let valid = mf2::valid::Valid::of(&message)?;
+                let at = |fault: Fault| fault.at(&id(), entry.line);
+                let parsed = mf2::parse::parse(&entry.text).map_err(at)?;
+                #[cfg(feature = "check")]
+                if let Some(unnormalized) = mf2::nfc::first(&parsed) {
+                    self.unnormalized.push((id(), unnormalized));
+                }
+                let message = mf2::valid::Valid::of(&parsed)
+                    .and_then(|valid| {
                         compile::compile(&valid, resource.direction, &self.formatters, None)
                     })
-                    .map_err(|fault| fault.at(&id(), entry.line))?;
+                    .map_err(at)?;
                 *slot = Some(Box::new(message));
             }
         }
@@ -217,16 +232,28 @@ impl Context {
 
     /// The wallet's completeness test: every error and statement the binary links has a wording
     /// that names only its arguments, in its `.input` declarations and in each variable no
-    /// declaration binds. It reads the rows the derives register under `check` (siros-explain's
-    /// for errors, this crate's for statements).
+    /// declaration binds; and every wording and format writes its variable names, variant keys
+    /// and literals in NFC, which MF2 compares them in. It reads the rows the derives register
+    /// under `check` (siros-explain's for errors, this crate's for statements).
     ///
     /// # Errors
     ///
-    /// The first of [`CheckError::Repeated`] for two rows of one id, [`CheckError::Unworded`]
-    /// for a row no module words, and [`CheckError::Unknown`] for a wording that names an
-    /// argument its row lacks, each over the rows in the order of their ids.
+    /// [`CheckError::Name`], [`CheckError::Key`] and [`CheckError::Literal`] for the first
+    /// message, in load order, that writes one outside NFC; then the first of
+    /// [`CheckError::Repeated`] for two rows of one id, [`CheckError::Unworded`] for a row no
+    /// module words, and [`CheckError::Unknown`] for a wording that names an argument its row
+    /// lacks, each over the rows in the order of their ids.
     #[cfg(feature = "check")]
     pub fn check(&self) -> Result<(), CheckError> {
+        use crate::mf2::nfc::Unnormalized;
+        match self.unnormalized.first().cloned() {
+            None => {}
+            Some((id, Unnormalized::Name(name))) => return Err(CheckError::Name { id, name }),
+            Some((id, Unnormalized::Key(key))) => return Err(CheckError::Key { id, key }),
+            Some((id, Unnormalized::Literal(literal))) => {
+                return Err(CheckError::Literal { id, literal });
+            }
+        }
         let mut rows: Vec<(&'static str, &'static [&'static str])> = siros_explain::check::rows()
             .map(|row| (row.id, row.keys))
             .chain(crate::check::rows().map(|row| (row.id, row.keys)))

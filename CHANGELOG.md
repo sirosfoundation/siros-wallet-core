@@ -107,7 +107,9 @@ All notable changes to this workspace. The format follows
   `digits`, `decimal`, `currency`, `amount`, `date`, `time`, `offset`,
   `offset_time` and `date_time`, with ISO 4217 List One (SIX's
   `list-one.xml`, published 2026-09-17, vendored and written into the table
-  `iso4217` by the build script). `source` reads the message resource syntax
+  `iso4217` by the build script). `offset` reads `Z`, `z`, `+00:00` and
+  `-00:00` as offset 0, and `date_time` takes `T` or `t` (RFC 3339 §5.6).
+  `source` reads the message resource syntax
   every configuration text uses.
 - `siros-i18n` resolves the wallet's texts. A `Context` holds the
   MessageFormat 2 sources of one locale, each loaded whole and checked
@@ -125,38 +127,48 @@ All notable changes to this workspace. The format follows
   its `let` computes, and a call without an operand applies an earlier format
   to the same value. A section that names a table, schema, field, option or
   variable nothing defines fails to load (`LoadError::Format`,
-  `LoadError::Variable`). A placeholder, a declaration and a selector that
-  name no function take the default format of the argument's schema when the
-  argument is a schema's value, else `:string`; a call whose operand the
-  format's schema refuses fails (`ResolveError::Operand`). The outermost call of a chain formats the value
-  the chain starts from, with the options of every call of its function along
-  the chain. An option's value is a literal or a variable's value: an
-  argument's text, a literal, or the operand text of a declared call. The load
-  refuses an option of the `u:` namespace. Names, variant keys and selector
-  literals compare as written. A load takes memory in proportion to its source,
+  `LoadError::Variable`). A placeholder and a declaration that name no
+  function take the default format of the argument's schema when the argument
+  is a schema's value, else `:string`; a selector reads a variable a
+  declaration annotates with a function (MF2's Missing Selector Annotation); a
+  call whose operand the format's schema refuses fails
+  (`ResolveError::Operand`). A call's resolved value is its operand's value
+  and the options the call applies, and a later call applies them under its
+  own. An option's value is a literal or a variable's value: an argument's
+  text, a literal, or the operand text of a declared call. `u:dir` sets a
+  placeholder's direction and isolates it, a call drops `u:id`, markup takes
+  `u:id` alone, and the load refuses any other `u:` option. Names, variant
+  keys and selector literals compare code point by code point. A load takes memory in proportion to its source,
   and time in proportion to its source and, for each use of a call, to the
   calls its operand's value applies. `derive`, the default, gives
   `#[derive(Message)]`; `check` holds `Context::check`. `escape` writes a
   resource value that resolves to a given text.
 - siros-i18n's `check` feature is the wallet's one completeness test: each
   derive registers its id and argument names, and `Context::check` refuses an
-  id two crates share, an id no source words, and a message that names an
-  argument its row lacks.
+  id two crates share, an id no source words, a message that names an
+  argument its row lacks, and a wording that writes a variable name, a variant
+  key or a literal outside Unicode NFC (icu_normalizer, under `check` alone).
 - `siros-i18n-derive`: `#[derive(Message)]` on a statement, its id under the crate's scope and
   its named fields as arguments. A repeated id fails the build; under `check` each id registers a
   row for `Context::check`.
-- `siros-i18n-formats`: `Numbers`, the formatter of `:number` and `:integer`,
-  configured by a module's `[number]` section: digits, signs, separators,
-  grouping and CLDR plural rules as `category: expression` lines over the
-  operands `i`, `v`, `w`, `f`, `t` and `e`. It takes MF2's numeric options and
-  `part = sign | integer | fraction`, rounds a number once and selects by its
-  plural category. Every other value is written by a `[formats.<name>]`
+- `siros-i18n-formats`: `Numbers`, the formatter of `:number`, `:integer`,
+  `:offset` and `:percent`, configured by a module's `[number]` section:
+  digits, signs, separators, grouping and CLDR plural rules as `category:
+  expression` lines over the operands `i`, `v`, `w`, `f`, `t` and `e`. Each
+  function takes the options MF2 gives it and `siros:part = sign | integer |
+  fraction`, rounds a number once and selects by its plural category.
+  `:number` writes its fraction digits but trailing zeros (`{-4.20 :number}`
+  writes `-4.2`), `:integer` resolves to its integer, and `select` takes a
+  literal alone. Every other value is written by a `[formats.<name>]`
   section of siros-i18n: an MF2 message over the fields of a schema's value.
   ICU4X 2.4 over CLDR 49.0.0 is the oracle for English, German, Spanish,
-  French and Hebrew.
+  French and Hebrew. The Unicode MessageFormat 2 test suite (message-format-wg
+  16372a6a, vendored under its license) is a test gate: every case passes but
+  those its list names, each failing as its class says.
 - `siros-cldr` writes a language's formats from CLDR's JSON release 49.0.0:
   its `[tables]`, its `[number]` section and the formats `currency`, `date`,
-  `time`, `offset` and `datetime` as MF2 messages. Currency spacing is
+  `time`, `siros:offset` and `datetime` as MF2 messages. `:currency` takes an
+  amount, or a number with the `currency` option, and MF2's options. Currency spacing is
   resolved into the `currency.symbol.tight` and `currency.narrow.tight`
   tables.
 - `siros-derive-internals`: the field rules `#[derive(Explain)]` and `#[derive(Message)]` share,

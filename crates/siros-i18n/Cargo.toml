@@ -13,8 +13,9 @@ publish = false
 default = ["derive"]
 # `#[derive(Message)]`.
 derive = ["dep:siros-i18n-derive"]
-# Test builds only: `Context::check` and every derived statement's row.
-check = ["siros-explain/check", "dep:inventory"]
+# Test builds only: `Context::check`, every derived statement's row, and the NFC rule over the
+# wordings.
+check = ["siros-explain/check", "dep:inventory", "dep:icu_normalizer"]
 
 [dependencies]
 siros-explain = { workspace = true }
@@ -25,6 +26,7 @@ rustc-hash = { workspace = true }
 dyn-clone = { workspace = true }
 siros-syntax = { workspace = true }
 inventory = { workspace = true, optional = true }
+icu_normalizer = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests derive statements and check wordings whatever the build's features: cargo turns a

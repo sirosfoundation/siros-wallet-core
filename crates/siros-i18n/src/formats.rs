@@ -6,12 +6,13 @@
 //!   such a value gives the fields of `of` its own fields of the same names.
 //! - `default`: `yes` makes it the format a value of `of` takes where the wording names no
 //!   function; one format per schema is.
-//! - `option.<name>`: an option a call may give, its values listed, the default first.
-//! - `optional.<name>`: an option a call may give, without a default: its values listed, or
-//!   `:<function>`, the values the function's option of the same name takes. In the message, a
-//!   call's option whose value is the variable of such an option the call leaves out is left out
-//!   too, and an option of the `:<function>` kind is the value of that function's option of the
-//!   same name alone.
+//! - `option.<name>`: an option a call may give, its values listed, the default first. A value
+//!   `:<function>` stands for the values the function's option of the same name takes, and
+//!   `:<function>=<option>` for those its option `<option>` takes; one such value per option.
+//!   In the message, such an option is the value of that function's option alone.
+//! - `optional.<name>`: an option a call may give, without a default, its values written as for
+//!   `option.<name>`. In the message, a call's option whose value is the variable of such an
+//!   option the call leaves out is left out too.
 //! - `field.<name>`: an option that gives the operand the field `<name>` of `of`, which the
 //!   operand lacks; the schema the setting names reads the option's text and gives the field.
 //!   A call that gives it on an operand that holds the field is refused (MF2's `:currency`
@@ -39,22 +40,20 @@ use crate::args::Args;
 use crate::chain::Failure;
 use crate::compile::{self, Compiled};
 use crate::context::Bidi;
-use crate::error::{FormatRule, LoadError, Refusal};
+use crate::error::{Fault, FormatRule, LoadError, Refusal};
 use crate::format::{Formatters, Function};
 use crate::formatter::{Direction, OptionValue};
 use crate::mf2;
 use crate::scope::Object;
 
-/// The values an option of a format takes.
+/// The values an option of a format takes: those listed, and those a function's option takes;
+/// with a default, the first listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Values {
-    /// These values; with a default, the first.
-    Listed {
-        values: Vec<Box<str>>,
-        default: bool,
-    },
-    /// Those the option of the same name of this function takes.
-    Of(Function),
+pub(crate) struct Values {
+    pub(crate) listed: Vec<Box<str>>,
+    /// The function, and its option whose values the option takes.
+    pub(crate) of: Option<(Function, Box<str>)>,
+    default: bool,
 }
 
 /// An option a format declares: its name, its values, and whether a call sets it by a literal
@@ -69,32 +68,33 @@ pub(crate) struct Choice {
 impl Choice {
     /// The key of its setting: `option.<name>` with a default, `optional.<name>` without.
     fn key(&self) -> String {
-        let kind = match self.values {
-            Values::Listed { default: true, .. } => "option",
-            Values::Listed { default: false, .. } | Values::Of(_) => "optional",
+        let kind = if self.values.default {
+            "option"
+        } else {
+            "optional"
         };
         format!("{kind}.{}", self.name)
     }
 
     /// Whether it takes `text`, which the load or a resolution gives.
     fn takes(&self, text: &str, formatters: &Formatters) -> bool {
-        match &self.values {
-            Values::Listed { values, .. } => values.iter().any(|value| **value == *text),
-            Values::Of(function) => formatters
-                .option(*function, &self.name, OptionValue::Literal(text))
-                .is_ok(),
-        }
+        let values = &self.values;
+        values.listed.iter().any(|value| **value == *text)
+            || values.of.as_ref().is_some_and(|(function, option)| {
+                formatters
+                    .option(*function, option, OptionValue::Literal(text))
+                    .is_ok()
+            })
     }
 
     /// Its default value.
     fn default(&self) -> Option<&str> {
-        match &self.values {
-            Values::Listed {
-                values,
-                default: true,
-            } => values.first().map(|value| &**value),
-            Values::Listed { default: false, .. } | Values::Of(_) => None,
-        }
+        let values = &self.values;
+        values
+            .listed
+            .first()
+            .filter(|_| values.default)
+            .map(|value| &**value)
     }
 }
 
@@ -138,6 +138,9 @@ pub(crate) struct Format {
     /// The frame's size.
     size: usize,
     message: Compiled,
+    /// The first name, key or literal of its message outside NFC.
+    #[cfg(feature = "check")]
+    pub(crate) unnormalized: Option<crate::mf2::nfc::Unnormalized>,
 }
 
 /// What a format writes: a text one of its schemas reads, or the fields a schema read.
@@ -275,7 +278,10 @@ impl Format {
         }
         if let Some(entry) = read.literal {
             for option in entry.text.split(' ') {
-                let choice = read.options.iter_mut().find(|choice| *choice.name == *option);
+                let choice = read
+                    .options
+                    .iter_mut()
+                    .find(|choice| *choice.name == *option);
                 match choice {
                     Some(choice) if !choice.literal => choice.literal = true,
                     Some(_) => return Err(text("literal")),
@@ -297,12 +303,13 @@ impl Format {
             fields: &fields,
             options: &read.options,
         };
-        let compiled = mf2::parse::parse(&message.text)
-            .and_then(|parsed| {
-                let valid = mf2::valid::Valid::of(&parsed)?;
-                compile::compile(&valid, direction, formatters, Some(&frame))
-            })
-            .map_err(|fault| fault.at(&section, message.line))?;
+        let at = |fault: Fault| fault.at(&section, message.line);
+        let parsed = mf2::parse::parse(&message.text).map_err(at)?;
+        #[cfg(feature = "check")]
+        let unnormalized = mf2::nfc::first(&parsed);
+        let compiled = mf2::valid::Valid::of(&parsed)
+            .and_then(|valid| compile::compile(&valid, direction, formatters, Some(&frame)))
+            .map_err(at)?;
         let slot = |name: &str| names.iter().position(|held| *held == name);
         let slots: Box<[usize]> = compiled.arguments().filter_map(slot).collect();
         let mut needs: Vec<Box<str>> = Vec::new();
@@ -335,6 +342,8 @@ impl Format {
             needs,
             slots,
             message: compiled,
+            #[cfg(feature = "check")]
+            unnormalized,
         })
     }
 
@@ -481,7 +490,9 @@ impl Format {
             mapped
         };
         match value {
-            Written::Fields(from, fields) if *from.name() == *self.of => Ok(fields.clone().into_owned()),
+            Written::Fields(from, fields) if *from.name() == *self.of => {
+                Ok(fields.clone().into_owned())
+            }
             Written::Fields(from, fields) => Ok(mapped(*from, fields)),
             Written::Text(text) => {
                 if let Ok(fields) = schema.read(text) {
@@ -596,35 +607,52 @@ impl<'s, 't> Settings<'s, 't> {
         if held {
             return Err(FormatRule::Repeated { key: key.into() });
         }
-        let values = match (kind, entry.text.strip_prefix(':')) {
-            ("field", _) => {
+        let default = match kind {
+            "field" => {
                 self.given.push(Given {
                     field: name.into(),
                     schema: (*entry.text).into(),
                 });
                 return Ok(());
             }
-            ("optional", Some(function)) => {
-                let function = formatters.named(function).ok_or_else(|| FormatRule::Unknown {
+            "option" => true,
+            "optional" => false,
+            _ => return Err(FormatRule::Undefined { key: key.into() }),
+        };
+        let mut listed: Vec<Box<str>> = Vec::new();
+        let mut of = None;
+        for value in entry.text.split(' ') {
+            let Some(function) = value.strip_prefix(':') else {
+                if value.is_empty() || listed.iter().any(|held| **held == *value) {
+                    return Err(text());
+                }
+                listed.push(value.into());
+                continue;
+            };
+            let (function, option) = function.split_once('=').unwrap_or((function, name));
+            let called = formatters
+                .named(function)
+                .ok_or_else(|| FormatRule::Unknown {
                     key: key.into(),
                     name: function.into(),
                 })?;
-                Values::Of(function)
+            if of.replace((called, Box::from(option))).is_some() {
+                return Err(text());
             }
-            ("option" | "optional", _) => {
-                let values: Vec<Box<str>> = entry.text.split(' ').map(Into::into).collect();
-                let distinct = values.iter().enumerate().all(|(at, value)| {
-                    !value.is_empty() && !values.iter().skip(at + 1).any(|v| v == value)
-                });
-                if !distinct {
-                    return Err(text());
-                }
-                Values::Listed {
-                    values,
-                    default: kind == "option",
-                }
-            }
-            _ => return Err(FormatRule::Undefined { key: key.into() }),
+        }
+        // An option's default is its first value, a listed one.
+        let first_listed = entry
+            .text
+            .split(' ')
+            .next()
+            .is_some_and(|v| !v.starts_with(':'));
+        if default && !first_listed {
+            return Err(text());
+        }
+        let values = Values {
+            listed,
+            of,
+            default,
         };
         self.options.push(Choice {
             name: name.into(),

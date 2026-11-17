@@ -104,3 +104,42 @@ fn check_refuses_an_unworded_row_and_an_unknown_key() {
         })
     );
 }
+
+/// `D` U+0323 U+0307 is outside NFC, which writes it U+1E0C U+0307 (UAX #15): the MF2 suite's
+/// own example (syntax.json, string.json).
+#[test]
+fn check_refuses_a_name_a_key_and_a_literal_outside_nfc() {
+    let outside = "D\u{323}\u{307}";
+    let check = |extra: &str| {
+        let module = format!("{}extra.m = {extra}\n", wording(Some("name")));
+        Context::new()
+            .module(&module)
+            .expect("the module loads")
+            .check()
+    };
+    let id = "extra.m".to_owned();
+    assert_eq!(
+        check(&format!(".local ${outside} = {{x}} {{{{{{${outside}}}}}}}")),
+        Err(CheckError::Name {
+            id: id.clone(),
+            name: outside.to_owned()
+        })
+    );
+    assert_eq!(
+        check(&format!(
+            ".local $x = {{a :string}} .match $x {outside} {{{{a}}}} * {{{{b}}}}"
+        )),
+        Err(CheckError::Key {
+            id: id.clone(),
+            key: outside.to_owned()
+        })
+    );
+    assert_eq!(
+        check(&format!("{{{outside} :string}}")),
+        Err(CheckError::Literal {
+            id,
+            literal: outside.to_owned()
+        })
+    );
+    assert_eq!(check("{\u{1E0C}\u{307} :string}"), Ok(()));
+}
