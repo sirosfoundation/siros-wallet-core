@@ -108,15 +108,20 @@ All notable changes to this workspace. The format follows
   `seconds_clock`, `clock`, `time`, `offset`, `rfc3339_offset`,
   `offset_time`, `date_time` and `time_zone`, with ISO 4217 List One (SIX's
   `list-one.xml`, published 2026-09-17, vendored and written into the table
-  `iso4217` by the build script). `offset` reads `Z` and `+00:00` as offset
-  0, and `-00:00` as an instant in UTC without a local offset (RFC 3339
-  §4.3). RFC 3339's `date-time` and `full-time` take `t` for `T` and `z` for
-  `Z`, with their seconds and offset (§5.6). `currency_code` reads a
+  `iso4217` by the build script). Seconds take a fraction of any number of
+  digits (RFC 3339 `time-secfrac`). `offset` reads `Z` and `+00:00` as offset
+  0 and refuses `-00:00` (ISO 8601). RFC 3339's `date-time` and `full-time`
+  hold seconds and an offset (§5.6): they take `t` for `T` and `z` for `Z`,
+  and read `-00:00` as an instant in UTC without a local offset (§4.3).
+  `currency_code` reads a
   currency code in either case as List One writes it, through the
   expression `key(table, text)`. `time_zone` reads MF2's `timeZone` values
   `input`, `UTC` and `±hh:mm`. `Schemas::rules` loads a caller's `let` lines,
-  a line naming a field the schema reads replacing it in one block, and
-  `Rules::checked` its `check` lines; a check that fails is `Refused`.
+  a line naming a field the schema reads replacing it in one block, after
+  which the schema's lets and checks apply again, and `Rules::checked` its
+  `check` lines; a check that fails is `Refused`, with the given fields it
+  reads through the rules. `Rules::constant` refuses a check that reads no
+  given field and refuses every value.
   `source` reads the message resource syntax
   every configuration text uses.
 - `siros-i18n` resolves the wallet's texts. A `Context` holds the
@@ -136,8 +141,13 @@ All notable changes to this workspace. The format follows
   to the same value. `default` names the schemas whose values take the format
   where the wording names no function; `inherits` names the options a call
   takes from its operand's value; an option value `{:schema}` reads the
-  option's text into fields; `check` lines refuse a value, with Bad Option
-  for an option's field and Bad Operand for any other. A section that names a table, schema, field, option or
+  option's text into fields, and feeds only a format's option of the same
+  schema; a `field.` option gives the operand a field it lacks, and a call's
+  option equal to the field the operand holds or its value carries; `check`
+  lines refuse a value, with Bad Option when options alone reach the fields
+  a check reads and Bad Operand when the operand does. Lines that replace a
+  schema's fields pass the schema's checks again (`ResolveError::Operand`),
+  and a load refuses a check that refuses every value. A section that names a table, schema, field, option or
   variable nothing defines fails to load (`LoadError::Format`,
   `LoadError::Variable`). A placeholder and a declaration that name no
   function take the default format of the argument's schema when the argument
@@ -184,7 +194,8 @@ All notable changes to this workspace. The format follows
   its `[tables]`, its `[number]` section and the formats `currency`, `date`,
   `time`, `siros:offset` and `datetime` as MF2 messages. `:currency` takes an
   amount, or a number with the `currency` option in either case, and MF2's
-  options, and inherits each of them. Currency
+  options, and inherits each of them; a `currency` other than the value's
+  gives Bad Option. Currency
   spacing is
   resolved into the `currency.symbol.tight` and `currency.narrow.tight`
   tables. `:date`, `:time` and `:datetime` take MF2's options, each set by a
@@ -193,10 +204,11 @@ All notable changes to this workspace. The format follows
   combination writes ICU4X 2.4's pattern for its field set. `:date` and
   `:time` read a date and time, and `:time` and `:datetime` read a date as
   00:00:00. `{$v :time}` and `{$v :datetime}` write minutes. The override
-  options take a literal or a variable, and a later call inherits them alone:
-  `hour12` (`:time`, `:datetime`) writes ICU4X's `h12` or `h23` cycle, with
-  CLDR's flexible day periods (`dayPeriods.json`) where a pattern writes `B`;
-  `timeZone` (all three) moves a value with an offset to `UTC` or `±hh:mm`,
+  options take a literal or a variable, each format's resolved value carries
+  them all, and a later call inherits them alone: `hour12` (`:time`,
+  `:datetime`) writes ICU4X's `h12` or `h23` cycle, with CLDR's flexible day
+  periods (`dayPeriods.json`) where a pattern writes `B`; `timeZone` (all
+  three) moves a value with an offset and its date to `UTC` or `±hh:mm`,
   gives a value without one the zone, and keeps the value's offset for
   `input`, which a value without an offset refuses (Bad Operand). A named
   IANA zone gives Bad Option.

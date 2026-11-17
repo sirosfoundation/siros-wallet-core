@@ -35,10 +35,11 @@
 //!   the chosen pattern to that symbol (icu_datetime 2.4.0's `naively_apply_hour_cycle`); a date
 //!   and time under `hour12` joins the weekday and the time with `dateTimeFormats-atTime`. A
 //!   flexible day period `B` writes the language's `dayPeriodRuleSet` name of the hour where a
-//!   pattern writes one, and the period elsewhere (`needs_flexible_day_periods`).
-//! - `timeZone` moves a value with an offset to `UTC` or `±hh:mm` by the civil-day arithmetic
-//!   of Hinnant's `days_from_civil` and `civil_from_days`, and gives a value without one the
-//!   zone; `input` on a value without an offset gives Bad Operand.
+//!   pattern writes one, and the period elsewhere (`needs_flexible_day_periods`). `:date` takes
+//!   `hour12` and writes nothing of it, so its resolved value carries it to a later call.
+//! - `timeZone` moves a value with an offset, its date with it, to `UTC` or `±hh:mm` by the
+//!   civil-day arithmetic of Hinnant's `days_from_civil` and `civil_from_days`, and gives a value
+//!   without one the zone; `input` on a value without an offset gives Bad Operand.
 
 use crate::cldr::{Cldr, CldrError, File};
 use crate::skeleton::{self, Chosen, Entry, Field, Glue, Item, Joint, Skeleton, Symbol};

@@ -3839,13 +3839,13 @@ specifies sources, patterns and expressions.
 | `currency_code` | a `currency` in either case (`eur`), MF2's `currency` option | `code` as written, `currency` as the table writes it |
 | `amount` | `<decimal> <currency>` (`42.50 EUR`) | `number`, `currency` |
 | `date` | `YYYY-MM-DD`, years 0000 to 9999 of the proleptic Gregorian calendar | `year`, `month`, `day`, `weekday` (1 for Monday), `era`, `era_year` |
-| `seconds_clock` | `hh:mm:ss[.f…]` (RFC 3339 `partial-time`), the seconds below 61 | `hour`, `minute`, `second`, `h12` (1 to 12), `h11` (0 to 11), `h24` (1 to 24), `period` |
+| `seconds_clock` | `hh:mm:ss[.f…]` (RFC 3339 `partial-time`), the seconds below 61, their fraction of any number of digits (`time-secfrac`) | `hour`, `minute`, `second` with every fraction digit written, `h12` (1 to 12), `h11` (0 to 11), `h24` (1 to 24), `period` |
 | `clock` | a `seconds_clock`, or `hh:mm` | those of `seconds_clock` |
 | `time` | a `clock`, the seconds below 60 | those of `clock` |
-| `offset` | `Z` or `±hh:mm` up to ±23:59, `+00:00` offset 0; `-00:00` an instant in UTC whose local offset is unknown (RFC 3339 §4.3), without `offset` | `offset` (minutes east), `utc_offset` (the instant's), `offset_sign`, `offset_hours`, `offset_minutes`; `unknown_offset` for `-00:00` |
-| `rfc3339_offset` | an `offset`, or `z` (RFC 3339 §5.6) | those of `offset` |
-| `offset_time` | a `time`, then an optional `offset`; or a `seconds_clock` and an `rfc3339_offset` (RFC 3339 `full-time`), the seconds below 60 | those of `time` and `offset` |
-| `date_time` | `YYYY-MM-DDThh:mm[:ss[.f…]]` and an optional `offset`; or RFC 3339's `date-time`, `T` or `t`, a `seconds_clock` and an `rfc3339_offset` (§5.6); second 60 at 23:59:60 UTC on a month's last day (RFC 3339 §5.7) | those of `date`, `clock` and `offset`, and `utc_minute` |
+| `offset` | `Z` or `±hh:mm` up to ±23:59, `+00:00` offset 0 (ISO 8601, which refuses `-00:00`) | `offset` (minutes east), `offset_sign`, `offset_hours`, `offset_minutes` |
+| `rfc3339_offset` | an `offset`, `z` (RFC 3339 §5.6), or `-00:00`, an instant in UTC whose local offset is unknown (§4.3), without `offset` | those of `offset`, `utc_offset` (the instant's); `unknown_offset` for `-00:00` |
+| `offset_time` | a `seconds_clock` and an `rfc3339_offset` (RFC 3339 `full-time`), read first; or a `time`, then an optional `offset`; the seconds below 60 | those of `time` and `rfc3339_offset` |
+| `date_time` | RFC 3339's `date-time`, `T` or `t`, a `seconds_clock` and an `rfc3339_offset` (§5.6), read first; or `YYYY-MM-DDThh:mm[:ss[.f…]]` and an optional `offset`; second 60 at 23:59:60 UTC on a month's last day (RFC 3339 §5.7) | those of `date`, `clock` and `rfc3339_offset`, and `utc_minute` |
 | `time_zone` | `input`, `UTC`, or `±hh:mm` up to ±23:59, `-00:00` an unknown local offset in UTC: MF2's `timeZone` option | `to_input`; `to_utc`, `to_unknown`, `to_sign`, `to_hours`, `to_minutes` and `to_offset` (minutes east) for a zone |
 
 The table `iso4217` holds ISO 4217 List One, the table of current currencies and funds, each code
@@ -4167,11 +4167,19 @@ call's option, read by the schema the setting names; `literal` names the options
 literal alone; `inherits` names the options a call takes from its operand's value; `let` computes
 fields over the fields, the options, earlier lines and the tables, and a line naming a field the
 schemas read replaces it, all such lines in one block, the schema's own `let` fields computed again
-after it; `check` lines `field: expression` refuse a value whose expression is not 1 where the
-field is present, with Bad Option for an option's field and Bad Operand for any other; `message`
+after it and its checks applied, a refusal an error at resolution; `check` lines
+`field: expression` refuse a value whose expression is not 1 where the field is present; `message`
 (required) is the MF2 message, its variables the fields, the options and the `let` fields. A call
 on the value of an earlier call takes the options of that call the format inherits, its own over
-them. A call without an operand,
+them; a `field.` option is the operand's field, its own or the one its value carries, and a call's
+option that gives another gives Bad Option. In a format's message a `{:<schema>}` option feeds only
+a format's option that takes the same schema's texts; the load refuses any other use as an
+option's value. A check refuses an option (Bad Option) when options alone reach the fields it
+reads, its own and its expression's, followed back through the `let` lines: an option reaches its
+own field, its schema's fields and the field its `field.` option gives an operand that lacks it.
+A check the operand's fields reach, or that nothing reaches, gives Bad Operand: `timeZone=input` on
+a value without an offset reads the operand's `utc_offset`. The load refuses a check that reads no
+given field and refuses every value (`FormatRule::Text` of `let`). A call without an operand,
 `{:date fields=$dateFields length=$dateLength}`, applies a format defined before to the value the
 message writes, and a value writes under every format whose fields it has: `:date` writes a
 `date_time`'s date.
@@ -4196,18 +4204,21 @@ The override options take a literal or a variable, and a call on another call's 
 them; it inherits no other date or time option (spec/functions/datetime.md, "Date and Time Override
 Options"). `hour12` of `:time` and `:datetime` (`true`, `false`) writes ICU4X's hour cycle `h12`
 or `h23`: the skeleton's hour becomes `h` or `H`, and every hour of the pattern takes that symbol.
-Under `hour12` the weekday and a time join with `atTime`. A flexible day period `B` writes the
+Under `hour12` the weekday and a time join with `atTime`. `:date` takes `hour12` and writes
+nothing of it: its resolved value carries every override option to a later call. A flexible day period `B` writes the
 `dayPeriodRuleSet` name of the hour, as ICU4X does where a pattern of the language writes one:
 German `hour12=true precision=hour` writes `1 Uhr nachm.`. `timeZone` of the three formats takes
 `UTC`, `±hh:mm` and `input` (schema `time_zone`): a value with an offset moves to the zone's
-offset, a value without one takes the zone's, and `input` keeps the value's offset and gives Bad
+offset, its date with it, a value without one takes the zone's, and `input` keeps the value's offset and gives Bad
 Operand on a value without one. A named IANA zone gives Bad Option: converting to it needs the time
 zone database, which the formats leave out.
 
 A format's message holds no markup: a format writes text. A wallet words an amount as it chooses:
 through `:currency`, or as `{$amount}`, its digits as written and its code. siros-cldr's `:currency`
 takes an `amount`, or a number with the `currency` option (`{$n :currency currency=EUR}`), whose
-code it reads in either case (schema `currency_code`), and MF2's options: `currencyDisplay`, `currencySign`, `useGrouping`, `fractionDigits` (`auto` gives the
+code it reads in either case (schema `currency_code`); a `currency` other than an amount's, or than
+the one a `:currency` value carries, gives Bad Option (spec/functions/number.md "`:currency`
+Operands"), and an equal one overrides nothing. It takes MF2's options: `currencyDisplay`, `currencySign`, `useGrouping`, `fractionDigits` (`auto` gives the
 currency's digits), `trailingZeroDisplay`, the digit sizes, `roundingPriority`, `roundingIncrement`
 (the currency's increment by default) and `roundingMode`. MF2's own function model is the prior art:
 default functions, and further ones an implementation adds.

@@ -11,13 +11,15 @@
 //!   `:<function>=<option>` for those its option `<option>` takes; one such value per option.
 //!   In the message, such an option is the value of that function's option alone. A value
 //!   `{:<schema>}` stands for the texts the schema reads; the frame holds the schema's fields of
-//!   the option's text after the options. One such value per option.
+//!   the option's text after the options. One such value per option. In the message, such an
+//!   option is the value of a format's option that takes the same schema's texts alone.
 //! - `optional.<name>`: an option a call may give, without a default, its values written as for
 //!   `option.<name>`. In the message, a call's option whose value is the variable of such an
 //!   option the call leaves out is left out too.
 //! - `field.<name>`: an option that gives the operand the field `<name>` of `of`, which the
 //!   operand lacks; the schema the setting names reads the option's text and gives the field.
-//!   A call that gives it on an operand that holds the field is refused (MF2's `:currency`
+//!   The operand's field is its own, else the one its value carries when the format inherits
+//!   the option; a call's option that gives another field is refused (MF2's `:currency`
 //!   `currency` option, spec/functions/number.md "`:currency` Operands").
 //! - `literal`: the options, space-separated, a call sets by a literal alone (MF2's date and
 //!   time options, spec/functions/datetime.md); a format's message sets them by its format's
@@ -31,11 +33,18 @@
 //!   fields again after them, and its checks apply. The message and the formats it applies read
 //!   the replaced fields.
 //! - `check`: `field: expression` lines over the frame, after the `let` lines. A check applies
-//!   to a frame that has the field, which must make the expression 1. A check of an option
-//!   refuses the option (Bad Option); any other refuses the operand (Bad Operand).
+//!   to a frame that has the field, which must make the expression 1.
 //! - `message` (required): the MessageFormat 2 message. Its variables are the schema's fields,
-//!   the options, the fields of the options' schemas and the `let` fields. A call without an operand, `{:date}`, applies a format
-//!   defined before to the same value.
+//!   the options, the fields of the options' schemas and the `let` fields. A call without an
+//!   operand, `{:date}`, applies a format defined before to the same value.
+//!
+//! A check that refuses a frame, the schema's after replaced fields or the section's, refuses
+//! an option (Bad Option) when options alone reach the fields it reads: its own field and its
+//! expression's, followed back through the `let` lines. An option reaches its own field, the
+//! fields of its schema, and the field a `field.` option gives an operand that lacks it. The
+//! refusal names the first such option in frame order. A check the operand's fields reach, and
+//! one nothing reaches, refuses the operand (Bad Operand). The load refuses a check that reads
+//! no field the frame is given, through the `let` lines, and refuses every value.
 //!
 //! A call's operand that is the value of an earlier call carries that call's options: the
 //! format takes those it inherits, its call's own over them. The section loads whole: the load
