@@ -106,14 +106,17 @@ All notable changes to this workspace. The format follows
   a rule fails to load (`SchemaError`). `ISO` is the source of `count`,
   `digits`, `decimal`, `currency`, `currency_code`, `amount`, `date`,
   `seconds_clock`, `clock`, `time`, `offset`, `rfc3339_offset`,
-  `offset_time` and `date_time`, with ISO 4217 List One (SIX's
+  `offset_time`, `date_time` and `time_zone`, with ISO 4217 List One (SIX's
   `list-one.xml`, published 2026-09-17, vendored and written into the table
   `iso4217` by the build script). `offset` reads `Z` and `+00:00` as offset
   0, and `-00:00` as an instant in UTC without a local offset (RFC 3339
   §4.3). RFC 3339's `date-time` and `full-time` take `t` for `T` and `z` for
   `Z`, with their seconds and offset (§5.6). `currency_code` reads a
   currency code in either case as List One writes it, through the
-  expression `key(table, text)`.
+  expression `key(table, text)`. `time_zone` reads MF2's `timeZone` values
+  `input`, `UTC` and `±hh:mm`. `Schemas::rules` loads a caller's `let` lines,
+  a line naming a field the schema reads replacing it in one block, and
+  `Rules::checked` its `check` lines; a check that fails is `Refused`.
   `source` reads the message resource syntax
   every configuration text uses.
 - `siros-i18n` resolves the wallet's texts. A `Context` holds the
@@ -130,16 +133,21 @@ All notable changes to this workspace. The format follows
   `[formats.<name>]` sections: a format defines `:<name>` as an MF2 message
   over the fields of its schema's values, the call's options and the fields
   its `let` computes, and a call without an operand applies an earlier format
-  to the same value. A section that names a table, schema, field, option or
+  to the same value. `default` names the schemas whose values take the format
+  where the wording names no function; `inherits` names the options a call
+  takes from its operand's value; an option value `{:schema}` reads the
+  option's text into fields; `check` lines refuse a value, with Bad Option
+  for an option's field and Bad Operand for any other. A section that names a table, schema, field, option or
   variable nothing defines fails to load (`LoadError::Format`,
   `LoadError::Variable`). A placeholder and a declaration that name no
   function take the default format of the argument's schema when the argument
   is a schema's value, else `:string`; a selector reads a variable a
   declaration annotates with a function (MF2's Missing Selector Annotation); a
   call whose operand the format's schema refuses fails
-  (`ResolveError::Operand`). A call's resolved value is its operand's value
-  and the options the call applies, and a later call applies them under its
-  own. An option's value is a literal or a variable's value: an argument's
+  (`ResolveError::Operand`), as does an argument value of a schema the format
+  does not read. A call's resolved value is its operand's value and the
+  options the call applies, and a later call applies those the format
+  inherits under its own. An option's value is a literal or a variable's value: an argument's
   text, a literal, or the operand text of a declared call. `u:dir` sets a
   placeholder's direction and isolates it, a call drops `u:id`, markup takes
   `u:id` alone, and the load refuses any other `u:` option. Names, identifiers,
@@ -175,15 +183,23 @@ All notable changes to this workspace. The format follows
 - `siros-cldr` writes a language's formats from CLDR's JSON release 49.0.0:
   its `[tables]`, its `[number]` section and the formats `currency`, `date`,
   `time`, `siros:offset` and `datetime` as MF2 messages. `:currency` takes an
-  amount, or a number with the `currency` option, and MF2's options. Currency
+  amount, or a number with the `currency` option in either case, and MF2's
+  options, and inherits each of them. Currency
   spacing is
   resolved into the `currency.symbol.tight` and `currency.narrow.tight`
   tables. `:date`, `:time` and `:datetime` take MF2's options, each set by a
   literal: `fields` and `length`, `precision` and `timeZoneStyle`, and
   `dateFields`, `dateLength`, `timePrecision` and `timeZoneStyle`. Each
   combination writes ICU4X 2.4's pattern for its field set. `:date` and
-  `:time` read a date and time, and `:datetime` reads a date as 00:00:00.
-  `{$v :time}` and `{$v :datetime}` write minutes.
+  `:time` read a date and time, and `:time` and `:datetime` read a date as
+  00:00:00. `{$v :time}` and `{$v :datetime}` write minutes. The override
+  options take a literal or a variable, and a later call inherits them alone:
+  `hour12` (`:time`, `:datetime`) writes ICU4X's `h12` or `h23` cycle, with
+  CLDR's flexible day periods (`dayPeriods.json`) where a pattern writes `B`;
+  `timeZone` (all three) moves a value with an offset to `UTC` or `±hh:mm`,
+  gives a value without one the zone, and keeps the value's offset for
+  `input`, which a value without an offset refuses (Bad Operand). A named
+  IANA zone gives Bad Option.
 - `siros-derive-internals`: the field rules `#[derive(Explain)]` and `#[derive(Message)]` share,
   which siros-explain-derive and siros-i18n-derive call through its `Derive` trait.
 - `siros-mdoc::stored` reads a stored mdoc: its items against the MSO's
