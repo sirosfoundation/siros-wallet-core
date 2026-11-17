@@ -213,6 +213,19 @@ pub async fn request_credential(
     // "sha256")` convention). Keys live in the app; the host answers
     // with the public JWK only. A host that cannot answer keeps the
     // bare header (the legacy shape).
+    //
+    // RESTORED 2026-11-17 (the #11 merge sweep's third instance —
+    // found via the conformance suite): the sweep also took the batch
+    // proof loop and, fatally for every issuance, the `answer_kid`
+    // threading. The header's jwk names the key the signing-key ask
+    // returned; the sign ask MUST name that same kid back — a host
+    // routes sign asks by kid (the mini host, the SDK adapters), so
+    // without the threading the host signs with its default key while
+    // the header claims another: the suite's issuer answers 401
+    // `invalid_proof: JWT signature validation failed` on every
+    // credential request (the v0.2.19 conformance HAR, both variants,
+    // all modules).
+    //
     // The batch size (OID4VCI §E.1): how many proofs this request carries —
     // `batch_size` from the issuer metadata, 1 when the issuer advertises none
     // (or ≤1). The suite's batch-credential-issuance module requires the
@@ -643,7 +656,7 @@ fn base64url(bytes: &[u8]) -> String {
 /// The public JWK as a proof header carries it: the public members
 /// only (no private material ever crosses the port boundary twice),
 /// the RFC 7638 thumbprint as the `kid` (no `key_ops` - the Go engine's
-/// verification — the SDK's proof-header shape.
+/// verification) — the SDK's proof-header shape.
 fn public_jwk_for_header(jwk: &Value) -> Value {
     let Some(object) = jwk.as_object() else {
         return jwk.clone();
@@ -665,7 +678,10 @@ fn public_jwk_for_header(jwk: &Value) -> Value {
         // wallet-generated proofs carry the bare JWK + kid, and `key_ops:
         // ["verify"]` on a key that is SIGNING is semantically contradictory
         // (a strict issuer rejects the proof - found driving the GDC
-        // issuance: the credential endpoint answered 400).
+        // issuance: the credential endpoint answered 400). The #11 merge
+        // sweep restored the pre-drive `key_ops` insert with its conflict
+        // resolution (the branch predated 1b78321); removed again
+        // 2026-11-17 with the rest of the sweep's casualties here.
     }
     jwk
 }
