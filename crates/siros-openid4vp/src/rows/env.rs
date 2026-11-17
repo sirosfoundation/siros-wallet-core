@@ -81,6 +81,13 @@ pub enum ClaimText {
     },
 }
 
+/// siros-syntax's `ISO` schema of a claim's number.
+const DECIMAL: &str = "decimal";
+/// siros-syntax's `ISO` schema of a claim's date.
+const DATE: &str = "date";
+/// siros-syntax's `ISO` schema of a claim's date and time.
+const DATE_TIME: &str = "date_time";
+
 impl ClaimText {
     /// The number `literal` writes, of the schema `decimal` of `schemas`.
     ///
@@ -89,7 +96,7 @@ impl ClaimText {
     /// [`ValueError`]: `schemas` define no `decimal`, or it refuses `literal`.
     pub fn number(schemas: &Schemas, literal: &str) -> Result<Self, ValueError> {
         Ok(Self::Number {
-            value: value(schemas, "decimal", literal)?,
+            value: value(schemas, DECIMAL, literal)?,
         })
     }
 
@@ -100,7 +107,7 @@ impl ClaimText {
     /// [`ValueError`]: `schemas` define no `date`, or it refuses `literal`.
     pub fn date(schemas: &Schemas, literal: &str) -> Result<Self, ValueError> {
         Ok(Self::Date {
-            value: value(schemas, "date", literal)?,
+            value: value(schemas, DATE, literal)?,
         })
     }
 
@@ -111,7 +118,7 @@ impl ClaimText {
     /// [`ValueError`]: `schemas` define no `date_time`, or it refuses `literal`.
     pub fn date_time(schemas: &Schemas, literal: &str) -> Result<Self, ValueError> {
         Ok(Self::DateTime {
-            value: value(schemas, "date_time", literal)?,
+            value: value(schemas, DATE_TIME, literal)?,
         })
     }
 }

@@ -180,7 +180,7 @@ fn the_matcher_reads_the_wallets_registration_and_shows_an_ad_hoc_entry_as_the_w
     let wallet_context = loaded(own, converted.clone());
 
     // The matcher reads the JWT unverified and converts it in the registration's context.
-    let mut registration = registered(Language::English, &env);
+    let registration = registered(Language::English, &env);
     let matcher_context = registration
         .context(&request)
         .expect("the matcher's context");
@@ -218,7 +218,7 @@ fn a_label_with_no_visible_character_refuses_its_entry_and_the_display_emits() {
     let credential = card.credential().expect("a credential");
     let wallet = Wallet::new(vec![credential.clone()]).expect("a wallet");
     let env = english();
-    let mut registration = registered(Language::English, &env);
+    let registration = registered(Language::English, &env);
     let base = registration
         .context(&request)
         .expect("the matcher's context");

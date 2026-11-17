@@ -768,6 +768,7 @@
         "siros-openid4vp",
         "siros-qes",
         "siros-i18n",
+        "siros-i18n-formats",
         "siros-explain",
         "siros-explain-derive",
         "siros-syntax",
@@ -782,6 +783,16 @@
         "siros-explain-derive",
         "siros-syntax",
         "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-i18n-formats",
+      "names": [
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
         "siros-derive-internals"
       ]
     },

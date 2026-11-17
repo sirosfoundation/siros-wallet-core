@@ -181,6 +181,11 @@ impl Base {
     pub const fn context(&self) -> &Context {
         &self.context
     }
+
+    /// The context, which a request's transaction sources load into.
+    pub(crate) fn into_context(self) -> Context {
+        self.context
+    }
 }
 
 /// Bases are equal when their entries are: each loads its context from them over the build's

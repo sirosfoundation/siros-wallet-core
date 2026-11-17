@@ -12,19 +12,19 @@ publish = false
 
 [features]
 # The registration writer, which the wallet links.
-register = []
+register = ["dep:rustc-hash"]
 
 [dependencies]
 siros-openid4vp = { workspace = true, features = ["match"] }
 siros-explain = { workspace = true }
 # General_Category, which a field's cut reads; siros-openid4vp links the same data.
 icu_properties = { workspace = true }
-# The matcher's context. The build that links the matcher picks the format functions.
+# The matcher's context. The build that links the matcher gives its formatters and schemas.
 siros-i18n = { workspace = true }
 siros-syntax = { workspace = true }
 thiserror = { workspace = true }
-# The transaction sources already loaded: the writer and the reader load a byte-equal source once.
-rustc-hash = { workspace = true }
+# The transaction sources the writer loaded: it loads a byte-equal source once.
+rustc-hash = { workspace = true, optional = true }
 
 [dev-dependencies]
 siros-credman = { path = ".", features = ["register"] }

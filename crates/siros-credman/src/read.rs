@@ -5,7 +5,6 @@
 use std::io::{self, Read, Seek, SeekFrom};
 use std::marker::PhantomData;
 
-use rustc_hash::FxHashSet;
 use siros_explain::Explain;
 use siros_i18n::{Bidi, Builder, Context, LocaleTag};
 use siros_openid4vp::ids::TransactionType;
@@ -689,37 +688,39 @@ impl<R: Read + Seek> Registration<R> {
             .transpose()
     }
 
-    /// The matcher's context for `request`: a clone of [`Base::context`] that loads the source of
-    /// each registered type the request's `transaction_data` names, ascending by type, a source
-    /// byte-equal to one it loaded once. It reads no other entry. A type the registration does
-    /// not register loads nothing: its profile converts the metadata the request carries.
+    /// The matcher's context for `request`: [`Base::context`] with the source of each registered
+    /// type the request's `transaction_data` names loaded, ascending by type, a source byte-equal
+    /// to one it loaded once. It reads no other entry, and it takes the registration: the matcher
+    /// opens one per request. A type the registration does not register loads nothing: its
+    /// profile converts the metadata the request carries.
     ///
     /// # Errors
     ///
     /// [`ReadError::Context`] for a source the context refuses, [`Malformed::Text`] for a source
     /// that is no UTF-8 text, and the reader's failure.
-    pub fn context(&mut self, request: &Request<'_>) -> Result<Context, ReadError> {
+    pub fn context(mut self, request: &Request<'_>) -> Result<Context, ReadError> {
         let mut kinds: Vec<&TransactionType<'static>> =
             request.entries().iter().map(Entry::kind).collect();
         kinds.sort_unstable();
         kinds.dedup();
-        let mut context = self.base.context().clone();
-        let mut loaded: FxHashSet<String> = FxHashSet::default();
+        let mut sources: Vec<(&TransactionType<'static>, String)> = Vec::with_capacity(kinds.len());
         for kind in kinds {
             let Some(source) = self.transaction(kind)? else {
                 continue;
             };
             // Types whose metadata is one object convert to one source, which words its ids once.
-            if loaded.contains(&source) {
-                continue;
+            if sources.iter().all(|(_, loaded)| *loaded != source) {
+                sources.push((kind, source));
             }
+        }
+        let mut context = self.base.into_context();
+        for (kind, source) in sources {
             context = context
                 .module(&source)
                 .map_err(|cause| ContextError::Transaction {
                     kind: kind.clone(),
                     cause,
                 })?;
-            loaded.extend([source]);
         }
         Ok(context)
     }

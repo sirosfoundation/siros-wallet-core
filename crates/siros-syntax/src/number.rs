@@ -2,6 +2,8 @@
 
 use std::cmp::Ordering;
 use std::fmt;
+use std::num::NonZeroU128;
+use std::ops::Rem;
 
 /// A number a text holds: its sign, its integer digits without leading zeros, and its fraction
 /// digits as written. Zero has no sign.
@@ -95,15 +97,15 @@ impl<'a> Number<'a> {
 
     /// The remainder of an integer of any length by `divisor`, from 0 to below its size.
     fn remainder(&self, divisor: i64) -> Option<i64> {
-        let size = u128::from(divisor.unsigned_abs());
-        if size == 0 || !self.fraction.is_empty() {
+        let size = NonZeroU128::new(u128::from(divisor.unsigned_abs()))?;
+        if !self.fraction.is_empty() {
             return None;
         }
         let rest = self.integer.bytes().fold(0u128, |rest, digit| {
-            (rest * 10 + u128::from(digit.wrapping_sub(b'0'))) % size
+            (rest * 10 + u128::from(digit.wrapping_sub(b'0'))).rem(size)
         });
         let rest = if self.negative && rest != 0 {
-            size - rest
+            size.get() - rest
         } else {
             rest
         };

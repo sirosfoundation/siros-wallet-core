@@ -2,7 +2,8 @@
 
 use std::cmp::Ordering;
 use std::iter::repeat_n;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
+use std::ops::{Div, Rem};
 
 use crate::digit::{Digit, Numerals};
 
@@ -210,13 +211,14 @@ impl Fixed {
             .any(|&digit| digit != Digit::Zero);
         let below = more || first != Digit::Zero;
         self.digits.resize(keep, Digit::Zero);
-        let size = u64::from(increment.get());
+        let divisor = NonZeroU64::from(increment);
+        let size = divisor.get();
         let mut remainder = 0u64;
         if size > 1 {
             for digit in &mut self.digits {
                 let value = remainder * 10 + u64::from(digit.value());
-                *digit = Digit::last(value / size);
-                remainder = value % size;
+                *digit = Digit::last(value.div(divisor));
+                remainder = value.rem(divisor);
             }
         }
         let twice = remainder * 2;

@@ -545,7 +545,7 @@ fn sources_that_do_not_load_are_refused() {
     let text = request_naming(&["t1"]);
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("request");
-    let mut registration = Registration::open(Cursor::new(laid_out(&records, &[])), builder())
+    let registration = Registration::open(Cursor::new(laid_out(&records, &[])), builder())
         .expect("the base loads");
     assert!(
         matches!(

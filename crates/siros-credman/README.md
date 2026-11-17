@@ -153,9 +153,9 @@ in their order into one context under the bidi choice, built by the matcher's bu
 ([`Base::load`]). The registration holds no formatter or schema: the matcher's build gives the
 wallet's.
 [`Registration::context`] reads the source of each registered type a request's `transaction_data`
-names, and no other entry, and loads each into a clone of that context, ascending by type. It
-loads a source byte-equal to one it loaded once: types whose metadata is one object convert to one
-source.
+names, and no other entry, and loads each into that context, ascending by type. It takes the
+registration: the matcher opens one per request. It loads a source byte-equal to one it loaded
+once: types whose metadata is one object convert to one source.
 
 ### Writing
 

@@ -223,7 +223,7 @@ fn the_matcher_emits_the_wallets_display() {
         let wallet_context =
             render::loaded(bidi, Language::English.sources()).expect("the wallet's context");
         for case in cases() {
-            let mut registration = registered(english(), bidi);
+            let registration = registered(english(), bidi);
             let env = env_of(&registration);
             let matcher = case.emitted(
                 |request| {
@@ -271,7 +271,7 @@ fn a_choice_that_does_not_emit_fails_the_emission() {
         })
         .collect();
     let [_, _, optional] = cases();
-    let mut registration = registered(without_none, Bidi::None);
+    let registration = registered(without_none, Bidi::None);
     let env = env_of(&registration);
     let emitting = optional.emitted(
         |request| {
