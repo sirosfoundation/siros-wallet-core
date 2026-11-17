@@ -49,14 +49,35 @@ const CURRENCY: [(&str, &str); 12] = [
     ("{42 :currency currency=JPY}", "¥42"),
     ("{42 :currency currency=JPY fractionDigits=auto}", "¥42"),
     ("{42.567 :currency currency=EUR fractionDigits=0}", "€43"),
-    ("{42 :currency currency=EUR trailingZeroDisplay=stripIfInteger}", "€42"),
-    ("{42.5 :currency currency=EUR trailingZeroDisplay=stripIfInteger}", "€42.50"),
-    ("{1234.5 :currency currency=USD useGrouping=never}", "$1234.50"),
-    ("{-5 :currency currency=USD currencySign=accounting}", "($5.00)"),
+    (
+        "{42 :currency currency=EUR trailingZeroDisplay=stripIfInteger}",
+        "€42",
+    ),
+    (
+        "{42.5 :currency currency=EUR trailingZeroDisplay=stripIfInteger}",
+        "€42.50",
+    ),
+    (
+        "{1234.5 :currency currency=USD useGrouping=never}",
+        "$1234.50",
+    ),
+    (
+        "{-5 :currency currency=USD currencySign=accounting}",
+        "($5.00)",
+    ),
     ("{1.239 :currency currency=USD roundingMode=floor}", "$1.23"),
-    ("{5 :currency currency=USD minimumIntegerDigits=3}", "$005.00"),
-    ("{1234 :currency currency=USD maximumSignificantDigits=2}", "$1,200"),
-    (".local $n = {42 :number} {{{$n :currency currency=EUR}}}", "€42.00"),
+    (
+        "{5 :currency currency=USD minimumIntegerDigits=3}",
+        "$005.00",
+    ),
+    (
+        "{1234 :currency currency=USD maximumSignificantDigits=2}",
+        "$1,200",
+    ),
+    (
+        ".local $n = {42 :number} {{{$n :currency currency=EUR}}}",
+        "€42.00",
+    ),
 ];
 
 #[test]

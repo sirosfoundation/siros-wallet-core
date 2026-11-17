@@ -1,10 +1,10 @@
 //! Decision 19 over an mdoc's dates: `full-date` (tag 1004) and `tdate` (tag 0) elements reach a
 //! card through `ClaimText::Date` and `ClaimText::DateTime`, which the test app's wording formats
 //! with `:date` and `:datetime`, in the wallet and in the matcher alike; a wallet's own statement
-//! formats them at another length. The expected texts are the test app's CLDR
-//! patterns in its `[formats.date]`, applied by hand: en's `MMM d, y`, `MMMM d, y`, `h:mm:ss a`
-//! and `h:mm:ss a z`, de's `dd.MM.y`, `d. MMMM y`, `HH:mm:ss` and `HH:mm:ss z`, with each
-//! language's date-time glue.
+//! formats them at the long length, the time to the second with its offset. The expected texts
+//! are CLDR 49's patterns, applied by hand: en's `MMM d, y`, `MMMM d, y`, `h:mm a` and
+//! `h:mm:ss a`, de's `dd.MM.y`, `d. MMMM y`, `HH:mm` and `HH:mm:ss`, each language's
+//! `atTime` glue and `appendItems` `{0} {1}`, and the offset's `gmtFormat` `GMT{0}`.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -37,12 +37,13 @@ enum Dated {
     Moment { value: Value },
 }
 
-/// The wallet's wording of [`Dated`] in `language`: both at the long length.
+/// The wallet's wording of [`Dated`] in `language`: both at the long length, the instant to the
+/// second with its short offset.
 fn dated_wording(language: Language) -> String {
     format!(
         "@locale {}\n@dir ltr\n---\n\n[integration.dated]\n\
          day = {{$value :date length=long}}\n\
-         moment = {{$value :datetime length=long}}\n",
+         moment = {{$value :datetime dateLength=long timePrecision=second timeZoneStyle=short}}\n",
         language.tag()
     )
 }
@@ -161,7 +162,7 @@ fn an_mdocs_dates_show_formatted_in_the_wallet_and_in_the_matcher() {
             Language::English,
             [
                 "Aug 17, 1961",
-                "Sep 2, 2026, 10:15:30\u{202f}AM",
+                "Sep 2, 2026, 10:15\u{202f}AM",
                 "Aug 9, 2018",
             ],
             [
@@ -171,7 +172,7 @@ fn an_mdocs_dates_show_formatted_in_the_wallet_and_in_the_matcher() {
         ),
         (
             Language::German,
-            ["17.08.1961", "02.09.2026, 10:15:30", "09.08.2018"],
+            ["17.08.1961", "02.09.2026, 10:15", "09.08.2018"],
             ["17. August 1961", "2. September 2026 um 10:15:30 GMT+0"],
         ),
     ];

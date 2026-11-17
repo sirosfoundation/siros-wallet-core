@@ -18,7 +18,7 @@ value = {$d}
 input = .input {$d} {{{$d}}}
 text = {$t :date length=short}
 literal = {|2026-11-13| :date length=long}
-part = {$both :date length=full}
+part = {$both :date fields=year-month-day-weekday length=long}
 both = {$both}";
 
 fn resolve(context: &Context, id: &'static str, n: u32) -> Result<String, ResolveError> {
@@ -48,7 +48,7 @@ fn a_value_takes_its_schemas_formats_and_any_other_argument_is_its_text() {
         ("text", 0, "11/13/26"),
         ("literal", 0, "November 13, 2026"),
         ("part", 0, "Friday, November 13, 2026"),
-        ("both", 0, "Nov 13, 2026, 9:05:00\u{202f}AM"),
+        ("both", 0, "Nov 13, 2026, 9:05\u{202f}AM"),
     ];
     for (id, n, text) in resolved {
         assert_eq!(

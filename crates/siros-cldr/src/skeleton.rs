@@ -400,6 +400,7 @@ const TEXT_VS_NUMERIC: u32 = 100;
 const SUBSTANTIAL: u32 = 1000;
 const SKELETON_EXTRA: u32 = 10_000;
 const REQUESTED_MISSING: u32 = 100_000;
+const GLUE: u32 = 10;
 
 /// A pattern of `availableFormats`, and whether its skeleton has plural variants.
 #[derive(Debug, Clone)]
@@ -473,36 +474,33 @@ fn closest<'a>(
     best
 }
 
-/// The pattern for `fields` (`create_best_pattern_for_fields` over fields of the date alone or
-/// of the time alone, through `get_best_available_format_pattern`): the closest skeleton's
-/// pattern, each field of a requested kind at the requested width where both write text or
-/// both write digits; a single field the closest skeleton writes poorly, alone.
-pub(crate) fn choose(skeletons: &[(Skeleton, Entry)], fields: &[Field]) -> Chosen {
+/// How the closest skeleton matches the requested fields (`BestSkeleton`).
+enum Best {
+    /// Each requested field, and no other.
+    All(Chosen),
+    /// A field missing or one more.
+    Partial(Chosen),
+    /// No requested field.
+    None,
+}
+
+/// The closest skeleton's pattern for `fields` (`get_best_available_format_pattern`), each field
+/// of a requested kind at the requested width where both write text or both write digits; a
+/// single field the closest skeleton writes poorly, alone.
+fn best(skeletons: &[(Skeleton, Entry)], fields: &[Field]) -> Best {
     let found = closest(skeletons, fields);
     let least = found.map_or(u32::MAX, |(_, distance, _)| distance);
     if let [field] = fields
         && least >= TEXT_VS_NUMERIC
     {
-        return Chosen {
+        return Best::All(Chosen {
             items: vec![Item::Field(*field)],
             distance: least,
             plural: false,
-        };
+        });
     }
     let Some((entry, distance, _)) = found.filter(|(_, _, missing)| *missing < fields.len()) else {
-        // No skeleton holds a requested field: the fields, a space between each.
-        let mut items = Vec::new();
-        for field in fields {
-            if !items.is_empty() {
-                items.push(Item::Text(" ".to_owned()));
-            }
-            items.push(Item::Field(*field));
-        }
-        return Chosen {
-            items,
-            distance: u32::MAX,
-            plural: false,
-        };
+        return Best::None;
     };
     let mut items = entry.items.clone();
     if distance != 0 {
@@ -523,10 +521,129 @@ pub(crate) fn choose(skeletons: &[(Skeleton, Entry)], fields: &[Field]) -> Chose
             }
         }
     }
-    Chosen {
+    let chosen = Chosen {
         items,
         distance,
         plural: entry.plural,
+    };
+    if distance >= SKELETON_EXTRA {
+        Best::Partial(chosen)
+    } else {
+        Best::All(chosen)
+    }
+}
+
+/// ICU4X's last resort for `fields`: the fields, a space between each.
+fn spaced(fields: &[Field]) -> Chosen {
+    let mut items = Vec::new();
+    for field in fields {
+        if !items.is_empty() {
+            items.push(Item::Text(" ".to_owned()));
+        }
+        items.push(Item::Field(*field));
+    }
+    Chosen {
+        items,
+        distance: u32::MAX,
+        plural: false,
+    }
+}
+
+/// The pattern for `fields` of the date alone or of the time alone
+/// (`create_best_pattern_for_fields`, and the last resort of `match_fields` in
+/// `semantic_skeletons.rs`).
+pub(crate) fn choose(skeletons: &[(Skeleton, Entry)], fields: &[Field]) -> Chosen {
+    match best(skeletons, fields) {
+        Best::All(chosen) | Best::Partial(chosen) => chosen,
+        Best::None => spaced(fields),
+    }
+}
+
+/// A part of a pattern that joins a date and a time: text, or the slot of either.
+pub(crate) enum Joint {
+    Text(String),
+    Date,
+    Time,
+}
+
+/// The `dateTimeFormats-atTime` patterns of the four lengths, which join a date and a time.
+pub(crate) struct Glue {
+    pub(crate) full: Vec<Joint>,
+    pub(crate) long: Vec<Joint>,
+    pub(crate) medium: Vec<Joint>,
+    pub(crate) short: Vec<Joint>,
+}
+
+/// Whether a field is of the date (`group_fields_by_type`); a weekday is.
+fn dated(field: &Field) -> bool {
+    field.symbol.kind() <= Symbol::Weekday.kind()
+}
+
+/// The pattern for `fields` of the date and the time (`create_best_pattern_for_fields`): the
+/// closest skeleton's when it holds each field and no other, else the date's and the time's
+/// patterns joined by the `glue` of the length the month and the weekday give (TR35 Part 4,
+/// "Matching Skeletons").
+pub(crate) fn choose_joined(
+    skeletons: &[(Skeleton, Entry)],
+    fields: &[Field],
+    glue: &Glue,
+) -> Chosen {
+    let first = best(skeletons, fields);
+    let first = match first {
+        Best::All(chosen) => return chosen,
+        Best::Partial(chosen) => Some(chosen),
+        Best::None => None,
+    };
+    let (date, time): (Vec<Field>, Vec<Field>) = fields.iter().partition(|field| dated(field));
+    if date.is_empty() || time.is_empty() {
+        return first.unwrap_or_else(|| spaced(fields));
+    }
+    let part = |fields: &[Field]| match best(skeletons, fields) {
+        Best::All(chosen) | Best::Partial(chosen) => Some(chosen),
+        Best::None => None,
+    };
+    let (date, time) = (part(&date), part(&time));
+    let distance_of =
+        |chosen: &Option<Chosen>| chosen.as_ref().map_or(REQUESTED_MISSING, |c| c.distance);
+    let distance = distance_of(&date)
+        .saturating_add(distance_of(&time))
+        .saturating_add(GLUE);
+    let plural = date.as_ref().is_some_and(|date| date.plural);
+    let items = match (date, time) {
+        (Some(date), Some(time)) => {
+            let joint = match fields
+                .iter()
+                .find(|field| field.symbol.kind() == Symbol::Month.kind())
+            {
+                Some(month)
+                    if month.width == 4
+                        && fields
+                            .iter()
+                            .any(|f| f.symbol.kind() == Symbol::Weekday.kind()) =>
+                {
+                    &glue.full
+                }
+                Some(month) if month.width == 4 => &glue.long,
+                Some(month) if month.width == 3 => &glue.medium,
+                Some(_) | None => &glue.short,
+            };
+            let mut items = Vec::new();
+            for part in joint {
+                match part {
+                    Joint::Text(text) => push_text(&mut items, text),
+                    Joint::Date => items.extend(date.items.iter().cloned()),
+                    Joint::Time => items.extend(time.items.iter().cloned()),
+                }
+            }
+            items
+        }
+        (None, Some(only)) | (Some(only), None) => only.items,
+        (None, None) => return spaced(fields),
+    };
+    Chosen {
+        items,
+        distance,
+        plural,
     }
 }
 

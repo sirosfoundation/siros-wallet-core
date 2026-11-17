@@ -767,31 +767,51 @@ message =
 [formats.date]
 of = date
 default = yes
-option.length = medium short long full
+option.fields = year-month-day weekday day-weekday month-day month-day-weekday year-month-day-weekday
+option.length = medium short long
+reads = date_time
+literal = fields length
 let =
   years = if(year < 1000, 'era', if(year >= 1950 and year < 2050, 'two', 'full'))
+  weekday_wide = days.wide[weekday]
+  weekday_abbreviated = days.abbreviated[weekday]
+  month_wide = months.wide[month]
   month_abbreviated = months.abbreviated[month]
   era_name = eras[era]
   year2 = era_year % 100
-  month_wide = months.wide[month]
-  weekday_wide = days.wide[weekday]
 message =
+  .input {$fields :string}
   .input {$length :string}
   .input {$years :string}
   .local $d = {$day :number}
-  .local $y = {$era_year :number useGrouping=never}
   .local $M = {$month :number}
+  .local $y = {$era_year :number useGrouping=never}
   .local $yy = {$year2 :number minimumIntegerDigits=2}
-  .match $length $years
-  short era {{{$d}/{$M}/{$y} {$era_name}}}
-  short two {{{$d}/{$M}/{$yy}}}
-  short * {{{$d}/{$M}/{$y}}}
-  long era {{{$d} de {$month_wide} de {$y} {$era_name}}}
-  long * {{{$d} de {$month_wide} de {$y}}}
-  full era {{{$weekday_wide}, {$d} de {$month_wide} de {$y} {$era_name}}}
-  full * {{{$weekday_wide}, {$d} de {$month_wide} de {$y}}}
-  * era {{{$d} {$month_abbreviated} {$y} {$era_name}}}
-  * * {{{$d} {$month_abbreviated} {$y}}}
+  .match $fields $length $years
+  weekday long * {{{$weekday_wide}}}
+  weekday * * {{{$weekday_abbreviated}}}
+  day-weekday long * {{{$weekday_wide} {$d}}}
+  day-weekday * * {{{$weekday_abbreviated} {$d}}}
+  month-day short * {{{$d}/{$M}}}
+  month-day long * {{{$d} de {$month_wide}}}
+  month-day * * {{{$d} {$month_abbreviated}}}
+  month-day-weekday short * {{{$weekday_abbreviated}, {$d}/{$M}}}
+  month-day-weekday long * {{{$weekday_wide}, {$d} de {$month_wide}}}
+  month-day-weekday * * {{{$weekday_abbreviated}, {$d} {$month_abbreviated}}}
+  year-month-day-weekday short era {{{$weekday_abbreviated}, {$d}/{$M}/{$y} {$era_name}}}
+  year-month-day-weekday short two {{{$weekday_abbreviated}, {$d}/{$M}/{$yy}}}
+  year-month-day-weekday short * {{{$weekday_abbreviated}, {$d}/{$M}/{$y}}}
+  year-month-day-weekday long era {{{$weekday_wide}, {$d} de {$month_wide} de {$y} {$era_name}}}
+  year-month-day-weekday long * {{{$weekday_wide}, {$d} de {$month_wide} de {$y}}}
+  year-month-day-weekday * era {{{$weekday_abbreviated}, {$d} {$month_abbreviated} {$y} {$era_name}}}
+  year-month-day-weekday * * {{{$weekday_abbreviated}, {$d} {$month_abbreviated} {$y}}}
+  * short era {{{$d}/{$M}/{$y} {$era_name}}}
+  * short two {{{$d}/{$M}/{$yy}}}
+  * short * {{{$d}/{$M}/{$y}}}
+  * long era {{{$d} de {$month_wide} de {$y} {$era_name}}}
+  * long * {{{$d} de {$month_wide} de {$y}}}
+  * * era {{{$d} {$month_abbreviated} {$y} {$era_name}}}
+  * * * {{{$d} {$month_abbreviated} {$y}}}
 
 [formats.siros\:offset]
 of = offset
@@ -817,29 +837,95 @@ message =
 [formats.time]
 of = offset_time
 default = yes
-option.length = medium short long full
+option.precision = minute hour second
+reads = date_time
+optional.timeZoneStyle = long short
+literal = precision timeZoneStyle
 let =
-  zoned = if(offset?, 'yes', 'no')
+  zone_style = timeZoneStyle else 'none'
   seconds = second else 0
 message =
-  .input {$length :string}
-  .input {$zoned :string}
+  .input {$precision :string}
+  .input {$zone_style :string}
   .local $HH = {$hour :number minimumIntegerDigits=2}
   .local $mm = {$minute :number minimumIntegerDigits=2}
   .local $ss = {$seconds :number maximumFractionDigits=0 roundingMode=trunc minimumIntegerDigits=2}
-  .match $length $zoned
-  short * {{{$HH}:{$mm}}}
-  long yes {{{$HH}:{$mm}:{$ss} {:siros:offset}}}
-  full yes {{{$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
-  * * {{{$HH}:{$mm}:{$ss}}}
+  .match $precision $zone_style
+  hour long {{{$HH} {:siros:offset width=long}}}
+  hour short {{{$HH} {:siros:offset}}}
+  hour * {{{$HH}}}
+  second long {{{$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  second short {{{$HH}:{$mm}:{$ss} {:siros:offset}}}
+  second * {{{$HH}:{$mm}:{$ss}}}
+  * long {{{$HH}:{$mm} {:siros:offset width=long}}}
+  * short {{{$HH}:{$mm} {:siros:offset}}}
+  * * {{{$HH}:{$mm}}}
 
 [formats.datetime]
 of = date_time
 default = yes
-option.length = medium short long full
+option.dateFields = year-month-day weekday day-weekday month-day month-day-weekday year-month-day-weekday
+option.dateLength = medium short long
+option.timePrecision = minute hour second
+reads = date
+optional.timeZoneStyle = long short
+literal = dateFields dateLength timePrecision timeZoneStyle
+let =
+  zone_style = timeZoneStyle else 'none'
+  clock_hour = hour else 0
+  clock_minute = minute else 0
+  seconds = second else 0
+  weekday_wide = days.wide[weekday]
+  clock_hour12 = (clock_hour + 11) % 12 + 1
+  clock_period = clock_hour >= 12
+  period_name = periods[clock_period]
+  weekday_abbreviated = days.abbreviated[weekday]
 message =
-  .input {$length :string}
-  .match $length
-  long {{{:date length=$length} a las {:time length=$length}}}
-  full {{{:date length=$length} a las {:time length=$length}}}
-  * {{{:date length=$length}, {:time length=$length}}}
+  .input {$dateFields :string}
+  .input {$dateLength :string}
+  .input {$timePrecision :string}
+  .input {$zone_style :string}
+  .local $HH = {$clock_hour :number minimumIntegerDigits=2}
+  .local $mm = {$clock_minute :number minimumIntegerDigits=2}
+  .local $ss = {$seconds :number maximumFractionDigits=0 roundingMode=trunc minimumIntegerDigits=2}
+  .local $h = {$clock_hour12 :number}
+  .local $H = {$clock_hour :number}
+  .local $m = {$clock_minute :number}
+  .local $s = {$seconds :number maximumFractionDigits=0 roundingMode=trunc}
+  .match $dateFields $dateLength $timePrecision $zone_style
+  weekday long hour long {{{:date fields=$dateFields length=$dateLength} a las {$HH} {:siros:offset width=long}}}
+  weekday long hour short {{{:date fields=$dateFields length=$dateLength} a las {$HH} {:siros:offset}}}
+  weekday long hour * {{{$weekday_wide} {$h} {$period_name}}}
+  weekday long second long {{{:date fields=$dateFields length=$dateLength} a las {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  weekday long second short {{{:date fields=$dateFields length=$dateLength} a las {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  weekday long second * {{{$weekday_wide}, {$H}:{$m}:{$s}}}
+  weekday long * long {{{:date fields=$dateFields length=$dateLength} a las {$HH}:{$mm} {:siros:offset width=long}}}
+  weekday long * short {{{:date fields=$dateFields length=$dateLength} a las {$HH}:{$mm} {:siros:offset}}}
+  weekday long * * {{{$weekday_wide}, {$H}:{$m}}}
+  weekday * hour long {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset width=long}}}
+  weekday * hour short {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset}}}
+  weekday * hour * {{{$weekday_abbreviated} {$h} {$period_name}}}
+  weekday * second long {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  weekday * second short {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  weekday * second * {{{$weekday_abbreviated}, {$H}:{$mm}:{$ss}}}
+  weekday * * long {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset width=long}}}
+  weekday * * short {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset}}}
+  weekday * * * {{{$weekday_abbreviated}, {$H}:{$mm}}}
+  * long hour long {{{:date fields=$dateFields length=$dateLength} a las {$HH} {:siros:offset width=long}}}
+  * long hour short {{{:date fields=$dateFields length=$dateLength} a las {$HH} {:siros:offset}}}
+  * long hour * {{{:date fields=$dateFields length=$dateLength} a las {$HH}}}
+  * long second long {{{:date fields=$dateFields length=$dateLength} a las {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  * long second short {{{:date fields=$dateFields length=$dateLength} a las {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  * long second * {{{:date fields=$dateFields length=$dateLength} a las {$HH}:{$mm}:{$ss}}}
+  * long * long {{{:date fields=$dateFields length=$dateLength} a las {$HH}:{$mm} {:siros:offset width=long}}}
+  * long * short {{{:date fields=$dateFields length=$dateLength} a las {$HH}:{$mm} {:siros:offset}}}
+  * long * * {{{:date fields=$dateFields length=$dateLength} a las {$HH}:{$mm}}}
+  * * hour long {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset width=long}}}
+  * * hour short {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset}}}
+  * * hour * {{{:date fields=$dateFields length=$dateLength}, {$HH}}}
+  * * second long {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  * * second short {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  * * second * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss}}}
+  * * * long {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset width=long}}}
+  * * * short {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset}}}
+  * * * * {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}}}

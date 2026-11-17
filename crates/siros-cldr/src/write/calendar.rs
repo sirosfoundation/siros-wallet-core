@@ -1,29 +1,39 @@
-//! The calendar's names and the formats `date`, `siros:offset`, `time` and `datetime`, their
-//! patterns chosen as ICU4X 2.4's data generator chooses them (icu_provider_source 2.4.0,
-//! `datetime/semantic_skeletons.rs`):
+//! The calendar's names and the formats `date`, `siros:offset`, `time` and `datetime`: MF2's
+//! `:date`, `:time` and `:datetime` (spec/functions/datetime.md), their patterns chosen as
+//! ICU4X 2.4's data generator chooses them for the semantic field sets (icu_provider_source
+//! 2.4.0, `datetime/semantic_skeletons.rs`; icu_datetime 2.4.0, `raw/neo.rs`):
 //!
-//! - a date is the field set `YMD` at its length, and `YMDE` long at `full`; its fields take the
-//!   widths of the Gregorian `dateSkeletons` of the length, and the Gregorian `availableFormats`
-//!   give the pattern. A date has three patterns: the year as the length writes it, the full
-//!   year, and the full year with its era (`make_packed_skeleton_data`); a year from 1950 to 2049
-//!   takes the first, a year before 1000 the third, every other year the second
-//!   (icu_datetime 2.4.0, `raw/neo.rs`, `resolve_date_variant`, and icu_calendar's Gregorian
-//!   year ambiguity).
-//! - a time is the hour, with minutes at `short` and with seconds at the other lengths, from
-//!   the generic calendar's `availableFormats`, its hour cycle that of the generic
-//!   `timeSkeletons` (`gen_time_components`, `preferred_hour_cycle`). A time with an offset
-//!   joins the offset at `long` and `full` by the Gregorian `appendItems` `Timezone` pattern.
+//! - a date is the field set its `fields` name, at its `length`: `weekday` `E`, `day-weekday`
+//!   `DE`, `month-day` `MD`, `month-day-weekday` `MDE`, `year-month-day` `YMD`,
+//!   `year-month-day-weekday` `YMDE`. The year, the month and the day take the widths of the
+//!   Gregorian `dateSkeletons` of the length; without a year the month is wide at `long` and
+//!   abbreviated at `medium`, and the day numeric at both; the weekday is wide at `long` and
+//!   abbreviated at the other lengths (`gen_date_components`). The Gregorian `availableFormats`
+//!   give the pattern. A field set with a year has three patterns: the year as the length
+//!   writes it, the full year, and the full year with its era (`make_packed_skeleton_data`); a
+//!   year from 1950 to 2049 takes the first, a year before 1000 the third, every other year the
+//!   second (`resolve_date_variant`, and icu_calendar's Gregorian year ambiguity).
+//! - a time is the hour, with minutes at `precision=minute` and with minutes and seconds at
+//!   `precision=second`, from the generic calendar's `availableFormats`, its hour cycle that of
+//!   the generic `timeSkeletons` (`gen_time_components`, `preferred_hour_cycle`). A
+//!   `timeZoneStyle` joins the offset, `long` or `short`, by the Gregorian `appendItems`
+//!   `Timezone` pattern (ICU4X's `with_zone` of `LocalizedOffsetLong` and
+//!   `LocalizedOffsetShort`). A value without an offset gives Bad Operand with a
+//!   `timeZoneStyle`.
 //! - an offset writes the `gmtFormat` around the number's sign, the hours and the minutes after
 //!   the `units.json` duration separator: `short` pads no hours and writes minutes other than
 //!   zero, `long` pads the hours and always writes the minutes (icu_datetime 2.4.0,
 //!   `format/time_zone.rs`, `LocalizedOffsetFormat`; icu_provider_source,
 //!   `time_zones/convert.rs`).
-//! - a date and time joins the date and the time with the Gregorian `dateTimeFormats-atTime`
-//!   pattern of the date's length, `long` at `full` (`datetimepattern_convert` in
-//!   `datetime/names.rs`).
+//! - a date and time joins the date of `dateFields` at `dateLength` and the time of
+//!   `timePrecision` with the Gregorian `dateTimeFormats-atTime` pattern of the date's length,
+//!   the time joining its offset first under a `timeZoneStyle` (`datetimepattern_convert` in
+//!   `datetime/names.rs`). The weekday and a time without an offset take one pattern, the field
+//!   set `ET` of the Gregorian `availableFormats` (`try_new_overlap_with_skeleton`). A date
+//!   without a time takes 00:00:00 (spec/functions/datetime.md, "Date and Time Operands").
 
 use crate::cldr::{Cldr, CldrError, File};
-use crate::skeleton::{self, Chosen, Entry, Field, Item, Skeleton, Symbol};
+use crate::skeleton::{self, Chosen, Entry, Field, Glue, Item, Joint, Skeleton, Symbol};
 
 use super::message::{
     Choice, Declarations, Format, Part, Pattern, Piece, Selector, join, parts, text, var,
@@ -31,11 +41,49 @@ use super::message::{
 use super::number::Signs;
 use super::{CATEGORIES, Out, joined};
 
-/// The lengths of the date and time formats.
+/// The date fields of `:date`, the default first.
+const FIELDS: Choice = Choice {
+    name: "fields",
+    default: "year-month-day",
+    others: &[
+        "weekday",
+        "day-weekday",
+        "month-day",
+        "month-day-weekday",
+        "year-month-day-weekday",
+    ],
+};
+
+/// The lengths of `:date`.
 const LENGTH: Choice = Choice {
     name: "length",
     default: "medium",
-    others: &["short", "long", "full"],
+    others: &["short", "long"],
+};
+
+/// The precisions of `:time`.
+const PRECISION: Choice = Choice {
+    name: "precision",
+    default: "minute",
+    others: &["hour", "second"],
+};
+
+/// The date fields of `:datetime`.
+const DATE_FIELDS: Choice = Choice {
+    name: "dateFields",
+    ..FIELDS
+};
+
+/// The date lengths of `:datetime`.
+const DATE_LENGTH: Choice = Choice {
+    name: "dateLength",
+    ..LENGTH
+};
+
+/// The time precisions of `:datetime`.
+const TIME_PRECISION: Choice = Choice {
+    name: "timePrecision",
+    ..PRECISION
 };
 
 /// The widths of an offset.
@@ -44,6 +92,282 @@ const WIDTH: Choice = Choice {
     default: "short",
     others: &["long"],
 };
+
+/// The setting of the option `timeZoneStyle`, which has no default.
+const ZONE_STYLE: (&str, &str) = ("optional.timeZoneStyle", "long short");
+
+/// The `let` field that names a call's `timeZoneStyle`, `none` without one.
+fn zone_style(declared: &mut Declarations) -> Selector {
+    declared.field("zone_style", "timeZoneStyle else 'none'", &[]);
+    Selector::field("zone_style", "none", &["long", "short"])
+}
+
+/// A selector value the tool defines no pattern for.
+fn undefined(value: &str) -> CldrError {
+    CldrError::Value {
+        value: value.to_owned(),
+    }
+}
+
+/// A value of `fields` and `dateFields`: an ICU4X date field set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DateFields {
+    Weekday,
+    DayWeekday,
+    MonthDay,
+    MonthDayWeekday,
+    YearMonthDay,
+    YearMonthDayWeekday,
+}
+
+impl DateFields {
+    fn named(text: &str) -> Result<Self, CldrError> {
+        Ok(match text {
+            "weekday" => Self::Weekday,
+            "day-weekday" => Self::DayWeekday,
+            "month-day" => Self::MonthDay,
+            "month-day-weekday" => Self::MonthDayWeekday,
+            "year-month-day" => Self::YearMonthDay,
+            "year-month-day-weekday" => Self::YearMonthDayWeekday,
+            other => return Err(undefined(other)),
+        })
+    }
+
+    const fn year(self) -> bool {
+        matches!(self, Self::YearMonthDay | Self::YearMonthDayWeekday)
+    }
+
+    const fn month(self) -> bool {
+        matches!(
+            self,
+            Self::MonthDay | Self::MonthDayWeekday | Self::YearMonthDay | Self::YearMonthDayWeekday
+        )
+    }
+
+    const fn day(self) -> bool {
+        !matches!(self, Self::Weekday)
+    }
+
+    const fn weekday(self) -> bool {
+        matches!(
+            self,
+            Self::Weekday | Self::DayWeekday | Self::MonthDayWeekday | Self::YearMonthDayWeekday
+        )
+    }
+}
+
+/// A value of `length` and `dateLength`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Length {
+    Long,
+    Medium,
+    Short,
+}
+
+impl Length {
+    fn named(text: &str) -> Result<Self, CldrError> {
+        Ok(match text {
+            "long" => Self::Long,
+            "medium" => Self::Medium,
+            "short" => Self::Short,
+            other => return Err(undefined(other)),
+        })
+    }
+
+    /// Its CLDR key.
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Long => "long",
+            Self::Medium => "medium",
+            Self::Short => "short",
+        }
+    }
+}
+
+/// A value for each length.
+struct Lengths<T> {
+    long: T,
+    medium: T,
+    short: T,
+}
+
+impl<T> Lengths<T> {
+    fn try_new(mut of: impl FnMut(Length) -> Result<T, CldrError>) -> Result<Self, CldrError> {
+        Ok(Self {
+            long: of(Length::Long)?,
+            medium: of(Length::Medium)?,
+            short: of(Length::Short)?,
+        })
+    }
+
+    const fn of(&self, length: Length) -> &T {
+        match length {
+            Length::Long => &self.long,
+            Length::Medium => &self.medium,
+            Length::Short => &self.short,
+        }
+    }
+}
+
+/// A value of `precision` and `timePrecision`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Precision {
+    Hour,
+    Minute,
+    Second,
+}
+
+impl Precision {
+    fn named(text: &str) -> Result<Self, CldrError> {
+        Ok(match text {
+            "hour" => Self::Hour,
+            "minute" => Self::Minute,
+            "second" => Self::Second,
+            other => return Err(undefined(other)),
+        })
+    }
+}
+
+/// A value for each precision.
+struct Precisions<T> {
+    hour: T,
+    minute: T,
+    second: T,
+}
+
+impl<T> Precisions<T> {
+    const fn of(&self, precision: Precision) -> &T {
+        match precision {
+            Precision::Hour => &self.hour,
+            Precision::Minute => &self.minute,
+            Precision::Second => &self.second,
+        }
+    }
+}
+
+/// A value of the `let` field `zone_style`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Zone {
+    None,
+    Long,
+    Short,
+}
+
+impl Zone {
+    fn named(text: &str) -> Result<Self, CldrError> {
+        Ok(match text {
+            "none" => Self::None,
+            "long" => Self::Long,
+            "short" => Self::Short,
+            other => return Err(undefined(other)),
+        })
+    }
+
+    /// The call that writes the offset; `None` for no zone.
+    const fn call(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Long => Some("siros:offset width=long"),
+            Self::Short => Some("siros:offset"),
+        }
+    }
+}
+
+/// The value of each date field set.
+struct ByFields<T> {
+    weekday: T,
+    day_weekday: T,
+    month_day: T,
+    month_day_weekday: T,
+    year_month_day: T,
+    year_month_day_weekday: T,
+}
+
+impl<T> ByFields<T> {
+    fn try_new(mut of: impl FnMut(DateFields) -> Result<T, CldrError>) -> Result<Self, CldrError> {
+        Ok(Self {
+            weekday: of(DateFields::Weekday)?,
+            day_weekday: of(DateFields::DayWeekday)?,
+            month_day: of(DateFields::MonthDay)?,
+            month_day_weekday: of(DateFields::MonthDayWeekday)?,
+            year_month_day: of(DateFields::YearMonthDay)?,
+            year_month_day_weekday: of(DateFields::YearMonthDayWeekday)?,
+        })
+    }
+
+    const fn of(&self, fields: DateFields) -> &T {
+        match fields {
+            DateFields::Weekday => &self.weekday,
+            DateFields::DayWeekday => &self.day_weekday,
+            DateFields::MonthDay => &self.month_day,
+            DateFields::MonthDayWeekday => &self.month_day_weekday,
+            DateFields::YearMonthDay => &self.year_month_day,
+            DateFields::YearMonthDayWeekday => &self.year_month_day_weekday,
+        }
+    }
+}
+
+/// The fields a time pattern's variables read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Clock {
+    /// The value's own.
+    Value,
+    /// `let` fields that take 00:00:00 where the value has no time.
+    Midnight,
+}
+
+impl Clock {
+    /// The field the variable of a time field reads, declared; `None` for a field of the date.
+    fn source(self, symbol: Symbol, declared: &mut Declarations) -> Option<&'static str> {
+        if symbol == Symbol::Second {
+            declared.field("seconds", "second else 0", &[]);
+            return Some("seconds");
+        }
+        if self == Self::Value {
+            return match symbol {
+                Symbol::Hour23 => Some("hour"),
+                Symbol::Hour12 => Some("hour12"),
+                Symbol::Hour11 => Some("hour11"),
+                Symbol::Minute => Some("minute"),
+                Symbol::AmPm => Some("period"),
+                _ => None,
+            };
+        }
+        let (name, expression) = match symbol {
+            Symbol::Minute => {
+                declared.field("clock_minute", "minute else 0", &[]);
+                return Some("clock_minute");
+            }
+            Symbol::Hour23 => {
+                declared.field("clock_hour", "hour else 0", &[]);
+                return Some("clock_hour");
+            }
+            Symbol::Hour12 => ("clock_hour12", "(clock_hour + 11) % 12 + 1"),
+            Symbol::Hour11 => ("clock_hour11", "clock_hour % 12"),
+            Symbol::AmPm => ("clock_period", "clock_hour >= 12"),
+            _ => return None,
+        };
+        declared.field("clock_hour", "hour else 0", &[]);
+        declared.field(name, expression, &["clock_hour"]);
+        Some(name)
+    }
+}
+
+/// What a pattern's variables read: the clock's fields, and which stand-alone weekday names
+/// differ from the format names.
+#[derive(Debug, Clone, Copy)]
+struct Vars {
+    clock: Clock,
+    standalone: StandAlone,
+}
+
+/// Whether the stand-alone weekday names of each width differ from the format names: the
+/// `[tables]` hold them where they do.
+#[derive(Debug, Clone, Copy)]
+struct StandAlone {
+    abbreviated: bool,
+    wide: bool,
+}
 
 /// One calendar file of the language and the path of its calendar.
 struct Doc {
@@ -164,6 +488,7 @@ impl Doc {
         &self,
         chosen: &Chosen,
         at: &[&str],
+        vars: Vars,
         declared: &mut Declarations,
     ) -> Result<Pattern, CldrError> {
         if chosen.plural {
@@ -187,7 +512,8 @@ impl Doc {
                     return Err(self.refused(at, &letter.to_string().repeat(*width)));
                 }
             };
-            let piece = variable(field, declared).ok_or_else(|| self.refused(at, &shown(field)))?;
+            let piece =
+                variable(field, vars, declared).ok_or_else(|| self.refused(at, &shown(field)))?;
             pattern.push(piece);
         }
         Ok(pattern)
@@ -206,6 +532,47 @@ impl Doc {
         }
         Ok(())
     }
+
+    /// The hour of the first `timeSkeletons` pattern, from `full`, that has one
+    /// (`preferred_hour_cycle`): `h` for a 12-hour cycle, `H` for a 24-hour one.
+    fn hour(&self) -> Result<Symbol, CldrError> {
+        for length in ["full", "long", "medium", "short"] {
+            let at = ["timeSkeletons", length];
+            for item in self.pattern(&at)? {
+                if let Item::Field(Field { symbol, .. }) = item {
+                    match symbol {
+                        Symbol::Hour11 | Symbol::Hour12 => return Ok(Symbol::Hour12),
+                        Symbol::Hour23 => return Ok(Symbol::Hour23),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Err(self.refused(&["timeSkeletons"], "no hour"))
+    }
+
+    /// The `dateTimeFormats-atTime` patterns, `{0}` the time and `{1}` the date.
+    fn glue(&self) -> Result<Glue, CldrError> {
+        let joints = |length: &str| {
+            let at = ["dateTimeFormats-atTime", "standard", length];
+            let written = self.text(&at)?;
+            let parts = parts(written, &['0', '1']).ok_or_else(|| self.refused(&at, written))?;
+            Ok(parts
+                .into_iter()
+                .map(|part| match part {
+                    Part::Text(run) => Joint::Text(run),
+                    Part::Slot('0') => Joint::Time,
+                    Part::Slot(_) => Joint::Date,
+                })
+                .collect())
+        };
+        Ok(Glue {
+            full: joints("full")?,
+            long: joints("long")?,
+            medium: joints("medium")?,
+            short: joints("short")?,
+        })
+    }
 }
 
 /// The text of a field: its letter, repeated to its width.
@@ -219,40 +586,49 @@ fn shown(field: Field) -> String {
 
 /// The local of a number field: the letter repeated to the width, the number of `source` with
 /// `options`, padded to two digits at width 2. `None` at a width past 2.
-fn number(
-    field: Field,
-    source: &str,
-    options: &str,
-    needs: &[&str],
-    declared: &mut Declarations,
-) -> Option<Piece> {
+fn number(field: Field, source: &str, options: &str, declared: &mut Declarations) -> Option<Piece> {
     let pad = match field.width {
         1 => "",
         2 => " minimumIntegerDigits=2",
         _ => return None,
     };
     let name = shown(field);
-    declared.local(&name, &format!("${source} :number{options}{pad}"), needs);
+    declared.local(
+        &name,
+        &format!("${source} :number{options}{pad}"),
+        &[source],
+    );
     Some(var(&name))
 }
 
-/// The `let` field `name = expression` of a name table.
-fn named(name: &str, expression: &str, declared: &mut Declarations) -> Piece {
-    declared.field(name, expression, &[]);
+/// The `let` field `name = expression` of a name table, which reads `needs`.
+fn named(name: &str, expression: &str, needs: &[&str], declared: &mut Declarations) -> Piece {
+    declared.field(name, expression, needs);
     var(name)
 }
 
 /// The variable of a field (TR35 Part 4, "Date Field Symbol Table"), declared; `None` for a
 /// field the module has no field or table for. A year `y` is the year of the era, written
 /// without grouping; `yy` its last two digits.
-fn variable(field: Field, declared: &mut Declarations) -> Option<Piece> {
+fn variable(field: Field, vars: Vars, declared: &mut Declarations) -> Option<Piece> {
+    let weekday = |table: &str, standalone: bool, declared: &mut Declarations| {
+        let (name, table) = if standalone {
+            (
+                format!("weekday_standalone_{table}"),
+                format!("days.standalone.{table}"),
+            )
+        } else {
+            (format!("weekday_{table}"), format!("days.{table}"))
+        };
+        named(&name, &format!("{table}[weekday]"), &[], declared)
+    };
     Some(match (field.symbol, field.width) {
-        (Symbol::Era, 1..=3) => named("era_name", "eras[era]", declared),
+        (Symbol::Era, 1..=3) => named("era_name", "eras[era]", &[], declared),
         (Symbol::Year, 2) => {
             declared.field("year2", "era_year % 100", &[]);
-            number(field, "year2", "", &["year2"], declared)?
+            number(field, "year2", "", declared)?
         }
-        (Symbol::Year, 1) => number(field, "era_year", " useGrouping=never", &[], declared)?,
+        (Symbol::Year, 1) => number(field, "era_year", " useGrouping=never", declared)?,
         (Symbol::Year, width) => {
             let name = shown(field);
             let expression =
@@ -260,23 +636,38 @@ fn variable(field: Field, declared: &mut Declarations) -> Option<Piece> {
             declared.local(&name, &expression, &[]);
             var(&name)
         }
-        (Symbol::Month, 1..=2) => number(field, "month", "", &[], declared)?,
-        (Symbol::Month, 3) => named("month_abbreviated", "months.abbreviated[month]", declared),
-        (Symbol::Month, 4) => named("month_wide", "months.wide[month]", declared),
-        (Symbol::Day, _) => number(field, "day", "", &[], declared)?,
-        (Symbol::Weekday, 1..=3) => {
-            named("weekday_abbreviated", "days.abbreviated[weekday]", declared)
+        (Symbol::Month, 1..=2) => number(field, "month", "", declared)?,
+        (Symbol::Month, 3) => named(
+            "month_abbreviated",
+            "months.abbreviated[month]",
+            &[],
+            declared,
+        ),
+        (Symbol::Month, 4) => named("month_wide", "months.wide[month]", &[], declared),
+        (Symbol::Day, _) => number(field, "day", "", declared)?,
+        (Symbol::Weekday, 1..=3) => weekday("abbreviated", false, declared),
+        (Symbol::Weekday, 4) => weekday("wide", false, declared),
+        (Symbol::StandAloneWeekday, 3) => {
+            weekday("abbreviated", vars.standalone.abbreviated, declared)
         }
-        (Symbol::Weekday, 4) => named("weekday_wide", "days.wide[weekday]", declared),
-        (Symbol::AmPm, 1..=3) => named("period_name", "periods[period]", declared),
-        (Symbol::Hour12, _) => number(field, "hour12", "", &[], declared)?,
-        (Symbol::Hour23, _) => number(field, "hour", "", &[], declared)?,
-        (Symbol::Hour11, _) => number(field, "hour11", "", &[], declared)?,
-        (Symbol::Minute, _) => number(field, "minute", "", &[], declared)?,
+        (Symbol::StandAloneWeekday, 4) => weekday("wide", vars.standalone.wide, declared),
+        (Symbol::AmPm, 1..=3) => {
+            let period = vars.clock.source(Symbol::AmPm, declared)?;
+            named(
+                "period_name",
+                &format!("periods[{period}]"),
+                &[period],
+                declared,
+            )
+        }
         (Symbol::Second, _) => {
-            declared.field("seconds", "second else 0", &[]);
+            let seconds = vars.clock.source(Symbol::Second, declared)?;
             let options = " maximumFractionDigits=0 roundingMode=trunc";
-            number(field, "seconds", options, &["seconds"], declared)?
+            number(field, seconds, options, declared)?
+        }
+        (Symbol::Hour12 | Symbol::Hour23 | Symbol::Hour11 | Symbol::Minute, _) => {
+            let source = vars.clock.source(field.symbol, declared)?;
+            number(field, source, "", declared)?
         }
         _ => return None,
     })
@@ -316,69 +707,54 @@ struct Years {
 }
 
 impl Years {
-    /// The pattern of the `let` field `years`; `full`, the default, for another.
-    fn of(&self, years: &str) -> Pattern {
+    /// The pattern of the `let` field `years`.
+    fn of(&self, years: &str) -> Result<Pattern, CldrError> {
         match years {
-            "era" => self.era.clone(),
-            "two" => self.two.clone(),
-            _ => self.full.clone(),
+            "era" => Ok(self.era.clone()),
+            "two" => Ok(self.two.clone()),
+            "full" => Ok(self.full.clone()),
+            other => Err(undefined(other)),
         }
     }
 }
 
-/// The date fields a length requests: the era, the year, and the month and day.
+/// The fields of a date field set at a length: the era and the year, and the others.
 struct Requested {
     era: Option<Field>,
     year: Option<Field>,
     fields: Vec<Field>,
 }
 
-/// A value for each length.
-#[derive(Clone)]
-struct Lengths<T> {
-    medium: T,
-    short: T,
-    long: T,
-    full: T,
-}
-
-impl<T> Lengths<T> {
-    fn try_new(
-        mut of: impl FnMut(&'static str) -> Result<T, CldrError>,
-    ) -> Result<Self, CldrError> {
-        Ok(Self {
-            medium: of("medium")?,
-            short: of("short")?,
-            long: of("long")?,
-            full: of("full")?,
-        })
-    }
-
-    /// The value of the length option `length`; `medium`'s, the default, for another.
-    fn of(&self, length: &str) -> &T {
-        match length {
-            "short" => &self.short,
-            "long" => &self.long,
-            "full" => &self.full,
-            _ => &self.medium,
-        }
-    }
+/// The date fields of a `dateSkeletons` pattern, at the widths `components::Bag::from` gives
+/// them: the era, the year, the month and the day.
+#[derive(Default)]
+struct Skeletal {
+    era: Option<Field>,
+    year: Option<Field>,
+    month: Option<Field>,
+    day: Option<Field>,
 }
 
 /// The language's names and its date and time patterns, before the formats declare them.
 pub(super) struct Calendar {
     gregorian: Doc,
     generic: Doc,
-    /// The Gregorian `availableFormats`, for dates.
+    /// The Gregorian `availableFormats`, for dates and for a weekday with a time.
     dates: Vec<(Skeleton, Entry)>,
     /// The generic calendar's `availableFormats`, for times.
     times: Vec<(Skeleton, Entry)>,
-    /// The hour of the language's hour cycle, `h` or `H`.
-    hour: Symbol,
+    /// The hour of the Gregorian hour cycle, `h` or `H`.
+    date_hour: Symbol,
+    /// The hour of the generic calendar's hour cycle.
+    time_hour: Symbol,
+    /// The `dateTimeFormats-atTime` patterns.
+    glue: Glue,
     months_wide: Vec<String>,
     months_abbreviated: Vec<String>,
     days_wide: Vec<String>,
     days_abbreviated: Vec<String>,
+    standalone_wide: Vec<String>,
+    standalone_abbreviated: Vec<String>,
     periods: Vec<String>,
     eras: Vec<String>,
     /// The `gmtFormat`'s text before the offset and after it.
@@ -411,11 +787,15 @@ impl Calendar {
         Ok(Self {
             dates: gregorian.available()?,
             times: generic.available()?,
-            hour: Self::hour(&generic)?,
+            date_hour: gregorian.hour()?,
+            time_hour: generic.hour()?,
+            glue: gregorian.glue()?,
             months_wide: names(&["months", "format", "wide"], &months, &months)?,
             months_abbreviated: names(&["months", "format", "abbreviated"], &months, &months)?,
             days_wide: names(&["days", "format", "wide"], &days, &iso)?,
             days_abbreviated: names(&["days", "format", "abbreviated"], &days, &iso)?,
+            standalone_wide: names(&["days", "stand-alone", "wide"], &days, &iso)?,
+            standalone_abbreviated: names(&["days", "stand-alone", "abbreviated"], &days, &iso)?,
             periods: names(
                 &["dayPeriods", "format", "abbreviated"],
                 &["am", "pm"],
@@ -473,55 +853,60 @@ impl Calendar {
         }
     }
 
-    /// The hour of the first `timeSkeletons` pattern, from `full`, that has one
-    /// (`preferred_hour_cycle`): `h` for a 12-hour cycle, `H` for a 24-hour one.
-    fn hour(generic: &Doc) -> Result<Symbol, CldrError> {
-        for length in ["full", "long", "medium", "short"] {
-            let at = ["timeSkeletons", length];
-            for item in generic.pattern(&at)? {
-                if let Item::Field(Field { symbol, .. }) = item {
-                    match symbol {
-                        Symbol::Hour11 | Symbol::Hour12 => return Ok(Symbol::Hour12),
-                        Symbol::Hour23 => return Ok(Symbol::Hour23),
-                        _ => {}
-                    }
-                }
-            }
+    /// Which stand-alone weekday names differ from the format names.
+    fn standalone(&self) -> StandAlone {
+        StandAlone {
+            abbreviated: self.standalone_abbreviated != self.days_abbreviated,
+            wide: self.standalone_wide != self.days_wide,
         }
-        Err(generic.refused(&["timeSkeletons"], "no hour"))
+    }
+
+    /// What the variables of a pattern over `clock` read.
+    fn vars(&self, clock: Clock) -> Vars {
+        Vars {
+            clock,
+            standalone: self.standalone(),
+        }
     }
 
     pub(super) fn tables(&self, out: &mut Out) -> Result<(), CldrError> {
+        let standalone = self.standalone();
         out.lines("months.wide", &self.months_wide)?;
         out.lines("months.abbreviated", &self.months_abbreviated)?;
         out.lines("days.wide", &self.days_wide)?;
         out.lines("days.abbreviated", &self.days_abbreviated)?;
+        if standalone.wide {
+            out.lines("days.standalone.wide", &self.standalone_wide)?;
+        }
+        if standalone.abbreviated {
+            out.lines("days.standalone.abbreviated", &self.standalone_abbreviated)?;
+        }
         out.lines("periods", &self.periods)?;
         out.lines("eras", &self.eras)
     }
 
-    /// The date fields the Gregorian `dateSkeletons` of `length` request, at the widths
+    /// The date fields of the Gregorian `dateSkeletons` of `length`, at the widths
     /// `components::Bag::from` and `to_vec_fields` give them (icu_datetime 2.4.0,
-    /// `provider/fields/components.rs`): the era, the year, and the month and day.
-    fn requested(&self, length: &str) -> Result<Requested, CldrError> {
-        let at = ["dateSkeletons", length];
-        let (mut era, mut year, mut month, mut day) = (None, None, None, None);
+    /// `provider/fields/components.rs`).
+    fn skeletal(&self, length: Length) -> Result<Skeletal, CldrError> {
+        let at = ["dateSkeletons", length.key()];
+        let mut found = Skeletal::default();
         for item in self.gregorian.pattern(&at)? {
             let Item::Field(field) = item else { continue };
             let width = field.width;
             let with = |symbol, width| Some(Field { symbol, width });
             match field.symbol {
-                Symbol::Era => era = with(Symbol::Era, width.clamp(3, 5)),
-                Symbol::Year => year = with(Symbol::Year, if width == 2 { 2 } else { 1 }),
+                Symbol::Era => found.era = with(Symbol::Era, width.clamp(3, 5)),
+                Symbol::Year => found.year = with(Symbol::Year, if width == 2 { 2 } else { 1 }),
                 Symbol::ExtendedYear | Symbol::CyclicYear | Symbol::RelatedYear => {
-                    year = with(Symbol::Year, 1);
+                    found.year = with(Symbol::Year, 1);
                 }
                 Symbol::Month | Symbol::StandAloneMonth => {
-                    month = with(Symbol::Month, width.min(5));
+                    found.month = with(Symbol::Month, width.min(5));
                 }
-                Symbol::Day => day = with(Symbol::Day, if width == 2 { 2 } else { 1 }),
+                Symbol::Day => found.day = with(Symbol::Day, if width == 2 { 2 } else { 1 }),
                 Symbol::DayOfYear | Symbol::WeekdayInMonth | Symbol::ModifiedJulianDay => {
-                    day = with(field.symbol, 1);
+                    found.day = with(field.symbol, 1);
                 }
                 // A numeric stand-alone weekday, a local weekday and milliseconds of the day
                 // are `unimplemented!` in ICU4X's `Bag::from`.
@@ -551,34 +936,63 @@ impl Calendar {
                 | Symbol::IsoZoneWithZ => {}
             }
         }
+        Ok(found)
+    }
+
+    /// The fields `gen_date_components` requests for `fields` at `length`: those of the
+    /// `dateSkeletons` of the length; without a year, the month wide at `long`, abbreviated at
+    /// `medium`, and the day numeric at both; the weekday wide at `long`, abbreviated at the
+    /// other lengths.
+    fn requested(&self, fields: DateFields, length: Length) -> Result<Requested, CldrError> {
+        let skeletal = self.skeletal(length)?;
+        let field = |symbol, width| Field { symbol, width };
+        let (era, year) = if fields.year() {
+            (skeletal.era, skeletal.year)
+        } else {
+            (None, None)
+        };
+        let alone = !fields.year();
+        let month = match length {
+            _ if !fields.month() => None,
+            Length::Long if alone => Some(field(Symbol::Month, 4)),
+            Length::Medium if alone => Some(field(Symbol::Month, 3)),
+            Length::Short if alone && !fields.day() => Some(field(Symbol::Month, 1)),
+            Length::Long | Length::Medium | Length::Short => skeletal.month,
+        };
+        let day = match length {
+            _ if !fields.day() => None,
+            Length::Long | Length::Medium if alone => Some(field(Symbol::Day, 1)),
+            Length::Short if alone && !fields.month() => Some(field(Symbol::Day, 1)),
+            Length::Long | Length::Medium | Length::Short => skeletal.day,
+        };
+        let weekday = fields.weekday().then(|| match length {
+            Length::Long => field(Symbol::Weekday, 4),
+            Length::Medium | Length::Short => field(Symbol::Weekday, 1),
+        });
         Ok(Requested {
             era,
             year,
-            fields: [month, day].into_iter().flatten().collect(),
+            fields: [month, day, weekday].into_iter().flatten().collect(),
         })
     }
 
-    /// The date of `length`: `YMD` at its length, `YMDE` long at `full`.
-    fn date(&self, length: &str, declared: &mut Declarations) -> Result<Years, CldrError> {
-        let (skeleton_length, weekday) = match length {
-            "full" => ("long", true),
-            other => (other, false),
-        };
-        let at = ["dateSkeletons", skeleton_length];
+    /// The patterns of the date field set `fields` at `length`.
+    fn date(
+        &self,
+        fields: DateFields,
+        length: Length,
+        declared: &mut Declarations,
+    ) -> Result<Years, CldrError> {
+        let at = ["dateSkeletons", length.key()];
+        let vars = self.vars(Clock::Value);
         let Requested {
             era,
             year,
-            mut fields,
-        } = self.requested(skeleton_length)?;
-        if weekday {
-            fields.push(Field {
-                symbol: Symbol::Weekday,
-                width: 4,
-            });
-        }
+            fields: others,
+        } = self.requested(fields, length)?;
         let with = |extra: &[Field]| {
             let mut all: Vec<Field> = extra.to_vec();
-            all.extend(&fields);
+            all.extend(&others);
             all.sort();
             all
         };
@@ -586,7 +1000,7 @@ impl Calendar {
         let mut standard = skeleton::choose(&self.dates, &requested);
         let (None, Some(_)) = (era, year) else {
             skeleton::consistent(&mut [&mut standard]);
-            let only = self.gregorian.variant(&standard, &at, declared)?;
+            let only = self.gregorian.variant(&standard, &at, vars, declared)?;
             return Ok(Years {
                 two: only.clone(),
                 full: only.clone(),
@@ -605,18 +1019,22 @@ impl Calendar {
         let mut with_era = skeleton::choose(&self.dates, &with(&[era, full_year]));
         skeleton::consistent(&mut [&mut standard, &mut full, &mut with_era]);
         Ok(Years {
-            two: self.gregorian.variant(&standard, &at, declared)?,
-            full: self.gregorian.variant(&full, &at, declared)?,
-            era: self.gregorian.variant(&with_era, &at, declared)?,
+            two: self.gregorian.variant(&standard, &at, vars, declared)?,
+            full: self.gregorian.variant(&full, &at, vars, declared)?,
+            era: self.gregorian.variant(&with_era, &at, vars, declared)?,
         })
     }
 
-    /// The time with minutes and the time with seconds, the names each kind loads kept to the
-    /// best match's among them and the hour alone.
-    fn times(&self, declared: &mut Declarations) -> Result<(Pattern, Pattern), CldrError> {
+    /// The time at each precision over `clock`, from the generic calendar's `availableFormats`,
+    /// the names each kind loads kept to the best match's.
+    fn times(
+        &self,
+        clock: Clock,
+        declared: &mut Declarations,
+    ) -> Result<Precisions<Pattern>, CldrError> {
         let field = |symbol| Field { symbol, width: 1 };
         let (hour, minute, second) = (
-            field(self.hour),
+            field(self.time_hour),
             field(Symbol::Minute),
             field(Symbol::Second),
         );
@@ -625,10 +1043,41 @@ impl Calendar {
         let mut seconds = skeleton::choose(&self.times, &[hour, minute, second]);
         skeleton::consistent(&mut [&mut hours, &mut minutes, &mut seconds]);
         let at = ["dateTimeFormats", "availableFormats"];
-        Ok((
-            self.generic.variant(&minutes, &at, declared)?,
-            self.generic.variant(&seconds, &at, declared)?,
-        ))
+        let vars = self.vars(clock);
+        Ok(Precisions {
+            hour: self.generic.variant(&hours, &at, vars, declared)?,
+            minute: self.generic.variant(&minutes, &at, vars, declared)?,
+            second: self.generic.variant(&seconds, &at, vars, declared)?,
+        })
+    }
+
+    /// The weekday at `length` with the time at each precision, over `clock`: the field set
+    /// `ET`, from the Gregorian `availableFormats` (`gen_date_components` with `j`).
+    fn overlap(
+        &self,
+        length: Length,
+        clock: Clock,
+        declared: &mut Declarations,
+    ) -> Result<Precisions<Pattern>, CldrError> {
+        let field = |symbol, width| Field { symbol, width };
+        let weekday = match length {
+            Length::Long => field(Symbol::Weekday, 4),
+            Length::Medium | Length::Short => field(Symbol::Weekday, 1),
+        };
+        let hour = field(self.date_hour, 1);
+        let (minute, second) = (field(Symbol::Minute, 1), field(Symbol::Second, 1));
+        let choose = |fields: &[Field]| skeleton::choose_joined(&self.dates, fields, &self.glue);
+        let mut hours = choose(&[weekday, hour]);
+        let mut minutes = choose(&[weekday, hour, minute]);
+        let mut seconds = choose(&[weekday, hour, minute, second]);
+        skeleton::consistent(&mut [&mut hours, &mut minutes, &mut seconds]);
+        let at = ["dateTimeFormats", "availableFormats"];
+        let vars = self.vars(clock);
+        Ok(Precisions {
+            hour: self.gregorian.variant(&hours, &at, vars, declared)?,
+            minute: self.gregorian.variant(&minutes, &at, vars, declared)?,
+            second: self.gregorian.variant(&seconds, &at, vars, declared)?,
+        })
     }
 
     /// The Gregorian joining pattern at `rest`, its slots `{0}` and `{1}`.
@@ -645,21 +1094,25 @@ impl Calendar {
             "if(year < 1000, 'era', if(year >= 1950 and year < 2050, 'two', 'full'))",
             &[],
         );
-        let dates = Lengths::try_new(|length| self.date(length, &mut declared))?;
+        let dates = ByFields::try_new(|fields| {
+            Lengths::try_new(|length| self.date(fields, length, &mut declared))
+        })?;
         let format = Format {
             name: "date",
             of: "date",
             default: true,
-            options: &[&LENGTH],
-            settings: &[],
+            options: &[&FIELDS, &LENGTH],
+            settings: &[("reads", "date_time"), ("literal", "fields length")],
             declarations: declared,
         };
         let selectors = [
+            Selector::option(&FIELDS),
             Selector::option(&LENGTH),
             Selector::field("years", "full", &["era", "two"]),
         ];
-        format.write(out, selectors, &|[length, years]| {
-            Ok(dates.of(length).of(years))
+        format.write(out, selectors, &|[fields, length, years]| {
+            let fields = DateFields::named(fields)?;
+            dates.of(fields).of(Length::named(length)?).of(years)
         })
     }
 
@@ -702,66 +1155,96 @@ impl Calendar {
         })
     }
 
-    /// The section `[formats.time]`: `zoned` names whether the value has an offset, which
-    /// `long` and `full` join.
+    /// `time` and, under a `timeZoneStyle`, the offset, joined by the Gregorian `appendItems`
+    /// `Timezone` pattern.
+    fn zoned(append: &[Part], time: &Pattern, zone: Zone) -> Pattern {
+        match zone.call() {
+            None => time.clone(),
+            Some(call) => join(append, &|slot| match slot {
+                '0' => time.clone(),
+                _ => vec![Piece::Call(call.to_owned())],
+            }),
+        }
+    }
+
+    /// The section `[formats.time]`.
     fn time_format(&self, out: &mut Out) -> Result<(), CldrError> {
         let mut declared = Declarations::default();
-        declared.field("zoned", "if(offset?, 'yes', 'no')", &[]);
-        let (minutes, seconds) = self.times(&mut declared)?;
+        let zone = zone_style(&mut declared);
+        let times = self.times(Clock::Value, &mut declared)?;
         let append = self.parts(&["dateTimeFormats", "appendItems", "Timezone"])?;
         let format = Format {
             name: "time",
             of: "offset_time",
             default: true,
-            options: &[&LENGTH],
-            settings: &[],
+            options: &[&PRECISION],
+            settings: &[
+                ("reads", "date_time"),
+                ZONE_STYLE,
+                ("literal", "precision timeZoneStyle"),
+            ],
             declarations: declared,
         };
-        let selectors = [
-            Selector::option(&LENGTH),
-            Selector::field("zoned", "no", &["yes"]),
-        ];
-        format.write(out, selectors, &|[length, zoned]| {
-            let time = if length == "short" {
-                &minutes
-            } else {
-                &seconds
-            };
-            let offset = match length {
-                "long" => "siros:offset",
-                "full" => "siros:offset width=long",
-                _ => return Ok(time.clone()),
-            };
-            if zoned == "no" {
-                return Ok(time.clone());
-            }
-            Ok(join(&append, &|slot| match slot {
-                '0' => time.clone(),
-                _ => vec![Piece::Call(offset.to_owned())],
-            }))
+        let selectors = [Selector::option(&PRECISION), zone];
+        format.write(out, selectors, &|[precision, zone]| {
+            let time = times.of(Precision::named(precision)?);
+            Ok(Self::zoned(&append, time, Zone::named(zone)?))
         })
     }
 
-    /// The section `[formats.datetime]`: the `atTime` pattern of the date's length, `{0}` the
-    /// time and `{1}` the date.
+    /// The section `[formats.datetime]`: the `atTime` pattern of the date's length, `{1}` the
+    /// date and `{0}` the time, which joins its offset first; the field set `ET` for the
+    /// weekday and a time without one.
     fn datetime_format(&self, out: &mut Out) -> Result<(), CldrError> {
-        let glue = Lengths::try_new(|length| {
-            let length = if length == "full" { "long" } else { length };
-            self.parts(&["dateTimeFormats-atTime", "standard", length])
-        })?;
+        let mut declared = Declarations::default();
+        let zone = zone_style(&mut declared);
+        let times = self.times(Clock::Midnight, &mut declared)?;
+        let overlaps =
+            Lengths::try_new(|length| self.overlap(length, Clock::Midnight, &mut declared))?;
+        let append = self.parts(&["dateTimeFormats", "appendItems", "Timezone"])?;
         let format = Format {
             name: "datetime",
             of: "date_time",
             default: true,
-            options: &[&LENGTH],
-            settings: &[],
-            declarations: Declarations::default(),
+            options: &[&DATE_FIELDS, &DATE_LENGTH, &TIME_PRECISION],
+            settings: &[
+                ("reads", "date"),
+                ZONE_STYLE,
+                (
+                    "literal",
+                    "dateFields dateLength timePrecision timeZoneStyle",
+                ),
+            ],
+            declarations: declared,
         };
-        format.write(out, [Selector::option(&LENGTH)], &|[length]| {
-            Ok(join(glue.of(length), &|slot| match slot {
-                '0' => vec![Piece::Call("time length=$length".to_owned())],
-                _ => vec![Piece::Call("date length=$length".to_owned())],
-            }))
+        let selectors = [
+            Selector::option(&DATE_FIELDS),
+            Selector::option(&DATE_LENGTH),
+            Selector::option(&TIME_PRECISION),
+            zone,
+        ];
+        let date = Piece::Call("date fields=$dateFields length=$dateLength".to_owned());
+        format.write(out, selectors, &|[fields, length, precision, zone]| {
+            let (fields, length) = (DateFields::named(fields)?, Length::named(length)?);
+            let (precision, zone) = (Precision::named(precision)?, Zone::named(zone)?);
+            if fields == DateFields::Weekday && zone == Zone::None {
+                return Ok(overlaps.of(length).of(precision).clone());
+            }
+            let time = Self::zoned(&append, times.of(precision), zone);
+            let glue = match length {
+                Length::Long => &self.glue.long,
+                Length::Medium => &self.glue.medium,
+                Length::Short => &self.glue.short,
+            };
+            let mut pattern = Pattern::new();
+            for joint in glue {
+                match joint {
+                    Joint::Text(run) => pattern.push(text(run)),
+                    Joint::Date => pattern.push(date.clone()),
+                    Joint::Time => pattern.extend(time.iter().cloned()),
+                }
+            }
+            Ok(pattern)
         })
     }
 
