@@ -318,9 +318,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
 
     /// Checks the option `option` of a call of `called`, written `written`, whose value is
     /// `value`. In a format's message, an option whose value is one of the format's options
-    /// takes each value that option lists, an option that takes a function option's values is
-    /// that function's option alone, and a format's option takes its value from a literal or the
-    /// format's options alone.
+    /// takes each value that option lists, and a variable where a call sets that option by a
+    /// variable; an option that takes a function option's values is that function's option
+    /// alone, and a format's option takes its value from a literal or the format's options
+    /// alone.
     fn checked(
         &self,
         called: Function,
@@ -340,6 +341,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
         };
         match frame.options.iter().find(|choice| *choice.name == *source) {
             Some(choice) => {
+                if !choice.literal {
+                    self.formatters.option(called, option, given)?;
+                }
                 let values = &choice.values;
                 values.listed.iter().try_for_each(|text| {
                     self.formatters

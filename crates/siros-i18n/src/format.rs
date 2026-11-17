@@ -72,10 +72,11 @@ impl Formatters {
     }
 
     /// The format that is the default of the schema `of`.
-    pub(crate) fn default_of(&self, of: &str) -> Option<usize> {
+    pub(crate) fn default_of(&self, of: &str) -> Option<(usize, &Format)> {
         self.formats
             .iter()
-            .position(|format| format.default && *format.of == *of)
+            .enumerate()
+            .find(|(_, format)| format.default && *format.of == *of)
     }
 
     /// Loads `settings` into the formatter that reads `section`; `false` for a section no
@@ -120,25 +121,19 @@ impl Formatters {
         self.coded.get(by).map(|formatter| &**formatter)
     }
 
-    /// The name of `function`.
-    pub(crate) fn name(&self, function: Function) -> &str {
-        match function {
-            Function::String => STRING,
-            Function::Format(at) => self.format(at).map_or(STRING, |format| &format.name),
-            Function::Formatted { by, id } => self.formatter(by).map_or(STRING, |f| f.name(id)),
-        }
-    }
-
-    /// The function `operand` takes where the wording names none: the default format of the
-    /// schema that read a value, else `:string`.
-    pub(crate) fn default_for(&self, operand: Given<'_>) -> Function {
+    /// The call `operand` takes where the wording names none: the default format of the schema
+    /// that read a value, else `:string`, without options.
+    pub(crate) fn default_for(&self, operand: Given<'_>) -> Call {
         let Given::Arg(value) = operand else {
-            return Function::String;
+            return bare(Function::String, STRING);
         };
         let any: &dyn Any = value;
         any.downcast_ref::<Value>()
             .and_then(|value| self.default_of(value.schema()))
-            .map_or(Function::String, Function::Format)
+            .map_or_else(
+                || bare(Function::String, STRING),
+                |(at, format)| bare(Function::Format(at), &format.name),
+            )
     }
 
     /// Checks a call's option: `:string` ignores the options a call writes, as

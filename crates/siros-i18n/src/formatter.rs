@@ -144,9 +144,6 @@ pub trait Formatter: dyn_clone::DynClone + 'static {
     /// The function the sections loaded so far define under `name`, without its colon.
     fn function(&self, name: &str) -> Option<FunctionId>;
 
-    /// The name of `function`, without its colon.
-    fn name(&self, function: FunctionId) -> &str;
-
     /// Checks a call's option `name` and its `value` when a module loads.
     ///
     /// # Errors

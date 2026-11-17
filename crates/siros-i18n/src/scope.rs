@@ -7,7 +7,7 @@ use siros_syntax::{Fields, Schema};
 
 use crate::args::{Args, Operand};
 use crate::chain::{Chain, Declared, Failure, Value};
-use crate::format::{Formatters, bare};
+use crate::format::Formatters;
 
 /// The value a format's message writes: its schema and its fields.
 #[derive(Debug, Clone, Copy)]
@@ -63,8 +63,7 @@ impl<'m> Scope<'m> {
         let Some((key, true)) = chain.argument() else {
             return Ok(chain);
         };
-        let function = self.formatters.default_for(self.operand(key)?);
-        Ok(chain.written(bare(function, self.formatters.name(function))))
+        Ok(chain.written(self.formatters.default_for(self.operand(key)?)))
     }
 
     /// The text of the argument `key`.

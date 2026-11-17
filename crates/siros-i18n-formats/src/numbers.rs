@@ -372,11 +372,6 @@ impl Formatter for Numbers {
         u32::try_from(at).ok().map(FunctionId)
     }
 
-    fn name(&self, function: FunctionId) -> &str {
-        let at = usize::try_from(function.0).unwrap_or(usize::MAX);
-        FUNCTIONS.get(at).map_or("number", |(_, name)| name)
-    }
-
     fn option(
         &self,
         function: FunctionId,

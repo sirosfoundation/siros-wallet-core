@@ -51,9 +51,10 @@
 //!
 //! - `derive` (default): `#[derive(Message)]`.
 //! - `check`: `Context::check`, over one row per derived error and statement of every crate the
-//!   binary links, and over the variable names, variant keys and literals of every wording,
-//!   which it refuses outside Unicode NFC. Test builds turn it on; a build without it holds no
-//!   row and links no normalizer. A context compares names and keys code point by code point.
+//!   binary links, and over the variable names, identifiers, variant keys and literals of every
+//!   wording, which it refuses outside Unicode NFC. Test builds turn it on; a build without it
+//!   holds no row and links no normalizer. A context compares names, identifiers and keys code
+//!   point by code point.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs, unused_must_use, unused_results)]

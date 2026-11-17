@@ -7,6 +7,8 @@ use super::ast::{
     Body, Declaration, Expression, Function, Key, Markup, MarkupKind, Message, Operand, Opt, Part,
     Pattern, Variant,
 };
+#[cfg(feature = "check")]
+use super::nfc::{self, Unnormalized};
 use crate::error::Fault;
 
 /// Parses a message.
@@ -18,28 +20,35 @@ pub(crate) fn parse(source: &str) -> Result<Message<'_>, Fault> {
     let mut parser = Parser {
         source,
         rest: source,
+        #[cfg(feature = "check")]
+        unnormalized: None,
     };
     parser.o();
-    let message = if parser.rest.starts_with('.') || parser.rest.starts_with("{{") {
+    let (declarations, body) = if parser.rest.starts_with('.') || parser.rest.starts_with("{{") {
         parser.complex()?
     } else {
         parser.rest = source;
-        Message {
-            declarations: Vec::new(),
-            body: Body::Pattern(parser.pattern(false)?),
-        }
+        (Vec::new(), Body::Pattern(parser.pattern(false)?))
     };
     if parser.rest.is_empty() {
-        Ok(message)
+        Ok(Message {
+            declarations,
+            body,
+            #[cfg(feature = "check")]
+            unnormalized: parser.unnormalized,
+        })
     } else {
         parser.fail()
     }
 }
 
-/// A parser of `source`; `rest` is the suffix of `source` it has yet to read.
+/// A parser of `source`; `rest` is the suffix of `source` it has yet to read. Under `check` it
+/// holds the first name, identifier, key or literal it read outside NFC.
 struct Parser<'s> {
     source: &'s str,
     rest: &'s str,
+    #[cfg(feature = "check")]
+    unnormalized: Option<Unnormalized>,
 }
 
 impl<'s> Parser<'s> {
@@ -129,7 +138,16 @@ impl<'s> Parser<'s> {
         }
     }
 
-    fn complex(&mut self) -> Result<Message<'s>, Fault> {
+    /// Holds `text`, which `kind` names, when it is the first text read outside NFC.
+    #[cfg(feature = "check")]
+    fn note(&mut self, kind: fn(String) -> Unnormalized, text: &str) {
+        if self.unnormalized.is_none() && !nfc::normal(text) {
+            self.unnormalized = Some(kind(text.to_owned()));
+        }
+    }
+
+    /// A message's declarations and body, after its first character.
+    fn complex(&mut self) -> Result<(Vec<Declaration<'s>>, Body<'s>), Fault> {
         let mut declarations = Vec::new();
         loop {
             self.o();
@@ -137,8 +155,7 @@ impl<'s> Parser<'s> {
                 self.o();
                 self.expect('{')?;
                 self.o();
-                self.expect('$')?;
-                let name = self.name()?;
+                let name = self.variable()?;
                 let function = self.annotation()?;
                 self.close()?;
                 declarations.push(Declaration::Input { name, function });
@@ -146,8 +163,7 @@ impl<'s> Parser<'s> {
                 if !self.s() {
                     return self.fail();
                 }
-                self.expect('$')?;
-                let name = self.name()?;
+                let name = self.variable()?;
                 self.o();
                 self.expect('=')?;
                 self.o();
@@ -156,14 +172,11 @@ impl<'s> Parser<'s> {
                 declarations.push(Declaration::Local { name, expression });
             } else if self.eat_str(".match") {
                 let body = self.matcher()?;
-                return Ok(Message { declarations, body });
+                return Ok((declarations, body));
             } else if self.eat_str("{{") {
                 let pattern = self.pattern(true)?;
                 self.quoted_end()?;
-                return Ok(Message {
-                    declarations,
-                    body: Body::Pattern(pattern),
-                });
+                return Ok((declarations, Body::Pattern(pattern)));
             } else {
                 return self.fail();
             }
@@ -182,8 +195,7 @@ impl<'s> Parser<'s> {
     fn matcher(&mut self) -> Result<Body<'s>, Fault> {
         let mut selectors = Vec::new();
         while self.s_then(|c| c == '$') {
-            self.expect('$')?;
-            selectors.push(self.name()?);
+            selectors.push(self.variable()?);
         }
         if selectors.is_empty() || !self.s() {
             return self.fail();
@@ -217,7 +229,10 @@ impl<'s> Parser<'s> {
         if self.eat('*') {
             Ok(Key::CatchAll)
         } else {
-            Ok(Key::Literal(self.literal()?))
+            let key = self.literal()?;
+            #[cfg(feature = "check")]
+            self.note(Unnormalized::Key, &key);
+            Ok(Key::Literal(key))
         }
     }
 
@@ -328,11 +343,28 @@ impl<'s> Parser<'s> {
     }
 
     fn operand(&mut self) -> Result<Operand<'s>, Fault> {
-        if self.eat('$') {
-            Ok(Operand::Variable(self.name()?))
+        if self.peek() == Some('$') {
+            Ok(Operand::Variable(self.variable()?))
         } else {
-            Ok(Operand::Literal(self.literal()?))
+            Ok(Operand::Literal(self.value()?))
         }
+    }
+
+    /// `variable`: `$` and a name.
+    fn variable(&mut self) -> Result<Cow<'s, str>, Fault> {
+        self.expect('$')?;
+        let name = self.name()?;
+        #[cfg(feature = "check")]
+        self.note(Unnormalized::Name, &name);
+        Ok(name)
+    }
+
+    /// A literal operand, option value or attribute value.
+    fn value(&mut self) -> Result<Cow<'s, str>, Fault> {
+        let literal = self.literal()?;
+        #[cfg(feature = "check")]
+        self.note(Unnormalized::Literal, &literal);
+        Ok(literal)
     }
 
     fn function(&mut self) -> Result<Function<'s>, Fault> {
@@ -365,7 +397,7 @@ impl<'s> Parser<'s> {
             self.o();
             if self.eat('=') {
                 self.o();
-                drop(self.literal()?);
+                drop(self.value()?);
             } else {
                 self.rest = start;
             }
@@ -373,16 +405,20 @@ impl<'s> Parser<'s> {
         Ok(())
     }
 
-    /// `[namespace ":"] name`.
+    /// `[namespace ":"] name`: a function's, an option's, a markup's or an attribute's.
     fn identifier(&mut self) -> Result<Cow<'s, str>, Fault> {
         let name = self.name()?;
-        if !self.eat(':') {
-            return Ok(name);
-        }
-        let mut identifier = name.into_owned();
-        identifier.push(':');
-        identifier.push_str(&self.name()?);
-        Ok(Cow::Owned(identifier))
+        let identifier = if self.eat(':') {
+            let mut identifier = name.into_owned();
+            identifier.push(':');
+            identifier.push_str(&self.name()?);
+            Cow::Owned(identifier)
+        } else {
+            name
+        };
+        #[cfg(feature = "check")]
+        self.note(Unnormalized::Identifier, &identifier);
+        Ok(identifier)
     }
 
     /// `[bidi] name-start *name-char [bidi]`.

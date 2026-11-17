@@ -83,8 +83,8 @@ pub struct Context {
     bidi: Bidi,
     formatters: Formatters,
     messages: Messages,
-    /// Each message, by its id, whose wording writes a name, a key or a literal outside NFC,
-    /// and the first such text, in load order.
+    /// Each message, by its id, whose wording writes a name, an identifier, a key or a literal
+    /// outside NFC, and the first such text, in load order.
     #[cfg(feature = "check")]
     unnormalized: Vec<(String, crate::mf2::nfc::Unnormalized)>,
 }
@@ -180,7 +180,7 @@ impl Context {
                 let at = |fault: Fault| fault.at(&id(), entry.line);
                 let parsed = mf2::parse::parse(&entry.text).map_err(at)?;
                 #[cfg(feature = "check")]
-                if let Some(unnormalized) = mf2::nfc::first(&parsed) {
+                if let Some(unnormalized) = parsed.unnormalized.clone() {
                     self.unnormalized.push((id(), unnormalized));
                 }
                 let message = mf2::valid::Valid::of(&parsed)
@@ -232,13 +232,14 @@ impl Context {
 
     /// The wallet's completeness test: every error and statement the binary links has a wording
     /// that names only its arguments, in its `.input` declarations and in each variable no
-    /// declaration binds; and every wording and format writes its variable names, variant keys
-    /// and literals in NFC, which MF2 compares them in. It reads the rows the derives register
+    /// declaration binds; and every wording and format writes its variable names, identifiers,
+    /// variant keys and literals in NFC, which MF2 compares them in. It reads the rows the derives register
     /// under `check` (siros-explain's for errors, this crate's for statements).
     ///
     /// # Errors
     ///
-    /// [`CheckError::Name`], [`CheckError::Key`] and [`CheckError::Literal`] for the first
+    /// [`CheckError::Name`], [`CheckError::Identifier`], [`CheckError::Key`] and
+    /// [`CheckError::Literal`] for the first
     /// message, in load order, that writes one outside NFC; then the first of
     /// [`CheckError::Repeated`] for two rows of one id, [`CheckError::Unworded`] for a row no
     /// module words, and [`CheckError::Unknown`] for a wording that names an argument its row
@@ -249,6 +250,9 @@ impl Context {
         match self.unnormalized.first().cloned() {
             None => {}
             Some((id, Unnormalized::Name(name))) => return Err(CheckError::Name { id, name }),
+            Some((id, Unnormalized::Identifier(identifier))) => {
+                return Err(CheckError::Identifier { id, identifier });
+            }
             Some((id, Unnormalized::Key(key))) => return Err(CheckError::Key { id, key }),
             Some((id, Unnormalized::Literal(literal))) => {
                 return Err(CheckError::Literal { id, literal });

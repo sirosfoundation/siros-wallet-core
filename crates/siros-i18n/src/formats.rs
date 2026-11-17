@@ -62,7 +62,7 @@ pub(crate) struct Values {
 pub(crate) struct Choice {
     pub(crate) name: Box<str>,
     pub(crate) values: Values,
-    literal: bool,
+    pub(crate) literal: bool,
 }
 
 impl Choice {
@@ -138,7 +138,7 @@ pub(crate) struct Format {
     /// The frame's size.
     size: usize,
     message: Compiled,
-    /// The first name, key or literal of its message outside NFC.
+    /// The first name, identifier, key or literal of its message outside NFC.
     #[cfg(feature = "check")]
     pub(crate) unnormalized: Option<crate::mf2::nfc::Unnormalized>,
 }
@@ -306,7 +306,7 @@ impl Format {
         let at = |fault: Fault| fault.at(&section, message.line);
         let parsed = mf2::parse::parse(&message.text).map_err(at)?;
         #[cfg(feature = "check")]
-        let unnormalized = mf2::nfc::first(&parsed);
+        let unnormalized = parsed.unnormalized.clone();
         let compiled = mf2::valid::Valid::of(&parsed)
             .and_then(|valid| compile::compile(&valid, direction, formatters, Some(&frame)))
             .map_err(at)?;

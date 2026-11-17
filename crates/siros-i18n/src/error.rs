@@ -456,6 +456,16 @@ pub enum CheckError {
         /// The name.
         name: String,
     },
+    /// A wording writes the identifier of a function, an option, a markup or an attribute
+    /// outside NFC.
+    #[error("the wording of {id} writes the identifier {identifier} outside NFC")]
+    #[explain(id = "check.identifier")]
+    Identifier {
+        /// The message's id, or the format's section.
+        id: String,
+        /// The identifier.
+        identifier: String,
+    },
     /// A wording writes a variant key outside NFC.
     #[error("the wording of {id} writes the key {key} outside NFC")]
     #[explain(id = "check.key")]

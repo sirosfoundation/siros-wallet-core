@@ -3983,9 +3983,10 @@ pub fn escape(text: &str) -> String;
   `:datetime` and `:unit` are Draft. The engine defines `:string`, `Numbers` defines `:number`,
   `:integer`, `:offset` and `:percent`, and the wallet's modules define `:currency`, `:date`,
   `:time`, `:datetime` and the UTC offset format `:siros:offset` as formats. A module is parsed
-  and checked when it loads, all of it. A context holds names, variant keys, selector literals and
-  argument keys as written, and compares them byte for byte. MF2 compares names and keys in NFC:
-  the check tool (`Context::check`) refuses a wording that writes a variable name, a variant key
+  and checked when it loads, all of it. A context holds names, identifiers, variant keys, selector
+  literals and argument keys as written, and compares them byte for byte. MF2 compares names,
+  identifiers and keys in NFC: the check tool (`Context::check`) refuses a wording that writes a
+  variable name, an identifier of a function, an option, a markup or an attribute, a variant key
   or a literal outside NFC, so the wallet's wordings compare alike under both rules. The
   normalizer links into test builds alone.
 - **`LoadError`**, each naming what it refuses: `Syntax`, resource or MF2 syntax, an MF2 data-model

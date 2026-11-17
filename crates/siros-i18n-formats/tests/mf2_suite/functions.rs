@@ -137,10 +137,6 @@ impl Formatter for TestFunctions {
         Some(FunctionId(u32::try_from(at).ok()?))
     }
 
-    fn name(&self, function: FunctionId) -> &str {
-        NAMES.get(function.0 as usize).copied().unwrap_or_default()
-    }
-
     fn option(&self, _: FunctionId, name: &str, value: OptionValue<'_>) -> Result<(), Refusal> {
         let bad = || Refusal::Option {
             option: name.to_owned(),

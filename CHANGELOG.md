@@ -137,8 +137,8 @@ All notable changes to this workspace. The format follows
   own. An option's value is a literal or a variable's value: an argument's
   text, a literal, or the operand text of a declared call. `u:dir` sets a
   placeholder's direction and isolates it, a call drops `u:id`, markup takes
-  `u:id` alone, and the load refuses any other `u:` option. Names, variant
-  keys and selector literals compare code point by code point. A load takes memory in proportion to its source,
+  `u:id` alone, and the load refuses any other `u:` option. Names, identifiers,
+  variant keys and selector literals compare code point by code point. A load takes memory in proportion to its source,
   and time in proportion to its source and, for each use of a call, to the
   calls its operand's value applies. `derive`, the default, gives
   `#[derive(Message)]`; `check` holds `Context::check`. `escape` writes a
@@ -146,8 +146,9 @@ All notable changes to this workspace. The format follows
 - siros-i18n's `check` feature is the wallet's one completeness test: each
   derive registers its id and argument names, and `Context::check` refuses an
   id two crates share, an id no source words, a message that names an
-  argument its row lacks, and a wording that writes a variable name, a variant
-  key or a literal outside Unicode NFC (icu_normalizer, under `check` alone).
+  argument its row lacks, and a wording that writes a variable name, an
+  identifier of a function, an option, a markup or an attribute, a variant key
+  or a literal outside Unicode NFC (icu_normalizer, under `check` alone).
 - `siros-i18n-derive`: `#[derive(Message)]` on a statement, its id under the crate's scope and
   its named fields as arguments. A repeated id fails the build; under `check` each id registers a
   row for `Context::check`.

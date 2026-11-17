@@ -240,7 +240,7 @@ fn files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Whether the check tool refuses `src` for a name, key or literal outside NFC.
+/// Whether the check tool refuses `src` for a name, identifier, key or literal outside NFC.
 fn unnormalized(src: &str) -> bool {
     let module = format!("@locale en\n---\n[t]\nm = {}\n", resource_value(src));
     let checked = Context::new()
@@ -249,6 +249,7 @@ fn unnormalized(src: &str) -> bool {
     matches!(
         checked,
         Ok(Err(CheckError::Name { .. }
+            | CheckError::Identifier { .. }
             | CheckError::Key { .. }
             | CheckError::Literal { .. }))
     )

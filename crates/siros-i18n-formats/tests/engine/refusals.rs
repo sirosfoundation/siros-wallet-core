@@ -221,6 +221,14 @@ fn each_format_message_rule_refuses_its_fixture() {
             call("formats.stamp", "date", option("length")),
         ),
         (
+            cldr::context(
+                "en",
+                Bidi::None,
+                "[formats.stamp]\nof = date\noption.mode = plural ordinal\nmessage = {$year :number select=$mode}",
+            ),
+            call("formats.stamp", "number", option("select")),
+        ),
+        (
             stamp("date", "{#b}{$year}{/b}"),
             // The message is the body's fourth line, after the module's three-line head.
             LoadError::Syntax {
