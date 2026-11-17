@@ -4255,8 +4255,8 @@ siros-credman's README (`## Format`) states the layout and the reader's rules in
   entries, checks the format's rules, and loads the base through `Base::load` over the matcher's
   `builder`. `Registration::context(&Request)` reads
   only the source of each registered type the request's `transaction_data` names, and loads each
-  into a clone of the base's context, ascending by type, a source byte-equal to one it loaded once
-  (I37). A blob that breaks a rule is a `Malformed` naming the rule, whoever wrote it.
+  into the base's context, ascending by type, a source byte-equal to one it loaded once (I37). It
+  takes the registration: the matcher opens one per request. A blob that breaks a rule is a `Malformed` naming the rule, whoever wrote it.
 - **Emitting.** The matcher passes that context to `Match::run` and `Views::of`, with an `Env` of
   the registration's priority tags. `emit(&Display, &Context) -> Result<Emission, NotEmitted>` lays
   out Credential Manager's entries from the display and the same context. The matcher resolves every
@@ -6637,7 +6637,7 @@ siros-i18n's `src/package/merkle.rs:52` (decision 21); the table fixes the rest.
 | siros-syntax `build.rs` (siros-explain's at `a307cca`) and siros-explain-derive `src/lib.rs`: roots without the lints | The lint wall at each root, siros-i18n-derive's included |
 | siros-syntax `src/checked.rs:27` (siros-explain's at `a307cca`): `#[allow(clippy::panic)]` inside `checked!`'s `const { }` | The script reads an inline `const { }` block and a `const` item's initialiser as build-time code: a panic there is E0080 when the crate builds |
 | siros-i18n `src/numeric/plural.rs:136`: `%` by a variable | The file leaves with siros-i18n's typed values (section 4.14): plural rules are expressions of siros-syntax, which divides through `checked_div_euclid` and `checked_rem_euclid` |
-| siros-i18n `src/numeric/decimal.rs:460` and `:461`: `%` and `/` by a variable | The file leaves with siros-i18n's typed values; siros-i18n-formats' `Numbers` divides by a rounding increment, a `NonZeroU32` |
+| siros-i18n `src/numeric/decimal.rs:460` and `:461`: `%` and `/` by a variable | The file leaves with siros-i18n's typed values; siros-i18n-formats' `Numbers` divides by a rounding increment, a `NonZeroU64` |
 | siros-testkit `src/reading.rs:141`: `swap_remove` | A member taken by position through a method that cannot panic |
 
 **CI jobs.** Each job installs the pinned toolchain through `.github/actions/rust-toolchain`.
