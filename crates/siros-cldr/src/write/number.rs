@@ -1,6 +1,6 @@
-//! The language's number symbols, decimal pattern and plural rules, which the `[number]` section
-//! writes, and CLDR's number patterns (TR35 Part 3, "Number Patterns"), which the currency
-//! format writes.
+//! The language's number symbols, decimal and percent patterns and plural rules, which the
+//! `[number]` section writes, and CLDR's number patterns (TR35 Part 3, "Number Patterns"), which
+//! the currency format writes.
 
 use crate::cldr::{Cldr, CldrError, File};
 
@@ -119,12 +119,14 @@ pub(super) struct Signs {
     pub(super) minus: String,
 }
 
-/// The language's number symbols, decimal pattern and plural rules.
+/// The language's number symbols, decimal and percent patterns and plural rules.
 pub(super) struct Numbers {
     pub(super) language: String,
     pub(super) system: String,
     pub(super) file: File,
     pub(super) decimal: NumberPattern,
+    /// The percent pattern's prefix and suffix, the percent sign written.
+    percent: (String, String),
     digits: String,
     cardinal: Vec<Rule>,
     ordinal: Vec<Rule>,
@@ -150,6 +152,20 @@ impl Numbers {
         let decimal = NumberPattern::parse(text)
             .filter(|decimal| decimal.plain() && decimal.fraction == (0, 3))
             .ok_or_else(|| file.form(&decimal_at, text))?;
+        // `:percent` writes the sign before the pattern, groups as `:number` does, and writes no
+        // fraction digit by default (spec/functions/number.md "`:percent`").
+        let key = format!("percentFormats-numberSystem-{system}");
+        let percent_at = ["main", &language, "numbers", &key, "standard"];
+        let text = file.text(&percent_at)?;
+        let symbols = format!("symbols-numberSystem-{system}");
+        let sign_at = ["main", &language, "numbers", &symbols, "percentSign"];
+        let sign = file.text(&sign_at)?;
+        let percent = percent_signed(text, sign)
+            .as_deref()
+            .and_then(NumberPattern::parse)
+            .filter(|percent| percent.groups == decimal.groups && percent.fraction == (0, 0))
+            .and_then(|percent| percent.texts())
+            .ok_or_else(|| file.form(&percent_at, text))?;
         let plurals = cldr.file("cldr-core/supplemental/plurals.json")?;
         let ordinals = cldr.file("cldr-core/supplemental/ordinals.json")?;
         let cardinal = rules(
@@ -166,6 +182,7 @@ impl Numbers {
             digits: digits.to_owned(),
             file,
             decimal,
+            percent,
             cardinal,
             ordinal,
         })
@@ -202,6 +219,9 @@ impl Numbers {
         }
         out.setting("minus", self.symbol("minusSign")?)?;
         out.setting("plus", self.symbol("plusSign")?)?;
+        // The percent pattern's prefix, `{0}` for the number, and its suffix.
+        let (prefix, suffix) = &self.percent;
+        out.setting("percent", &format!("{prefix}{{0}}{suffix}"))?;
         let grouping = self.file.text(&self.numbers("minimumGroupingDigits"))?;
         out.setting("grouping", grouping)?;
         match self.decimal.groups {
@@ -330,6 +350,26 @@ fn affixes(text: &str) -> Option<Vec<Affix>> {
     Some(parts)
 }
 
+/// `pattern` with each unquoted `%` written as the quoted text `sign`; `None` for a pattern that
+/// holds a per-mille sign.
+fn percent_signed(pattern: &str, sign: &str) -> Option<String> {
+    let quoted_sign = format!("'{}'", sign.replace('\'', "''"));
+    let mut quoted = false;
+    let mut out = String::new();
+    for c in pattern.chars() {
+        match c {
+            '\'' => {
+                quoted = !quoted;
+                out.push(c);
+            }
+            '%' if !quoted => out.push_str(&quoted_sign),
+            '‰' if !quoted => return None,
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 /// The integer part's group sizes: `None` without a separator, else the size nearest the
 /// decimal separator and the one before it.
 fn groups(integer: &str) -> Option<Option<(usize, usize)>> {
@@ -381,6 +421,25 @@ impl NumberPattern {
     /// Whether the pattern is the number alone, its sign before it.
     fn plain(&self) -> bool {
         self.negative.is_none() && self.positive == (Vec::new(), Vec::new())
+    }
+
+    /// The prefix and the suffix of a pattern without an explicit negative subpattern whose
+    /// affixes are text alone.
+    fn texts(&self) -> Option<(String, String)> {
+        if self.negative.is_some() {
+            return None;
+        }
+        let text = |parts: &[Affix]| {
+            parts
+                .iter()
+                .map(|part| match part {
+                    Affix::Text(text) => Some(text.as_str()),
+                    Affix::Minus | Affix::Plus | Affix::Currency => None,
+                })
+                .collect::<Option<String>>()
+        };
+        let (prefix, suffix) = &self.positive;
+        Some((text(prefix)?, text(suffix)?))
     }
 
     /// Whether the positive pattern's currency stands before the number and after it.

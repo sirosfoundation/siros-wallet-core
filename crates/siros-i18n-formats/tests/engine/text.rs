@@ -8,7 +8,7 @@ use crate::{Given, cldr};
 /// A module of `dir` that writes numbers, and years by a format.
 fn formats(dir: &str) -> String {
     format!(
-        "@locale en\n{dir}---\n[number]\ndigits = 0123456789\ndecimal = .\nminus = -\nplus = +\n\n\
+        "@locale en\n{dir}---\n[number]\ndigits = 0123456789\ndecimal = .\nminus = -\nplus = +\npercent = {{0}}%\n\n\
          [formats.year]\nof = date\nmessage = {{$year :number}}\n"
     )
 }

@@ -9,6 +9,7 @@ decimal = .
 group = ,
 minus = -
 plus = +
+percent = {0}%
 grouping = 1
 groups = 3
 plural.cardinal =

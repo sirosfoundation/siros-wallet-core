@@ -159,8 +159,9 @@ All notable changes to this workspace. The format follows
   function takes the options MF2 gives it and `siros:part = sign | integer |
   fraction`, rounds a number once and selects by its plural category.
   `:number` writes its fraction digits but trailing zeros (`{-4.20 :number}`
-  writes `-4.2`), `:integer` resolves to its integer, and `select` takes a
-  literal alone. Every other value is written by a `[formats.<name>]`
+  writes `-4.2`), `:integer` resolves to its integer, `:percent` writes its
+  number times 100 by the `[number]` section's `percent` text (`{0}%`), and
+  `select` takes a literal alone. Every other value is written by a `[formats.<name>]`
   section of siros-i18n: an MF2 message over the fields of a schema's value.
   ICU4X 2.4 over CLDR 49.0.0 is the oracle for English, German, Spanish,
   French and Hebrew. The Unicode MessageFormat 2 test suite (message-format-wg

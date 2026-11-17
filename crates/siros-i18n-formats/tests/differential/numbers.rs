@@ -1,10 +1,12 @@
-//! Numbers and amounts: the cardinal and ordinal categories and the texts of the probe's
-//! 153 values, and amounts in every ISO 4217 currency by symbol, narrow symbol, code and name.
+//! Numbers and amounts: the cardinal and ordinal categories, the texts and the percentages of
+//! the probe's 153 values, and amounts in every ISO 4217 currency by symbol, narrow symbol, code
+//! and name.
 //! Each value is read by the ISO schema `decimal` or `amount` from the text ICU4X parses.
 
-use fixed_decimal::Decimal as Fixed;
+use fixed_decimal::{Decimal as Fixed, SignedRoundingMode, UnsignedRoundingMode};
 use icu_decimal::DecimalFormatter;
 use icu_experimental::dimension::currency::formatter::CurrencyFormatter;
+use icu_experimental::dimension::percent::formatter::PercentFormatter;
 use icu_locale_core::Locale;
 use icu_locale_core::preferences::extensions::unicode::keywords::CurrencyType;
 use icu_plurals::{PluralCategory, PluralRules};
@@ -22,6 +24,10 @@ enum Probe {
     Ordinal { n: Value },
     #[message(id = "number")]
     Number { n: Value },
+    #[message(id = "percent")]
+    Percent { n: Value },
+    #[message(id = "percent2")]
+    Percent2 { n: Value },
     #[message(id = "symbol")]
     Symbol { a: Value },
     #[message(id = "narrow")]
@@ -37,6 +43,8 @@ const MESSAGES: &str = "\
 cardinal = .input {$n :number} .match $n zero {{zero}} one {{one}} two {{two}} few {{few}} many {{many}} * {{other}}
 ordinal = .input {$n :number select=ordinal} .match $n zero {{zero}} one {{one}} two {{two}} few {{few}} many {{many}} * {{other}}
 number = {$n :number}
+percent = {$n :percent}
+percent2 = {$n :percent maximumFractionDigits=2}
 symbol = {$a :currency}
 narrow = {$a :currency currencyDisplay=narrowSymbol}
 code = {$a :currency currencyDisplay=code}
@@ -110,6 +118,8 @@ fn plural_categories_and_number_texts_equal_icu4x() {
         let ordinal = PluralRules::try_new_ordinal((&locale).into()).expect("rules");
         let numbers =
             DecimalFormatter::try_new((&locale).into(), Default::default()).expect("a formatter");
+        let percents =
+            PercentFormatter::try_new((&locale).into(), Default::default()).expect("a formatter");
         for text in &values {
             // `:number` writes and selects on its number without trailing fraction zeros: its
             // minimum fraction digits is 0 (ECMA-402 SetNumberFormatDigitOptions).
@@ -131,9 +141,27 @@ fn plural_categories_and_number_texts_equal_icu4x() {
                     keyword(ordinal.category_for(&fixed)),
                 );
             }
-            let ours = plain(&context, &Probe::Number { n });
+            let ours = plain(&context, &Probe::Number { n: n.clone() });
             let theirs = numbers.format(&fixed).write_to_string().into_owned();
             differences.check(&format!("{at} text"), &ours, &theirs);
+            // `:percent` writes its number times 100 to 0 fraction digits by default, rounding
+            // half away from zero (spec/functions/number.md "`:percent`", "Digit Size Options").
+            for (digits, probe) in [
+                (0, Probe::Percent { n: n.clone() }),
+                (2, Probe::Percent2 { n: n.clone() }),
+            ] {
+                let mut times = Fixed::try_from_str(text).expect("a decimal");
+                times.absolute.multiply_pow10(2);
+                times.round_with_mode(
+                    -digits,
+                    SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfExpand),
+                );
+                times.absolute.trim_start();
+                times.absolute.trim_end();
+                let theirs = percents.format(&times).write_to_string().into_owned();
+                let ours = plain(&context, &probe);
+                differences.check(&format!("{at} percent {digits}"), &ours, &theirs);
+            }
         }
     }
     differences.assert_none("numbers");

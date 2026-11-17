@@ -29,6 +29,8 @@ struct Locale {
     decimal: Box<str>,
     minus: Box<str>,
     plus: Box<str>,
+    /// The text before and after a percentage's digits.
+    percent: (Box<str>, Box<str>),
     /// The fewest digits the highest group of a grouped integer holds.
     grouping: u8,
     /// The group sizes and the separator; `None` for a locale that groups no digits.
@@ -283,18 +285,19 @@ impl Formatter for Numbers {
         if self.locale.is_some() {
             return Err(repeated(section));
         }
-        const KEYS: [&str; 9] = [
+        const KEYS: [&str; 10] = [
             "digits",
             "decimal",
             "minus",
             "plus",
+            "percent",
             "grouping",
             "groups",
             "group",
             "plural.cardinal",
             "plural.ordinal",
         ];
-        let mut texts = [None; 9];
+        let mut texts = [None; 10];
         for setting in settings {
             let slot = KEYS
                 .iter()
@@ -312,6 +315,7 @@ impl Formatter for Numbers {
             decimal,
             minus,
             plus,
+            percent,
             grouping,
             groups,
             group,
@@ -355,6 +359,11 @@ impl Formatter for Numbers {
             decimal: required(decimal, "decimal")?.into(),
             minus: required(minus, "minus")?.into(),
             plus: required(plus, "plus")?.into(),
+            percent: required(percent, "percent")?
+                .split_once("{0}")
+                .filter(|(_, after)| !after.contains("{0}"))
+                .map(|(before, after)| (before.into(), after.into()))
+                .ok_or_else(|| text("percent"))?,
             grouping: match grouping {
                 None => 1,
                 Some(grouping) => size(grouping).ok_or_else(|| text("grouping"))?,
@@ -463,6 +472,10 @@ impl Formatter for Numbers {
         let rounded = self.rounded(function, read)?;
         let locale = rounded.locale;
         let writes = |part: Part| rounded.part.is_none_or(|only| only == part);
+        let (before, after) = match function {
+            Function::Percent if rounded.part.is_none() => (&*locale.percent.0, &*locale.percent.1),
+            Function::Percent | Function::Number | Function::Integer | Function::Offset => ("", ""),
+        };
         if writes(Part::Sign) {
             match rounded.shown {
                 Shown::None => {}
@@ -470,6 +483,7 @@ impl Formatter for Numbers {
                 Shown::Plus => out.push_str(&locale.plus),
             }
         }
+        out.push_str(before);
         if writes(Part::Integer) {
             let groups = locale
                 .groups
@@ -486,6 +500,7 @@ impl Formatter for Numbers {
         if writes(Part::Fraction) {
             options::write_frac(&rounded.fixed, locale.numerals, &locale.decimal, out);
         }
+        out.push_str(after);
         Ok(locale.direction)
     }
 

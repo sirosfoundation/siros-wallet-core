@@ -7,6 +7,8 @@
 //!
 //! - `digits` (required): the ten digit characters, zero first.
 //! - `decimal`, `minus`, `plus` (required): the decimal separator and the signs.
+//! - `percent` (required): a percentage's text, `{0}` once for its digits; its sign stands
+//!   before the text. English writes `{0}%`, and German `{0}`, U+00A0 and `%`.
 //! - `groups`: the size of the group nearest the decimal separator, then that of each group
 //!   before it when it differs (`3`, `3 2`); a locale without it groups no digits.
 //! - `group`: the group separator, required with `groups`.
@@ -26,8 +28,9 @@
 //!   digit. `{-4.20 :number}` writes `-4.2`.
 //! - `:integer` writes and selects on its number rounded to an integer, its resolved value.
 //! - `:offset` adds `add` to its number or subtracts `subtract`; a call gives exactly one.
-//! - `:percent` writes its number times 100, rounded to an integer unless the call says
-//!   otherwise, and selects by the plural category of that.
+//! - `:percent` writes its number times 100 by the `percent` text, rounded to an integer unless
+//!   the call says otherwise, and selects by the plural category of that. `siros:part` writes
+//!   the part alone, without the text around the digits.
 //!
 //! A call's resolved value carries the options it applies, so a later call on it applies them
 //! under its own: `.local $n = {1.5 :number minimumFractionDigits=2} {{{$n :number}}}` writes

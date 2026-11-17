@@ -7,7 +7,8 @@ use siros_i18n::{Bidi, Context, FormatRule, LoadError, Refusal, ResolveError, Sy
 use crate::{Given, cldr, english};
 
 /// A `[number]` section without groups and plural rules.
-const NUMBER: &str = "[number]\ndigits = 0123456789\ndecimal = .\nminus = -\nplus = +\n";
+const NUMBER: &str =
+    "[number]\ndigits = 0123456789\ndecimal = .\nminus = -\nplus = +\npercent = {0}%\n";
 
 /// A context of the ISO schemas with an English module of each of `modules`' bodies.
 fn modules(modules: &[&str]) -> Result<Context, LoadError> {
@@ -82,6 +83,12 @@ fn each_number_rule_refuses_its_fixture() {
             missing("decimal"),
         ),
         (modules(&[&format!("{NUMBER}groups = 3")]), missing("group")),
+        (
+            modules(&[
+                "[number]\ndigits = 0123456789\ndecimal = .\nminus = -\nplus = +\npercent = %",
+            ]),
+            text("percent"),
+        ),
         (
             modules(&[&format!("{NUMBER}group = ,\ngroups = 0")]),
             text("groups"),

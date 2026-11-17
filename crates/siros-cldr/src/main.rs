@@ -2,8 +2,9 @@
 //! (github.com/unicode-org/cldr-json, tag `49.0.0`), the release ICU4X 2.4's compiled data was
 //! generated from. The module holds:
 //!
-//! - `[number]`: the number symbols, the grouping, and the plural rules as conditions over the
-//!   operands `i v w f t e`, which siros-i18n-formats' `Numbers` reads;
+//! - `[number]`: the number symbols, the grouping, the percent pattern with its percent sign,
+//!   and the plural rules as conditions over the operands `i v w f t e`, which
+//!   siros-i18n-formats' `Numbers` reads;
 //! - `[tables]`: currency digits, symbols and names, and the calendar's month, weekday, period
 //!   and era names;
 //! - `[formats.currency]`, `[formats.date]`, `[formats.siros\:offset]`, `[formats.time]` and
