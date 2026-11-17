@@ -7,7 +7,7 @@
 //! theirs.
 
 use crate::markdown::spans;
-use crate::value::{BadValue, Breach, FormattedKind, Parsed, ValueKind, Written, formatted};
+use crate::value::{BadValue, Breach, FormattedKind, Kinds, Parsed, ValueKind, Written, formatted};
 use siros_openid4vp::claims::Step;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::text::DisplayText;
@@ -202,6 +202,7 @@ impl Template<'_> {
         claims: &[ClaimMeta<'_>],
         payload: &Node<'_>,
         nulls: &NullIndices,
+        kinds: Kinds<'_>,
     ) -> Result<String, NotCompatible> {
         let mut out = String::with_capacity(self.0.len());
         for piece in pieces(self.0) {
@@ -219,7 +220,7 @@ impl Template<'_> {
             let value = reference
                 .read(payload, nulls)?
                 .ok_or(NotCompatible::TemplatesExhausted)?;
-            out.push_str(&checked(reference.value_type(), value)?);
+            out.push_str(&checked(reference.value_type(), value, kinds)?);
         }
         Ok(out)
     }
@@ -234,13 +235,15 @@ impl Template<'_> {
         claims: &[ClaimMeta<'_>],
         payload: &Node<'_>,
         nulls: &NullIndices,
+        kinds: Kinds<'_>,
     ) -> Result<Valued, NotCompatible> {
-        let interpolated = self.interpolate(claims, payload, nulls)?;
-        let read =
-            formatted(kind, Written::Text(&interpolated)).map_err(|bad| NotCompatible::Value {
+        let interpolated = self.interpolate(claims, payload, nulls, kinds)?;
+        let read = formatted(kind, Written::Text(&interpolated), kinds).map_err(|bad| {
+            NotCompatible::Value {
                 value_type: kind_name(ValueKind::Formatted(kind)),
                 bad,
-            })?;
+            }
+        })?;
         if !matches!(kind, FormattedKind::Text | FormattedKind::MiniMarkdown) {
             return Ok(Valued::Alone(read));
         }
@@ -262,7 +265,7 @@ impl Template<'_> {
             let value = reference
                 .read(payload, nulls)?
                 .ok_or(NotCompatible::TemplatesExhausted)?;
-            parts.push(match (text(reference.value_type(), value)?, kind) {
+            parts.push(match (text(reference.value_type(), value, kinds)?, kind) {
                 (Parsed::Text(_), FormattedKind::MiniMarkdown) => {
                     Part::Written(value_written(value))
                 }
@@ -310,6 +313,7 @@ impl Template<'_> {
         claims: &[ClaimMeta<'_>],
         payload: &Node<'_>,
         nulls: &NullIndices,
+        kinds: Kinds<'_>,
     ) -> Result<bool, NotCompatible> {
         let (marked, _) = marked(self.0, claims);
         let own = spans(&marked)
@@ -320,7 +324,7 @@ impl Template<'_> {
             return Ok(true);
         }
         Ok(self
-            .arguments(claims, payload, nulls)?
+            .arguments(claims, payload, nulls, kinds)?
             .iter()
             .any(|(_, value)| match value {
                 Parsed::Text(text) => text.chars().any(DisplayText::visible),
@@ -340,6 +344,7 @@ impl Template<'_> {
         claims: &[ClaimMeta<'_>],
         payload: &Node<'_>,
         nulls: &NullIndices,
+        kinds: Kinds<'_>,
     ) -> Result<Vec<(ClaimIndex, Parsed)>, NotCompatible> {
         let mut args = Vec::new();
         for placeholder in placeholders(self.0) {
@@ -347,7 +352,7 @@ impl Template<'_> {
                 continue;
             };
             if let Some(value) = reference.read(payload, nulls)? {
-                args.push((reference.index, text(reference.value_type(), value)?));
+                args.push((reference.index, text(reference.value_type(), value, kinds)?));
             }
         }
         Ok(args)
@@ -428,18 +433,26 @@ fn value_written(value: &Node<'_>) -> String {
 }
 
 /// A referenced value read by its value type: a string as written without one.
-fn text(value_type: ValueType, value: &Node<'_>) -> Result<Parsed, NotCompatible> {
+fn text(
+    value_type: ValueType,
+    value: &Node<'_>,
+    kinds: Kinds<'_>,
+) -> Result<Parsed, NotCompatible> {
     let kind = match value_type {
         ValueType::Kind(ValueKind::Formatted(kind)) => kind,
         _ => FormattedKind::Text,
     };
-    formatted(kind, written(value)).map_err(|bad| NotCompatible::Value {
+    formatted(kind, written(value), kinds).map_err(|bad| NotCompatible::Value {
         value_type: kind_name(ValueKind::Formatted(kind)),
         bad,
     })
 }
 
 /// A referenced value as written, once it conforms to its value type.
-fn checked(value_type: ValueType, value: &Node<'_>) -> Result<String, NotCompatible> {
-    text(value_type, value).map(|_| value_written(value))
+fn checked(
+    value_type: ValueType,
+    value: &Node<'_>,
+    kinds: Kinds<'_>,
+) -> Result<String, NotCompatible> {
+    text(value_type, value, kinds).map(|_| value_written(value))
 }

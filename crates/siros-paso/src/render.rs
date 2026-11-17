@@ -18,7 +18,6 @@ use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Fault;
 use siros_openid4vp::refusal::ReprItem;
 use siros_openid4vp::rows::{ClaimText, Env, Image, Row, Value, WalletText};
-use siros_syntax::{Currency, Date, DateTime, Decimal, OffsetTime};
 
 use crate::conform::{ClaimIndex, Instance, NullIndices, Placement, conform, instances, written};
 use crate::entry::Payload;
@@ -31,7 +30,7 @@ use crate::outcome::{Excluded, NotCompatible, Outcome, RenderedAt, Unsupported};
 use crate::path::{at, concrete_text};
 use crate::rulebook::{Family, PasoType, Rulebook, Section, Subtype};
 use crate::template::{Template, Valued};
-use crate::value::{self as values, FormattedKind, Parsed, ValueKind};
+use crate::value::{self as values, FormattedKind, Kinds, Parsed, ValueKind};
 use crate::view::{self, ViewId};
 use crate::{caused, fault};
 
@@ -197,6 +196,8 @@ pub struct Request<'r> {
     pub env: &'r Env,
     /// The wallet's context, which words the texts.
     pub context: &'r Context,
+    /// The schemas of the context that read PaSO's values.
+    pub kinds: Kinds<'r>,
     /// View §2's item bound.
     pub bound: ItemBound,
     /// The labels' maximum lengths.
@@ -287,7 +288,7 @@ impl<'r> Request<'r> {
     pub(crate) fn plan(&self) -> Result<Plan, Outcome> {
         let (metadata, rulebook) = rulebook_metadata(&self.registered, self.limits)?;
         rulebook.check_payload(self.payload)?;
-        conform(self.payload, &metadata, &rulebook)?;
+        conform(self.payload, &metadata, &rulebook, self.kinds)?;
         let shown = self.images(&metadata, &rulebook)?;
         let discarded = self.discarded(&metadata, &shown)?;
         let arrays = arrays(&metadata);
@@ -494,10 +495,10 @@ impl<'r> Request<'r> {
             LabelForm::Own(label) => return Ok(Planned::Statement(Box::new(label))),
             LabelForm::Template(template) => {
                 let template = Template(template);
-                let text = template.interpolate(claims, payload, nulls)?;
+                let text = template.interpolate(claims, payload, nulls, self.kinds)?;
                 let violation = match labels::as_written(&text, placed.limit) {
                     Err(violation) => Some(violation),
-                    Ok(()) => (!template.shows_visible(claims, payload, nulls)?)
+                    Ok(()) => (!template.shows_visible(claims, payload, nulls, self.kinds)?)
                         .then_some(LabelViolation::Invisible),
                 };
                 if let Some(violation) = violation {
@@ -514,7 +515,9 @@ impl<'r> Request<'r> {
         for (position, entry) in entries.iter().enumerate() {
             if let LabelForm::Template(template) = entry.label {
                 liveness.push((position, !names.discarded.holds(placed.array, position)));
-                for (claim, value) in Template(template).arguments(claims, payload, nulls)? {
+                for (claim, value) in
+                    Template(template).arguments(claims, payload, nulls, self.kinds)?
+                {
                     if values.iter().all(|(known, _)| *known != claim) {
                         values.push((claim, value));
                     }
@@ -560,6 +563,7 @@ impl<'r> Request<'r> {
                 Content::Formatted(kind) => Some(PlannedValue::Text(Valued::Alone(formatted(
                     kind,
                     instance.value,
+                    self.kinds,
                 )?))),
                 Content::Template(kind) => {
                     let template = instance.value.as_str().ok_or_else(|| {
@@ -572,6 +576,7 @@ impl<'r> Request<'r> {
                         &metadata.claims,
                         self.payload.node(),
                         &instance.nulls,
+                        self.kinds,
                     )?))
                 }
             };
@@ -671,8 +676,7 @@ impl Planned {
 
 impl Label {
     /// The message with its arguments: each liveness as `live` or `dead`; each referenced value
-    /// as its value, an amount as its number and its currency, a boolean and a frequency as the
-    /// context words them, a text as shown.
+    /// as its value, a boolean and a frequency as the context words them, a text as shown.
     fn worded(self, context: &Context) -> Result<Worded, Fault> {
         let mut args: Vec<(String, Given)> = self
             .liveness
@@ -683,14 +687,11 @@ impl Label {
             let name = view::argument(claim);
             match value {
                 Parsed::Text(text) => args.push((name, Given::Text(text))),
-                Parsed::Date(date) => args.push((name, Given::Date(date))),
-                Parsed::Time(time) => args.push((name, Given::Time(time))),
-                Parsed::DateTime(at) => args.push((name, Given::DateTime(at))),
-                Parsed::Currency(code) => args.push((name, Given::Currency(code))),
-                Parsed::Amount(amount) => {
-                    args.push((name, Given::Number(amount.value())));
-                    args.push((view::currency(claim), Given::Currency(amount.currency())));
-                }
+                Parsed::Date(value)
+                | Parsed::Time(value)
+                | Parsed::DateTime(value)
+                | Parsed::Currency(value)
+                | Parsed::Amount(value) => args.push((name, Given::Value(value))),
                 stated @ (Parsed::Boolean(_) | Parsed::Frequency(_)) => {
                     let text = resolved(context, stated.shown().as_ref())?;
                     args.push((name, Given::Text(text.to_string())));
@@ -707,16 +708,11 @@ struct Worded {
     args: Vec<(String, Given)>,
 }
 
-/// A converted label's argument, of the type whose formatters show it.
+/// A converted label's argument: a liveness, a text, or a value its message's format writes.
 enum Given {
     Liveness(Liveness),
     Text(String),
-    Date(Date),
-    Time(OffsetTime),
-    DateTime(DateTime),
-    Currency(Currency),
-    /// An amount's number.
-    Number(Decimal),
+    Value(siros_syntax::Value),
 }
 
 /// Whether no absent claim discards an entry, `live` or `dead`: a type no wallet names, so the
@@ -741,11 +737,7 @@ impl Message for Worded {
             .map(|(_, given)| match given {
                 Given::Liveness(live) => live as &dyn Arg,
                 Given::Text(text) => text,
-                Given::Date(date) => date,
-                Given::Time(time) => time,
-                Given::DateTime(at) => at,
-                Given::Currency(code) => code,
-                Given::Number(number) => number,
+                Given::Value(value) => value,
             })
     }
 }
@@ -811,8 +803,12 @@ struct Placed<'a, 'm> {
 }
 
 /// A value of a kind other than an image, parsed.
-fn formatted(kind: FormattedKind, value: &Node<'_>) -> Result<Parsed, NotCompatible> {
-    values::formatted(kind, written(value)).map_err(|bad| NotCompatible::Value {
+fn formatted(
+    kind: FormattedKind,
+    value: &Node<'_>,
+    kinds: Kinds<'_>,
+) -> Result<Parsed, NotCompatible> {
+    values::formatted(kind, written(value), kinds).map_err(|bad| NotCompatible::Value {
         value_type: kind_name(ValueKind::Formatted(kind)),
         bad,
     })

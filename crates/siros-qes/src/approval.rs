@@ -8,7 +8,6 @@ use std::num::NonZeroUsize;
 use siros_explain::Explain;
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::refusal::ReprOption;
-use siros_syntax::Count;
 
 use crate::binding::ApprovalHash;
 
@@ -117,24 +116,26 @@ impl fmt::Display for DocumentNumber {
     }
 }
 
-/// `numSignatures`: a positive integer.
+/// `numSignatures`: a positive integer, as its digits.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SignatureCount(Count);
+pub(crate) struct SignatureCount(String);
 
 impl SignatureCount {
     /// A JSON integer above zero; JSON writes it without sign or leading zero.
     fn parse(value: &Node<'_>) -> Option<Self> {
         match value {
-            Node::Number(number) if number.text() != "0" => {
-                Count::parse(number.text()).ok().map(Self)
+            Node::Number(number)
+                if number.text() != "0" && number.text().bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                Some(Self(number.text().to_owned()))
             }
             _ => None,
         }
     }
 
-    /// The count.
-    pub(crate) fn count(&self) -> Count {
-        self.0.clone()
+    /// The count's digits.
+    pub(crate) fn digits(&self) -> &str {
+        &self.0
     }
 }
 

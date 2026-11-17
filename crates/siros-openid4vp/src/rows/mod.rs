@@ -7,8 +7,8 @@ mod https_url;
 use siros_i18n::Text;
 
 pub use env::{
-    BooleanText, Choice, ClaimText, Env, EnvError, ExactNumber, Icon, IconReference, ImageMedia,
-    NotImageMedia, WalletText,
+    BooleanText, Choice, ClaimText, Env, EnvError, Icon, IconReference, ImageMedia, NotImageMedia,
+    ValueError, WalletText,
 };
 pub use https_url::{HttpsUrl, NotHttpsUrl};
 

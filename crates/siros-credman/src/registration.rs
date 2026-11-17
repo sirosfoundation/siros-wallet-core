@@ -3,7 +3,7 @@
 use std::fmt;
 
 use siros_explain::Explain;
-use siros_i18n::{Bidi, Context, Formatters, LoadError, LocaleTag};
+use siros_i18n::{Bidi, Builder, Context, LoadError, LocaleTag};
 use siros_openid4vp::ids::TransactionType;
 use siros_syntax::AllOf;
 
@@ -108,14 +108,13 @@ pub struct Base {
     priority: AllOf<LocaleTag>,
     bidi: Bidi,
     sources: AllOf<String>,
-    formatters: Formatters,
     context: Context,
 }
 
 impl Base {
     /// The base whose context loads `sources` in their order under `bidi`, in the locale
-    /// `locale`, its arguments taking `formatters`: the build's, the wallet's when it writes the
-    /// registration and the matcher's when it reads it. The wallet registers anew when its
+    /// `locale`, over the formatters and the schemas of `builder`: the build's, the wallet's when
+    /// it writes the registration and the matcher's when it reads it. The wallet registers anew when its
     /// language changes.
     ///
     /// # Errors
@@ -126,11 +125,11 @@ impl Base {
         locale: LocaleTag,
         priority: AllOf<LocaleTag>,
         bidi: Bidi,
-        formatters: Formatters,
+        builder: Builder,
         sources: AllOf<String>,
     ) -> Result<Self, ContextError> {
         let context = sources.items().iter().enumerate().try_fold(
-            Context::new().bidi(bidi).formatters(formatters.clone()),
+            builder.bidi(bidi).build(),
             |context, (at, source)| {
                 context
                     .module(source)
@@ -148,7 +147,6 @@ impl Base {
             priority,
             bidi,
             sources,
-            formatters,
             context,
         })
     }
@@ -178,12 +176,6 @@ impl Base {
         &self.sources
     }
 
-    /// The formatters the context's arguments take.
-    #[must_use]
-    pub const fn formatters(&self) -> &Formatters {
-        &self.formatters
-    }
-
     /// The matcher's context before a request: the sources loaded.
     #[must_use]
     pub const fn context(&self) -> &Context {
@@ -191,8 +183,8 @@ impl Base {
     }
 }
 
-/// Bases are equal when their entries are: each loads its context from them, its arguments
-/// taking the build's formatters.
+/// Bases are equal when their entries are: each loads its context from them over the build's
+/// formatters and schemas.
 impl PartialEq for Base {
     fn eq(&self, other: &Self) -> bool {
         self.locale == other.locale

@@ -1,21 +1,32 @@
-//! Writes the default text of a language's format options for siros-i18n modules from CLDR's
-//! JSON release 49.0.0 (github.com/unicode-org/cldr-json, tag `49.0.0`), the release ICU4X 2.4's
-//! compiled data was generated from. A wallet's author copies the output's head and its
-//! `[formats.<format>]` sections into a module of the language, keeps or edits them, and a
-//! context checks them as it loads the module.
+//! Writes a language's formats module for siros-i18n from CLDR's JSON release 49.0.0
+//! (github.com/unicode-org/cldr-json, tag `49.0.0`), the release ICU4X 2.4's compiled data was
+//! generated from. The module holds:
 //!
-//! Usage: `siros-cldr <cldr-json directory> <language>`, the directory holding `cldr-core`,
-//! `cldr-numbers-full`, `cldr-dates-full` and `cldr-misc-full`. The resource is written to
-//! standard output. siros-i18n's test fixtures `crates/siros-i18n/tests/cldr/<language>.mf2` are
-//! its output for en, de, es, fr and he, and siros-testkit's `crates/siros-testkit/locales/cldr/`
-//! for en and de.
+//! - `[number]`: the number symbols, the grouping, and the plural rules as conditions over the
+//!   operands `i v w f t e`, which siros-i18n-formats' `Numbers` reads;
+//! - `[tables]`: currency digits, symbols and names, and the calendar's month, weekday, period
+//!   and era names;
+//! - `[formats.currency]`, `[formats.date]`, `[formats.offset]`, `[formats.time]` and
+//!   `[formats.datetime]`: each an MF2 message over a value's fields. Its variants write CLDR's
+//!   patterns, chosen as ICU4X's data generator chooses them.
+//!
+//! A wallet's author loads the output as the language's formats module, or copies and edits it.
+//! The context checks it as it loads.
+//!
+//! Usage: `siros-cldr <cldr-json directory> <language>`. The directory holds `cldr-core`,
+//! `cldr-numbers-full`, `cldr-dates-full` (with the language's `ca-gregorian.json`,
+//! `ca-generic.json` and `timeZoneNames.json`), `cldr-misc-full` and `cldr-units-full`. The
+//! module goes to standard output. siros-i18n-formats' test fixtures
+//! `crates/siros-i18n-formats/tests/cldr/<language>.mf2` are its output for en, de, es, fr
+//! and he.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs, unused_must_use, unused_results)]
 #![deny(
     clippy::let_underscore_must_use,
     clippy::let_underscore_untyped,
-    clippy::disallowed_types
+    clippy::disallowed_types,
+    clippy::cognitive_complexity
 )]
 #![deny(
     clippy::panic,
@@ -29,6 +40,7 @@
 )]
 
 mod cldr;
+mod skeleton;
 mod write;
 
 use std::io::Write as _;

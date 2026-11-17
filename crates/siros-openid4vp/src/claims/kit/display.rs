@@ -1,15 +1,13 @@
 //! A credential's card from its display metadata: the display entry for the wallet's locales and
 //! the rows of its claims.
 
-use siros_syntax::{
-    Count, Date, DateTime, Decimal, Digits, Fraction, Malformed, Offset, Second, Time,
-};
+use siros_syntax::Schemas;
 
 use super::super::{ArrayIndex, Concrete};
 use super::{CardError, ClaimEntry, ClaimsFormat, Display};
 use crate::ids::LocaleTag;
 use crate::json::Node;
-use crate::rows::{BooleanText, ClaimText, ExactNumber, WalletText};
+use crate::rows::{BooleanText, ClaimText, ValueError, WalletText};
 use crate::text::{DisplayText, TextError, lookup};
 
 /// A display array's entry for the wallet's locales, which SD-JWT VC §7 and §8.2 and
@@ -82,59 +80,46 @@ impl<'v, T> Located<'v, T> {
 
 /// The length an entry of the view's `byte_strings` states: a byte string RFC 8949 §6.1 wrote as
 /// text has that many bytes.
-pub(super) fn length_of(entry: &Node<'_>) -> Option<Count> {
+pub(super) fn length_of(entry: &Node<'_>) -> Option<u64> {
     match entry.get("length") {
-        Some(Node::Number(length)) => Count::parse(length.text()).ok(),
+        Some(Node::Number(length)) => length.text().parse().ok(),
         _ => None,
     }
 }
 
-/// The number `digits` write; `None` for another byte or past a `u16`.
-fn number(digits: &[u8]) -> Option<u16> {
-    digits.iter().try_fold(0u16, |value, digit| {
-        if !digit.is_ascii_digit() {
-            return None;
+/// Whether `text` is of the form `YYYY-MM-DD` of a `full-date` (RFC 8943; RFC 3339 §5.6): four,
+/// two and two ASCII digits. The schema `date` reads its calendar.
+fn full_date(text: &str) -> bool {
+    let digits = |part: &[u8]| part.iter().all(u8::is_ascii_digit);
+    matches!(*text.as_bytes(), [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2]
+        if digits(&[y1, y2, y3, y4, m1, m2, d1, d2]))
+}
+
+/// Whether `text` is of the form `YYYY-MM-DDThh:mm:ssZ` of a `tdate` (RFC 8949 §3.4.1; ISO/IEC
+/// 18013-5 §9.1.2.4: no fraction, no offset but `Z`), its seconds 00 to 59. The schema
+/// `date_time` reads its calendar and its clock.
+fn tdate(text: &str) -> bool {
+    let digits = |part: &[u8]| part.iter().all(u8::is_ascii_digit);
+    match text.split_once('T') {
+        Some((date, time)) => {
+            full_date(date)
+                && matches!(*time.as_bytes(), [h1, h2, b':', m1, m2, b':', s1, s2, b'Z']
+                    if digits(&[h1, h2, m1, m2, s1, s2]) && s1 <= b'5')
         }
-        value.checked_mul(10)?.checked_add(u16::from(digit - b'0'))
-    })
+        None => false,
+    }
 }
 
-/// The date of a `full-date`, `YYYY-MM-DD` (RFC 8943; RFC 3339 §5.6).
-#[must_use]
-pub fn full_date(text: &str) -> Option<Date> {
-    let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = *text.as_bytes() else {
-        return None;
-    };
-    Date::new(
-        number(&[y1, y2, y3, y4])?,
-        u8::try_from(number(&[m1, m2])?).ok()?,
-        u8::try_from(number(&[d1, d2])?).ok()?,
-    )
-}
-
-/// The date and time of a `tdate` of the form `YYYY-MM-DDThh:mm:ssZ` (RFC 8949 §3.4.1; ISO/IEC
-/// 18013-5 §9.1.2.4: no fraction, no offset but `Z`).
-#[must_use]
-pub fn tdate(text: &str) -> Option<DateTime> {
-    let (date, time) = text.split_once('T')?;
-    let [h1, h2, b':', m1, m2, b':', s1, s2, b'Z'] = *time.as_bytes() else {
-        return None;
-    };
-    let second = Second::new(u8::try_from(number(&[s1, s2])?).ok()?, Fraction::NONE)?;
-    let at = Time::new(
-        u8::try_from(number(&[h1, h2])?).ok()?,
-        u8::try_from(number(&[m1, m2])?).ok()?,
-        Some(second),
-    )?;
-    Some(DateTime::new(full_date(date)?, at, Some(Offset::new(0)?)))
-}
-
-/// The text of an entry of the view's `dates`: its `date`, a `full-date` or a `tdate`.
-pub(super) fn date_of(entry: &Node<'_>) -> Option<ClaimText> {
+/// The literal of an entry of the view's `dates`: its `date`, a `full-date` or a `tdate`.
+pub(super) fn date_of(entry: &Node<'_>) -> Option<Literal> {
     let text = entry.get("date")?.as_str()?;
-    full_date(text)
-        .map(|value| ClaimText::Date { value })
-        .or_else(|| tdate(text).map(|value| ClaimText::DateTime { value }))
+    if full_date(text) {
+        Some(Literal::Date(text.to_owned()))
+    } else if tdate(text) {
+        Some(Literal::DateTime(text.to_owned()))
+    } else {
+        None
+    }
 }
 
 /// What the entry of `entries` whose `path` is `path` holds.
@@ -164,6 +149,36 @@ pub(crate) enum Said {
     Boolean(BooleanText),
     /// A value, or a text as written.
     Claim(ClaimText),
+    /// A literal the context's schemas read into the value it shows.
+    Literal(Literal),
+}
+
+/// A literal a card shows through a schema of the context, which reads it into the statement's
+/// value as the card resolves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Literal {
+    /// An exact decimal, of the schema `decimal`.
+    Number(String),
+    /// A `full-date`, of the schema `date`.
+    Date(String),
+    /// A `tdate`, of the schema `date_time`.
+    DateTime(String),
+}
+
+impl Literal {
+    /// The statement of the value the schema of `schemas` reads.
+    ///
+    /// # Errors
+    ///
+    /// [`ValueError::Kind`] for schemas without the literal's schema, [`ValueError::Malformed`]
+    /// for a literal the schema refuses.
+    pub(crate) fn read(&self, schemas: &Schemas) -> Result<ClaimText, ValueError> {
+        match self {
+            Self::Number(text) => ClaimText::number(schemas, text),
+            Self::Date(text) => ClaimText::date(schemas, text),
+            Self::DateTime(text) => ClaimText::date_time(schemas, text),
+        }
+    }
 }
 
 /// A row of a card whose texts the context resolves: a label and an optional value.
@@ -246,15 +261,15 @@ fn fallback_label(path: &[Concrete<'_>]) -> Result<Said, TextError> {
 /// array's label; an array holding objects or arrays is a heading row then its elements. A claim
 /// without a label in the metadata shows its last member name, or the wallet's word for a claim
 /// when its path names no member. A scalar value shows by its type: a boolean as the wallet's yes
-/// or no, `null` as the wallet's text for no value, a number as a count or an exact decimal and
-/// beyond those as the JSON text the credential wrote, a byte string by its length, a date of the
-/// view's `dates` by its literal, which the wallet's wording formats. The labels and names read
+/// or no, `null` as the wallet's text for no value, a number as an exact decimal and past an `i32`
+/// exponent as the JSON text the credential wrote, a byte string by its length, a date of the
+/// view's `dates` by its literal, which the context's schemas read and the wallet's wording
+/// formats. The labels and names read
 /// through [`DisplayText`]; the credential's other strings show as written.
 ///
 /// # Errors
 ///
-/// [`CardError`]: a label that breaks the rule of display text, or a claim's natural number that
-/// is no count literal.
+/// [`CardError`]: a label that breaks the rule of display text.
 pub(super) fn value_rows(
     format: &impl ClaimsFormat,
     path: &[Concrete<'_>],
@@ -326,28 +341,22 @@ pub(super) fn value_rows(
         Node::Bool(true) => Said::Boolean(BooleanText::Yes),
         Node::Bool(false) => Said::Boolean(BooleanText::No),
         Node::Null => Said::Wallet(WalletText::Null),
-        Node::Number(number) => Said::Claim(
-            match number_value(number.text()).map_err(CardError::Count)? {
-                Some(value) => ClaimText::Number { value },
-                None => ClaimText::Text {
-                    value: number.text().to_owned(),
-                },
-            },
-        ),
-        Node::String(written) => Said::Claim(
-            match (
-                entry_at(display.byte_strings, path),
-                entry_at(display.dates, path),
-            ) {
-                (Some(length), _) => ClaimText::Bytes {
-                    length: length.clone(),
-                },
-                (None, Some(date)) => date.clone(),
-                (None, None) => ClaimText::Text {
-                    value: written.to_string(),
-                },
-            },
-        ),
+        Node::Number(number) => match number_literal(number.text()) {
+            Some(literal) => Said::Literal(Literal::Number(literal)),
+            None => Said::Claim(ClaimText::Text {
+                value: number.text().to_owned(),
+            }),
+        },
+        Node::String(written) => match (
+            entry_at(display.byte_strings, path),
+            entry_at(display.dates, path),
+        ) {
+            (Some(length), _) => Said::Claim(ClaimText::Bytes { length: *length }),
+            (None, Some(date)) => Said::Literal(date.clone()),
+            (None, None) => Said::Claim(ClaimText::Text {
+                value: written.to_string(),
+            }),
+        },
     };
     Ok(vec![SaidRow {
         label: label
@@ -357,29 +366,29 @@ pub(super) fn value_rows(
     }])
 }
 
-/// A JSON number (RFC 8259 §6) as an exact value: a natural number as a count, another as a
-/// decimal; `None` past an `i32` exponent, a decimal's 38 fraction digits or an `i128`'s units,
-/// the only failures the JSON grammar leaves the integer parses.
-///
-/// # Errors
-///
-/// [`Malformed`]: a natural number's text is no run of ASCII digits, which no JSON number writes.
-fn number_value(text: &str) -> Result<Option<ExactNumber>, Malformed> {
-    let Some(Exact {
+/// A JSON number (RFC 8259 §6) as the literal of an exact decimal: digits without a leading
+/// zero, a point before its fraction digits, a minus sign before a number other than zero;
+/// `None` past an `i32` exponent, 38 zeros an exponent appends or 255 fraction digits.
+fn number_literal(text: &str) -> Option<String> {
+    let Exact {
         negative,
         digits,
         scale,
-    }) = Exact::of(text)
-    else {
-        return Ok(None);
+    } = Exact::of(text)?;
+    let scale = usize::from(scale);
+    let padded = match scale.checked_sub(digits.len()) {
+        Some(missing) => format!("{}{digits}", "0".repeat(missing + 1)),
+        None => digits,
     };
-    if !negative && scale == 0 {
-        return Digits::parse(&digits).map(|digits| Some(ExactNumber::Count(Count::from(&digits))));
-    }
-    let Ok(units) = digits.parse::<i128>() else {
-        return Ok(None);
+    let (whole, fraction) = padded.split_at_checked(padded.len().checked_sub(scale)?)?;
+    let whole = match whole.trim_start_matches('0') {
+        "" => "0",
+        whole => whole,
     };
-    Ok(Decimal::new(if negative { -units } else { units }, scale).map(ExactNumber::Decimal))
+    let zero = whole == "0" && fraction.bytes().all(|digit| digit == b'0');
+    let sign = if negative && !zero { "-" } else { "" };
+    let point = if fraction.is_empty() { "" } else { "." };
+    Some(format!("{sign}{whole}{point}{fraction}"))
 }
 
 /// A JSON number's value as a sign, digits and a scale: `0.5e1` is `05` at scale 0, `0e5` is

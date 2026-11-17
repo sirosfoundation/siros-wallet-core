@@ -10,7 +10,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
-use siros_i18n::Bidi;
 use siros_i18n::{Context, Text};
 use siros_openid4vp::ids::{CredentialId, DocumentKey, FormatId, LocaleTag};
 use siros_openid4vp::json::Node;
@@ -25,7 +24,7 @@ use siros_paso::render::{Registered, TransactionView, ViewRow};
 use siros_paso::rulebook::PasoType;
 use siros_paso::rules::BindExcluded;
 use siros_paso::value::ValueKind;
-use siros_testkit::render::{self, ENGLISH_PASO, GERMAN_PASO, Language};
+use siros_testkit::render::Language;
 use siros_testkit::verifier;
 
 /// The rule that excluded a credential, read from its type.
@@ -145,64 +144,17 @@ pub fn en() -> Env {
     env(&["en"])
 }
 
-/// The language of the first tag of `env`'s list whose language the test app speaks, English
-/// when it speaks none: the language a wallet presents in.
-pub fn language(env: &Env) -> Language {
-    env.priority()
-        .iter()
-        .find_map(|tag| {
-            let primary = tag.as_str().split('-').next()?;
-            Language::ALL
-                .into_iter()
-                .find(|language| language.tag().eq_ignore_ascii_case(primary))
-        })
-        .unwrap_or(Language::English)
-}
-
-/// The test app's context in `env`'s [`language`].
+/// The test app's context in `env`'s [`Language::of`].
 pub fn context(env: &Env) -> &'static Context {
-    language(env).shared().expect("the test app's context")
+    Language::of(env).shared().expect("the test app's context")
 }
 
-/// The test app's wording of PaSO's amount: the number formatted in the currency.
-const AMOUNT_FORMATTED: &str = "amount = {$value :currency currency=$currency}";
-/// A wording of PaSO's amount as written: the number, a space, the code.
-const AMOUNT_WRITTEN: &str = "amount = {$value} {$currency}";
-
-thread_local! {
-    /// The contexts of [`amounts_written`], English then German, loaded once per thread.
-    static WRITTEN: [&'static Context; 2] = Language::ALL.map(|language| {
-        let source = match language {
-            Language::English => ENGLISH_PASO,
-            Language::German => GERMAN_PASO,
-        };
-        assert!(source.contains(AMOUNT_FORMATTED), "the test app's amount wording");
-        let context = render::loaded(
-            Bidi::None,
-            language
-                .sources()
-                .into_iter()
-                .map(|module| {
-                    if module == source {
-                        module.replace(AMOUNT_FORMATTED, AMOUNT_WRITTEN)
-                    } else {
-                        module.to_owned()
-                    }
-                }),
-        )
-        .expect("the test app's sources");
-        &*Box::leak(Box::new(context))
-    });
-}
-
-/// The test app's context in `env`'s [`language`], its amounts worded as written: a wallet's
+/// The test app's context in `env`'s [`Language::of`], its amounts worded as written: a wallet's
 /// choice (View §3 MAY).
 pub fn amounts_written(env: &Env) -> &'static Context {
-    let at = match language(env) {
-        Language::English => 0,
-        Language::German => 1,
-    };
-    WRITTEN.with(|contexts| contexts[at])
+    Language::of(env)
+        .amounts_written()
+        .expect("the test app's context")
 }
 
 /// Signed request parameters: `dc_api`, the model's nonce, the DCQL query, the entries

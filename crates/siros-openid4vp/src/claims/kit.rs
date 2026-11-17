@@ -17,11 +17,13 @@ mod plugin;
 mod rules;
 
 use siros_explain::Explain;
-use siros_i18n::{Context, ResolveError};
-use siros_syntax::{AllOf, Count};
+use siros_i18n::Context;
+use siros_syntax::AllOf;
 
-use display::{Located, Said, SaidRow, date_of, label_text, length_of, metadata_texts, value_rows};
-pub use display::{format_entry, full_date, tdate};
+pub use display::format_entry;
+use display::{
+    Literal, Located, Said, SaidRow, date_of, label_text, length_of, metadata_texts, value_rows,
+};
 pub use merge::{IssuedMetadata, IssuedShape, MergeError, merge_metadata};
 pub use plugin::{ClaimsPlugin, additions, query};
 #[cfg(feature = "resolve")]
@@ -91,8 +93,8 @@ pub trait ClaimsFormat {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Display<'d> {
     pub(crate) locales: &'d [LocaleTag],
-    pub(crate) byte_strings: &'d [Located<'d, Count>],
-    pub(crate) dates: &'d [Located<'d, ClaimText>],
+    pub(crate) byte_strings: &'d [Located<'d, u64>],
+    pub(crate) dates: &'d [Located<'d, Literal>],
 }
 
 impl<'d> Display<'d> {
@@ -113,17 +115,18 @@ impl<'d> Display<'d> {
     }
 }
 
-/// The text `context` resolves for `said`.
-fn resolve(said: Said, context: &Context) -> Result<siros_i18n::Text, ResolveError> {
-    match said {
-        Said::Wallet(text) => context.resolve(&text),
-        Said::Boolean(text) => context.resolve(&text),
-        Said::Claim(text) => context.resolve(&text),
-    }
+/// The text `context` resolves for `said`, a literal read by the context's schemas.
+fn resolve(said: Said, context: &Context) -> Result<siros_i18n::Text, DrawError> {
+    Ok(match said {
+        Said::Wallet(text) => context.resolve(&text)?,
+        Said::Boolean(text) => context.resolve(&text)?,
+        Said::Claim(text) => context.resolve(&text)?,
+        Said::Literal(literal) => context.resolve(&literal.read(context.schemas())?)?,
+    })
 }
 
 /// The rows `context` resolves for `said`.
-fn resolve_rows(said: Vec<SaidRow>, context: &Context) -> Result<Vec<Row>, ResolveError> {
+fn resolve_rows(said: Vec<SaidRow>, context: &Context) -> Result<Vec<Row>, DrawError> {
     said.into_iter()
         .map(|row| {
             let label = resolve(row.label, context)?;
@@ -359,7 +362,8 @@ impl<'q> ClaimsQuery<'q> {
     /// # Errors
     ///
     /// [`DrawError`]: a pointer that selects nothing, a text that breaks the rule of display
-    /// text, another query's item, or a statement `context` resolves no text for.
+    /// text, another query's item, a statement `context` resolves no text for, or a literal its
+    /// schemas read no value of.
     pub fn card(
         &self,
         format: &impl ClaimsFormat,
@@ -521,8 +525,8 @@ pub struct ClaimsView<'v> {
     display: Vec<Node<'v>>,
     claims: Vec<ClaimEntry<'v>>,
     issuer_display: Vec<Node<'v>>,
-    byte_strings: Vec<Located<'v, Count>>,
-    dates: Vec<Located<'v, ClaimText>>,
+    byte_strings: Vec<Located<'v, u64>>,
+    dates: Vec<Located<'v, Literal>>,
 }
 
 /// An entry of the metadata's `claims`: its claims path pointer, its other members, and its

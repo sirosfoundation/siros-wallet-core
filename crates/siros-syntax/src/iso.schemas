@@ -1,0 +1,124 @@
+---
+# The value kinds siros-syntax's parsers read today, as schemas.
+
+[tables]
+# The days of each month of a year that is no leap year.
+calendar.days =
+  1 31
+  2 28
+  3 31
+  4 30
+  5 31
+  6 30
+  7 31
+  8 31
+  9 30
+  10 31
+  11 30
+  12 31
+# Sakamoto's month terms: the weekday shift of each month's first day.
+calendar.shift =
+  1 0
+  2 3
+  3 2
+  4 5
+  5 0
+  6 3
+  7 5
+  8 1
+  9 4
+  10 6
+  11 2
+  12 4
+# ISO 4217 List One: each alphabetic code and its minor units. The build writes the rows from
+# list-one.xml.
+iso4217 =
+
+# A natural number of any length.
+[schemas.count]
+read = {number:*}
+
+# Digits as written, leading zeros kept.
+[schemas.digits]
+read = {digits:[0-9]1-}
+
+# An exact decimal of any length.
+[schemas.decimal]
+read = {number:-*.0-}
+
+# An ISO 4217 alphabetic code.
+[schemas.currency]
+read = {currency:[A-Z]3}
+check = currency: currency @ iso4217
+
+# A decimal in a currency.
+[schemas.amount]
+read = {:decimal} {:currency}
+
+# A calendar date of the proleptic Gregorian calendar (ISO 8601), years 0000 to 9999.
+# weekday: 1 for Monday to 7 for Sunday. era: 0 before year 1.
+[schemas.date]
+read = {year:4}-{month:2}-{day:2}
+let =
+  leap = year % 4 = 0 and (year % 100 != 0 or year % 400 = 0)
+  month_days = calendar.days[month] + (month = 2) * leap
+  march_year = year - (month < 3)
+  weekday = (march_year + march_year / 4 - march_year / 100 + march_year / 400 + calendar.shift[month] + day + 6) % 7 + 1
+  era = year > 0
+  era_year = year + (year = 0)
+check =
+  month: month >= 1 and month <= 12
+  day: day >= 1 and day <= month_days
+
+# A time of day as written, hh:mm[:ss[.f]]: the seconds reach 60, which only a date and an
+# offset place.
+[schemas.clock]
+read =
+  {hour:2}:{minute:2}:{second:2.0-9}
+  {hour:2}:{minute:2}
+let =
+  hour12 = (hour + 11) % 12 + 1
+  hour11 = hour % 12
+  hour24 = (hour + 23) % 24 + 1
+  period = hour >= 12
+check =
+  hour: hour <= 23
+  minute: minute <= 59
+  second: second < 61
+
+# A time of day (ISO 8601).
+[schemas.time]
+read = {:clock}
+check = second: second < 60
+
+# A UTC offset in minutes east: `Z`, or ±hh:mm up to ±23:59 other than ±00:00.
+[schemas.offset]
+read =
+  {zulu:[Z]}
+  {zone_sign:[+-]}{zone_hours:2}:{zone_minutes:2}
+let =
+  offset = if(zulu?, 0, (1 - 2 * (zone_sign = '-')) * (zone_hours * 60 + zone_minutes))
+  offset_sign = offset < 0
+  offset_hours = if(offset < 0, -offset, offset) / 60
+  offset_minutes = if(offset < 0, -offset, offset) % 60
+check =
+  zone_hours: zone_hours <= 23
+  zone_minutes: zone_minutes <= 59
+  zone_sign: offset != 0
+
+# A time of day with its offset when written (RFC 3339 full-time, the offset optional).
+[schemas.offset_time]
+read =
+  {:time}{:offset}
+  {:time}
+
+# A date and a time with its offset when written (RFC 3339 date-time). Its seconds reach 60
+# at a leap second: 23:59:60 UTC on a month's last day (RFC 3339 §5.7, Appendix D).
+[schemas.date_time]
+read =
+  {:date}T{:clock}{:offset}
+  {:date}T{:clock}
+let =
+  utc_minute = hour * 60 + minute - offset
+check =
+  second: second < 60 or (utc_minute = 1439 and day = month_days) or (utc_minute = -1 and day = 1)

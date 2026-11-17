@@ -10,9 +10,7 @@ use siros_i18n::{Context, Message, Text};
 use siros_openid4vp::consent::Header;
 use siros_openid4vp::detail;
 use siros_openid4vp::plugins::{Exclude, Fault, NoCandidate};
-use siros_openid4vp::rows::{
-    ClaimText, ExactNumber, HttpsUrl, NotHttpsUrl, Row, Value, WalletText,
-};
+use siros_openid4vp::rows::{ClaimText, HttpsUrl, NotHttpsUrl, Row, Value, WalletText};
 
 use crate::approval::{
     ApprovalRequest, Creation, DocumentInfo, DocumentNumber, Framework, Link, SignatureQualifier,
@@ -186,9 +184,10 @@ pub(crate) fn render(
         Row::full_text(text(&QesText::creates(qualifier))?),
         Row::new(
             text(&QesText::Count)?,
-            Value::Text(text(&ClaimText::Number {
-                value: ExactNumber::Count(approval.count.count()),
-            })?),
+            Value::Text(text(
+                &ClaimText::number(context.schemas(), approval.count.digits())
+                    .map_err(|e| crate::caused(detail!("the signature count's number"), e))?,
+            )?),
         ),
     ];
     for (n, document, linked) in documents {

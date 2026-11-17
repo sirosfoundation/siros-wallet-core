@@ -1,39 +1,44 @@
 //! What one resolution of a message reads beside the message.
 
-use std::borrow::Cow;
-
 use rustc_hash::FxHashMap;
+use siros_syntax::{Fields, Schema};
 
-use crate::args::Args;
+use crate::args::{Args, Operand};
 use crate::chain::{Chain, Declared, Failure, Value};
-use crate::format::Formats;
-use crate::registry::Formatters;
+use crate::format::{Formatters, bare};
 
-/// What one resolution of a message reads beside the message: the arguments' texts and types,
-/// the context's format sections and formatters, the declared calls, and the value of each
+/// The value a format's message writes: its schema and its fields.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Object<'m> {
+    pub(crate) schema: Schema<'m>,
+    pub(crate) fields: &'m Fields<'m>,
+}
+
+/// What one resolution of a message reads beside the message: the arguments, the context's
+/// formatters, the declared calls, the value a format's message writes, and the value of each
 /// variable an option reads.
 pub(crate) struct Scope<'m> {
     args: &'m Args<'m>,
-    formatters: &'m Formatters,
-    pub(crate) formats: &'m Formats,
+    pub(crate) formatters: &'m Formatters,
     pub(crate) declared: &'m Declared,
-    values: FxHashMap<&'m str, Result<Cow<'m, str>, Failure>>,
+    pub(crate) object: Option<Object<'m>>,
+    values: FxHashMap<&'m str, Result<&'m str, Failure>>,
 }
 
 impl<'m> Scope<'m> {
     /// The resolution over `args` of a message whose declared calls are `declared`, in a
-    /// context whose format sections are `formats` and whose formatters are `formatters`.
+    /// context whose formatters are `formatters`: a format's message writing `object`.
     pub(crate) fn new(
         args: &'m Args<'m>,
-        formats: &'m Formats,
         formatters: &'m Formatters,
         declared: &'m Declared,
+        object: Option<Object<'m>>,
     ) -> Self {
         Self {
             args,
             formatters,
-            formats,
             declared,
+            object,
             values: FxHashMap::default(),
         }
     }
@@ -46,34 +51,18 @@ impl<'m> Scope<'m> {
         self.values.extend([(name, value)]);
     }
 
-    /// The chain over its argument's type: a call the wording leaves unwritten is the type's
-    /// default formatter's, and the type takes the function of the call on the argument. Each
-    /// further call takes the value of the call inside it.
+    /// The chain over its argument: a call the wording leaves unwritten is the argument's
+    /// default function's.
     ///
     /// # Errors
     ///
-    /// [`Failure::Unresolved`] for an argument the message does not give, and
-    /// [`Failure::Unformatted`] for a call on the argument of a function its type takes no
-    /// formatter of.
+    /// [`Failure::Unresolved`] for an argument the message does not give.
     pub(crate) fn typed(&self, chain: Chain<'m>) -> Result<Chain<'m>, Failure> {
-        let Some((key, unwritten)) = chain.argument() else {
+        let Some((key, true)) = chain.argument() else {
             return Ok(chain);
         };
-        let of = self
-            .args
-            .type_of(key)
-            .ok_or_else(|| Failure::Unresolved(key.to_owned()))?;
-        let chain = if unwritten {
-            chain.written(self.formatters.default(of).bare())
-        } else {
-            chain
-        };
-        let function = chain.innermost();
-        if self.formatters.takes(of, function) {
-            Ok(chain)
-        } else {
-            Err(Failure::Unformatted(key.to_owned(), function))
-        }
+        let function = self.formatters.default_for(self.operand(key)?);
+        Ok(chain.written(bare(function, self.formatters.name(function))))
     }
 
     /// The text of the argument `key`.
@@ -84,6 +73,17 @@ impl<'m> Scope<'m> {
     pub(crate) fn argument(&self, key: &str) -> Result<&'m str, Failure> {
         self.args
             .get(key)
+            .ok_or_else(|| Failure::Unresolved(key.to_owned()))
+    }
+
+    /// The argument `key` as an operand.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Unresolved`] for an argument the message does not give.
+    pub(crate) fn operand(&self, key: &str) -> Result<Operand<'m>, Failure> {
+        self.args
+            .operand(key)
             .ok_or_else(|| Failure::Unresolved(key.to_owned()))
     }
 
@@ -99,7 +99,7 @@ impl<'m> Scope<'m> {
             Value::Variable(name) => &**name,
         };
         match self.values.get(name) {
-            Some(value) => value.as_deref().map_err(Failure::clone),
+            Some(value) => value.clone(),
             None => self.argument(name),
         }
     }

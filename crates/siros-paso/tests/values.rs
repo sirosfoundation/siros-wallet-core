@@ -1,16 +1,14 @@
 //! PaSO View §3's text rules against their standards' own data: CommonMark 0.31.2's emphasis
 //! examples (`data/commonmark-0.31.2-spec.json`, spec.commonmark.org 0.31.2, SHA-256
-//! d431b29d97b6f73e69d547109cf5081578fac931e72afe95639ebe766c1b2a20), the value kinds parsed
-//! into the typed values ISO 8601 and ISO 4217 write, and the statement that shows each value
-//! alone with its literal.
+//! d431b29d97b6f73e69d547109cf5081578fac931e72afe95639ebe766c1b2a20), the value kinds read into
+//! the fields ISO 8601 and ISO 4217 give them, and the statement that shows each value alone with
+//! its literal.
 
 use serde_json::Value as Json;
 use siros_paso::frequency::Frequency;
 use siros_paso::markdown::{Span, Style, commonmark_html, spans};
-use siros_paso::value::{Breach, FormattedKind, Parsed, Written, formatted};
-use siros_syntax::{
-    Amount, Currency, Date, DateTime, Decimal, Fraction, Offset, OffsetTime, Second, Time,
-};
+use siros_paso::value::{Breach, FormattedKind, Kinds, Parsed, SCHEMAS, Written, formatted};
+use siros_syntax::{ISO, Schemas, Value};
 
 fn styled(parts: &[(&str, Style)]) -> Vec<Span> {
     parts
@@ -136,43 +134,94 @@ fn mini_markdown_keeps_every_other_construct_literal() {
     );
 }
 
+/// siros-syntax's ISO schemas and siros-paso's, as a wallet's context holds them.
+fn schemas() -> Schemas {
+    Schemas::new()
+        .source(ISO)
+        .and_then(|schemas| schemas.source(SCHEMAS))
+        .expect("the schemas")
+}
+
 /// A value parsed, or the rule it breaks.
-fn shown(kind: FormattedKind, written: Written<'_>) -> Result<Parsed, Breach> {
-    formatted(kind, written).map_err(|bad| bad.why)
-}
-
-fn date(year: u16, month: u8, day: u8) -> Parsed {
-    Parsed::Date(Date::new(year, month, day).expect("a date"))
-}
-
-fn currency(code: &str) -> Currency {
-    Currency::parse(code).expect("an ISO 4217 code")
-}
-
-fn amount(units: i128, scale: u8, code: &str) -> Parsed {
-    let value = Decimal::new(units, scale).expect("a decimal");
-    Parsed::Amount(Amount::new(value, currency(code)))
+fn shown(schemas: &Schemas, kind: FormattedKind, written: Written<'_>) -> Result<Parsed, Breach> {
+    let kinds = Kinds::of(schemas).expect("siros-paso's kinds");
+    formatted(kind, written, kinds).map_err(|bad| bad.why)
 }
 
 fn text(text: &str) -> Parsed {
     Parsed::Text(text.to_owned())
 }
 
-fn time(hour: u8, minute: u8, second: Option<(u8, u32, u8)>) -> Time {
-    let second = second.map(|(whole, nanos, digits)| {
-        Second::new(whole, Fraction::new(nanos, digits).expect("a fraction")).expect("a second")
-    });
-    Time::new(hour, minute, second).expect("a time")
+/// The value of a typed kind a parse gave: its schema and its text.
+fn value(parsed: &Parsed) -> Option<&Value> {
+    match parsed {
+        Parsed::Date(value)
+        | Parsed::Time(value)
+        | Parsed::DateTime(value)
+        | Parsed::Currency(value)
+        | Parsed::Amount(value) => Some(value),
+        Parsed::Text(_) | Parsed::Boolean(_) | Parsed::Frequency(_) => None,
+    }
 }
 
-fn offset(minutes: i16) -> Offset {
-    Offset::new(minutes).expect("an offset")
+/// `text`, written without leading zeros when it is digits alone.
+fn integer(text: &str) -> String {
+    text.parse::<u64>()
+        .map_or_else(|_| text.to_owned(), |n| n.to_string())
 }
 
-/// What a value of a kind parses to, or a refusal for the rule it breaks.
+/// The schema that read `parsed` and each of `names` as its fields hold it, digits as their
+/// integer; a name the value lacks as `-`.
+fn fields(schemas: &Schemas, parsed: &Parsed, names: &[&str]) -> (String, Vec<String>) {
+    let value = value(parsed).expect("a typed value");
+    let schema = schemas.schema(value.schema()).expect("its schema");
+    let read = schema.read(value.text()).expect("its schema reads it");
+    let names = names
+        .iter()
+        .map(|name| {
+            schema
+                .slot(name)
+                .and_then(|slot| read.get(slot))
+                .map_or_else(|| "-".to_owned(), |field| integer(&field.to_string()))
+        })
+        .collect();
+    (value.schema().to_owned(), names)
+}
+
+/// What a value of a kind parses to: a value of an untyped kind, a typed value's schema and the
+/// fields [`names`] gives its kind, or a refusal for the rule it breaks.
 enum Want {
     Is(Parsed),
+    Reads(&'static str, &'static [&'static str]),
     Refused(Breach),
+}
+
+/// The fields a test reads of a typed kind, `-` standing for one the value lacks.
+fn names(kind: FormattedKind) -> &'static [&'static str] {
+    match kind {
+        FormattedKind::Date => &["year", "month", "day"],
+        FormattedKind::Time => &["hour", "minute", "second", "offset"],
+        FormattedKind::DateTime => &["year", "month", "day", "hour", "minute", "second", "offset"],
+        FormattedKind::Currency => &["currency", "units"],
+        FormattedKind::CurrencyAmount => &["number", "currency", "units"],
+        _ => &[],
+    }
+}
+
+/// `got` against `want`, for `kind`.
+fn check(schemas: &Schemas, kind: FormattedKind, got: Result<Parsed, Breach>, want: Want) -> bool {
+    match (got, want) {
+        (Ok(got), Want::Is(want)) => got == want,
+        (Ok(got), Want::Reads(schema, values)) => {
+            fields(schemas, &got, names(kind))
+                == (
+                    schema.to_owned(),
+                    values.iter().map(|v| (*v).to_owned()).collect(),
+                )
+        }
+        (Err(got), Want::Refused(want)) => got == want,
+        _ => false,
+    }
 }
 
 /// PaSO View §3's value kinds: each conforming value parses into the typed value ISO 8601 and
@@ -181,8 +230,9 @@ enum Want {
 #[test]
 fn value_kinds_parse_as_paso_view_section_3_states() {
     use FormattedKind as K;
-    use Want::{Is, Refused};
+    use Want::{Is, Reads, Refused};
     use Written::{Boolean as B, Text as T};
+    let schemas = schemas();
     let other = siros_openid4vp::json::Node::parse("3").expect("number");
     let raw = |written: &str| Is(text(written));
     let table: [(K, Written<'_>, Want); 31] = [
@@ -195,16 +245,21 @@ fn value_kinds_parse_as_paso_view_section_3_states() {
             Is(Parsed::Frequency(Frequency::Monthly)),
         ),
         (K::Frequency, T("MONTHLY"), Refused(Breach::NotFrequency)),
-        (K::Date, T("2026-09-02"), Is(date(2026, 9, 2))),
-        (K::Date, T("20260902"), Is(date(2026, 9, 2))),
+        (
+            K::Date,
+            T("2026-09-02"),
+            Reads("paso_date", &["2026", "9", "2"]),
+        ),
+        (
+            K::Date,
+            T("20260902"),
+            Reads("paso_date", &["2026", "9", "2"]),
+        ),
         (K::Date, T("2026-02-30"), Refused(Breach::NotDate)),
         (
             K::Time,
             T("10:15:30Z"),
-            Is(Parsed::Time(OffsetTime::new(
-                time(10, 15, Some((30, 0, 0))),
-                Some(offset(0)),
-            ))),
+            Reads("paso_time", &["10", "15", "30", "0"]),
         ),
         (K::Time, T("25:00"), Refused(Breach::NotTime)),
         (K::Time, T("10:00+24:00"), Refused(Breach::NotTime)),
@@ -212,31 +267,38 @@ fn value_kinds_parse_as_paso_view_section_3_states() {
         (
             K::DateTime,
             T("2026-06-02T10:15:30+02:00"),
-            Is(Parsed::DateTime(DateTime::new(
-                Date::new(2026, 6, 2).expect("a date"),
-                time(10, 15, Some((30, 0, 0))),
-                Some(offset(120)),
-            ))),
+            Reads(
+                "paso_date_time",
+                &["2026", "6", "2", "10", "15", "30", "120"],
+            ),
         ),
         (
             K::DateTime,
             T("2026-06-02 10:15"),
             Refused(Breach::NotDateTime),
         ),
-        (K::Currency, T("EUR"), Is(Parsed::Currency(currency("EUR")))),
+        (K::Currency, T("EUR"), Reads("paso_currency", &["EUR", "2"])),
         (K::Currency, T("EURO"), Refused(Breach::NotCurrency)),
         (
             K::CurrencyAmount,
             T("1234567.50 EUR"),
-            Is(amount(123_456_750, 2, "EUR")),
+            Reads("paso_currency_amount", &["1234567.50", "EUR", "2"]),
         ),
         (
             K::CurrencyAmount,
             T("123456.00 EUR"),
-            Is(amount(12_345_600, 2, "EUR")),
+            Reads("paso_currency_amount", &["123456.00", "EUR", "2"]),
         ),
-        (K::CurrencyAmount, T("0.50 EUR"), Is(amount(50, 2, "EUR"))),
-        (K::CurrencyAmount, T("100 JPY"), Is(amount(100, 0, "JPY"))),
+        (
+            K::CurrencyAmount,
+            T("0.50 EUR"),
+            Reads("paso_currency_amount", &["0.50", "EUR", "2"]),
+        ),
+        (
+            K::CurrencyAmount,
+            T("100 JPY"),
+            Reads("paso_currency_amount", &["100", "JPY", "0"]),
+        ),
         (
             K::CurrencyAmount,
             T("EUR 45.00"),
@@ -282,11 +344,16 @@ fn value_kinds_parse_as_paso_view_section_3_states() {
         (K::Url, T("http://shop.example"), Refused(Breach::NotUrl)),
     ];
     for (kind, written, want) in table {
-        let got = shown(kind, written);
-        match want {
-            Is(text) => assert_eq!(got, Ok(text), "{kind:?} {written:?}"),
-            Refused(breach) => assert_eq!(got, Err(breach), "{kind:?} {written:?}"),
-        }
+        let got = shown(&schemas, kind, written);
+        let read = got
+            .as_ref()
+            .ok()
+            .filter(|parsed| value(parsed).is_some())
+            .map(|parsed| fields(&schemas, parsed, names(kind)));
+        assert!(
+            check(&schemas, kind, got.clone(), want),
+            "{kind:?} {written:?}: {got:?} {read:?}"
+        );
     }
 }
 
@@ -295,70 +362,74 @@ fn value_kinds_parse_as_paso_view_section_3_states() {
 #[test]
 fn calendar_dates_times_and_urls_follow_iso_8601_and_rfc_3492() {
     use FormattedKind as K;
+    use Want::{Is, Reads, Refused};
     use Written::Text as T;
-    let day = |year, month, day| date(year, month, day);
-    let cases: [(K, &str, Result<Parsed, Breach>); 22] = [
-        (K::Date, "2026-01-31", Ok(day(2026, 1, 31))),
-        (K::Date, "2023-02-28", Ok(day(2023, 2, 28))),
-        (K::Date, "2026-09/02", Err(Breach::NotDate)),
-        (K::Date, "2026-+1-02", Err(Breach::NotDate)),
-        (K::Date, "2026-13-01", Err(Breach::NotDate)),
-        (K::Date, "2024-02-29", Ok(day(2024, 2, 29))),
-        (K::Date, "2023-02-29", Err(Breach::NotDate)),
-        (K::Date, "1900-02-29", Err(Breach::NotDate)),
-        (K::Date, "2000-02-29", Ok(day(2000, 2, 29))),
-        (K::Date, "2026-04-31", Err(Breach::NotDate)),
-        (K::Date, "0000-01-01", Err(Breach::NotDate)),
+    let schemas = schemas();
+    let day = |date: &'static [&'static str]| Reads("paso_date", date);
+    let cases: [(K, &str, Want); 22] = [
+        (K::Date, "2026-01-31", day(&["2026", "1", "31"])),
+        (K::Date, "2023-02-28", day(&["2023", "2", "28"])),
+        (K::Date, "2026-09/02", Refused(Breach::NotDate)),
+        (K::Date, "2026-+1-02", Refused(Breach::NotDate)),
+        (K::Date, "2026-13-01", Refused(Breach::NotDate)),
+        (K::Date, "2024-02-29", day(&["2024", "2", "29"])),
+        (K::Date, "2023-02-29", Refused(Breach::NotDate)),
+        (K::Date, "1900-02-29", Refused(Breach::NotDate)),
+        (K::Date, "2000-02-29", day(&["2000", "2", "29"])),
+        (K::Date, "2026-04-31", Refused(Breach::NotDate)),
+        (K::Date, "0000-01-01", Refused(Breach::NotDate)),
         // A leap second needs the date that places it.
-        (K::Time, "23:59:60.5-05:30", Err(Breach::NotTime)),
-        (
-            K::Time,
-            "07:05",
-            Ok(Parsed::Time(OffsetTime::new(time(7, 5, None), None))),
-        ),
-        (K::Time, "7:05", Err(Breach::NotTime)),
-        (K::Time, "10:15:30.", Err(Breach::NotTime)),
+        (K::Time, "23:59:60.5-05:30", Refused(Breach::NotTime)),
+        (K::Time, "07:05", Reads("paso_time", &["7", "5", "-", "-"])),
+        (K::Time, "7:05", Refused(Breach::NotTime)),
+        (K::Time, "10:15:30.", Refused(Breach::NotTime)),
         (
             K::DateTime,
             "2016-12-31T23:59:60.5Z",
-            Ok(Parsed::DateTime(
-                DateTime::leap(
-                    Date::new(2016, 12, 31).expect("a date"),
-                    23,
-                    59,
-                    Fraction::new(500_000_000, 1).expect("a fraction"),
-                    offset(0),
-                )
-                .expect("IERS Bulletin C 52's leap second"),
-            )),
+            Reads(
+                "paso_date_time",
+                &["2016", "12", "31", "23", "59", "60.5", "0"],
+            ),
         ),
         (
             K::DateTime,
             "2016-12-30T23:59:60Z",
-            Err(Breach::NotDateTime),
+            Refused(Breach::NotDateTime),
         ),
-        (K::DateTime, "2016-12-31T23:59:60", Err(Breach::NotDateTime)),
+        (
+            K::DateTime,
+            "2016-12-31T23:59:60",
+            Refused(Breach::NotDateTime),
+        ),
         (
             K::Url,
             "https://user@bücher.example:8443/x",
-            Ok(text("https://user@xn--bcher-kva.example:8443/x")),
+            Is(text("https://user@xn--bcher-kva.example:8443/x")),
         ),
         (
             K::Url,
             "https://Ü@bücher.example/",
-            Ok(text("https://Ü@xn--bcher-kva.example/")),
+            Is(text("https://Ü@xn--bcher-kva.example/")),
         ),
-        (K::Url, "https://shop.example/a b", Err(Breach::NotUrl)),
-        (K::Url, "https://", Err(Breach::NotUrl)),
+        (K::Url, "https://shop.example/a b", Refused(Breach::NotUrl)),
+        (K::Url, "https://", Refused(Breach::NotUrl)),
     ];
     for (kind, written, want) in cases {
-        assert_eq!(shown(kind, T(written)), want, "{kind:?} {written:?}");
+        let got = shown(&schemas, kind, T(written));
+        let read = got
+            .as_ref()
+            .ok()
+            .filter(|parsed| value(parsed).is_some())
+            .map(|parsed| fields(&schemas, parsed, names(kind)));
+        assert!(
+            check(&schemas, kind, got.clone(), want),
+            "{kind:?} {written:?}: {got:?} {read:?}"
+        );
     }
 }
 
-/// A value shown alone resolves through a statement carrying its literal (ISO 8601's extended
-/// form, ISO 4217's code, an amount's number with its currency's minor digits): siros-openid4vp's
-/// statement where one has the kind, else PaSO's.
+/// A value shown alone resolves through a statement carrying its literal as written:
+/// siros-openid4vp's statement where one has the kind, else PaSO's.
 #[test]
 fn a_value_shown_alone_is_a_statement_of_its_literal() {
     use FormattedKind as K;
@@ -372,7 +443,7 @@ fn a_value_shown_alone_is_a_statement_of_its_literal() {
             K::Date,
             T("20260902"),
             "openid4vp.wallet.date",
-            &[("value", "2026-09-02")],
+            &[("value", "20260902")],
         ),
         (
             K::Time,
@@ -396,7 +467,7 @@ fn a_value_shown_alone_is_a_statement_of_its_literal() {
             K::CurrencyAmount,
             T("42.50 EUR"),
             "paso.value.amount",
-            &[("value", "42.50"), ("currency", "EUR")],
+            &[("value", "42.50 EUR")],
         ),
         (
             K::MiniMarkdown,
@@ -411,8 +482,10 @@ fn a_value_shown_alone_is_a_statement_of_its_literal() {
             &[("value", "{0}")],
         ),
     ];
+    let schemas = schemas();
+    let kinds = Kinds::of(&schemas).expect("siros-paso's kinds");
     for (kind, written, id, want) in table {
-        let statement = formatted(kind, written).expect("conforms").shown();
+        let statement = formatted(kind, written, kinds).expect("conforms").shown();
         let args: Vec<(&str, Option<String>)> = want
             .iter()
             .map(|(key, _)| (*key, statement.arg(key).map(ToString::to_string)))

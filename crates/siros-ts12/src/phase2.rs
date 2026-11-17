@@ -16,7 +16,8 @@ use siros_openid4vp::rows::HttpsUrl;
 use siros_paso::RandomIds;
 use siros_paso::image::{self, Resolution};
 use siros_paso::outcome::NotCompatible;
-use siros_syntax::Keyed;
+use siros_paso::value::{Kinds, SCHEMAS};
+use siros_syntax::{ISO, Keyed, Schemas};
 
 use crate::payload::{Integrity, Logo};
 use crate::{
@@ -35,12 +36,18 @@ fn the_entry<'r>(record: &Answered<'r>) -> Result<&'r Entry<'r>, Fault> {
         .ok_or_else(|| fault(detail!("a bound entry the request lacks")))
 }
 
-/// The record's entry translated for its credential, which phase 1 bound.
+/// The record's entry translated for its credential, which phase 1 bound, its values read by
+/// siros-paso's [`SCHEMAS`] over `ISO`.
 fn translated_of(record: &Answered<'_>) -> Result<Translated, Fault> {
     let node = read_document(record.credential())?
         .ok_or_else(|| fault(detail!("a bound credential without its document")))?;
     let document = read_registered(&node)?;
-    translate(&document, the_entry(record)?)
+    let schemas = Schemas::new()
+        .source(ISO)
+        .and_then(|schemas| schemas.source(SCHEMAS))
+        .map_err(|e| caused(detail!("the PaSO schemas"), e))?;
+    let kinds = Kinds::of(&schemas).map_err(|e| caused(detail!("the PaSO schemas"), e))?;
+    translate(&document, the_entry(record)?, kinds)
         .map_err(|e| caused(detail!("a bound entry that no longer translates"), e))
 }
 

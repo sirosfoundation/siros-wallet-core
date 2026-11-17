@@ -95,6 +95,7 @@ use siros_paso::label_limit;
 use siros_paso::labels::LabelLimits;
 use siros_paso::outcome::Outcome;
 use siros_paso::render::{self, ItemBound, Registered};
+use siros_paso::value::Kinds;
 use siros_syntax::{AllOf, Keyed};
 
 #[cfg(feature = "resolve")]
@@ -284,7 +285,9 @@ impl Ts12Profile {
         let document = read_registered(&node)?;
         self.supported(&document, binding.additions)
             .map_err(Excluding::from)?;
-        let translated = translate(&document, entry).map_err(Excluding::Rule)?;
+        let kinds = Kinds::of(context.schemas())
+            .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?;
+        let translated = translate(&document, entry, kinds).map_err(Excluding::Rule)?;
         let payload = Payload::of(&translated.payload)
             .ok_or_else(|| fault(detail!("a payload that is no object")))?;
         let view = render::Request {
@@ -292,6 +295,7 @@ impl Ts12Profile {
             payload,
             env,
             context,
+            kinds,
             bound: self.bound,
             limits: LIMITS,
             resolve: &|url: &str| self.resolution(url),
@@ -353,6 +357,7 @@ pub(crate) fn read_registered<'d>(node: &'d Node<'d>) -> Result<Ts12Document<'d>
 pub(crate) fn translate(
     document: &Ts12Document<'_>,
     entry: &Entry<'_>,
+    kinds: Kinds<'_>,
 ) -> Result<Translated, Ts12Excluded> {
     let kind = entry.kind();
     let listed = document
@@ -364,7 +369,7 @@ pub(crate) fn translate(
     let payload = members.get("payload").ok_or(PayloadRefusal::Required {
         path: field::PAYLOAD,
     })?;
-    let typed = Ts12Payload::parse(built_in.kind(), payload)?;
+    let typed = Ts12Payload::parse(built_in.kind(), payload, kinds)?;
     labels_for(&built_in, payload)?;
     Ok(Translated {
         kind: built_in.kind(),

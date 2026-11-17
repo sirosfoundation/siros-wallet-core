@@ -1,7 +1,7 @@
 //! PaSO View §3's value types, and a written value of a kind other than an image parsed into the
 //! value it shows ([`Parsed`]): a date, a time, a date and time, a currency and an amount as
-//! siros-syntax's values, a boolean and a frequency as what they state, every other kind as its
-//! text. Shown alone, a value resolves through the statement that carries its literal
+//! values of [`SCHEMAS`]' schemas, a boolean and a frequency as what they state, every other kind
+//! as its text. Shown alone, a value resolves through the statement that carries it
 //! ([`Parsed::shown`]).
 
 use std::borrow::Cow;
@@ -12,9 +12,7 @@ use siros_i18n::Message;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::refusal::ReprItem;
 use siros_openid4vp::rows::{BooleanText, ClaimText, HttpsUrl};
-use siros_syntax::{
-    Amount, Currency, Date, DateTime, Decimal, Fraction, Offset, OffsetTime, Second, Time,
-};
+use siros_syntax::{Schema, Schemas, Value};
 
 use crate::frequency::Frequency;
 
@@ -169,10 +167,6 @@ pub enum Breach {
         /// The currency's minor units.
         digits: u8,
     },
-    /// An amount whose number exceeds an exact decimal's 38 digits.
-    #[error("the number exceeds 38 digits")]
-    #[explain(id = "value.too_long")]
-    TooLong,
     /// A URL that is no https URL.
     #[error("not an https URL")]
     #[explain(id = "value.not_url")]
@@ -182,6 +176,60 @@ pub enum Breach {
     #[error("holds every character of the Supplementary Private Use Area-A")]
     #[explain(id = "value.no_slot")]
     NoSlot,
+}
+
+/// PaSO View §3's value types other than an image and the text kinds, as schemas over
+/// siros-syntax's `ISO`: `paso_date`, `paso_time`, `paso_date_time`, `paso_currency` and
+/// `paso_currency_amount`. The wallet's context loads them, and its formats write their values.
+pub const SCHEMAS: &str = include_str!("paso.schemas");
+
+/// The schemas of [`SCHEMAS`] in a context's schemas, which read the values of their kinds.
+#[derive(Debug, Clone, Copy)]
+pub struct Kinds<'s> {
+    date: Schema<'s>,
+    time: Schema<'s>,
+    date_time: Schema<'s>,
+    currency: Schema<'s>,
+    amount: Schema<'s>,
+}
+
+/// Schemas without a schema of [`SCHEMAS`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+#[error("the context's schemas lack {schema} of siros-paso's SCHEMAS")]
+#[explain(id = "kinds.missing")]
+pub struct MissingKind {
+    /// The schema.
+    pub schema: String,
+}
+
+impl<'s> Kinds<'s> {
+    /// The schemas of [`SCHEMAS`] in `schemas`.
+    ///
+    /// # Errors
+    ///
+    /// [`MissingKind`] for the first schema `schemas` lack.
+    pub fn of(schemas: &'s Schemas) -> Result<Self, MissingKind> {
+        let schema = |name: &str| {
+            schemas.schema(name).ok_or_else(|| MissingKind {
+                schema: name.to_owned(),
+            })
+        };
+        Ok(Self {
+            date: schema("paso_date")?,
+            time: schema("paso_time")?,
+            date_time: schema("paso_date_time")?,
+            currency: schema("paso_currency")?,
+            amount: schema("paso_currency_amount")?,
+        })
+    }
+
+    /// The minor units of the ISO 4217 code `code`; `None` for a text `paso_currency` refuses.
+    #[must_use]
+    pub fn minor_units(self, code: &str) -> Option<u8> {
+        let fields = self.currency.read(code).ok()?;
+        let units = fields.get(self.currency.slot("units")?)?;
+        units.to_string().parse().ok()
+    }
 }
 
 /// A written value of a kind other than an image, parsed.
@@ -194,22 +242,23 @@ pub enum Parsed {
     Boolean(bool),
     /// A frequency.
     Frequency(Frequency),
-    /// A calendar date.
-    Date(Date),
-    /// A time of day, with its offset when written.
-    Time(OffsetTime),
-    /// A date and time.
-    DateTime(DateTime),
-    /// A currency.
-    Currency(Currency),
-    /// An amount: its number with exactly its currency's minor digits, and its currency.
-    Amount(Amount),
+    /// A calendar date, of `paso_date`.
+    Date(Value),
+    /// A time of day with its offset when written, of `paso_time`.
+    Time(Value),
+    /// A date and time, of `paso_date_time`.
+    DateTime(Value),
+    /// A currency, of `paso_currency`.
+    Currency(Value),
+    /// An amount: its number with exactly its currency's minor digits, and its currency, of
+    /// `paso_currency_amount`.
+    Amount(Value),
 }
 
 impl Parsed {
-    /// The statement that shows the value alone, carrying its literal: siros-openid4vp's
-    /// [`ClaimText`] for a text, a date and a date and time, [`BooleanText`] for a boolean, the
-    /// crate's [`Frequency`] and [`ValueText`] for the other kinds.
+    /// The statement that shows the value alone: siros-openid4vp's [`ClaimText`] for a text, a
+    /// date and a date and time, [`BooleanText`] for a boolean, the crate's [`Frequency`] and
+    /// [`ValueText`] for the other kinds.
     #[must_use]
     pub fn shown(self) -> Box<dyn Message> {
         match self {
@@ -221,48 +270,46 @@ impl Parsed {
             Self::Time(value) => Box::new(ValueText::Time { value }),
             Self::DateTime(value) => Box::new(ClaimText::DateTime { value }),
             Self::Currency(code) => Box::new(ValueText::Currency { code }),
-            Self::Amount(amount) => Box::new(ValueText::Amount {
-                value: amount.value(),
-                currency: amount.currency(),
-            }),
+            Self::Amount(value) => Box::new(ValueText::Amount { value }),
         }
     }
 }
 
-/// A value shown alone whose kind siros-openid4vp's statements lack, carrying it typed: the
-/// wallet's formatters give each type its default (`{$value}`), and its wording names another
-/// function where it chooses one (`{$value :currency currency=$currency}`).
+/// A value shown alone whose kind siros-openid4vp's statements lack. The wallet's wording names
+/// the format that writes it (`{$value :time}`, `{$value :currency}`).
 #[derive(Debug, Clone, PartialEq, Eq, Message)]
 pub enum ValueText {
     /// A time of day (`12:30:15+02:00`), unzoned without an offset.
     #[message(id = "value.time")]
     Time {
         /// The time.
-        value: OffsetTime,
+        value: Value,
     },
     /// An ISO 4217 currency (`EUR`).
     #[message(id = "value.currency")]
     Currency {
         /// The code.
-        code: Currency,
+        code: Value,
     },
-    /// An amount: its number with exactly its currency's minor digits (`42.50`), and the
-    /// currency's code.
+    /// An amount: its number with exactly its currency's minor digits and the currency's code
+    /// (`42.50 EUR`).
     #[message(id = "value.amount")]
     Amount {
-        /// The number.
-        value: Decimal,
-        /// The currency.
-        currency: Currency,
+        /// The amount.
+        value: Value,
     },
 }
 
-/// A written value of a kind other than an image, parsed.
+/// A written value of a kind other than an image, parsed by the schemas of `kinds`.
 ///
 /// # Errors
 ///
 /// [`BadValue`]: the written value does not conform to the kind.
-pub fn formatted(kind: FormattedKind, written: Written<'_>) -> Result<Parsed, BadValue> {
+pub fn formatted(
+    kind: FormattedKind,
+    written: Written<'_>,
+    kinds: Kinds<'_>,
+) -> Result<Parsed, BadValue> {
     let bad = |why: Breach| BadValue {
         kind,
         written: written.named(),
@@ -276,6 +323,7 @@ pub fn formatted(kind: FormattedKind, written: Written<'_>) -> Result<Parsed, Ba
         _ if kind == FormattedKind::Boolean => return Err(bad(Breach::NotBoolean)),
         _ => return Err(bad(Breach::NotString)),
     };
+    let read = |schema: Schema<'_>, why: Breach| schema.value(text).map_err(|_| bad(why));
     Ok(match kind {
         FormattedKind::Boolean => return Err(bad(Breach::NotBoolean)),
         FormattedKind::Text => Parsed::Text(text.to_owned()),
@@ -285,18 +333,14 @@ pub fn formatted(kind: FormattedKind, written: Written<'_>) -> Result<Parsed, Ba
         FormattedKind::Frequency => {
             Parsed::Frequency(Frequency::parse(text).ok_or_else(|| bad(Breach::NotFrequency))?)
         }
-        FormattedKind::Date => Parsed::Date(date(text).ok_or_else(|| bad(Breach::NotDate))?),
-        FormattedKind::Time => Parsed::Time(time(text).ok_or_else(|| bad(Breach::NotTime))?),
-        FormattedKind::DateTime => {
-            Parsed::DateTime(date_time(text).ok_or_else(|| bad(Breach::NotDateTime))?)
-        }
-        FormattedKind::Currency => Parsed::Currency(
-            Currency::parse(text)
-                .ok()
-                .filter(|currency| currency.minor_units().is_some())
-                .ok_or_else(|| bad(Breach::NotCurrency))?,
-        ),
-        FormattedKind::CurrencyAmount => Parsed::Amount(amount(text).map_err(bad)?),
+        FormattedKind::Date => Parsed::Date(read(kinds.date, Breach::NotDate)?),
+        FormattedKind::Time => Parsed::Time(read(kinds.time, Breach::NotTime)?),
+        FormattedKind::DateTime => Parsed::DateTime(read(kinds.date_time, Breach::NotDateTime)?),
+        FormattedKind::Currency => Parsed::Currency(read(kinds.currency, Breach::NotCurrency)?),
+        FormattedKind::CurrencyAmount => match kinds.amount.value(text) {
+            Ok(amount) => Parsed::Amount(amount),
+            Err(_) => return Err(bad(amount_breach(text, kinds))),
+        },
         FormattedKind::Url => {
             let url = HttpsUrl::parse(text).map_err(|_| bad(Breach::NotUrl))?;
             Parsed::Text(url.ascii().to_owned())
@@ -304,151 +348,14 @@ pub fn formatted(kind: FormattedKind, written: Written<'_>) -> Result<Parsed, Ba
     })
 }
 
-/// Two ASCII digits up to `max`.
-fn two(part: &str, max: u8) -> Option<u8> {
-    (part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| part.parse().ok())
-        .flatten()
-        .filter(|value| *value <= max)
-}
-
-/// An extended (`2026-09-02`) or basic (`20260902`) ISO 8601 calendar date from year 1 to 9999.
-fn date(text: &str) -> Option<Date> {
-    let parts: [&str; 3] = match text.len() {
-        10 if text.get(4..5) == Some("-") && text.get(7..8) == Some("-") => {
-            [text.get(..4)?, text.get(5..7)?, text.get(8..)?]
-        }
-        8 => [text.get(..4)?, text.get(4..6)?, text.get(6..)?],
-        _ => return None,
-    };
-    if !parts
-        .iter()
-        .all(|part| part.bytes().all(|b| b.is_ascii_digit()))
+/// The rule an amount `paso_currency_amount` refuses breaks: [`Breach::NumberForm`] for a
+/// `number CODE` whose code has minor units, [`Breach::NotAmount`] for any other text.
+fn amount_breach(text: &str, kinds: Kinds<'_>) -> Breach {
+    match text
+        .split_once(' ')
+        .and_then(|(_, code)| kinds.minor_units(code))
     {
-        return None;
+        Some(digits) => Breach::NumberForm { digits },
+        None => Breach::NotAmount,
     }
-    let [year, month, day] = parts;
-    let year: u16 = year.parse().ok().filter(|year| (1..=9999).contains(year))?;
-    Date::new(year, month.parse().ok()?, day.parse().ok()?)
-}
-
-/// An ISO 8601 time `hh:mm[:ss[.f]]` with an optional `Z` or `±hh:mm`, as written: its hour,
-/// minute, seconds up to 60 with their fraction, and offset.
-struct Clock {
-    hour: u8,
-    minute: u8,
-    second: Option<(u8, Fraction)>,
-    offset: Option<Offset>,
-}
-
-fn clock(text: &str) -> Option<Clock> {
-    let (at, offset) = match text.find(['Z', '+', '-']) {
-        Some(split) => (text.get(..split)?, text.get(split..)),
-        None => (text, None),
-    };
-    let offset = match offset {
-        None => None,
-        Some("Z") => Some(Offset::new(0)?),
-        Some(written) => {
-            let (hh, mm) = written.get(1..)?.split_once(':')?;
-            let minutes = i16::from(two(hh, 23)?) * 60 + i16::from(two(mm, 59)?);
-            Some(Offset::new(if written.starts_with('+') {
-                minutes
-            } else {
-                -minutes
-            })?)
-        }
-    };
-    let mut parts = at.splitn(3, ':');
-    let hour = two(parts.next()?, 23)?;
-    let minute = two(parts.next()?, 59)?;
-    let second = match parts.next() {
-        None => None,
-        Some(rest) => {
-            let (whole, fraction) = rest.split_at_checked(2)?;
-            let fraction = match fraction.strip_prefix('.') {
-                None if fraction.is_empty() => Fraction::NONE,
-                Some(digits)
-                    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) =>
-                {
-                    let count = u8::try_from(digits.len())
-                        .ok()
-                        .filter(|count| *count <= 9)?;
-                    let padded = format!("{digits:0<9}");
-                    Fraction::new(padded.parse().ok()?, count)?
-                }
-                _ => return None,
-            };
-            Some((two(whole, 60)?, fraction))
-        }
-    };
-    Some(Clock {
-        hour,
-        minute,
-        second,
-        offset,
-    })
-}
-
-/// A time of day: its seconds 00 to 59, a leap second having no date to place it.
-fn time(text: &str) -> Option<OffsetTime> {
-    let Clock {
-        hour,
-        minute,
-        second,
-        offset,
-    } = clock(text)?;
-    let second = match second {
-        None => None,
-        Some((whole, fraction)) => Some(Second::new(whole, fraction)?),
-    };
-    Some(OffsetTime::new(Time::new(hour, minute, second)?, offset))
-}
-
-/// An ISO 8601 date-time `date T time`: second 60 where RFC 3339 places a leap second.
-fn date_time(text: &str) -> Option<DateTime> {
-    let (day, at) = text.split_once('T')?;
-    let day = date(day)?;
-    let Clock {
-        hour,
-        minute,
-        second,
-        offset,
-    } = clock(at)?;
-    match second {
-        Some((60, fraction)) => DateTime::leap(day, hour, minute, fraction, offset?),
-        Some((whole, fraction)) => Some(DateTime::new(
-            day,
-            Time::new(hour, minute, Some(Second::new(whole, fraction)?))?,
-            offset,
-        )),
-        None => Some(DateTime::new(day, Time::new(hour, minute, None)?, offset)),
-    }
-}
-
-/// An amount `number CODE`: no sign, no leading zero, exactly the currency's minor units.
-fn amount(text: &str) -> Result<Amount, Breach> {
-    let not_amount = || Breach::NotAmount;
-    let (number, code) = text.split_once(' ').ok_or_else(not_amount)?;
-    let currency = Currency::parse(code).map_err(|_| not_amount())?;
-    let digits = currency.minor_units().ok_or_else(not_amount)?;
-    let wrong = || Breach::NumberForm { digits };
-    let (whole, fraction) = match number.split_once('.') {
-        Some((whole, fraction)) if digits > 0 && fraction.len() == usize::from(digits) => {
-            (whole, fraction)
-        }
-        None if digits == 0 => (number, ""),
-        _ => return Err(wrong()),
-    };
-    let whole_ok = whole == "0"
-        || (whole.starts_with(|c: char| ('1'..='9').contains(&c))
-            && whole.bytes().all(|b| b.is_ascii_digit()));
-    if !whole_ok || !fraction.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(wrong());
-    }
-    let units: i128 = format!("{whole}{fraction}")
-        .parse()
-        .map_err(|_| Breach::TooLong)?;
-    let value = Decimal::new(units, digits).ok_or_else(wrong)?;
-    Ok(Amount::new(value, currency))
 }

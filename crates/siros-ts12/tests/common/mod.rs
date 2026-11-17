@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use siros_i18n::{Bidi, Context};
+use siros_i18n::Context;
 use siros_openid4vp::ids::{CredentialId, CredentialType, FormatId, LocaleTag};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::{Binding, Bound, Carriage, NoCandidate, Profile, ViewTypes};
@@ -16,7 +16,7 @@ use siros_openid4vp::wallet_metadata::Placement;
 use siros_paso::view::ConvertError;
 use siros_syntax::{AllOf, Keyed, checked};
 use siros_testkit::fixtures::{request_of, signed, signed_data, unsigned};
-use siros_testkit::render::{self, ENGLISH_PASO, GERMAN_PASO, Language};
+use siros_testkit::render::Language;
 use siros_testkit::verifier;
 use siros_ts12::{AttestationType, Ts12Document, Ts12Profile, Ts12Type, view};
 
@@ -87,55 +87,12 @@ pub fn env(locales: &[&str]) -> Env {
     .expect("env")
 }
 
-/// The test app's wording of PaSO's amount: the number formatted in the currency.
-const AMOUNT_FORMATTED: &str = "amount = {$value :currency currency=$currency}";
-/// A wording of PaSO's amount as written: the number, a space, the code.
-const AMOUNT_WRITTEN: &str = "amount = {$value} {$currency}";
-
-thread_local! {
-    /// The contexts of [`context`], English then German, loaded once per thread.
-    static WRITTEN: [&'static Context; 2] = Language::ALL.map(|language| {
-        let source = match language {
-            Language::English => ENGLISH_PASO,
-            Language::German => GERMAN_PASO,
-        };
-        assert!(source.contains(AMOUNT_FORMATTED), "the test app's amount wording");
-        let context = render::loaded(
-            Bidi::None,
-            language
-                .sources()
-                .into_iter()
-                .map(|module| {
-                    if module == source {
-                        module.replace(AMOUNT_FORMATTED, AMOUNT_WRITTEN)
-                    } else {
-                        module.to_owned()
-                    }
-                }),
-        )
-        .expect("the test app's sources");
-        &*Box::leak(Box::new(context))
-    });
-}
-
 /// The test app's context in the language of `env`'s first tag the app speaks, English when it
 /// speaks none, its amounts worded as written: a wallet's choice (View §3 MAY).
 pub fn context(env: &Env) -> &'static Context {
-    let language = env
-        .priority()
-        .iter()
-        .find_map(|tag| {
-            let primary = tag.as_str().split('-').next()?;
-            Language::ALL
-                .into_iter()
-                .find(|language| language.tag().eq_ignore_ascii_case(primary))
-        })
-        .unwrap_or(Language::English);
-    let at = match language {
-        Language::English => 0,
-        Language::German => 1,
-    };
-    WRITTEN.with(|contexts| contexts[at])
+    Language::of(env)
+        .amounts_written()
+        .expect("the test app's context")
 }
 
 /// A DC API request's parameters holding one query `sca` and these decoded entries.

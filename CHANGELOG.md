@@ -68,9 +68,11 @@ All notable changes to this workspace. The format follows
   assigned since.
 - An mdoc's `full-date` (tag 1004) and `tdate` (tag 0) elements show as
   `ClaimText::Date` and `ClaimText::DateTime`, over the view's `dates`.
-  `RegistrationError::FullDate` and `Tdate` refuse a value that siros-syntax's
-  `Date::parse` or `DateTime::parse` refuses. An MSO's `validityInfo` refuses a
-  `+` in a number of its times.
+  `RegistrationError::FullDate` and `Tdate` refuse a value outside RFC 8943's
+  `full-date` and ISO/IEC 18013-5's `YYYY-MM-DDThh:mm:ssZ`, each on a day of the
+  proleptic Gregorian calendar. An MSO's `validityInfo` refuses a `+` in a number
+  of its times. A card's date reads by the context's `date` and `date_time`
+  schemas as the card resolves (`DrawError::Unread`).
 - `siros-wallet-state` chooses a batch's instance (`WalletState::least_used`,
   C5). `Built::used` and `Built::audience` give the app what it fills a
   `PresentationRecord` with, beside the `vp_token`.
@@ -95,43 +97,68 @@ All notable changes to this workspace. The format follows
   the build. `scope!` names a crate's scope once, at its root. A plug-in's error
   crosses the core as `Box<dyn Explain>`, and a contract breach is a
   `Fault(Box<dyn Explain>)` over the crate's own fault error.
-- `siros-syntax` holds the checked texts and values: `checked!`, `Keyed` with
-  `Entry` and `Repeated`, the non-empty `AllOf`, and `Count`, `Decimal`,
-  `Amount`, `Currency` with ISO 4217 List One (SIX's `list-one.xml`, published
-  2026-09-17, vendored and read by the build script), `Date`, `Time`,
-  `OffsetTime`, `Offset` and `DateTime`. Each value type writes its literal form
-  as `Display` and parses exactly that form, refusing any other text with
-  `Malformed`. `Digits`, one or more ASCII digits as written, give their count
-  through `Count::from`.
+- `siros-syntax` holds the checked texts and the value kinds: `checked!`,
+  `Keyed` with `Entry` and `Repeated`, the non-empty `AllOf`, and `Schemas`.
+  A `[schemas.<name>]` section of a source reads a text into fields by read
+  patterns, computes fields (`let`) and checks them (`check`) in one
+  expression language over the fields and the `[tables]`; a text outside the
+  form is `Malformed` at the byte where it leaves it, and a source that breaks
+  a rule fails to load (`SchemaError`). `ISO` is the source of `count`,
+  `digits`, `decimal`, `currency`, `amount`, `date`, `time`, `offset`,
+  `offset_time` and `date_time`, with ISO 4217 List One (SIX's
+  `list-one.xml`, published 2026-09-17, vendored and written into the table
+  `iso4217` by the build script). `source` reads the message resource syntax
+  every configuration text uses.
 - `siros-i18n` resolves the wallet's texts. A `Context` holds the
   MessageFormat 2 sources of one locale, each loaded whole and checked
   (`LoadError`); `Context::resolve` makes a `Text`, styled spans, from an error
   or a statement (`ResolveError`), and no other code makes one. A statement
-  derives `Message` (`siros-i18n-derive`). Every argument is typed: the
-  context's `Formatters` give each type the functions a call may name on it and
-  at most one default, which a placeholder, a declaration and a selector that
-  name no function take (`ResolveError::Unformatted`, `ResolveError::Selector`,
-  `RegisterError`). Every type takes `:string`, which writes its `Display` as
-  given, by default where it registers no other. The functions read the
-  argument's text: `:number` and `:integer` parse an MF2 number literal and
-  show its fraction digits as written; `:currency` (its `currency` option
-  literal or variable), `:siros:date`, `:siros:time` and `:siros:datetime`
-  parse their operand. An option's value is a literal or a variable's value: an
-  argument's text, a literal, or the value of a declared call. The load refuses
-  an option of the `u:` namespace. Names, variant keys and selector literals
-  compare as written. A load takes memory in proportion to its source, and time
-  in proportion to its source and, for each use of a call, to the calls its
-  operand's value applies. Each function sits behind its feature: `number`,
-  `currency` and `date`, the defaults with `derive`. `check` holds
-  `Context::check`. `escape` writes a resource value that resolves to a given
-  text, and `Context::bidi` takes the app's bidi strategy.
+  derives `Message` (`siros-i18n-derive`). The core defines `:string`, which
+  writes its operand's `Display` as given; every other function comes from a
+  `Formatter`, which `Context::builder()` takes with the app's bidi strategy. A
+  formatter reads the module sections it claims (`LoadError::Format`), defines
+  functions, checks each call's options, literal operand and variant keys when
+  the module loads (`LoadError::Call`), and formats and selects values. A
+  context's modules give it `[tables]`, `[schemas.<name>]` and
+  `[formats.<name>]` sections: a format defines `:<name>` as an MF2 message
+  over the fields of its schema's values, the call's options and the fields
+  its `let` computes, and a call without an operand applies an earlier format
+  to the same value. A section that names a table, schema, field, option or
+  variable nothing defines fails to load (`LoadError::Format`,
+  `LoadError::Variable`). A placeholder, a declaration and a selector that
+  name no function take the default format of the argument's schema when the
+  argument is a schema's value, else `:string`; a call whose operand the
+  format's schema refuses fails (`ResolveError::Operand`). The outermost call of a chain formats the value
+  the chain starts from, with the options of every call of its function along
+  the chain. An option's value is a literal or a variable's value: an
+  argument's text, a literal, or the operand text of a declared call. The load
+  refuses an option of the `u:` namespace. Names, variant keys and selector
+  literals compare as written. A load takes memory in proportion to its source,
+  and time in proportion to its source and, for each use of a call, to the
+  calls its operand's value applies. `derive`, the default, gives
+  `#[derive(Message)]`; `check` holds `Context::check`. `escape` writes a
+  resource value that resolves to a given text.
 - siros-i18n's `check` feature is the wallet's one completeness test: each
   derive registers its id and argument names, and `Context::check` refuses an
-  id two crates share, an id no source words, a message that names an
-  argument its row lacks, and a formatter whose options no module defines.
+  id two crates share, an id no source words, and a message that names an
+  argument its row lacks.
 - `siros-i18n-derive`: `#[derive(Message)]` on a statement, its id under the crate's scope and
   its named fields as arguments. A repeated id fails the build; under `check` each id registers a
   row for `Context::check`.
+- `siros-i18n-formats`: `Numbers`, the formatter of `:number` and `:integer`,
+  configured by a module's `[number]` section: digits, signs, separators,
+  grouping and CLDR plural rules as `category: expression` lines over the
+  operands `i`, `v`, `w`, `f`, `t` and `e`. It takes MF2's numeric options and
+  `part = sign | integer | fraction`, rounds a number once and selects by its
+  plural category. Every other value is written by a `[formats.<name>]`
+  section of siros-i18n: an MF2 message over the fields of a schema's value.
+  ICU4X 2.4 over CLDR 49.0.0 is the oracle for English, German, Spanish,
+  French and Hebrew.
+- `siros-cldr` writes a language's formats from CLDR's JSON release 49.0.0:
+  its `[tables]`, its `[number]` section and the formats `currency`, `date`,
+  `time`, `offset` and `datetime` as MF2 messages. Currency spacing is
+  resolved into the `currency.symbol.tight` and `currency.narrow.tight`
+  tables.
 - `siros-derive-internals`: the field rules `#[derive(Explain)]` and `#[derive(Message)]` share,
   which siros-explain-derive and siros-i18n-derive call through its `Derive` trait.
 - `siros-mdoc::stored` reads a stored mdoc: its items against the MSO's
@@ -165,8 +192,8 @@ All notable changes to this workspace. The format follows
   of entries each checked against the blob's size, then the entries: the locale it was written in,
   the End-User's ranked locale tags, the wallet's bidi choice, the wallet's sources for the matcher,
   formats first, and each registered transaction type's converted View source. `Base::load` loads
-  the base sources into one context in that locale, its arguments taking the build's `Formatters`,
-  which `Registration::open` takes from the matcher. Under `register`, `register::write` takes a
+  the base sources into one context in that locale, built by the build's `Builder` of formatters
+  and schemas, which `Registration::open` takes from the matcher. Under `register`, `register::write` takes a
   `Base` and loads each transaction source into a clone of its context and all of them into one
   clone before it writes. It refuses a transaction source that does not load
   (`RegisterError::Transaction`).
@@ -228,7 +255,7 @@ All notable changes to this workspace. The format follows
   situation it reports and its arguments. The crates ship no message source:
   the wallet's sources word every id. `siros-testkit`'s test app words every
   statement the workspace's tests link, in English and German (`locales/`), over
-  siros-cldr's en and de format options.
+  siros-cldr's en and de modules.
 - `siros-paso` classifies the inherence facts the platform reports as Risk
   Signal Registry §2.8's `bio_strong` and `bio_weak` (`BiometricClass`).
 - `HttpsUrl` holds one form in ASCII, which every build shows and a caller fetches: a host beyond
@@ -392,10 +419,15 @@ All notable changes to this workspace. The format follows
   entries View §4 tries for the selected tag, a template entry an absent claim
   discards selected by its argument `e<j>`. A `mini_markdown` label is its MF2
   markup, and a template label's `{n}` the argument `c<n>`, `""` when the claim
-  is absent. A claim's value enters typed: a date, a time, a date and time and
-  a currency through their types' default formatters, an amount as its number
-  and its currency through `:currency`, a frequency and a boolean as their
-  statements' resolved texts. Every issuer text goes through `escape`. A
+  is absent. A claim's value enters as a schema's value: a date, a time, a date
+  and time and an amount through the context's `:date`, `:time`, `:datetime`
+  and `:currency`, a currency as its code, a frequency and a boolean as their
+  statements' resolved texts. PaSO's value types are schemas (`value::SCHEMAS`:
+  `paso_date`, `paso_time`, `paso_date_time`, `paso_currency`,
+  `paso_currency_amount`) over siros-syntax's `ISO`, which the wallet's context
+  loads; `value::Kinds::of` takes them from the context, and a context without
+  them is a fault. `siros-ts12` reads a currency's minor units from
+  `paso_currency`. Every issuer text goes through `escape`. A
   template value of an inner text or `mini_markdown` kind sets each referenced
   value of a typed kind as its typed text (View §3 step 3). A `mini_markdown`
   value shows its text without its styles. A time of day holds seconds 00 to

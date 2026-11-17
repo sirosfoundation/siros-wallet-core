@@ -28,11 +28,10 @@ sha2 = { workspace = true }
 hmac = { workspace = true }
 thiserror = { workspace = true }
 siros-explain = { workspace = true }
-# The value types View §3's kinds parse into, and `checked!`.
+# The schemas View §3's kinds read by, and `checked!`.
 siros-syntax = { workspace = true }
-# The functions the converted sources call (`:currency`, `:siros:date`, `:siros:time`,
-# `:siros:datetime`), and the statements' derive.
-siros-i18n = { workspace = true, features = ["currency", "date", "derive"] }
+# The statements' derive.
+siros-i18n = { workspace = true, features = ["derive"] }
 rustc-hash = { workspace = true }
 unicode-segmentation = { workspace = true }
 # CommonMark's whitespace and punctuation, which mini_markdown's emphasis reads.
@@ -46,7 +45,7 @@ siros-x509 = { workspace = true, optional = true }
 serde_json = { workspace = true }
 siros-paso = { path = ".", features = ["test-util", "sealed-signals"] }
 siros-openid4vp = { workspace = true, features = ["resolve"] }
-siros-testkit = { workspace = true }
+siros-testkit = { workspace = true, features = ["paso"] }
 siros-i18n = { workspace = true }
 siros-syntax = { workspace = true }
 # The placements the tests' credentials take from their formats' plug-ins.

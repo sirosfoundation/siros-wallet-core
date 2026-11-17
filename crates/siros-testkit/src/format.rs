@@ -23,7 +23,7 @@ use siros_openid4vp::rows::{BooleanText, Env, Row, Value as RowValue};
 use siros_openid4vp::session::Session;
 use siros_openid4vp::wallet::Credential;
 use siros_openid4vp::wallet_metadata::Placement;
-use siros_syntax::{AllOf, Currency, Date, DateTime, Decimal, OffsetTime};
+use siros_syntax::{AllOf, Malformed, Schemas, Value};
 
 use crate::rules::{Excluded, FormatRule};
 use crate::{caused, fault};
@@ -40,37 +40,35 @@ pub enum DoubleText {
         /// The text.
         text: String,
     },
-    /// A date.
+    /// A date, of siros-syntax's `date`.
     #[message(id = "format.date")]
     Date {
         /// The date.
-        value: Date,
+        value: Value,
     },
-    /// A time of day with its offset.
+    /// A time of day with its offset, of `offset_time`.
     #[message(id = "format.time")]
     Time {
         /// The time.
-        value: OffsetTime,
+        value: Value,
     },
-    /// A date and time.
+    /// A date and time, of `date_time`.
     #[message(id = "format.date_time")]
     DateTime {
         /// The date and time.
-        value: DateTime,
+        value: Value,
     },
-    /// A currency.
+    /// A currency, of `currency`.
     #[message(id = "format.currency")]
     Currency {
         /// The currency.
-        code: Currency,
+        code: Value,
     },
-    /// An amount in a currency.
+    /// An amount in a currency, of `amount`.
     #[message(id = "format.amount")]
     Amount {
         /// The amount.
-        value: Decimal,
-        /// Its currency.
-        currency: Currency,
+        value: Value,
     },
     /// The test profile's label of the entries it binds.
     #[message(id = "profile.reference")]
@@ -135,38 +133,64 @@ impl Typed {
     }
 }
 
+/// Why a test value does not read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, siros_explain::Explain)]
+enum TestValue {
+    /// A schema the context lacks.
+    #[error("the context has no schema {schema}")]
+    #[explain(id = "format.test_value")]
+    Schema {
+        /// The schema's name.
+        schema: &'static str,
+    },
+    /// A text the schema refuses.
+    #[error(transparent)]
+    Malformed(#[from] Malformed),
+}
+
+/// `text` as `schemas`' schema `schema` reads it.
+fn value(schemas: &Schemas, schema: &'static str, text: &str) -> Result<Value, TestValue> {
+    Ok(schemas
+        .schema(schema)
+        .ok_or(TestValue::Schema { schema })?
+        .value(text)?)
+}
+
 /// A value of every kind PaSO View §3 types but an image, one row each in every card, under the
 /// kind's name: a boolean, a frequency, a date, a time, a date-time, a currency, an amount, a
-/// `mini_markdown` text and a URL.
-fn typed() -> Result<Vec<Typed>, siros_syntax::Malformed> {
-    let eur = Currency::parse("EUR")?;
+/// `mini_markdown` text and a URL; each typed one read by `schemas`.
+fn typed(schemas: &Schemas) -> Result<Vec<Typed>, TestValue> {
     Ok(vec![
         Typed::of("boolean", BooleanText::Yes),
         Typed::of("frequency", DoubleText::Monthly),
         Typed::of(
             "date",
             DoubleText::Date {
-                value: Date::parse("2026-09-02")?,
+                value: value(schemas, "date", "2026-09-02")?,
             },
         ),
         Typed::of(
             "time",
             DoubleText::Time {
-                value: OffsetTime::parse("10:15:30Z")?,
+                value: value(schemas, "offset_time", "10:15:30Z")?,
             },
         ),
         Typed::of(
             "date_time",
             DoubleText::DateTime {
-                value: DateTime::parse("2026-06-02T10:15:30+02:00")?,
+                value: value(schemas, "date_time", "2026-06-02T10:15:30+02:00")?,
             },
         ),
-        Typed::of("currency", DoubleText::Currency { code: eur }),
+        Typed::of(
+            "currency",
+            DoubleText::Currency {
+                code: value(schemas, "currency", "EUR")?,
+            },
+        ),
         Typed::of(
             "currency_amount",
             DoubleText::Amount {
-                value: Decimal::parse("1234567.50")?,
-                currency: eur,
+                value: value(schemas, "amount", "1234567.50 EUR")?,
             },
         ),
         Typed::of("mini_markdown", DoubleText::written("a b")),
@@ -438,7 +462,7 @@ impl FormatQuery for TestQuery<'_> {
             ),
             Row::full_text(written("statement")?),
         ];
-        let typed = typed().map_err(|e| caused(detail!("a test value"), e))?;
+        let typed = typed(context.schemas()).map_err(|e| caused(detail!("a test value"), e))?;
         for row in typed {
             rows.push(Row::new(
                 written(row.kind)?,

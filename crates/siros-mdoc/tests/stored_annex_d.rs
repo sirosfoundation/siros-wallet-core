@@ -83,8 +83,9 @@ fn annex_d_known_answers() {
 /// takes and writes the argument it carries.
 #[test]
 fn a_byte_string_shows_by_its_length() {
-    let marked = Context::new()
+    let marked = Context::builder()
         .bidi(Bidi::None)
+        .build()
         .module(
             "@locale en\n---\n[openid4vp.wallet]\ncredential = Credential\nlabel = {$label}\n\
              bytes = bytes {$length}\ntext = text {$value}\n",

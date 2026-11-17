@@ -1,7 +1,7 @@
 [package]
 name = "siros-cldr"
 version = "0.1.0"
-description = "Writes a language's format options for siros-i18n modules from a pinned CLDR JSON release"
+description = "Writes a language's siros-i18n formats module from a pinned CLDR JSON release: its [number] section, its tables, and each [formats.<name>] section as a MessageFormat 2 message"
 edition = "2024"
 license.workspace = true
 repository.workspace = true
@@ -13,6 +13,9 @@ publish = false
 siros-explain = { workspace = true }
 siros-syntax = { workspace = true }
 serde_json = { workspace = true }
+rustc-hash = { workspace = true }
+# The General Category that decides whether a currency symbol stands against its number.
+icu_properties = { workspace = true }
 thiserror = { workspace = true }
 
 [lints]

@@ -126,6 +126,7 @@ use crate::render::{ItemBound, Registered, RowPosition, TransactionView};
 use crate::risk::{Catalogue, Effective, Sealing};
 use crate::rulebook::{PASO, PasoType};
 use crate::rules::BindExcluded;
+use crate::value::Kinds;
 use siros_openid4vp::wallet_metadata;
 
 siros_explain::scope!("paso");
@@ -434,11 +435,14 @@ impl PasoProfile {
                 }
             },
         };
+        let kinds = Kinds::of(context.schemas())
+            .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?;
         let request = render::Request {
             registered: Registered::of(kind.clone(), given),
             payload: paso.payload,
             env,
             context,
+            kinds,
             bound: self.bound,
             limits: LabelLimits::PASO,
             resolve: &|url: &str| self.resolution(url),

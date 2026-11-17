@@ -239,8 +239,9 @@ fn a_dc_api_request_authenticates_under_either_prefix() {
     let registry = registry();
     // The decision's name shows as written: a text statement carrying it, under a wording that
     // names the statement.
-    let marked = Context::new()
+    let marked = Context::builder()
         .bidi(Bidi::None)
+        .build()
         .module("@locale en\n---\n[openid4vp.wallet]\ntext = text {$value}\n")
         .expect("the test's wording");
     let naming = TestTrust {

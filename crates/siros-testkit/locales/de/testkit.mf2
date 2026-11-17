@@ -6,11 +6,11 @@
 [testkit.format]
 monthly = monatlich
 written = {$text}
-date = {$value}
-time = {$value}
-date_time = {$value}
+date = {$value :date}
+time = {$value :time}
+date_time = {$value :datetime}
 currency = {$code}
-amount = {$value :currency currency=$currency}
+amount = {$value :currency}
 
 [testkit.profile]
 reference = Referenz

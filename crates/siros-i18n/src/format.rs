@@ -1,384 +1,383 @@
-//! The build's functions, one family per feature: `:string` always, `:number` and `:integer`
-//! (`number`), `:currency` (`currency`), and `:siros:date`, `:siros:time` and `:siros:datetime`
-//! (`date`). A family with options parses its `[formats.<format>]` section. The load checks each
-//! [`Chain`] for the use a placeholder, a selector or an option makes of it; a resolution reads
-//! the sections and formats, selects or takes the value.
+//! A context's functions: `:string`, the formats its modules define, and those its formatters
+//! define. The load checks each [`Chain`] for the use a placeholder, a selector or an option
+//! makes of it; a resolution formats the chain's value, selects on it, or takes its text.
+//!
+//! A chain's outermost call names the function. That function formats the value the chain starts
+//! from, with the options of every call of the same function along the chain, an outer call's
+//! option over an inner one's.
 
-use std::borrow::Cow;
+use std::any::Any;
+use std::fmt;
 
-use crate::chain::{Call, Chain, Failure, Refused, Texts};
+use siros_syntax::{Field, Schemas, Value};
+
+use crate::args::Operand;
+use crate::chain::{Call, Chain, Failure, Root};
 use crate::error::Refusal;
-pub(crate) use crate::formats::Formats;
-#[cfg(any(feature = "number", feature = "currency", feature = "date"))]
-pub(crate) use crate::formats::Options;
-use crate::formats::Section;
+use crate::formats::{Format, Frame, Written};
+use crate::formatter::{Direction, Formatter, FunctionId, Selection, Setting};
 use crate::scope::Scope;
 
-/// A text's directionality: a message's, by its module's `@dir`, and a formatted value's, which
-/// MF2's Default Bidi Strategy isolates it by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Direction {
-    /// Left to right.
-    Ltr,
-    /// Right to left.
-    Rtl,
-    /// Not known.
-    Unknown,
-}
-
-/// A function the build compiles in.
+/// A function of a context: `:string`, a format of its modules, or one a formatter defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Function {
     String,
-    #[cfg(feature = "number")]
-    Number,
-    #[cfg(feature = "number")]
-    Integer,
-    #[cfg(feature = "currency")]
-    Currency,
-    #[cfg(feature = "date")]
-    Date,
-    #[cfg(feature = "date")]
-    Time,
-    #[cfg(feature = "date")]
-    DateTime,
+    Format(usize),
+    Formatted { by: usize, id: FunctionId },
 }
 
-impl Function {
-    /// Every function of the build.
-    const ALL: &'static [Self] = &[
-        Self::String,
-        #[cfg(feature = "number")]
-        Self::Number,
-        #[cfg(feature = "number")]
-        Self::Integer,
-        #[cfg(feature = "currency")]
-        Self::Currency,
-        #[cfg(feature = "date")]
-        Self::Date,
-        #[cfg(feature = "date")]
-        Self::Time,
-        #[cfg(feature = "date")]
-        Self::DateTime,
-    ];
+/// The name of `:string`.
+pub(crate) const STRING: &str = "string";
 
-    /// The function of this name, without its colon; `None` for a function the build lacks.
-    pub(crate) fn named(name: &str) -> Option<Self> {
-        Self::ALL
+/// A context's functions beyond `:string`: its schemas and the formats over their values, in
+/// the order its modules define them, and its formatters, in the order its builder gives them.
+#[derive(Clone, Default)]
+pub(crate) struct Formatters {
+    coded: Vec<Box<dyn Formatter>>,
+    pub(crate) schemas: Schemas,
+    formats: Vec<Format>,
+}
+
+impl fmt::Debug for Formatters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Formatters({} formats, {} coded)",
+            self.formats.len(),
+            self.coded.len()
+        )
+    }
+}
+
+impl Formatters {
+    /// Adds `formatter` after the others.
+    pub(crate) fn push(&mut self, formatter: Box<dyn Formatter>) {
+        self.coded.push(formatter);
+    }
+
+    /// Adds `format` after the others.
+    pub(crate) fn define(&mut self, format: Format) {
+        self.formats.push(format);
+    }
+
+    /// The format a function names.
+    pub(crate) fn format(&self, at: usize) -> Option<&Format> {
+        self.formats.get(at)
+    }
+
+    /// The format that is the default of the schema `of`.
+    pub(crate) fn default_of(&self, of: &str) -> Option<usize> {
+        self.formats
             .iter()
-            .copied()
-            .find(|function| function.name() == name)
+            .position(|format| format.default && *format.of == *of)
     }
 
-    /// Its name, without its colon.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::String => "string",
-            #[cfg(feature = "number")]
-            Self::Number => "number",
-            #[cfg(feature = "number")]
-            Self::Integer => "integer",
-            #[cfg(feature = "currency")]
-            Self::Currency => "currency",
-            #[cfg(feature = "date")]
-            Self::Date => "siros:date",
-            #[cfg(feature = "date")]
-            Self::Time => "siros:time",
-            #[cfg(feature = "date")]
-            Self::DateTime => "siros:datetime",
+    /// Loads `settings` into the formatter that reads `section`; `false` for a section no
+    /// formatter reads.
+    ///
+    /// # Errors
+    ///
+    /// The formatter's [`FormatRule`](crate::FormatRule).
+    pub(crate) fn load(
+        &mut self,
+        section: &str,
+        settings: &[Setting<'_>],
+        direction: Direction,
+    ) -> Result<bool, crate::FormatRule> {
+        match self
+            .coded
+            .iter_mut()
+            .find(|formatter| formatter.reads(section))
+        {
+            Some(formatter) => formatter.load(section, settings, direction).map(|()| true),
+            None => Ok(false),
         }
     }
 
-    /// Its call without options: the call of a placeholder or a selector whose wording names no
-    /// function, over an argument whose type takes it by default.
-    pub(crate) fn bare(self) -> &'static Call {
-        macro_rules! bare {
-            ($function:expr) => {{
-                static CALL: Call = Call::new($function, Vec::new());
-                &CALL
-            }};
+    /// The function `name` calls: `:string`, else a format's, else the first formatter's that
+    /// defines it.
+    pub(crate) fn named(&self, name: &str) -> Option<Function> {
+        if name == STRING {
+            return Some(Function::String);
         }
-        match self {
-            Self::String => bare!(Function::String),
-            #[cfg(feature = "number")]
-            Self::Number => bare!(Function::Number),
-            #[cfg(feature = "number")]
-            Self::Integer => bare!(Function::Integer),
-            #[cfg(feature = "currency")]
-            Self::Currency => bare!(Function::Currency),
-            #[cfg(feature = "date")]
-            Self::Date => bare!(Function::Date),
-            #[cfg(feature = "date")]
-            Self::Time => bare!(Function::Time),
-            #[cfg(feature = "date")]
-            Self::DateTime => bare!(Function::DateTime),
+        if let Some(at) = self.formats.iter().position(|format| *format.name == *name) {
+            return Some(Function::Format(at));
+        }
+        self.coded.iter().enumerate().find_map(|(by, formatter)| {
+            formatter
+                .function(name)
+                .map(|id| Function::Formatted { by, id })
+        })
+    }
+
+    fn formatter(&self, by: usize) -> Option<&dyn Formatter> {
+        self.coded.get(by).map(|formatter| &**formatter)
+    }
+
+    /// The name of `function`.
+    pub(crate) fn name(&self, function: Function) -> &str {
+        match function {
+            Function::String => STRING,
+            Function::Format(at) => self.format(at).map_or(STRING, |format| &format.name),
+            Function::Formatted { by, id } => self.formatter(by).map_or(STRING, |f| f.name(id)),
         }
     }
 
-    /// The family whose check and resolution it shares.
-    const fn family(self) -> Family {
-        match self {
-            Self::String => Family::String,
-            #[cfg(feature = "number")]
-            Self::Number | Self::Integer => Family::Numeric,
-            #[cfg(feature = "currency")]
-            Self::Currency => Family::Numeric,
-            #[cfg(feature = "date")]
-            Self::Date | Self::Time | Self::DateTime => Family::Date,
+    /// The function `operand` takes where the wording names none: the default format of the
+    /// schema that read a value, else `:string`.
+    pub(crate) fn default_for(&self, operand: Operand<'_>) -> Function {
+        let Operand::Arg(value) = operand else {
+            return Function::String;
+        };
+        let any: &dyn Any = value;
+        any.downcast_ref::<Value>()
+            .and_then(|value| self.default_of(value.schema()))
+            .map_or(Function::String, Function::Format)
+    }
+
+    /// Checks a call's option: `:string` ignores the options a call writes, as
+    /// spec/functions/README.md permits.
+    ///
+    /// # Errors
+    ///
+    /// The function's [`Refusal`].
+    pub(crate) fn option(
+        &self,
+        function: Function,
+        name: &str,
+        text: Option<&str>,
+    ) -> Result<(), Refusal> {
+        match function {
+            Function::String => Ok(()),
+            Function::Format(at) => self.format(at).ok_or(Refusal::Operand)?.option(name, text),
+            Function::Formatted { by, id } => self
+                .formatter(by)
+                .ok_or(Refusal::Operand)?
+                .option(id, name, text),
         }
     }
 
-    /// The section that defines its options; `None` for a function that takes none.
-    pub(crate) const fn section(self) -> Option<Section> {
-        match self {
-            Self::String => None,
-            #[cfg(feature = "number")]
-            Self::Number | Self::Integer => Some(Section::Number),
-            #[cfg(feature = "currency")]
-            Self::Currency => Some(Section::Currency),
-            #[cfg(feature = "date")]
-            Self::Date | Self::Time | Self::DateTime => Some(Section::Date),
+    /// Checks a literal operand of a call of `function`: `:string` takes every literal, a
+    /// format the literals its schema reads.
+    ///
+    /// # Errors
+    ///
+    /// The function's [`Refusal`].
+    pub(crate) fn literal(&self, function: Function, text: &str) -> Result<(), Refusal> {
+        match function {
+            Function::String => Ok(()),
+            Function::Format(at) => {
+                let format = self.format(at).ok_or(Refusal::Operand)?;
+                if format.reads_text(text, &self.schemas) {
+                    Ok(())
+                } else {
+                    Err(Refusal::Operand)
+                }
+            }
+            Function::Formatted { by, id } => self
+                .formatter(by)
+                .ok_or(Refusal::Operand)?
+                .literal(id, text),
+        }
+    }
+
+    /// Checks a variant key of a selector calling `function`: `:string` matches any key.
+    ///
+    /// # Errors
+    ///
+    /// The function's [`Refusal`].
+    pub(crate) fn key(&self, function: Function, key: &str) -> Result<(), Refusal> {
+        match function {
+            Function::String => Ok(()),
+            Function::Format(_) => Err(Refusal::Selector),
+            Function::Formatted { by, id } => {
+                self.formatter(by).ok_or(Refusal::Operand)?.key(id, key)
+            }
+        }
+    }
+
+    /// Whether `function` selects: `:string` selects by the operand's text, and a format's text
+    /// selects no variant.
+    pub(crate) fn selects(&self, function: Function) -> bool {
+        match function {
+            Function::String => true,
+            Function::Format(_) => false,
+            Function::Formatted { by, id } => self.formatter(by).is_some_and(|f| f.selects(id)),
         }
     }
 }
 
-/// The functions that share a check and a resolution.
-enum Family {
-    String,
-    #[cfg(any(feature = "number", feature = "currency"))]
-    Numeric,
-    #[cfg(feature = "date")]
-    Date,
-}
-
-/// The numeric chain's language: the section of the function that formats its value.
+/// Checks the chain for its use at a placeholder or as an option's value, in a format's message
+/// when `frame` is its frame.
 ///
 /// # Errors
 ///
-/// [`Refused::Undefined`] for a section no module defined, and [`Refusal::Operand`] for a chain
-/// with a call of another family.
-#[cfg(any(feature = "number", feature = "currency"))]
-fn language<'f>(
-    chain: &Chain<'_>,
-    formats: &'f Formats,
-) -> Result<crate::numeric::Language<'f>, Refused> {
-    use crate::numeric::options::Function as Numeric;
-    match crate::numeric::formatter(chain).ok_or(Refusal::Operand)? {
-        #[cfg(feature = "currency")]
-        Numeric::Currency => Ok(crate::numeric::Language::Currency(
-            formats.currency().ok_or(Refused::Undefined)?,
-        )),
-        #[cfg(feature = "number")]
-        Numeric::Number | Numeric::Integer => Ok(crate::numeric::Language::Plain(
-            formats.number().ok_or(Refused::Undefined)?,
-        )),
-        #[cfg(not(all(feature = "number", feature = "currency")))]
-        _ => Err(Refusal::Operand.into()),
-    }
-}
-
-/// The numeric chain's language at resolution.
-///
-/// # Errors
-///
-/// [`Failure::Operand`] for a chain no section of the context formats.
-#[cfg(any(feature = "number", feature = "currency"))]
-fn formatting<'f>(
-    chain: &Chain<'_>,
-    formats: &'f Formats,
-) -> Result<crate::numeric::Language<'f>, Failure> {
-    language(chain, formats).map_err(|_| Failure::Operand)
-}
-
-/// Checks the chain for its use at a placeholder or as an option's value, against the sections
-/// of the modules loaded so far.
-///
-/// # Errors
-///
-/// [`Refused`] for a section no module defined, or a call the function refuses.
+/// [`Refusal::Operand`] for a chain without an operand, a chain of `:string` with a call of
+/// another function, and a literal operand the function refuses. In a format's message a call
+/// of a format without an operand applies to the value the message writes, and is refused when
+/// that value's schema lacks a field the called format reads.
 pub(crate) fn check(
     chain: &Chain<'_>,
-    #[cfg_attr(
-        not(any(feature = "number", feature = "currency", feature = "date")),
-        expect(unused_variables, reason = "only the format functions read a section")
-    )]
-    formats: &Formats,
-) -> Result<(), Refused> {
-    match chain.outer.function.family() {
-        Family::String => crate::string::check(chain),
-        #[cfg(any(feature = "number", feature = "currency"))]
-        Family::Numeric => crate::numeric::check(chain, language(chain, formats)?),
-        #[cfg(feature = "date")]
-        Family::Date => {
-            if formats.date().is_none() {
-                return Err(Refused::Undefined);
-            }
-            Ok(crate::date::check(chain)?)
-        }
-    }
-}
-
-/// How a selector's function selects.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Selecting {
-    /// `:string`: the key equal to the operand's text.
-    Text,
-    /// A numeric function: by its `select`.
-    #[cfg(any(feature = "number", feature = "currency"))]
-    Number(crate::numeric::Selection),
-}
-
-impl Selecting {
-    /// How the chain selects, checked for its use as a selector against the sections of the
-    /// modules loaded so far.
-    ///
-    /// # Errors
-    ///
-    /// [`Refused`] for a section no module defined, or a call the function refuses: a function
-    /// that does not select refuses with [`Refusal::Selector`].
-    pub(crate) fn of(
-        chain: &Chain<'_>,
-        #[cfg_attr(
-            not(any(feature = "number", feature = "currency")),
-            expect(unused_variables, reason = "only the numeric functions read a section")
-        )]
-        formats: &Formats,
-    ) -> Result<Self, Refused> {
-        match chain.outer.function.family() {
-            Family::String => crate::string::check(chain).map(|()| Self::Text),
-            #[cfg(any(feature = "number", feature = "currency"))]
-            Family::Numeric => {
-                crate::numeric::selection(chain, language(chain, formats)?).map(Self::Number)
-            }
-            #[cfg(feature = "date")]
-            Family::Date => Err(Refusal::Selector.into()),
-        }
-    }
-
-    /// Refuses a variant key the selection does not read.
-    ///
-    /// # Errors
-    ///
-    /// [`Refusal::Key`] for such a key.
-    pub(crate) fn reads(
-        self,
-        #[cfg_attr(
-            not(any(feature = "number", feature = "currency")),
-            expect(unused_variables, reason = "only the numeric selection refuses a key")
-        )]
-        key: &str,
-    ) -> Result<(), Refusal> {
-        match self {
-            #[cfg(any(feature = "number", feature = "currency"))]
-            Self::Number(_) => crate::numeric::key(key),
-            _ => Ok(()),
-        }
-    }
-
-    /// What the chain's value selects with, its options resolved to `texts`.
-    ///
-    /// # Errors
-    ///
-    /// [`Failure`] as [`format`].
-    pub(crate) fn selected<'s>(
-        self,
-        chain: &Chain<'s>,
-        #[cfg_attr(
-            not(any(feature = "number", feature = "currency")),
-            expect(unused_variables, reason = "`:string` reads no option")
-        )]
-        texts: &Texts<'_>,
-        scope: &Scope<'s>,
-    ) -> Result<Selected<'s>, Failure> {
-        match self {
-            Self::Text => crate::string::value(chain, scope).map(Selected::Text),
-            #[cfg(any(feature = "number", feature = "currency"))]
-            Self::Number(selection) => {
-                let language = formatting(chain, scope.formats)?;
-                crate::numeric::selected(chain, texts, scope, language, selection)
-                    .map(Selected::Number)
+    formatters: &Formatters,
+    frame: Option<&Frame<'_>>,
+) -> Result<(), Refusal> {
+    let function = chain.outer.function;
+    match (function, chain.root) {
+        (Function::String, _) => crate::string::check(chain),
+        (Function::Format(at), Root::None) => {
+            let format = formatters.format(at).ok_or(Refusal::Operand)?;
+            let fields = frame.ok_or(Refusal::Operand)?.fields;
+            if format.reads().all(|read| fields.contains(&read)) {
+                Ok(())
+            } else {
+                Err(Refusal::Operand)
             }
         }
+        (Function::Formatted { .. }, Root::None) => Err(Refusal::Operand),
+        (_, Root::Literal(text)) => formatters.literal(function, text),
+        (_, Root::Argument(_)) => Ok(()),
     }
 }
 
-/// What a selector's value selects with.
-#[derive(Debug)]
-pub(crate) enum Selected<'s> {
-    /// The text a key equals.
-    Text(&'s str),
-    /// A number's exact key and plural category.
-    #[cfg(any(feature = "number", feature = "currency"))]
-    Number(crate::numeric::Selected),
+/// Checks the chain for its use as a selector, and gives its function.
+///
+/// # Errors
+///
+/// The [`Refusal`] of [`check`], and [`Refusal::Selector`] for a function that does not select.
+pub(crate) fn selecting(
+    chain: &Chain<'_>,
+    formatters: &Formatters,
+    frame: Option<&Frame<'_>>,
+) -> Result<Function, Refusal> {
+    check(chain, formatters, frame)?;
+    let function = chain.outer.function;
+    if formatters.selects(function) {
+        Ok(function)
+    } else {
+        Err(Refusal::Selector)
+    }
 }
 
-impl Selected<'_> {
-    /// The rank of `key` among the keys the value matches, from 0 for the best; `None` for a key
-    /// it does not match.
-    pub(crate) fn rank(&self, key: &str) -> Option<usize> {
-        match self {
-            Self::Text(text) => (*text == key).then_some(0),
-            #[cfg(any(feature = "number", feature = "currency"))]
-            Self::Number(number) => number.rank(key),
+/// The chain's value as an option's value: the text of the operand it starts from.
+///
+/// # Errors
+///
+/// [`Failure::Operand`] for a chain without an operand, and [`Failure::Unresolved`] for an
+/// argument the message does not give.
+pub(crate) fn value<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<&'m str, Failure> {
+    crate::string::value(chain, scope)
+}
+
+/// The value the chain starts from, for a formatter: a field as it is, any other operand as its
+/// text.
+fn operand<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<Field<'m>, Failure> {
+    match chain.root {
+        Root::None => Err(Failure::Operand),
+        Root::Literal(text) => Ok(Field::Text(text)),
+        Root::Argument(key) => match scope.operand(key)? {
+            Operand::Field(field) => Ok(field),
+            Operand::Arg(_) => scope.argument(key).map(Field::Text),
+        },
+    }
+}
+
+/// The failure at resolution of a function's refusal.
+fn failure(refusal: Refusal) -> Failure {
+    match refusal {
+        Refusal::Option { option } => Failure::Option(option),
+        Refusal::Operand | Refusal::Key { .. } | Refusal::Selector => Failure::Operand,
+    }
+}
+
+/// The chain's value written by the format at `at`: the value the message writes for a call
+/// without an operand, a value a schema read by that schema, and any other operand's text by
+/// the format's schema.
+fn written(
+    at: usize,
+    chain: &Chain<'_>,
+    scope: &Scope<'_>,
+) -> Result<(String, Direction), Failure> {
+    let formatters = scope.formatters;
+    let format = formatters.format(at).ok_or(Failure::Operand)?;
+    let options = chain.options(scope)?;
+    let text = match chain.root {
+        Root::None => {
+            let object = scope.object.ok_or(Failure::Operand)?;
+            let value = Written::Fields(object.schema, object.fields);
+            return format.apply(value, &options, formatters);
+        }
+        Root::Literal(text) => text.as_ref(),
+        Root::Argument(key) => {
+            if let Operand::Arg(value) = scope.operand(key)? {
+                let any: &dyn Any = value;
+                if let Some(value) = any
+                    .downcast_ref::<Value>()
+                    .filter(|v| *v.schema() != *format.of)
+                {
+                    let schema = formatters
+                        .schemas
+                        .schema(value.schema())
+                        .ok_or(Failure::Operand)?;
+                    let fields = schema.read(value.text()).map_err(|_| Failure::Operand)?;
+                    return format.apply(Written::Fields(schema, &fields), &options, formatters);
+                }
+            }
+            scope.argument(key)?
+        }
+    };
+    format.apply(Written::Text(text), &options, formatters)
+}
+
+/// The chain's value formatted, and the formatted text's direction.
+///
+/// # Errors
+///
+/// [`Failure`] for an operand or an option text the function refuses, or an argument the
+/// message does not give.
+pub(crate) fn format(chain: &Chain<'_>, scope: &Scope<'_>) -> Result<(String, Direction), Failure> {
+    match chain.outer.function {
+        Function::String => {
+            crate::string::value(chain, scope).map(|text| (text.to_owned(), Direction::Unknown))
+        }
+        Function::Format(at) => written(at, chain, scope),
+        Function::Formatted { by, id } => {
+            let options = chain.options(scope)?;
+            let value = operand(chain, scope)?;
+            let formatter = scope.formatters.formatter(by).ok_or(Failure::Operand)?;
+            let mut out = String::new();
+            let direction = formatter
+                .format(id, value, &options, &mut out)
+                .map_err(failure)?;
+            Ok((out, direction))
         }
     }
 }
 
-/// The chain's value as an option's value: the operand's text for `:string` and the date
-/// functions, the number for the numeric functions.
+/// What the chain's value selects with.
 ///
 /// # Errors
 ///
 /// [`Failure`] as [`format`].
-pub(crate) fn value<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<Cow<'m, str>, Failure> {
-    #[cfg_attr(
-        not(any(feature = "number", feature = "currency", feature = "date")),
-        expect(unused_variables, reason = "`:string` reads no option")
-    )]
-    let texts = chain.texts(scope)?;
-    match chain.outer.function.family() {
-        Family::String => crate::string::value(chain, scope).map(Cow::Borrowed),
-        #[cfg(any(feature = "number", feature = "currency"))]
-        Family::Numeric => {
-            let language = formatting(chain, scope.formats)?;
-            crate::numeric::value(chain, &texts, scope, language).map(Cow::Owned)
+pub(crate) fn selected<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<Selection<'m>, Failure> {
+    match chain.outer.function {
+        Function::String => {
+            crate::string::value(chain, scope).map(|text| Selection::new(text.to_owned(), None))
         }
-        #[cfg(feature = "date")]
-        Family::Date => crate::date::value(chain, &texts, scope).map(Cow::Borrowed),
+        Function::Format(_) => Err(Failure::Operand),
+        Function::Formatted { by, id } => {
+            let options = chain.options(scope)?;
+            let value = operand(chain, scope)?;
+            let formatter = scope.formatters.formatter(by).ok_or(Failure::Operand)?;
+            formatter.select(id, value, &options).map_err(failure)
+        }
     }
 }
 
-/// The chain's value formatted with its resolved options `texts`, and the formatted text's
-/// direction.
-///
-/// # Errors
-///
-/// [`Failure`] for an operand or an option text the function refuses, a chain no section of the
-/// context formats, or an argument the message does not give.
-pub(crate) fn format(
-    chain: &Chain<'_>,
-    #[cfg_attr(
-        not(any(feature = "number", feature = "currency", feature = "date")),
-        expect(unused_variables, reason = "`:string` reads no option")
-    )]
-    texts: &Texts<'_>,
-    scope: &Scope<'_>,
-) -> Result<(String, Direction), Failure> {
-    match chain.outer.function.family() {
-        Family::String => {
-            crate::string::value(chain, scope).map(|text| (text.to_owned(), Direction::Unknown))
-        }
-        #[cfg(any(feature = "number", feature = "currency"))]
-        Family::Numeric => {
-            let language = formatting(chain, scope.formats)?;
-            let text = crate::numeric::format(chain, texts, scope, language)?;
-            Ok((text, language.direction()))
-        }
-        #[cfg(feature = "date")]
-        Family::Date => {
-            let section = scope.formats.date().ok_or(Failure::Operand)?;
-            let text = crate::date::format(chain, texts, scope, section)?;
-            Ok((text, section.direction()))
-        }
-    }
+/// The call of `function` without options, named `name`.
+pub(crate) fn bare(function: Function, name: &str) -> Call {
+    Call::new(
+        function,
+        std::borrow::Cow::Owned(name.to_owned()),
+        Vec::new(),
+    )
 }

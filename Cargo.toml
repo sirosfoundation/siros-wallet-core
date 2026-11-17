@@ -15,6 +15,7 @@ members = [
     "crates/siros-syntax",
     "crates/siros-i18n",
     "crates/siros-i18n-derive",
+    "crates/siros-i18n-formats",
     "crates/siros-derive-internals",
     "crates/siros-cldr",
     "crates/siros-integration",
@@ -84,6 +85,7 @@ siros-webuild = { path = "crates/siros-webuild" }
 siros-ts12 = { path = "crates/siros-ts12" }
 siros-i18n = { path = "crates/siros-i18n", default-features = false }
 siros-i18n-derive = { path = "crates/siros-i18n-derive" }
+siros-i18n-formats = { path = "crates/siros-i18n-formats" }
 siros-derive-internals = { path = "crates/siros-derive-internals" }
 base64 = "0.23.1"
 sha2 = "0.11.1"

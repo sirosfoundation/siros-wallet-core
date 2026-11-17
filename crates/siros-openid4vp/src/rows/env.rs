@@ -1,12 +1,11 @@
 //! The wallet's configuration the display reads, and the statements of its own texts.
 
 use std::borrow::Cow;
-use std::fmt;
 use std::num::NonZeroU32;
 
 use siros_explain::Explain;
 use siros_i18n::Message;
-use siros_syntax::{Count, Date, DateTime, Decimal};
+use siros_syntax::{Malformed, Schemas, Value};
 
 use crate::ids::LocaleTag;
 use crate::media::{MediaType, NotMediaType};
@@ -37,9 +36,9 @@ pub enum WalletText {
     Null,
 }
 
-/// A value shown alone, a credential's or a request's, carrying it typed: the wallet's formatters
-/// give each type its default (`{$value}`), and its wording names another function where it
-/// chooses one.
+/// A value shown alone, a credential's or a request's. A number, a date and a date and time
+/// carry a [`Value`] the context's schemas read; the wallet's wording names the format that
+/// writes it (`{$value :number}`, `{$value :date}`, `{$value :datetime}`).
 #[derive(Debug, Clone, PartialEq, Eq, Message)]
 pub enum ClaimText {
     /// A string value, as the credential wrote it.
@@ -48,29 +47,30 @@ pub enum ClaimText {
         /// The string.
         value: String,
     },
-    /// A number value as an exact number.
+    /// A number value: an exact decimal of the schema `decimal`.
     #[message(id = "wallet.number")]
     Number {
         /// The number.
-        value: ExactNumber,
+        value: Value,
     },
-    /// A date value.
+    /// A date value: a value of the schema `date`, or of one that reads its fields.
     #[message(id = "wallet.date")]
     Date {
         /// The date.
-        value: Date,
+        value: Value,
     },
-    /// A date and time value.
+    /// A date and time value: a value of the schema `date_time`, or of one that reads its
+    /// fields.
     #[message(id = "wallet.date_time")]
     DateTime {
         /// The date and time.
-        value: DateTime,
+        value: Value,
     },
-    /// A byte string value, shown by its `length` in bytes.
+    /// A byte string value, shown by its `length` in bytes (`{$length :integer}`).
     #[message(id = "wallet.bytes")]
     Bytes {
         /// The bytes it holds.
-        length: Count,
+        length: u64,
     },
     /// A label, a title or a name the credential's metadata writes, or a member name standing
     /// in for a label, as written.
@@ -81,22 +81,62 @@ pub enum ClaimText {
     },
 }
 
-/// A number as an exact value. Its `Display` is its literal, which `:number` reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExactNumber {
-    /// A natural number.
-    Count(Count),
-    /// Another number.
-    Decimal(Decimal),
+impl ClaimText {
+    /// The number `literal` writes, of the schema `decimal` of `schemas`.
+    ///
+    /// # Errors
+    ///
+    /// [`ValueError`]: `schemas` define no `decimal`, or it refuses `literal`.
+    pub fn number(schemas: &Schemas, literal: &str) -> Result<Self, ValueError> {
+        Ok(Self::Number {
+            value: value(schemas, "decimal", literal)?,
+        })
+    }
+
+    /// The date `literal` writes, of the schema `date` of `schemas`.
+    ///
+    /// # Errors
+    ///
+    /// [`ValueError`]: `schemas` define no `date`, or it refuses `literal`.
+    pub fn date(schemas: &Schemas, literal: &str) -> Result<Self, ValueError> {
+        Ok(Self::Date {
+            value: value(schemas, "date", literal)?,
+        })
+    }
+
+    /// The date and time `literal` writes, of the schema `date_time` of `schemas`.
+    ///
+    /// # Errors
+    ///
+    /// [`ValueError`]: `schemas` define no `date_time`, or it refuses `literal`.
+    pub fn date_time(schemas: &Schemas, literal: &str) -> Result<Self, ValueError> {
+        Ok(Self::DateTime {
+            value: value(schemas, "date_time", literal)?,
+        })
+    }
 }
 
-impl fmt::Display for ExactNumber {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Count(count) => count.fmt(f),
-            Self::Decimal(decimal) => decimal.fmt(f),
-        }
-    }
+/// The value the schema `schema` of `schemas` reads from `literal`.
+fn value(schemas: &Schemas, schema: &str, literal: &str) -> Result<Value, ValueError> {
+    let read = schemas.schema(schema).ok_or_else(|| ValueError::Kind {
+        schema: schema.to_owned(),
+    })?;
+    Ok(read.value(literal)?)
+}
+
+/// A literal the schemas read no value of.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+pub enum ValueError {
+    /// The schemas define no schema of the literal's kind.
+    #[error("no schema {schema} is defined")]
+    #[explain(id = "value.no_schema")]
+    Kind {
+        /// The schema.
+        schema: String,
+    },
+    /// The schema refuses the literal.
+    #[error(transparent)]
+    Malformed(#[from] Malformed),
 }
 
 /// A boolean's text.

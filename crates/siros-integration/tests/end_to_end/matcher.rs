@@ -56,14 +56,14 @@ pub fn registered(language: Language, env: &Env) -> Registration<Cursor<Vec<u8>>
         LocaleTag::parse(language.tag()).expect("a tag"),
         AllOf::new(env.priority().to_vec()).expect("a priority list"),
         Bidi::None,
-        render::formatters().expect("the test app's formatters"),
+        render::builder().expect("the test app's builder"),
         AllOf::new(sources).expect("the test app's sources"),
     )
     .expect("the base loads");
     let blob = write(&base, &Keyed::empty()).expect("the registration");
     let registration = Registration::open(
         Cursor::new(blob),
-        render::formatters().expect("the test app's formatters"),
+        render::builder().expect("the test app's builder"),
     )
     .expect("the matcher reads it");
     assert_eq!(registration.base(), &base);

@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use crate::value::{ValueKind, Written, formatted};
+use crate::value::{Kinds, ValueKind, Written, formatted};
 use siros_openid4vp::claims::{ArrayIndex, ClaimPath, Concrete, ConcretePath, Step};
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::refusal::ReprItem;
@@ -104,7 +104,11 @@ pub fn written<'n>(node: &'n Node<'n>) -> Written<'n> {
 
 /// Whether a payload value conforms to a value type other than `label_only` and a template:
 /// an image is a string, every other kind parses (View §3).
-pub(crate) fn conforms(kind: ValueKind, value: &Node<'_>) -> Result<(), NotCompatible> {
+pub(crate) fn conforms(
+    kind: ValueKind,
+    value: &Node<'_>,
+    kinds: Kinds<'_>,
+) -> Result<(), NotCompatible> {
     match kind {
         ValueKind::Image => match value {
             Node::String(_) => Ok(()),
@@ -113,7 +117,7 @@ pub(crate) fn conforms(kind: ValueKind, value: &Node<'_>) -> Result<(), NotCompa
             }),
         },
         ValueKind::Formatted(kind) => {
-            formatted(kind, written(value))
+            formatted(kind, written(value), kinds)
                 .map(drop)
                 .map_err(|bad| NotCompatible::Value {
                     value_type: kind_name(ValueKind::Formatted(kind)),
@@ -130,6 +134,7 @@ pub(crate) fn conform(
     payload: Payload<'_>,
     metadata: &Metadata<'_>,
     rulebook: &Rulebook<'_>,
+    kinds: Kinds<'_>,
 ) -> Result<(), NotCompatible> {
     Coverage {
         paths: metadata.claims.iter().map(|claim| &claim.path).collect(),
@@ -159,7 +164,7 @@ pub(crate) fn conform(
                 }
                 other => {
                     if let Some(kind) = other.rendered() {
-                        conforms(kind, value)?;
+                        conforms(kind, value, kinds)?;
                     }
                 }
             }

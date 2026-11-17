@@ -182,14 +182,14 @@ fn registered(sources: Vec<String>, bidi: Bidi) -> Registration<Cursor<Vec<u8>>>
         tag("en"),
         AllOf::one(tag("en")),
         bidi,
-        render::formatters().expect("the test app's formatters"),
+        render::builder().expect("the test app's builder"),
         AllOf::new(sources).expect("sources"),
     )
     .expect("the sources load");
     let blob = write(&base, &Keyed::empty()).expect("written");
     Registration::open(
         Cursor::new(blob),
-        render::formatters().expect("the test app's formatters"),
+        render::builder().expect("the test app's builder"),
     )
     .expect("opened")
 }

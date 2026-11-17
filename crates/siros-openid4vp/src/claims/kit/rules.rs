@@ -5,13 +5,13 @@ use std::fmt;
 
 use siros_explain::Explain;
 use siros_i18n::ResolveError;
-use siros_syntax::Malformed;
 
 use super::super::{ClaimsError, Foreign, PathError};
 use crate::ids::{FormatName, QueryId};
 use crate::json::JsonError;
 use crate::plugins::{Clause, Exclusion};
 use crate::refusal::{ErrorCode, ReprList, RequestRule};
+use crate::rows::ValueError;
 use crate::text::TextError;
 
 /// A member of a format's `vp_formats_supported` value that lists algorithm identifiers
@@ -101,10 +101,6 @@ pub enum CardError {
     #[error("{0}")]
     #[explain(id = "claims_kit.text")]
     Text(#[source] TextError),
-    /// A claim's natural number is no count literal.
-    #[error("{0}")]
-    #[explain(id = "claims_kit.count")]
-    Count(#[source] Malformed),
     /// An option or an item is another query's.
     #[error(transparent)]
     Foreign(#[from] Foreign),
@@ -131,6 +127,10 @@ pub enum DrawError {
     #[error("a text of the card: {0}")]
     #[explain(id = "claims_kit.unworded")]
     Unworded(#[from] ResolveError),
+    /// The context's schemas read no value of a literal the card shows.
+    #[error("a value of the card: {0}")]
+    #[explain(id = "claims_kit.unread")]
+    Unread(#[from] ValueError),
 }
 
 /// A credential's metadata text, or a member name that stands in for one, breaks the rule of

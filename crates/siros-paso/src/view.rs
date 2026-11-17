@@ -11,10 +11,10 @@
 //! by `:string` over each such entry's argument `e<j>` (`live` or `dead`, by its position) whose
 //! fallback is the last entry tried. A plain label is literal text, a `mini_markdown` label its
 //! emphasis, strong and underline spans as markup (`strong`, `emphasis`, `underline`), a template
-//! label its spans with each `{n}` naming a claim as the argument `c<n>`: `:currency` over an
-//! amount's number `c<n>` with its code `c<n>_currency`, any other value as its type's default
-//! formatter shows it (a `siros_syntax::Date`, `OffsetTime`, `DateTime` or `Currency`, a text as
-//! `String`). Every text the metadata writes reaches the source through [`siros_i18n::escape`].
+//! label its spans with each `{n}` naming a claim as the argument `c<n>`: a date, a time, a date
+//! and time and an amount through the context's format of their kind (`:date`, `:time`,
+//! `:datetime`, `:currency`) over the `Value` [`crate::value::SCHEMAS`] read, any other value as
+//! its text. Every text the metadata writes reaches the source through [`siros_i18n::escape`].
 //! A message's format options are the wallet's modules' in the same context.
 
 use sha2::{Digest, Sha256};
@@ -75,11 +75,6 @@ fn key(array: ArrayKey) -> String {
 /// The name of the argument a template's `{n}` gives claim n's value under; an amount's number.
 pub(crate) fn argument(claim: ClaimIndex) -> String {
     format!("c{}", claim.get())
-}
-
-/// The name of the argument that gives claim n's amount's currency.
-pub(crate) fn currency(claim: ClaimIndex) -> String {
-    format!("c{}_currency", claim.get())
 }
 
 /// The name of the argument that tells whether the template entry at `position` of an array is
@@ -424,16 +419,30 @@ fn value_type(claims: &[ClaimMeta<'_>], claim: ClaimIndex) -> ValueType {
         .map_or(ValueType::Plain, |display| display.value)
 }
 
-/// The placeholder of claim n's argument: an amount's number through `:currency` with its
-/// code as the `currency` option, any other value as its type's default formatter shows it.
+/// The placeholder of claim n's argument: a date, a time, a date and time and an amount through
+/// the context's format of their kind (`:date`, `:time`, `:datetime`, `:currency`), any other
+/// value as its text.
 fn placeholder(claim: ClaimIndex, value_type: ValueType) -> String {
     let name = argument(claim);
-    match value_type {
-        ValueType::Kind(ValueKind::Formatted(FormattedKind::CurrencyAmount)) => {
-            format!("{{${name} :currency currency=${}}}", currency(claim))
-        }
+    let function = match value_type {
+        ValueType::Kind(ValueKind::Formatted(kind)) => match kind {
+            FormattedKind::Date => Some("date"),
+            FormattedKind::Time => Some("time"),
+            FormattedKind::DateTime => Some("datetime"),
+            FormattedKind::CurrencyAmount => Some("currency"),
+            FormattedKind::Text
+            | FormattedKind::Boolean
+            | FormattedKind::Frequency
+            | FormattedKind::Currency
+            | FormattedKind::MiniMarkdown
+            | FormattedKind::Url => None,
+        },
         ValueType::Plain | ValueType::Kind(_) | ValueType::LabelOnly | ValueType::Template(_) => {
-            format!("{{${name}}}")
+            None
         }
+    };
+    match function {
+        Some(function) => format!("{{${name} :{function}}}"),
+        None => format!("{{${name}}}"),
     }
 }

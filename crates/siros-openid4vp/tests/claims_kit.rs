@@ -22,6 +22,7 @@ use siros_openid4vp::rows::{
     BooleanText, Choice, Env, Icon, IconReference, ImageMedia, Value, WalletText,
 };
 use siros_openid4vp::text::TextError;
+use siros_syntax::{ISO, Schemas};
 use siros_testkit::render::Language;
 
 use common::{ClaimsTest, parameters, request_of, unsigned, viewed};
@@ -572,13 +573,15 @@ fn claims_breaking_section_6_3_or_6_4_1_are_refused() {
 }
 
 /// A claim's JSON number (RFC 8259 §6) shows as the value it writes, read by hand: a number
-/// statement carrying the value's exact literal; as written beyond a decimal's 38 fraction
-/// digits or an `i128`'s units, a text statement.
+/// statement carrying the value's exact literal; as written past 38 zeros an exponent appends or
+/// 255 fraction digits, a text statement.
 #[test]
 fn a_json_number_shows_as_the_value_it_writes() {
     // A wording that names the statement a value takes and writes the literal it carries.
-    let marked = Context::new()
+    let marked = Context::builder()
         .bidi(Bidi::None)
+        .schemas(Schemas::new().source(ISO).expect("the ISO schemas"))
+        .build()
         .module(
             "@locale en\n---\n[openid4vp.wallet]\ncredential = Credential\nlabel = {$label}\n\
              number = number {$value}\ntext = text {$value}\n",
@@ -601,11 +604,20 @@ fn a_json_number_shows_as_the_value_it_writes() {
         ("2.50E-1", "number 0.250"),
         ("-1.2e+2", "number -120"),
         ("1e-38", "number 0.00000000000000000000000000000000000001"),
-        ("1e-39", "text 1e-39"),
         ("1e39", "text 1e39"),
         ("1e400", "text 1e400"),
+        ("1e-256", "text 1e-256"),
         ("1e-400", "text 1e-400"),
-    ];
+    ]
+    .map(|(written, expected)| (written.to_owned(), expected.to_owned()))
+    .into_iter()
+    .chain([
+        ("1e38".to_owned(), format!("number 1{}", "0".repeat(38))),
+        (
+            "1e-255".to_owned(),
+            format!("number 0.{}1", "0".repeat(254)),
+        ),
+    ]);
     let format = ClaimsTest {
         member: "vct_values",
         label: "label",
@@ -635,7 +647,7 @@ fn a_json_number_shows_as_the_value_it_writes() {
             .as_ref()
             .and_then(Value::text)
             .map(ToString::to_string);
-        assert_eq!(shown.as_deref(), Some(expected), "{written}");
+        assert_eq!(shown.as_deref(), Some(expected.as_str()), "{written}");
     }
 }
 

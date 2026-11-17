@@ -6,14 +6,12 @@ use std::borrow::Cow;
 
 use siros_explain::Explain;
 use siros_openid4vp::cbor::{self, CborError, Value};
-use siros_openid4vp::claims::kit::{
-    IssuedMetadata, IssuedShape, MergeError, full_date, merge_metadata, tdate,
-};
+use siros_openid4vp::claims::kit::{IssuedMetadata, IssuedShape, MergeError, merge_metadata};
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::known_object;
 use siros_openid4vp::wallet::{DocumentBytes, ViewBytes};
 
-use crate::stored::{Curve, ElementIdentifier, MdocError, NameSpace, StoredMdoc};
+use crate::stored::{Curve, Day, ElementIdentifier, MdocError, NameSpace, StoredMdoc, Tdate};
 
 /// The issuer's name from `x5chain`: any text its certificate states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,7 +188,7 @@ impl Typed {
             }
             Value::Tag(2 | 3, _) => {}
             Value::Tag(1004, inner) => match inner.as_ref() {
-                Value::Text(written) if full_date(written).is_some() => {
+                Value::Text(written) if Day::full_date(written).is_some() => {
                     self.date(path, written);
                 }
                 _ => {
@@ -201,7 +199,7 @@ impl Typed {
                 }
             },
             Value::Tag(0, inner) => match inner.as_ref() {
-                Value::Text(written) if tdate(written).is_some() => {
+                Value::Text(written) if Tdate::parse(written).is_some() => {
                     self.date(path, written);
                 }
                 _ => {

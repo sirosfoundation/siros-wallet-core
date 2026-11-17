@@ -1,0 +1,1009 @@
+# The formats of en from CLDR 49.0.0 (unicode-org/cldr-json), written by siros-cldr.
+@locale en
+@dir ltr
+---
+
+[number]
+digits = 0123456789
+decimal = .
+group = ,
+minus = -
+plus = +
+grouping = 1
+groups = 3
+plural.cardinal =
+  one: i = 1 and v = 0
+plural.ordinal =
+  one: t = 0 and i % 10 = 1 and not (t = 0 and i % 100 = 11)
+  two: t = 0 and i % 10 = 2 and not (t = 0 and i % 100 = 12)
+  few: t = 0 and i % 10 = 3 and not (t = 0 and i % 100 = 13)
+
+[tables]
+currency.digits =
+  * 2
+  AFN 0
+  ALL 0
+  AMD 2
+  BHD 3
+  BIF 0
+  BYN 2
+  CAD 2
+  CHF 2
+  CLF 4
+  CLP 0
+  COP 0
+  CRC 2
+  CZK 2
+  DJF 0
+  DKK 2
+  GNF 0
+  GYD 2
+  HUF 0
+  IDR 0
+  IQD 0
+  IRR 0
+  ISK 0
+  JOD 3
+  JPY 0
+  KMF 0
+  KPW 0
+  KRW 0
+  KWD 3
+  LAK 0
+  LBP 0
+  LYD 3
+  MGA 0
+  MMK 0
+  MNT 2
+  MRU 2
+  MUR 2
+  NOK 2
+  OMR 3
+  PKR 2
+  PYG 0
+  RSD 2
+  RWF 0
+  SEK 2
+  SLE 2
+  SOS 0
+  SYP 0
+  TND 3
+  TWD 2
+  TZS 2
+  UGX 0
+  UYI 0
+  UYW 4
+  UZS 2
+  VND 0
+  VUV 0
+  XAD 2
+  XAF 0
+  XAU 2
+  XOF 0
+  XPF 0
+  YER 0
+currency.symbol =
+  AED AED
+  AFN AFN
+  ALL ALL
+  AMD AMD
+  AOA AOA
+  ARS ARS
+  AUD A$
+  AWG AWG
+  AZN AZN
+  BAM BAM
+  BBD BBD
+  BDT BDT
+  BHD BHD
+  BIF BIF
+  BMD BMD
+  BND BND
+  BOB BOB
+  BRL R$
+  BSD BSD
+  BTN BTN
+  BWP BWP
+  BYN BYN
+  BZD BZD
+  CAD CA$
+  CDF CDF
+  CHF CHF
+  CLP CLP
+  CNY CN¥
+  COP COP
+  CRC CRC
+  CUP CUP
+  CVE CVE
+  CZK CZK
+  DJF DJF
+  DKK DKK
+  DOP DOP
+  DZD DZD
+  EGP EGP
+  ERN ERN
+  ETB ETB
+  EUR €
+  FJD FJD
+  FKP FKP
+  GBP £
+  GEL GEL
+  GHS GHS
+  GIP GIP
+  GMD GMD
+  GNF GNF
+  GTQ GTQ
+  GYD GYD
+  HKD HK$
+  HNL HNL
+  HTG HTG
+  HUF HUF
+  IDR IDR
+  ILS ₪
+  INR ₹
+  IQD IQD
+  IRR IRR
+  ISK ISK
+  JMD JMD
+  JOD JOD
+  JPY ¥
+  KES KES
+  KGS KGS
+  KHR KHR
+  KMF KMF
+  KPW KPW
+  KRW ₩
+  KWD KWD
+  KYD KYD
+  KZT KZT
+  LAK LAK
+  LBP LBP
+  LKR LKR
+  LRD LRD
+  LSL LSL
+  LYD LYD
+  MAD MAD
+  MDL MDL
+  MGA MGA
+  MKD MKD
+  MMK MMK
+  MNT MNT
+  MOP MOP
+  MRU MRU
+  MUR MUR
+  MVR MVR
+  MWK MWK
+  MXN MX$
+  MYR MYR
+  MZN MZN
+  NAD NAD
+  NGN NGN
+  NIO NIO
+  NOK NOK
+  NPR NPR
+  NZD NZ$
+  OMR OMR
+  PAB PAB
+  PEN PEN
+  PGK PGK
+  PHP ₱
+  PKR PKR
+  PLN PLN
+  PYG PYG
+  QAR QAR
+  RON RON
+  RSD RSD
+  RUB RUB
+  RWF RWF
+  SAR SAR
+  SBD SBD
+  SCR SCR
+  SDG SDG
+  SEK SEK
+  SGD SGD
+  SHP SHP
+  SLE SLE
+  SOS SOS
+  SRD SRD
+  SSP SSP
+  STN STN
+  SYP SYP
+  SZL SZL
+  THB THB
+  TJS TJS
+  TMT TMT
+  TND TND
+  TOP TOP
+  TRY TRY
+  TTD TTD
+  TWD NT$
+  TZS TZS
+  UAH UAH
+  UGX UGX
+  USD $
+  UYU UYU
+  UZS UZS
+  VES VES
+  VND ₫
+  VUV VUV
+  WST WST
+  XAF FCFA
+  XCD EC$
+  XCG Cg.
+  XOF F CFA
+  XPF CFPF
+  XXX ¤
+  YER YER
+  ZAR ZAR
+  ZMW ZMW
+  ZWG ZWG
+currency.symbol.tight =
+  AUD A$
+  BRL R$
+  CAD CA$
+  CNY CN¥
+  EUR €
+  GBP £
+  HKD HK$
+  ILS ₪
+  INR ₹
+  JPY ¥
+  KRW ₩
+  MXN MX$
+  NZD NZ$
+  PHP ₱
+  TWD NT$
+  USD $
+  VND ₫
+  XCD EC$
+  XCG Cg.
+  XXX ¤
+currency.narrow =
+  AED AED
+  AFN ؋
+  ALL ALL
+  AMD ֏
+  AOA Kz
+  ARS $
+  AUD $
+  AWG AWG
+  AZN ₼
+  BAM KM
+  BBD $
+  BDT ৳
+  BHD BHD
+  BIF BIF
+  BMD $
+  BND $
+  BOB Bs
+  BRL R$
+  BSD $
+  BTN BTN
+  BWP P
+  BYN BYN
+  BZD $
+  CAD $
+  CDF CDF
+  CHF Fr.
+  CLP $
+  CNY ¥
+  COP $
+  CRC ₡
+  CUP $
+  CVE CVE
+  CZK Kč
+  DJF DJF
+  DKK kr
+  DOP $
+  DZD DZD
+  EGP E£
+  ERN ERN
+  ETB ETB
+  EUR €
+  FJD $
+  FKP £
+  GBP £
+  GEL ₾
+  GHS GH₵
+  GIP £
+  GMD GMD
+  GNF FG
+  GTQ Q
+  GYD $
+  HKD $
+  HNL L
+  HTG HTG
+  HUF Ft
+  IDR Rp
+  ILS ₪
+  INR ₹
+  IQD IQD
+  IRR IRR
+  ISK kr
+  JMD $
+  JOD JOD
+  JPY ¥
+  KES KES
+  KGS ⃀
+  KHR ៛
+  KMF CF
+  KPW ₩
+  KRW ₩
+  KWD KWD
+  KYD $
+  KZT ₸
+  LAK ₭
+  LBP L£
+  LKR Rs
+  LRD $
+  LSL LSL
+  LYD LYD
+  MAD MAD
+  MDL MDL
+  MGA Ar
+  MKD MKD
+  MMK K
+  MNT ₮
+  MOP MOP
+  MRU MRU
+  MUR Rs
+  MVR MVR
+  MWK MWK
+  MXN $
+  MYR RM
+  MZN MZN
+  NAD $
+  NGN ₦
+  NIO C$
+  NOK kr
+  NPR Rs
+  NZD $
+  OMR OMR
+  PAB PAB
+  PEN PEN
+  PGK PGK
+  PHP ₱
+  PKR Rs
+  PLN zł
+  PYG ₲
+  QAR QAR
+  RON lei
+  RSD RSD
+  RUB ₽
+  RWF RF
+  SAR SAR
+  SBD $
+  SCR SCR
+  SDG SDG
+  SEK kr
+  SGD $
+  SHP £
+  SLE SLE
+  SOS SOS
+  SRD $
+  SSP £
+  STN Db
+  SYP £
+  SZL SZL
+  THB ฿
+  TJS TJS
+  TMT TMT
+  TND TND
+  TOP T$
+  TRY ₺
+  TTD $
+  TWD $
+  TZS TZS
+  UAH ₴
+  UGX UGX
+  USD $
+  UYU $
+  UZS UZS
+  VES VES
+  VND ₫
+  VUV VUV
+  WST WST
+  XAF FCFA
+  XCD $
+  XCG Cg.
+  XOF F CFA
+  XPF CFPF
+  XXX ¤
+  YER YER
+  ZAR R
+  ZMW ZK
+  ZWG ZWG
+currency.narrow.tight =
+  AFN ؋
+  AMD ֏
+  ARS $
+  AUD $
+  AZN ₼
+  BBD $
+  BDT ৳
+  BMD $
+  BND $
+  BRL R$
+  BSD $
+  BZD $
+  CAD $
+  CHF Fr.
+  CLP $
+  CNY ¥
+  COP $
+  CRC ₡
+  CUP $
+  DOP $
+  EGP E£
+  EUR €
+  FJD $
+  FKP £
+  GBP £
+  GEL ₾
+  GHS GH₵
+  GIP £
+  GYD $
+  HKD $
+  ILS ₪
+  INR ₹
+  JMD $
+  JPY ¥
+  KGS ⃀
+  KHR ៛
+  KPW ₩
+  KRW ₩
+  KYD $
+  KZT ₸
+  LAK ₭
+  LBP L£
+  LRD $
+  MNT ₮
+  MXN $
+  NAD $
+  NGN ₦
+  NIO C$
+  NZD $
+  PHP ₱
+  PYG ₲
+  RUB ₽
+  SBD $
+  SGD $
+  SHP £
+  SRD $
+  SSP £
+  SYP £
+  THB ฿
+  TOP T$
+  TRY ₺
+  TTD $
+  TWD $
+  UAH ₴
+  USD $
+  UYU $
+  VND ₫
+  XCD $
+  XCG Cg.
+  XXX ¤
+currency.name.one =
+  AED UAE dirham
+  AFN Afghan Afghani
+  ALL Albanian lek
+  AMD Armenian dram
+  AOA Angolan kwanza
+  ARS Argentine peso
+  AUD Australian dollar
+  AWG Aruban florin
+  AZN Azerbaijani manat
+  BAM Bosnia-Herzegovina convertible mark
+  BBD Barbadian dollar
+  BDT Bangladeshi taka
+  BHD Bahraini dinar
+  BIF Burundian franc
+  BMD Bermudan dollar
+  BND Brunei dollar
+  BOB Bolivian boliviano
+  BOV Bolivian mvdol
+  BRL Brazilian real
+  BSD Bahamian dollar
+  BTN Bhutanese ngultrum
+  BWP Botswanan pula
+  BYN Belarusian ruble
+  BZD Belize dollar
+  CAD Canadian dollar
+  CDF Congolese franc
+  CHE WIR euro
+  CHF Swiss franc
+  CHW WIR franc
+  CLF Chilean unit of account (UF)
+  CLP Chilean peso
+  CNY Chinese yuan
+  COP Colombian peso
+  COU Colombian real value unit
+  CRC Costa Rican colón
+  CUP Cuban peso
+  CVE Cape Verdean escudo
+  CZK Czech koruna
+  DJF Djiboutian franc
+  DKK Danish krone
+  DOP Dominican peso
+  DZD Algerian dinar
+  EGP Egyptian pound
+  ERN Eritrean nakfa
+  ETB Ethiopian birr
+  EUR euro
+  FJD Fijian dollar
+  FKP Falkland Islands pound
+  GBP British pound
+  GEL Georgian lari
+  GHS Ghanaian cedi
+  GIP Gibraltar pound
+  GMD Gambian dalasi
+  GNF Guinean franc
+  GTQ Guatemalan quetzal
+  GYD Guyanaese dollar
+  HKD Hong Kong dollar
+  HNL Honduran lempira
+  HTG Haitian gourde
+  HUF Hungarian forint
+  IDR Indonesian rupiah
+  ILS Israeli new shekel
+  INR Indian rupee
+  IQD Iraqi dinar
+  IRR Iranian rial
+  ISK Icelandic króna
+  JMD Jamaican dollar
+  JOD Jordanian dinar
+  JPY Japanese yen
+  KES Kenyan shilling
+  KGS Kyrgyz som
+  KHR Cambodian riel
+  KMF Comorian franc
+  KPW North Korean won
+  KRW South Korean won
+  KWD Kuwaiti dinar
+  KYD Cayman Islands dollar
+  KZT Kazakhstani tenge
+  LAK Laotian kip
+  LBP Lebanese pound
+  LKR Sri Lankan rupee
+  LRD Liberian dollar
+  LSL Lesotho loti
+  LYD Libyan dinar
+  MAD Moroccan dirham
+  MDL Moldovan leu
+  MGA Malagasy ariary
+  MKD Macedonian denar
+  MMK Myanmar kyat
+  MNT Mongolian tugrik
+  MOP Macanese pataca
+  MRU Mauritanian ouguiya
+  MUR Mauritian rupee
+  MVR Maldivian rufiyaa
+  MWK Malawian kwacha
+  MXN Mexican peso
+  MXV Mexican investment unit
+  MYR Malaysian ringgit
+  MZN Mozambican metical
+  NAD Namibian dollar
+  NGN Nigerian naira
+  NIO Nicaraguan córdoba
+  NOK Norwegian krone
+  NPR Nepalese rupee
+  NZD New Zealand dollar
+  OMR Omani rial
+  PAB Panamanian balboa
+  PEN Peruvian sol
+  PGK Papua New Guinean kina
+  PHP Philippine peso
+  PKR Pakistani rupee
+  PLN Polish zloty
+  PYG Paraguayan guarani
+  QAR Qatari riyal
+  RON Romanian leu
+  RSD Serbian dinar
+  RUB Russian ruble
+  RWF Rwandan franc
+  SAR Saudi riyal
+  SBD Solomon Islands dollar
+  SCR Seychellois rupee
+  SDG Sudanese pound
+  SEK Swedish krona
+  SGD Singapore dollar
+  SHP St. Helena pound
+  SLE Sierra Leonean leone
+  SOS Somali shilling
+  SRD Surinamese dollar
+  SSP South Sudanese pound
+  STN São Tomé & Príncipe dobra
+  SVC Salvadoran colón
+  SYP Syrian pound
+  SZL Swazi lilangeni
+  THB Thai baht
+  TJS Tajikistani somoni
+  TMT Turkmenistani manat
+  TND Tunisian dinar
+  TOP Tongan paʻanga
+  TRY Turkish lira
+  TTD Trinidad & Tobago dollar
+  TWD New Taiwan dollar
+  TZS Tanzanian shilling
+  UAH Ukrainian hryvnia
+  UGX Ugandan shilling
+  USD US dollar
+  USN US dollar (next day)
+  UYI Uruguayan peso (indexed units)
+  UYU Uruguayan peso
+  UYW Uruguayan nominal wage index unit
+  UZS Uzbekistani som
+  VED Bolívar Soberano
+  VES Venezuelan bolívar
+  VND Vietnamese dong
+  VUV Vanuatu vatu
+  WST Samoan tala
+  XAF Central African CFA franc
+  XAG troy ounce of silver
+  XAU troy ounce of gold
+  XBA European composite unit
+  XBB European monetary unit
+  XBC European unit of account (XBC)
+  XBD European unit of account (XBD)
+  XCD East Caribbean dollar
+  XCG Caribbean guilder
+  XDR special drawing rights
+  XOF West African CFA franc
+  XPD troy ounce of palladium
+  XPF CFP franc
+  XPT troy ounce of platinum
+  XSU Sucre
+  XTS Testing Currency unit
+  XUA ADB unit of account
+  XXX (unknown unit of currency)
+  YER Yemeni rial
+  ZAR South African rand
+  ZMW Zambian kwacha
+  ZWG Zimbabwean gold
+currency.name.other =
+  AED UAE dirhams
+  AFN Afghan Afghanis
+  ALL Albanian lekë
+  AMD Armenian drams
+  AOA Angolan kwanzas
+  ARS Argentine pesos
+  AUD Australian dollars
+  AWG Aruban florin
+  AZN Azerbaijani manats
+  BAM Bosnia-Herzegovina convertible marks
+  BBD Barbadian dollars
+  BDT Bangladeshi takas
+  BHD Bahraini dinars
+  BIF Burundian francs
+  BMD Bermudan dollars
+  BND Brunei dollars
+  BOB Bolivian bolivianos
+  BOV Bolivian mvdols
+  BRL Brazilian reals
+  BSD Bahamian dollars
+  BTN Bhutanese ngultrums
+  BWP Botswanan pulas
+  BYN Belarusian rubles
+  BZD Belize dollars
+  CAD Canadian dollars
+  CDF Congolese francs
+  CHE WIR euros
+  CHF Swiss francs
+  CHW WIR francs
+  CLF Chilean units of account (UF)
+  CLP Chilean pesos
+  CNY Chinese yuan
+  COP Colombian pesos
+  COU Colombian real value units
+  CRC Costa Rican colóns
+  CUP Cuban pesos
+  CVE Cape Verdean escudos
+  CZK Czech korunas
+  DJF Djiboutian francs
+  DKK Danish kroner
+  DOP Dominican pesos
+  DZD Algerian dinars
+  EGP Egyptian pounds
+  ERN Eritrean nakfas
+  ETB Ethiopian birrs
+  EUR euros
+  FJD Fijian dollars
+  FKP Falkland Islands pounds
+  GBP British pounds
+  GEL Georgian laris
+  GHS Ghanaian cedis
+  GIP Gibraltar pounds
+  GMD Gambian dalasis
+  GNF Guinean francs
+  GTQ Guatemalan quetzals
+  GYD Guyanaese dollars
+  HKD Hong Kong dollars
+  HNL Honduran lempiras
+  HTG Haitian gourdes
+  HUF Hungarian forints
+  IDR Indonesian rupiahs
+  ILS Israeli new shekels
+  INR Indian rupees
+  IQD Iraqi dinars
+  IRR Iranian rials
+  ISK Icelandic krónur
+  JMD Jamaican dollars
+  JOD Jordanian dinars
+  JPY Japanese yen
+  KES Kenyan shillings
+  KGS Kyrgyz soms
+  KHR Cambodian riels
+  KMF Comorian francs
+  KPW North Korean won
+  KRW South Korean won
+  KWD Kuwaiti dinars
+  KYD Cayman Islands dollars
+  KZT Kazakhstani tenges
+  LAK Laotian kips
+  LBP Lebanese pounds
+  LKR Sri Lankan rupees
+  LRD Liberian dollars
+  LSL Lesotho lotis
+  LYD Libyan dinars
+  MAD Moroccan dirhams
+  MDL Moldovan lei
+  MGA Malagasy ariaries
+  MKD Macedonian denari
+  MMK Myanmar kyats
+  MNT Mongolian tugriks
+  MOP Macanese patacas
+  MRU Mauritanian ouguiyas
+  MUR Mauritian rupees
+  MVR Maldivian rufiyaas
+  MWK Malawian kwachas
+  MXN Mexican pesos
+  MXV Mexican investment units
+  MYR Malaysian ringgits
+  MZN Mozambican meticals
+  NAD Namibian dollars
+  NGN Nigerian nairas
+  NIO Nicaraguan córdobas
+  NOK Norwegian kroner
+  NPR Nepalese rupees
+  NZD New Zealand dollars
+  OMR Omani rials
+  PAB Panamanian balboas
+  PEN Peruvian soles
+  PGK Papua New Guinean kina
+  PHP Philippine pesos
+  PKR Pakistani rupees
+  PLN Polish zlotys
+  PYG Paraguayan guaranis
+  QAR Qatari riyals
+  RON Romanian lei
+  RSD Serbian dinars
+  RUB Russian rubles
+  RWF Rwandan francs
+  SAR Saudi riyals
+  SBD Solomon Islands dollars
+  SCR Seychellois rupees
+  SDG Sudanese pounds
+  SEK Swedish kronor
+  SGD Singapore dollars
+  SHP St. Helena pounds
+  SLE Sierra Leonean leones
+  SOS Somali shillings
+  SRD Surinamese dollars
+  SSP South Sudanese pounds
+  STN São Tomé & Príncipe dobras
+  SVC Salvadoran colones
+  SYP Syrian pounds
+  SZL Swazi emalangeni
+  THB Thai baht
+  TJS Tajikistani somonis
+  TMT Turkmenistani manat
+  TND Tunisian dinars
+  TOP Tongan paʻanga
+  TRY Turkish Lira
+  TTD Trinidad & Tobago dollars
+  TWD New Taiwan dollars
+  TZS Tanzanian shillings
+  UAH Ukrainian hryvnias
+  UGX Ugandan shillings
+  USD US dollars
+  USN US dollars (next day)
+  UYI Uruguayan pesos (indexed units)
+  UYU Uruguayan pesos
+  UYW Uruguayan nominal wage index units
+  UZS Uzbekistani som
+  VED Bolívar Soberanos
+  VES Venezuelan bolívars
+  VND Vietnamese dong
+  VUV Vanuatu vatus
+  WST Samoan tala
+  XAF Central African CFA francs
+  XAG troy ounces of silver
+  XAU troy ounces of gold
+  XBA European composite units
+  XBB European monetary units
+  XBC European units of account (XBC)
+  XBD European units of account (XBD)
+  XCD East Caribbean dollars
+  XCG Caribbean guilders
+  XDR special drawing rights
+  XOF West African CFA francs
+  XPD troy ounces of palladium
+  XPF CFP francs
+  XPT troy ounces of platinum
+  XSU Sucres
+  XTS Testing Currency units
+  XUA ADB units of account
+  XXX (unknown currency)
+  YER Yemeni rials
+  ZAR South African rand
+  ZMW Zambian kwachas
+  ZWG Zimbabwean gold
+months.wide =
+  1 January
+  2 February
+  3 March
+  4 April
+  5 May
+  6 June
+  7 July
+  8 August
+  9 September
+  10 October
+  11 November
+  12 December
+months.abbreviated =
+  1 Jan
+  2 Feb
+  3 Mar
+  4 Apr
+  5 May
+  6 Jun
+  7 Jul
+  8 Aug
+  9 Sep
+  10 Oct
+  11 Nov
+  12 Dec
+days.wide =
+  1 Monday
+  2 Tuesday
+  3 Wednesday
+  4 Thursday
+  5 Friday
+  6 Saturday
+  7 Sunday
+days.abbreviated =
+  1 Mon
+  2 Tue
+  3 Wed
+  4 Thu
+  5 Fri
+  6 Sat
+  7 Sun
+periods =
+  0 AM
+  1 PM
+eras =
+  0 BC
+  1 AD
+
+[formats.currency]
+of = amount
+default = yes
+option.currencyDisplay = symbol narrowSymbol code name never
+option.currencySign = standard accounting
+let =
+  digits = currency.digits[currency] else currency.digits['*']
+  symbol = currency.symbol[currency] else currency
+  narrow = currency.narrow[currency] else currency
+  name_other = currency.name.other[currency] else currency
+  name_one = currency.name.one[currency] else name_other
+  polarity = if(number < 0, 'negative', 'positive')
+  fit = if(currencyDisplay = 'narrowSymbol', if(currency @ currency.narrow.tight, 'tight', 'alpha'), if(currency @ currency.symbol.tight, 'tight', 'alpha'))
+message =
+  .input {$currencyDisplay :string}
+  .input {$currencySign :string}
+  .input {$polarity :string}
+  .input {$fit :string}
+  .local $n = {$number :number minimumFractionDigits=$digits maximumFractionDigits=$digits}
+  .local $sign = {$n :number part=sign}
+  .local $int = {$n :number part=integer}
+  .local $frac = {$n :number part=fraction}
+  .match $currencyDisplay $currencySign $polarity $fit $n
+  narrowSymbol accounting negative alpha * {{({$narrow} {$int}{$frac})}}
+  narrowSymbol accounting negative * * {{({$narrow}{$int}{$frac})}}
+  narrowSymbol * * alpha * {{{$sign}{$narrow} {$int}{$frac}}}
+  narrowSymbol * * * * {{{$sign}{$narrow}{$int}{$frac}}}
+  code accounting negative * * {{({$currency} {$int}{$frac})}}
+  code * * * * {{{$sign}{$currency} {$int}{$frac}}}
+  name * * * one {{{$n} {$name_one}}}
+  name * * * * {{{$n} {$name_other}}}
+  never accounting negative * * {{({$int}{$frac})}}
+  never * * * * {{{$n}}}
+  * accounting negative alpha * {{({$symbol} {$int}{$frac})}}
+  * accounting negative * * {{({$symbol}{$int}{$frac})}}
+  * * * alpha * {{{$sign}{$symbol} {$int}{$frac}}}
+  * * * * * {{{$sign}{$symbol}{$int}{$frac}}}
+
+[formats.date]
+of = date
+default = yes
+option.length = medium short long full
+let =
+  years = if(year < 1000, 'era', if(year >= 1950 and year < 2050, 'two', 'full'))
+  month_abbreviated = months.abbreviated[month]
+  era_name = eras[era]
+  year2 = era_year % 100
+  month_wide = months.wide[month]
+  weekday_wide = days.wide[weekday]
+message =
+  .input {$length :string}
+  .input {$years :string}
+  .local $d = {$day :number}
+  .local $y = {$era_year :number useGrouping=never}
+  .local $M = {$month :number}
+  .local $yy = {$year2 :number minimumIntegerDigits=2}
+  .match $length $years
+  short era {{{$M}/{$d}/{$y} {$era_name}}}
+  short two {{{$M}/{$d}/{$yy}}}
+  short * {{{$M}/{$d}/{$y}}}
+  long era {{{$month_wide} {$d}, {$y} {$era_name}}}
+  long * {{{$month_wide} {$d}, {$y}}}
+  full era {{{$weekday_wide}, {$month_wide} {$d}, {$y} {$era_name}}}
+  full * {{{$weekday_wide}, {$month_wide} {$d}, {$y}}}
+  * era {{{$month_abbreviated} {$d}, {$y} {$era_name}}}
+  * * {{{$month_abbreviated} {$d}, {$y}}}
+
+[formats.offset]
+of = offset
+option.width = short long
+let =
+  zone = if(offset_sign, 'west', 'east')
+  minutes = if(offset_minutes > 0, 'shown', 'hidden')
+message =
+  .input {$width :string}
+  .input {$zone :string}
+  .input {$minutes :string}
+  .local $h = {$offset_hours :number}
+  .local $hh = {$offset_hours :number minimumIntegerDigits=2}
+  .local $mm = {$offset_minutes :number minimumIntegerDigits=2}
+  .match $width $zone $minutes
+  long west * {{GMT-{$hh}:{$mm}}}
+  long * * {{GMT+{$hh}:{$mm}}}
+  * west shown {{GMT-{$h}:{$mm}}}
+  * west * {{GMT-{$h}}}
+  * * shown {{GMT+{$h}:{$mm}}}
+  * * * {{GMT+{$h}}}
+
+[formats.time]
+of = offset_time
+default = yes
+option.length = medium short long full
+let =
+  zoned = if(offset?, 'yes', 'no')
+  period_name = periods[period]
+  seconds = second else 0
+message =
+  .input {$length :string}
+  .input {$zoned :string}
+  .local $h = {$hour12 :number}
+  .local $mm = {$minute :number minimumIntegerDigits=2}
+  .local $ss = {$seconds :number maximumFractionDigits=0 roundingMode=trunc minimumIntegerDigits=2}
+  .match $length $zoned
+  short * {{{$h}:{$mm} {$period_name}}}
+  long yes {{{$h}:{$mm}:{$ss} {$period_name} {:offset}}}
+  full yes {{{$h}:{$mm}:{$ss} {$period_name} {:offset width=long}}}
+  * * {{{$h}:{$mm}:{$ss} {$period_name}}}
+
+[formats.datetime]
+of = date_time
+default = yes
+option.length = medium short long full
+message =
+  .input {$length :string}
+  .match $length
+  long {{{:date length=$length} at {:time length=$length}}}
+  full {{{:date length=$length} at {:time length=$length}}}
+  * {{{:date length=$length}, {:time length=$length}}}

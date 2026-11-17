@@ -17,7 +17,8 @@ use siros_openid4vp::rows::HttpsUrl;
 use siros_openid4vp::wallet_metadata::Placement;
 use siros_paso::metadata::UiKey;
 use siros_paso::outcome::Outcome;
-use siros_syntax::{Entry, Keyed};
+use siros_paso::value::{Kinds, SCHEMAS};
+use siros_syntax::{Entry, ISO, Keyed, Schemas};
 use siros_ts12::{
     ComposeError, DataUrl, DateForm, Expected, FetchedDocument, Integrity, PayloadRefusal,
     Ts12Document, Ts12Excluded, Ts12Payload, Ts12Rule, Ts12Type, Ts12Unsupported, TwinnedMember,
@@ -124,7 +125,12 @@ fn the_rules_stop_at_the_profiles_entries_and_their_query() {
 }
 
 fn parsed(kind: Ts12Type, payload: &str) -> Result<Ts12Payload, PayloadRefusal> {
-    Ts12Payload::parse(kind, &Node::parse(payload).expect("JSON"))
+    let schemas = Schemas::new()
+        .source(ISO)
+        .and_then(|schemas| schemas.source(SCHEMAS))
+        .expect("the schemas");
+    let kinds = Kinds::of(&schemas).expect("siros-paso's kinds");
+    Ts12Payload::parse(kind, &Node::parse(payload).expect("JSON"), kinds)
 }
 
 /// A payment payload with `amount`'s text and `more` members.

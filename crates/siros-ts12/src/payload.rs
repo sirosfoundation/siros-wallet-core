@@ -12,8 +12,7 @@ use siros_openid4vp::json::{Node, Number, Object};
 use siros_openid4vp::known_object;
 use siros_openid4vp::rows::HttpsUrl;
 use siros_paso::frequency::Frequency;
-use siros_paso::value::{FormattedKind, Written, formatted};
-use siros_syntax::Currency;
+use siros_paso::value::{FormattedKind, Kinds, Written, formatted};
 
 use crate::document::Ts12Type;
 use crate::field::{
@@ -425,17 +424,17 @@ fn with_minor(units: &str, cents: &str, minor: usize) -> String {
     }
 }
 
-/// An ISO 4217 code of the core's table, as `^[A-Z]{3}$` (TS12's schema) writes it.
+/// An ISO 4217 code that `paso_currency` reads, as `^[A-Z]{3}$` (TS12's schema) writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurrencyCode {
-    currency: Currency,
+    code: String,
     minor: MinorDigits,
 }
 
 impl CurrencyCode {
     /// The alphabetic code.
-    fn code(&self) -> String {
-        self.currency.to_string()
+    fn code(&self) -> &str {
+        &self.code
     }
 }
 
@@ -593,10 +592,16 @@ pub enum Ts12Payload {
 /// An object's members, each read once, closed to a list of fields.
 struct Closed<'n> {
     object: &'n Object<'n>,
+    kinds: Kinds<'n>,
 }
 
 impl<'n> Closed<'n> {
-    fn of(node: &'n Node<'n>, at: FieldPath, listed: &[FieldPath]) -> Result<Self, PayloadRefusal> {
+    fn of(
+        kinds: Kinds<'n>,
+        node: &'n Node<'n>,
+        at: FieldPath,
+        listed: &[FieldPath],
+    ) -> Result<Self, PayloadRefusal> {
         let object = node.as_object().ok_or(PayloadRefusal::Kind {
             path: at,
             kind: Expected::Object,
@@ -610,7 +615,7 @@ impl<'n> Closed<'n> {
                 name: name.to_owned(),
             });
         }
-        Ok(Self { object })
+        Ok(Self { object, kinds })
     }
 
     fn get(&self, field: FieldPath) -> Option<&'n Node<'n>> {
@@ -698,7 +703,7 @@ impl<'n> Closed<'n> {
     fn date(&self, field: FieldPath) -> Result<Option<CalendarDate>, PayloadRefusal> {
         self.text(field)?
             .map(|text| {
-                formatted(FormattedKind::Date, Written::Text(text))
+                formatted(FormattedKind::Date, Written::Text(text), self.kinds)
                     .map(|_| CalendarDate(text.to_owned()))
                     .map_err(|_| PayloadRefusal::Date {
                         path: field,
@@ -711,7 +716,7 @@ impl<'n> Closed<'n> {
     fn date_time(&self, field: FieldPath) -> Result<Option<DateTime>, PayloadRefusal> {
         self.text(field)?
             .map(|text| {
-                formatted(FormattedKind::DateTime, Written::Text(text))
+                formatted(FormattedKind::DateTime, Written::Text(text), self.kinds)
                     .map(|_| DateTime(text.to_owned()))
                     .map_err(|_| PayloadRefusal::Date {
                         path: field,
@@ -746,10 +751,14 @@ impl Ts12Payload {
     /// # Errors
     ///
     /// [`PayloadRefusal`]: the rule the payload breaks.
-    pub fn parse(kind: Ts12Type, payload: &Node<'_>) -> Result<Self, PayloadRefusal> {
+    pub fn parse(
+        kind: Ts12Type,
+        payload: &Node<'_>,
+        kinds: Kinds<'_>,
+    ) -> Result<Self, PayloadRefusal> {
         match kind {
-            Ts12Type::Payment => Payment::parse(payload).map(|p| Self::Payment(Box::new(p))),
-            Ts12Type::LoginRisk => LoginRisk::parse(payload).map(Self::LoginRisk),
+            Ts12Type::Payment => Payment::parse(payload, kinds).map(|p| Self::Payment(Box::new(p))),
+            Ts12Type::LoginRisk => LoginRisk::parse(payload, kinds).map(Self::LoginRisk),
         }
     }
 
@@ -774,8 +783,13 @@ impl Ts12Payload {
 }
 
 impl LoginRisk {
-    fn parse(node: &Node<'_>) -> Result<Self, PayloadRefusal> {
-        let at = Closed::of(node, PAYLOAD, &[TRANSACTION_ID, DATE_TIME, SERVICE, ACTION])?;
+    fn parse(node: &Node<'_>, kinds: Kinds<'_>) -> Result<Self, PayloadRefusal> {
+        let at = Closed::of(
+            kinds,
+            node,
+            PAYLOAD,
+            &[TRANSACTION_ID, DATE_TIME, SERVICE, ACTION],
+        )?;
         let action = at.required_text(ACTION)?;
         Ok(Self {
             transaction_id: at.transaction_id()?,
@@ -799,8 +813,9 @@ impl LoginRisk {
 }
 
 impl Payment {
-    fn parse(node: &Node<'_>) -> Result<Self, PayloadRefusal> {
+    fn parse(node: &Node<'_>, kinds: Kinds<'_>) -> Result<Self, PayloadRefusal> {
         let at = Closed::of(
+            kinds,
             node,
             PAYLOAD,
             &[
@@ -817,7 +832,7 @@ impl Payment {
                 RECURRENCE,
             ],
         )?;
-        let currency = currency(at.required_text(CURRENCY)?)?;
+        let currency = currency(at.required_text(CURRENCY)?, kinds)?;
         let amount = at
             .amount(AMOUNT, &currency)?
             .ok_or(PayloadRefusal::Required { path: AMOUNT })?;
@@ -825,15 +840,18 @@ impl Payment {
             (Some(_), Some(_)) => return Err(PayloadRefusal::ExecutionAndRecurrence),
             (Some(date), None) => Execution::On(date),
             (None, Some(recurrence)) => {
-                Execution::Recurring(Box::new(Recurrence::parse(recurrence, &currency)?))
+                Execution::Recurring(Box::new(Recurrence::parse(recurrence, &currency, kinds)?))
             }
             (None, None) => Execution::Unstated,
         };
         Ok(Self {
             transaction_id: at.transaction_id()?,
             date_time: at.date_time(DATE_TIME)?,
-            payee: Payee::parse(at.required(PAYEE)?)?,
-            pisp: at.get(PISP).map(Pisp::parse).transpose()?,
+            payee: Payee::parse(at.required(PAYEE)?, kinds)?,
+            pisp: at
+                .get(PISP)
+                .map(|pisp| Pisp::parse(pisp, kinds))
+                .transpose()?,
             execution,
             currency,
             amount,
@@ -858,7 +876,7 @@ impl Payment {
                 Execution::Recurring(recurrence) => Some(Node::Object(recurrence.paso(code))),
                 Execution::Unstated | Execution::On(_) => None,
             },
-            "currency" => Some(text(&code.code())),
+            "currency" => Some(text(code.code())),
             "amount" => Some(with_code(&self.amount, code)),
             "amount_estimated" => self.amount_estimated.as_ref().map(|flag| Node::Bool(flag.0)),
             "amount_earmarked" => self.amount_earmarked.as_ref().map(|flag| Node::Bool(flag.0)),
@@ -872,22 +890,23 @@ fn with_code(amount: &Amount, currency: &CurrencyCode) -> Node<'static> {
     text(&format!("{} {}", amount.as_str(), currency.code()))
 }
 
-/// The code as the core's table reads it, which holds `^[A-Z]{3}$` (TS12's schema).
-fn currency(code: &str) -> Result<CurrencyCode, PayloadRefusal> {
-    let refused = || PayloadRefusal::Currency {
-        value: code.to_owned(),
-    };
-    let currency = Currency::parse(code).map_err(|_| refused())?;
-    let minor = currency.minor_units().ok_or_else(refused)?;
+/// The code as `paso_currency` reads it, which holds `^[A-Z]{3}$` (TS12's schema).
+fn currency(code: &str, kinds: Kinds<'_>) -> Result<CurrencyCode, PayloadRefusal> {
+    let minor = kinds
+        .minor_units(code)
+        .ok_or_else(|| PayloadRefusal::Currency {
+            value: code.to_owned(),
+        })?;
     Ok(CurrencyCode {
-        currency,
+        code: code.to_owned(),
         minor: MinorDigits(minor),
     })
 }
 
 impl Payee {
-    fn parse(node: &Node<'_>) -> Result<Self, PayloadRefusal> {
+    fn parse(node: &Node<'_>, kinds: Kinds<'_>) -> Result<Self, PayloadRefusal> {
         let at = Closed::of(
+            kinds,
             node,
             PAYEE,
             &[
@@ -968,8 +987,9 @@ fn logo(at: &Closed<'_>) -> Result<Option<Logo>, PayloadRefusal> {
 }
 
 impl Pisp {
-    fn parse(node: &Node<'_>) -> Result<Self, PayloadRefusal> {
+    fn parse(node: &Node<'_>, kinds: Kinds<'_>) -> Result<Self, PayloadRefusal> {
         let at = Closed::of(
+            kinds,
             node,
             PISP,
             &[PISP_LEGAL_NAME, PISP_BRAND_NAME, PISP_DOMAIN_NAME],
@@ -991,8 +1011,13 @@ impl Pisp {
 }
 
 impl Recurrence {
-    fn parse(node: &Node<'_>, currency: &CurrencyCode) -> Result<Self, PayloadRefusal> {
+    fn parse(
+        node: &Node<'_>,
+        currency: &CurrencyCode,
+        kinds: Kinds<'_>,
+    ) -> Result<Self, PayloadRefusal> {
         let at = Closed::of(
+            kinds,
             node,
             RECURRENCE,
             &[START_DATE, END_DATE, NUMBER, FREQUENCY, MIT_OPTIONS],
@@ -1007,7 +1032,7 @@ impl Recurrence {
             })?,
             mit_options: at
                 .get(MIT_OPTIONS)
-                .map(|options| MitOptions::parse(options, currency))
+                .map(|options| MitOptions::parse(options, currency, kinds))
                 .transpose()?,
         })
     }
@@ -1027,8 +1052,13 @@ impl Recurrence {
 }
 
 impl MitOptions {
-    fn parse(node: &Node<'_>, currency: &CurrencyCode) -> Result<Self, PayloadRefusal> {
+    fn parse(
+        node: &Node<'_>,
+        currency: &CurrencyCode,
+        kinds: Kinds<'_>,
+    ) -> Result<Self, PayloadRefusal> {
         let at = Closed::of(
+            kinds,
             node,
             MIT_OPTIONS,
             &[

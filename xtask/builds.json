@@ -18,9 +18,11 @@
         },
         {
           "name": "siros-i18n",
-          "features": [
-            "number"
-          ]
+          "features": []
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
         }
       ],
       "forbid": [
@@ -59,8 +61,7 @@
         {
           "name": "siros-i18n",
           "features": [
-            "derive",
-            "number"
+            "derive"
           ]
         }
       ],
@@ -83,9 +84,11 @@
           },
           {
             "name": "siros-i18n",
-            "features": [
-              "number"
-            ]
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
           }
         ],
         "forbid": [
@@ -96,8 +99,7 @@
           {
             "name": "siros-i18n",
             "features": [
-              "derive",
-              "number"
+              "derive"
             ]
           }
         ]
@@ -121,10 +123,11 @@
         },
         {
           "name": "siros-i18n",
-          "features": [
-            "date",
-            "number"
-          ]
+          "features": []
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
         }
       ],
       "forbid": [
@@ -156,9 +159,7 @@
         {
           "name": "siros-i18n",
           "features": [
-            "date",
-            "derive",
-            "number"
+            "derive"
           ]
         }
       ],
@@ -182,10 +183,11 @@
           },
           {
             "name": "siros-i18n",
-            "features": [
-              "date",
-              "number"
-            ]
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
           }
         ],
         "forbid": [
@@ -196,9 +198,7 @@
           {
             "name": "siros-i18n",
             "features": [
-              "date",
-              "derive",
-              "number"
+              "derive"
             ]
           }
         ]
@@ -225,9 +225,11 @@
         },
         {
           "name": "siros-i18n",
-          "features": [
-            "number"
-          ]
+          "features": []
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
         }
       ],
       "forbid": [
@@ -256,8 +258,7 @@
         {
           "name": "siros-i18n",
           "features": [
-            "derive",
-            "number"
+            "derive"
           ]
         }
       ],
@@ -279,9 +280,11 @@
           },
           {
             "name": "siros-i18n",
-            "features": [
-              "number"
-            ]
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
           }
         ],
         "forbid": [
@@ -292,8 +295,7 @@
           {
             "name": "siros-i18n",
             "features": [
-              "derive",
-              "number"
+              "derive"
             ]
           }
         ]
@@ -324,11 +326,11 @@
         },
         {
           "name": "siros-i18n",
-          "features": [
-            "currency",
-            "date",
-            "number"
-          ]
+          "features": []
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
         }
       ],
       "forbid": [
@@ -361,10 +363,7 @@
         {
           "name": "siros-i18n",
           "features": [
-            "currency",
-            "date",
-            "derive",
-            "number"
+            "derive"
           ]
         }
       ],
@@ -391,11 +390,11 @@
           },
           {
             "name": "siros-i18n",
-            "features": [
-              "currency",
-              "date",
-              "number"
-            ]
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
           }
         ],
         "forbid": [
@@ -406,10 +405,7 @@
           {
             "name": "siros-i18n",
             "features": [
-              "currency",
-              "date",
-              "derive",
-              "number"
+              "derive"
             ]
           }
         ]
@@ -444,10 +440,11 @@
         },
         {
           "name": "siros-i18n",
-          "features": [
-            "date",
-            "number"
-          ]
+          "features": []
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
         }
       ],
       "forbid": [
@@ -469,9 +466,7 @@
         {
           "name": "siros-i18n",
           "features": [
-            "date",
-            "derive",
-            "number"
+            "derive"
           ]
         }
       ],
@@ -498,10 +493,11 @@
           },
           {
             "name": "siros-i18n",
-            "features": [
-              "date",
-              "number"
-            ]
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
           }
         ],
         "forbid": [
@@ -512,9 +508,7 @@
           {
             "name": "siros-i18n",
             "features": [
-              "date",
-              "derive",
-              "number"
+              "derive"
             ]
           }
         ]
@@ -560,11 +554,11 @@
         },
         {
           "name": "siros-i18n",
-          "features": [
-            "currency",
-            "date",
-            "number"
-          ]
+          "features": []
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
         }
       ],
       "forbid": [
@@ -592,10 +586,7 @@
         {
           "name": "siros-i18n",
           "features": [
-            "currency",
-            "date",
-            "derive",
-            "number"
+            "derive"
           ]
         }
       ],
@@ -626,11 +617,11 @@
           },
           {
             "name": "siros-i18n",
-            "features": [
-              "currency",
-              "date",
-              "number"
-            ]
+            "features": []
+          },
+          {
+            "name": "siros-i18n-formats",
+            "features": []
           }
         ],
         "forbid": [
@@ -641,10 +632,7 @@
           {
             "name": "siros-i18n",
             "features": [
-              "currency",
-              "date",
-              "derive",
-              "number"
+              "derive"
             ]
           }
         ]

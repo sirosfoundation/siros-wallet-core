@@ -1,16 +1,16 @@
-//! The test app's texts, as a wallet app loads them: per language, siros-cldr's options of its
+//! The test app's texts, as a wallet app loads them: per language, siros-cldr's settings and
 //! formats, then its wording of every crate's statements and of the errors a test shows, each
-//! module a resource whose keys are full ids, its arguments taking the app's [`formatters`].
+//! module a resource whose keys are full ids, over the app's [`builder`].
 
 use siros_explain::Explain;
-use siros_i18n::{Bidi, Context, Formatters, LoadError, RegisterError};
-use siros_openid4vp::rows::ExactNumber;
-use siros_qes::DocumentNumber;
-use siros_syntax::{Count, Date, DateTime, Decimal, OffsetTime};
+use siros_i18n::{Bidi, Builder, Context, LoadError};
+use siros_i18n_formats::Numbers;
+use siros_openid4vp::rows::Env;
+use siros_syntax::{ISO, SchemaError, Schemas};
 
-/// siros-cldr's en options.
+/// siros-cldr's en settings and formats.
 const CLDR_EN: &str = include_str!("../locales/cldr/en.mf2");
-/// siros-cldr's de options.
+/// siros-cldr's de settings and formats.
 const CLDR_DE: &str = include_str!("../locales/cldr/de.mf2");
 
 /// The test app's English wording of siros-openid4vp.
@@ -35,48 +35,61 @@ thread_local! {
     static ENGLISH: Result<&'static Context, AppError> = Language::English.context().map(leak);
     /// The German context, loaded once per thread.
     static GERMAN: Result<&'static Context, AppError> = Language::German.context().map(leak);
+    /// The English context with amounts as written, loaded once per thread.
+    static ENGLISH_WRITTEN: Result<&'static Context, AppError> =
+        Language::English.written().map(leak);
+    /// The German context with amounts as written, loaded once per thread.
+    static GERMAN_WRITTEN: Result<&'static Context, AppError> =
+        Language::German.written().map(leak);
 }
+
+/// The test app's wording of PaSO's amount: formatted in its currency (`€49.99`).
+const AMOUNT_FORMATTED: &str = "amount = {$value :currency}";
+/// A wallet's wording of PaSO's amount as written (View §3 MAY): the number, a space, the code
+/// (`49.99 EUR`).
+const AMOUNT_WRITTEN: &str = "amount = {$value}";
 
 /// Why the test app's context does not load.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum AppError {
-    /// A formatter the build refuses.
+    /// A schema source the build refuses.
     #[error(transparent)]
-    Register(#[from] RegisterError),
+    Schema(#[from] SchemaError),
     /// A source the context refuses.
     #[error(transparent)]
     Load(#[from] LoadError),
+    /// The test app's PaSO wording without its amount formatted in the currency.
+    #[error("the test app's PaSO wording formats no amount in its currency")]
+    #[explain(id = "render.amount")]
+    Amount,
 }
 
-/// The test app's formatters: a date, a time and a date and time take `:siros:date`,
-/// `:siros:time` and `:siros:datetime`, an exact number `:number` and a count `:integer`, each
-/// by default; an amount's number takes `:currency`, and a document number `:integer`.
+/// The test app's builder: siros-i18n-formats' [`Numbers`], and the schemas of siros-syntax's
+/// [`ISO`] kinds and, with the `paso` feature, of siros-paso's value types.
 ///
 /// # Errors
 ///
-/// The [`RegisterError`] of a function the build lacks.
-pub fn formatters() -> Result<Formatters, RegisterError> {
-    Formatters::new()
-        .default_formatter::<Date>("siros:date")?
-        .default_formatter::<OffsetTime>("siros:time")?
-        .default_formatter::<DateTime>("siros:datetime")?
-        .default_formatter::<ExactNumber>("number")?
-        .default_formatter::<Count>("integer")?
-        .formatter::<Decimal>("currency")?
-        .formatter::<DocumentNumber>("integer")
+/// The [`SchemaError`] of a schema source.
+pub fn builder() -> Result<Builder, SchemaError> {
+    let schemas = Schemas::new().source(ISO)?;
+    #[cfg(feature = "paso")]
+    let schemas = schemas.source(siros_paso::value::SCHEMAS)?;
+    Ok(Context::builder()
+        .formatter(Numbers::new())
+        .schemas(schemas))
 }
 
 /// The test app's context of `sources`, loaded in their order under `bidi`.
 ///
 /// # Errors
 ///
-/// [`AppError::Register`] for the app's formatters, and the [`LoadError`] of the first source
+/// [`AppError::Schema`] for the app's [`builder`], and the [`LoadError`] of the first source
 /// the context refuses.
 pub fn loaded<S: AsRef<str>>(
     bidi: Bidi,
     sources: impl IntoIterator<Item = S>,
 ) -> Result<Context, AppError> {
-    let context = Context::new().bidi(bidi).formatters(formatters()?);
+    let context = builder()?.bidi(bidi).build();
     Ok(sources
         .into_iter()
         .try_fold(context, |context, source| context.module(source.as_ref()))?)
@@ -151,6 +164,55 @@ impl Language {
             Self::English => ENGLISH.with(Clone::clone),
             Self::German => GERMAN.with(Clone::clone),
         }
+    }
+
+    /// The language a wallet presents in under `env`: the first tag of its priority list whose
+    /// primary language the test app speaks, English when it speaks none.
+    #[must_use]
+    pub fn of(env: &Env) -> Self {
+        env.priority()
+            .iter()
+            .find_map(|tag| {
+                let primary = tag.as_str().split('-').next()?;
+                Self::ALL
+                    .into_iter()
+                    .find(|language| language.tag().eq_ignore_ascii_case(primary))
+            })
+            .unwrap_or(Self::English)
+    }
+
+    /// The test app's context in the language, its PaSO amounts worded as written: a wallet's
+    /// choice (View §3 MAY). Loaded once per thread.
+    ///
+    /// # Errors
+    ///
+    /// [`AppError::Amount`] for a PaSO wording without the amount it rewords, and the
+    /// [`AppError`] of [`loaded`].
+    pub fn amounts_written(self) -> Result<&'static Context, AppError> {
+        match self {
+            Self::English => ENGLISH_WRITTEN.with(Clone::clone),
+            Self::German => GERMAN_WRITTEN.with(Clone::clone),
+        }
+    }
+
+    /// The context of [`Self::amounts_written`].
+    fn written(self) -> Result<Context, AppError> {
+        let paso = match self {
+            Self::English => ENGLISH_PASO,
+            Self::German => GERMAN_PASO,
+        };
+        if !paso.contains(AMOUNT_FORMATTED) {
+            return Err(AppError::Amount);
+        }
+        let written = paso.replace(AMOUNT_FORMATTED, AMOUNT_WRITTEN);
+        let sources = self.sources().map(|source| {
+            if source == paso {
+                written.clone()
+            } else {
+                source.to_owned()
+            }
+        });
+        loaded(Bidi::None, sources)
     }
 }
 

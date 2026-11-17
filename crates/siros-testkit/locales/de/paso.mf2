@@ -56,9 +56,9 @@ year = jährlich
 tyea = alle zwei Jahre
 
 [paso.value]
-time = {$value}
+time = {$value :time}
 currency = {$code}
-amount = {$value :currency currency=$currency}
+amount = {$value :currency}
 
 [paso.array_at]
 claim = die Bezeichnungen des Claims {$path}

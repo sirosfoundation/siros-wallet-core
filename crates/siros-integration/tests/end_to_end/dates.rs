@@ -1,7 +1,7 @@
 //! Decision 19 over an mdoc's dates: `full-date` (tag 1004) and `tdate` (tag 0) elements reach a
 //! card through `ClaimText::Date` and `ClaimText::DateTime`, which the test app's wording formats
-//! with `:siros:date` and `:siros:datetime`, in the wallet and in the matcher alike; a wallet's
-//! own statement formats them at another length. The expected texts are the test app's CLDR
+//! with `:date` and `:datetime`, in the wallet and in the matcher alike; a wallet's own statement
+//! formats them at another length. The expected texts are the test app's CLDR
 //! patterns in its `[formats.date]`, applied by hand: en's `MMM d, y`, `MMMM d, y`, `h:mm:ss a`
 //! and `h:mm:ss a z`, de's `dd.MM.y`, `d. MMMM y`, `HH:mm:ss` and `HH:mm:ss z`, with each
 //! language's date-time glue.
@@ -17,7 +17,7 @@ use siros_openid4vp::json::Node;
 use siros_openid4vp::request::Request;
 use siros_openid4vp::rows::{Choice, Env, Row};
 use siros_openid4vp::wallet::Wallet;
-use siros_syntax::{Date, DateTime, Fraction, Offset, Second, Time};
+use siros_syntax::Value;
 use siros_testkit::fixtures::{Held, ORIGIN, parameters};
 use siros_testkit::issuer::{self, DOCUMENT, IssueError};
 use siros_testkit::render::Language;
@@ -27,22 +27,22 @@ use crate::matcher::{registered, shown};
 const SPACE: &str = "org.iso.18013.5.1";
 
 /// A wallet's own statements over a typed date.
-#[derive(Debug, Clone, Copy, Message)]
+#[derive(Debug, Clone, Message)]
 enum Dated {
-    /// A day.
+    /// A day, of `date`.
     #[message(id = "dated.day")]
-    Day { value: Date },
-    /// An instant.
+    Day { value: Value },
+    /// An instant, of `date_time`.
     #[message(id = "dated.moment")]
-    Moment { value: DateTime },
+    Moment { value: Value },
 }
 
 /// The wallet's wording of [`Dated`] in `language`: both at the long length.
 fn dated_wording(language: Language) -> String {
     format!(
         "@locale {}\n@dir ltr\n---\n\n[integration.dated]\n\
-         day = {{$value :siros:date length=long}}\n\
-         moment = {{$value :siros:datetime length=long}}\n",
+         day = {{$value :date length=long}}\n\
+         moment = {{$value :datetime length=long}}\n",
         language.tag()
     )
 }
@@ -154,12 +154,6 @@ fn an_mdocs_dates_show_formatted_in_the_wallet_and_in_the_matcher() {
     let text = parameters(&dcql, &format!(r#""expected_origins":["{ORIGIN}"]"#));
     siros_testkit::signed_request!(let request = &text);
 
-    let birth = Date::new(1961, 8, 17).expect("a date");
-    let signed = DateTime::new(
-        Date::new(2026, 9, 2).expect("a date"),
-        Time::new(10, 15, Some(Second::new(30, Fraction::NONE).expect("30"))).expect("a time"),
-        Some(Offset::new(0).expect("UTC")),
-    );
     // Per language: the card's birth_date, signed_at and issue_date, then the wallet's own
     // statements over birth_date and signed_at.
     let expected = [
@@ -197,6 +191,15 @@ fn an_mdocs_dates_show_formatted_in_the_wallet_and_in_the_matcher() {
             );
             assert_eq!(value_of(&rows, "given_name"), "2026-09-02");
         }
+        let value = |schema, text| {
+            own.schemas()
+                .schema(schema)
+                .expect("the schema")
+                .value(text)
+                .expect("the value")
+        };
+        let birth = value("date", "1961-08-17");
+        let signed = value("date_time", "2026-09-02T10:15:30Z");
         let worded = own
             .clone()
             .module(&dated_wording(language))

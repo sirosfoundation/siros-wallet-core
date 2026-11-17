@@ -3,8 +3,8 @@
 use rustc_hash::FxHashMap;
 use sha2::{Digest as _, Sha256, Sha384, Sha512};
 use siros_openid4vp::cbor::{self, Value};
-use siros_openid4vp::claims::kit::tdate;
 
+use super::dates::Tdate;
 use super::error::MemberFault;
 use super::item::Read as _;
 use super::names::DocType;
@@ -280,34 +280,5 @@ impl Validity {
 
 /// The instant of a `tdate` of ISO/IEC 18013-5, 9.1.2.4's form, a second of the years 1970 to 9999.
 fn instant(text: &str) -> Option<Timestamp> {
-    let at = tdate(text)?;
-    let date = at.date();
-    let (year, month) = (u64::from(date.year()), usize::from(date.month()));
-    if year < 1970 {
-        return None;
-    }
-    let leap = |y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
-    let lengths: [u64; 12] = [
-        31,
-        if leap(year) { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let days = (1970..year)
-        .map(|y| if leap(y) { 366 } else { 365 })
-        .sum::<u64>()
-        + lengths.iter().take(month - 1).sum::<u64>()
-        + (u64::from(date.day()) - 1);
-    Some(Timestamp(
-        ((days * 24 + u64::from(at.hour())) * 60 + u64::from(at.minute())) * 60
-            + u64::from(at.second()?),
-    ))
+    Tdate::parse(text)?.instant()
 }

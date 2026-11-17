@@ -383,8 +383,9 @@ fn a_shown_digest_tells_apart_texts_that_share_their_characters() {
     use siros_openid4vp::consent::{Card, Header};
     use siros_openid4vp::matching::ShownDigest;
     use siros_openid4vp::rows::{Icon, Row, Value};
-    let context = siros_i18n::Context::new()
+    let context = siros_i18n::Context::builder()
         .bidi(siros_i18n::Bidi::None)
+        .build()
         .module(
             "@locale en\n---\n[t]\na = a\nb = b\nc = c\nab = ab\nbc = bc\nabc = abc\n\
              split = a{#strong}bc{/strong}\nlate = ab{#strong}c{/strong}\n\

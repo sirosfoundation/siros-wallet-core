@@ -9,7 +9,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use siros_credman::register::{RegisterError, write};
 use siros_credman::{Base, ContextError, Kind, Malformed, ReadError, Registration};
-use siros_i18n::{Bidi, Context, Formatters, LoadError, LocaleTag, ResolveError};
+use siros_i18n::{Bidi, Builder, Context, LoadError, LocaleTag, ResolveError};
 use siros_openid4vp::ids::TransactionType;
 use siros_openid4vp::request::Request;
 use siros_syntax::{AllOf, Entry, Keyed};
@@ -18,6 +18,11 @@ use siros_testkit::render::Language;
 use siros_testkit::verifier::encode;
 
 const QUERY: &str = r#"{"credentials":[{"id":"q","format":"test"}]}"#;
+
+/// The test app's builder: `Numbers` and the ISO schemas.
+fn builder() -> Builder {
+    siros_testkit::render::builder().expect("the test app's builder")
+}
 
 /// A source that loads into an English context and words nothing.
 const SOURCE: &str = "@locale en\n---\n";
@@ -103,7 +108,7 @@ fn honest_base() -> Base {
         tag("en"),
         AllOf::new(vec![tag("en"), tag("de-CH")]).expect("tags"),
         Bidi::Default,
-        Formatters::new(),
+        builder(),
         AllOf::one(SOURCE.to_owned()),
     )
     .expect("the honest base loads")
@@ -150,7 +155,7 @@ fn the_reader_gives_back_what_the_writer_writes() {
             tag("zh-Hant-TW"),
             AllOf::new(vec![tag("zh-Hant-TW"), tag("en"), tag("de-CH-x-phonebk")]).expect("tags"),
             Bidi::None,
-            Formatters::new(),
+            builder(),
             AllOf::new(vec![
                 "@locale zh-Hant-TW\n---\n".to_owned(),
                 "@locale zh-Hant-TW\n---\n[first]\nlabel = first\n".to_owned(),
@@ -189,8 +194,7 @@ fn the_reader_gives_back_what_the_writer_writes() {
             .map(|(name, source)| (*name, source.as_str()))
             .collect();
         let blob = write(&base, &types(&keyed)).expect("written");
-        let mut registration =
-            Registration::open(Cursor::new(blob), Formatters::new()).expect("opened");
+        let mut registration = Registration::open(Cursor::new(blob), builder()).expect("opened");
         assert_eq!(registration.base(), &base);
         let listed: Vec<&str> = registration
             .transactions()
@@ -224,8 +228,7 @@ fn a_type_longer_than_a_name_holds_is_not_written() {
     let written = |name: &str| write(&honest_base(), &types(&[(name, SOURCE)]));
     let longest = "t".repeat(65_535);
     let blob = written(&longest).expect("written");
-    let mut registration =
-        Registration::open(Cursor::new(blob), Formatters::new()).expect("opened");
+    let mut registration = Registration::open(Cursor::new(blob), builder()).expect("opened");
     assert_eq!(
         registration.transaction(&kind(&longest)).expect("read"),
         Some(SOURCE.to_owned())
@@ -261,7 +264,7 @@ impl Seek for Huge {
 
 /// The rule a blob breaks: the error of opening it, else of reading `t1`'s source.
 fn broken(blob: Vec<u8>) -> Malformed {
-    let mut registration = match Registration::open(Cursor::new(blob), Formatters::new()) {
+    let mut registration = match Registration::open(Cursor::new(blob), builder()) {
         Ok(registration) => registration,
         Err(ReadError::Malformed(rule)) => return rule,
         Err(other) => panic!("no rule of the format: {other:?}"),
@@ -279,7 +282,7 @@ fn a_registration_that_breaks_a_rule_is_refused_with_the_rule() {
     let honest_blob = laid_out(&honest(), &[]);
     let size = u32::try_from(honest_blob.len()).expect("a u32");
     assert!(
-        Registration::open(Cursor::new(honest_blob.clone()), Formatters::new()).is_ok(),
+        Registration::open(Cursor::new(honest_blob.clone()), builder()).is_ok(),
         "the honest registration opens"
     );
     let changed = |position: usize, bytes: &[u8]| {
@@ -454,7 +457,7 @@ fn a_registration_that_breaks_a_rule_is_refused_with_the_rule() {
     let past = 1_u64 << 32;
     assert!(
         matches!(
-            Registration::open(Huge { size: past, at: 0 }, Formatters::new()),
+            Registration::open(Huge { size: past, at: 0 }, builder()),
             Err(ReadError::Malformed(Malformed::Size { size })) if size == past
         ),
         "a blob past 4294967295 bytes"
@@ -472,7 +475,7 @@ fn sources_that_do_not_load_are_refused() {
             tag(locale),
             AllOf::one(tag("en")),
             Bidi::Default,
-            Formatters::new(),
+            builder(),
             AllOf::new(sources.iter().map(|source| (*source).to_owned()).collect())
                 .expect("sources"),
         )
@@ -497,15 +500,15 @@ fn sources_that_do_not_load_are_refused() {
         "sources of another locale"
     );
 
-    // t1 calls :number, whose options t0's source defines: t1 loads after t0, and alone it does
-    // not.
+    // t1 calls :number, which t0's source's `[number]` defines: t1 loads after t0, and alone it
+    // does not.
     let [cldr, ..] = Language::English.sources();
     let counting = "@locale en\n---\n[t1]\ncount = {$value :number}\n";
     assert_eq!(
         write(&honest_base(), &types(&[("t0", cldr), ("t1", counting)])),
         Err(RegisterError::Transaction {
             kind: kind("t1"),
-            cause: LoadError::Option {
+            cause: LoadError::Function {
                 id: "t1.count".to_owned(),
                 function: "number".to_owned(),
             },
@@ -529,7 +532,7 @@ fn sources_that_do_not_load_are_refused() {
     records[3].bytes = broken.as_bytes().to_vec();
     assert!(
         matches!(
-            Registration::open(Cursor::new(laid_out(&records, &[])), Formatters::new()),
+            Registration::open(Cursor::new(laid_out(&records, &[])), builder()),
             Err(ReadError::Context(ContextError::Source {
                 at: 0,
                 cause: LoadError::Syntax { .. }
@@ -542,9 +545,8 @@ fn sources_that_do_not_load_are_refused() {
     let text = request_naming(&["t1"]);
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("request");
-    let mut registration =
-        Registration::open(Cursor::new(laid_out(&records, &[])), Formatters::new())
-            .expect("the base loads");
+    let mut registration = Registration::open(Cursor::new(laid_out(&records, &[])), builder())
+        .expect("the base loads");
     assert!(
         matches!(
             registration.context(&request),
@@ -563,8 +565,7 @@ fn sources_that_do_not_load_are_refused() {
 fn one_source_under_two_types_is_written_and_loads() {
     let one = "@locale en\n---\n[gate]\nlabel = One\n";
     let blob = write(&honest_base(), &types(&[("t0", one), ("t1", one)])).expect("written");
-    let mut registration =
-        Registration::open(Cursor::new(blob), Formatters::new()).expect("opened");
+    let mut registration = Registration::open(Cursor::new(blob), builder()).expect("opened");
     for name in ["t0", "t1"] {
         assert_eq!(
             registration.transaction(&kind(name)).expect("read"),
@@ -645,7 +646,7 @@ fn a_request_reads_the_base_and_the_source_of_the_type_it_names() {
         tag("en"),
         AllOf::new(vec![tag("en"), tag("de")]).expect("tags"),
         Bidi::None,
-        Formatters::new(),
+        builder(),
         AllOf::new(sources.iter().map(|s| (*s).to_owned()).collect()).expect("sources"),
     )
     .expect("the base loads");
@@ -679,7 +680,7 @@ fn a_request_reads_the_base_and_the_source_of_the_type_it_names() {
         at: 0,
         reads: Vec::new(),
     };
-    let context: Context = Registration::open(&mut counting, Formatters::new())
+    let context: Context = Registration::open(&mut counting, builder())
         .expect("opened")
         .context(&request)
         .expect("the context");
