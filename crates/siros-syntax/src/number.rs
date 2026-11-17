@@ -208,8 +208,10 @@ impl Field<'_> {
         }
     }
 
-    /// Its order against `other`: two texts as texts, any other pair as numbers.
-    pub(crate) fn compare(&self, other: &Field<'_>) -> Option<Ordering> {
+    /// Its order against `other`: two texts as texts, any other pair as numbers; `None` where
+    /// one is a text that writes no integer and the other is no text.
+    #[must_use]
+    pub fn compare(&self, other: &Field<'_>) -> Option<Ordering> {
         if let (Self::Text(a), Field::Text(b)) = (self, other) {
             return Some(a.cmp(b));
         }

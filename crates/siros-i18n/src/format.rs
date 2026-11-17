@@ -161,6 +161,19 @@ impl Formatters {
         }
     }
 
+    /// Whether the option `name` of `function` takes every text the schema `schema` reads:
+    /// `:string` ignores its options, a format's option that takes that schema's texts does,
+    /// and a formatter's option is no option a schema's texts are known to feed.
+    pub(crate) fn reads(&self, function: Function, name: &str, schema: &str) -> bool {
+        match function {
+            Function::String => true,
+            Function::Format(at) => self
+                .format(at)
+                .is_some_and(|format| format.schema_of(name) == Some(schema)),
+            Function::Formatted { .. } => false,
+        }
+    }
+
     /// Checks a literal operand of a call of `function`: `:string` takes every literal, a
     /// format the literals its schemas read.
     ///
@@ -421,10 +434,9 @@ fn resolve<'m>(
         Function::Format(at) => {
             let format = scope.formatters.format(at).ok_or(Failure::Operand)?;
             let inherited = value.borrowed();
-            let options = format.options(&inherited, &own);
             let written = value.written(format, scope)?;
-            format.resolve(written, &options, scope.formatters)?;
-            let options = owned(&options);
+            format.resolve(written, &inherited, &own, scope.formatters)?;
+            let options = owned(&format.options(&inherited, &own));
             drop(inherited);
             Ok(Resolution {
                 base: value.base,
@@ -498,9 +510,8 @@ fn formatted(
         Function::Format(at) => {
             let format = scope.formatters.format(at).ok_or(Failure::Operand)?;
             let inherited = value.borrowed();
-            let options = format.options(&inherited, &own);
             let written = value.written(format, scope)?;
-            format.apply(written, &options, scope.formatters)
+            format.apply(written, &inherited, &own, scope.formatters)
         }
         Function::Formatted { by, id } => {
             let formatter = scope.formatters.formatter(by).ok_or(Failure::Operand)?;

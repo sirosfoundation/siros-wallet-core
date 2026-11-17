@@ -320,8 +320,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
     /// `value`. In a format's message, an option whose value is one of the format's options
     /// takes each value that option lists, and a variable where a call sets that option by a
     /// variable; an option that takes a function option's values is that function's option
-    /// alone, and a format's option takes its value from a literal or the format's options
-    /// alone.
+    /// alone, an option that takes a schema's texts is a format's option that takes that
+    /// schema's texts, and a format's option takes its value from a literal or the format's
+    /// options alone.
     fn checked(
         &self,
         called: Function,
@@ -349,6 +350,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     self.formatters
                         .option(called, option, OptionValue::Literal(text))
                 })?;
+                if let Some(schema) = values.read()
+                    && !self.formatters.reads(called, option, schema)
+                {
+                    return Err(refused());
+                }
                 match &values.of {
                     Some((function, of)) if *function == called && **of == *option => Ok(()),
                     Some(_) => Err(refused()),

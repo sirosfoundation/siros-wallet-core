@@ -135,15 +135,18 @@ impl Expr {
         }
     }
 
-    /// The expression with each field's slot through `to`.
-    pub(crate) fn moved(&self, to: &dyn Fn(u16) -> u16) -> Self {
-        let moved = |node: &Node| match node {
-            Node::Field(slot) => Node::Field(to(*slot)),
-            Node::Present(slot) => Node::Present(to(*slot)),
-            Node::Scale(slot) => Node::Scale(to(*slot)),
-            other => other.clone(),
+    /// The expression with each field's slot through `to`; `None` for a slot `to` does not
+    /// move.
+    pub(crate) fn moved(&self, to: &dyn Fn(u16) -> Option<u16>) -> Option<Self> {
+        let moved = |node: &Node| {
+            Some(match node {
+                Node::Field(slot) => Node::Field(to(*slot)?),
+                Node::Present(slot) => Node::Present(to(*slot)?),
+                Node::Scale(slot) => Node::Scale(to(*slot)?),
+                other => other.clone(),
+            })
         };
-        Self(self.0.iter().map(moved).collect())
+        self.0.iter().map(moved).collect::<Option<_>>().map(Self)
     }
 
     /// Its value over `fields` and `tables`; `None` when it is absent.

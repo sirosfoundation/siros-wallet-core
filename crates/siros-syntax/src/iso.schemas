@@ -78,9 +78,10 @@ check =
   day: day >= 1 and day <= month_days
 
 # A time of day with its seconds as written, hh:mm:ss[.f] (RFC 3339 partial-time): the seconds
-# reach 60, which only a date and an offset place.
+# reach 60, which only a date and an offset place, and their fraction has any number of digits
+# (RFC 3339 time-secfrac; ISO 8601 leaves the count to the interchange).
 [schemas.seconds_clock]
-read = {hour:2}:{minute:2}:{second:2.0-9}
+read = {hour:2}:{minute:2}:{second:2.0-}
 let =
   h12 = (hour + 11) % 12 + 1
   h11 = hour % 12
@@ -102,49 +103,52 @@ read =
 read = {:clock}
 check = second: second < 60
 
-# A UTC offset (ISO 8601): `Z`, or ±hh:mm up to ±23:59. `offset` is in minutes east, and
-# `+00:00` is offset 0. `-00:00` places an instant in UTC and leaves its local offset unknown
-# (RFC 3339 §4.3): it gives `unknown_offset` and no `offset`. `utc_offset` is the offset that
-# places the instant.
+# A UTC offset (ISO 8601): `Z`, or ±hh:mm up to ±23:59, which writes zero as `+00:00`.
+# `offset` is in minutes east.
 [schemas.offset]
 read =
   {zulu:[Z]}
-  {unknown_offset:[-]}00:00
   {zone_sign:[+-]}{zone_hours:2}:{zone_minutes:2}
 let =
   offset = if(zulu?, 0, (1 - 2 * (zone_sign = '-')) * (zone_hours * 60 + zone_minutes))
-  utc_offset = if(unknown_offset?, 0, offset)
   offset_sign = offset < 0
   offset_hours = if(offset < 0, -offset, offset) / 60
   offset_minutes = if(offset < 0, -offset, offset) % 60
 check =
+  zone_sign: zone_sign = '+' or offset != 0
   zone_hours: zone_hours <= 23
   zone_minutes: zone_minutes <= 59
 
-# A UTC offset (RFC 3339 time-offset): `Z` or `z`, or ±hh:mm.
+# A UTC offset (RFC 3339 time-offset): `Z` or `z`, or ±hh:mm. `-00:00` places an instant in UTC
+# and leaves its local offset unknown (RFC 3339 §4.3): it gives `unknown_offset` and no
+# `offset`. `utc_offset` is the offset that places the instant.
 [schemas.rfc3339_offset]
 read =
   {zulu:[z]}
+  {unknown_offset:[-]}00:00
   {:offset}
+let = utc_offset = if(unknown_offset?, 0, offset)
 
-# A time of day with its offset when written (ISO 8601), or with its seconds and its offset in
-# either case (RFC 3339 full-time).
+# A time of day with its seconds and its offset in either case (RFC 3339 full-time), or with
+# its offset when written (ISO 8601). The RFC 3339 form reads first, so `-00:00` after seconds
+# is RFC 3339's unknown offset.
 [schemas.offset_time]
 read =
+  {:seconds_clock}{:rfc3339_offset}
   {:time}{:offset}
   {:time}
-  {:seconds_clock}{:rfc3339_offset}
 check = second: second < 60
 
-# A date and a time with its offset when written (ISO 8601), `T` between them; or with its
-# seconds and its offset, `T` or `t` and `Z` or `z` (RFC 3339 date-time, §5.6). Its seconds
-# reach 60 at a leap second: 23:59:60 UTC on a month's last day (RFC 3339 §5.7, Appendix D).
+# A date and a time with its seconds and its offset, `T` or `t` and `Z` or `z` (RFC 3339
+# date-time, §5.6), which reads first; or with its offset when written (ISO 8601), `T` between
+# them. Its seconds reach 60 at a leap second: 23:59:60 UTC on a month's last day (RFC 3339
+# §5.7, Appendix D).
 [schemas.date_time]
 read =
-  {:date}T{:clock}{:offset}
-  {:date}T{:clock}
   {:date}T{:seconds_clock}{:rfc3339_offset}
   {:date}t{:seconds_clock}{:rfc3339_offset}
+  {:date}T{:clock}{:offset}
+  {:date}T{:clock}
 let =
   utc_minute = hour * 60 + minute - utc_offset
 check =

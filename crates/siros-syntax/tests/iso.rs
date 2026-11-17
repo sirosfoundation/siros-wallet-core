@@ -69,14 +69,26 @@ fn a_text_of_the_form_reads_into_its_fields() {
         ("time", "23:59:59", clock, "23 59 59 11 11 23 1"),
         ("time", "12:30:15.5", clock, "12 30 15.5 12 0 12 1"),
         ("time", "12:30:00.000", clock, "12 30 00.000 12 0 12 1"),
-        ("time", "12:30:15.123456789", "second", "15.123456789"),
+        // RFC 3339's time-secfrac is `"." 1*DIGIT`.
+        (
+            "time",
+            "12:30:15.12345678901234567890",
+            "second",
+            "15.12345678901234567890",
+        ),
+        (
+            "date_time",
+            "2024-01-01T12:00:00.1234567890Z",
+            "second",
+            "00.1234567890",
+        ),
         ("offset", "Z", offset, "0 0 0 0"),
         ("offset", "+05:30", offset, "330 0 5 30"),
         ("offset", "-00:01", offset, "-1 1 0 1"),
         ("offset", "-23:59", offset, "-1439 1 23 59"),
         ("offset", "+00:00", offset, "0 0 0 0"),
         // RFC 3339 §4.3: `-00:00` places the instant in UTC, its local offset unknown.
-        ("offset", "-00:00", "offset utc_offset", "- 0"),
+        ("rfc3339_offset", "-00:00", "offset utc_offset", "- 0"),
         // RFC 3339 §5.6: `z` for `Z`.
         ("rfc3339_offset", "z", offset, "0 0 0 0"),
         (
@@ -206,7 +218,6 @@ fn a_text_outside_the_form_is_refused_where_it_leaves_it() {
         ("time", "12:30:60", 6),
         ("time", "12:30:61", 6),
         ("time", "12:30:15.", 9),
-        ("time", "12:30:15.1234567890", 18),
         ("time", "12:30Z", 5),
         ("offset", "", 0),
         ("offset", "05:30", 0),
@@ -214,6 +225,10 @@ fn a_text_outside_the_form_is_refused_where_it_leaves_it() {
         ("offset", "+0530", 3),
         ("offset", "+05:60", 4),
         ("offset", "z", 0),
+        // ISO 8601 writes a zero offset `+00:00`; RFC 3339 gives `-00:00` to full-time alone.
+        ("offset", "-00:00", 0),
+        ("offset_time", "10:00-00:00", 5),
+        ("date_time", "2024-01-01T10:00-00:00", 16),
         ("offset_time", "12:30z", 5),
         ("offset_time", "12:30 Z", 5),
         ("offset_time", "12:30:15.5+2:00", 12),

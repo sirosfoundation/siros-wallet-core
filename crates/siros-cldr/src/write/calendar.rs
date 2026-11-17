@@ -401,76 +401,74 @@ fn cycled(mut chosen: Chosen, hour: Option<Symbol>) -> Chosen {
 
 /// The `let` fields of MF2's `timeZone` (spec/functions/datetime.md, "Date and Time Override
 /// Options"), declared first: a value with an offset moves to the option's offset, its date with
-/// it where `dated`; a value without one takes the option's offset as its own. The days count
-/// from 0000-03-01 (Hinnant's `days_from_civil` and `civil_from_days`, floored).
-fn zoned(dated: bool, declared: &mut Declarations) {
+/// it; a value without one takes the option's offset as its own. The days count from
+/// 0000-03-01 (Hinnant's `days_from_civil` and `civil_from_days`, floored).
+fn zoned(declared: &mut Declarations) {
     declared.field("moved", "to_offset? and utc_offset?", &[]);
     declared.field(
         "moved_minute",
         "hour * 60 + minute - utc_offset + to_offset",
         &[],
     );
-    if dated {
-        let civil: [(&str, &str, &[&str]); 11] = [
-            ("civil_year", "year - (month <= 2)", &[]),
-            ("civil_era", "civil_year / 400", &["civil_year"]),
-            (
-                "civil_yoe",
-                "civil_year - civil_era * 400",
-                &["civil_year", "civil_era"],
-            ),
-            (
-                "civil_doy",
-                "(153 * (month + if(month > 2, -3, 9)) + 2) / 5 + day - 1",
-                &[],
-            ),
-            (
-                "moved_days",
-                "civil_era * 146097 + civil_yoe * 365 + civil_yoe / 4 - civil_yoe / 100 + civil_doy + moved_minute / 1440",
-                &["civil_era", "civil_yoe", "civil_doy", "moved_minute"],
-            ),
-            ("moved_era", "moved_days / 146097", &["moved_days"]),
-            (
-                "moved_doe",
-                "moved_days - moved_era * 146097",
-                &["moved_days", "moved_era"],
-            ),
-            (
-                "moved_yoe",
-                "(moved_doe - moved_doe / 1460 + moved_doe / 36524 - moved_doe / 146096) / 365",
-                &["moved_doe"],
-            ),
-            (
-                "moved_doy",
-                "moved_doe - (365 * moved_yoe + moved_yoe / 4 - moved_yoe / 100)",
-                &["moved_doe", "moved_yoe"],
-            ),
-            ("moved_mp", "(5 * moved_doy + 2) / 153", &["moved_doy"]),
-            (
-                "moved_month",
-                "moved_mp + if(moved_mp < 10, 3, -9)",
-                &["moved_mp"],
-            ),
-        ];
-        for (name, expression, needs) in civil {
-            declared.field(name, expression, needs);
-        }
-        declared.replace(
-            "year",
-            "if(moved, moved_yoe + moved_era * 400 + (moved_month <= 2), year)",
-            &["moved", "moved_yoe", "moved_era", "moved_month"],
-        );
-        declared.replace(
-            "month",
-            "if(moved, moved_month, month)",
-            &["moved", "moved_month"],
-        );
-        declared.replace(
-            "day",
-            "if(moved, moved_doy - (153 * moved_mp + 2) / 5 + 1, day)",
-            &["moved", "moved_doy", "moved_mp"],
-        );
+    let civil: [(&str, &str, &[&str]); 11] = [
+        ("civil_year", "year - (month <= 2)", &[]),
+        ("civil_era", "civil_year / 400", &["civil_year"]),
+        (
+            "civil_yoe",
+            "civil_year - civil_era * 400",
+            &["civil_year", "civil_era"],
+        ),
+        (
+            "civil_doy",
+            "(153 * (month + if(month > 2, -3, 9)) + 2) / 5 + day - 1",
+            &[],
+        ),
+        (
+            "moved_days",
+            "civil_era * 146097 + civil_yoe * 365 + civil_yoe / 4 - civil_yoe / 100 + civil_doy + moved_minute / 1440",
+            &["civil_era", "civil_yoe", "civil_doy", "moved_minute"],
+        ),
+        ("moved_era", "moved_days / 146097", &["moved_days"]),
+        (
+            "moved_doe",
+            "moved_days - moved_era * 146097",
+            &["moved_days", "moved_era"],
+        ),
+        (
+            "moved_yoe",
+            "(moved_doe - moved_doe / 1460 + moved_doe / 36524 - moved_doe / 146096) / 365",
+            &["moved_doe"],
+        ),
+        (
+            "moved_doy",
+            "moved_doe - (365 * moved_yoe + moved_yoe / 4 - moved_yoe / 100)",
+            &["moved_doe", "moved_yoe"],
+        ),
+        ("moved_mp", "(5 * moved_doy + 2) / 153", &["moved_doy"]),
+        (
+            "moved_month",
+            "moved_mp + if(moved_mp < 10, 3, -9)",
+            &["moved_mp"],
+        ),
+    ];
+    for (name, expression, needs) in civil {
+        declared.field(name, expression, needs);
     }
+    declared.replace(
+        "year",
+        "if(moved, moved_yoe + moved_era * 400 + (moved_month <= 2), year)",
+        &["moved", "moved_yoe", "moved_era", "moved_month"],
+    );
+    declared.replace(
+        "month",
+        "if(moved, moved_month, month)",
+        &["moved", "moved_month"],
+    );
+    declared.replace(
+        "day",
+        "if(moved, moved_doy - (153 * moved_mp + 2) / 5 + 1, day)",
+        &["moved", "moved_doy", "moved_mp"],
+    );
     let moved = ["moved", "moved_minute"];
     declared.replace("hour", "if(moved, moved_minute % 1440 / 60, hour)", &moved);
     declared.replace("minute", "if(moved, moved_minute % 60, minute)", &moved);
@@ -1349,7 +1347,7 @@ impl Calendar {
     /// The section `[formats.date]`: `years` names the pattern a year takes.
     fn date_format(&self, out: &mut Out) -> Result<(), CldrError> {
         let mut declared = Declarations::default();
-        zoned(true, &mut declared);
+        zoned(&mut declared);
         declared.field(
             "years",
             "if(year < 1000, 'era', if(year >= 1950 and year < 2050, 'two', 'full'))",
@@ -1364,11 +1362,14 @@ impl Calendar {
             of: "date_time",
             default: Some("date"),
             options: &[&FIELDS, &LENGTH],
+            // `hour12` is an override option: the resolved value carries it to a later call
+            // (spec/functions/datetime.md, "`:date` Options").
             settings: &[
                 ("reads", "date"),
                 time_zone,
+                HOUR12,
                 ("literal", "fields length"),
-                ("inherits", "timeZone"),
+                ("inherits", "timeZone hour12"),
                 check,
             ],
             declarations: declared,
@@ -1438,7 +1439,7 @@ impl Calendar {
     /// The section `[formats.time]`.
     fn time_format(&self, out: &mut Out) -> Result<(), CldrError> {
         let mut declared = Declarations::default();
-        zoned(false, &mut declared);
+        zoned(&mut declared);
         let zone = zone_style(&mut declared);
         let cycle = cycle(&mut declared);
         let times = Cycles::try_new(|cycle| self.times(cycle, &mut declared))?;
@@ -1475,7 +1476,7 @@ impl Calendar {
     /// weekday and a time without one.
     fn datetime_format(&self, out: &mut Out) -> Result<(), CldrError> {
         let mut declared = Declarations::default();
-        zoned(true, &mut declared);
+        zoned(&mut declared);
         let zone = zone_style(&mut declared);
         let cycle = cycle(&mut declared);
         let times = Cycles::try_new(|cycle| self.times(cycle, &mut declared))?;

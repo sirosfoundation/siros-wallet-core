@@ -69,6 +69,13 @@ pub(crate) struct Values {
     default: bool,
 }
 
+impl Values {
+    /// The schema whose texts the option takes.
+    pub(crate) fn read(&self) -> Option<&str> {
+        self.read.as_deref()
+    }
+}
+
 /// An option a format declares: its name, its values, whether a call sets it by a literal
 /// alone, and whether a call takes it from its operand's value.
 #[derive(Debug, Clone)]
@@ -350,6 +357,11 @@ impl Format {
             .map_err(|error| refused(rule("let", error)))?
             .checked(&formatters.schemas, &section, checks)
             .map_err(|error| refused(rule("check", error)))?;
+        // A check whose fields come from no value refuses every value: the `let` lines that
+        // compute them.
+        rules
+            .constant(&formatters.schemas)
+            .map_err(|_| text("let"))?;
         let mut names = fields.clone();
         names.extend(known);
         names.extend(rules.names());
@@ -414,13 +426,52 @@ impl Format {
             || self.given.iter().any(|given| *given.field == *name)
     }
 
-    /// The failure of a value whose check of `field` fails: Bad Option for an option, Bad
-    /// Operand for any other field.
-    fn refusal(&self, field: &str) -> Failure {
-        if self.options.iter().any(|choice| *choice.name == *field) {
-            Failure::Option(field.to_owned())
-        } else {
-            Failure::Operand
+    /// The failure of a frame of `schema` whose check reads the given fields in the slots
+    /// `reaches`: Bad Option, naming the first in frame order, when options alone reach them;
+    /// Bad Operand when a field of the operand reaches them, and when nothing does. An option
+    /// reaches its own slot and the fields of its schema; `called` names the fields of the
+    /// operand the call's own options alone give.
+    fn blame(
+        &self,
+        schema: Schema<'_>,
+        reaches: &[usize],
+        called: &[&str],
+        schemas: &Schemas,
+    ) -> Failure {
+        let operand = schema
+            .fields()
+            .map(|field| called.iter().find(|name| **name == field).copied());
+        let own = self.options.iter().map(|choice| Some(&*choice.name));
+        let read = self.options.iter().flat_map(|choice| {
+            let size = choice
+                .values
+                .read
+                .as_deref()
+                .and_then(|read| schemas.schema(read));
+            let size = size.map_or(0, |read| read.fields().count());
+            std::iter::repeat_n(Some(&*choice.name), size)
+        });
+        let mut blamed = None;
+        for (slot, option) in operand.chain(own).chain(read).enumerate() {
+            if reaches.contains(&slot) {
+                match option {
+                    None => return Failure::Operand,
+                    Some(name) => blamed = blamed.or(Some(name)),
+                }
+            }
+        }
+        blamed.map_or(Failure::Operand, |name| Failure::Option(name.to_owned()))
+    }
+
+    /// The schema whose texts its option `name` takes: an option's `{:<schema>}`, or the
+    /// schema of a `field.` option.
+    pub(crate) fn schema_of(&self, name: &str) -> Option<&str> {
+        let choice = self.options.iter().find(|choice| *choice.name == *name);
+        let given = self.given.iter().find(|given| *given.field == *name);
+        match (choice, given) {
+            (Some(choice), _) => choice.values.read(),
+            (None, Some(given)) => Some(&given.schema),
+            (None, None) => None,
         }
     }
 
@@ -497,39 +548,60 @@ impl Format {
             .any(|schema| schema.read(text).is_ok())
     }
 
-    /// The frame `value` and the call's `options` give its message: the value's fields, those
-    /// options give it, each option's text, the call's or its default, and the `let` fields.
+    /// The frame `value` gives its message with the options its value carries, `inherited`,
+    /// and the call's `own`: the value's fields, those options give it, each option's text, the
+    /// call's, the inherited one or its default, and the `let` fields. A field an option gives
+    /// is the operand's: the value's own, else the one its value carries; a call's option that
+    /// gives it must give the same field.
     ///
     /// # Errors
     ///
     /// [`Failure::Option`] for an option it does not declare, a text outside its values, and
-    /// an option that gives a field the value holds; [`Failure::Operand`] for a value none of
-    /// its schemas reads.
+    /// an option that gives a field other than the operand's; [`Failure::Operand`] for a value
+    /// none of its schemas reads; and the failure of a check, as [`Format::blame`] gives it.
     fn frame<'a>(
         &'a self,
         value: &Written<'a>,
-        options: &[(&'a str, &'a str)],
+        inherited: &[(&'a str, &'a str)],
+        own: &[(&'a str, &'a str)],
         formatters: &'a Formatters,
     ) -> Result<(Schema<'a>, Fields<'a>), Failure> {
         let schemas = &formatters.schemas;
         let schema = schemas.schema(&self.of).ok_or(Failure::Operand)?;
         let refused = |name: &str| Failure::Option(name.to_owned());
-        for &(name, _) in options {
+        for &(name, _) in own {
             if !self.declares(name) {
                 return Err(refused(name));
             }
         }
+        let options = self.options(inherited, own);
         let operand = self.operand(schema, value, schemas)?;
         let mut frame = Fields::with_capacity(self.size);
+        let mut called = Vec::new();
         for (slot, field) in schema.fields().enumerate() {
             let mut held = operand.get(slot);
-            if let Some(given) = self.given.iter().find(|given| *given.field == *field)
-                && let Some((name, text)) = options.iter().find(|(name, _)| **name == *field)
-            {
-                if held.is_some() {
-                    return Err(refused(name));
+            if let Some(given) = self.given.iter().find(|given| *given.field == *field) {
+                let carried = inherited
+                    .iter()
+                    .filter(|_| given.inherited)
+                    .find(|(name, _)| **name == *field);
+                if let Some(&(name, text)) = carried {
+                    held = Some(
+                        given
+                            .agreed(held, text, schemas)
+                            .ok_or_else(|| refused(name))?,
+                    );
                 }
-                held = Some(given.read(text, schemas).ok_or_else(|| refused(name))?);
+                if let Some(&(name, text)) = own.iter().find(|(name, _)| **name == *field) {
+                    if held.is_none() {
+                        called.push(field);
+                    }
+                    held = Some(
+                        given
+                            .agreed(held, text, schemas)
+                            .ok_or_else(|| refused(name))?,
+                    );
+                }
             }
             frame.push(held);
         }
@@ -556,7 +628,7 @@ impl Format {
         }
         self.rules
             .derive(schemas, &mut frame)
-            .map_err(|refused| self.refusal(&refused.field))?;
+            .map_err(|refused| self.blame(schema, &refused.reaches, &called, schemas))?;
         Ok((schema, frame))
     }
 
@@ -598,8 +670,8 @@ impl Format {
         }
     }
 
-    /// Checks `value` and the call's `options`: the resolved value of a call of the format
-    /// keeps its operand's value, with the options.
+    /// Checks `value` with the options it carries, `inherited`, and the call's `own`: the
+    /// resolved value of a call of the format keeps its operand's value, with the options.
     ///
     /// # Errors
     ///
@@ -607,13 +679,15 @@ impl Format {
     pub(crate) fn resolve<'a>(
         &'a self,
         value: Written<'a>,
-        options: &[(&'a str, &'a str)],
+        inherited: &[(&'a str, &'a str)],
+        own: &[(&'a str, &'a str)],
         formatters: &'a Formatters,
     ) -> Result<(), Failure> {
-        self.frame(&value, options, formatters).map(drop)
+        self.frame(&value, inherited, own, formatters).map(drop)
     }
 
-    /// Writes `value` with the call's `options`: its message resolved over the frame.
+    /// Writes `value` with the options it carries, `inherited`, and the call's `own`: its
+    /// message resolved over the frame.
     ///
     /// # Errors
     ///
@@ -622,10 +696,11 @@ impl Format {
     pub(crate) fn apply<'a>(
         &'a self,
         value: Written<'a>,
-        options: &[(&'a str, &'a str)],
+        inherited: &[(&'a str, &'a str)],
+        own: &[(&'a str, &'a str)],
         formatters: &'a Formatters,
     ) -> Result<(String, Direction), Failure> {
-        let (schema, frame) = self.frame(&value, options, formatters)?;
+        let (schema, frame) = self.frame(&value, inherited, own, formatters)?;
         let first = schema.fields().count();
         let omitted = |slot: usize| {
             slot.checked_sub(first)
@@ -653,6 +728,23 @@ impl Given {
         let schema = schemas.schema(&self.schema)?;
         let fields = schema.read(text).ok()?;
         fields.get(schema.slot(&self.field)?)
+    }
+
+    /// The field `text` gives, where the operand holds `held` or no field; `None` for a text
+    /// the schema does not read, and for a field other than `held`. An equal field overrides
+    /// nothing (MF2's `:currency` `currency` option, spec/functions/number.md "`:currency`
+    /// Operands").
+    fn agreed<'a>(
+        &self,
+        held: Option<Field<'a>>,
+        text: &'a str,
+        schemas: &'a Schemas,
+    ) -> Option<Field<'a>> {
+        let given = self.read(text, schemas)?;
+        match held {
+            None => Some(given),
+            Some(held) => (held.compare(&given) == Some(std::cmp::Ordering::Equal)).then_some(held),
+        }
     }
 }
 

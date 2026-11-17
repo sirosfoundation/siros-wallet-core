@@ -214,13 +214,13 @@ impl Leaf {
         }
     }
 
-    /// The leaf with its slot through `to`.
-    pub(crate) fn moved(&self, to: &dyn Fn(u16) -> u16) -> Self {
+    /// The leaf with its slot through `to`; `None` for a slot `to` does not move.
+    pub(crate) fn moved(&self, to: &dyn Fn(u16) -> Option<u16>) -> Option<Self> {
         let mut leaf = self.clone();
         if let Self::Number { slot, .. } | Self::Chars { slot, .. } = &mut leaf {
-            *slot = to(*slot);
+            *slot = to(*slot)?;
         }
-        leaf
+        Some(leaf)
     }
 
     /// Reads `text` from `at`.
