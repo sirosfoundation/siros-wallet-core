@@ -47,9 +47,9 @@ impl<'m> Scope<'m> {
 
     /// Holds the value of the variable `name`, over the values held before it.
     pub(crate) fn hold(&mut self, name: &'m str) {
-        let value = self.typed(self.declared.variable(name)).and_then(|chain| {
-            crate::format::value(&chain, self).map_err(|failed| failed.failure)
-        });
+        let value = self
+            .typed(self.declared.variable(name))
+            .and_then(|chain| crate::format::value(&chain, self).map_err(|failed| failed.failure));
         self.values.extend([(name, value)]);
     }
 

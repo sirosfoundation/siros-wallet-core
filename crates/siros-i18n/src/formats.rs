@@ -275,7 +275,10 @@ impl Format {
         }
         if let Some(entry) = read.literal {
             for option in entry.text.split(' ') {
-                let choice = read.options.iter_mut().find(|choice| *choice.name == *option);
+                let choice = read
+                    .options
+                    .iter_mut()
+                    .find(|choice| *choice.name == *option);
                 match choice {
                     Some(choice) if !choice.literal => choice.literal = true,
                     Some(_) => return Err(text("literal")),
@@ -481,7 +484,9 @@ impl Format {
             mapped
         };
         match value {
-            Written::Fields(from, fields) if *from.name() == *self.of => Ok(fields.clone().into_owned()),
+            Written::Fields(from, fields) if *from.name() == *self.of => {
+                Ok(fields.clone().into_owned())
+            }
             Written::Fields(from, fields) => Ok(mapped(*from, fields)),
             Written::Text(text) => {
                 if let Ok(fields) = schema.read(text) {
@@ -605,10 +610,12 @@ impl<'s, 't> Settings<'s, 't> {
                 return Ok(());
             }
             ("optional", Some(function)) => {
-                let function = formatters.named(function).ok_or_else(|| FormatRule::Unknown {
-                    key: key.into(),
-                    name: function.into(),
-                })?;
+                let function = formatters
+                    .named(function)
+                    .ok_or_else(|| FormatRule::Unknown {
+                        key: key.into(),
+                        name: function.into(),
+                    })?;
                 Values::Of(function)
             }
             ("option" | "optional", _) => {

@@ -286,7 +286,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
             let value = self.value(&option.value)?;
             match option.name.as_ref() {
                 chain::DIR => {
-                    if value.given().text().is_some_and(|text| chain::dir(text).is_none()) {
+                    if value
+                        .given()
+                        .text()
+                        .is_some_and(|text| chain::dir(text).is_none())
+                    {
                         let option = chain::DIR.to_owned();
                         return Err(refused(Refusal::Option { option }));
                     }
@@ -460,13 +464,15 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     .zip(&variant.keys)
                     .map(|(selector, key)| match key {
                         ast::Key::CatchAll => Ok(Key::CatchAll),
-                        ast::Key::Literal(key) => match self.formatters.key(selector.selecting, key) {
-                            Ok(()) => Ok(Key::Literal(key.as_ref().into())),
-                            Err(refusal) => {
-                                let chain = self.declared.variable(&selector.variable);
-                                Err(fault(&chain.outer, refusal))
+                        ast::Key::Literal(key) => {
+                            match self.formatters.key(selector.selecting, key) {
+                                Ok(()) => Ok(Key::Literal(key.as_ref().into())),
+                                Err(refusal) => {
+                                    let chain = self.declared.variable(&selector.variable);
+                                    Err(fault(&chain.outer, refusal))
+                                }
                             }
-                        },
+                        }
                     })
                     .collect::<Result<_, _>>()?;
                 let pattern = self.pattern(&variant.pattern)?;

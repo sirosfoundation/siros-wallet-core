@@ -205,7 +205,10 @@ impl Fixed {
         } else {
             (!self.negative, difference(&theirs, &mine))
         };
-        let text: String = digits.iter().map(|digit| char::from(b'0' + digit)).collect();
+        let text: String = digits
+            .iter()
+            .map(|digit| char::from(b'0' + digit))
+            .collect();
         let (integer, fraction) = text.split_at_checked(width)?;
         let zero = digits.iter().all(|digit| *digit == 0);
         Self::of(negative && !zero, integer, fraction, 0)

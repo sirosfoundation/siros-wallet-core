@@ -377,22 +377,31 @@ impl Formatter for Numbers {
         FUNCTIONS.get(at).map_or("number", |(_, name)| name)
     }
 
-    fn option(&self, function: FunctionId, name: &str, value: OptionValue<'_>) -> Result<(), Refusal> {
+    fn option(
+        &self,
+        function: FunctionId,
+        name: &str,
+        value: OptionValue<'_>,
+    ) -> Result<(), Refusal> {
         let function = Function::of(function)?;
         let locale = self.locale.as_ref().ok_or_else(|| refused(name))?;
         if !function.takes().contains(&name) {
             return Err(refused(name));
         }
-        let rules = |rules: &Option<Conditions>| rules.as_ref().map(drop).ok_or_else(|| refused(name));
+        let rules =
+            |rules: &Option<Conditions>| rules.as_ref().map(drop).ok_or_else(|| refused(name));
         match (name, value) {
             // MF2 sets `select` by a literal alone (spec/functions/number.md "Number Selection").
             ("select", OptionValue::Variable(_)) => Err(refused(name)),
             ("select", OptionValue::Literal("plural")) => rules(&locale.cardinal),
             ("select", OptionValue::Literal("ordinal")) => rules(&locale.ordinal),
             (_, OptionValue::Variable(None)) => Ok(()),
-            ("add" | "subtract", OptionValue::Literal(text) | OptionValue::Variable(Some(text))) => {
-                options::digit_size(text).map(drop).ok_or_else(|| refused(name))
-            }
+            (
+                "add" | "subtract",
+                OptionValue::Literal(text) | OptionValue::Variable(Some(text)),
+            ) => options::digit_size(text)
+                .map(drop)
+                .ok_or_else(|| refused(name)),
             (_, OptionValue::Literal(text) | OptionValue::Variable(Some(text))) => {
                 Options::new().set(name, text).ok_or_else(|| refused(name))
             }
@@ -426,7 +435,10 @@ impl Formatter for Numbers {
         let function = Function::of(id)?;
         let read = read(function, operand, options)?;
         let given = parsed(&read)?;
-        given.digits(function.default_max()).map(drop).map_err(refused)?;
+        given
+            .digits(function.default_max())
+            .map(drop)
+            .map_err(refused)?;
         // `:integer`'s value is its operand's integer value; `:percent`'s is its operand's,
         // which only its text and its selection multiply by 100.
         let value = match function {
