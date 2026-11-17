@@ -281,7 +281,8 @@ fn written(
 }
 
 /// An array's message in a language: the pattern of the one entry the language takes, or a
-/// `.match` over the liveness of each template entry it takes before its last.
+/// `.match` over the liveness of each template entry it takes before its last, each declared
+/// `.input {$e<j> :string}`.
 fn message_in(
     array: &DisplayArray<'_>,
     language: &LocaleTag,
@@ -305,7 +306,12 @@ fn message_in(
         .take(before.len())
         .map(|(position, _)| liveness(*position))
         .collect();
-    let mut message = ".match".to_owned();
+    // MF2 selects on an annotated declaration alone (Missing Selector Annotation).
+    let mut message = String::new();
+    for selector in &selectors {
+        message.push_str(&format!(".input {{${selector} :string}} "));
+    }
+    message.push_str(".match");
     for selector in &selectors {
         message.push_str(&format!(" ${selector}"));
     }

@@ -4226,12 +4226,12 @@ siros-ts12's view (`siros_ts12::view::convert`, over siros-paso's).
   `:date`, `:time` and `:datetime`; a `currency_amount` of `paso_currency_amount`, one argument,
   through `:currency`; `currency` of `paso_currency`, as its code; `frequency` and `boolean` as the
   resolved texts of `Frequency` and `BooleanText`, and `text` and `url`, as `String`. A selection
-  over the arguments `e<j>` takes `:string`. `value::Kinds::of` finds the schemas among the
-  context's, and a context without them is a fault (`MissingKind`); siros-ts12 reads a currency's
-  minor units from `paso_currency` (`Kinds::minor_units`). A template label
+  over the arguments `e<j>` declares each `.input {$e<j> :string}`. `value::Kinds::of` finds the
+  schemas among the context's, and a context without them is a fault (`MissingKind`); siros-ts12
+  reads a currency's minor units from `paso_currency` (`Kinds::minor_units`). A template label
   holding U+FDD0, the converter's placeholder mark, or U+0000 is unsupported
-  (`Unsupported::Reserved`). A label shows a visible character. A fixed label without one leaves
-  the metadata unsupported (`Unsupported::ClaimLabel` or `Unsupported::UiLabel` with
+  (`Unsupported::Reserved`). A label shows a visible character. A fixed label without one leaves the
+  metadata unsupported (`Unsupported::ClaimLabel` or `Unsupported::UiLabel` with
   `LabelViolation::Invisible`), a `mini_markdown` label judged by its spans' text. A template label
   whose rendered spans and values show none leaves the entry not compatible
   (`NotCompatible::RenderedLabel`). A rule the metadata breaks leaves the entry not compatible in
@@ -4382,15 +4382,16 @@ oracles.
   an entry outside List One's form fails the build. The schema `currency` checks a code against
   the table (`currency @ iso4217`).
 - **Oracles.** ICU4X 2.4 over the same CLDR release for numbers, plural categories, currencies,
-  dates and times (I35, I36); a second reading of `list-one.xml` for the table (I34). They run in
-  the tests, never in the shipped crates.
+  dates and times (I35, I36); a second reading of `list-one.xml` for the table (I34); the Unicode
+  MessageFormat 2 test suite for the syntax, the data model, resolution and the functions (I41).
+  They run in the tests, never in the shipped crates.
 - **Bidi.** MF2 defines bidi strategies, its default wrapping each placeholder in an isolate
   chosen by the value's direction (U+2066, U+2067, or U+2068 when unknown) and U+2069. A resource
   file's `@dir` gives a language's direction. How a platform draws isolates is the app's to know,
   so the app chooses the strategy (`Builder::bidi`), the registration carries its choice for the
   matcher, and `shown` covers the isolates.
 
-Gates: I28 to I31, I33 to I37.
+Gates: I28 to I31, I33 to I37, I41.
 
 ### 4.15 Type audit
 
@@ -5710,6 +5711,7 @@ section 4.5's recourse says.
 | I37 | The matcher reads the registration's base entries and the sources its request names, counted in bytes (section 4.14). | siros-credman's bytes-read test: over a registration of the test app's English sources and the types `t0` and `t1`, a request naming `t1` reads the header, the directory, the base entries and `t1`'s source, each byte once, and no byte of `t0`'s; the expected ranges come from the README's layout. Its context words `t1`'s message and the base's, and `t0`'s message is `ResolveError::Unknown`. One fixture per rule of the README's "Reading" refuses its blob with that rule's `Malformed`. Six fixtures refuse sources that do not load: `Base::load` a base source that does not load and sources of another locale; the writer a type's source that loads only after another type's, and two types' sources that word one id; the reader a blob whose base source, or whose named type's source, does not load. One fixture writes one source under two types, and a request naming both loads it. An entry with ad-hoc PaSO metadata (Proof Metadata §5) is offered and resolved by the matcher, its texts equal to the wallet's for the verified JWT: 0 differences; phase 2 refuses it as incompatible when its JWT fails a §5.3 step, one fixture per step. An ad-hoc claim label with no visible character refuses its entry (`LabelViolation::Invisible`), and the matcher emits the request's next entry. |
 | I39 | A build compiles what it registers (section 4.11, decision 20). | `cargo tree -e normal,features` of each build of section 4.11's per-build table, the core and the plug-ins it registers, with the features its crates turn on: each lists none of the crates its row names, and siros-i18n with the features its row names alone; the SD-JWT and the mdoc DC API builds each compile fewer crates than 96, the count at `a307cca`, and the two counts differ. `cargo xtask builds` holds the count clause per row (`fewer_than`, `differs_from`). |
 | I40 | The core's own cases are peers of an extension's. | The core's four modes, `vp_token` and its hash algorithms reach the core through its public API alone: `pub(crate)` items named in `modes.rs`, `hash.rs` and `VpToken`'s implementation: 0; the two files compiled outside the core raise no privacy error (E0603, E0624). Every registered mode passes I2's property, the core's and `TestMode`. Each extension point of section 4.12's table has its `# Implementing` section (I26), its test double, and one fixture per registry conflict (section 8.2): 0 missing. |
+| I41 | The engine and `Numbers` follow Unicode MessageFormat 2 (LDML 48), the class A and B rulings aside (section 4.14). | siros-i18n-formats' `mf2_suite` runs the suite's 462 cases (message-format-wg `16372a6a`, vendored with its license) over the CLDR tool's fixtures, in the default tier. Every case passes but the 110 its list names by file and index, each failing as its class says: 79 class A, where MF2 writes fallback output beside its errors and the engine refuses the message, naming one of the classes the case expects; 19 class A, a valid message the engine refuses, naming the class the list gives (Bad Option for a markup option and an option its function lacks; none for a markup style it does not apply); 11 class B, a name or key outside NFC, which the check tool refuses; and syntax.json #90, implementation-defined. An unlisted failure, a listed case that passes, and a listed case absent from the suite fail the test. |
 
 ### 8.4 Litmus G2
 

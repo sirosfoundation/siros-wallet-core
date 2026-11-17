@@ -54,6 +54,7 @@ pub fn empty(bidi: Bidi) -> Context {
 
 /// A context in `locale` with `bidi`, the ISO schemas and [`Numbers`]: the fixture's formats when
 /// the language has one, then a module of `messages` under the fixture's `@dir`.
+#[allow(dead_code, reason = "each test binary builds its own contexts")]
 pub fn context(locale: &str, bidi: Bidi, messages: &str) -> Result<Context, LoadError> {
     let mut context = empty(bidi);
     let mut head = format!("@locale {locale}\n");

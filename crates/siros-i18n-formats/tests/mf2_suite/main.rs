@@ -3,10 +3,11 @@
 //! [`Numbers`] and the suite's test functions. Every case passes except those [`LISTED`]
 //! names; each listed case fails as its class says.
 
+#[path = "../support/cldr.rs"]
+mod cldr;
 mod functions;
 mod listed;
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -67,12 +68,9 @@ fn resource_value(message: &str) -> String {
     value
 }
 
-/// The languages of the CLDR tool's fixtures. The suite's `ar` and `und` cases call only
-/// `:string` and the test functions.
-const FIXTURES: [&str; 5] = ["de", "en", "es", "fr", "he"];
-
 /// The context of `locale` and `bidi`, with the CLDR fixture of its language loaded where the
-/// tool writes one, and the `@dir` line its case modules repeat.
+/// tool writes one, and the `@dir` line its case modules repeat. The suite's `ar` and `und`
+/// cases call only `:string` and the test functions.
 fn context(locale: &str, bidi: Bidi, schemas: &Schemas) -> (Context, String) {
     let mut context = Context::builder()
         .bidi(bidi)
@@ -81,18 +79,7 @@ fn context(locale: &str, bidi: Bidi, schemas: &Schemas) -> (Context, String) {
         .formatter(TestFunctions)
         .build();
     let mut head = format!("@locale {locale}\n");
-    let language = locale.split('-').next().expect("a language");
-    if FIXTURES.contains(&language) {
-        let dir = env!("CARGO_MANIFEST_DIR");
-        let formats = std::fs::read_to_string(format!("{dir}/tests/cldr/{language}.mf2"))
-            .expect("the CLDR fixture");
-        let formats: String = formats
-            .lines()
-            .map(|line| match line.starts_with("@locale") {
-                true => format!("@locale {locale}\n"),
-                false => format!("{line}\n"),
-            })
-            .collect();
+    if let Some(formats) = cldr::formats(locale) {
         if let Some(dir) = formats.lines().find(|line| line.starts_with("@dir")) {
             head.push_str(dir);
             head.push('\n');
@@ -296,7 +283,8 @@ fn listed_fails(test: &Test<'_>, outcome: &Outcome, listed: Listed) -> Result<()
 fn the_unicode_suite() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mf2_suite/suite");
     let schemas = Schemas::new().source(ISO).expect("the ISO schemas");
-    let mut contexts: HashMap<(String, Bidi), (Context, String)> = HashMap::new();
+    // The context of each locale and strategy a case names, its CLDR fixture loaded once.
+    let mut contexts: Vec<((String, Bidi), (Context, String))> = Vec::new();
     let mut wrong = String::new();
     let mut seen = Vec::new();
     for file in files(&root) {
@@ -314,9 +302,14 @@ fn the_unicode_suite() {
                 defaults,
             };
             let key = (test.locale().to_owned(), test.bidi());
-            let (context, head) = contexts
-                .entry(key)
-                .or_insert_with(|| context(test.locale(), test.bidi(), &schemas));
+            let at = match contexts.iter().position(|(held, _)| *held == key) {
+                Some(at) => at,
+                None => {
+                    contexts.push((key, context(test.locale(), test.bidi(), &schemas)));
+                    contexts.len() - 1
+                }
+            };
+            let (context, head) = &contexts[at].1;
             let module = format!("{head}---\n[t]\nm = {}\n", resource_value(test.src()));
             let outcome = match context.clone().module(&module) {
                 Err(error) => Outcome::Load(error),
