@@ -200,6 +200,11 @@ fn each_format_setting_rule_refuses_its_fixture() {
             day("of = date\nlet =\n  year = 1\n  next = 2\n  month = 1\nmessage = {$year}"),
             format("formats.day", text("let")),
         ),
+        // A replaced field that the schema's check refuses for every value.
+        (
+            day("of = date\nlet = month = 13\nmessage = {$year}"),
+            format("formats.day", text("let")),
+        ),
     ];
     for (loaded, expected) in cases {
         assert_eq!(loaded.expect_err("refused"), expected);
@@ -254,6 +259,15 @@ fn each_format_message_rule_refuses_its_fixture() {
                 "[formats.stamp]\nof = date\noption.mode = plural ordinal\nmessage = {$year :number select=$mode}",
             ),
             call("formats.stamp", "number", option("select")),
+        ),
+        // A schema's texts feed only a format's option that takes that schema's texts.
+        (
+            cldr::context(
+                "en",
+                Bidi::None,
+                "[formats.stamp]\nof = date\noptional.w = {:offset}\nmessage = {$year :number minimumFractionDigits=$w}",
+            ),
+            call("formats.stamp", "number", option("minimumFractionDigits")),
         ),
         (
             stamp("date", "{#b}{$year}{/b}"),
@@ -340,13 +354,41 @@ clock = {$d :time}
 zoned = {$d :time timeZoneStyle=short}
 input = {$d :time timeZone=input}
 count = {$n :number}
-paid = {$a :currency currencyDisplay=$w}";
+paid = {$a :currency currencyDisplay=$w}
+moved = .local $n = {5 :currency currency=EUR} {{{$n :currency currency=USD}}}
+bumped = {$d :bump}
+coded = {$n :coded currency=XXX}
+held = {$a :coded}
+zone = {$d :zone z=|+13:00|}
+
+[formats.bump]
+of = date
+let = day = day + 1
+message = {$day}
+
+[formats.coded]
+of = amount
+reads = decimal
+field.currency = currency_code
+check = currency: currency != 'XXX'
+message = {$number}
+
+[formats.zone]
+of = date
+optional.z = {:time_zone}
+check = to_hours: to_hours < 12
+message = {$year}";
     let context = cldr::context("en", Bidi::None, body).expect("the modules load");
     let operand = |id: &str, function: &str| ResolveError::Operand {
         id: key(id),
         function: key(function),
     };
     let euros = cldr::read("amount", "5 EUR").expect("an amount");
+    let option = |id: &str, function: &str, option: &str| ResolveError::Option {
+        id: key(id),
+        function: key(function),
+        option: key(option),
+    };
     let cases = [
         (
             Given::new("day").with("d", String::from("2026-13-01")),
@@ -374,11 +416,29 @@ paid = {$a :currency currencyDisplay=$w}";
             Given::new("paid")
                 .with("a", euros)
                 .with("w", String::from("wide")),
-            ResolveError::Option {
-                id: key("paid"),
-                function: key("currency"),
-                option: key("currencyDisplay"),
-            },
+            option("paid", "currency", "currencyDisplay"),
+        ),
+        // `currency` overrides the currency of a `:currency` value (spec/functions/number.md
+        // "`:currency` Operands").
+        (Given::new("moved"), option("moved", "currency", "currency")),
+        // A replaced field passes the schema's checks again: 2024-02-30 is no date.
+        (
+            Given::new("bumped").with("d", cldr::read("date", "2024-02-29").expect("a date")),
+            operand("bumped", "bump"),
+        ),
+        // A check that options alone reach refuses the option: a `field.` option's field and
+        // the fields of an option's schema; one the operand reaches refuses the operand.
+        (
+            Given::new("coded").with("n", 42),
+            option("coded", "coded", "currency"),
+        ),
+        (
+            Given::new("held").with("a", cldr::read("amount", "42 XXX").expect("an amount")),
+            operand("held", "coded"),
+        ),
+        (
+            Given::new("zone").with("d", cldr::read("date", "2024-02-29").expect("a date")),
+            option("zone", "zone", "z"),
         ),
     ];
     for (given, expected) in cases {

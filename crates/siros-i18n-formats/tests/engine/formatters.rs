@@ -3,7 +3,8 @@
 //! and the called function reads; a call on another call's value formats that value by the
 //! outer function with the options the value carries that the outer function inherits, the outer
 //! call's own over them: every `:currency` option, and the date and time override options
-//! `timeZone` and `hour12` (spec/functions/number.md, spec/functions/datetime.md). The expected
+//! `timeZone` and `hour12`, which a function that does not use them carries too
+//! (spec/functions/number.md, spec/functions/datetime.md). The expected
 //! texts are CLDR 49's English.
 
 use siros_i18n::{Bidi, Context, ResolveError};
@@ -26,6 +27,8 @@ length = .local $d = {|2006-01-02| :date length=long} {{{$d :date}}}
 style = .local $t = {|2006-01-02T15:04:06Z| :datetime timeZoneStyle=long} {{{$t :time}}}
 zone = .local $t = {|2006-01-02T15:04:06Z| :datetime timeZone=|+01:00|} {{{$t :time}}}
 cycle = .local $t = {|13:30| :time hour12=false} {{{$t :time precision=second}}}
+carried = .local $a = {|2006-01-02T15:04:00Z| :datetime hour12=false} .local $b = {$a :date} {{{$b :time}}}
+same_currency = .local $n = {5 :currency currency=EUR} {{{$n :currency currency=eur}}}
 sign = .local $n = {5 :currency currency=USD trailingZeroDisplay=stripIfInteger} {{{$n :currency currencySign=accounting}}}";
 
 fn resolve(context: &Context, id: &'static str, n: u32) -> Result<String, ResolveError> {
@@ -60,6 +63,10 @@ fn a_value_takes_its_schemas_formats_and_any_other_argument_is_its_text() {
         ("style", 0, "3:04\u{202f}PM"),
         ("zone", 0, "4:04\u{202f}PM"),
         ("cycle", 0, "13:30:00"),
+        // `:date` carries the override option `hour12` it does not use.
+        ("carried", 0, "15:04"),
+        // A `currency` equal to the value's overrides nothing (spec/functions/number.md).
+        ("same_currency", 0, "€5.00"),
         ("sign", 0, "$5"),
     ];
     for (id, n, text) in resolved {
