@@ -892,7 +892,7 @@ eras =
 
 [formats.currency]
 of = amount
-default = yes
+default = amount
 option.currencyDisplay = symbol narrowSymbol code name never
 option.currencySign = standard accounting
 option.useGrouping = auto always never min2
@@ -906,6 +906,7 @@ optional.minimumIntegerDigits = :number
 optional.minimumSignificantDigits = :number
 optional.maximumSignificantDigits = :number
 optional.roundingIncrement = :number
+inherits = currencyDisplay currencySign useGrouping fractionDigits trailingZeroDisplay roundingPriority roundingMode currency minimumIntegerDigits minimumSignificantDigits maximumSignificantDigits roundingIncrement
 let =
   digits = if(fractionDigits = 'auto', currency.digits[currency] else currency.digits['*'], fractionDigits)
   symbol = currency.symbol[currency] else currency
@@ -940,13 +941,39 @@ message =
   * * * * * {{{$sign}{$symbol}{$int}{$frac}}}
 
 [formats.date]
-of = date
-default = yes
+of = date_time
+default = date
 option.fields = year-month-day weekday day-weekday month-day month-day-weekday year-month-day-weekday
 option.length = medium short long
-reads = date_time
+reads = date
+optional.timeZone = {:time_zone}
 literal = fields length
+inherits = timeZone
+check = to_input: utc_offset?
 let =
+  moved = to_offset? and utc_offset?
+  moved_minute = hour * 60 + minute - utc_offset + to_offset
+  civil_year = year - (month <= 2)
+  civil_era = civil_year / 400
+  civil_yoe = civil_year - civil_era * 400
+  civil_doy = (153 * (month + if(month > 2, -3, 9)) + 2) / 5 + day - 1
+  moved_days = civil_era * 146097 + civil_yoe * 365 + civil_yoe / 4 - civil_yoe / 100 + civil_doy + moved_minute / 1440
+  moved_era = moved_days / 146097
+  moved_doe = moved_days - moved_era * 146097
+  moved_yoe = (moved_doe - moved_doe / 1460 + moved_doe / 36524 - moved_doe / 146096) / 365
+  moved_doy = moved_doe - (365 * moved_yoe + moved_yoe / 4 - moved_yoe / 100)
+  moved_mp = (5 * moved_doy + 2) / 153
+  moved_month = moved_mp + if(moved_mp < 10, 3, -9)
+  year = if(moved, moved_yoe + moved_era * 400 + (moved_month <= 2), year)
+  month = if(moved, moved_month, month)
+  day = if(moved, moved_doy - (153 * moved_mp + 2) / 5 + 1, day)
+  hour = if(moved, moved_minute % 1440 / 60, hour)
+  minute = if(moved, moved_minute % 60, minute)
+  zulu = if(to_offset?, to_utc, zulu)
+  unknown_offset = if(to_offset?, to_unknown, unknown_offset)
+  zone_sign = if(to_offset?, to_sign, zone_sign)
+  zone_hours = if(to_offset?, to_hours, zone_hours)
+  zone_minutes = if(to_offset?, to_minutes, zone_minutes)
   years = if(year < 1000, 'era', if(year >= 1950 and year < 2050, 'two', 'full'))
   weekday_wide = days.wide[weekday]
   weekday_abbreviated = days.abbreviated[weekday]
@@ -1010,45 +1037,102 @@ message =
   * * * {{GMT+{$h}}}
 
 [formats.time]
-of = offset_time
-default = yes
+of = date_time
+default = offset_time
 option.precision = minute hour second
-reads = date_time
+reads = offset_time date
 optional.timeZoneStyle = long short
+optional.timeZone = {:time_zone}
+optional.hour12 = true false
 literal = precision timeZoneStyle
+inherits = timeZone hour12
+check = to_input: utc_offset?
 let =
+  moved = to_offset? and utc_offset?
+  moved_minute = hour * 60 + minute - utc_offset + to_offset
+  hour = if(moved, moved_minute % 1440 / 60, hour)
+  minute = if(moved, moved_minute % 60, minute)
+  zulu = if(to_offset?, to_utc, zulu)
+  unknown_offset = if(to_offset?, to_unknown, unknown_offset)
+  zone_sign = if(to_offset?, to_sign, zone_sign)
+  zone_hours = if(to_offset?, to_hours, zone_hours)
+  zone_minutes = if(to_offset?, to_minutes, zone_minutes)
   zone_style = timeZoneStyle else 'none'
-  period_name = periods[period]
+  cycle = hour12 else 'language'
+  clock_hour = if(day? and not hour?, 0, hour)
+  clock_hour12 = (clock_hour + 11) % 12 + 1
+  clock_period = clock_hour >= 12
+  period_name = periods[clock_period]
+  clock_minute = minute else 0
   seconds = second else 0
 message =
   .input {$precision :string}
   .input {$zone_style :string}
-  .local $h = {$hour12 :number}
-  .local $mm = {$minute :number minimumIntegerDigits=2}
+  .input {$cycle :string}
+  .local $h = {$clock_hour12 :number}
+  .local $mm = {$clock_minute :number minimumIntegerDigits=2}
   .local $ss = {$seconds :number maximumFractionDigits=0 roundingMode=trunc minimumIntegerDigits=2}
-  .match $precision $zone_style
-  hour long {{{$h} {$period_name} {:siros:offset width=long}}}
-  hour short {{{$h} {$period_name} {:siros:offset}}}
-  hour * {{{$h} {$period_name}}}
-  second long {{{$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
-  second short {{{$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
-  second * {{{$h}:{$mm}:{$ss} {$period_name}}}
-  * long {{{$h}:{$mm} {$period_name} {:siros:offset width=long}}}
-  * short {{{$h}:{$mm} {$period_name} {:siros:offset}}}
-  * * {{{$h}:{$mm} {$period_name}}}
+  .local $HH = {$clock_hour :number minimumIntegerDigits=2}
+  .match $precision $zone_style $cycle
+  hour long false {{{$HH} {:siros:offset width=long}}}
+  hour long * {{{$h} {$period_name} {:siros:offset width=long}}}
+  hour short false {{{$HH} {:siros:offset}}}
+  hour short * {{{$h} {$period_name} {:siros:offset}}}
+  hour * false {{{$HH}}}
+  hour * * {{{$h} {$period_name}}}
+  second long false {{{$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  second long * {{{$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  second short false {{{$HH}:{$mm}:{$ss} {:siros:offset}}}
+  second short * {{{$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  second * false {{{$HH}:{$mm}:{$ss}}}
+  second * * {{{$h}:{$mm}:{$ss} {$period_name}}}
+  * long false {{{$HH}:{$mm} {:siros:offset width=long}}}
+  * long * {{{$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  * short false {{{$HH}:{$mm} {:siros:offset}}}
+  * short * {{{$h}:{$mm} {$period_name} {:siros:offset}}}
+  * * false {{{$HH}:{$mm}}}
+  * * * {{{$h}:{$mm} {$period_name}}}
 
 [formats.datetime]
 of = date_time
-default = yes
+default = date_time
 option.dateFields = year-month-day weekday day-weekday month-day month-day-weekday year-month-day-weekday
 option.dateLength = medium short long
 option.timePrecision = minute hour second
 reads = date
 optional.timeZoneStyle = long short
+optional.timeZone = {:time_zone}
+optional.hour12 = true false
 literal = dateFields dateLength timePrecision timeZoneStyle
+inherits = timeZone hour12
+check = to_input: utc_offset?
 let =
+  moved = to_offset? and utc_offset?
+  moved_minute = hour * 60 + minute - utc_offset + to_offset
+  civil_year = year - (month <= 2)
+  civil_era = civil_year / 400
+  civil_yoe = civil_year - civil_era * 400
+  civil_doy = (153 * (month + if(month > 2, -3, 9)) + 2) / 5 + day - 1
+  moved_days = civil_era * 146097 + civil_yoe * 365 + civil_yoe / 4 - civil_yoe / 100 + civil_doy + moved_minute / 1440
+  moved_era = moved_days / 146097
+  moved_doe = moved_days - moved_era * 146097
+  moved_yoe = (moved_doe - moved_doe / 1460 + moved_doe / 36524 - moved_doe / 146096) / 365
+  moved_doy = moved_doe - (365 * moved_yoe + moved_yoe / 4 - moved_yoe / 100)
+  moved_mp = (5 * moved_doy + 2) / 153
+  moved_month = moved_mp + if(moved_mp < 10, 3, -9)
+  year = if(moved, moved_yoe + moved_era * 400 + (moved_month <= 2), year)
+  month = if(moved, moved_month, month)
+  day = if(moved, moved_doy - (153 * moved_mp + 2) / 5 + 1, day)
+  hour = if(moved, moved_minute % 1440 / 60, hour)
+  minute = if(moved, moved_minute % 60, minute)
+  zulu = if(to_offset?, to_utc, zulu)
+  unknown_offset = if(to_offset?, to_unknown, unknown_offset)
+  zone_sign = if(to_offset?, to_sign, zone_sign)
+  zone_hours = if(to_offset?, to_hours, zone_hours)
+  zone_minutes = if(to_offset?, to_minutes, zone_minutes)
   zone_style = timeZoneStyle else 'none'
-  clock_hour = hour else 0
+  cycle = hour12 else 'language'
+  clock_hour = if(day? and not hour?, 0, hour)
   clock_hour12 = (clock_hour + 11) % 12 + 1
   clock_period = clock_hour >= 12
   period_name = periods[clock_period]
@@ -1061,45 +1145,89 @@ message =
   .input {$dateLength :string}
   .input {$timePrecision :string}
   .input {$zone_style :string}
+  .input {$cycle :string}
   .local $h = {$clock_hour12 :number}
   .local $mm = {$clock_minute :number minimumIntegerDigits=2}
   .local $ss = {$seconds :number maximumFractionDigits=0 roundingMode=trunc minimumIntegerDigits=2}
+  .local $HH = {$clock_hour :number minimumIntegerDigits=2}
   .local $m = {$clock_minute :number}
   .local $s = {$seconds :number maximumFractionDigits=0 roundingMode=trunc}
-  .match $dateFields $dateLength $timePrecision $zone_style
-  weekday long hour long {{{:date fields=$dateFields length=$dateLength} at {$h} {$period_name} {:siros:offset width=long}}}
-  weekday long hour short {{{:date fields=$dateFields length=$dateLength} at {$h} {$period_name} {:siros:offset}}}
-  weekday long hour * {{{$weekday_wide} {$h} {$period_name}}}
-  weekday long second long {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
-  weekday long second short {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
-  weekday long second * {{{$weekday_wide} {$h}:{$m}:{$s} {$period_name}}}
-  weekday long * long {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
-  weekday long * short {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm} {$period_name} {:siros:offset}}}
-  weekday long * * {{{$weekday_wide} {$h}:{$m} {$period_name}}}
-  weekday * hour long {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset width=long}}}
-  weekday * hour short {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset}}}
-  weekday * hour * {{{$weekday_abbreviated} {$h} {$period_name}}}
-  weekday * second long {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
-  weekday * second short {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
-  weekday * second * {{{$weekday_abbreviated} {$h}:{$mm}:{$ss} {$period_name}}}
-  weekday * * long {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
-  weekday * * short {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset}}}
-  weekday * * * {{{$weekday_abbreviated} {$h}:{$mm} {$period_name}}}
-  * long hour long {{{:date fields=$dateFields length=$dateLength} at {$h} {$period_name} {:siros:offset width=long}}}
-  * long hour short {{{:date fields=$dateFields length=$dateLength} at {$h} {$period_name} {:siros:offset}}}
-  * long hour * {{{:date fields=$dateFields length=$dateLength} at {$h} {$period_name}}}
-  * long second long {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
-  * long second short {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
-  * long second * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm}:{$ss} {$period_name}}}
-  * long * long {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
-  * long * short {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm} {$period_name} {:siros:offset}}}
-  * long * * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm} {$period_name}}}
-  * * hour long {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset width=long}}}
-  * * hour short {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset}}}
-  * * hour * {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name}}}
-  * * second long {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
-  * * second short {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
-  * * second * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name}}}
-  * * * long {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
-  * * * short {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset}}}
-  * * * * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name}}}
+  .match $dateFields $dateLength $timePrecision $zone_style $cycle
+  weekday long hour long false {{{:date fields=$dateFields length=$dateLength} at {$HH} {:siros:offset width=long}}}
+  weekday long hour long * {{{:date fields=$dateFields length=$dateLength} at {$h} {$period_name} {:siros:offset width=long}}}
+  weekday long hour short false {{{:date fields=$dateFields length=$dateLength} at {$HH} {:siros:offset}}}
+  weekday long hour short * {{{:date fields=$dateFields length=$dateLength} at {$h} {$period_name} {:siros:offset}}}
+  weekday long hour * true {{{:date fields=$dateFields length=$dateLength} at {$h} {$period_name}}}
+  weekday long hour * false {{{:date fields=$dateFields length=$dateLength} at {$HH}}}
+  weekday long hour * * {{{$weekday_wide} {$h} {$period_name}}}
+  weekday long second long false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  weekday long second long * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  weekday long second short false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  weekday long second short * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  weekday long second * true {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm}:{$ss} {$period_name}}}
+  weekday long second * false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm}:{$ss}}}
+  weekday long second * * {{{$weekday_wide} {$h}:{$m}:{$s} {$period_name}}}
+  weekday long * long false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm} {:siros:offset width=long}}}
+  weekday long * long * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  weekday long * short false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm} {:siros:offset}}}
+  weekday long * short * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm} {$period_name} {:siros:offset}}}
+  weekday long * * true {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm} {$period_name}}}
+  weekday long * * false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm}}}
+  weekday long * * * {{{$weekday_wide} {$h}:{$m} {$period_name}}}
+  weekday * hour long false {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset width=long}}}
+  weekday * hour long * {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset width=long}}}
+  weekday * hour short false {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset}}}
+  weekday * hour short * {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset}}}
+  weekday * hour * true {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name}}}
+  weekday * hour * false {{{:date fields=$dateFields length=$dateLength}, {$HH}}}
+  weekday * hour * * {{{$weekday_abbreviated} {$h} {$period_name}}}
+  weekday * second long false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  weekday * second long * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  weekday * second short false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  weekday * second short * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  weekday * second * true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name}}}
+  weekday * second * false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss}}}
+  weekday * second * * {{{$weekday_abbreviated} {$h}:{$mm}:{$ss} {$period_name}}}
+  weekday * * long false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset width=long}}}
+  weekday * * long * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  weekday * * short false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset}}}
+  weekday * * short * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset}}}
+  weekday * * * true {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name}}}
+  weekday * * * false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}}}
+  weekday * * * * {{{$weekday_abbreviated} {$h}:{$mm} {$period_name}}}
+  * long hour long false {{{:date fields=$dateFields length=$dateLength} at {$HH} {:siros:offset width=long}}}
+  * long hour long * {{{:date fields=$dateFields length=$dateLength} at {$h} {$period_name} {:siros:offset width=long}}}
+  * long hour short false {{{:date fields=$dateFields length=$dateLength} at {$HH} {:siros:offset}}}
+  * long hour short * {{{:date fields=$dateFields length=$dateLength} at {$h} {$period_name} {:siros:offset}}}
+  * long hour * false {{{:date fields=$dateFields length=$dateLength} at {$HH}}}
+  * long hour * * {{{:date fields=$dateFields length=$dateLength} at {$h} {$period_name}}}
+  * long second long false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  * long second long * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  * long second short false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  * long second short * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  * long second * false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm}:{$ss}}}
+  * long second * * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm}:{$ss} {$period_name}}}
+  * long * long false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm} {:siros:offset width=long}}}
+  * long * long * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  * long * short false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm} {:siros:offset}}}
+  * long * short * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm} {$period_name} {:siros:offset}}}
+  * long * * false {{{:date fields=$dateFields length=$dateLength} at {$HH}:{$mm}}}
+  * long * * * {{{:date fields=$dateFields length=$dateLength} at {$h}:{$mm} {$period_name}}}
+  * * hour long false {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset width=long}}}
+  * * hour long * {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset width=long}}}
+  * * hour short false {{{:date fields=$dateFields length=$dateLength}, {$HH} {:siros:offset}}}
+  * * hour short * {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name} {:siros:offset}}}
+  * * hour * false {{{:date fields=$dateFields length=$dateLength}, {$HH}}}
+  * * hour * * {{{:date fields=$dateFields length=$dateLength}, {$h} {$period_name}}}
+  * * second long false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
+  * * second long * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  * * second short false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss} {:siros:offset}}}
+  * * second short * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  * * second * false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}:{$ss}}}
+  * * second * * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm}:{$ss} {$period_name}}}
+  * * * long false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset width=long}}}
+  * * * long * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  * * * short false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm} {:siros:offset}}}
+  * * * short * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name} {:siros:offset}}}
+  * * * * false {{{:date fields=$dateFields length=$dateLength}, {$HH}:{$mm}}}
+  * * * * * {{{:date fields=$dateFields length=$dateLength}, {$h}:{$mm} {$period_name}}}

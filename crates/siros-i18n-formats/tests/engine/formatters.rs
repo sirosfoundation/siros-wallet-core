@@ -1,8 +1,10 @@
 //! A value a schema read takes its schema's default format where the wording names no function
 //! and any format whose fields it has; any other argument is its text, which `:string` writes
 //! and the called function reads; a call on another call's value formats that value by the
-//! outer function with the options the value carries, the outer call's own over them. The
-//! expected texts are CLDR 49's English.
+//! outer function with the options the value carries that the outer function inherits, the outer
+//! call's own over them: every `:currency` option, and the date and time override options
+//! `timeZone` and `hour12` (spec/functions/number.md, spec/functions/datetime.md). The expected
+//! texts are CLDR 49's English.
 
 use siros_i18n::{Bidi, Context, ResolveError};
 
@@ -19,7 +21,12 @@ input = .input {$d} {{{$d}}}
 text = {$t :date length=short}
 literal = {|2026-11-13| :date length=long}
 part = {$both :date fields=year-month-day-weekday length=long}
-both = {$both}";
+both = {$both}
+length = .local $d = {|2006-01-02| :date length=long} {{{$d :date}}}
+style = .local $t = {|2006-01-02T15:04:06Z| :datetime timeZoneStyle=long} {{{$t :time}}}
+zone = .local $t = {|2006-01-02T15:04:06Z| :datetime timeZone=|+01:00|} {{{$t :time}}}
+cycle = .local $t = {|13:30| :time hour12=false} {{{$t :time precision=second}}}
+sign = .local $n = {5 :currency currency=USD trailingZeroDisplay=stripIfInteger} {{{$n :currency currencySign=accounting}}}";
 
 fn resolve(context: &Context, id: &'static str, n: u32) -> Result<String, ResolveError> {
     let given = Given::new(id)
@@ -49,6 +56,11 @@ fn a_value_takes_its_schemas_formats_and_any_other_argument_is_its_text() {
         ("literal", 0, "November 13, 2026"),
         ("part", 0, "Friday, November 13, 2026"),
         ("both", 0, "Nov 13, 2026, 9:05\u{202f}AM"),
+        ("length", 0, "Jan 2, 2006"),
+        ("style", 0, "3:04\u{202f}PM"),
+        ("zone", 0, "4:04\u{202f}PM"),
+        ("cycle", 0, "13:30:00"),
+        ("sign", 0, "$5"),
     ];
     for (id, n, text) in resolved {
         assert_eq!(

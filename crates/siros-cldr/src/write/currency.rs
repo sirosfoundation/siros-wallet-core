@@ -486,12 +486,22 @@ impl Currencies {
         let categories = numbers.categories();
         let mut options = vec![&DISPLAY, &SIGN];
         options.extend(&NUMERIC);
+        // `:currency` takes each option of its operand's value (spec/functions/number.md,
+        // "`:currency` Options").
+        let mut inherited: Vec<&str> = options.iter().map(|choice| choice.name).collect();
+        inherited.extend(SETTINGS.iter().filter_map(|(key, _)| {
+            key.strip_prefix("optional.")
+                .or_else(|| key.strip_prefix("field."))
+        }));
+        let inherits = inherited.join(" ");
+        let mut settings = SETTINGS.to_vec();
+        settings.push(("inherits", &inherits));
         let format = Format {
             name: "currency",
             of: "amount",
-            default: true,
+            default: Some("amount"),
             options: &options,
-            settings: &SETTINGS,
+            settings: &settings,
             declarations: self.declarations(&categories),
         };
         let selectors = [

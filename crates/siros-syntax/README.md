@@ -97,8 +97,11 @@ comparison gives 1 or 0 and compares numbers of any length exactly. Arithmetic i
 number's count of fraction digits, and `key(table, text)` is the one key of the table that writes
 `text` in either case of its ASCII letters.
 
-[`Schemas::rules`] and [`Schemas::conditions`] load `let` lines and `name: expression` lines
-over a caller's own fields: siros-i18n's formats and plural rules are such lines.
+[`Schemas::rules`] loads `let` lines over a schema's fields and a caller's own, and
+[`Schemas::conditions`] `name: expression` lines: siros-i18n's formats and plural rules are such
+lines. A `let` line that names a field the schema reads replaces it; such lines stand in one
+block, and the schema's own `let` fields are computed again after it. [`Rules::checked`] adds
+`check` lines, and [`Rules::derive`] computes the fields, a failed check giving [`Refused`].
 
 ## The ISO schemas
 
@@ -111,13 +114,14 @@ over a caller's own fields: siros-i18n's formats and plural rules are such lines
 | `currency_code` | `eur`, `EUR` | `code` as written, `currency` as List One writes it |
 | `amount` | `42.50 EUR` | `number`, `currency` |
 | `date` | `2026-09-02` | `year`, `month`, `day`, `weekday` (1 for Monday), `era`, `era_year` |
-| `seconds_clock` | `12:30:15.5` | `hour`, `minute`, `second`, `hour12`, `hour11`, `hour24`, `period` |
+| `seconds_clock` | `12:30:15.5` | `hour`, `minute`, `second`, `h12` (1 to 12), `h11` (0 to 11), `h24` (1 to 24), `period` |
 | `clock` | `12:30`, `12:30:15.5` | those of `seconds_clock` |
 | `time` | `12:30`, `12:30:15.5` | those of `clock` |
 | `offset` | `Z`, `+05:30`, `-00:00` | `offset` (minutes east), `utc_offset`, `offset_sign`, `offset_hours`, `offset_minutes`, `unknown_offset` |
 | `rfc3339_offset` | `z`, `Z`, `+05:30` | those of `offset` |
 | `offset_time` | `12:30`, `12:30:15.5+02:00`, `12:30:15z` | those of `time` and `offset` |
 | `date_time` | `2026-09-02T12:30`, `2026-09-02T12:30:15.5Z`, `2026-09-02t12:30:00z` | those of `date`, `time` and `offset`, `utc_minute` |
+| `time_zone` | `input`, `UTC`, `+05:30`, `-00:00` | `to_input`; `to_utc`, `to_unknown`, `to_sign`, `to_hours`, `to_minutes`, `to_offset` (minutes east) |
 
 `-00:00` places an instant in UTC and leaves its local offset unknown (RFC 3339 §4.3): it gives
 `unknown_offset` and `utc_offset` 0, and no `offset`. RFC 3339's lowercase `t` and `z` (§5.6) stand

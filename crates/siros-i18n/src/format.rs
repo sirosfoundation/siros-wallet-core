@@ -76,7 +76,7 @@ impl Formatters {
         self.formats
             .iter()
             .enumerate()
-            .find(|(_, format)| format.default && *format.of == *of)
+            .find(|(_, format)| format.defaults.iter().any(|schema| **schema == *of))
     }
 
     /// Loads `settings` into the formatter that reads `section`; `false` for a section no

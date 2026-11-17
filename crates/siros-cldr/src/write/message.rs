@@ -135,6 +135,9 @@ struct Declaration {
     kind: Kind,
     /// The declared variables its definition names.
     needs: Vec<String>,
+    /// Whether the format declares it whether or not a pattern names it: a `let` field that
+    /// replaces a field of the value.
+    kept: bool,
 }
 
 /// The variables a format may declare, each definition after those it names.
@@ -144,12 +147,13 @@ pub(super) struct Declarations {
 }
 
 impl Declarations {
-    fn define(&mut self, name: &str, kind: Kind, needs: &[&str]) {
+    fn define(&mut self, name: &str, kind: Kind, needs: &[&str], kept: bool) {
         if self.list.iter().all(|held| held.name != name) {
             self.list.push(Declaration {
                 name: name.to_owned(),
                 kind,
                 needs: needs.iter().map(|need| (*need).to_owned()).collect(),
+                kept,
             });
         }
     }
@@ -157,16 +161,25 @@ impl Declarations {
     /// The `let` field `name = expression`, naming the declared variables `needs`. A name
     /// declared before keeps its definition: a name stands for one definition.
     pub(super) fn field(&mut self, name: &str, expression: &str, needs: &[&str]) {
-        self.define(name, Kind::Let(expression.to_owned()), needs);
+        self.define(name, Kind::Let(expression.to_owned()), needs, false);
+    }
+
+    /// The `let` field `name = expression` that replaces the value's field `name`, naming the
+    /// declared variables `needs`: the format declares it whether or not a pattern names it.
+    pub(super) fn replace(&mut self, name: &str, expression: &str, needs: &[&str]) {
+        self.define(name, Kind::Let(expression.to_owned()), needs, true);
     }
 
     /// The local `.local $name = {expression}`, naming the declared variables `needs`.
     pub(super) fn local(&mut self, name: &str, expression: &str, needs: &[&str]) {
-        self.define(name, Kind::Local(expression.to_owned()), needs);
+        self.define(name, Kind::Local(expression.to_owned()), needs, false);
     }
 
-    /// The declarations `used` names, and those their definitions name, in definition order.
+    /// The declarations `used` names, those kept, and those their definitions name, in
+    /// definition order.
     fn reached(&self, mut used: FxHashSet<String>) -> Vec<&Declaration> {
+        let kept = self.list.iter().filter(|declaration| declaration.kept);
+        used.extend(kept.map(|declaration| declaration.name.clone()));
         let mut grown = true;
         while grown {
             grown = false;
@@ -234,7 +247,8 @@ pub(super) struct Choice {
 pub(super) struct Format<'a> {
     pub(super) name: &'static str,
     pub(super) of: &'static str,
-    pub(super) default: bool,
+    /// The schema whose values take the format where the wording names no function.
+    pub(super) default: Option<&'static str>,
     pub(super) options: &'a [&'a Choice],
     /// Further settings, each key and value, written after the options.
     pub(super) settings: &'a [(&'a str, &'a str)],
@@ -415,8 +429,8 @@ impl Format<'_> {
         // A section head writes the `:` of a namespaced name escaped.
         out.section(&format!("formats.{}", self.name.replace(':', "\\:")));
         out.setting("of", self.of)?;
-        if self.default {
-            out.setting("default", "yes")?;
+        if let Some(schema) = self.default {
+            out.setting("default", schema)?;
         }
         for choice in self.options {
             let mut values = vec![choice.default];

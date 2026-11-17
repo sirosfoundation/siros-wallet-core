@@ -6,7 +6,7 @@
 //!   and the plural rules as conditions over the operands `i v w f t e`, which
 //!   siros-i18n-formats' `Numbers` reads;
 //! - `[tables]`: currency digits, symbols and names, and the calendar's month, weekday, period
-//!   and era names;
+//!   and era names, with the flexible day period of each hour where a pattern writes one;
 //! - `[formats.currency]`, `[formats.date]`, `[formats.siros\:offset]`, `[formats.time]` and
 //!   `[formats.datetime]`: each an MF2 message over a value's fields. Its variants write CLDR's
 //!   patterns, chosen as ICU4X's data generator chooses them.
@@ -17,15 +17,24 @@
 //! `medium`, `short`); `:time` takes `precision` (`hour`, `minute`, `second`) and
 //! `timeZoneStyle` (`long`, `short`), which joins the offset and has no default; `:datetime`
 //! takes `dateFields`, `dateLength`, `timePrecision` and `timeZoneStyle`. A call sets each by a
-//! literal. `:date` and `:time` take a date and time too. `:datetime` takes a date at
-//! 00:00:00. A `timeZoneStyle` on a value without an offset gives Bad Operand.
+//! literal. `:date` and `:time` take a date and time too. `:time` and `:datetime` take a date
+//! at 00:00:00. A `timeZoneStyle` on a value without an offset gives Bad Operand.
+//!
+//! The override options take a literal or a variable, and a call on another call's value
+//! inherits them. `hour12` (`true`, `false`) of `:time` and `:datetime` writes the 12-hour or
+//! the 23-hour clock, as ICU4X writes the hour cycles `h12` and `h23`. `timeZone` of each
+//! format takes `UTC`, `±hh:mm` and `input`: a value with an offset converts to the zone, a
+//! value without one takes it, and `input` keeps the value's offset. `input` on a value without
+//! an offset gives Bad Operand. A named IANA zone gives Bad Option.
 //!
 //! A wallet's author loads the output as the language's formats module, or copies and edits it.
 //! The context checks it as it loads.
 //!
 //! Usage: `siros-cldr <cldr-json directory> <language>`. The directory holds `cldr-core`,
 //! `cldr-numbers-full`, `cldr-dates-full` (with the language's `ca-gregorian.json`,
-//! `ca-generic.json` and `timeZoneNames.json`), `cldr-misc-full` and `cldr-units-full`. The
+//! `ca-generic.json` and `timeZoneNames.json`), `cldr-misc-full` and `cldr-units-full`;
+//! `cldr-core/supplemental` holds `currencyData.json`, `dayPeriods.json`,
+//! `numberingSystems.json`, `ordinals.json` and `plurals.json`. The
 //! module goes to standard output. siros-i18n-formats' test fixtures
 //! `crates/siros-i18n-formats/tests/cldr/<language>.mf2` are its output for en, de, es, fr
 //! and he.

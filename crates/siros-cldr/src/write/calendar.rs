@@ -31,6 +31,14 @@
 //!   `datetime/names.rs`). The weekday and a time without an offset take one pattern, the field
 //!   set `ET` of the Gregorian `availableFormats` (`try_new_overlap_with_skeleton`). A date
 //!   without a time takes 00:00:00 (spec/functions/datetime.md, "Date and Time Operands").
+//! - `hour12` requests the skeleton hour `h` (`true`) or `H` (`false`), and sets every hour of
+//!   the chosen pattern to that symbol (icu_datetime 2.4.0's `naively_apply_hour_cycle`); a date
+//!   and time under `hour12` joins the weekday and the time with `dateTimeFormats-atTime`. A
+//!   flexible day period `B` writes the language's `dayPeriodRuleSet` name of the hour where a
+//!   pattern writes one, and the period elsewhere (`needs_flexible_day_periods`).
+//! - `timeZone` moves a value with an offset to `UTC` or `±hh:mm` by the civil-day arithmetic
+//!   of Hinnant's `days_from_civil` and `civil_from_days`, and gives a value without one the
+//!   zone; `input` on a value without an offset gives Bad Operand.
 
 use crate::cldr::{Cldr, CldrError, File};
 use crate::skeleton::{self, Chosen, Entry, Field, Glue, Item, Joint, Skeleton, Symbol};
@@ -307,58 +315,217 @@ impl<T> ByFields<T> {
     }
 }
 
-/// The fields a time pattern's variables read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Clock {
-    /// The value's own.
-    Value,
-    /// `let` fields that take 00:00:00 where the value has no time.
-    Midnight,
-}
-
-impl Clock {
-    /// The field the variable of a time field reads, declared; `None` for a field of the date.
-    fn source(self, symbol: Symbol, declared: &mut Declarations) -> Option<&'static str> {
-        if symbol == Symbol::Second {
+/// The `let` field a time field's variable reads, declared: the value's clock, 00:00:00 for a
+/// date without a time (spec/functions/datetime.md, "Date and Time Operands"), and absent for a
+/// value with neither; `None` for a field of the date.
+fn clock(symbol: Symbol, declared: &mut Declarations) -> Option<&'static str> {
+    const HOUR: &str = "if(day? and not hour?, 0, hour)";
+    let (name, expression) = match symbol {
+        Symbol::Second => {
             declared.field("seconds", "second else 0", &[]);
             return Some("seconds");
         }
-        if self == Self::Value {
-            return match symbol {
-                Symbol::Hour23 => Some("hour"),
-                Symbol::Hour12 => Some("hour12"),
-                Symbol::Hour11 => Some("hour11"),
-                Symbol::Minute => Some("minute"),
-                Symbol::AmPm => Some("period"),
-                _ => None,
-            };
+        Symbol::Minute => {
+            declared.field("clock_minute", "minute else 0", &[]);
+            return Some("clock_minute");
         }
-        let (name, expression) = match symbol {
-            Symbol::Minute => {
-                declared.field("clock_minute", "minute else 0", &[]);
-                return Some("clock_minute");
-            }
-            Symbol::Hour23 => {
-                declared.field("clock_hour", "hour else 0", &[]);
-                return Some("clock_hour");
-            }
-            Symbol::Hour12 => ("clock_hour12", "(clock_hour + 11) % 12 + 1"),
-            Symbol::Hour11 => ("clock_hour11", "clock_hour % 12"),
-            Symbol::AmPm => ("clock_period", "clock_hour >= 12"),
-            _ => return None,
-        };
-        declared.field("clock_hour", "hour else 0", &[]);
-        declared.field(name, expression, &["clock_hour"]);
-        Some(name)
+        Symbol::Hour23 => {
+            declared.field("clock_hour", HOUR, &[]);
+            return Some("clock_hour");
+        }
+        Symbol::Hour12 => ("clock_hour12", "(clock_hour + 11) % 12 + 1"),
+        Symbol::Hour11 => ("clock_hour11", "clock_hour % 12"),
+        Symbol::AmPm => ("clock_period", "clock_hour >= 12"),
+        _ => return None,
+    };
+    declared.field("clock_hour", HOUR, &[]);
+    declared.field(name, expression, &["clock_hour"]);
+    Some(name)
+}
+
+/// A value of the `let` field `cycle`: MF2's `hour12` (spec/functions/datetime.md, "Date and
+/// Time Override Options"), the language's hour cycle without one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cycle {
+    Language,
+    /// `hour12=true`: ICU4X's `h12`, hours 1 to 12.
+    Twelve,
+    /// `hour12=false`: ICU4X's `h23`, hours 0 to 23.
+    TwentyThree,
+}
+
+impl Cycle {
+    fn named(text: &str) -> Result<Self, CldrError> {
+        Ok(match text {
+            "language" => Self::Language,
+            "true" => Self::Twelve,
+            "false" => Self::TwentyThree,
+            other => return Err(undefined(other)),
+        })
+    }
+
+    /// The hour symbol it gives each hour field; `None` for the language's own.
+    const fn hour(self) -> Option<Symbol> {
+        match self {
+            Self::Language => None,
+            Self::Twelve => Some(Symbol::Hour12),
+            Self::TwentyThree => Some(Symbol::Hour23),
+        }
     }
 }
 
-/// What a pattern's variables read: the clock's fields, and which stand-alone weekday names
-/// differ from the format names.
+/// The `let` field that names a call's `hour12`, `language` without one.
+fn cycle(declared: &mut Declarations) -> Selector {
+    declared.field("cycle", "hour12 else 'language'", &[]);
+    Selector::field("cycle", "language", &["true", "false"])
+}
+
+/// Each hour field of `chosen` written with `hour`: ICU4X's patterns of an explicit hour cycle
+/// (`naively_apply_hour_cycle` in `provider/pattern/hour_cycle.rs`, and `iter_items` in
+/// `raw/neo.rs`, which gives each hour field the preferences' cycle).
+fn cycled(mut chosen: Chosen, hour: Option<Symbol>) -> Chosen {
+    if let Some(hour) = hour {
+        for item in &mut chosen.items {
+            if let Item::Field(field) = item
+                && matches!(
+                    field.symbol,
+                    Symbol::Hour11 | Symbol::Hour12 | Symbol::Hour23
+                )
+            {
+                field.symbol = hour;
+            }
+        }
+    }
+    chosen
+}
+
+/// The `let` fields of MF2's `timeZone` (spec/functions/datetime.md, "Date and Time Override
+/// Options"), declared first: a value with an offset moves to the option's offset, its date with
+/// it where `dated`; a value without one takes the option's offset as its own. The days count
+/// from 0000-03-01 (Hinnant's `days_from_civil` and `civil_from_days`, floored).
+fn zoned(dated: bool, declared: &mut Declarations) {
+    declared.field("moved", "to_offset? and utc_offset?", &[]);
+    declared.field(
+        "moved_minute",
+        "hour * 60 + minute - utc_offset + to_offset",
+        &[],
+    );
+    if dated {
+        let civil: [(&str, &str, &[&str]); 11] = [
+            ("civil_year", "year - (month <= 2)", &[]),
+            ("civil_era", "civil_year / 400", &["civil_year"]),
+            (
+                "civil_yoe",
+                "civil_year - civil_era * 400",
+                &["civil_year", "civil_era"],
+            ),
+            (
+                "civil_doy",
+                "(153 * (month + if(month > 2, -3, 9)) + 2) / 5 + day - 1",
+                &[],
+            ),
+            (
+                "moved_days",
+                "civil_era * 146097 + civil_yoe * 365 + civil_yoe / 4 - civil_yoe / 100 + civil_doy + moved_minute / 1440",
+                &["civil_era", "civil_yoe", "civil_doy", "moved_minute"],
+            ),
+            ("moved_era", "moved_days / 146097", &["moved_days"]),
+            (
+                "moved_doe",
+                "moved_days - moved_era * 146097",
+                &["moved_days", "moved_era"],
+            ),
+            (
+                "moved_yoe",
+                "(moved_doe - moved_doe / 1460 + moved_doe / 36524 - moved_doe / 146096) / 365",
+                &["moved_doe"],
+            ),
+            (
+                "moved_doy",
+                "moved_doe - (365 * moved_yoe + moved_yoe / 4 - moved_yoe / 100)",
+                &["moved_doe", "moved_yoe"],
+            ),
+            ("moved_mp", "(5 * moved_doy + 2) / 153", &["moved_doy"]),
+            (
+                "moved_month",
+                "moved_mp + if(moved_mp < 10, 3, -9)",
+                &["moved_mp"],
+            ),
+        ];
+        for (name, expression, needs) in civil {
+            declared.field(name, expression, needs);
+        }
+        declared.replace(
+            "year",
+            "if(moved, moved_yoe + moved_era * 400 + (moved_month <= 2), year)",
+            &["moved", "moved_yoe", "moved_era", "moved_month"],
+        );
+        declared.replace(
+            "month",
+            "if(moved, moved_month, month)",
+            &["moved", "moved_month"],
+        );
+        declared.replace(
+            "day",
+            "if(moved, moved_doy - (153 * moved_mp + 2) / 5 + 1, day)",
+            &["moved", "moved_doy", "moved_mp"],
+        );
+    }
+    let moved = ["moved", "moved_minute"];
+    declared.replace("hour", "if(moved, moved_minute % 1440 / 60, hour)", &moved);
+    declared.replace("minute", "if(moved, moved_minute % 60, minute)", &moved);
+    for (field, given) in [
+        ("zulu", "to_utc"),
+        ("unknown_offset", "to_unknown"),
+        ("zone_sign", "to_sign"),
+        ("zone_hours", "to_hours"),
+        ("zone_minutes", "to_minutes"),
+    ] {
+        declared.replace(field, &format!("if(to_offset?, {given}, {field})"), &[]);
+    }
+}
+
+/// A value for each hour cycle.
+struct Cycles<T> {
+    language: T,
+    twelve: T,
+    twenty_three: T,
+}
+
+impl<T> Cycles<T> {
+    fn try_new(mut of: impl FnMut(Cycle) -> Result<T, CldrError>) -> Result<Self, CldrError> {
+        Ok(Self {
+            language: of(Cycle::Language)?,
+            twelve: of(Cycle::Twelve)?,
+            twenty_three: of(Cycle::TwentyThree)?,
+        })
+    }
+
+    const fn of(&self, cycle: Cycle) -> &T {
+        match cycle {
+            Cycle::Language => &self.language,
+            Cycle::Twelve => &self.twelve,
+            Cycle::TwentyThree => &self.twenty_three,
+        }
+    }
+}
+
+/// The settings of MF2's `timeZone`: a time zone other than a name, inherited, and Bad Operand
+/// for `input` on a value without an offset.
+const TIME_ZONE: [(&str, &str); 2] = [
+    ("optional.timeZone", "{:time_zone}"),
+    ("check", "to_input: utc_offset?"),
+];
+
+/// The setting of MF2's `hour12`.
+const HOUR12: (&str, &str) = ("optional.hour12", "true false");
+
+/// What a pattern's variables read: which stand-alone weekday names differ from the format
+/// names, and whether the `[tables]` hold flexible day period names.
 #[derive(Debug, Clone, Copy)]
 struct Vars {
-    clock: Clock,
     standalone: StandAlone,
+    flexible: bool,
 }
 
 /// Whether the stand-alone weekday names of each width differ from the format names: the
@@ -551,6 +718,28 @@ impl Doc {
         Err(self.refused(&["timeSkeletons"], "no hour"))
     }
 
+    /// Whether a pattern writes a flexible day period `B`: a `timeFormats` or `timeSkeletons`
+    /// pattern, or an `availableFormats` pattern whose skeleton has none
+    /// (`needs_flexible_day_periods` in icu_provider_source 2.4.0's `datetime/names.rs`).
+    fn flexes(&self) -> Result<bool, CldrError> {
+        for group in ["timeFormats", "timeSkeletons"] {
+            for length in ["full", "long", "medium", "short"] {
+                if self.text(&[group, length])?.contains('B') {
+                    return Ok(true);
+                }
+            }
+        }
+        let at = ["dateTimeFormats", "availableFormats"];
+        for (key, value) in self.object(&at)? {
+            let key_at = joined(&at, &[key.as_str()]);
+            let pattern = value.as_str().ok_or_else(|| self.refused(&key_at, key))?;
+            if pattern.contains('B') && !key.contains('B') {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The `dateTimeFormats-atTime` patterns, `{0}` the time and `{1}` the date.
     fn glue(&self) -> Result<Glue, CldrError> {
         let joints = |length: &str| {
@@ -651,8 +840,19 @@ fn variable(field: Field, vars: Vars, declared: &mut Declarations) -> Option<Pie
             weekday("abbreviated", vars.standalone.abbreviated, declared)
         }
         (Symbol::StandAloneWeekday, 4) => weekday("wide", vars.standalone.wide, declared),
-        (Symbol::AmPm, 1..=3) => {
-            let period = vars.clock.source(Symbol::AmPm, declared)?;
+        // A flexible day period without names is the period (`get_name_for_day_period` in
+        // icu_datetime 2.4.0's `pattern/names.rs`).
+        (Symbol::FlexiblePeriod, 1..=3) if vars.flexible => {
+            let hour = clock(Symbol::Hour23, declared)?;
+            named(
+                "period_flexible",
+                &format!("periods.flexible[{hour}]"),
+                &[hour],
+                declared,
+            )
+        }
+        (Symbol::AmPm | Symbol::FlexiblePeriod, 1..=3) => {
+            let period = clock(Symbol::AmPm, declared)?;
             named(
                 "period_name",
                 &format!("periods[{period}]"),
@@ -661,12 +861,12 @@ fn variable(field: Field, vars: Vars, declared: &mut Declarations) -> Option<Pie
             )
         }
         (Symbol::Second, _) => {
-            let seconds = vars.clock.source(Symbol::Second, declared)?;
+            let seconds = clock(Symbol::Second, declared)?;
             let options = " maximumFractionDigits=0 roundingMode=trunc";
             number(field, seconds, options, declared)?
         }
         (Symbol::Hour12 | Symbol::Hour23 | Symbol::Hour11 | Symbol::Minute, _) => {
-            let source = vars.clock.source(field.symbol, declared)?;
+            let source = clock(field.symbol, declared)?;
             number(field, source, "", declared)?
         }
         _ => return None,
@@ -757,6 +957,8 @@ pub(super) struct Calendar {
     standalone_abbreviated: Vec<String>,
     periods: Vec<String>,
     eras: Vec<String>,
+    /// The flexible day period name of each hour, when a pattern writes one.
+    flexible: Option<Vec<String>>,
     /// The `gmtFormat`'s text before the offset and after it.
     gmt: (String, String),
     /// The text between an offset's hours and its minutes.
@@ -802,11 +1004,65 @@ impl Calendar {
                 &["0", "1"],
             )?,
             eras: names(&["eras", "eraAbbr"], &["0", "1"], &["0", "1"])?,
+            // The generic calendar stands for the calendars ICU4X checks that inherit from it.
+            flexible: if gregorian.flexes()? || generic.flexes()? {
+                Some(Self::flexible(cldr, &gregorian)?)
+            } else {
+                None
+            },
             gmt: Self::gmt(cldr)?,
             separator: Self::separator(cldr)?,
             gregorian,
             generic,
         })
+    }
+
+    /// The abbreviated flexible day period of each hour, `<hour> <name>`
+    /// (`compute_day_periods` in icu_provider_source 2.4.0's `datetime/day_periods.rs`): the
+    /// language's `dayPeriodRuleSet` periods other than `am`, `pm`, `noon` and `midnight`, each
+    /// from its hour to the hour before its end, named in the Gregorian format names.
+    fn flexible(cldr: &Cldr, gregorian: &Doc) -> Result<Vec<String>, CldrError> {
+        let rules = cldr.file("cldr-core/supplemental/dayPeriods.json")?;
+        let at = ["supplemental", "dayPeriodRuleSet", &cldr.language];
+        let names = ["dayPeriods", "format", "abbreviated"];
+        let mut hours: [Option<&str>; 24] = [None; 24];
+        for period in rules.object(&at)?.keys() {
+            if matches!(period.as_str(), "am" | "pm" | "noon" | "midnight") {
+                continue;
+            }
+            let rule_at = joined(&at, &[period.as_str()]);
+            let hour = |key: &str| {
+                let bound = joined(&rule_at, &[key]);
+                let text = rules.text(&bound)?;
+                text.strip_suffix(":00")
+                    .and_then(|hour| hour.parse::<usize>().ok())
+                    .filter(|hour| *hour <= 24)
+                    .ok_or_else(|| rules.form(&bound, text))
+            };
+            let (from, before) = (hour("_from")?, hour("_before")?);
+            let name = gregorian.text(&joined(&names, &[period.as_str()]))?;
+            let mut at_hour = from % 24;
+            loop {
+                let slot = hours
+                    .get_mut(at_hour)
+                    .ok_or_else(|| rules.form(&rule_at, period))?;
+                if slot.replace(name).is_some() {
+                    return Err(rules.form(&rule_at, period));
+                }
+                at_hour = (at_hour + 1) % 24;
+                if at_hour == before % 24 {
+                    break;
+                }
+            }
+        }
+        hours
+            .iter()
+            .enumerate()
+            .map(|(hour, name)| {
+                name.map(|name| format!("{hour} {name}"))
+                    .ok_or_else(|| rules.form(&at, "a gap between the day periods"))
+            })
+            .collect()
     }
 
     /// The `gmtFormat`'s text before its offset and after it.
@@ -861,11 +1117,11 @@ impl Calendar {
         }
     }
 
-    /// What the variables of a pattern over `clock` read.
-    fn vars(&self, clock: Clock) -> Vars {
+    /// What the variables of a pattern read.
+    fn vars(&self) -> Vars {
         Vars {
-            clock,
             standalone: self.standalone(),
+            flexible: self.flexible.is_some(),
         }
     }
 
@@ -882,6 +1138,9 @@ impl Calendar {
             out.lines("days.standalone.abbreviated", &self.standalone_abbreviated)?;
         }
         out.lines("periods", &self.periods)?;
+        if let Some(flexible) = &self.flexible {
+            out.lines("periods.flexible", flexible)?;
+        }
         out.lines("eras", &self.eras)
     }
 
@@ -984,7 +1243,7 @@ impl Calendar {
         declared: &mut Declarations,
     ) -> Result<Years, CldrError> {
         let at = ["dateSkeletons", length.key()];
-        let vars = self.vars(Clock::Value);
+        let vars = self.vars();
         let Requested {
             era,
             year,
@@ -1025,25 +1284,27 @@ impl Calendar {
         })
     }
 
-    /// The time at each precision over `clock`, from the generic calendar's `availableFormats`,
-    /// the names each kind loads kept to the best match's.
+    /// The time at each precision in the hour cycle `cycle`, from the generic calendar's
+    /// `availableFormats`, the names each kind loads kept to the best match's. An explicit
+    /// cycle requests its hour (`gen_time_components` with the `h` or `h0` attribute).
     fn times(
         &self,
-        clock: Clock,
+        cycle: Cycle,
         declared: &mut Declarations,
     ) -> Result<Precisions<Pattern>, CldrError> {
         let field = |symbol| Field { symbol, width: 1 };
         let (hour, minute, second) = (
-            field(self.time_hour),
+            field(cycle.hour().unwrap_or(self.time_hour)),
             field(Symbol::Minute),
             field(Symbol::Second),
         );
-        let mut hours = skeleton::choose(&self.times, &[hour]);
-        let mut minutes = skeleton::choose(&self.times, &[hour, minute]);
-        let mut seconds = skeleton::choose(&self.times, &[hour, minute, second]);
+        let choose = |fields: &[Field]| cycled(skeleton::choose(&self.times, fields), cycle.hour());
+        let mut hours = choose(&[hour]);
+        let mut minutes = choose(&[hour, minute]);
+        let mut seconds = choose(&[hour, minute, second]);
         skeleton::consistent(&mut [&mut hours, &mut minutes, &mut seconds]);
         let at = ["dateTimeFormats", "availableFormats"];
-        let vars = self.vars(clock);
+        let vars = self.vars();
         Ok(Precisions {
             hour: self.generic.variant(&hours, &at, vars, declared)?,
             minute: self.generic.variant(&minutes, &at, vars, declared)?,
@@ -1051,12 +1312,11 @@ impl Calendar {
         })
     }
 
-    /// The weekday at `length` with the time at each precision, over `clock`: the field set
-    /// `ET`, from the Gregorian `availableFormats` (`gen_date_components` with `j`).
+    /// The weekday at `length` with the time at each precision: the field set `ET`, from the
+    /// Gregorian `availableFormats` (`gen_date_components` with `j`).
     fn overlap(
         &self,
         length: Length,
-        clock: Clock,
         declared: &mut Declarations,
     ) -> Result<Precisions<Pattern>, CldrError> {
         let field = |symbol, width| Field { symbol, width };
@@ -1072,7 +1332,7 @@ impl Calendar {
         let mut seconds = choose(&[weekday, hour, minute, second]);
         skeleton::consistent(&mut [&mut hours, &mut minutes, &mut seconds]);
         let at = ["dateTimeFormats", "availableFormats"];
-        let vars = self.vars(clock);
+        let vars = self.vars();
         Ok(Precisions {
             hour: self.gregorian.variant(&hours, &at, vars, declared)?,
             minute: self.gregorian.variant(&minutes, &at, vars, declared)?,
@@ -1089,6 +1349,7 @@ impl Calendar {
     /// The section `[formats.date]`: `years` names the pattern a year takes.
     fn date_format(&self, out: &mut Out) -> Result<(), CldrError> {
         let mut declared = Declarations::default();
+        zoned(true, &mut declared);
         declared.field(
             "years",
             "if(year < 1000, 'era', if(year >= 1950 and year < 2050, 'two', 'full'))",
@@ -1097,12 +1358,19 @@ impl Calendar {
         let dates = ByFields::try_new(|fields| {
             Lengths::try_new(|length| self.date(fields, length, &mut declared))
         })?;
+        let [time_zone, check] = TIME_ZONE;
         let format = Format {
             name: "date",
-            of: "date",
-            default: true,
+            of: "date_time",
+            default: Some("date"),
             options: &[&FIELDS, &LENGTH],
-            settings: &[("reads", "date_time"), ("literal", "fields length")],
+            settings: &[
+                ("reads", "date"),
+                time_zone,
+                ("literal", "fields length"),
+                ("inherits", "timeZone"),
+                check,
+            ],
             declarations: declared,
         };
         let selectors = [
@@ -1128,7 +1396,7 @@ impl Calendar {
         let format = Format {
             name: "siros:offset",
             of: "offset",
-            default: false,
+            default: None,
             options: &[&WIDTH],
             settings: &[],
             declarations: declared,
@@ -1170,24 +1438,34 @@ impl Calendar {
     /// The section `[formats.time]`.
     fn time_format(&self, out: &mut Out) -> Result<(), CldrError> {
         let mut declared = Declarations::default();
+        zoned(false, &mut declared);
         let zone = zone_style(&mut declared);
-        let times = self.times(Clock::Value, &mut declared)?;
+        let cycle = cycle(&mut declared);
+        let times = Cycles::try_new(|cycle| self.times(cycle, &mut declared))?;
         let append = self.parts(&["dateTimeFormats", "appendItems", "Timezone"])?;
+        let [time_zone, check] = TIME_ZONE;
         let format = Format {
             name: "time",
-            of: "offset_time",
-            default: true,
+            // A date's fields tell a date from a value with no time.
+            of: "date_time",
+            default: Some("offset_time"),
             options: &[&PRECISION],
             settings: &[
-                ("reads", "date_time"),
+                ("reads", "offset_time date"),
                 ZONE_STYLE,
+                time_zone,
+                HOUR12,
                 ("literal", "precision timeZoneStyle"),
+                ("inherits", "timeZone hour12"),
+                check,
             ],
             declarations: declared,
         };
-        let selectors = [Selector::option(&PRECISION), zone];
-        format.write(out, selectors, &|[precision, zone]| {
-            let time = times.of(Precision::named(precision)?);
+        let selectors = [Selector::option(&PRECISION), zone, cycle];
+        format.write(out, selectors, &|[precision, zone, cycle]| {
+            let time = times
+                .of(Cycle::named(cycle)?)
+                .of(Precision::named(precision)?);
             Ok(Self::zoned(&append, time, Zone::named(zone)?))
         })
     }
@@ -1197,23 +1475,29 @@ impl Calendar {
     /// weekday and a time without one.
     fn datetime_format(&self, out: &mut Out) -> Result<(), CldrError> {
         let mut declared = Declarations::default();
+        zoned(true, &mut declared);
         let zone = zone_style(&mut declared);
-        let times = self.times(Clock::Midnight, &mut declared)?;
-        let overlaps =
-            Lengths::try_new(|length| self.overlap(length, Clock::Midnight, &mut declared))?;
+        let cycle = cycle(&mut declared);
+        let times = Cycles::try_new(|cycle| self.times(cycle, &mut declared))?;
+        let overlaps = Lengths::try_new(|length| self.overlap(length, &mut declared))?;
         let append = self.parts(&["dateTimeFormats", "appendItems", "Timezone"])?;
+        let [time_zone, check] = TIME_ZONE;
         let format = Format {
             name: "datetime",
             of: "date_time",
-            default: true,
+            default: Some("date_time"),
             options: &[&DATE_FIELDS, &DATE_LENGTH, &TIME_PRECISION],
             settings: &[
                 ("reads", "date"),
                 ZONE_STYLE,
+                time_zone,
+                HOUR12,
                 (
                     "literal",
                     "dateFields dateLength timePrecision timeZoneStyle",
                 ),
+                ("inherits", "timeZone hour12"),
+                check,
             ],
             declarations: declared,
         };
@@ -1222,15 +1506,25 @@ impl Calendar {
             Selector::option(&DATE_LENGTH),
             Selector::option(&TIME_PRECISION),
             zone,
+            cycle,
         ];
         let date = Piece::Call("date fields=$dateFields length=$dateLength".to_owned());
-        format.write(out, selectors, &|[fields, length, precision, zone]| {
+        format.write(out, selectors, &|[
+            fields,
+            length,
+            precision,
+            zone,
+            cycle,
+        ]| {
             let (fields, length) = (DateFields::named(fields)?, Length::named(length)?);
             let (precision, zone) = (Precision::named(precision)?, Zone::named(zone)?);
-            if fields == DateFields::Weekday && zone == Zone::None {
+            let cycle = Cycle::named(cycle)?;
+            // ICU4X loads the overlap pattern only without an explicit hour cycle
+            // (`try_new_with_skeleton` in `raw/neo.rs`).
+            if fields == DateFields::Weekday && zone == Zone::None && cycle == Cycle::Language {
                 return Ok(overlaps.of(length).of(precision).clone());
             }
-            let time = Self::zoned(&append, times.of(precision), zone);
+            let time = Self::zoned(&append, times.of(cycle).of(precision), zone);
             let glue = match length {
                 Length::Long => &self.glue.long,
                 Length::Medium => &self.glue.medium,

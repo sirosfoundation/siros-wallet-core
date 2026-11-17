@@ -100,6 +100,15 @@ pub struct Malformed {
     pub at: usize,
 }
 
+/// A value whose fields [`Rules::derive`] computed, refused by the rules' check of `field`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error, Explain)]
+#[error("the check of {field} refuses the value")]
+#[explain(id = "refused")]
+pub struct Refused {
+    /// The field.
+    pub field: String,
+}
+
 /// A text a schema read: the schema's name and the text. Only [`Schema::value`] makes one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Value {
@@ -241,11 +250,28 @@ pub struct Schema<'s> {
     loaded: &'s Loaded,
 }
 
-/// Fields computed from others: `field = expression` lines over a list of known fields, each
-/// line's field known to the lines after it.
+/// Fields computed from a value's fields and further known fields: `field = expression` lines,
+/// each line's field known to the lines after it, then `field: expression` checks.
+///
+/// A line that names a field the value's schema reads replaces it. Such lines stand together;
+/// after them the schema computes its own fields again.
 #[derive(Debug, Clone)]
 pub struct Rules {
-    lets: Vec<(Box<str>, Expr)>,
+    /// The names of the slots: the schema's fields, the known fields, the added fields.
+    names: Vec<Box<str>>,
+    lets: Vec<(Target, Expr)>,
+    /// The schema's lets, when lines replace fields.
+    again: Vec<(u16, Expr)>,
+    checks: Vec<(u16, Expr)>,
+}
+
+/// The field a rule gives.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    /// A field after the others.
+    Added,
+    /// A field the schema reads, in its slot.
+    Replaced(u16),
 }
 
 /// Named conditions: `name: expression` lines over a list of known fields.
@@ -345,38 +371,76 @@ impl Schemas {
         })
     }
 
-    /// The rules of `text`'s lines, over the fields `known` names by slot. Each rule's field
-    /// takes the slot after the last.
+    /// The rules of the `let` lines `text` over a value of the schema `schema`, its fields by
+    /// slot, then the fields `known` names. Each rule's field takes the slot after the last, and a
+    /// rule that names a field the schema reads replaces it.
     ///
     /// # Errors
     ///
-    /// [`SchemaError::Syntax`] for a line that is no `field = expression`,
-    /// [`SchemaError::Unknown`] for a field or a table not defined before, and
-    /// [`SchemaError::Repeated`] for a field given twice. Each names `of`.
-    pub fn rules(&self, of: &str, known: &[&str], text: &str) -> Result<Rules, SchemaError> {
-        let mut lets: Vec<(Box<str>, Expr)> = Vec::new();
+    /// [`SchemaError::Syntax`] for a line that is no `field = expression`, and for a rule that
+    /// replaces a field apart from the others that do; [`SchemaError::Unknown`] for a schema, a
+    /// field or a table not defined before; and [`SchemaError::Repeated`] for a field given
+    /// twice, a field of `known`, and a field the schema computes. Each names `of`.
+    pub fn rules(
+        &self,
+        of: &str,
+        schema: &str,
+        known: &[&str],
+        text: &str,
+    ) -> Result<Rules, SchemaError> {
+        let repeated = |field: &str| SchemaError::Repeated {
+            schema: of.to_owned(),
+            field: field.to_owned(),
+        };
+        let loaded = self.loaded(schema).ok_or_else(|| SchemaError::Unknown {
+            schema: of.to_owned(),
+            name: schema.to_owned(),
+        })?;
+        let mut names = loaded.fields.clone();
+        names.extend(known.iter().map(|name| Box::from(*name)));
+        let mut lets: Vec<(Target, Expr)> = Vec::new();
+        // Where the lines that replace fields stand: 0 before them, 1 among them, 2 after them.
+        let mut block = 0u8;
         for line in text.lines() {
             let (field, expr) = line.split_once('=').ok_or_else(|| syntax(of, line))?;
             let field = field.trim();
-            let slot = |name: &str| {
-                slot_of(known, name).or_else(|| {
-                    let at = lets.iter().position(|(held, _)| **held == *name)?;
-                    u16::try_from(known.len() + at).ok()
-                })
-            };
-            let expr = self.expr(of, line, expr, &slot)?;
+            let expr = self.expr(of, line, expr, &|name| slot_of(&names, name))?;
             if !pattern::is_name(field) {
                 return Err(syntax(of, line));
             }
-            if slot(field).is_some() {
-                return Err(SchemaError::Repeated {
-                    schema: of.to_owned(),
-                    field: field.to_owned(),
-                });
+            let read = slot_of(&loaded.fields, field).filter(|at| loaded.reads(*at));
+            let replaced = |at: u16| {
+                lets.iter()
+                    .any(|(target, _)| matches!(target, Target::Replaced(held) if *held == at))
+            };
+            let target = match read {
+                Some(at) if replaced(at) => return Err(repeated(field)),
+                Some(at) => Target::Replaced(at),
+                None if slot_of(&names, field).is_some() => return Err(repeated(field)),
+                None => Target::Added,
+            };
+            block = match (block, &target) {
+                (0 | 1, Target::Replaced(_)) => 1,
+                (_, Target::Replaced(_)) => return Err(syntax(of, line)),
+                (1, Target::Added) => 2,
+                (held, Target::Added) => held,
+            };
+            if matches!(target, Target::Added) {
+                names.push(field.into());
             }
-            lets.push((field.into(), expr));
+            lets.push((target, expr));
         }
-        Ok(Rules { lets })
+        let again = if block > 0 {
+            loaded.lets.clone()
+        } else {
+            Vec::new()
+        };
+        Ok(Rules {
+            names,
+            lets,
+            again,
+            checks: Vec::new(),
+        })
     }
 
     /// The conditions of `text`'s lines, over the fields `known` names by slot.
@@ -480,10 +544,7 @@ impl Schemas {
             }
             loaded.patterns.extend(patterns);
         }
-        let reads = |loaded: &Loaded, slot: u16| {
-            let read = |leaf: &Leaf| leaf.slot() == Some(slot);
-            loaded.patterns.iter().flatten().any(read)
-        };
+        let reads = |loaded: &Loaded, slot: u16| loaded.reads(slot);
         for pattern in &loaded.patterns {
             let slots = || pattern.iter().filter_map(Leaf::slot);
             let twice = slots()
@@ -534,6 +595,14 @@ impl Loaded {
     /// The name of the field in `slot`.
     fn field(&self, slot: u16) -> &str {
         self.fields.get(usize::from(slot)).map_or("", |field| field)
+    }
+
+    /// Whether a pattern reads the field in `slot`.
+    fn reads(&self, slot: u16) -> bool {
+        self.patterns
+            .iter()
+            .flatten()
+            .any(|leaf| leaf.slot() == Some(slot))
     }
 
     /// Includes `included` after each of `patterns`: its fields take slots here, its lets and
@@ -695,31 +764,109 @@ impl<'s> Schema<'s> {
 }
 
 impl Rules {
-    /// The fields the rules give, in order.
+    /// The fields the rules add after the known fields, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.lets.iter().map(|(name, _)| &**name)
+        let added = self
+            .lets
+            .iter()
+            .filter(|(target, _)| matches!(target, Target::Added))
+            .count();
+        let first = self.names.len() - added;
+        self.names.iter().skip(first).map(|name| &**name)
     }
 
-    /// The slots the rules read.
+    /// The rules with the checks of the `check` lines `text`, over every field the rules know.
+    ///
+    /// # Errors
+    ///
+    /// [`SchemaError::Syntax`] for a line that is no `field: expression`, and
+    /// [`SchemaError::Unknown`] for a field or a table not defined. Each names `of`.
+    pub fn checked(mut self, schemas: &Schemas, of: &str, text: &str) -> Result<Self, SchemaError> {
+        for line in text.lines() {
+            let (field, expr) = line.split_once(':').ok_or_else(|| syntax(of, line))?;
+            let field = field.trim();
+            let slot = |name: &str| slot_of(&self.names, name);
+            let expr = schemas.expr(of, line, expr, &slot)?;
+            let at = slot(field).ok_or_else(|| SchemaError::Unknown {
+                schema: of.to_owned(),
+                name: field.to_owned(),
+            })?;
+            self.checks.push((at, expr));
+        }
+        Ok(self)
+    }
+
+    /// The slots the rules read: those of their lines and checks, and of the schema's lets
+    /// where lines replace fields.
     #[must_use]
     pub fn reads(&self) -> Vec<usize> {
         let mut reads = Vec::new();
-        for (_, expr) in &self.lets {
-            expr.slots(&mut |slot| {
-                if !reads.contains(&usize::from(slot)) {
-                    reads.push(usize::from(slot));
-                }
-            });
+        let mut visit = |slot: u16| {
+            if !reads.contains(&usize::from(slot)) {
+                reads.push(usize::from(slot));
+            }
+        };
+        let lets = self.lets.iter().map(|(_, expr)| expr);
+        let others = self.checks.iter().chain(&self.again).map(|(_, expr)| expr);
+        for expr in lets.chain(others) {
+            expr.slots(&mut visit);
         }
         reads
     }
 
-    /// Adds each rule's field after `fields`, which hold the known fields: its value over the
-    /// fields before it and the tables of `schemas`.
-    pub fn derive<'a>(&'a self, schemas: &'a Schemas, fields: &mut Fields<'a>) {
-        for (_, expr) in &self.lets {
-            let value = expr.eval(fields, &schemas.tables);
-            fields.push(value);
+    /// Computes the rules into `fields`, which hold the value's fields by slot and the known
+    /// fields: each replaced field in its slot, each added field after the others, over the
+    /// fields before it and the tables of `schemas`. After the lines that replace fields, the
+    /// schema computes its own fields again.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] for the first check, of a field the value has, that does not give 1.
+    pub fn derive<'a>(
+        &'a self,
+        schemas: &'a Schemas,
+        fields: &mut Fields<'a>,
+    ) -> Result<(), Refused> {
+        let tables = &schemas.tables;
+        let mut replacing = false;
+        for (target, expr) in &self.lets {
+            let value = expr.eval(fields, tables);
+            match target {
+                Target::Replaced(slot) => {
+                    fields.set(*slot, value, 0);
+                    replacing = true;
+                }
+                Target::Added => {
+                    if std::mem::take(&mut replacing) {
+                        self.again(fields, tables);
+                    }
+                    fields.push(value);
+                }
+            }
+        }
+        if replacing {
+            self.again(fields, tables);
+        }
+        let failed = |(slot, expr): &&(u16, Expr)| {
+            fields.get(usize::from(*slot)).is_some() && expr.truth(fields, tables) != Some(true)
+        };
+        match self.checks.iter().find(failed) {
+            None => Ok(()),
+            Some((slot, _)) => Err(Refused {
+                field: self
+                    .names
+                    .get(usize::from(*slot))
+                    .map_or("", |name| name)
+                    .to_owned(),
+            }),
+        }
+    }
+
+    /// Computes the schema's own fields again, over the replaced fields.
+    fn again<'a>(&'a self, fields: &mut Fields<'a>, tables: &'a Tables) {
+        for (slot, expr) in &self.again {
+            let value = expr.eval(fields, tables);
+            fields.set(*slot, value, 0);
         }
     }
 }

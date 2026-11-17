@@ -31,11 +31,13 @@ mod table;
 
 /// The schemas of ISO 8601 and RFC 3339 dates and times, ISO 4217 currencies and amounts, counts,
 /// digits and decimals: `count`, `digits`, `decimal`, `currency`, `currency_code`, `amount`,
-/// `date`, `seconds_clock`, `clock`, `time`, `offset`, `rfc3339_offset`, `offset_time` and
-/// `date_time`.
+/// `date`, `seconds_clock`, `clock`, `time`, `offset`, `rfc3339_offset`, `offset_time`,
+/// `date_time` and `time_zone`.
 pub const ISO: &str = include_str!(concat!(env!("OUT_DIR"), "/iso.schemas"));
 
 pub use keyed::{Entry, Keyed, Repeated};
 pub use list::AllOf;
 pub use number::{Digits, Field, Number};
-pub use schema::{Conditions, Fields, Malformed, Rules, Schema, SchemaError, Schemas, Value};
+pub use schema::{
+    Conditions, Fields, Malformed, Refused, Rules, Schema, SchemaError, Schemas, Value,
+};

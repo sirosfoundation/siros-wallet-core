@@ -140,11 +140,15 @@ fn each_format_setting_rule_refuses_its_fixture() {
         ),
         (
             day("of = date\ndefault = maybe\nmessage = {$year}"),
+            format("formats.day", unknown("default", "maybe")),
+        ),
+        (
+            day("of = date\ndefault = time\nmessage = {$year}"),
             format("formats.day", text("default")),
         ),
         (
             day(
-                "of = date\ndefault = yes\nmessage = {$year}\n\n[formats.other]\nof = date\ndefault = yes\nmessage = {$year}",
+                "of = date\ndefault = date\nmessage = {$year}\n\n[formats.other]\nof = date\ndefault = date\nmessage = {$year}",
             ),
             format("formats.other", repeated("default")),
         ),
@@ -173,8 +177,28 @@ fn each_format_setting_rule_refuses_its_fixture() {
             format("formats.day", unknown("let", "colours")),
         ),
         (
-            day("of = date\nlet = year = 1\nmessage = {$year}"),
-            format("formats.day", repeated("year")),
+            day("of = date\noption.mode = a b\ninherits = colour\nmessage = {$year}"),
+            format("formats.day", unknown("inherits", "colour")),
+        ),
+        (
+            day("of = date\noptional.zone = {:colour}\nmessage = {$year}"),
+            format("formats.day", unknown("optional.zone", "colour")),
+        ),
+        (
+            day("of = date\noptional.zone = {:date}\nmessage = {$year}"),
+            format("formats.day", repeated("optional.zone")),
+        ),
+        (
+            day("of = date\ncheck = colour: 1\nmessage = {$year}"),
+            format("formats.day", unknown("check", "colour")),
+        ),
+        (
+            day("of = date\nlet = weekday = 1\nmessage = {$year}"),
+            format("formats.day", repeated("weekday")),
+        ),
+        (
+            day("of = date\nlet =\n  year = 1\n  next = 2\n  month = 1\nmessage = {$year}"),
+            format("formats.day", text("let")),
         ),
     ];
     for (loaded, expected) in cases {
@@ -210,10 +234,6 @@ fn each_format_message_rule_refuses_its_fixture() {
                 id: key("formats.stamp"),
                 function: key("colour"),
             },
-        ),
-        (
-            stamp("date", "{:time}"),
-            call("formats.stamp", "time", Refusal::Operand),
         ),
         (
             stamp("date", "{:number}"),
@@ -288,6 +308,11 @@ fn each_call_rule_refuses_its_fixture_when_its_module_loads() {
             call("hello", "date", Refusal::Operand),
         ),
         ("hello = {:date}", call("hello", "date", Refusal::Operand)),
+        // `time_zone` reads `input`, `UTC` and `±hh:mm`.
+        (
+            "hello = {$d :time timeZone=|Europe/Paris|}",
+            call("hello", "time", option("timeZone")),
+        ),
         (
             "hello = {$d :date length=$l}",
             call("hello", "date", option("length")),
@@ -313,6 +338,7 @@ fn each_call_rule_refuses_its_fixture_when_its_message_resolves() {
 day = {$d :date}
 clock = {$d :time}
 zoned = {$d :time timeZoneStyle=short}
+input = {$d :time timeZone=input}
 count = {$n :number}
 paid = {$a :currency currencyDisplay=$w}";
     let context = cldr::context("en", Bidi::None, body).expect("the modules load");
@@ -320,7 +346,6 @@ paid = {$a :currency currencyDisplay=$w}";
         id: key(id),
         function: key(function),
     };
-    let date = || cldr::read("date", "2026-11-13").expect("a date");
     let euros = cldr::read("amount", "5 EUR").expect("an amount");
     let cases = [
         (
@@ -328,8 +353,14 @@ paid = {$a :currency currencyDisplay=$w}";
             operand("day", "date"),
         ),
         (
-            Given::new("clock").with("d", date()),
+            Given::new("clock").with("d", cldr::read("amount", "5 EUR").expect("an amount")),
             operand("clock", "time"),
+        ),
+        // `timeZone=input` on a value without an offset (spec/functions/datetime.md, "Date and
+        // Time Override Options").
+        (
+            Given::new("input").with("d", cldr::read("offset_time", "09:05").expect("a time")),
+            operand("input", "time"),
         ),
         (
             Given::new("zoned").with("d", cldr::read("offset_time", "09:05").expect("a time")),

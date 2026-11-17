@@ -39,7 +39,7 @@ fn month_days(year: u32, month: u32) -> u32 {
 fn a_text_of_the_form_reads_into_its_fields() {
     let schemas = iso();
     let date = "year month day weekday era era_year";
-    let clock = "hour minute second hour12 hour11 hour24 period";
+    let clock = "hour minute second h12 h11 h24 period";
     let offset = "offset offset_sign offset_hours offset_minutes";
     // The weekdays are the calendar's: 2026-09-02 was a Wednesday, 2024-02-29 a Thursday,
     // 2000-02-29 a Tuesday; the proleptic 0000-01-01 is a Saturday, 9999-12-31 a Friday.
@@ -139,6 +139,12 @@ fn a_text_of_the_form_reads_into_its_fields() {
             "hour offset utc_minute",
             "12 - 750",
         ),
+        // MF2's timeZone values (spec/functions/datetime.md) other than a time-zone-name.
+        ("time_zone", "input", "to_input to_offset", "i -"),
+        ("time_zone", "UTC", "to_offset to_unknown", "0 -"),
+        ("time_zone", "-00:00", "to_offset to_unknown", "0 -"),
+        ("time_zone", "+05:30", "to_offset", "330"),
+        ("time_zone", "-23:59", "to_offset", "-1439"),
     ];
     for (of, text, names, expected) in reads {
         let names: Vec<&str> = names.split(' ').collect();
@@ -226,6 +232,10 @@ fn a_text_outside_the_form_is_refused_where_it_leaves_it() {
         ("date_time", "1990-12-31T23:58:60Z", 17),
         ("date_time", "1990-12-31T23:59:60+01:00", 17),
         ("date_time", "1990-12-31T15:59:60Z", 17),
+        ("time_zone", "Europe/Paris", 0),
+        ("time_zone", "utc", 0),
+        ("time_zone", "+24:00", 1),
+        ("time_zone", "+05:60", 4),
     ];
     for (of, text, at) in refused {
         let expected = Malformed {

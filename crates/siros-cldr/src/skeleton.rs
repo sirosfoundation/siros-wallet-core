@@ -662,8 +662,9 @@ fn names(field: Field) -> Option<(u8, Symbol, u8)> {
         Symbol::Weekday | Symbol::LocalWeekday | Symbol::StandAloneWeekday if field.text() => {
             Some((5, field.symbol, class(field.width)))
         }
+        // `a`, `b` and `B` load one set of names (`DayPeriodNameLength::from_field`).
         Symbol::AmPm | Symbol::NoonMidnight | Symbol::FlexiblePeriod => {
-            Some((6, field.symbol, class(field.width)))
+            Some((6, Symbol::AmPm, class(field.width)))
         }
         _ => None,
     }

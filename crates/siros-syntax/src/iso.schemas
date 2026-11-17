@@ -72,7 +72,7 @@ let =
   march_year = year - (month < 3)
   weekday = (march_year + march_year / 4 - march_year / 100 + march_year / 400 + calendar.shift[month] + day + 6) % 7 + 1
   era = year > 0
-  era_year = year + (year = 0)
+  era_year = if(year > 0, year, 1 - year)
 check =
   month: month >= 1 and month <= 12
   day: day >= 1 and day <= month_days
@@ -82,9 +82,9 @@ check =
 [schemas.seconds_clock]
 read = {hour:2}:{minute:2}:{second:2.0-9}
 let =
-  hour12 = (hour + 11) % 12 + 1
-  hour11 = hour % 12
-  hour24 = (hour + 23) % 24 + 1
+  h12 = (hour + 11) % 12 + 1
+  h11 = hour % 12
+  h24 = (hour + 23) % 24 + 1
   period = hour >= 12
 check =
   hour: hour <= 23
@@ -149,3 +149,18 @@ let =
   utc_minute = hour * 60 + minute - utc_offset
 check =
   second: second < 60 or (utc_minute = 1439 and day = month_days) or (utc_minute = -1 and day = 1)
+
+# A time zone of MF2's `timeZone` option (spec/functions/datetime.md) other than a time zone
+# name: `input`, the operand's own; `UTC`; or an offset ±hh:mm up to ±23:59 (RFC 3339
+# time-numoffset). `to_offset`, in minutes east, places an instant; `-00:00` places it in UTC
+# and gives `to_unknown`, an unknown local offset.
+[schemas.time_zone]
+read =
+  {to_input:[i]}nput
+  {to_utc:[U]}TC
+  {to_unknown:[-]}00:00
+  {to_sign:[+-]}{to_hours:2}:{to_minutes:2}
+let = to_offset = if(to_utc? or to_unknown?, 0, (1 - 2 * (to_sign = '-')) * (to_hours * 60 + to_minutes))
+check =
+  to_hours: to_hours <= 23
+  to_minutes: to_minutes <= 59

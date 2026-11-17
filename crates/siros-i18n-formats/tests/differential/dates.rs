@@ -8,6 +8,8 @@
 //! | `:time precision timeZoneStyle` | `T` `with_zone` `LocalizedOffsetLong` or `LocalizedOffsetShort` | those times at each offset |
 //! | `:datetime dateFields dateLength timePrecision` | `ET` `DET` `MDT` `MDET` `YMDT` `YMDET` | the first day of each month at those times; the years below at 09:05 at `minute` for a field set with a year; the first day of each month as a date alone, at 00:00 |
 //! | `:datetime … timeZoneStyle` | those `with_zone` | 1 January of each year at 09:05 at each offset |
+//! | `:time … hour12`, `:datetime … hour12` | those, the locale's `-u-hc-h12` or `-u-hc-h23`; `ET` without the overlap pattern | the times, and the times at each offset under a `timeZoneStyle` |
+//! | `:date … timeZone`, `:time … timeZone`, `:datetime … timeZone` | `YMDE` long, `T`, `YMDET` long `with_zone` `LocalizedOffsetLong`, over the instant ICU4X places at the zone's offset (`from_epoch_milliseconds_and_utc_offset`) | days at month, year and leap-day ends at each offset, and those times without an offset, which take the zone's |
 //!
 //! The years are those where ICU4X writes a two-digit year in full (1000 to 1949 and from
 //! 2050) or adds the era (to 999), each on 4 March and 31 December, and 1 January of year 0,
@@ -35,6 +37,22 @@ type Zoned = ZonedDateTime<Iso, TimeZoneInfo<Base>>;
 type Theirs = Box<dyn Fn(&Zoned) -> String>;
 
 const TIMES: [(u8, u8); 4] = [(0, 0), (9, 5), (12, 0), (23, 59)];
+
+/// `hour12` values and the hour cycles of ICU4X's `-u-hc-` keyword.
+const CYCLES: [(&str, &str); 2] = [("true", "h12"), ("false", "h23")];
+
+/// `timeZone` values other than `input` and their offsets in minutes; `-00:00` places an instant
+/// in UTC without a local offset, which no zone writes.
+const ZONES: [(&str, i16); 5] = [
+    ("UTC", 0),
+    ("+05:30", 330),
+    ("-11:00", -660),
+    ("+13:45", 825),
+    ("-00:00", 0),
+];
+
+/// Offsets of the instants a `timeZone` moves, in minutes.
+const SHIFTED: [i16; 5] = [-720, -330, 0, 60, 840];
 
 /// Offsets compared, in minutes.
 const OFFSETS: [i16; 4] = [60, -330, 0, 345];
@@ -131,6 +149,13 @@ fn datetime_set(
     precision: TimePrecision,
     style: Option<Style>,
 ) -> Theirs {
+    // ICU4X loads the overlap pattern only without an explicit hour cycle.
+    let cycled = locale
+        .extensions
+        .unicode
+        .keywords
+        .get(&"hc".parse().expect("a key"))
+        .is_some();
     macro_rules! of {
         ($set:ty) => {{
             let set = <$set>::for_length(length).with_time_precision(precision);
@@ -144,7 +169,7 @@ fn datetime_set(
         }};
     }
     match fields {
-        Fields::Weekday if style.is_none() => overlap(locale, length, precision),
+        Fields::Weekday if style.is_none() && !cycled => overlap(locale, length, precision),
         Fields::Weekday => of!(fieldsets::ET),
         Fields::DayWeekday => of!(fieldsets::DET),
         Fields::MonthDay => of!(fieldsets::MDT),
@@ -244,19 +269,50 @@ impl Instant {
     fn icu(&self) -> Zoned {
         let date = IsoDate::try_new_iso(i32::from(self.day.year), self.day.month, self.day.day)
             .expect("a date");
-        let seconds = i32::from(self.offset.unwrap_or(0)) * 60;
         ZonedDateTime {
             date,
             time: IsoTime::try_new(self.hour, self.minute, 0, 0).expect("a time"),
-            zone: TimeZone::UNKNOWN.with_offset(Some(
-                UtcOffset::try_from_seconds(seconds).expect("an offset"),
-            )),
+            zone: zone(self.offset.unwrap_or(0)),
+        }
+    }
+
+    /// The instant at the offset `to`, in minutes, as ICU4X places it: moved there from its
+    /// own offset, or at its time with that offset where it has none.
+    fn moved(&self, to: i16) -> Zoned {
+        let Some(offset) = self.offset else {
+            return Zoned {
+                zone: zone(to),
+                ..self.icu()
+            };
+        };
+        let own = self.icu();
+        let epoch = IsoDate::try_new_iso(1970, 1, 1).expect("a date");
+        let days = own.date.to_rata_die().since(epoch.to_rata_die());
+        let minutes =
+            days * 1440 + i64::from(self.hour) * 60 + i64::from(self.minute) - i64::from(offset);
+        let moved = ZonedDateTime::from_epoch_milliseconds_and_utc_offset(
+            minutes * 60_000,
+            UtcOffset::try_from_seconds(i32::from(to) * 60).expect("an offset"),
+        );
+        ZonedDateTime {
+            date: moved.date,
+            time: moved.time,
+            zone: zone(to),
         }
     }
 }
 
+/// An unknown zone at `minutes` east.
+fn zone(minutes: i16) -> TimeZoneInfo<Base> {
+    TimeZone::UNKNOWN.with_offset(Some(
+        UtcOffset::try_from_seconds(i32::from(minutes) * 60).expect("an offset"),
+    ))
+}
+
+impl Instant {}
+
 /// The schema of a call's operand.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Operand {
     Date,
     Time,
@@ -279,6 +335,9 @@ struct Instants {
     midnights: Vec<Instant>,
     /// 1 January of each year of 2000 to 2030 at 09:05 at each offset.
     zoned_firsts: Vec<Instant>,
+    /// Days at month, year and leap-day ends at times near midnight and noon, at each offset of
+    /// `SHIFTED` and without one.
+    shifted: Vec<Instant>,
 }
 
 impl Instants {
@@ -325,16 +384,41 @@ impl Instants {
                 .filter(|day| day.month == 1)
                 .flat_map(|day| OFFSETS.map(|offset| at(day, (9, 5), Some(offset))))
                 .collect(),
+            shifted: [
+                (0, 1, 1),
+                (1999, 12, 31),
+                (2000, 1, 1),
+                (2000, 2, 28),
+                (2000, 2, 29),
+                (2000, 3, 1),
+                (2001, 2, 28),
+                (2001, 3, 1),
+                (2100, 2, 28),
+                (2100, 3, 1),
+                (9999, 12, 31),
+            ]
+            .into_iter()
+            .filter_map(|(year, month, day)| Day::new(year, month, day))
+            .flat_map(|day| {
+                let offsets = SHIFTED.map(Some).into_iter().chain([None]);
+                offsets.flat_map(move |offset| {
+                    let day = day.clone();
+                    [(0, 0), (0, 30), (12, 0), (23, 59)].map(move |time| at(&day, time, offset))
+                })
+            })
+            .collect(),
         }
     }
 }
 
-/// One call compared: its options, its operand's schema, the instants, and ICU4X's formatter.
+/// One call compared: its options, its operand's schema, the instants, ICU4X's formatter, and
+/// the offset its `timeZone` places each instant at.
 struct Case<'i> {
     call: String,
     operand: Operand,
     instants: &'i [Instant],
     theirs: Theirs,
+    zone: Option<i16>,
     /// Whether ICU4X's pattern is CLDR 49's German `GyMMMMEd` before year 1000.
     week_year: bool,
 }
@@ -351,6 +435,7 @@ fn cases<'i>(locale: &Locale, instants: &'i Instants) -> Vec<Case<'i>> {
                 operand: Operand::Date,
                 instants: &instants.days,
                 theirs: date_set(locale, fields, length),
+                zone: None,
                 week_year,
             });
             if fields.year() {
@@ -359,6 +444,7 @@ fn cases<'i>(locale: &Locale, instants: &'i Instants) -> Vec<Case<'i>> {
                     operand: Operand::Date,
                     instants: &instants.years,
                     theirs: date_set(locale, fields, length),
+                    zone: None,
                     week_year,
                 });
             }
@@ -372,6 +458,7 @@ fn cases<'i>(locale: &Locale, instants: &'i Instants) -> Vec<Case<'i>> {
                     operand: Operand::DateTime,
                     instants: &instants.firsts,
                     theirs: theirs(),
+                    zone: None,
                     week_year,
                 });
                 cases.push(Case {
@@ -379,6 +466,7 @@ fn cases<'i>(locale: &Locale, instants: &'i Instants) -> Vec<Case<'i>> {
                     operand: Operand::Date,
                     instants: &instants.midnights,
                     theirs: theirs(),
+                    zone: None,
                     week_year,
                 });
                 if fields.year() && precision == TimePrecision::Minute {
@@ -387,6 +475,7 @@ fn cases<'i>(locale: &Locale, instants: &'i Instants) -> Vec<Case<'i>> {
                         operand: Operand::DateTime,
                         instants: &instants.years,
                         theirs: theirs(),
+                        zone: None,
                         week_year,
                     });
                 }
@@ -396,6 +485,7 @@ fn cases<'i>(locale: &Locale, instants: &'i Instants) -> Vec<Case<'i>> {
                         operand: Operand::DateTime,
                         instants: &instants.zoned_firsts,
                         theirs: datetime_set(locale, fields, length, precision, Some(style)),
+                        zone: None,
                         week_year,
                     });
                 }
@@ -410,6 +500,7 @@ fn cases<'i>(locale: &Locale, instants: &'i Instants) -> Vec<Case<'i>> {
                 operand: Operand::Time,
                 instants: &instants.zoned_times,
                 theirs: time_set(locale, precision, Some(style)),
+                zone: None,
                 week_year: false,
             });
         }
@@ -418,10 +509,110 @@ fn cases<'i>(locale: &Locale, instants: &'i Instants) -> Vec<Case<'i>> {
             operand: Operand::Time,
             instants: &instants.times,
             theirs: time_set(locale, precision, None),
+            zone: None,
             week_year: false,
         });
     }
+    cycled(locale, instants, &mut cases);
+    zoned(locale, instants, &mut cases);
     cases
+}
+
+/// The cases of `hour12`, each against ICU4X in the locale with the cycle's `-u-hc-` keyword.
+fn cycled<'i>(locale: &Locale, instants: &'i Instants, cases: &mut Vec<Case<'i>>) {
+    for (cycle, keyword) in CYCLES {
+        let locale: Locale = format!("{locale}-u-hc-{keyword}")
+            .parse()
+            .expect("a locale");
+        let mut push = |call: String, operand, instants: &'i [Instant], theirs| {
+            cases.push(Case {
+                call: format!("{call} hour12={cycle}"),
+                operand,
+                instants,
+                theirs,
+                zone: None,
+                week_year: false,
+            });
+        };
+        for (precision_name, precision) in PRECISIONS {
+            let call = format!(":time precision={precision_name}");
+            push(
+                call.clone(),
+                Operand::Time,
+                &instants.times,
+                time_set(&locale, precision, None),
+            );
+            for (style_name, style) in STYLES {
+                let theirs = time_set(&locale, precision, Some(style));
+                let call = format!("{call} timeZoneStyle={style_name}");
+                push(call, Operand::Time, &instants.zoned_times, theirs);
+            }
+            for (fields_name, fields) in FIELDS {
+                for (length_name, length) in LENGTHS {
+                    let call = format!(
+                        ":datetime dateFields={fields_name} dateLength={length_name} timePrecision={precision_name}"
+                    );
+                    let theirs = datetime_set(&locale, fields, length, precision, None);
+                    push(call.clone(), Operand::DateTime, &instants.times, theirs);
+                    let theirs =
+                        datetime_set(&locale, fields, length, precision, Some(Style::Long));
+                    let call = format!("{call} timeZoneStyle=long");
+                    push(call, Operand::DateTime, &instants.zoned_times, theirs);
+                }
+            }
+        }
+    }
+}
+
+/// The cases of `timeZone`: each instant moved to the zone's offset, or given it.
+fn zoned<'i>(locale: &Locale, instants: &'i Instants, cases: &mut Vec<Case<'i>>) {
+    for (name, offset) in ZONES {
+        let mut push = |call: String, operand, theirs| {
+            cases.push(Case {
+                call: format!("{call} timeZone=|{name}|"),
+                operand,
+                instants: &instants.shifted,
+                theirs,
+                zone: Some(offset),
+                week_year: operand != Operand::Time,
+            });
+        };
+        let date = ":date fields=year-month-day-weekday length=long".to_owned();
+        push(
+            date,
+            Operand::DateTime,
+            date_set(locale, Fields::YearMonthDayWeekday, Length::Long),
+        );
+        let time = ":time precision=minute".to_owned();
+        push(
+            time.clone(),
+            Operand::Time,
+            time_set(locale, TimePrecision::Minute, None),
+        );
+        let datetime =
+            ":datetime dateFields=year-month-day-weekday dateLength=long timePrecision=minute";
+        let theirs = |style| {
+            datetime_set(
+                locale,
+                Fields::YearMonthDayWeekday,
+                Length::Long,
+                TimePrecision::Minute,
+                style,
+            )
+        };
+        push(datetime.to_owned(), Operand::DateTime, theirs(None));
+        // `-00:00` leaves the local offset unknown, which no zone writes.
+        if name != "-00:00" {
+            let theirs_time = time_set(locale, TimePrecision::Minute, Some(Style::Long));
+            push(
+                format!("{time} timeZoneStyle=long"),
+                Operand::Time,
+                theirs_time,
+            );
+            let call = format!("{datetime} timeZoneStyle=long");
+            push(call, Operand::DateTime, theirs(Some(Style::Long)));
+        }
+    }
 }
 
 /// The message `probe.c<index>` over the argument `v`.
@@ -443,9 +634,10 @@ impl Message for Probe {
 /// ICU4X's text, with the year of the era in place of the letter `Y` where its pattern is
 /// CLDR 49's German `GyMMMMEd`, `d MMMM Y G, E`: ICU4X 2.4 writes its week-based year `Y` as
 /// the letter, and the fixture writes the year of the era.
-fn week_year(language: &str, case: &Case<'_>, year: u16, theirs: String) -> String {
-    if language == "de" && case.week_year && year < 1000 {
-        theirs.replace(" Y ", &format!(" {} ", year.max(1)))
+fn week_year(language: &str, case: &Case<'_>, input: &Zoned, theirs: String) -> String {
+    let year = input.date.to_calendar(Gregorian).era_year();
+    if language == "de" && case.week_year && year.extended_year < 1000 {
+        theirs.replace(" Y ", &format!(" {} ", year.year))
     } else {
         theirs
     }
@@ -470,8 +662,11 @@ fn dates_and_times_equal_icu4x() {
                     id: format!("probe.c{index}"),
                     value: instant.value(case.operand),
                 };
-                let theirs = (case.theirs)(&instant.icu());
-                let theirs = week_year(language, case, instant.day.year, theirs);
+                let input = case
+                    .zone
+                    .map_or_else(|| instant.icu(), |to| instant.moved(to));
+                let theirs = (case.theirs)(&input);
+                let theirs = week_year(language, case, &input, theirs);
                 let at = format!(
                     "{language} {{{} {}}} {:?}",
                     instant.value(case.operand).text(),
