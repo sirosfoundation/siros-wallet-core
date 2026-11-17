@@ -51,6 +51,13 @@ read = {number:-*.0-}
 read = {currency:[A-Z]3}
 check = currency: currency @ iso4217
 
+# An ISO 4217 alphabetic code in either case (MF2's `currency` option, spec/functions/number.md
+# "`:currency` Operands"): `currency` is the code as List One writes it.
+[schemas.currency_code]
+read = {code:[A-Za-z]3}
+let = currency = key(iso4217, code)
+check = code: currency?
+
 # A decimal in a currency.
 [schemas.amount]
 read = {:decimal} {:currency}
@@ -70,12 +77,10 @@ check =
   month: month >= 1 and month <= 12
   day: day >= 1 and day <= month_days
 
-# A time of day as written, hh:mm[:ss[.f]]: the seconds reach 60, which only a date and an
-# offset place.
-[schemas.clock]
-read =
-  {hour:2}:{minute:2}:{second:2.0-9}
-  {hour:2}:{minute:2}
+# A time of day with its seconds as written, hh:mm:ss[.f] (RFC 3339 partial-time): the seconds
+# reach 60, which only a date and an offset place.
+[schemas.seconds_clock]
+read = {hour:2}:{minute:2}:{second:2.0-9}
 let =
   hour12 = (hour + 11) % 12 + 1
   hour11 = hour % 12
@@ -86,19 +91,29 @@ check =
   minute: minute <= 59
   second: second < 61
 
+# A time of day as written, hh:mm[:ss[.f]].
+[schemas.clock]
+read =
+  {:seconds_clock}
+  {hour:2}:{minute:2}
+
 # A time of day (ISO 8601).
 [schemas.time]
 read = {:clock}
 check = second: second < 60
 
-# A UTC offset in minutes east (RFC 3339 time-offset): `Z` or `z`, or ±hh:mm up to ±23:59.
-# `+00:00` and `-00:00` are offset 0.
+# A UTC offset (ISO 8601): `Z`, or ±hh:mm up to ±23:59. `offset` is in minutes east, and
+# `+00:00` is offset 0. `-00:00` places an instant in UTC and leaves its local offset unknown
+# (RFC 3339 §4.3): it gives `unknown_offset` and no `offset`. `utc_offset` is the offset that
+# places the instant.
 [schemas.offset]
 read =
-  {zulu:[Zz]}
+  {zulu:[Z]}
+  {unknown_offset:[-]}00:00
   {zone_sign:[+-]}{zone_hours:2}:{zone_minutes:2}
 let =
   offset = if(zulu?, 0, (1 - 2 * (zone_sign = '-')) * (zone_hours * 60 + zone_minutes))
+  utc_offset = if(unknown_offset?, 0, offset)
   offset_sign = offset < 0
   offset_hours = if(offset < 0, -offset, offset) / 60
   offset_minutes = if(offset < 0, -offset, offset) % 60
@@ -106,22 +121,31 @@ check =
   zone_hours: zone_hours <= 23
   zone_minutes: zone_minutes <= 59
 
-# A time of day with its offset when written (RFC 3339 full-time, the offset optional).
+# A UTC offset (RFC 3339 time-offset): `Z` or `z`, or ±hh:mm.
+[schemas.rfc3339_offset]
+read =
+  {zulu:[z]}
+  {:offset}
+
+# A time of day with its offset when written (ISO 8601), or with its seconds and its offset in
+# either case (RFC 3339 full-time).
 [schemas.offset_time]
 read =
   {:time}{:offset}
   {:time}
+  {:seconds_clock}{:rfc3339_offset}
+check = second: second < 60
 
-# A date and a time with its offset when written (RFC 3339 date-time), `T` or `t` between them
-# (RFC 3339 §5.6). Its seconds reach 60 at a leap second: 23:59:60 UTC on a month's last day
-# (RFC 3339 §5.7, Appendix D).
+# A date and a time with its offset when written (ISO 8601), `T` between them; or with its
+# seconds and its offset, `T` or `t` and `Z` or `z` (RFC 3339 date-time, §5.6). Its seconds
+# reach 60 at a leap second: 23:59:60 UTC on a month's last day (RFC 3339 §5.7, Appendix D).
 [schemas.date_time]
 read =
   {:date}T{:clock}{:offset}
-  {:date}t{:clock}{:offset}
   {:date}T{:clock}
-  {:date}t{:clock}
+  {:date}T{:seconds_clock}{:rfc3339_offset}
+  {:date}t{:seconds_clock}{:rfc3339_offset}
 let =
-  utc_minute = hour * 60 + minute - offset
+  utc_minute = hour * 60 + minute - utc_offset
 check =
   second: second < 60 or (utc_minute = 1439 and day = month_days) or (utc_minute = -1 and day = 1)

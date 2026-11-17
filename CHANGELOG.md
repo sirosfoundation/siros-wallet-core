@@ -104,11 +104,16 @@ All notable changes to this workspace. The format follows
   expression language over the fields and the `[tables]`; a text outside the
   form is `Malformed` at the byte where it leaves it, and a source that breaks
   a rule fails to load (`SchemaError`). `ISO` is the source of `count`,
-  `digits`, `decimal`, `currency`, `amount`, `date`, `time`, `offset`,
+  `digits`, `decimal`, `currency`, `currency_code`, `amount`, `date`,
+  `seconds_clock`, `clock`, `time`, `offset`, `rfc3339_offset`,
   `offset_time` and `date_time`, with ISO 4217 List One (SIX's
   `list-one.xml`, published 2026-09-17, vendored and written into the table
-  `iso4217` by the build script). `offset` reads `Z`, `z`, `+00:00` and
-  `-00:00` as offset 0, and `date_time` takes `T` or `t` (RFC 3339 §5.6).
+  `iso4217` by the build script). `offset` reads `Z` and `+00:00` as offset
+  0, and `-00:00` as an instant in UTC without a local offset (RFC 3339
+  §4.3). RFC 3339's `date-time` and `full-time` take `t` for `T` and `z` for
+  `Z`, with their seconds and offset (§5.6). `currency_code` reads a
+  currency code in either case as List One writes it, through the
+  expression `key(table, text)`.
   `source` reads the message resource syntax
   every configuration text uses.
 - `siros-i18n` resolves the wallet's texts. A `Context` holds the

@@ -87,13 +87,15 @@ product  = signed *(("*" / "/" / "%") signed)
 signed   = "-" signed / atom
 atom     = int / "'" text "'" / field ["?"] / table "[" expr "]" / "(" expr ")"
          / "if" "(" expr "," expr "," expr ")" / "scale" "(" field ")"
+         / "key" "(" table "," expr ")"
 ```
 
 An operation on an absent operand is absent; `a else b` is `b` where `a` is absent. A
 comparison gives 1 or 0 and compares numbers of any length exactly. Arithmetic is on integers;
 `/` and `%` are the floored quotient and its remainder. `field?` is 1 for a field the value has,
 `key @ table` is 1 for a key of the table, `table[key]` is the entry's text, `scale(field)` is a
-number's count of fraction digits.
+number's count of fraction digits, and `key(table, text)` is the one key of the table that writes
+`text` in either case of its ASCII letters.
 
 [`Schemas::rules`] and [`Schemas::conditions`] load `let` lines and `name: expression` lines
 over a caller's own fields: siros-i18n's formats and plural rules are such lines.
@@ -106,15 +108,21 @@ over a caller's own fields: siros-i18n's formats and plural rules are such lines
 | `digits` | `007` | `digits` |
 | `decimal` | `-1234.50` | `number` |
 | `currency` | `EUR` | `currency` |
+| `currency_code` | `eur`, `EUR` | `code` as written, `currency` as List One writes it |
 | `amount` | `42.50 EUR` | `number`, `currency` |
 | `date` | `2026-09-02` | `year`, `month`, `day`, `weekday` (1 for Monday), `era`, `era_year` |
-| `time` | `12:30`, `12:30:15.5` | `hour`, `minute`, `second`, `hour12`, `hour11`, `hour24`, `period` |
-| `offset` | `Z`, `z`, `+05:30`, `-00:00` | `offset` (minutes east), `offset_sign`, `offset_hours`, `offset_minutes` |
-| `offset_time` | `12:30:15.5+02:00` | those of `time` and `offset` |
-| `date_time` | `2026-09-02T12:30:15.5Z`, `2026-09-02t12:30z` | those of `date`, `time` and `offset` |
+| `seconds_clock` | `12:30:15.5` | `hour`, `minute`, `second`, `hour12`, `hour11`, `hour24`, `period` |
+| `clock` | `12:30`, `12:30:15.5` | those of `seconds_clock` |
+| `time` | `12:30`, `12:30:15.5` | those of `clock` |
+| `offset` | `Z`, `+05:30`, `-00:00` | `offset` (minutes east), `utc_offset`, `offset_sign`, `offset_hours`, `offset_minutes`, `unknown_offset` |
+| `rfc3339_offset` | `z`, `Z`, `+05:30` | those of `offset` |
+| `offset_time` | `12:30`, `12:30:15.5+02:00`, `12:30:15z` | those of `time` and `offset` |
+| `date_time` | `2026-09-02T12:30`, `2026-09-02T12:30:15.5Z`, `2026-09-02t12:30:00z` | those of `date`, `time` and `offset`, `utc_minute` |
 
-A `date_time` holds second 60 at a leap second: 23:59:60 UTC on a month's last day (RFC 3339
-§5.7).
+`-00:00` places an instant in UTC and leaves its local offset unknown (RFC 3339 §4.3): it gives
+`unknown_offset` and `utc_offset` 0, and no `offset`. RFC 3339's lowercase `t` and `z` (§5.6) stand
+in its `date-time` and `full-time`, which hold seconds and an offset. A `date_time` holds second 60
+at a leap second: 23:59:60 UTC on a month's last day (RFC 3339 §5.7).
 
 ## Currencies
 

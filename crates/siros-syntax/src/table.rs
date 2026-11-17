@@ -101,6 +101,22 @@ impl Table {
     }
 }
 
+impl Table {
+    /// The one key that writes `key`'s text in either case of its ASCII letters; `None` for no
+    /// such key and for two.
+    pub(crate) fn key_folded(&self, key: &Field<'_>) -> Option<&str> {
+        key.key(|key| {
+            let mut keys = self
+                .entries
+                .iter()
+                .map(|entry| Self::part(&self.text, entry.key, entry.space))
+                .filter(|held| held.eq_ignore_ascii_case(key));
+            let found = keys.next()?;
+            keys.next().is_none().then_some(found)
+        })
+    }
+}
+
 /// The tables of a set of schemas, each under its name, in the order their sources define them.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Tables(Vec<(Box<str>, Table)>);

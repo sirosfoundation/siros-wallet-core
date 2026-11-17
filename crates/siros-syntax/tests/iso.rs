@@ -56,6 +56,8 @@ fn a_text_of_the_form_reads_into_its_fields() {
         ("decimal", "-0.05", "number", "-0.05"),
         ("decimal", "1234.5", "number", "1234.5"),
         ("currency", "EUR", "currency", "EUR"),
+        // MF2's currency codes are case-insensitive (spec/functions/number.md).
+        ("currency_code", "eUr", "currency", "EUR"),
         ("amount", "42.50 EUR", "number currency", "42.50 EUR"),
         ("amount", "-3 JPY", "number currency", "-3 JPY"),
         ("date", "2026-09-02", date, "2026 09 02 3 1 2026"),
@@ -72,10 +74,11 @@ fn a_text_of_the_form_reads_into_its_fields() {
         ("offset", "+05:30", offset, "330 0 5 30"),
         ("offset", "-00:01", offset, "-1 1 0 1"),
         ("offset", "-23:59", offset, "-1439 1 23 59"),
-        // RFC 3339 §5.6: `z` for `Z`, and `+00:00` and `-00:00` (§4.3) for UTC.
-        ("offset", "z", offset, "0 0 0 0"),
         ("offset", "+00:00", offset, "0 0 0 0"),
-        ("offset", "-00:00", offset, "0 0 0 0"),
+        // RFC 3339 §4.3: `-00:00` places the instant in UTC, its local offset unknown.
+        ("offset", "-00:00", "offset utc_offset", "- 0"),
+        // RFC 3339 §5.6: `z` for `Z`.
+        ("rfc3339_offset", "z", offset, "0 0 0 0"),
         (
             "offset_time",
             "12:30",
@@ -116,18 +119,25 @@ fn a_text_of_the_form_reads_into_its_fields() {
         ("date_time", "1972-06-30T23:59:60Z", "second", "60"),
         ("date_time", "1991-01-01T00:59:60+01:00", "second", "60"),
         ("date_time", "0000-01-01T00:00:60+00:01", "second", "60"),
-        // RFC 3339 §5.6: `t` for `T`.
+        // RFC 3339 §5.6: `t` for `T` and `z` for `Z` in a date-time with seconds and an offset.
         (
             "date_time",
-            "2026-09-02t12:30z",
+            "2026-09-02t12:30:00z",
             "day hour offset",
             "02 12 0",
         ),
         (
             "date_time",
-            "2026-09-02t12:30",
+            "2026-09-02T12:30:00z",
             "day hour offset",
-            "02 12 -",
+            "02 12 0",
+        ),
+        ("offset_time", "12:30:00z", "hour minute offset", "12 30 0"),
+        (
+            "date_time",
+            "2026-09-02T12:30:00-00:00",
+            "hour offset utc_minute",
+            "12 - 750",
         ),
     ];
     for (of, text, names, expected) in reads {
@@ -167,6 +177,7 @@ fn a_text_outside_the_form_is_refused_where_it_leaves_it() {
         ("currency", "EuR", 1),
         ("currency", "EU", 2),
         ("currency", "EURO", 3),
+        ("currency_code", "xyz", 0),
         ("amount", "42.50EUR", 5),
         ("amount", "42.50  EUR", 6),
         ("amount", "42.50 eur", 6),
@@ -196,11 +207,17 @@ fn a_text_outside_the_form_is_refused_where_it_leaves_it() {
         ("offset", "+24:00", 1),
         ("offset", "+0530", 3),
         ("offset", "+05:60", 4),
+        ("offset", "z", 0),
+        ("offset_time", "12:30z", 5),
         ("offset_time", "12:30 Z", 5),
         ("offset_time", "12:30:15.5+2:00", 12),
         ("date_time", "2026-09-02", 10),
         ("date_time", "2026-09-02 12:30", 10),
         ("date_time", "2026-09-02T12:30Zx", 17),
+        // RFC 3339's date-time holds seconds and an offset (§5.6).
+        ("date_time", "2026-09-02t12:30", 16),
+        ("date_time", "2026-09-02t12:30z", 16),
+        ("date_time", "2026-09-02T12:30z", 16),
         // A second 60 outside 23:59:60 UTC on a month's last day (RFC 3339 §5.7).
         ("date_time", "1990-12-31T23:59:60", 17),
         ("date_time", "1990-12-31T23:59:61Z", 17),

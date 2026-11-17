@@ -3836,13 +3836,16 @@ specifies sources, patterns and expressions.
 | `digits` | one or more digits, leading zeros kept (`007`) | `digits` |
 | `decimal` | an exact decimal of any length, the fraction digits as written (`-1234.50`) | `number` |
 | `currency` | an alphabetic ISO 4217 code of the table `iso4217` (`EUR`) | `currency` |
+| `currency_code` | a `currency` in either case (`eur`), MF2's `currency` option | `code` as written, `currency` as the table writes it |
 | `amount` | `<decimal> <currency>` (`42.50 EUR`) | `number`, `currency` |
 | `date` | `YYYY-MM-DD`, years 0000 to 9999 of the proleptic Gregorian calendar | `year`, `month`, `day`, `weekday` (1 for Monday), `era`, `era_year` |
-| `clock` | `hh:mm[:ss[.f…]]`, the seconds below 61 | `hour`, `minute`, `second`, `hour12`, `hour11`, `hour24`, `period` |
+| `seconds_clock` | `hh:mm:ss[.f…]` (RFC 3339 `partial-time`), the seconds below 61 | `hour`, `minute`, `second`, `hour12`, `hour11`, `hour24`, `period` |
+| `clock` | a `seconds_clock`, or `hh:mm` | those of `seconds_clock` |
 | `time` | a `clock`, the seconds below 60 | those of `clock` |
-| `offset` | `Z`, `z` or `±hh:mm` up to ±23:59; `+00:00` and `-00:00` are offset 0 | `offset` (minutes east), `offset_sign`, `offset_hours`, `offset_minutes` |
-| `offset_time` | a `time`, then an optional `offset` | those of `time` and `offset` |
-| `date_time` | `YYYY-MM-DDThh:mm[:ss[.f…]]` and an optional `offset`, `t` for `T` (RFC 3339 §5.6); second 60 at 23:59:60 UTC on a month's last day (RFC 3339 §5.7) | those of `date`, `clock` and `offset` |
+| `offset` | `Z` or `±hh:mm` up to ±23:59, `+00:00` offset 0; `-00:00` an instant in UTC whose local offset is unknown (RFC 3339 §4.3), without `offset` | `offset` (minutes east), `utc_offset` (the instant's), `offset_sign`, `offset_hours`, `offset_minutes`; `unknown_offset` for `-00:00` |
+| `rfc3339_offset` | an `offset`, or `z` (RFC 3339 §5.6) | those of `offset` |
+| `offset_time` | a `time`, then an optional `offset`; or a `seconds_clock` and an `rfc3339_offset` (RFC 3339 `full-time`), the seconds below 60 | those of `time` and `offset` |
+| `date_time` | `YYYY-MM-DDThh:mm[:ss[.f…]]` and an optional `offset`; or RFC 3339's `date-time`, `T` or `t`, a `seconds_clock` and an `rfc3339_offset` (§5.6); second 60 at 23:59:60 UTC on a month's last day (RFC 3339 §5.7) | those of `date`, `clock` and `offset`, and `utc_minute` |
 
 The table `iso4217` holds ISO 4217 List One, the table of current currencies and funds, each code
 with its minor units: siros-syntax's build script writes its rows into `ISO` from `list-one.xml`,
@@ -4155,8 +4158,8 @@ set `ET`, one pattern. A call sets each of these options by a literal. The speci
 
 A format's message holds no markup: a format writes text. A wallet words an amount as it chooses:
 through `:currency`, or as `{$amount}`, its digits as written and its code. siros-cldr's `:currency`
-takes an `amount`, or a number with the `currency` option (`{$n :currency currency=EUR}`), and MF2's
-options: `currencyDisplay`, `currencySign`, `useGrouping`, `fractionDigits` (`auto` gives the
+takes an `amount`, or a number with the `currency` option (`{$n :currency currency=EUR}`), whose
+code it reads in either case (schema `currency_code`), and MF2's options: `currencyDisplay`, `currencySign`, `useGrouping`, `fractionDigits` (`auto` gives the
 currency's digits), `trailingZeroDisplay`, the digit sizes, `roundingPriority`, `roundingIncrement`
 (the currency's increment by default) and `roundingMode`. MF2's own function model is the prior art:
 default functions, and further ones an implementation adds.

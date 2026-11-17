@@ -11,6 +11,7 @@
 //! signed   = "-" signed / atom
 //! atom     = int / "'" text "'" / field ["?"] / table "[" expr "]" / "(" expr ")"
 //!          / "if" "(" expr "," expr "," expr ")" / "scale" "(" field ")"
+//!          / "key" "(" table "," expr ")"
 //! ```
 //!
 //! An operation on an absent operand is absent. `and` and `or` read their right side only when
@@ -19,7 +20,8 @@
 //! compare as texts. Arithmetic is on integers; `/` and `%` are the floored quotient and its
 //! remainder, and `%` takes an integer of any length. `field?` is 1 for a field the value
 //! has, `key @ table` is 1 for a key of the table, `table[key]` is the entry's text,
-//! `scale(field)` is a number's count of fraction digits.
+//! `scale(field)` is a number's count of fraction digits, and `key(table, text)` is the one key
+//! of the table that writes `text` in either case of its ASCII letters.
 
 use crate::number::Field;
 use crate::schema::Fields;
@@ -71,6 +73,8 @@ enum Node {
     Lookup(u16),
     /// Whether the operand is a key of the table.
     Listed(u16),
+    /// The key of the table that equals the operand, ASCII case aside.
+    Key(u16),
     Not,
     Negate,
     /// The operator on the node at this place and the operand.
@@ -168,6 +172,10 @@ impl Expr {
                 let key = self.value(operand?, fields, tables)?;
                 Field::Text(tables.get(*table)?.lookup(&key)?)
             }
+            Node::Key(table) => {
+                let key = self.value(operand?, fields, tables)?;
+                Field::Text(tables.get(*table)?.key_folded(&key)?)
+            }
             Node::If(test, then) => {
                 let chosen = if self.int(*test, fields, tables)? == 0 {
                     operand?
@@ -233,7 +241,12 @@ impl Expr {
         !matches!(
             self.0.get(at),
             None | Some(
-                Node::Text(_) | Node::Field(_) | Node::Lookup(_) | Node::If(..) | Node::Else(_)
+                Node::Text(_)
+                    | Node::Field(_)
+                    | Node::Lookup(_)
+                    | Node::Key(_)
+                    | Node::If(..)
+                    | Node::Else(_)
             )
         )
     }
@@ -273,7 +286,7 @@ impl Expr {
             }
             // An operand of `and`, `or`, `not` or of arithmetic is absent or no integer.
             Node::Int(_) | Node::Field(_) | Node::Not | Node::Binary(..) => return None,
-            Node::Text(_) | Node::Lookup(_) | Node::If(..) | Node::Else(_) => {
+            Node::Text(_) | Node::Lookup(_) | Node::Key(_) | Node::If(..) | Node::Else(_) => {
                 self.value(at, fields, tables)?.int()?
             }
         })
@@ -470,6 +483,15 @@ impl<'t> Parser<'t, '_> {
             let (test, then) = (self.part(",")?, self.part(",")?);
             let _: usize = self.part(")")?;
             return Some(self.push(Node::If(test, then)));
+        }
+        if self.take("key") {
+            let table = self.take("(").then(|| self.name())??;
+            let table = self.known(Named::Table(table), table)?;
+            if !self.take(",") {
+                return None;
+            }
+            let _: usize = self.part(")")?;
+            return Some(self.push(Node::Key(table)));
         }
         if self.take("scale") {
             let field = self.take("(").then(|| self.name())??;

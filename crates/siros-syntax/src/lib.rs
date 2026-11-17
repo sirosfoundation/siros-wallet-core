@@ -29,9 +29,10 @@ mod schema;
 pub mod source;
 mod table;
 
-/// The schemas of ISO 8601 dates and times, ISO 4217 currencies and amounts, counts, digits and
-/// decimals: `count`, `digits`, `decimal`, `currency`, `amount`, `date`, `clock`, `time`,
-/// `offset`, `offset_time` and `date_time`.
+/// The schemas of ISO 8601 and RFC 3339 dates and times, ISO 4217 currencies and amounts, counts,
+/// digits and decimals: `count`, `digits`, `decimal`, `currency`, `currency_code`, `amount`,
+/// `date`, `seconds_clock`, `clock`, `time`, `offset`, `rfc3339_offset`, `offset_time` and
+/// `date_time`.
 pub const ISO: &str = include_str!(concat!(env!("OUT_DIR"), "/iso.schemas"));
 
 pub use keyed::{Entry, Keyed, Repeated};

@@ -69,7 +69,7 @@ const NUMERIC: [Choice; 5] = [
 /// gives a decimal its currency, and the options without a default its number takes.
 const SETTINGS: [(&str, &str); 6] = [
     ("reads", "decimal"),
-    ("field.currency", "currency"),
+    ("field.currency", "currency_code"),
     ("optional.minimumIntegerDigits", ":number"),
     ("optional.minimumSignificantDigits", ":number"),
     ("optional.maximumSignificantDigits", ":number"),
