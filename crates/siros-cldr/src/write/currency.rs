@@ -422,6 +422,7 @@ impl Currencies {
             of: "amount",
             default: true,
             options: &[&DISPLAY, &SIGN],
+            settings: &[],
             declarations: self.declarations(&categories),
         };
         let selectors = [

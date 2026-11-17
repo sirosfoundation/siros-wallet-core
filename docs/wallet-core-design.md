@@ -3982,9 +3982,9 @@ pub fn escape(text: &str) -> String;
   since CLDR 49 for `:string`, `:number`, `:integer` and `:currency`; `:date`, `:time`,
   `:datetime` and `:unit` are Draft. The engine defines `:string`, `Numbers` defines `:number` and
   `:integer`, and the wallet's modules define `:currency`, `:date`, `:time`, `:datetime` and
-  `:offset` as formats. A module is parsed and checked when it loads, all of it. A context holds
-  names, variant keys, selector literals and argument keys as written, and compares them byte for
-  byte.
+  `:siros:offset` as formats. A module is parsed and checked when it loads, all of it. A context
+  holds names, variant keys, selector literals and argument keys as written, and compares them
+  byte for byte.
 - **`LoadError`**, each naming what it refuses: `Syntax`, resource or MF2 syntax, an MF2 data-model
   error, markup that does not nest, or markup in a format's message; `Repeated`, an id the context
   or the module already words; `Locale`, a module whose `@locale` is absent or differs from the
@@ -4032,18 +4032,37 @@ plural.ordinal =
 [tables]
 # … currency.digits, currency.symbol, months.wide, days.wide, periods, eras …
 
-# … [formats.currency], [formats.date], [formats.offset], [formats.time] …
+# … [formats.currency], [formats.date], [formats.siros\:offset] …
 
-[formats.datetime]
-of = date_time
+[formats.time]
+of = offset_time
 default = yes
-option.length = medium short long full
+option.precision = minute hour second
+reads = date_time
+optional.timeZoneStyle = long short
+literal = precision timeZoneStyle
+let =
+  zone_style = timeZoneStyle else 'none'
+  period_name = periods[period]
+  seconds = second else 0
 message =
-  .input {$length :string}
-  .match $length
-  long {{{:date length=$length} at {:time length=$length}}}
-  full {{{:date length=$length} at {:time length=$length}}}
-  * {{{:date length=$length}, {:time length=$length}}}
+  .input {$precision :string}
+  .input {$zone_style :string}
+  .local $h = {$hour12 :number}
+  .local $mm = {$minute :number minimumIntegerDigits=2}
+  .local $ss = {$seconds :number maximumFractionDigits=0 roundingMode=trunc minimumIntegerDigits=2}
+  .match $precision $zone_style
+  hour long {{{$h} {$period_name} {:siros:offset width=long}}}
+  hour short {{{$h} {$period_name} {:siros:offset}}}
+  hour * {{{$h} {$period_name}}}
+  second long {{{$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
+  second short {{{$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  second * {{{$h}:{$mm}:{$ss} {$period_name}}}
+  * long {{{$h}:{$mm} {$period_name} {:siros:offset width=long}}}
+  * short {{{$h}:{$mm} {$period_name} {:siros:offset}}}
+  * * {{{$h}:{$mm} {$period_name}}}
+
+# … [formats.datetime] …
 
 # the app's locales/en/openid4vp.mf2 (siros-testkit's test app)
 @locale en
@@ -4091,14 +4110,35 @@ literal first, then the plural category.
 fields. `of` (required) names the schema whose values it writes and which reads a text operand;
 `default = yes` makes it the format a value of that schema takes where the wording names no
 function, one per schema; `option.<name>` lists the values a call's option takes, the default
-first; `let` computes fields over the fields, the options, earlier lines and the tables; `message`
-(required) is the MF2 message, its variables the fields, the options and the `let` fields. A call
-without an operand, `{:date length=$length}`, applies a format defined before to the value the
+first; `optional.<name>` lists the values of an option without a default; `literal` names the
+options a call sets by a literal alone, a variable being Bad Option; `reads` names further schemas
+whose texts and values it takes, their fields mapped to its own by name; `let` computes fields
+over the fields, the options, earlier lines and the tables; `message` (required) is the MF2
+message, its variables the fields, the options and the `let` fields. A call without an operand,
+`{:date fields=$dateFields length=$dateLength}`, applies a format defined before to the value the
 message writes, and a value writes under every format whose fields it has: `:date` writes a
-`date_time`'s date. A format's message holds no markup: a format writes text. A wallet words an
-amount as it chooses: through `:currency`, whose options in siros-cldr's module are
-`currencyDisplay` and `currencySign`, or as `{$amount}`, its digits as written and its code. MF2's
-own function model is the prior art: default functions, and further ones an implementation adds.
+`date_time`'s date.
+
+**Dates and times.** siros-cldr's `:date`, `:time` and `:datetime` are MF2's
+(spec/functions/datetime.md), each pattern chosen as ICU4X 2.4's data generator chooses it for
+the semantic field set the options name. `:date` takes `fields` (`weekday`, `day-weekday`,
+`month-day`, `month-day-weekday`, `year-month-day` by default, `year-month-day-weekday`, ICU4X's
+`E` to `YMDE`) and `length` (`long`, `medium` by default, `short`), and reads a `date` or a
+`date_time`. `:time` takes `precision` (`hour`, `minute` by default, `second`) and
+`timeZoneStyle` (`long` or `short`), and reads a `time`, an `offset_time` or a `date_time`.
+`timeZoneStyle` joins ICU4X's `LocalizedOffsetLong` or `LocalizedOffsetShort` through
+`:siros:offset`; a call without it writes the time alone, and a value without an offset gives Bad
+Operand with it. `:datetime` takes `dateFields`, `dateLength`, `timePrecision` and
+`timeZoneStyle`, with the values and defaults of the options of `:date` and `:time`, and reads a
+`date_time` or a `date`, a date taking the time 00:00:00. It joins the date and the time with
+CLDR's `atTime` pattern of the date's length; the weekday with a time and no zone is ICU4X's field
+set `ET`, one pattern. A call sets each of these options by a literal. The specification's
+`timeZone` and `hour12` options give Bad Option.
+
+A format's message holds no markup: a format writes text. A wallet words an amount as it
+chooses: through `:currency`, whose options in siros-cldr's module are `currencyDisplay` and
+`currencySign`, or as `{$amount}`, its digits as written and its code. MF2's own function model
+is the prior art: default functions, and further ones an implementation adds.
 
 **Outputs hold `Text`.** A consent entry (`Card`, `Row`, `Overlay`, `Header`, `TransactionHeader`),
 a `StaticEntry`, and a `ClientBinding`'s and a `Verifier`'s name hold resolved `Text`;
@@ -4329,15 +4369,16 @@ oracles.
 - **Formats from CLDR.** siros-cldr (`publish = false`), a build-time tool in Rust, reads a pinned
   CLDR JSON release and writes a language's module: its `[number]` section; its `[tables]`, the
   currencies' digits, symbols and names and the calendar's month, weekday, period and era names;
-  and the formats `currency`, `date`, `offset`, `time` and `datetime`, each an MF2 message whose
-  variants write CLDR's patterns as ICU4X's data generator chooses them. A wallet's author keeps or
-  edits the module, and the loader checks it as it checks any resource text. The tool refuses any
-  release but 49.0.0 in each of cldr-core, cldr-numbers-full, cldr-dates-full, cldr-misc-full and
-  cldr-units-full, and writes the module to standard output. Its output for en, de, es, fr and he
-  is siros-i18n-formats' test fixtures, `crates/siros-i18n-formats/tests/cldr/<language>.mf2`, and
-  for en and de `crates/siros-testkit/locales/cldr/`. It keeps the currencies the `ISO` schema
-  `currency` reads and takes their digits from CLDR's supplemental currencyData, TR35's formatting
-  digits. A currency symbol takes CLDR's `alphaNextToNumber` pattern when the General Category of
+  and the formats `currency`, `date`, `siros:offset`, `time` and `datetime`, each an MF2 message
+  whose variants write CLDR's patterns as ICU4X's data generator chooses them. A wallet's author
+  keeps or edits the module, and the loader checks it as it checks any resource text. The tool
+  refuses any release but 49.0.0 in each of cldr-core, cldr-numbers-full, cldr-dates-full,
+  cldr-misc-full and cldr-units-full, and writes the module to standard output. Its output for
+  en, de, es, fr and he is siros-i18n-formats' test fixtures,
+  `crates/siros-i18n-formats/tests/cldr/<language>.mf2`, and for en and de
+  `crates/siros-testkit/locales/cldr/`. It keeps the currencies the `ISO` schema `currency` reads
+  and takes their digits from CLDR's supplemental currencyData, TR35's formatting digits. A
+  currency symbol takes CLDR's `alphaNextToNumber` pattern when the General Category of
   its edge character is a letter. The tables `currency.symbol.tight` and `currency.narrow.tight`
   list the symbols whose edge on the number's side is no letter; the tool links icu_properties
   for that test.
@@ -4347,10 +4388,10 @@ oracles.
   function refuses, as the module loads, an option it lacks and a literal outside an option's
   values. An option's value is a literal or a variable's value (MF2's Option Resolution): an
   argument's text, a literal, or the operand text of the call a declaration binds. The loader
-  refuses an option of the `u:` namespace. siros-cldr's `[formats.date]` maps a length to ICU4X's
-  field sets: year, month and day for `short` to `long`, the weekday added for `full`; `medium` is
-  the default. A two-digit year writes two digits from 1950 to 2049 and the full year otherwise, as
-  ICU4X 2.4's `YearStyle::Auto` does.
+  refuses an option of the `u:` namespace. siros-cldr's `[formats.date]` maps `fields` and `length`
+  to ICU4X's field sets `E`, `DE`, `MD`, `MDE`, `YMD` and `YMDE` at the length. A two-digit year
+  writes two digits from 1950 to 2049 and the full year otherwise, as ICU4X 2.4's
+  `YearStyle::Auto` does.
 - **ISO 4217.** siros-syntax's build script reads List One from `list-one.xml` (SIX, published
   2026-09-17) and writes each alphabetic code with its minor units into `ISO`'s table `iso4217`;
   an entry outside List One's form fails the build. The schema `currency` checks a code against
@@ -5679,7 +5720,7 @@ section 4.5's recourse says.
 | I31 | Phase 2 refuses a pick whose `shown` digest differs (section 4.14). | Over the differentials' corpus, the matcher's build and the wallet's build resolve each entry's texts from the same sources and arguments: entries whose `shown` digests differ, 0. A pick whose `shown` differs from phase 2's record is refused with `Finding::Rendered`. The encoding is injective: a property over generated texts gives different digests to texts that differ in a span's text, styles or boundaries. Siros-testkit's English and German sources resolve the texts of `f718dc3`'s tables, each difference classed, in one comparison the milestone runs once. siros-paso's injection fixture holds issuer text outside NFC in a plain label, a `mini_markdown` span and a template, and siros-ts12's in a label: each shows it as written. |
 | I33 | PaSO's locale follows View §4, and `format_entry` RFC 4647 (section 4.14). | PaSO's locale, a property over priority lists, display arrays, default entries and discarded template entries, against a selection the test writes from View §4: the first tag whose every array matches by RFC 4647 Lookup or its default entry, the credential excluded with none. Known answers from RFC 4647 §3.4: `de-CH` over `[de]` gives `de`; `en-US` over `[en]` gives `en`; `en` over `[en-GB]` gives none, and the default entry answers. WE BUILD's TS12 example, its `en-GB` claim labels converted to `en`, is presented to `[en-US, en]`, `[en-US]`, `[en-GB]` and `[en]` under the list's first tag, and excluded for `[de]`; an array of `en-GB` and `en-US` labels beside no `en` converts its first to `en` and keeps the second. Replaying `display_locale` by View §4's step 1 over the metadata and the payload gives the consent's entries: 0 differences. `format_entry`'s basic filtering, known answers from RFC 4647 §3.3.1 and the list's rule: `en` over `[en-GB]` gives `en-GB`, over `[en-US, en-GB]` gives `en-US`, over `[en-GB, en]` gives `en`; `en-US` over `[en]`, `en-US` over `[en-GB]` and `en-GB` over `[en]` give none. Over the corpus, the picker's and the consent's PaSO locales are equal: 0 differences. |
 | I34 | The shipped crates link no i18n crate (decision 19). | `cargo tree -e normal` of the shipped crates and the matcher lists no rust-mf2 or jiff crate, and no ICU4X crate outside `icu_properties`, which reads general categories, and idna's own dependency `idna_adapter` (with icu_normalizer and the crates they pull in), of which `HttpsUrl`, calling `idna::punycode` alone, links no item. siros-syntax's schema `currency` and its table `iso4217` answer as a second reading of `list-one.xml` for all 17,576 three-letter codes: 178 listed with their minor units, 17,398 refused. |
-| I35 | Dates and times resolve as ICU4X formats them. | For en, de, es, fr and he, the `:date`, `:time` and `:datetime` formats the CLDR tool writes, over values of siros-syntax's ISO schemas, at each length, equal ICU4X 2.4's `DateTimeFormatter` over the same CLDR release, for each day of 2000 to 2030 at 00:00, 09:05, 12:00 and 23:59, with offsets on the first day of each month, and for 4 March and 31 December of every year 0 to 3000 and of 9999: 0 differences (siros-i18n-formats' differential over its fixtures). Classed: German `full` dates before year 1000, where CLDR 49's pattern holds the field `Y` and ICU4X writes a literal `Y`. In the per-merge tier (`#[ignore]`). |
+| I35 | Dates and times resolve as ICU4X formats them. | For en, de, es, fr and he, the `:date`, `:time` and `:datetime` formats the CLDR tool writes, over values of siros-syntax's ISO schemas, with each value of their options, equal ICU4X 2.4's `DateTimeFormatter` with the field set each call names, over the same CLDR release: `:date` for each day of 2000 to 2030; `:time` at 00:00, 09:05, 12:00 and 23:59, alone and at four offsets; `:datetime` on the first day of each month at those times, on the same days as dates alone at 00:00, and on 1 January of each year at four offsets; dates and dates with times with a year for 4 March and 31 December of every year 0 to 3000 and of 9999: 0 differences (siros-i18n-formats' differential over its fixtures). Classed: German `year-month-day-weekday` `long` dates before year 1000, where CLDR 49's pattern holds the field `Y` and ICU4X writes a literal `Y`; the field set `ET` without a zone, written by ICU4X through its own pattern with that pattern's names, since its formatter loads the names of the pattern with seconds alone. In the per-merge tier (`#[ignore]`). |
 | I36 | Numbers, plural categories and currencies resolve as ICU4X formats them. | For en, de, es, fr and he: `Numbers`' plural categories and number texts for the 153 values of the probe (integers, decimals with and without trailing zeros, negatives, large numbers), each a value of the ISO schema `decimal`; an amount of the schema `amount` in every currency of ISO 4217 List One, through the CLDR tool's `:currency` by symbol, narrow symbol, code and name: each, with the module the CLDR tool writes, equal to ICU4X 2.4 over the same CLDR release: 0 differences (siros-i18n-formats' differential over its fixtures). Classed: the cells where CLDR 49 sets a symbol to its code and ICU4X's datagen keeps no symbol, so ICU4X writes root's; such a cell compares with ICU4X's text of the code. In the per-merge tier (`#[ignore]`). |
 | I37 | The matcher reads the registration's base entries and the sources its request names, counted in bytes (section 4.14). | siros-credman's bytes-read test: over a registration of the test app's English sources and the types `t0` and `t1`, a request naming `t1` reads the header, the directory, the base entries and `t1`'s source, each byte once, and no byte of `t0`'s; the expected ranges come from the README's layout. Its context words `t1`'s message and the base's, and `t0`'s message is `ResolveError::Unknown`. One fixture per rule of the README's "Reading" refuses its blob with that rule's `Malformed`. Six fixtures refuse sources that do not load: `Base::load` a base source that does not load and sources of another locale; the writer a type's source that loads only after another type's, and two types' sources that word one id; the reader a blob whose base source, or whose named type's source, does not load. One fixture writes one source under two types, and a request naming both loads it. An entry with ad-hoc PaSO metadata (Proof Metadata §5) is offered and resolved by the matcher, its texts equal to the wallet's for the verified JWT: 0 differences; phase 2 refuses it as incompatible when its JWT fails a §5.3 step, one fixture per step. An ad-hoc claim label with no visible character refuses its entry (`LabelViolation::Invisible`), and the matcher emits the request's next entry. |
 | I39 | A build compiles what it registers (section 4.11, decision 20). | `cargo tree -e normal,features` of each build of section 4.11's per-build table, the core and the plug-ins it registers, with the features its crates turn on: each lists none of the crates its row names, and siros-i18n with the features its row names alone; the SD-JWT and the mdoc DC API builds each compile fewer crates than 96, the count at `a307cca`, and the two counts differ. `cargo xtask builds` holds the count clause per row (`fewer_than`, `differs_from`). |

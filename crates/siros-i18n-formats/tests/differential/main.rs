@@ -1,6 +1,6 @@
 //! The CLDR tool's formats write as ICU4X 2.4 writes over its compiled data of the same CLDR
 //! release, 49.0.0, for each language of the fixtures: plural categories and number texts,
-//! amounts in every ISO 4217 currency, and dates and times at every length.
+//! amounts in every ISO 4217 currency, and dates and times with each value of their options.
 
 #[path = "../support/cldr.rs"]
 mod cldr;

@@ -236,6 +236,8 @@ pub(super) struct Format<'a> {
     pub(super) of: &'static str,
     pub(super) default: bool,
     pub(super) options: &'a [&'a Choice],
+    /// Further settings, each key and value, written after the options.
+    pub(super) settings: &'a [(&'a str, &'a str)],
     pub(super) declarations: Declarations,
 }
 
@@ -420,6 +422,9 @@ impl Format<'_> {
             let mut values = vec![choice.default];
             values.extend(choice.others);
             out.setting(&format!("option.{}", choice.name), &values.join(" "))?;
+        }
+        for (key, value) in self.settings {
+            out.setting(key, value)?;
         }
         let mut used: FxHashSet<String> = selectors.iter().map(|s| s.name.clone()).collect();
         used.extend(

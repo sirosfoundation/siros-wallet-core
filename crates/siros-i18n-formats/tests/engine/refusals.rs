@@ -274,6 +274,10 @@ fn each_call_rule_refuses_its_fixture_when_its_module_loads() {
         ),
         ("hello = {:date}", call("hello", "date", Refusal::Operand)),
         (
+            "hello = {$d :date length=$l}",
+            call("hello", "date", option("length")),
+        ),
+        (
             "hello = .input {$n :number} .match $n x {{x}} * {{other}}",
             call("hello", "number", Refusal::Key { key: key("x") }),
         ),
@@ -293,6 +297,7 @@ fn each_call_rule_refuses_its_fixture_when_its_message_resolves() {
     let body = "\
 day = {$d :date}
 clock = {$d :time}
+zoned = {$d :time timeZoneStyle=short}
 count = {$n :number}
 paid = {$a :currency currencyDisplay=$w}";
     let context = cldr::context("en", Bidi::None, body).expect("the modules load");
@@ -310,6 +315,10 @@ paid = {$a :currency currencyDisplay=$w}";
         (
             Given::new("clock").with("d", date()),
             operand("clock", "time"),
+        ),
+        (
+            Given::new("zoned").with("d", cldr::read("offset_time", "09:05").expect("a time")),
+            operand("zoned", "time"),
         ),
         (
             Given::new("count").with("n", String::from("abc")),

@@ -156,9 +156,14 @@ All notable changes to this workspace. The format follows
   French and Hebrew.
 - `siros-cldr` writes a language's formats from CLDR's JSON release 49.0.0:
   its `[tables]`, its `[number]` section and the formats `currency`, `date`,
-  `time`, `offset` and `datetime` as MF2 messages. Currency spacing is
+  `time`, `siros:offset` and `datetime` as MF2 messages. Currency spacing is
   resolved into the `currency.symbol.tight` and `currency.narrow.tight`
-  tables.
+  tables. `:date`, `:time` and `:datetime` take MF2's options, each set by a
+  literal: `fields` and `length`, `precision` and `timeZoneStyle`, and
+  `dateFields`, `dateLength`, `timePrecision` and `timeZoneStyle`. Each
+  combination writes ICU4X 2.4's pattern for its field set. `:date` and
+  `:time` read a date and time, and `:datetime` reads a date as 00:00:00.
+  `{$v :time}` and `{$v :datetime}` write minutes.
 - `siros-derive-internals`: the field rules `#[derive(Explain)]` and `#[derive(Message)]` share,
   which siros-explain-derive and siros-i18n-derive call through its `Derive` trait.
 - `siros-mdoc::stored` reads a stored mdoc: its items against the MSO's
@@ -473,6 +478,7 @@ All notable changes to this workspace. The format follows
 
 - `siros-wallet-state` refuses a repeated member name in every object it reads, a `presentations` entry included. `CredentialEntry::format` is optional: the empty string reads as unknown. `PresentationRecord::new` takes `PresentationData` and `Audience`.
 - `siros-trust`: `Certificate::p256_key` and `p384_key` return `P256Point` and `P384Point`.
+- `siros-paso` annotates each liveness selector of a converted view: `.input {$e0 :string}`.
 - `siros-zkp-catalogues` refuses a device key off P-256 for the nym_auth form
   (`FormError::DeviceKey`).
 - A malformed `aki` value of a Trusted Authorities Query equals no held value

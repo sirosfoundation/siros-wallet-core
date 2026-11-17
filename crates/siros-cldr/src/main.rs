@@ -6,9 +6,18 @@
 //!   operands `i v w f t e`, which siros-i18n-formats' `Numbers` reads;
 //! - `[tables]`: currency digits, symbols and names, and the calendar's month, weekday, period
 //!   and era names;
-//! - `[formats.currency]`, `[formats.date]`, `[formats.offset]`, `[formats.time]` and
+//! - `[formats.currency]`, `[formats.date]`, `[formats.siros\:offset]`, `[formats.time]` and
 //!   `[formats.datetime]`: each an MF2 message over a value's fields. Its variants write CLDR's
 //!   patterns, chosen as ICU4X's data generator chooses them.
+//!
+//! The date and time formats are MF2's `:date`, `:time` and `:datetime`
+//! (spec/functions/datetime.md). `:date` takes `fields` (`weekday`, `day-weekday`, `month-day`,
+//! `month-day-weekday`, `year-month-day`, `year-month-day-weekday`) and `length` (`long`,
+//! `medium`, `short`); `:time` takes `precision` (`hour`, `minute`, `second`) and
+//! `timeZoneStyle` (`long`, `short`), which joins the offset and has no default; `:datetime`
+//! takes `dateFields`, `dateLength`, `timePrecision` and `timeZoneStyle`. A call sets each by a
+//! literal. `:date` and `:time` take a date and time too. `:datetime` takes a date at
+//! 00:00:00. A `timeZoneStyle` on a value without an offset gives Bad Operand.
 //!
 //! A wallet's author loads the output as the language's formats module, or copies and edits it.
 //! The context checks it as it loads.

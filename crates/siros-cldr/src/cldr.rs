@@ -65,6 +65,13 @@ pub(crate) enum CldrError {
         /// The value, as written.
         value: String,
     },
+    /// A format's selector takes a value the tool defines no pattern for.
+    #[error("the tool defines no pattern for the selector value {value}")]
+    #[explain(id = "value")]
+    Value {
+        /// The value.
+        value: String,
+    },
     /// siros-syntax's ISO schemas, which list ISO 4217's codes, do not load.
     #[error("siros-syntax's ISO schemas do not load: {cause}")]
     #[explain(id = "iso")]
