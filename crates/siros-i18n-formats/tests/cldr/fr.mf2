@@ -786,8 +786,8 @@ message =
   .input {$currencySign :string}
   .input {$polarity :string}
   .local $n = {$number :number minimumFractionDigits=$digits maximumFractionDigits=$digits}
-  .local $int = {$n :number part=integer}
-  .local $frac = {$n :number part=fraction}
+  .local $int = {$n :number siros:part=integer}
+  .local $frac = {$n :number siros:part=fraction}
   .match $currencyDisplay $currencySign $polarity $n
   narrowSymbol accounting negative * {{({$int}{$frac} {$narrow})}}
   narrowSymbol * * * {{{$n} {$narrow}}}
@@ -827,7 +827,7 @@ message =
   * era {{{$d} {$month_abbreviated} {$y} {$era_name}}}
   * * {{{$d} {$month_abbreviated} {$y}}}
 
-[formats.offset]
+[formats.siros\:offset]
 of = offset
 option.width = short long
 let =
@@ -863,8 +863,8 @@ message =
   .local $ss = {$seconds :number maximumFractionDigits=0 roundingMode=trunc minimumIntegerDigits=2}
   .match $length $zoned
   short * {{{$HH}:{$mm}}}
-  long yes {{{$HH}:{$mm}:{$ss} {:offset}}}
-  full yes {{{$HH}:{$mm}:{$ss} {:offset width=long}}}
+  long yes {{{$HH}:{$mm}:{$ss} {:siros:offset}}}
+  full yes {{{$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
   * * {{{$HH}:{$mm}:{$ss}}}
 
 [formats.datetime]

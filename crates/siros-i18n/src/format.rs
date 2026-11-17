@@ -1,21 +1,27 @@
 //! A context's functions: `:string`, the formats its modules define, and those its formatters
 //! define. The load checks each [`Chain`] for the use a placeholder, a selector or an option
-//! makes of it; a resolution formats the chain's value, selects on it, or takes its text.
+//! makes of it; a resolution resolves the chain's calls, innermost first, each on the value the
+//! one before it resolved to, then formats the outermost's value, selects on it, or takes its
+//! text.
 //!
-//! A chain's outermost call names the function. That function formats the value the chain starts
-//! from, with the options of every call of the same function along the chain, an outer call's
-//! option over an inner one's.
+//! A call's value is its operand's value and the options it resolved (spec/formatting.md
+//! "Function Resolution", spec/functions/number.md "`:number` Resolved Value"): a formatter's
+//! call gives the value its formatter resolves, a format's call keeps its operand's value with
+//! the options it declares, and `:string`'s keeps the text.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::fmt;
 
 use siros_syntax::{Field, Schemas, Value};
 
-use crate::args::Operand;
-use crate::chain::{Call, Chain, Failure, Root};
+use crate::args::Operand as Given;
+use crate::chain::{Call, Chain, Failed, Failure, Root};
 use crate::error::Refusal;
 use crate::formats::{Format, Frame, Written};
-use crate::formatter::{Direction, Formatter, FunctionId, Selection, Setting};
+use crate::formatter::{
+    Direction, Formatter, FunctionId, Operand, OptionValue, Selection, Setting,
+};
 use crate::scope::Scope;
 
 /// A function of a context: `:string`, a format of its modules, or one a formatter defines.
@@ -125,8 +131,8 @@ impl Formatters {
 
     /// The function `operand` takes where the wording names none: the default format of the
     /// schema that read a value, else `:string`.
-    pub(crate) fn default_for(&self, operand: Operand<'_>) -> Function {
-        let Operand::Arg(value) = operand else {
+    pub(crate) fn default_for(&self, operand: Given<'_>) -> Function {
+        let Given::Arg(value) = operand else {
             return Function::String;
         };
         let any: &dyn Any = value;
@@ -145,20 +151,23 @@ impl Formatters {
         &self,
         function: Function,
         name: &str,
-        text: Option<&str>,
+        value: OptionValue<'_>,
     ) -> Result<(), Refusal> {
         match function {
             Function::String => Ok(()),
-            Function::Format(at) => self.format(at).ok_or(Refusal::Operand)?.option(name, text),
+            Function::Format(at) => self
+                .format(at)
+                .ok_or(Refusal::Operand)?
+                .option(name, value, self),
             Function::Formatted { by, id } => self
                 .formatter(by)
                 .ok_or(Refusal::Operand)?
-                .option(id, name, text),
+                .option(id, name, value),
         }
     }
 
     /// Checks a literal operand of a call of `function`: `:string` takes every literal, a
-    /// format the literals its schema reads.
+    /// format the literals its schemas read.
     ///
     /// # Errors
     ///
@@ -213,29 +222,32 @@ impl Formatters {
 /// # Errors
 ///
 /// [`Refusal::Operand`] for a chain without an operand, a chain of `:string` with a call of
-/// another function, and a literal operand the function refuses. In a format's message a call
-/// of a format without an operand applies to the value the message writes, and is refused when
-/// that value's schema lacks a field the called format reads.
+/// another function, and a literal operand the innermost function refuses. In a format's message
+/// a call of a format without an operand applies to the value the message writes, and is refused
+/// when that value's schema lacks a field the called format reads.
 pub(crate) fn check(
     chain: &Chain<'_>,
     formatters: &Formatters,
     frame: Option<&Frame<'_>>,
 ) -> Result<(), Refusal> {
-    let function = chain.outer.function;
-    match (function, chain.root) {
-        (Function::String, _) => crate::string::check(chain),
-        (Function::Format(at), Root::None) => {
+    let first = chain
+        .calls()
+        .next()
+        .map_or(chain.outer.function, |call| call.function);
+    match (chain.outer.function, first, chain.root) {
+        (Function::String, _, _) => crate::string::check(chain),
+        (_, Function::Format(at), Root::None) => {
             let format = formatters.format(at).ok_or(Refusal::Operand)?;
             let fields = frame.ok_or(Refusal::Operand)?.fields;
-            if format.reads().all(|read| fields.contains(&read)) {
+            if format.needs().all(|read| fields.contains(&read)) {
                 Ok(())
             } else {
                 Err(Refusal::Operand)
             }
         }
-        (Function::Formatted { .. }, Root::None) => Err(Refusal::Operand),
-        (_, Root::Literal(text)) => formatters.literal(function, text),
-        (_, Root::Argument(_)) => Ok(()),
+        (_, _, Root::None) => Err(Refusal::Operand),
+        (_, first, Root::Literal(text)) => formatters.literal(first, text),
+        (_, _, Root::Argument(_)) => Ok(()),
     }
 }
 
@@ -258,96 +270,250 @@ pub(crate) fn selecting(
     }
 }
 
-/// The chain's value as an option's value: the text of the operand it starts from.
+/// What a value at resolution is: no operand, a literal, an argument, or the text a formatter's
+/// call resolved to.
+#[derive(Debug, Clone)]
+enum Base<'m> {
+    None,
+    Literal(&'m str),
+    Argument(&'m str),
+    Text(String),
+}
+
+/// A value at resolution: what it is, and the options its resolution gave it, each name and
+/// text.
+#[derive(Debug, Clone)]
+struct Resolution<'m> {
+    base: Base<'m>,
+    options: Vec<(String, String)>,
+}
+
+impl<'m> Resolution<'m> {
+    /// The value the chain starts from, without options.
+    const fn root(root: Root<'m>) -> Self {
+        let base = match root {
+            Root::None => Base::None,
+            Root::Literal(text) => Base::Literal(text),
+            Root::Argument(key) => Base::Argument(key),
+        };
+        Self {
+            base,
+            options: Vec::new(),
+        }
+    }
+
+    /// Its text: a literal's, an argument's or a resolved text.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Operand`] for no operand, and [`Failure::Unresolved`] for an argument the
+    /// message does not give.
+    fn text<'s>(&'s self, scope: &Scope<'m>) -> Result<&'s str, Failure>
+    where
+        'm: 's,
+    {
+        match &self.base {
+            Base::None => Err(Failure::Operand),
+            Base::Literal(text) => Ok(text),
+            Base::Argument(key) => scope.argument(key),
+            Base::Text(text) => Ok(text),
+        }
+    }
+
+    /// Its value as a formatter's operand: a field as it is, any other value as its text.
+    ///
+    /// # Errors
+    ///
+    /// As [`Resolution::text`].
+    fn field<'s>(&'s self, scope: &Scope<'m>) -> Result<Field<'s>, Failure>
+    where
+        'm: 's,
+    {
+        if let Base::Argument(key) = self.base
+            && let Given::Field(field) = scope.operand(key)?
+        {
+            return Ok(field);
+        }
+        self.text(scope).map(Field::Text)
+    }
+
+    /// Its options, borrowed.
+    fn borrowed(&self) -> Vec<(&str, &str)> {
+        self.options
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect()
+    }
+
+    /// The value as a format writes it: the value the message writes for no operand, a value a
+    /// schema read by that schema, and any other value's text by the format's schemas.
+    ///
+    /// # Errors
+    ///
+    /// As [`Resolution::text`].
+    fn written<'s>(&'s self, format: &Format, scope: &'s Scope<'m>) -> Result<Written<'s>, Failure>
+    where
+        'm: 's,
+    {
+        if let Base::None = self.base {
+            let object = scope.object.ok_or(Failure::Operand)?;
+            return Ok(Written::Fields(object.schema, Cow::Borrowed(object.fields)));
+        }
+        if let Base::Argument(key) = self.base
+            && let Given::Arg(value) = scope.operand(key)?
+        {
+            let any: &dyn Any = value;
+            if let Some(value) = any.downcast_ref::<Value>()
+                && *value.schema() != *format.of
+            {
+                let schemas = &scope.formatters.schemas;
+                let schema = schemas.schema(value.schema()).ok_or(Failure::Operand)?;
+                let fields = schema.read(value.text()).map_err(|_| Failure::Operand)?;
+                return Ok(Written::Fields(schema, Cow::Owned(fields)));
+            }
+        }
+        self.text(scope).map(Written::Text)
+    }
+}
+
+/// The value of `chain`'s operand: the chain's root with each call before the outermost
+/// resolved on it, innermost first.
 ///
 /// # Errors
 ///
-/// [`Failure::Operand`] for a chain without an operand, and [`Failure::Unresolved`] for an
-/// argument the message does not give.
-pub(crate) fn value<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<&'m str, Failure> {
-    crate::string::value(chain, scope)
+/// The [`Failure`] of the first call that does not resolve, at that call.
+fn operand<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<Resolution<'m>, Failed> {
+    let mut value = Resolution::root(chain.root);
+    for call in chain.inner() {
+        value = resolve(call, value, scope).map_err(|failure| failure.at(call))?;
+    }
+    Ok(value)
 }
 
-/// The value the chain starts from, for a formatter: a field as it is, any other operand as its
-/// text.
-fn operand<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<Field<'m>, Failure> {
-    match chain.root {
-        Root::None => Err(Failure::Operand),
-        Root::Literal(text) => Ok(Field::Text(text)),
-        Root::Argument(key) => match scope.operand(key)? {
-            Operand::Field(field) => Ok(field),
-            Operand::Arg(_) => scope.argument(key).map(Field::Text),
-        },
+/// A formatter's operand: `value`'s field and the options it carries.
+fn coded<'s, 'm: 's>(
+    value: &'s Resolution<'m>,
+    inherited: &'s [(&'s str, &'s str)],
+    scope: &Scope<'m>,
+) -> Result<Operand<'s>, Failure> {
+    Ok(Operand {
+        value: value.field(scope)?,
+        options: inherited,
+    })
+}
+
+/// The resolved value of `call` on `value`: `:string` keeps its text and drops its options, a
+/// format keeps it with the options it declares, and a formatter gives its own.
+///
+/// # Errors
+///
+/// The [`Failure`] of an operand or an option the function refuses, or of an argument the
+/// message does not give.
+fn resolve<'m>(
+    call: &Call,
+    value: Resolution<'m>,
+    scope: &Scope<'m>,
+) -> Result<Resolution<'m>, Failure> {
+    let own = call.options(scope)?;
+    match call.function {
+        Function::String => {
+            value.text(scope).map(|_| ())?;
+            Ok(Resolution {
+                base: value.base,
+                options: Vec::new(),
+            })
+        }
+        Function::Format(at) => {
+            let format = scope.formatters.format(at).ok_or(Failure::Operand)?;
+            let inherited = value.borrowed();
+            let options = format.options(&inherited, &own);
+            let written = value.written(format, scope)?;
+            format.resolve(written, &options, scope.formatters)?;
+            let options = owned(&options);
+            drop(inherited);
+            Ok(Resolution {
+                base: value.base,
+                options,
+            })
+        }
+        Function::Formatted { by, id } => {
+            let formatter = scope.formatters.formatter(by).ok_or(Failure::Operand)?;
+            let inherited = value.borrowed();
+            let resolved = formatter
+                .resolve(id, coded(&value, &inherited, scope)?, &own)
+                .map_err(Failure::of)?;
+            let options: Vec<(&str, &str)> = resolved.options().collect();
+            Ok(Resolution {
+                base: Base::Text(resolved.value().to_owned()),
+                options: owned(&options),
+            })
+        }
     }
 }
 
-/// The failure at resolution of a function's refusal.
-fn failure(refusal: Refusal) -> Failure {
-    match refusal {
-        Refusal::Option { option } => Failure::Option(option),
-        Refusal::Operand | Refusal::Key { .. } | Refusal::Selector => Failure::Operand,
-    }
+/// `options`, owned.
+fn owned(options: &[(&str, &str)]) -> Vec<(String, String)> {
+    options
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
+        .collect()
 }
 
-/// The chain's value written by the format at `at`: the value the message writes for a call
-/// without an operand, a value a schema read by that schema, and any other operand's text by
-/// the format's schema.
-fn written(
-    at: usize,
-    chain: &Chain<'_>,
-    scope: &Scope<'_>,
-) -> Result<(String, Direction), Failure> {
-    let formatters = scope.formatters;
-    let format = formatters.format(at).ok_or(Failure::Operand)?;
-    let options = chain.options(scope)?;
-    let text = match chain.root {
-        Root::None => {
-            let object = scope.object.ok_or(Failure::Operand)?;
-            let value = Written::Fields(object.schema, object.fields);
-            return format.apply(value, &options, formatters);
-        }
-        Root::Literal(text) => text.as_ref(),
-        Root::Argument(key) => {
-            if let Operand::Arg(value) = scope.operand(key)? {
-                let any: &dyn Any = value;
-                if let Some(value) = any
-                    .downcast_ref::<Value>()
-                    .filter(|v| *v.schema() != *format.of)
-                {
-                    let schema = formatters
-                        .schemas
-                        .schema(value.schema())
-                        .ok_or(Failure::Operand)?;
-                    let fields = schema.read(value.text()).map_err(|_| Failure::Operand)?;
-                    return format.apply(Written::Fields(schema, &fields), &options, formatters);
-                }
-            }
-            scope.argument(key)?
-        }
+/// The chain's value as an option's value: the text of the value its calls resolve to.
+///
+/// # Errors
+///
+/// The [`Failed`] call that does not resolve.
+pub(crate) fn value<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<Cow<'m, str>, Failed> {
+    let value = operand(chain, scope)?;
+    let call = &*chain.outer;
+    let value = resolve(call, value, scope).map_err(|failure| failure.at(call))?;
+    let text = match value.base {
+        Base::Text(text) => Ok(Cow::Owned(text)),
+        Base::Literal(text) => Ok(Cow::Borrowed(text)),
+        Base::Argument(key) => scope.argument(key).map(Cow::Borrowed),
+        Base::None => Err(Failure::Operand),
     };
-    format.apply(Written::Text(text), &options, formatters)
+    text.map_err(|failure| failure.at(call))
 }
 
 /// The chain's value formatted, and the formatted text's direction.
 ///
 /// # Errors
 ///
-/// [`Failure`] for an operand or an option text the function refuses, or an argument the
+/// The [`Failed`] call: an operand or an option text its function refuses, or an argument the
 /// message does not give.
-pub(crate) fn format(chain: &Chain<'_>, scope: &Scope<'_>) -> Result<(String, Direction), Failure> {
-    match chain.outer.function {
-        Function::String => {
-            crate::string::value(chain, scope).map(|text| (text.to_owned(), Direction::Unknown))
+pub(crate) fn format(chain: &Chain<'_>, scope: &Scope<'_>) -> Result<(String, Direction), Failed> {
+    let value = operand(chain, scope)?;
+    let call = &*chain.outer;
+    formatted(call, &value, scope).map_err(|failure| failure.at(call))
+}
+
+/// `value` formatted by `call`, and the formatted text's direction.
+fn formatted(
+    call: &Call,
+    value: &Resolution<'_>,
+    scope: &Scope<'_>,
+) -> Result<(String, Direction), Failure> {
+    let own = call.options(scope)?;
+    match call.function {
+        Function::String => value
+            .text(scope)
+            .map(|text| (text.to_owned(), Direction::Unknown)),
+        Function::Format(at) => {
+            let format = scope.formatters.format(at).ok_or(Failure::Operand)?;
+            let inherited = value.borrowed();
+            let options = format.options(&inherited, &own);
+            let written = value.written(format, scope)?;
+            format.apply(written, &options, scope.formatters)
         }
-        Function::Format(at) => written(at, chain, scope),
         Function::Formatted { by, id } => {
-            let options = chain.options(scope)?;
-            let value = operand(chain, scope)?;
             let formatter = scope.formatters.formatter(by).ok_or(Failure::Operand)?;
+            let inherited = value.borrowed();
             let mut out = String::new();
             let direction = formatter
-                .format(id, value, &options, &mut out)
-                .map_err(failure)?;
+                .format(id, coded(value, &inherited, scope)?, &own, &mut out)
+                .map_err(Failure::of)?;
             Ok((out, direction))
         }
     }
@@ -357,27 +523,36 @@ pub(crate) fn format(chain: &Chain<'_>, scope: &Scope<'_>) -> Result<(String, Di
 ///
 /// # Errors
 ///
-/// [`Failure`] as [`format`].
-pub(crate) fn selected<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<Selection<'m>, Failure> {
-    match chain.outer.function {
-        Function::String => {
-            crate::string::value(chain, scope).map(|text| Selection::new(text.to_owned(), None))
-        }
-        Function::Format(_) => Err(Failure::Operand),
+/// As [`format`], and [`Failure::Selector`] for a value whose selection fails.
+pub(crate) fn selected<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<Selection<'m>, Failed> {
+    let value = operand(chain, scope)?;
+    let call = &*chain.outer;
+    selection(call, &value, scope).map_err(|failure| failure.at(call))
+}
+
+/// What `value` selects with under `call`.
+fn selection<'m>(
+    call: &Call,
+    value: &Resolution<'_>,
+    scope: &Scope<'m>,
+) -> Result<Selection<'m>, Failure> {
+    let own = call.options(scope)?;
+    match call.function {
+        Function::String => value
+            .text(scope)
+            .map(|text| Selection::new(text.to_owned(), None)),
+        Function::Format(_) => Err(Failure::Selector),
         Function::Formatted { by, id } => {
-            let options = chain.options(scope)?;
-            let value = operand(chain, scope)?;
             let formatter = scope.formatters.formatter(by).ok_or(Failure::Operand)?;
-            formatter.select(id, value, &options).map_err(failure)
+            let inherited = value.borrowed();
+            formatter
+                .select(id, coded(value, &inherited, scope)?, &own)
+                .map_err(Failure::of)
         }
     }
 }
 
 /// The call of `function` without options, named `name`.
 pub(crate) fn bare(function: Function, name: &str) -> Call {
-    Call::new(
-        function,
-        std::borrow::Cow::Owned(name.to_owned()),
-        Vec::new(),
-    )
+    Call::new(function, Cow::Owned(name.to_owned()), Vec::new(), None)
 }

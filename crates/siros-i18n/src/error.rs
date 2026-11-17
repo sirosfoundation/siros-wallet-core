@@ -401,18 +401,14 @@ pub enum ResolveError {
         /// The option.
         option: String,
     },
-    /// The default function of a selector's argument type refuses the selector or one of its
-    /// variant keys.
-    #[error("{id}: :{function} refuses the selector: {refusal}")]
-    #[explain(id = "resolve.selector")]
+    /// A selector's function fails to select by its value (Bad Selector).
+    #[error("{id}: :{function} selects no variant by its value")]
+    #[explain(id = "resolve.bad_selector")]
     Selector {
         /// The message's id.
         id: String,
         /// The function, without its colon.
         function: String,
-        /// The refusal: [`Refusal::Selector`] or [`Refusal::Key`].
-        #[source]
-        refusal: Refusal,
     },
     /// The message gives a value whose `Display` fails.
     #[error("{id} gives the argument {key} a value that does not display")]

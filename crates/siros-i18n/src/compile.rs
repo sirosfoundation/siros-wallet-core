@@ -13,12 +13,12 @@ use std::borrow::Cow;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::args::Args;
-use crate::chain::{Call, Chain, Declared, Failure, Link, Operand, Opt, Root, Site, Value, fault};
+use crate::chain::{self, Call, Declared, Link, Operand, Opt, Root, Site, Value, fault};
 use crate::context::Bidi;
 use crate::error::{Fault, Refusal, ResolveError};
 use crate::format::{Formatters, Function};
-use crate::formats::Frame;
-use crate::formatter::{Direction, Selection};
+use crate::formats::{Frame, Values};
+use crate::formatter::{Direction, OptionValue, Selection};
 use crate::mf2::ast::{self, MarkupKind};
 use crate::mf2::valid::{Shape, Valid};
 use crate::scope::{Object, Scope};
@@ -53,12 +53,11 @@ struct Select {
     fallback: Pattern,
 }
 
-/// A selector: its variable, and its declared call's function; `None` for an argument whose call
-/// the wording leaves unwritten, which selects by its type's default function.
+/// A selector: its variable, and the function of the call its declaration binds.
 #[derive(Debug, Clone)]
 struct Selector {
     variable: Box<str>,
-    selecting: Option<Function>,
+    selecting: Function,
 }
 
 /// A variant with a literal key: one key per selector, and its pattern.
@@ -272,41 +271,81 @@ impl<'c, 'a> Compiler<'c, 'a> {
         }
     }
 
-    /// The call of `function`, its options checked by the function.
+    /// The call of `function`, its options checked by the function, `u:dir` and `u:id` taken
+    /// out (spec/u-namespace.md).
     fn call(&mut self, function: &'a ast::Function<'_>) -> Result<Call, Fault> {
         let name = function.name.as_ref();
         let called = self
             .formatters
             .named(name)
             .ok_or_else(|| Fault::Function(name.to_owned()))?;
-        let options = function
-            .options
-            .iter()
-            .map(|option| self.option(name, option))
-            .collect::<Result<_, _>>()?;
-        let call = Call::new(called, Cow::Owned(name.to_owned()), options);
-        call.check_options(|option, text| self.formatters.option(called, option, text))
-            .map_err(|refusal| fault(&call, refusal))?;
-        let Some(frame) = self.frame else {
-            return Ok(call);
-        };
+        let refused = |refusal| Fault::Call(name.to_owned(), refusal);
+        let mut options = Vec::with_capacity(function.options.len());
+        let mut dir = None;
         for option in &function.options {
-            let Some(source) = self.source(&option.value) else {
-                continue;
-            };
-            let choice = frame.options.iter().find(|(name, _)| **name == *source);
-            let taken = match choice {
-                Some((_, values)) => values.iter().try_for_each(|value| {
-                    self.formatters.option(called, &option.name, Some(value))
-                }),
-                None if matches!(called, Function::Format(_)) => Err(Refusal::Option {
-                    option: option.name.to_string(),
-                }),
-                None => Ok(()),
-            };
-            taken.map_err(|refusal| fault(&call, refusal))?;
+            let value = self.value(&option.value)?;
+            match option.name.as_ref() {
+                chain::DIR => {
+                    if value.given().text().is_some_and(|text| chain::dir(text).is_none()) {
+                        let option = chain::DIR.to_owned();
+                        return Err(refused(Refusal::Option { option }));
+                    }
+                    dir = Some(value);
+                }
+                // Its value names a placeholder among formatted parts, which a text has none
+                // of: it is dropped (spec/u-namespace.md "`u:id`").
+                "u:id" => {}
+                other if other.starts_with("u:") => {
+                    let option = other.to_owned();
+                    return Err(refused(Refusal::Option { option }));
+                }
+                other => {
+                    self.checked(called, other, &option.value, &value)
+                        .map_err(refused)?;
+                    options.push(Opt {
+                        name: other.into(),
+                        value,
+                    });
+                }
+            }
         }
-        Ok(call)
+        Ok(Call::new(called, Cow::Owned(name.to_owned()), options, dir))
+    }
+
+    /// Checks the option `option` of a call of `called`, written `written`, whose value is
+    /// `value`. In a format's message, an option whose value is one of the format's options
+    /// takes each value that option takes, an option of a function's values is that function's
+    /// option of the same name alone, and a format's option takes its value from a literal or
+    /// the format's options alone.
+    fn checked(
+        &self,
+        called: Function,
+        option: &str,
+        written: &ast::Operand<'_>,
+        value: &Value,
+    ) -> Result<(), Refusal> {
+        let given = value.given();
+        let refused = || Refusal::Option {
+            option: option.to_owned(),
+        };
+        let (Some(frame), OptionValue::Variable(None)) = (self.frame, given) else {
+            return self.formatters.option(called, option, given);
+        };
+        let Some(source) = self.source(written) else {
+            return self.formatters.option(called, option, given);
+        };
+        match frame.options.iter().find(|choice| *choice.name == *source) {
+            Some(choice) => match &choice.values {
+                Values::Listed { values, .. } => values.iter().try_for_each(|text| {
+                    self.formatters
+                        .option(called, option, OptionValue::Literal(text))
+                }),
+                Values::Of(function) if *function == called && *choice.name == *option => Ok(()),
+                Values::Of(_) => Err(refused()),
+            },
+            None if matches!(called, Function::Format(_)) => Err(refused()),
+            None => self.formatters.option(called, option, given),
+        }
     }
 
     /// The variable of a format's message that gives an option's value its text: the value's
@@ -333,10 +372,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
         }
     }
 
-    /// An option of a call of the function `called`: its value, a literal or a variable, whose
-    /// declared call is checked to give a value; and its name, outside the `u:` namespace.
-    fn option(&mut self, called: &str, option: &'a ast::Opt<'_>) -> Result<Opt, Fault> {
-        let value = match (&option.value, self.bound(&option.value)) {
+    /// An option's value: a literal, or a variable, whose declared call is checked to give a
+    /// value.
+    fn value(&mut self, written: &'a ast::Operand<'_>) -> Result<Value, Fault> {
+        Ok(match (written, self.bound(written)) {
             (ast::Operand::Literal(_), Bound::Literal(text)) => Value::Literal(text.into()),
             (_, Bound::Literal(text)) => Value::Bound(text.into()),
             (_, Bound::Variable(name)) => {
@@ -350,15 +389,6 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 }
                 Value::Variable(name.into())
             }
-        };
-        let name = option.name.as_ref();
-        if name.starts_with("u:") {
-            let option = name.to_owned();
-            return Err(Fault::Call(called.to_owned(), Refusal::Option { option }));
-        }
-        Ok(Opt {
-            name: name.into(),
-            value,
         })
     }
 
@@ -391,28 +421,18 @@ impl<'c, 'a> Compiler<'c, 'a> {
         Ok(site)
     }
 
-    /// The selector of the variable `name`: its declared call, checked to select, else an
-    /// argument. A variable bound to a literal has no function to select by.
+    /// The selector of the variable `name`: the call its declaration binds, directly or
+    /// through local declarations, checked to select (spec/errors.md "Missing Selector
+    /// Annotation").
     fn selector(&mut self, name: &'a str) -> Result<Selector, Fault> {
-        let variable = match self.bound.get(name).copied() {
-            Some(Bound::Variable(variable)) => variable,
-            Some(Bound::Literal(_)) => {
-                return Err(Fault::MissingSelectorAnnotation(name.to_owned()));
-            }
-            None => {
-                self.argument(name);
-                name
-            }
+        let missing = || Fault::MissingSelectorAnnotation(name.to_owned());
+        let Some(Bound::Variable(variable)) = self.bound.get(name).copied() else {
+            return Err(missing());
         };
-        let selecting = match self.declared.call(variable) {
-            Some(link) => {
-                let chain = self.declared.chain(link);
-                let selecting = crate::format::selecting(&chain, self.formatters, self.frame)
-                    .map_err(|refusal| fault(&chain.outer, refusal))?;
-                Some(selecting)
-            }
-            None => None,
-        };
+        let link = self.declared.call(variable).ok_or_else(missing)?;
+        let chain = self.declared.chain(link);
+        let selecting = crate::format::selecting(&chain, self.formatters, self.frame)
+            .map_err(|refusal| fault(&chain.outer, refusal))?;
         Ok(Selector {
             variable: variable.into(),
             selecting,
@@ -440,10 +460,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     .zip(&variant.keys)
                     .map(|(selector, key)| match key {
                         ast::Key::CatchAll => Ok(Key::CatchAll),
-                        ast::Key::Literal(key) => match selector
-                            .selecting
-                            .map_or(Ok(()), |selecting| self.formatters.key(selecting, key))
-                        {
+                        ast::Key::Literal(key) => match self.formatters.key(selector.selecting, key) {
                             Ok(()) => Ok(Key::Literal(key.as_ref().into())),
                             Err(refusal) => {
                                 let chain = self.declared.variable(&selector.variable);
@@ -479,7 +496,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     let style = Style::named(name)
                         .filter(|_| self.frame.is_none())
                         .ok_or_else(|| Fault::Markup(name.to_owned()))?;
-                    if !markup.options.is_empty() {
+                    // Markup takes `u:id` alone, which a text drops (spec/u-namespace.md).
+                    if markup.options.iter().any(|option| option.name != "u:id") {
                         return Err(Fault::MarkupOption(name.to_owned()));
                     }
                     match markup.kind {
@@ -506,14 +524,20 @@ impl<'c, 'a> Compiler<'c, 'a> {
 }
 
 /// The isolating character a placeholder opens under MF2's Default Bidi Strategy; `None` for a
-/// placeholder it does not isolate. `value` is its formatted value's direction and `message` the
-/// message's.
-fn isolation(bidi: Bidi, value: Direction, message: Direction) -> Option<&'static str> {
+/// placeholder it does not isolate. `value` is its formatted value's direction, `message` the
+/// message's, and `dir` the direction its `u:dir` option gives, which isolates it
+/// (spec/formatting.md "Handling Bidirectional Text").
+fn isolation(
+    bidi: Bidi,
+    value: Direction,
+    message: Direction,
+    dir: Option<Direction>,
+) -> Option<&'static str> {
     if bidi == Bidi::None {
         return None;
     }
-    match value {
-        Direction::Ltr if message == Direction::Ltr => None,
+    match dir.unwrap_or(value) {
+        Direction::Ltr if message == Direction::Ltr && dir.is_none() => None,
         Direction::Ltr => Some("\u{2066}"),
         Direction::Rtl => Some("\u{2067}"),
         Direction::Unknown => Some("\u{2068}"),
@@ -559,8 +583,8 @@ impl Compiled {
                 Part::Open(style) => writer.open(*style),
                 Part::Close(style) => writer.close(*style),
                 Part::Placeholder(site) => {
-                    let (text, value) = self.placeholder(site, &scope, id)?;
-                    match isolation(bidi, value, self.direction) {
+                    let (text, value, dir) = self.placeholder(site, &scope, id)?;
+                    match isolation(bidi, value, self.direction, dir) {
                         Some(open) => {
                             writer.text(open);
                             writer.text(&text);
@@ -574,7 +598,8 @@ impl Compiled {
         Ok(writer.finish())
     }
 
-    /// The text of the placeholder `site`, and its value's direction.
+    /// The text of the placeholder `site`, its value's direction, and the direction its
+    /// `u:dir` option gives it.
     ///
     /// # Errors
     ///
@@ -584,11 +609,18 @@ impl Compiled {
         site: &'m Site,
         scope: &Scope<'m>,
         id: &str,
-    ) -> Result<(String, Direction), ResolveError> {
+    ) -> Result<(String, Direction, Option<Direction>), ResolveError> {
+        let unwritten = self.declared.site(site);
         let chain = scope
-            .typed(self.declared.site(site))
-            .map_err(|failure| self.declared.site(site).error(id, failure))?;
-        crate::format::format(&chain, scope).map_err(|failure| chain.error(id, failure))
+            .typed(unwritten)
+            .map_err(|failure| failure.at(&self.declared.site(site).outer).error(id))?;
+        let dir = chain
+            .outer
+            .dir(scope)
+            .map_err(|failure| failure.at(&chain.outer).error(id))?;
+        let (text, direction) =
+            crate::format::format(&chain, scope).map_err(|failed| failed.error(id))?;
+        Ok((text, direction, dir))
     }
 
     /// The formats the message applies to the value it writes.
@@ -617,41 +649,10 @@ impl Select {
     ) -> Result<Vec<Selection<'m>>, ResolveError> {
         self.selectors
             .iter()
-            .enumerate()
-            .map(|(column, selector)| {
-                let chain = scope
-                    .typed(declared.variable(&selector.variable))
-                    .map_err(|failure| declared.variable(&selector.variable).error(id, failure))?;
-                self.selecting(column, selector, &chain, scope)
-                    .and_then(|_| crate::format::selected(&chain, scope))
-                    .map_err(|failure| chain.error(id, failure))
+            .map(|selector| {
+                let chain = declared.variable(&selector.variable);
+                crate::format::selected(&chain, scope).map_err(|failed| failed.error(id))
             })
             .collect()
-    }
-
-    /// The function the selector in `column` selects by: its declared call's, else the default
-    /// function of its argument's type, which reads each key of the column.
-    ///
-    /// # Errors
-    ///
-    /// [`Failure::Selector`] for a default function that refuses the selector or a key.
-    fn selecting(
-        &self,
-        column: usize,
-        selector: &Selector,
-        chain: &Chain<'_>,
-        scope: &Scope<'_>,
-    ) -> Result<Function, Failure> {
-        if let Some(selecting) = selector.selecting {
-            return Ok(selecting);
-        }
-        let refused = |refusal| Failure::Selector(chain.outer.name.to_string(), refusal);
-        let selecting = crate::format::selecting(chain, scope.formatters, None).map_err(refused)?;
-        for variant in &self.variants {
-            if let Some(Key::Literal(key)) = variant.keys.get(column) {
-                scope.formatters.key(selecting, key).map_err(refused)?;
-            }
-        }
-        Ok(selecting)
     }
 }

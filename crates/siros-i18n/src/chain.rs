@@ -2,7 +2,7 @@
 //! variable, a placeholder's with the placeholder. A call's operand names a declared call by its
 //! variable, so a [`Chain`], a call with the calls its operand's value applies and what the
 //! innermost starts from, is followed through the declarations, by the load to check it and by
-//! a resolution to read it.
+//! a resolution to resolve each call on the value of the one before it.
 //!
 //! One rule gives a variable its meaning, as an operand and as an option's value: the call
 //! declared under its name, else the argument of that key.
@@ -13,6 +13,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::error::{Fault, Refusal, ResolveError};
 use crate::format::{Function, STRING};
+use crate::formatter::{Direction, OptionValue};
 use crate::scope::Scope;
 
 /// What a call applies to.
@@ -46,7 +47,7 @@ pub(crate) enum Site {
 }
 
 /// The call of a placeholder without a function.
-static STRING_CALL: Call = Call::new(Function::String, Cow::Borrowed(STRING), Vec::new());
+static STRING_CALL: Call = Call::new(Function::String, Cow::Borrowed(STRING), Vec::new(), None);
 
 /// A message's declared calls, each under its variable. A call's operand names no call declared
 /// after it.
@@ -131,11 +132,10 @@ impl Declared {
 pub(crate) enum Root<'m> {
     /// No operand: `{:function}`.
     None,
-    /// A literal's string value, boxed as the message holds it: a formatter takes it as a
-    /// `&dyn Arg`, which `str` cannot be.
+    /// A literal's string value.
     #[expect(
         clippy::borrowed_box,
-        reason = "a &Box<str> coerces to &dyn Arg; a &str does not"
+        reason = "the message holds the literal boxed, and the chain borrows it"
     )]
     Literal(&'m Box<str>),
     /// The argument of this key.
@@ -155,11 +155,13 @@ pub(crate) enum Value {
 }
 
 impl Value {
-    /// Its text when the load fixes it: a literal's, written or bound.
-    pub(crate) fn fixed(&self) -> Option<&str> {
+    /// The value as the load sees it: a literal, or a variable with the literal a declaration
+    /// binds to it.
+    pub(crate) fn given(&self) -> OptionValue<'_> {
         match self {
-            Self::Literal(text) | Self::Bound(text) => Some(text),
-            Self::Variable(_) => None,
+            Self::Literal(text) => OptionValue::Literal(text),
+            Self::Bound(text) => OptionValue::Variable(Some(text)),
+            Self::Variable(_) => OptionValue::Variable(None),
         }
     }
 }
@@ -171,42 +173,86 @@ pub(crate) struct Opt {
     pub(crate) value: Value,
 }
 
-/// A call: its function, the function's name as the wording writes it, and its options, each
-/// name once, in the order written.
+/// The name of the option `u:dir`.
+pub(crate) const DIR: &str = "u:dir";
+
+/// The direction a `u:dir` text gives the value (spec/u-namespace.md): `ltr` and `rtl` theirs,
+/// `auto` none known, and `inherit` none, so the value stays unisolated; the outer `None` for a
+/// text that is no value of the option.
+pub(crate) fn dir(text: &str) -> Option<Option<Direction>> {
+    Some(match text {
+        "ltr" => Some(Direction::Ltr),
+        "rtl" => Some(Direction::Rtl),
+        "auto" => Some(Direction::Unknown),
+        "inherit" => None,
+        _ => return None,
+    })
+}
+
+/// A call: its function, the function's name as the wording writes it, its options outside the
+/// `u:` namespace, each name once, in the order written, and the value of its `u:dir` option.
 #[derive(Debug, Clone)]
 pub(crate) struct Call {
     pub(crate) function: Function,
     pub(crate) name: Cow<'static, str>,
     options: Vec<Opt>,
+    dir: Option<Value>,
 }
 
 impl Call {
-    /// The call of `function`, named `name`, with `options`.
+    /// The call of `function`, named `name`, with `options` and the `u:dir` value `dir`.
     pub(crate) const fn new(
         function: Function,
         name: Cow<'static, str>,
         options: Vec<Opt>,
+        dir: Option<Value>,
     ) -> Self {
         Self {
             function,
             name,
             options,
+            dir,
         }
     }
 
-    /// Checks each option with `check`: its name, and its literal's text, `None` where a
-    /// variable gives it.
+    /// Its options, each name and text: a literal as written, a variable's value from `scope`
+    /// (spec/formatting.md, "Option Resolution"). In a format's message, an option whose value
+    /// names an option of the format the call leaves without a value is left out.
     ///
     /// # Errors
     ///
-    /// The first refusal `check` gives.
-    pub(crate) fn check_options(
-        &self,
-        mut check: impl FnMut(&str, Option<&str>) -> Result<(), Refusal>,
-    ) -> Result<(), Refusal> {
+    /// [`Failure::Unresolved`] for an argument the message does not give, and
+    /// [`Failure::Option`] for a variable whose value fails.
+    pub(crate) fn options<'s>(
+        &'s self,
+        scope: &'s Scope<'_>,
+    ) -> Result<Vec<(&'s str, &'s str)>, Failure> {
         self.options
             .iter()
-            .try_for_each(|option| check(&option.name, option.value.fixed()))
+            .filter(|option| !scope.omits(&option.value))
+            .map(|option| {
+                let text = scope
+                    .text(&option.value)
+                    .map_err(|failure| failure.under(&option.name))?;
+                Ok((&*option.name, text))
+            })
+            .collect()
+    }
+
+    /// The direction its `u:dir` option gives its value, `Some` when the option isolates the
+    /// value (spec/formatting.md, "Handling Bidirectional Text"); `None` for `inherit` and for
+    /// a call without the option.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Option`] for a variable whose text is none of `ltr`, `rtl`, `auto` and
+    /// `inherit`, and [`Failure::Unresolved`] for an argument the message does not give.
+    pub(crate) fn dir(&self, scope: &Scope<'_>) -> Result<Option<Direction>, Failure> {
+        let Some(value) = &self.dir else {
+            return Ok(None);
+        };
+        let text = scope.text(value).map_err(|failure| failure.under(DIR))?;
+        dir(text).ok_or_else(|| Failure::Option(DIR.to_owned()))
     }
 }
 
@@ -244,42 +290,27 @@ impl<'m> Chain<'m> {
         self.inner.iter().rev().copied().chain([&*self.outer])
     }
 
-    /// The options of the outermost call's function along the chain, each name with its text:
-    /// a literal as written, a variable's value from `scope` (spec/formatting.md, "Option
-    /// Resolution"); an outer call's option over an inner one's.
-    ///
-    /// # Errors
-    ///
-    /// [`Failure::Unresolved`] for an argument the message does not give, and
-    /// [`Failure::Option`] for a variable whose value fails.
-    pub(crate) fn options<'s>(
-        &'s self,
-        scope: &'s Scope<'m>,
-    ) -> Result<Vec<(&'s str, &'s str)>, Failure> {
-        let mut options: Vec<(&str, &str)> = Vec::new();
-        for call in self
-            .calls()
-            .filter(|call| call.function == self.outer.function)
-        {
-            for option in &call.options {
-                let text = scope
-                    .text(&option.value)
-                    .map_err(|failure| failure.under(&option.name))?;
-                match options.iter_mut().find(|(name, _)| **name == *option.name) {
-                    Some(held) => held.1 = text,
-                    None => options.push((&option.name, text)),
-                }
-            }
-        }
-        Ok(options)
+    /// The calls before the outermost, innermost first: those that resolve the value the
+    /// outermost applies to.
+    pub(crate) fn inner(&self) -> impl Iterator<Item = &'m Call> + '_ {
+        self.inner.iter().rev().copied()
     }
 
-    /// The resolution error of `failure` in the message `id`, under the outermost call's
-    /// function.
-    pub(crate) fn error(&self, id: &str, failure: Failure) -> ResolveError {
+}
+
+/// A failure at resolution, under the function of the call that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failed {
+    function: String,
+    pub(crate) failure: Failure,
+}
+
+impl Failed {
+    /// The resolution error of the failure in the message `id`.
+    pub(crate) fn error(self, id: &str) -> ResolveError {
         let id = id.to_owned();
-        let function = self.outer.name.to_string();
-        match failure {
+        let function = self.function;
+        match self.failure {
             Failure::Operand => ResolveError::Operand { id, function },
             Failure::Option(option) => ResolveError::Option {
                 id,
@@ -287,37 +318,50 @@ impl<'m> Chain<'m> {
                 option,
             },
             Failure::Unresolved(key) => ResolveError::Unresolved { id, key },
-            Failure::Selector(function, refusal) => ResolveError::Selector {
-                id,
-                function,
-                refusal,
-            },
+            Failure::Selector => ResolveError::Selector { id, function },
         }
     }
 }
 
-/// Why a call does not format, select or give a value at resolution.
+/// Why a call does not resolve, format, select or give a value at resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Failure {
-    /// The function refuses the operand's text.
+    /// The function refuses the operand's value (Bad Operand).
     Operand,
-    /// The argument type's default function, of this name, refuses the use as a selector or a
-    /// variant key.
-    Selector(String, Refusal),
-    /// The function refuses an option's text, which a variable gives.
+    /// The function's selection of the value fails (Bad Selector).
+    Selector,
+    /// The function refuses an option's text, which a variable gives, or an option the
+    /// operand's value carries (Bad Option).
     Option(String),
     /// The argument of this key, which the message does not give: the operand's or an
-    /// option's.
+    /// option's (Unresolved Variable).
     Unresolved(String),
 }
 
 impl Failure {
     /// The failure of the option `name` whose variable's value failed so: an argument the value
     /// reads stays unresolved, and any other failure refuses the option.
-    fn under(self, name: &str) -> Self {
+    pub(crate) fn under(self, name: &str) -> Self {
         match self {
             Self::Unresolved(key) => Self::Unresolved(key),
-            Self::Operand | Self::Option(_) | Self::Selector(..) => Self::Option(name.to_owned()),
+            Self::Operand | Self::Option(_) | Self::Selector => Self::Option(name.to_owned()),
+        }
+    }
+
+    /// The failure, at a call of `call`'s function.
+    pub(crate) fn at(self, call: &Call) -> Failed {
+        Failed {
+            function: call.name.to_string(),
+            failure: self,
+        }
+    }
+
+    /// The failure at resolution of a function's refusal.
+    pub(crate) fn of(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Option { option } => Self::Option(option),
+            Refusal::Selector => Self::Selector,
+            Refusal::Operand | Refusal::Key { .. } => Self::Operand,
         }
     }
 }

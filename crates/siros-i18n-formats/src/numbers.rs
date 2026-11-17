@@ -1,18 +1,14 @@
 //! [`Numbers`]: MF2's number functions, configured by a module's `[number]` section.
 
 use siros_i18n::{
-    Direction, Field, FormatRule, Formatter, FunctionId, Refusal, Selection, Setting,
+    Direction, Field, FormatRule, Formatter, FunctionId, Operand, OptionValue, Refusal, Resolved,
+    Selection, Setting,
 };
 use siros_syntax::{Conditions, Digits, Fields, Number, Schemas};
 
 use crate::digit::Numerals;
 use crate::number::decimal::Fixed;
-use crate::number::options::{self, Groups, Options, Part, Select, Shown};
-
-/// `:number`.
-const NUMBER: FunctionId = FunctionId(0);
-/// `:integer`.
-const INTEGER: FunctionId = FunctionId(1);
+use crate::number::options::{self, Fraction, Groups, Options, Part, Select, Shown};
 
 /// The plural categories a rule names; a number no rule takes is `other`.
 const CATEGORIES: [&str; 5] = ["zero", "one", "two", "few", "many"];
@@ -46,59 +42,77 @@ fn size(text: &str) -> Option<u8> {
     text.parse().ok().filter(|size| (1..=9).contains(size))
 }
 
-/// The [`Formatter`] of `:number` and `:integer` (MF2 spec/functions/number.md), which write
-/// and select on the number their operand is or writes. The crate's documentation gives the
-/// `[number]` section it reads and the options a call takes.
+/// The [`Formatter`] of `:number`, `:integer`, `:offset` and `:percent` (MF2
+/// spec/functions/number.md), which write and select on the number their operand is or writes.
+/// The crate's documentation gives the `[number]` section it reads and the options a call takes.
 #[derive(Debug, Clone, Default)]
 pub struct Numbers {
     locale: Option<Locale>,
 }
 
-impl Numbers {
-    /// The formatter, before its `[number]` section loads: it defines no function yet.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+/// A number function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Function {
+    Number,
+    Integer,
+    Offset,
+    Percent,
+}
+
+/// The functions and their names, by [`FunctionId`].
+const FUNCTIONS: [(Function, &str); 4] = [
+    (Function::Number, "number"),
+    (Function::Integer, "integer"),
+    (Function::Offset, "offset"),
+    (Function::Percent, "percent"),
+];
+
+impl Function {
+    /// The function of `id`.
+    fn of(id: FunctionId) -> Result<Self, Refusal> {
+        let at = usize::try_from(id.0).map_err(|_| Refusal::Operand)?;
+        FUNCTIONS
+            .get(at)
+            .map(|(function, _)| *function)
+            .ok_or(Refusal::Operand)
     }
 
-    /// The number a call writes: `value` rounded by the function's options under the call's,
-    /// with the part the call names.
-    fn rounded<'a>(
-        &'a self,
-        function: FunctionId,
-        value: Field<'_>,
-        options: &[(&str, &str)],
-    ) -> Result<Rounded<'a>, Refusal> {
-        let locale = self.locale.as_ref().ok_or(Refusal::Operand)?;
-        let number = match value {
-            Field::Int(value) => Fixed::literal(Digits::of(value).as_str()),
-            Field::Number(number) => Fixed::of(
-                number.written().starts_with('-'),
-                number.integer(),
-                number.fraction(),
-                0,
-            ),
-            Field::Text(text) => Fixed::literal(text),
-        };
-        let refused = |name: &str| Refusal::Option {
-            option: name.to_owned(),
-        };
-        let mut given = Options::new();
-        for &(name, text) in options {
-            given.set(name, text).ok_or_else(|| refused(name))?;
+    /// The options a call takes.
+    const fn takes(self) -> &'static [&'static str] {
+        match self {
+            Self::Number => &options::NUMBER,
+            Self::Integer => &options::INTEGER,
+            Self::Offset => &options::OFFSET,
+            Self::Percent => &options::PERCENT,
         }
-        let digits = given.digits(function == INTEGER).map_err(refused)?;
-        let fixed = digits.round(number.ok_or(Refusal::Operand)?);
-        Ok(Rounded {
-            locale,
-            part: given.part,
-            shown: given.sign.shown(&fixed),
-            grouping: given.grouping(locale.grouping),
-            select: given.select.unwrap_or(Select::Plural),
-            integer_keys: given.integer_keys(),
-            fixed,
-        })
     }
+
+    /// Whether it keeps the option `name` of its operand's value: a numeric option other than
+    /// those it discards. `siros:part` writes a part of one call's text, which no value carries.
+    fn keeps(self, name: &str) -> bool {
+        let discards = match self {
+            Self::Integer => options::INTEGER_DISCARDS.contains(&name),
+            Self::Percent => options::PERCENT_DISCARDS.contains(&name),
+            Self::Number | Self::Offset => false,
+        };
+        options::NUMBER.contains(&name) && name != options::PART && !discards
+    }
+
+    /// Its default maximum of fraction digits.
+    const fn default_max(self) -> Fraction {
+        match self {
+            Self::Number | Self::Offset => Fraction::Given,
+            Self::Integer | Self::Percent => Fraction::Digits(0),
+        }
+    }
+}
+
+/// A call's operand read: its number, the options the call applies, and whether its operand's
+/// value sets `select`.
+struct Read<'o> {
+    number: Fixed,
+    options: Vec<(&'o str, &'o str)>,
+    selects: bool,
 }
 
 /// A number rounded by a call's options.
@@ -110,6 +124,120 @@ struct Rounded<'a> {
     grouping: options::Grouping,
     select: Select,
     integer_keys: bool,
+}
+
+/// The option `name`'s refusal.
+fn refused(name: &str) -> Refusal {
+    Refusal::Option {
+        option: name.to_owned(),
+    }
+}
+
+/// The number `operand` is or writes, and the options its call applies: those of the operand's
+/// value `function` keeps, then the call's own `own`, which take priority. `:offset`'s own
+/// option applies its offset, and the call applies the value's options alone.
+///
+/// # Errors
+///
+/// [`Refusal::Operand`] for an operand that writes no number; [`Refusal::Option`] for a call of
+/// `:offset` without exactly one option, or whose option is no digit size.
+fn read<'o>(
+    function: Function,
+    operand: Operand<'o>,
+    own: &[(&'o str, &'o str)],
+) -> Result<Read<'o>, Refusal> {
+    let number = match operand.value {
+        Field::Int(value) => Fixed::literal(Digits::of(value).as_str()),
+        Field::Number(number) => Fixed::of(
+            number.written().starts_with('-'),
+            number.integer(),
+            number.fraction(),
+            0,
+        ),
+        Field::Text(text) => Fixed::literal(text),
+    };
+    let mut number = number.ok_or(Refusal::Operand)?;
+    let mut options: Vec<(&str, &str)> = Vec::with_capacity(operand.options.len() + own.len());
+    let mut selects = false;
+    for &(name, text) in operand.options {
+        if !function.keeps(name) {
+            continue;
+        }
+        selects |= name == "select";
+        let mine = function != Function::Offset && own.iter().any(|(held, _)| *held == name);
+        if !mine {
+            options.push((name, text));
+        }
+    }
+    if function == Function::Offset {
+        // Exactly one of `add` and `subtract` (spec/functions/number.md "`:offset` Options").
+        let [(name, text)] = own else {
+            return Err(refused(own.first().map_or("add", |(name, _)| name)));
+        };
+        let size = i64::from(options::digit_size(text).ok_or_else(|| refused(name))?);
+        let addend = match *name {
+            "add" => size,
+            "subtract" => -size,
+            _ => return Err(refused(name)),
+        };
+        number = number.plus(addend).ok_or(Refusal::Operand)?;
+    } else {
+        options.extend_from_slice(own);
+    }
+    Ok(Read {
+        number,
+        options,
+        selects,
+    })
+}
+
+/// The call's options parsed.
+///
+/// # Errors
+///
+/// [`Refusal::Option`] for an option text the option does not take.
+fn parsed(read: &Read<'_>) -> Result<Options, Refusal> {
+    let mut given = Options::new();
+    for &(name, text) in &read.options {
+        given.set(name, text).ok_or_else(|| refused(name))?;
+    }
+    Ok(given)
+}
+
+impl Numbers {
+    /// The formatter, before its `[number]` section loads: it defines no function yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The number a call writes: its operand's number, times 100 for `:percent`, rounded by
+    /// the function's options under the options the call applies, with the part the call names.
+    fn rounded(&self, function: Function, read: Read<'_>) -> Result<Rounded<'_>, Refusal> {
+        let locale = self.locale.as_ref().ok_or(Refusal::Operand)?;
+        let given = parsed(&read)?;
+        let digits = given.digits(function.default_max()).map_err(refused)?;
+        let number = match function {
+            Function::Percent => read.number.shifted(2).ok_or(Refusal::Operand)?,
+            Function::Number | Function::Integer | Function::Offset => read.number,
+        };
+        let fixed = digits.round(number);
+        let select = match function {
+            Function::Percent => Select::Plural,
+            Function::Number | Function::Integer | Function::Offset => {
+                given.select.unwrap_or(Select::Plural)
+            }
+        };
+        Ok(Rounded {
+            locale,
+            part: given.part,
+            shown: given.sign.shown(&fixed),
+            grouping: given.grouping(locale.grouping),
+            select,
+            integer_keys: given.integer_keys(),
+            fixed,
+        })
+    }
 }
 
 /// The category the `rules` give the number `plain` writes, a rounded number's plain text.
@@ -239,35 +367,35 @@ impl Formatter for Numbers {
     }
 
     fn function(&self, name: &str) -> Option<FunctionId> {
-        match name {
-            "number" if self.locale.is_some() => Some(NUMBER),
-            "integer" if self.locale.is_some() => Some(INTEGER),
-            _ => None,
-        }
+        self.locale.as_ref().map(drop)?;
+        let at = FUNCTIONS.iter().position(|(_, held)| *held == name)?;
+        u32::try_from(at).ok().map(FunctionId)
     }
 
     fn name(&self, function: FunctionId) -> &str {
-        if function == INTEGER {
-            "integer"
-        } else {
-            "number"
-        }
+        let at = usize::try_from(function.0).unwrap_or(usize::MAX);
+        FUNCTIONS.get(at).map_or("number", |(_, name)| name)
     }
 
-    fn option(&self, _: FunctionId, name: &str, text: Option<&str>) -> Result<(), Refusal> {
-        let refused = || Refusal::Option {
-            option: name.to_owned(),
-        };
-        let locale = self.locale.as_ref().ok_or_else(refused)?;
-        let rules = |rules: &Option<Conditions>| rules.as_ref().map(drop).ok_or_else(refused);
-        match (name, text) {
-            // MF2 sets `select` by a literal alone.
-            ("select", None) => Err(refused()),
-            ("select", Some("plural")) => rules(&locale.cardinal),
-            ("select", Some("ordinal")) => rules(&locale.ordinal),
-            (name, None) if options::NAMES.contains(&name) => Ok(()),
-            (_, None) => Err(refused()),
-            (name, Some(text)) => Options::new().set(name, text).ok_or_else(refused),
+    fn option(&self, function: FunctionId, name: &str, value: OptionValue<'_>) -> Result<(), Refusal> {
+        let function = Function::of(function)?;
+        let locale = self.locale.as_ref().ok_or_else(|| refused(name))?;
+        if !function.takes().contains(&name) {
+            return Err(refused(name));
+        }
+        let rules = |rules: &Option<Conditions>| rules.as_ref().map(drop).ok_or_else(|| refused(name));
+        match (name, value) {
+            // MF2 sets `select` by a literal alone (spec/functions/number.md "Number Selection").
+            ("select", OptionValue::Variable(_)) => Err(refused(name)),
+            ("select", OptionValue::Literal("plural")) => rules(&locale.cardinal),
+            ("select", OptionValue::Literal("ordinal")) => rules(&locale.ordinal),
+            (_, OptionValue::Variable(None)) => Ok(()),
+            ("add" | "subtract", OptionValue::Literal(text) | OptionValue::Variable(Some(text))) => {
+                options::digit_size(text).map(drop).ok_or_else(|| refused(name))
+            }
+            (_, OptionValue::Literal(text) | OptionValue::Variable(Some(text))) => {
+                Options::new().set(name, text).ok_or_else(|| refused(name))
+            }
         }
     }
 
@@ -289,14 +417,43 @@ impl Formatter for Numbers {
         true
     }
 
+    fn resolve(
+        &self,
+        id: FunctionId,
+        operand: Operand<'_>,
+        options: &[(&str, &str)],
+    ) -> Result<Resolved, Refusal> {
+        let function = Function::of(id)?;
+        let read = read(function, operand, options)?;
+        let given = parsed(&read)?;
+        given.digits(function.default_max()).map(drop).map_err(refused)?;
+        // `:integer`'s value is its operand's integer value; `:percent`'s is its operand's,
+        // which only its text and its selection multiply by 100.
+        let value = match function {
+            Function::Integer => given.integer(read.number.clone()),
+            Function::Number | Function::Offset | Function::Percent => read.number.clone(),
+        };
+        let carried = read
+            .options
+            .iter()
+            .filter(|(name, _)| *name != options::PART)
+            .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
+            .collect();
+        Ok(Resolved::new(value.plain(), carried))
+    }
+
     fn format(
         &self,
-        function: FunctionId,
-        value: Field<'_>,
+        id: FunctionId,
+        operand: Operand<'_>,
         options: &[(&str, &str)],
         out: &mut String,
-    ) -> Result<siros_i18n::Direction, Refusal> {
-        let rounded = self.rounded(function, value, options)?;
+    ) -> Result<Direction, Refusal> {
+        let function = Function::of(id)?;
+        let mut read = read(function, operand, options)?;
+        // `select` changes no text (spec/functions/number.md "Number Selection").
+        read.options.retain(|(name, _)| *name != "select");
+        let rounded = self.rounded(function, read)?;
         let locale = rounded.locale;
         let writes = |part: Part| rounded.part.is_none_or(|only| only == part);
         if writes(Part::Sign) {
@@ -327,11 +484,18 @@ impl Formatter for Numbers {
 
     fn select(
         &self,
-        function: FunctionId,
-        value: Field<'_>,
+        id: FunctionId,
+        operand: Operand<'_>,
         options: &[(&str, &str)],
     ) -> Result<Selection<'_>, Refusal> {
-        let rounded = self.rounded(function, value, options)?;
+        let function = Function::of(id)?;
+        let read = read(function, operand, options)?;
+        // A value that sets `select` selects nothing (spec/functions/number.md "Number
+        // Selection").
+        if read.selects {
+            return Err(refused("select"));
+        }
+        let rounded = self.rounded(function, read)?;
         let rules = match rounded.select {
             Select::Exact => None,
             Select::Plural => Some(rounded.locale.cardinal.as_ref().ok_or(Refusal::Selector)?),

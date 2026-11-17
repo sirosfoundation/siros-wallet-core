@@ -374,7 +374,7 @@ impl Currencies {
             &needs,
         );
         for (part, name) in [("sign", "sign"), ("int", "integer"), ("frac", "fraction")] {
-            declared.local(part, &format!("$n :number part={name}"), &["n"]);
+            declared.local(part, &format!("$n :number siros:part={name}"), &["n"]);
         }
         declared
     }

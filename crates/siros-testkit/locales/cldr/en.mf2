@@ -908,9 +908,9 @@ message =
   .input {$polarity :string}
   .input {$fit :string}
   .local $n = {$number :number minimumFractionDigits=$digits maximumFractionDigits=$digits}
-  .local $sign = {$n :number part=sign}
-  .local $int = {$n :number part=integer}
-  .local $frac = {$n :number part=fraction}
+  .local $sign = {$n :number siros:part=sign}
+  .local $int = {$n :number siros:part=integer}
+  .local $frac = {$n :number siros:part=fraction}
   .match $currencyDisplay $currencySign $polarity $fit $n
   narrowSymbol accounting negative alpha * {{({$narrow} {$int}{$frac})}}
   narrowSymbol accounting negative * * {{({$narrow}{$int}{$frac})}}
@@ -956,7 +956,7 @@ message =
   * era {{{$month_abbreviated} {$d}, {$y} {$era_name}}}
   * * {{{$month_abbreviated} {$d}, {$y}}}
 
-[formats.offset]
+[formats.siros\:offset]
 of = offset
 option.width = short long
 let =
@@ -993,8 +993,8 @@ message =
   .local $ss = {$seconds :number maximumFractionDigits=0 roundingMode=trunc minimumIntegerDigits=2}
   .match $length $zoned
   short * {{{$h}:{$mm} {$period_name}}}
-  long yes {{{$h}:{$mm}:{$ss} {$period_name} {:offset}}}
-  full yes {{{$h}:{$mm}:{$ss} {$period_name} {:offset width=long}}}
+  long yes {{{$h}:{$mm}:{$ss} {$period_name} {:siros:offset}}}
+  full yes {{{$h}:{$mm}:{$ss} {$period_name} {:siros:offset width=long}}}
   * * {{{$h}:{$mm}:{$ss} {$period_name}}}
 
 [formats.datetime]

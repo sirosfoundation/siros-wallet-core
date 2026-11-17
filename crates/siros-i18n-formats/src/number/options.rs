@@ -1,22 +1,25 @@
 //! MF2's numeric options (spec/functions/number.md) over a number: the function gives their
-//! defaults, a call's options override them. The digit options resolve after ECMA-402's
-//! SetNumberFormatDigitOptions, and the number rounds once.
+//! defaults, the options its operand's value carries override them, and a call's own override
+//! those. The digit options resolve after ECMA-402's SetNumberFormatDigitOptions, and the number
+//! rounds once.
 
 use std::num::NonZeroU32;
 
 use crate::digit::Numerals;
 use crate::number::decimal::{Fixed, RoundingMode};
 
-/// The names of the options a call takes.
-pub(crate) const NAMES: [&str; 14] = [
-    "part",
+/// The option that writes one part of a number, in the implementation's namespace.
+pub(crate) const PART: &str = "siros:part";
+
+/// The options a call of `:number` takes.
+pub(crate) const NUMBER: [&str; 13] = [
+    PART,
     "select",
     "signDisplay",
     "useGrouping",
     "minimumIntegerDigits",
     "minimumFractionDigits",
     "maximumFractionDigits",
-    "fractionDigits",
     "minimumSignificantDigits",
     "maximumSignificantDigits",
     "trailingZeroDisplay",
@@ -25,13 +28,51 @@ pub(crate) const NAMES: [&str; 14] = [
     "roundingMode",
 ];
 
+/// The options a call of `:integer` takes.
+pub(crate) const INTEGER: [&str; 6] = [
+    PART,
+    "select",
+    "signDisplay",
+    "useGrouping",
+    "minimumIntegerDigits",
+    "maximumSignificantDigits",
+];
+
+/// The options of its operand's value `:integer` discards.
+pub(crate) const INTEGER_DISCARDS: [&str; 3] = [
+    "minimumFractionDigits",
+    "maximumFractionDigits",
+    "minimumSignificantDigits",
+];
+
+/// The options a call of `:percent` takes.
+pub(crate) const PERCENT: [&str; 10] = [
+    PART,
+    "signDisplay",
+    "useGrouping",
+    "minimumFractionDigits",
+    "maximumFractionDigits",
+    "minimumSignificantDigits",
+    "maximumSignificantDigits",
+    "trailingZeroDisplay",
+    "roundingPriority",
+    "roundingMode",
+];
+
+/// The options of its operand's value `:percent` discards.
+pub(crate) const PERCENT_DISCARDS: [&str; 3] =
+    ["minimumIntegerDigits", "roundingIncrement", "select"];
+
+/// The options a call of `:offset` takes, of which it takes exactly one.
+pub(crate) const OFFSET: [&str; 2] = ["add", "subtract"];
+
 /// The rounding increments `roundingIncrement` takes.
 const INCREMENTS: [u16; 15] = [
     1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000,
 ];
 
 /// `digit-size-option = "0" / (("1"-"9") [DIGIT])`.
-fn digit_size(text: &str) -> Option<u8> {
+pub(crate) fn digit_size(text: &str) -> Option<u8> {
     match *text.as_bytes() {
         [units @ b'0'..=b'9'] => Some(units - b'0'),
         [tens @ b'1'..=b'9', units @ b'0'..=b'9'] => Some((tens - b'0') * 10 + (units - b'0')),
@@ -124,7 +165,7 @@ pub(crate) enum Select {
 
 /// A count of fraction digits: fixed, or those the number is written with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fraction {
+pub(crate) enum Fraction {
     Digits(u8),
     Given,
 }
@@ -175,8 +216,6 @@ pub(crate) struct Options {
     min_integer: Option<u8>,
     min_fraction: Option<u8>,
     max_fraction: Option<u8>,
-    /// `fractionDigits`, other than `auto`.
-    fraction: Option<u8>,
     min_significant: Option<u8>,
     max_significant: Option<u8>,
     strip_if_integer: bool,
@@ -199,7 +238,6 @@ impl Options {
             min_integer: None,
             min_fraction: None,
             max_fraction: None,
-            fraction: None,
             min_significant: None,
             max_significant: None,
             strip_if_integer: false,
@@ -213,7 +251,7 @@ impl Options {
     /// text the option does not take.
     pub(crate) fn set(&mut self, name: &str, text: &str) -> Option<()> {
         match name {
-            "part" => {
+            PART => {
                 self.part = Some(match text {
                     "sign" => Part::Sign,
                     "integer" => Part::Integer,
@@ -242,12 +280,6 @@ impl Options {
             "minimumIntegerDigits" => self.min_integer = Some(digit_count(text)?),
             "minimumFractionDigits" => self.min_fraction = Some(digit_size(text)?),
             "maximumFractionDigits" => self.max_fraction = Some(digit_size(text)?),
-            "fractionDigits" => {
-                self.fraction = match text {
-                    "auto" => None,
-                    digits => Some(digit_size(digits)?),
-                };
-            }
             "minimumSignificantDigits" => self.min_significant = Some(digit_count(text)?),
             "maximumSignificantDigits" => self.max_significant = Some(digit_count(text)?),
             "trailingZeroDisplay" => {
@@ -277,6 +309,13 @@ impl Options {
         Some(())
     }
 
+    /// `number` rounded to an integer by `roundingMode`: `:integer`'s value.
+    pub(crate) fn integer(&self, mut number: Fixed) -> Fixed {
+        number.round(number.integer().len(), NonZeroU32::MIN, self.mode);
+        number.truncate();
+        number
+    }
+
     /// `useGrouping` over the locale's minimum grouping digits.
     pub(crate) fn grouping(&self, locale: u8) -> Grouping {
         self.grouping.unwrap_or(Grouping::From(locale))
@@ -291,34 +330,27 @@ impl Options {
     }
 
     /// The minimum and maximum fraction digits (ECMA-402 SetNumberFormatDigitOptions): the
-    /// number's own where no option gives them, `:integer`'s maximum of none, and the call's
-    /// over them; `fractionDigits` sets both.
-    fn fraction(&self, integer: bool) -> Result<(Fraction, Fraction), Refused> {
-        if let Some(digits) = self.fraction {
-            return Ok((Fraction::Digits(digits), Fraction::Digits(digits)));
-        }
-        let default_max = if integer {
-            Fraction::Digits(0)
-        } else {
-            Fraction::Given
-        };
+    /// options over the function's default maximum, `default_max`, and a minimum of none.
+    fn fraction(&self, default_max: Fraction) -> Result<(u8, Fraction), Refused> {
         Ok(match (self.min_fraction, self.max_fraction) {
-            (None, None) => (Fraction::Given, default_max),
+            (None, None) => (0, default_max),
             (Some(min), None) => (
-                Fraction::Digits(min),
+                min,
                 match default_max {
                     Fraction::Digits(max) => Fraction::Digits(max.max(min)),
                     Fraction::Given => Fraction::Given,
                 },
             ),
-            (None, Some(max)) => (Fraction::Given, Fraction::Digits(max)),
+            (None, Some(max)) => (0, Fraction::Digits(max)),
             (Some(min), Some(max)) if min > max => return Err("maximumFractionDigits"),
-            (Some(min), Some(max)) => (Fraction::Digits(min), Fraction::Digits(max)),
+            (Some(min), Some(max)) => (min, Fraction::Digits(max)),
         })
     }
 
-    /// The digit options of a call of `:integer` or of `:number`.
-    pub(crate) fn digits(&self, integer: bool) -> Result<Digits, Refused> {
+    /// The digit options of a call whose function's default maximum of fraction digits is
+    /// `default_max`: `:number`'s are those its number is written with, `:integer`'s and
+    /// `:percent`'s none.
+    pub(crate) fn digits(&self, default_max: Fraction) -> Result<Digits, Refused> {
         let has_significant = self.min_significant.is_some() || self.max_significant.is_some();
         let significant = (
             self.min_significant.unwrap_or(1),
@@ -327,7 +359,8 @@ impl Options {
         if significant.0 > significant.1 {
             return Err("maximumSignificantDigits");
         }
-        let fraction = self.fraction(integer)?;
+        let (min, max) = self.fraction(default_max)?;
+        let fraction = (Fraction::Digits(min), max);
         let increment = self.increment;
         let rounding = match self.priority {
             Priority::Auto if has_significant => Rounding::Significant {

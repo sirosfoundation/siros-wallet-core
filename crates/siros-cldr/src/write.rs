@@ -1,6 +1,6 @@
 //! The module the tool writes: its head with the language's locale and direction, the
 //! `[number]` section of siros-i18n-formats' `Numbers`, one `[tables]` section of currency data
-//! and calendar names, and the `[formats.<name>]` sections `currency`, `date`, `offset`, `time`
+//! and calendar names, and the `[formats.<name>]` sections `currency`, `date`, `siros:offset`, `time`
 //! and `datetime`, each an MF2 message whose variants write CLDR's patterns.
 
 use crate::cldr::{Cldr, CldrError};

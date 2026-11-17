@@ -1,5 +1,7 @@
 //! What one resolution of a message reads beside the message.
 
+use std::borrow::Cow;
+
 use rustc_hash::FxHashMap;
 use siros_syntax::{Fields, Schema};
 
@@ -22,7 +24,7 @@ pub(crate) struct Scope<'m> {
     pub(crate) formatters: &'m Formatters,
     pub(crate) declared: &'m Declared,
     pub(crate) object: Option<Object<'m>>,
-    values: FxHashMap<&'m str, Result<&'m str, Failure>>,
+    values: FxHashMap<&'m str, Result<Cow<'m, str>, Failure>>,
 }
 
 impl<'m> Scope<'m> {
@@ -45,9 +47,9 @@ impl<'m> Scope<'m> {
 
     /// Holds the value of the variable `name`, over the values held before it.
     pub(crate) fn hold(&mut self, name: &'m str) {
-        let value = self
-            .typed(self.declared.variable(name))
-            .and_then(|chain| crate::format::value(&chain, self));
+        let value = self.typed(self.declared.variable(name)).and_then(|chain| {
+            crate::format::value(&chain, self).map_err(|failed| failed.failure)
+        });
         self.values.extend([(name, value)]);
     }
 
@@ -87,19 +89,29 @@ impl<'m> Scope<'m> {
             .ok_or_else(|| Failure::Unresolved(key.to_owned()))
     }
 
+    /// Whether an option whose value is `given` is left out: in a format's message, a variable
+    /// that names an option of the format without a default the call does not give.
+    pub(crate) fn omits(&self, given: &Value) -> bool {
+        match given {
+            Value::Variable(name) => !self.values.contains_key(&**name) && self.args.omits(name),
+            Value::Literal(_) | Value::Bound(_) => false,
+        }
+    }
+
     /// The text of an option's value: a literal as written, a held value, an argument's text.
     ///
     /// # Errors
     ///
     /// The held value's [`Failure`], and [`Failure::Unresolved`] for an argument the message
     /// does not give.
-    pub(crate) fn text<'s>(&'s self, given: &'m Value) -> Result<&'s str, Failure> {
+    pub(crate) fn text<'s>(&'s self, given: &'s Value) -> Result<&'s str, Failure> {
         let name = match given {
             Value::Literal(text) | Value::Bound(text) => return Ok(text),
             Value::Variable(name) => &**name,
         };
         match self.values.get(name) {
-            Some(value) => value.clone(),
+            Some(Ok(value)) => Ok(value),
+            Some(Err(failure)) => Err(failure.clone()),
             None => self.argument(name),
         }
     }

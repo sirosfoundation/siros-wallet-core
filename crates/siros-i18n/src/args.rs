@@ -11,12 +11,14 @@ use crate::message::Message;
 /// The arguments a resolution reads.
 pub(crate) struct Args<'k>(Vec<(&'k str, Given<'k>)>);
 
-/// An argument: a message's, with the text it displays as, or a field.
+/// An argument: a message's, with the text it displays as, or a field, or a format's option
+/// the call leaves without a value.
 enum Given<'k> {
     Arg { value: &'k dyn Arg, text: String },
     Text(&'k str),
     Number(Number<'k>),
     Int(i64, Digits),
+    Omitted,
 }
 
 /// An argument as a function's operand.
@@ -50,19 +52,31 @@ impl<'k> Args<'k> {
     }
 
     /// The fields of `fields` a format's message names: each key with its slot.
+    ///
+    /// A key whose slot holds no field is no argument; `omitted` tells the slots of a format's
+    /// options without a default, whose key an option's value leaves out of its call.
     pub(crate) fn fields(
         fields: &Fields<'k>,
         keys: impl IntoIterator<Item = (&'k str, usize)>,
+        omitted: impl Fn(usize) -> bool,
     ) -> Self {
         let given = |field| match field {
             Field::Text(text) => Given::Text(text),
             Field::Number(number) => Given::Number(number),
             Field::Int(value) => Given::Int(value, Digits::of(value)),
         };
-        let args = keys
-            .into_iter()
-            .filter_map(|(key, slot)| Some((key, given(fields.get(slot)?))));
+        let args = keys.into_iter().filter_map(|(key, slot)| match fields.get(slot) {
+            Some(field) => Some((key, given(field))),
+            None if omitted(slot) => Some((key, Given::Omitted)),
+            None => None,
+        });
         Self(args.collect())
+    }
+
+    /// Whether an option whose value is the argument `key` is left out of its call: a format's
+    /// option without a default that the format's call does not give.
+    pub(crate) fn omits(&self, key: &str) -> bool {
+        matches!(self.given(key), Some(Given::Omitted))
     }
 
     fn given(&self, key: &str) -> Option<&Given<'k>> {
@@ -74,21 +88,23 @@ impl<'k> Args<'k> {
 
     /// The text of the argument `key`: a number's as its text writes it.
     pub(crate) fn get(&self, key: &str) -> Option<&str> {
-        self.given(key).map(|given| match given {
-            Given::Arg { text, .. } => text.as_str(),
-            Given::Text(text) => text,
-            Given::Number(number) => number.written(),
-            Given::Int(_, digits) => digits.as_str(),
+        self.given(key).and_then(|given| match given {
+            Given::Arg { text, .. } => Some(text.as_str()),
+            Given::Text(text) => Some(*text),
+            Given::Number(number) => Some(number.written()),
+            Given::Int(_, digits) => Some(digits.as_str()),
+            Given::Omitted => None,
         })
     }
 
     /// The argument `key` as an operand.
     pub(crate) fn operand(&self, key: &str) -> Option<Operand<'k>> {
-        self.given(key).map(|given| match given {
-            Given::Arg { value, .. } => Operand::Arg(*value),
-            Given::Text(text) => Operand::Field(Field::Text(text)),
-            Given::Number(number) => Operand::Field(Field::Number(*number)),
-            Given::Int(value, _) => Operand::Field(Field::Int(*value)),
+        self.given(key).and_then(|given| match given {
+            Given::Arg { value, .. } => Some(Operand::Arg(*value)),
+            Given::Text(text) => Some(Operand::Field(Field::Text(text))),
+            Given::Number(number) => Some(Operand::Field(Field::Number(*number))),
+            Given::Int(value, _) => Some(Operand::Field(Field::Int(*value))),
+            Given::Omitted => None,
         })
     }
 }

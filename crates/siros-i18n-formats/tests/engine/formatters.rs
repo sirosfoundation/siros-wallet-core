@@ -1,8 +1,8 @@
 //! A value a schema read takes its schema's default format where the wording names no function
 //! and any format whose fields it has; any other argument is its text, which `:string` writes
-//! and the called function reads; a call on another call's value formats the root value by the
-//! outer function with that function's options along the chain. The expected texts are CLDR
-//! 49's English.
+//! and the called function reads; a call on another call's value formats that value by the
+//! outer function with the options the value carries, the outer call's own over them. The
+//! expected texts are CLDR 49's English.
 
 use siros_i18n::{Bidi, Context, ResolveError};
 
@@ -42,7 +42,7 @@ fn a_value_takes_its_schemas_formats_and_any_other_argument_is_its_text() {
         ("plural", 1, "one"),
         ("plural", 2, "other"),
         ("same", 1234, "1234.0"),
-        ("other", 1234, "1,234"),
+        ("other", 1234, "1234"),
         ("value", 0, "Nov 13, 2026"),
         ("input", 0, "Nov 13, 2026"),
         ("text", 0, "11/13/26"),

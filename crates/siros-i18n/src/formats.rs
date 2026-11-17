@@ -2,17 +2,35 @@
 //! whose arguments are the value's fields.
 //!
 //! - `of` (required): the schema whose values it writes, and which reads a text operand.
-//! - `default`: `yes` makes it the format a value of that schema takes where the wording names
-//!   no function; one format per schema is.
+//! - `reads`: further schemas, space-separated, whose values and texts it takes as operands:
+//!   such a value gives the fields of `of` its own fields of the same names.
+//! - `default`: `yes` makes it the format a value of `of` takes where the wording names no
+//!   function; one format per schema is.
 //! - `option.<name>`: an option a call may give, its values listed, the default first.
+//! - `optional.<name>`: an option a call may give, without a default: its values listed, or
+//!   `:<function>`, the values the function's option of the same name takes. In the message, a
+//!   call's option whose value is the variable of such an option the call leaves out is left out
+//!   too, and an option of the `:<function>` kind is the value of that function's option of the
+//!   same name alone.
+//! - `field.<name>`: an option that gives the operand the field `<name>` of `of`, which the
+//!   operand lacks; the schema the setting names reads the option's text and gives the field.
+//!   A call that gives it on an operand that holds the field is refused (MF2's `:currency`
+//!   `currency` option, spec/functions/number.md "`:currency` Operands").
+//! - `literal`: the options, space-separated, a call sets by a literal alone (MF2's date and
+//!   time options, spec/functions/datetime.md); a format's message sets them by its format's
+//!   own options too.
 //! - `let`: fields computed from the value's fields, the options and the tables, one
 //!   `field = expression` per line, in the schema's expression language.
 //! - `message` (required): the MessageFormat 2 message. Its variables are the schema's fields,
 //!   the options and the `let` fields. A call without an operand, `{:date}`, applies a format
 //!   defined before to the same value.
 //!
-//! The section loads whole: the load refuses a setting it does not take, a schema, field, table
-//! or variable that is not defined, and a call the called function refuses.
+//! A call's operand that is the value of an earlier call carries that call's options: the
+//! format takes those it declares, its call's own over them. The section loads whole: the load
+//! refuses a setting it does not take, a schema, field, table or variable that is not defined,
+//! and a call the called function refuses.
+
+use std::borrow::Cow;
 
 use siros_syntax::source::Setting;
 use siros_syntax::{Field, Fields, Rules, Schema, SchemaError, Schemas};
@@ -22,13 +40,70 @@ use crate::chain::Failure;
 use crate::compile::{self, Compiled};
 use crate::context::Bidi;
 use crate::error::{FormatRule, LoadError, Refusal};
-use crate::format::Formatters;
-use crate::formatter::Direction;
+use crate::format::{Formatters, Function};
+use crate::formatter::{Direction, OptionValue};
 use crate::mf2;
 use crate::scope::Object;
 
-/// An option a format declares: its name and its values, the default first.
-pub(crate) type Choice = (Box<str>, Vec<Box<str>>);
+/// The values an option of a format takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Values {
+    /// These values; with a default, the first.
+    Listed {
+        values: Vec<Box<str>>,
+        default: bool,
+    },
+    /// Those the option of the same name of this function takes.
+    Of(Function),
+}
+
+/// An option a format declares: its name, its values, and whether a call sets it by a literal
+/// alone.
+#[derive(Debug, Clone)]
+pub(crate) struct Choice {
+    pub(crate) name: Box<str>,
+    pub(crate) values: Values,
+    literal: bool,
+}
+
+impl Choice {
+    /// The key of its setting: `option.<name>` with a default, `optional.<name>` without.
+    fn key(&self) -> String {
+        let kind = match self.values {
+            Values::Listed { default: true, .. } => "option",
+            Values::Listed { default: false, .. } | Values::Of(_) => "optional",
+        };
+        format!("{kind}.{}", self.name)
+    }
+
+    /// Whether it takes `text`, which the load or a resolution gives.
+    fn takes(&self, text: &str, formatters: &Formatters) -> bool {
+        match &self.values {
+            Values::Listed { values, .. } => values.iter().any(|value| **value == *text),
+            Values::Of(function) => formatters
+                .option(*function, &self.name, OptionValue::Literal(text))
+                .is_ok(),
+        }
+    }
+
+    /// Its default value.
+    fn default(&self) -> Option<&str> {
+        match &self.values {
+            Values::Listed {
+                values,
+                default: true,
+            } => values.first().map(|value| &**value),
+            Values::Listed { default: false, .. } | Values::Of(_) => None,
+        }
+    }
+}
+
+/// An option that gives the operand a field: the field's name and the schema that reads it.
+#[derive(Debug, Clone)]
+struct Given {
+    field: Box<str>,
+    schema: Box<str>,
+}
 
 /// What a format's message may name.
 #[derive(Debug, Clone, Copy)]
@@ -48,11 +123,14 @@ pub(crate) struct Format {
     pub(crate) name: Box<str>,
     pub(crate) of: Box<str>,
     pub(crate) default: bool,
+    /// The further schemas whose values and texts it takes.
+    also: Vec<Box<str>>,
     direction: Direction,
     options: Vec<Choice>,
+    given: Vec<Given>,
     rules: Rules,
     /// The fields of the value it reads, those of the formats it applies included.
-    reads: Vec<Box<str>>,
+    needs: Vec<Box<str>>,
     /// Whether it reads each field of its schema, by slot.
     read: Box<[bool]>,
     /// The frame slot of each argument of its message, in the message's order.
@@ -62,11 +140,11 @@ pub(crate) struct Format {
     message: Compiled,
 }
 
-/// What a format writes: a text its schema reads, or the fields a schema read.
-#[derive(Debug, Clone, Copy)]
+/// What a format writes: a text one of its schemas reads, or the fields a schema read.
+#[derive(Debug, Clone)]
 pub(crate) enum Written<'a> {
     Text(&'a str),
-    Fields(Schema<'a>, &'a Fields<'a>),
+    Fields(Schema<'a>, Cow<'a, Fields<'a>>),
 }
 
 /// The rule of a `let` the schema engine refuses.
@@ -101,6 +179,19 @@ pub(crate) fn section_rule(section: &str, error: SchemaError) -> FormatRule {
     }
 }
 
+/// The settings of a format's section, each read once.
+#[derive(Default)]
+struct Settings<'s, 't> {
+    of: Option<&'s Setting<'t>>,
+    also: Option<&'s Setting<'t>>,
+    default: Option<&'s Setting<'t>>,
+    literal: Option<&'s Setting<'t>>,
+    lets: Option<&'s Setting<'t>>,
+    message: Option<&'s Setting<'t>>,
+    options: Vec<Choice>,
+    given: Vec<Given>,
+}
+
 impl Format {
     /// The format `name` of a section's `entries`, in a module of `direction`, over the
     /// schemas, the tables and the functions `formatters` holds.
@@ -108,9 +199,9 @@ impl Format {
     /// # Errors
     ///
     /// [`LoadError::Format`] for a setting the section lacks, repeats or does not take, a
-    /// name the context's functions hold, and a schema, field or table that is not defined;
-    /// and the load error of its message, which names only the schema's fields, the options
-    /// and the `let` fields.
+    /// name the context's functions hold, and a schema, field, function or table that is not
+    /// defined; and the load error of its message, which names only the schema's fields, the
+    /// options and the `let` fields.
     pub(crate) fn load(
         name: &str,
         settings: &[Setting<'_>],
@@ -125,77 +216,86 @@ impl Format {
         let repeated = |key: &str| refused(FormatRule::Repeated { key: key.into() });
         let missing = |key: &str| refused(FormatRule::Missing { key: key.into() });
         let text = |key: &str| refused(FormatRule::Text { key: key.into() });
+        let unknown = |key: &str, name: &str| {
+            refused(FormatRule::Unknown {
+                key: key.into(),
+                name: name.into(),
+            })
+        };
         if formatters.named(name).is_some() {
             return Err(repeated(&section));
         }
-        let [mut of, mut default, mut lets, mut message] = [None; 4];
-        let mut options: Vec<Choice> = Vec::new();
+        let mut read = Settings::default();
         for entry in settings {
-            let key = &*entry.key;
-            let slot = match key {
-                "of" => &mut of,
-                "default" => &mut default,
-                "let" => &mut lets,
-                "message" => &mut message,
-                _ => {
-                    let option = key
-                        .strip_prefix("option.")
-                        .filter(|option| !option.is_empty())
-                        .ok_or_else(|| refused(FormatRule::Undefined { key: key.into() }))?;
-                    let values: Vec<Box<str>> = entry.text.split(' ').map(Into::into).collect();
-                    let distinct = values.iter().enumerate().all(|(at, value)| {
-                        !value.is_empty() && !values.iter().skip(at + 1).any(|v| v == value)
-                    });
-                    if !distinct {
-                        return Err(text(key));
-                    }
-                    if options.iter().any(|(held, _)| **held == *option) {
-                        return Err(repeated(key));
-                    }
-                    options.push((option.into(), values));
-                    continue;
-                }
-            };
-            if slot.replace(entry).is_some() {
-                return Err(repeated(key));
-            }
+            read.entry(entry, formatters).map_err(refused)?;
         }
-        let of = &*of.ok_or_else(|| missing("of"))?.text;
-        let fields: Vec<&str> = formatters
+        let of = &*read.of.ok_or_else(|| missing("of"))?.text;
+        let schema = formatters
             .schemas
             .schema(of)
-            .map(|schema| schema.fields().collect())
-            .ok_or_else(|| {
-                refused(FormatRule::Unknown {
-                    key: "of".to_owned(),
-                    name: of.to_owned(),
-                })
-            })?;
-        let default = match default.map(|entry| &*entry.text) {
+            .ok_or_else(|| unknown("of", of))?;
+        let fields: Vec<&str> = schema.fields().collect();
+        let mut also: Vec<Box<str>> = Vec::new();
+        if let Some(entry) = read.also {
+            for schema in entry.text.split(' ') {
+                if formatters.schemas.schema(schema).is_none() {
+                    return Err(unknown("reads", schema));
+                }
+                if schema == of || also.iter().any(|held| **held == *schema) {
+                    return Err(text("reads"));
+                }
+                also.push(schema.into());
+            }
+        }
+        let default = match read.default.map(|entry| &*entry.text) {
             None | Some("no") => false,
             Some("yes") if formatters.default_of(of).is_none() => true,
             Some("yes") => return Err(repeated("default")),
             Some(_) => return Err(text("default")),
         };
-        if let Some((option, _)) = options
+        if let Some(choice) = read
+            .options
             .iter()
-            .find(|(option, _)| fields.contains(&&**option))
+            .find(|choice| fields.contains(&&*choice.name))
         {
-            return Err(repeated(&format!("option.{option}")));
+            return Err(repeated(&choice.key()));
+        }
+        for given in &read.given {
+            let key = format!("field.{}", given.field);
+            if !fields.contains(&&*given.field) {
+                return Err(unknown(&key, &given.field));
+            }
+            let reads = formatters.schemas.schema(&given.schema);
+            if reads.is_none_or(|schema| schema.slot(&given.field).is_none()) {
+                return Err(unknown(&key, &given.schema));
+            }
+            if read.options.iter().any(|choice| choice.name == given.field) {
+                return Err(repeated(&key));
+            }
+        }
+        if let Some(entry) = read.literal {
+            for option in entry.text.split(' ') {
+                let choice = read.options.iter_mut().find(|choice| *choice.name == *option);
+                match choice {
+                    Some(choice) if !choice.literal => choice.literal = true,
+                    Some(_) => return Err(text("literal")),
+                    None => return Err(unknown("literal", option)),
+                }
+            }
         }
         let mut names = fields.clone();
-        names.extend(options.iter().map(|(option, _)| &**option));
-        let lets = lets.map_or("", |entry| &*entry.text);
+        names.extend(read.options.iter().map(|choice| &*choice.name));
+        let lets = read.lets.map_or("", |entry| &*entry.text);
         let rules = formatters
             .schemas
             .rules(&section, &names, lets)
             .map_err(|error| refused(rule(error)))?;
         names.extend(rules.names());
-        let message = message.ok_or_else(|| missing("message"))?;
+        let message = read.message.ok_or_else(|| missing("message"))?;
         let frame = Frame {
             names: &names,
             fields: &fields,
-            options: &options,
+            options: &read.options,
         };
         let compiled = mf2::parse::parse(&message.text)
             .and_then(|parsed| {
@@ -205,74 +305,217 @@ impl Format {
             .map_err(|fault| fault.at(&section, message.line))?;
         let slot = |name: &str| names.iter().position(|held| *held == name);
         let slots: Box<[usize]> = compiled.arguments().filter_map(slot).collect();
-        let mut reads: Vec<Box<str>> = Vec::new();
+        let mut needs: Vec<Box<str>> = Vec::new();
         let applied = compiled
             .applied()
             .filter_map(|at| formatters.format(at))
-            .flat_map(Self::reads);
+            .flat_map(Self::needs);
         let ruled = rules.reads();
         let ruled = ruled.iter().filter_map(|slot| fields.get(*slot).copied());
-        for read in compiled.arguments().chain(ruled).chain(applied) {
-            if fields.contains(&read) && reads.iter().all(|held| **held != *read) {
-                reads.push(read.into());
+        for need in compiled.arguments().chain(ruled).chain(applied) {
+            if fields.contains(&need) && needs.iter().all(|held| **held != *need) {
+                needs.push(need.into());
             }
         }
-        let read = fields
+        let read_slots = fields
             .iter()
-            .map(|field| reads.iter().any(|held| **held == **field))
+            .map(|field| needs.iter().any(|held| **held == **field))
             .collect();
         Ok(Self {
             name: name.into(),
             of: of.into(),
             default,
+            also,
             direction,
-            read,
+            read: read_slots,
             size: names.len(),
-            options,
+            options: read.options,
+            given: read.given,
             rules,
-            reads,
+            needs,
             slots,
             message: compiled,
         })
     }
 
     /// The fields of the value it reads.
-    pub(crate) fn reads(&self) -> impl Iterator<Item = &str> {
-        self.reads.iter().map(|read| &**read)
+    pub(crate) fn needs(&self) -> impl Iterator<Item = &str> {
+        self.needs.iter().map(|need| &**need)
     }
 
-    /// Checks a call's option `name` when its module loads: `text` its literal, `None` for a
-    /// variable's value.
+    /// Whether it declares the option `name`: an option, or one that gives a field.
+    fn declares(&self, name: &str) -> bool {
+        self.options.iter().any(|choice| *choice.name == *name)
+            || self.given.iter().any(|given| *given.field == *name)
+    }
+
+    /// Checks a call's option `name` and its `value` when its module loads.
     ///
     /// # Errors
     ///
-    /// [`Refusal::Option`] for an option the format does not declare, and a literal outside its
-    /// values.
-    pub(crate) fn option(&self, name: &str, text: Option<&str>) -> Result<(), Refusal> {
-        let listed =
-            |values: &[Box<str>]| text.is_none_or(|text| values.iter().any(|v| **v == *text));
-        match self.options.iter().find(|(option, _)| **option == *name) {
-            Some((_, values)) if listed(values) => Ok(()),
-            Some(_) | None => Err(Refusal::Option {
-                option: name.to_owned(),
-            }),
+    /// [`Refusal::Option`] for an option the format does not declare, a literal outside its
+    /// values, a literal the schema of a field's option does not read, and a variable for an
+    /// option a call sets by a literal alone.
+    pub(crate) fn option(
+        &self,
+        name: &str,
+        value: OptionValue<'_>,
+        formatters: &Formatters,
+    ) -> Result<(), Refusal> {
+        let refused = || Refusal::Option {
+            option: name.to_owned(),
+        };
+        if let Some(given) = self.given.iter().find(|given| *given.field == *name) {
+            return match value.text() {
+                Some(text) if given.read(text, &formatters.schemas).is_none() => Err(refused()),
+                Some(_) | None => Ok(()),
+            };
+        }
+        let choice = self
+            .options
+            .iter()
+            .find(|choice| *choice.name == *name)
+            .ok_or_else(refused)?;
+        let literal = matches!(value, OptionValue::Literal(_));
+        if choice.literal && !literal {
+            return Err(refused());
+        }
+        match value.text() {
+            Some(text) if !choice.takes(text, formatters) => Err(refused()),
+            Some(_) | None => Ok(()),
         }
     }
 
-    /// Whether its schema reads `text`.
-    pub(crate) fn reads_text(&self, text: &str, schemas: &Schemas) -> bool {
-        schemas
-            .schema(&self.of)
-            .is_some_and(|schema| schema.read(text).is_ok())
+    /// The options a call applies: its own `own`, then those of `inherited`, the options its
+    /// operand's value carries, that it declares and `own` does not give.
+    pub(crate) fn options<'o>(
+        &self,
+        inherited: &[(&'o str, &'o str)],
+        own: &[(&'o str, &'o str)],
+    ) -> Vec<(&'o str, &'o str)> {
+        let mut options = own.to_vec();
+        for &(name, text) in inherited {
+            if self.declares(name) && own.iter().all(|(held, _)| *held != name) {
+                options.push((name, text));
+            }
+        }
+        options
     }
 
-    /// Writes `value` with the call's `options`: its message resolved over the value's fields,
-    /// each option's text, the call's or its default, and the `let` fields.
+    /// Whether one of its schemas reads `text`.
+    pub(crate) fn reads_text(&self, text: &str, schemas: &Schemas) -> bool {
+        [&self.of]
+            .into_iter()
+            .chain(&self.also)
+            .filter_map(|name| schemas.schema(name))
+            .any(|schema| schema.read(text).is_ok())
+    }
+
+    /// The frame `value` and the call's `options` give its message: the value's fields, those
+    /// options give it, each option's text, the call's or its default, and the `let` fields.
     ///
     /// # Errors
     ///
-    /// [`Failure::Option`] for an option it does not declare or a text outside its values, and
-    /// [`Failure::Operand`] for a text its schema refuses, a value that lacks a field its
+    /// [`Failure::Option`] for an option it does not declare, a text outside its values, and
+    /// an option that gives a field the value holds; [`Failure::Operand`] for a value none of
+    /// its schemas reads.
+    fn frame<'a>(
+        &'a self,
+        value: &Written<'a>,
+        options: &[(&'a str, &'a str)],
+        formatters: &'a Formatters,
+    ) -> Result<(Schema<'a>, Fields<'a>), Failure> {
+        let schemas = &formatters.schemas;
+        let schema = schemas.schema(&self.of).ok_or(Failure::Operand)?;
+        let refused = |name: &str| Failure::Option(name.to_owned());
+        for &(name, _) in options {
+            if !self.declares(name) {
+                return Err(refused(name));
+            }
+        }
+        let operand = self.operand(schema, value, schemas)?;
+        let mut frame = Fields::with_capacity(self.size);
+        for (slot, field) in schema.fields().enumerate() {
+            let mut held = operand.get(slot);
+            if let Some(given) = self.given.iter().find(|given| *given.field == *field)
+                && let Some((name, text)) = options.iter().find(|(name, _)| **name == *field)
+            {
+                if held.is_some() {
+                    return Err(refused(name));
+                }
+                held = Some(given.read(text, schemas).ok_or_else(|| refused(name))?);
+            }
+            frame.push(held);
+        }
+        for choice in &self.options {
+            let given = options.iter().find(|(name, _)| **name == *choice.name);
+            let text = match given {
+                Some(&(_, text)) if choice.takes(text, formatters) => Some(text),
+                Some(&(name, _)) => return Err(refused(name)),
+                None => choice.default(),
+            };
+            frame.push(text.map(Field::Text));
+        }
+        self.rules.derive(schemas, &mut frame);
+        Ok((schema, frame))
+    }
+
+    /// The fields of `value` by the slots of `schema`, its own: a text its schemas read, or a
+    /// value's fields, each of another schema's under its name.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Operand`] for a text none of its schemas reads.
+    fn operand<'a>(
+        &self,
+        schema: Schema<'a>,
+        value: &Written<'a>,
+        schemas: &'a Schemas,
+    ) -> Result<Fields<'a>, Failure> {
+        let mapped = |from: Schema<'_>, fields: &Fields<'a>| {
+            let mut mapped = Fields::with_capacity(self.read.len());
+            for (name, read) in schema.fields().zip(&self.read) {
+                let slot = if *read { from.slot(name) } else { None };
+                mapped.push(slot.and_then(|slot| fields.get(slot)));
+            }
+            mapped
+        };
+        match value {
+            Written::Fields(from, fields) if *from.name() == *self.of => Ok(fields.clone().into_owned()),
+            Written::Fields(from, fields) => Ok(mapped(*from, fields)),
+            Written::Text(text) => {
+                if let Ok(fields) = schema.read(text) {
+                    return Ok(fields);
+                }
+                self.also
+                    .iter()
+                    .filter_map(|name| schemas.schema(name))
+                    .find_map(|from| from.read(text).ok().map(|fields| mapped(from, &fields)))
+                    .ok_or(Failure::Operand)
+            }
+        }
+    }
+
+    /// Checks `value` and the call's `options`: the resolved value of a call of the format
+    /// keeps its operand's value, with the options.
+    ///
+    /// # Errors
+    ///
+    /// As [`Format::frame`].
+    pub(crate) fn resolve<'a>(
+        &'a self,
+        value: Written<'a>,
+        options: &[(&'a str, &'a str)],
+        formatters: &'a Formatters,
+    ) -> Result<(), Failure> {
+        self.frame(&value, options, formatters).map(drop)
+    }
+
+    /// Writes `value` with the call's `options`: its message resolved over the frame.
+    ///
+    /// # Errors
+    ///
+    /// As [`Format::frame`], and [`Failure::Operand`] for a value that lacks a field its
     /// message writes, or one that a function its message calls refuses.
     pub(crate) fn apply<'a>(
         &'a self,
@@ -280,44 +523,15 @@ impl Format {
         options: &[(&'a str, &'a str)],
         formatters: &'a Formatters,
     ) -> Result<(String, Direction), Failure> {
-        let schema = formatters
-            .schemas
-            .schema(&self.of)
-            .ok_or(Failure::Operand)?;
-        let mut frame = Fields::with_capacity(self.size);
-        match value {
-            Written::Text(text) => schema
-                .read_into(text, &mut frame)
-                .map_err(|_| Failure::Operand)?,
-            Written::Fields(from, fields) if *from.name() == *self.of => {
-                frame.extend(
-                    fields,
-                    self.size - self.options.len() - self.rules.names().count(),
-                );
-            }
-            Written::Fields(from, fields) => {
-                for (name, read) in schema.fields().zip(&self.read) {
-                    let slot = if *read { from.slot(name) } else { None };
-                    frame.push(slot.and_then(|slot| fields.get(slot)));
-                }
-            }
-        }
-        for &(name, text) in options {
-            self.option(name, Some(text))
-                .map_err(|_| Failure::Option(name.to_owned()))?;
-        }
-        for (name, values) in &self.options {
-            let given = options.iter().find(|(option, _)| **option == **name);
-            let text = match (given, values.first()) {
-                (Some((_, text)), _) => *text,
-                (None, Some(first)) => &**first,
-                (None, None) => return Err(Failure::Option(name.to_string())),
-            };
-            frame.push(Some(Field::Text(text)));
-        }
-        self.rules.derive(&formatters.schemas, &mut frame);
+        let (schema, frame) = self.frame(&value, options, formatters)?;
+        let first = frame.len() - self.options.len() - self.rules.names().count();
+        let omitted = |slot: usize| {
+            slot.checked_sub(first)
+                .and_then(|at| self.options.get(at))
+                .is_some_and(|choice| choice.default().is_none())
+        };
         let keys = self.message.arguments().zip(self.slots.iter().copied());
-        let args = Args::fields(&frame, keys);
+        let args = Args::fields(&frame, keys, omitted);
         let object = Object {
             schema,
             fields: &frame,
@@ -327,5 +541,96 @@ impl Format {
             .resolve(&self.name, &args, formatters, Bidi::None, Some(object))
             .map_err(|_| Failure::Operand)?;
         Ok((text.to_string(), self.direction))
+    }
+}
+
+impl Given {
+    /// The field `text` gives: the field of its name the schema reads from it; `None` for a
+    /// text the schema does not read.
+    fn read<'a>(&self, text: &'a str, schemas: &'a Schemas) -> Option<Field<'a>> {
+        let schema = schemas.schema(&self.schema)?;
+        let fields = schema.read(text).ok()?;
+        fields.get(schema.slot(&self.field)?)
+    }
+}
+
+impl<'s, 't> Settings<'s, 't> {
+    /// Reads one setting of the section.
+    ///
+    /// # Errors
+    ///
+    /// The [`FormatRule`] of a setting given twice, a setting the section does not take, an
+    /// option's text outside its grammar, and a function no formatter defines.
+    fn entry(&mut self, entry: &'s Setting<'t>, formatters: &Formatters) -> Result<(), FormatRule> {
+        let key = &*entry.key;
+        let repeated = || FormatRule::Repeated { key: key.into() };
+        let slot = match key {
+            "of" => &mut self.of,
+            "reads" => &mut self.also,
+            "default" => &mut self.default,
+            "literal" => &mut self.literal,
+            "let" => &mut self.lets,
+            "message" => &mut self.message,
+            _ => return self.declared(entry, formatters),
+        };
+        match slot.replace(entry) {
+            Some(_) => Err(repeated()),
+            None => Ok(()),
+        }
+    }
+
+    /// Reads an `option.<name>`, `optional.<name>` or `field.<name>` setting.
+    ///
+    /// # Errors
+    ///
+    /// As [`Settings::entry`].
+    fn declared(&mut self, entry: &Setting<'_>, formatters: &Formatters) -> Result<(), FormatRule> {
+        let key = &*entry.key;
+        let text = || FormatRule::Text { key: key.into() };
+        let (kind, name) = key
+            .split_once('.')
+            .filter(|(_, name)| !name.is_empty())
+            .ok_or_else(|| FormatRule::Undefined { key: key.into() })?;
+        let held = self.options.iter().any(|choice| *choice.name == *name)
+            || self.given.iter().any(|given| *given.field == *name);
+        if held {
+            return Err(FormatRule::Repeated { key: key.into() });
+        }
+        let values = match (kind, entry.text.strip_prefix(':')) {
+            ("field", _) => {
+                self.given.push(Given {
+                    field: name.into(),
+                    schema: (*entry.text).into(),
+                });
+                return Ok(());
+            }
+            ("optional", Some(function)) => {
+                let function = formatters.named(function).ok_or_else(|| FormatRule::Unknown {
+                    key: key.into(),
+                    name: function.into(),
+                })?;
+                Values::Of(function)
+            }
+            ("option" | "optional", _) => {
+                let values: Vec<Box<str>> = entry.text.split(' ').map(Into::into).collect();
+                let distinct = values.iter().enumerate().all(|(at, value)| {
+                    !value.is_empty() && !values.iter().skip(at + 1).any(|v| v == value)
+                });
+                if !distinct {
+                    return Err(text());
+                }
+                Values::Listed {
+                    values,
+                    default: kind == "option",
+                }
+            }
+            _ => return Err(FormatRule::Undefined { key: key.into() }),
+        };
+        self.options.push(Choice {
+            name: name.into(),
+            values,
+            literal: false,
+        });
+        Ok(())
     }
 }

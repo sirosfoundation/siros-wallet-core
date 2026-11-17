@@ -722,7 +722,7 @@ message =
   * era {{{$dd}.{$MM}.{$y} {$era_name}}}
   * * {{{$dd}.{$MM}.{$y}}}
 
-[formats.offset]
+[formats.siros\:offset]
 of = offset
 option.width = short long
 let =
@@ -758,8 +758,8 @@ message =
   .local $ss = {$seconds :number maximumFractionDigits=0 roundingMode=trunc minimumIntegerDigits=2}
   .match $length $zoned
   short * {{{$HH}:{$mm}}}
-  long yes {{{$HH}:{$mm}:{$ss} {:offset}}}
-  full yes {{{$HH}:{$mm}:{$ss} {:offset width=long}}}
+  long yes {{{$HH}:{$mm}:{$ss} {:siros:offset}}}
+  full yes {{{$HH}:{$mm}:{$ss} {:siros:offset width=long}}}
   * * {{{$HH}:{$mm}:{$ss}}}
 
 [formats.datetime]

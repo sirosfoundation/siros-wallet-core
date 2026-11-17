@@ -168,6 +168,49 @@ impl Fixed {
         Self::of(negative, whole, fraction, shift)
     }
 
+    /// It times ten to the power `shift`.
+    pub(crate) fn shifted(&self, shift: i64) -> Option<Self> {
+        let ascii = |digits: &[Digit]| -> String {
+            digits
+                .iter()
+                .map(|&digit| Numerals::ASCII.digit(digit))
+                .collect()
+        };
+        Self::of(
+            self.negative,
+            &ascii(self.integer()),
+            &ascii(self.fraction()),
+            shift,
+        )
+    }
+
+    /// It plus `addend`, its fraction digits kept; a zero sum has no minus.
+    pub(crate) fn plus(&self, addend: i64) -> Option<Self> {
+        let other = addend.unsigned_abs().to_string();
+        let other: Vec<u8> = other.bytes().map(|byte| byte - b'0').collect();
+        let places = self.fraction().len();
+        let width = self.int.max(other.len()) + 1;
+        // Both magnitudes, aligned at the decimal separator, `width` integer digits each.
+        let mine: Vec<u8> = repeat_n(0, width - self.int)
+            .chain(self.digits.iter().map(|digit| digit.value()))
+            .collect();
+        let theirs: Vec<u8> = repeat_n(0, width - other.len())
+            .chain(other)
+            .chain(repeat_n(0, places))
+            .collect();
+        let (negative, digits) = if self.negative == (addend < 0) || addend == 0 {
+            (self.negative, sum(&mine, &theirs))
+        } else if mine >= theirs {
+            (self.negative, difference(&mine, &theirs))
+        } else {
+            (!self.negative, difference(&theirs, &mine))
+        };
+        let text: String = digits.iter().map(|digit| char::from(b'0' + digit)).collect();
+        let (integer, fraction) = text.split_at_checked(width)?;
+        let zero = digits.iter().all(|digit| *digit == 0);
+        Self::of(negative && !zero, integer, fraction, 0)
+    }
+
     /// Whether it is below zero or a zero written with a minus.
     pub(crate) const fn is_negative(&self) -> bool {
         self.negative
@@ -296,4 +339,31 @@ impl Fixed {
         }
         plain
     }
+}
+
+/// The sum of two magnitudes of one length, the first digit of either zero.
+fn sum(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut digits = vec![0; a.len()];
+    let mut carry = 0;
+    for ((out, a), b) in digits.iter_mut().zip(a).zip(b).rev() {
+        let digit = a + b + carry;
+        *out = digit % 10;
+        carry = digit / 10;
+    }
+    digits
+}
+
+/// `a` less `b`, two magnitudes of one length, `a` the larger.
+fn difference(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut digits = vec![0; a.len()];
+    let mut borrow = 0;
+    for ((out, a), b) in digits.iter_mut().zip(a).zip(b).rev() {
+        let taken = b + borrow;
+        (*out, borrow) = if *a >= taken {
+            (a - taken, 0)
+        } else {
+            (a + 10 - taken, 1)
+        };
+    }
+    digits
 }

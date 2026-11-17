@@ -1,4 +1,4 @@
-//! The calendar's names and the formats `date`, `offset`, `time` and `datetime`, their patterns
+//! The calendar's names and the formats `date`, `siros:offset`, `time` and `datetime`, their patterns
 //! chosen as ICU4X 2.4's data generator chooses them (icu_provider_source 2.4.0,
 //! `datetime/semantic_skeletons.rs`):
 //!
@@ -662,7 +662,7 @@ impl Calendar {
         })
     }
 
-    /// The section `[formats.offset]`: the `gmtFormat` around the sign, the hours, and the
+    /// The section `[formats.siros\:offset]`: the `gmtFormat` around the sign, the hours, and the
     /// minutes after the separator. `signs` are the number symbols of the sign.
     fn offset_format(&self, signs: &Signs, out: &mut Out) -> Result<(), CldrError> {
         let mut declared = Declarations::default();
@@ -672,7 +672,7 @@ impl Calendar {
         declared.local("hh", "$offset_hours :number minimumIntegerDigits=2", &[]);
         declared.local("mm", "$offset_minutes :number minimumIntegerDigits=2", &[]);
         let format = Format {
-            name: "offset",
+            name: "siros:offset",
             of: "offset",
             default: false,
             options: &[&WIDTH],
@@ -725,8 +725,8 @@ impl Calendar {
                 &seconds
             };
             let offset = match length {
-                "long" => "offset",
-                "full" => "offset width=long",
+                "long" => "siros:offset",
+                "full" => "siros:offset width=long",
                 _ => return Ok(time.clone()),
             };
             if zoned == "no" {

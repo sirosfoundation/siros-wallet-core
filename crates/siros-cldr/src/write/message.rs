@@ -410,7 +410,8 @@ impl Format<'_> {
         selectors: &[&Selector],
         rows: &[Cell<'_>],
     ) -> Result<(), CldrError> {
-        out.section(&format!("formats.{}", self.name));
+        // A section head writes the `:` of a namespaced name escaped.
+        out.section(&format!("formats.{}", self.name.replace(':', "\\:")));
         out.setting("of", self.of)?;
         if self.default {
             out.setting("default", "yes")?;

@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use serde_json::Value as Json;
 use siros_i18n::{
-    Arg, Bidi, Context, Direction, Formatter, FunctionId, LoadError, Message, Refusal, Selection,
-    Setting,
+    Arg, Bidi, Context, Direction, Formatter, FunctionId, LoadError, Message, Operand, OptionValue,
+    Refusal, Resolved, Selection, Setting,
 };
 use siros_i18n_formats::Numbers;
 use siros_syntax::{Field, ISO, Schemas};
@@ -19,30 +19,52 @@ const NAMES: [&str; 3] = ["test:function", "test:select", "test:format"];
 
 /// A `:test:*` call's state: its input, its decimal places, and where it fails.
 struct State {
-    input: f64,
+    input: String,
     places: u8,
     fails_format: bool,
     fails_select: bool,
 }
 
+impl State {
+    /// The value of the input.
+    fn number(&self) -> f64 {
+        self.input.parse().unwrap_or(f64::NAN)
+    }
+
+    /// The options a resolved value carries.
+    fn options(&self) -> Vec<(String, String)> {
+        let fails = match (self.fails_format, self.fails_select) {
+            (true, true) => "always",
+            (true, false) => "format",
+            (false, true) => "select",
+            (false, false) => "never",
+        };
+        vec![
+            ("decimalPlaces".to_owned(), self.places.to_string()),
+            ("fails".to_owned(), fails.to_owned()),
+        ]
+    }
+}
+
 impl TestFunctions {
-    fn state(value: Field<'_>, options: &[(&str, &str)]) -> Result<State, Refusal> {
-        let text = match value {
+    /// The state of a call: the operand's input, and its options, those its value carries
+    /// under the call's own.
+    fn state(operand: Operand<'_>, own: &[(&str, &str)]) -> Result<State, Refusal> {
+        let input = match operand.value {
             Field::Text(text) => text.to_owned(),
             Field::Number(number) => number.written().to_owned(),
             Field::Int(value) => value.to_string(),
         };
-        if !number_literal(&text) {
+        if !number_literal(&input) {
             return Err(Refusal::Operand);
         }
-        let input: f64 = text.parse().map_err(|_| Refusal::Operand)?;
         let mut state = State {
             input,
             places: 0,
             fails_format: false,
             fails_select: false,
         };
-        for &(name, text) in options {
+        for &(name, text) in operand.options.iter().chain(own) {
             let bad = || Refusal::Option {
                 option: name.to_owned(),
             };
@@ -54,16 +76,15 @@ impl TestFunctions {
                         _ => return Err(bad()),
                     };
                 }
-                "fails" => match text {
-                    "always" => {
-                        state.fails_format = true;
-                        state.fails_select = true;
-                    }
-                    "format" => state.fails_format = true,
-                    "select" => state.fails_select = true,
-                    "never" => {}
-                    _ => return Err(bad()),
-                },
+                "fails" => {
+                    (state.fails_format, state.fails_select) = match text {
+                        "always" => (true, true),
+                        "format" => (true, false),
+                        "select" => (false, true),
+                        "never" => (false, false),
+                        _ => return Err(bad()),
+                    };
+                }
                 _ => {}
             }
         }
@@ -125,11 +146,11 @@ impl Formatter for TestFunctions {
         NAMES.get(function.0 as usize).copied().unwrap_or_default()
     }
 
-    fn option(&self, _: FunctionId, name: &str, text: Option<&str>) -> Result<(), Refusal> {
+    fn option(&self, _: FunctionId, name: &str, value: OptionValue<'_>) -> Result<(), Refusal> {
         let bad = || Refusal::Option {
             option: name.to_owned(),
         };
-        match (name, text) {
+        match (name, value.text()) {
             ("decimalPlaces", Some("0" | "1") | None) => Ok(()),
             ("decimalPlaces", Some(_)) => Err(bad()),
             ("fails", Some("never" | "select" | "format" | "always") | None) => Ok(()),
@@ -154,26 +175,39 @@ impl Formatter for TestFunctions {
         function.0 != 2
     }
 
+    fn resolve(
+        &self,
+        _: FunctionId,
+        operand: Operand<'_>,
+        options: &[(&str, &str)],
+    ) -> Result<Resolved, Refusal> {
+        let state = Self::state(operand, options)?;
+        Ok(Resolved::new(state.input.clone(), state.options()))
+    }
+
     fn format(
         &self,
         function: FunctionId,
-        value: Field<'_>,
+        operand: Operand<'_>,
         options: &[(&str, &str)],
         out: &mut String,
     ) -> Result<Direction, Refusal> {
-        let state = Self::state(value, options)?;
+        let state = Self::state(operand, options)?;
         if function.0 == 1 || state.fails_format {
             return Err(Refusal::Option {
                 option: "fails".to_owned(),
             });
         }
-        if state.input < 0.0 {
+        let input = state.number();
+        if input < 0.0 {
             out.push('-');
         }
-        let magnitude = state.input.abs();
-        let _ = write!(out, "{}", magnitude.floor());
+        let magnitude = input.abs();
+        out.push_str(&magnitude.floor().to_string());
         if state.places == 1 {
-            let _ = write!(out, ".{}", ((magnitude - magnitude.floor()) * 10.0).floor());
+            let tenth = ((magnitude - magnitude.floor()) * 10.0).floor();
+            out.push('.');
+            out.push_str(&tenth.to_string());
         }
         Ok(Direction::Unknown)
     }
@@ -181,16 +215,17 @@ impl Formatter for TestFunctions {
     fn select(
         &self,
         function: FunctionId,
-        value: Field<'_>,
+        operand: Operand<'_>,
         options: &[(&str, &str)],
     ) -> Result<Selection<'_>, Refusal> {
-        let state = Self::state(value, options)?;
+        let state = Self::state(operand, options)?;
         if function.0 == 2 || state.fails_select {
             return Err(Refusal::Selector);
         }
-        Ok(if state.input == 1.0 && state.places == 1 {
+        let input = state.number();
+        Ok(if input == 1.0 && state.places == 1 {
             Selection::new("1.0".to_owned(), Some("1"))
-        } else if state.input == 1.0 {
+        } else if input == 1.0 {
             Selection::new("1".to_owned(), None)
         } else {
             Selection::new("\u{0}".to_owned(), None)
