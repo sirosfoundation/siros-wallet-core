@@ -3399,6 +3399,7 @@ dependencies = [
  "icu_locale_core",
  "icu_plurals",
  "icu_time",
+ "serde_json",
  "siros-i18n",
  "siros-syntax",
  "writeable",

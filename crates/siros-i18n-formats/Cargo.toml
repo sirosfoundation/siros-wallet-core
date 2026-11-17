@@ -14,6 +14,8 @@ siros-i18n = { workspace = true }
 siros-syntax = { workspace = true }
 
 [dev-dependencies]
+# The Unicode MessageFormat 2 test suite's JSON.
+serde_json = { workspace = true }
 siros-i18n = { workspace = true, features = ["derive"] }
 # The ICU4X differential's oracle: ICU4X 2.4 over its compiled CLDR 49.0.0 data.
 icu_plurals = { workspace = true }
