@@ -129,6 +129,25 @@ impl ReadAt for std::fs::File {
     }
 }
 
+/// A file on a target without positional reads (WASI among them), read at offsets through its
+/// cursor, which each read moves: one reader reads it at a time.
+#[cfg(not(any(unix, windows)))]
+impl ReadAt for std::fs::File {
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.metadata()?.len())
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> io::Result<()> {
+        use std::io::{Read as _, Seek as _};
+        let mut file = self;
+        let at = file.seek(io::SeekFrom::Start(offset))?;
+        if at != offset {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        file.read_exact(into)
+    }
+}
+
 /// A table of a catalog, as a [`CatalogError`] names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Table {
