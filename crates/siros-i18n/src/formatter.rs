@@ -119,7 +119,7 @@ impl<'a> Selection<'a> {
 
 /// A family of functions written in code: the sections it reads define them, and it resolves,
 /// formats and selects on the values its functions are called on. Its state is what the loads
-/// of its sections gave, as bytes its [`Load`] half writes (feature `write`): a context restores
+/// of its sections gave, as bytes its `Load` half writes (feature `write`): a context restores
 /// it from those bytes, the wallet's after each section loads and the matcher's from a catalog.
 /// The context asks it, in this order: which sections it reads and its state; which function a
 /// name calls, and how a call's options, literal operand and selector keys check, as a message
@@ -134,7 +134,7 @@ pub trait Formatter: dyn_clone::DynClone + 'static {
     /// Whether it reads the section `section` (the name between the brackets).
     fn reads(&self, section: &str) -> bool;
 
-    /// Takes the state `state`, which [`Load::state`] wrote, in place of its own.
+    /// Takes the state `state`, which `Load::state` wrote, in place of its own.
     ///
     /// # Errors
     ///

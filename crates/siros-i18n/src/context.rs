@@ -178,7 +178,7 @@ enum Found<'c> {
 /// takes by default. [`Context::resolve`] resolves a [`Message`]'s id and arguments into a
 /// [`Text`].
 ///
-/// A context loads modules ([`Context::module`]), opens a base catalog that [`Context::compile`]
+/// A context loads modules ([`Context::module`]), opens a base catalog that `Context::compile`
 /// wrote ([`Context::open`]), or lies over another context, whose wording and formatters it
 /// borrows ([`Context::over`]), with the layers compiled over it ([`Context::layering`]). A
 /// context that opened a catalog or lies over another loads messages alone; so does every
@@ -235,7 +235,7 @@ impl<'a> Context<'a> {
     }
 
     /// The layering of catalogs over `base`, each compiled over a context of the base's wording
-    /// ([`Context::compile`] of a context over it): [`Layering::context`] words them, the first
+    /// (`Context::compile` of a context over it): [`Layering::context`] words them, the first
     /// layer's first, then the base's. A layer's ids are its own: the writer refuses an id the
     /// base and a layer, or two layers, word.
     #[must_use]

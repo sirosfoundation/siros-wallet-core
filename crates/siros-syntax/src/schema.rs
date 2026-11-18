@@ -473,7 +473,7 @@ impl Schemas {
         out.list(&self.schemas, |out, loaded| loaded.encode(out));
     }
 
-    /// Reads the schemas [`Schemas::encode`] wrote.
+    /// Reads the schemas `Schemas::encode` (feature `write`) wrote.
     ///
     /// # Errors
     ///
@@ -1015,7 +1015,7 @@ impl Rules {
         out.list(&self.checks, |out, ruled| ruled.encode(out));
     }
 
-    /// Reads the rules [`Rules::encode`] wrote.
+    /// Reads the rules `Rules::encode` (feature `write`) wrote.
     ///
     /// # Errors
     ///
@@ -1196,7 +1196,7 @@ impl Conditions {
         });
     }
 
-    /// Reads the conditions [`Conditions::encode`] wrote.
+    /// Reads the conditions `Conditions::encode` (feature `write`) wrote.
     ///
     /// # Errors
     ///
