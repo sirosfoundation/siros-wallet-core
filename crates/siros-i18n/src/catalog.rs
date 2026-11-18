@@ -64,7 +64,10 @@ impl ReadAt for [u8] {
             .and_then(|start| self.get(start..start.checked_add(into.len())?));
         match found {
             Some(bytes) => {
-                into.copy_from_slice(bytes);
+                // `bytes` holds `into.len()` bytes.
+                for (to, from) in into.iter_mut().zip(bytes) {
+                    *to = *from;
+                }
                 Ok(())
             }
             None => Err(io::ErrorKind::UnexpectedEof.into()),
