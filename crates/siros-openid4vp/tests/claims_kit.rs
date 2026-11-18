@@ -33,7 +33,7 @@ const MDOC: ClaimsTest = ClaimsTest {
 };
 
 /// The test app's English context.
-fn english() -> &'static Context {
+fn english() -> &'static Context<'static> {
     Language::English.shared().expect("the test app")
 }
 

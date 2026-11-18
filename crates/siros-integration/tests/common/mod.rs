@@ -120,7 +120,7 @@ pub fn we_build_registry() -> Result<Registry<WeBuildHost>, String> {
 /// The test app's context as a WE BUILD wallet registers its credentials for `env`'s priority
 /// list: its [`own_modules`] and the source each type of each credential's TS12 document
 /// converts to.
-pub fn we_build_app(wallet: &Wallet<'_>, env: &Env, amounts: Amounts) -> Context {
+pub fn we_build_app(wallet: &Wallet<'_>, env: &Env, amounts: Amounts) -> Context<'static> {
     let own = own_modules(env, amounts);
     let mut sources: Vec<String> = Vec::new();
     for credential in wallet.credentials() {
@@ -140,7 +140,7 @@ pub fn we_build_app(wallet: &Wallet<'_>, env: &Env, amounts: Amounts) -> Context
             );
         }
     }
-    loaded(own, sources)
+    loaded(Context::over(own), sources)
 }
 
 impl HaipHost {
@@ -212,7 +212,7 @@ pub enum Amounts {
 
 /// The wallet's own context: the test app's sources in `env`'s [`Language::of`], its amounts worded
 /// as `amounts`.
-pub fn own_modules(env: &Env, amounts: Amounts) -> &'static Context {
+pub fn own_modules(env: &Env, amounts: Amounts) -> &'static Context<'static> {
     let language = Language::of(env);
     match amounts {
         Amounts::Formatted => language.shared().expect("the test app's sources"),
@@ -220,11 +220,10 @@ pub fn own_modules(env: &Env, amounts: Amounts) -> &'static Context {
     }
 }
 
-/// `own` with each source loaded once, in order: two credentials of one type convert to one
-/// source.
-pub fn loaded(own: &Context, sources: impl IntoIterator<Item = String>) -> Context {
+/// `context` with each source loaded once, in order: two credentials of one type convert to
+/// one source.
+pub fn loaded<'c>(mut context: Context<'c>, sources: impl IntoIterator<Item = String>) -> Context<'c> {
     let mut seen: Vec<String> = Vec::new();
-    let mut context = own.clone();
     for source in sources {
         if !seen.contains(&source) {
             context = context.module(&source).expect("a converted source loads");
@@ -255,7 +254,7 @@ pub fn wallet_app(
     env: &Env,
     amounts: Amounts,
     host: &HaipHost,
-) -> Context {
+) -> Context<'static> {
     let own = own_modules(env, amounts);
     let mut sources: Vec<String> = Vec::new();
     for credential in wallet.credentials() {
@@ -268,7 +267,7 @@ pub fn wallet_app(
             sources.extend(converted(&Registered::of(kind, meta), own, env.priority()));
         }
     }
-    let registered = loaded(own, sources);
+    let registered = loaded(Context::over(own), sources);
     let carried = match request.envelope().channel() {
         Channel::DcApi(_) => {
             let read = Carried::read(request).expect("a DC API request");
@@ -281,5 +280,5 @@ pub fn wallet_app(
         }
     }
     .expect("the ad-hoc metadata's sources");
-    loaded(&registered, carried)
+    loaded(registered, carried)
 }

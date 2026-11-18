@@ -21,6 +21,7 @@ siros-openid4vp = { workspace = true, features = [
     "k12",
     "sri",
     "claims",
+    "register",
 ] }
 serde_json = { workspace = true }
 base64 = { workspace = true }
@@ -30,9 +31,9 @@ hmac = { workspace = true }
 thiserror = { workspace = true }
 siros-explain = { workspace = true }
 siros-syntax = { workspace = true }
-# The test app's contexts, with the functions its wording calls.
-siros-i18n = { workspace = true, features = ["derive"] }
-siros-i18n-formats = { workspace = true }
+# The test app's contexts, with the functions its wording calls, and the catalogs it writes.
+siros-i18n = { workspace = true, features = ["derive", "write"] }
+siros-i18n-formats = { workspace = true, features = ["write"] }
 # The type of a document number, which the test app's formatters take.
 siros-qes = { path = "../siros-qes" }
 siros-paso = { path = "../siros-paso", optional = true }

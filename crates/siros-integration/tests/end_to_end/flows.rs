@@ -121,7 +121,7 @@ fn registry_with(more: impl FnOnce(&mut RegistryBuilder<HaipHost>)) -> Registry<
 }
 
 /// The English wallet's own context, which words a binding's texts.
-fn own() -> &'static Context {
+fn own() -> &'static Context<'static> {
     own_modules(&english(), AMOUNTS)
 }
 
@@ -202,7 +202,7 @@ pub(super) fn built_by<H: CoreHost + Build, T>(
     registry: &Registry<H>,
     published: &Published,
     host: &H,
-    app: impl FnOnce(&Wallet<'_>, &Request<'_>, &Env) -> Context,
+    app: impl FnOnce(&Wallet<'_>, &Request<'_>, &Env) -> Context<'static>,
     read: impl FnOnce(&Built<'_>) -> T,
 ) -> Result<T, Outcome> {
     let env = english();

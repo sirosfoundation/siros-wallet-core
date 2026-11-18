@@ -38,7 +38,11 @@ pub(crate) const LAYER: u8 = 1;
 /// `read_at` fills `into` whole from the bytes at `offset`, or fails; a read past `size` fails.
 pub trait ReadAt {
     /// The count of bytes.
-    fn size(&self) -> u64;
+    ///
+    /// # Errors
+    ///
+    /// The source's failure.
+    fn size(&self) -> io::Result<u64>;
 
     /// Fills `into` with the bytes at `offset`.
     ///
@@ -49,9 +53,9 @@ pub trait ReadAt {
 }
 
 impl ReadAt for [u8] {
-    fn size(&self) -> u64 {
+    fn size(&self) -> io::Result<u64> {
         // A slice holds at most `isize::MAX` bytes, which a `u64` holds.
-        self.len() as u64
+        Ok(self.len() as u64)
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> io::Result<()> {
@@ -69,7 +73,7 @@ impl ReadAt for [u8] {
 }
 
 impl ReadAt for Vec<u8> {
-    fn size(&self) -> u64 {
+    fn size(&self) -> io::Result<u64> {
         self.as_slice().size()
     }
 
@@ -79,12 +83,46 @@ impl ReadAt for Vec<u8> {
 }
 
 impl<T: ReadAt + ?Sized> ReadAt for &T {
-    fn size(&self) -> u64 {
+    fn size(&self) -> io::Result<u64> {
         (**self).size()
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, into)
+    }
+}
+
+/// A file, read at offsets without moving its cursor.
+#[cfg(unix)]
+impl ReadAt for std::fs::File {
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.metadata()?.len())
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> io::Result<()> {
+        std::os::unix::fs::FileExt::read_exact_at(self, into, offset)
+    }
+}
+
+/// A file, read at offsets: each read moves its cursor.
+#[cfg(windows)]
+impl ReadAt for std::fs::File {
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.metadata()?.len())
+    }
+
+    fn read_at(&self, mut offset: u64, mut into: &mut [u8]) -> io::Result<()> {
+        while !into.is_empty() {
+            let read = std::os::windows::fs::FileExt::seek_read(self, into, offset)?;
+            if read == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            into = into.get_mut(read..).ok_or(io::ErrorKind::InvalidData)?;
+            offset = offset
+                .checked_add(u64::try_from(read).map_err(|_| io::ErrorKind::InvalidData)?)
+                .ok_or(io::ErrorKind::InvalidData)?;
+        }
+        Ok(())
     }
 }
 
@@ -151,6 +189,13 @@ pub enum CatalogError {
         offset: u64,
         /// The bytes asked for.
         length: u32,
+        /// The failure's kind.
+        kind: io::ErrorKind,
+    },
+    /// A source that fails to give its size.
+    #[error("the catalog's source fails to give its size: {kind}")]
+    #[explain(id = "catalog.size")]
+    Size {
         /// The failure's kind.
         kind: io::ErrorKind,
     },
@@ -303,6 +348,17 @@ impl fmt::Debug for Functions {
     }
 }
 
+/// The size of `source`.
+///
+/// # Errors
+///
+/// [`CatalogError::Size`] for a source that gives none.
+fn measured(source: &dyn ReadAt) -> Result<u64, CatalogError> {
+    source
+        .size()
+        .map_err(|error| CatalogError::Size { kind: error.kind() })
+}
+
 /// The bytes of a catalog: `length` bytes of a source from `start`. Only [`Window::new`] makes
 /// one, and it ends within its source.
 #[derive(Clone, Copy)]
@@ -323,10 +379,10 @@ impl<'a> Window<'a> {
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Window`] for bytes past the source's end, or past the 4,294,967,295 a
-    /// catalog holds.
+    /// [`CatalogError::Size`] for a source that gives no size, and [`CatalogError::Window`] for
+    /// bytes past the source's end, or past the 4,294,967,295 a catalog holds.
     pub fn new(source: &'a dyn ReadAt, start: u64, length: u64) -> Result<Self, CatalogError> {
-        let size = source.size();
+        let size = measured(source)?;
         let refused = CatalogError::Window {
             start,
             length,
@@ -350,7 +406,7 @@ impl<'a> Window<'a> {
     ///
     /// As [`Window::new`].
     pub fn whole(source: &'a dyn ReadAt) -> Result<Self, CatalogError> {
-        Self::new(source, 0, source.size())
+        Self::new(source, 0, measured(source)?)
     }
 
     /// The count of bytes.

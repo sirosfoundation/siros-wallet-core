@@ -2,9 +2,12 @@
 
 use std::fmt;
 
+#[cfg(feature = "register")]
 use siros_explain::Explain;
-use siros_i18n::{Bidi, Builder, Context, LoadError, LocaleTag};
-use siros_openid4vp::ids::TransactionType;
+use siros_i18n::LocaleTag;
+#[cfg(feature = "register")]
+use siros_i18n::{Bidi, Builder, Context, LoadError};
+#[cfg(feature = "register")]
 use siros_syntax::AllOf;
 
 /// The bytes a registration starts with.
@@ -22,37 +25,26 @@ pub(crate) const COMMA: char = ',';
 /// A kind of entry, which the directory writes as its code. Kinds order as their codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
-    /// The locale the wallet wrote the registration in. Code 1, one entry.
-    Locale,
-    /// The End-User's ranked language tags. Code 2, one entry.
+    /// The End-User's ranked language tags. Code 1, one entry.
     Priority,
-    /// The wallet's bidi choice. Code 3, one entry.
-    Bidi,
-    /// One of the wallet's MF2 sources for the matcher. Code 4, one entry or more.
-    Source,
-    /// A registered transaction type's converted View source. Code 5, any number of entries.
+    /// The matcher's wording: the base catalog. Code 2, one entry.
+    Wording,
+    /// A registered transaction type's converted View source, a layer over the wording. Code 3,
+    /// any number of entries.
     Transaction,
 }
 
 impl Kind {
     /// Every kind, in the directory's order.
-    const ALL: [Self; 5] = [
-        Self::Locale,
-        Self::Priority,
-        Self::Bidi,
-        Self::Source,
-        Self::Transaction,
-    ];
+    const ALL: [Self; 3] = [Self::Priority, Self::Wording, Self::Transaction];
 
     /// The code the directory writes.
     #[must_use]
     pub const fn code(self) -> u8 {
         match self {
-            Self::Locale => 1,
-            Self::Priority => 2,
-            Self::Bidi => 3,
-            Self::Source => 4,
-            Self::Transaction => 5,
+            Self::Priority => 1,
+            Self::Wording => 2,
+            Self::Transaction => 3,
         }
     }
 
@@ -65,30 +57,10 @@ impl Kind {
 impl fmt::Display for Kind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Locale => "locale",
             Self::Priority => "priority",
-            Self::Bidi => "bidi",
-            Self::Source => "source",
+            Self::Wording => "wording",
             Self::Transaction => "transaction",
         })
-    }
-}
-
-/// The byte a bidi entry holds.
-#[cfg(feature = "register")]
-pub(crate) const fn bidi_byte(bidi: Bidi) -> u8 {
-    match bidi {
-        Bidi::Default => 0,
-        Bidi::None => 1,
-    }
-}
-
-/// The bidi choice a bidi entry's byte writes; `None` for a byte no choice writes.
-pub(crate) const fn bidi_of(byte: u8) -> Option<Bidi> {
-    match byte {
-        0 => Some(Bidi::Default),
-        1 => Some(Bidi::None),
-        _ => None,
     }
 }
 
@@ -100,22 +72,21 @@ pub(crate) fn canonical_tag(text: &str) -> Option<LocaleTag> {
         .filter(|tag| tag.as_str() == text)
 }
 
-/// The entries every request reads, and the matcher's context before a request, which they load.
-/// Only [`Base::load`] makes one, so a base's sources load.
+/// The wallet's side of a registration (feature `register`): the End-User's ranked language
+/// tags, and the matcher's context of the wallet's sources, which the writer compiles. Only
+/// [`Base::load`] makes one, so a base's sources load.
+#[cfg(feature = "register")]
 #[derive(Debug, Clone)]
 pub struct Base {
-    locale: LocaleTag,
     priority: AllOf<LocaleTag>,
-    bidi: Bidi,
-    sources: AllOf<String>,
-    context: Context,
+    context: Context<'static>,
 }
 
+#[cfg(feature = "register")]
 impl Base {
     /// The base whose context loads `sources` in their order under `bidi`, in the locale
-    /// `locale`, over the formatters and the schemas of `builder`: the build's, the wallet's when
-    /// it writes the registration and the matcher's when it reads it. The wallet registers anew when its
-    /// language changes.
+    /// `locale`, over the formatters and the schemas of `builder`, the wallet's. The wallet
+    /// registers anew when its language changes.
     ///
     /// # Errors
     ///
@@ -142,19 +113,7 @@ impl Base {
                 locale,
             });
         }
-        Ok(Self {
-            locale,
-            priority,
-            bidi,
-            sources,
-            context,
-        })
-    }
-
-    /// The locale the wallet wrote the registration in: every source's `@locale`.
-    #[must_use]
-    pub const fn locale(&self) -> &LocaleTag {
-        &self.locale
+        Ok(Self { priority, context })
     }
 
     /// The End-User's ranked language tags: the matcher's `Env::priority`, over which the claims
@@ -164,44 +123,15 @@ impl Base {
         &self.priority
     }
 
-    /// The wallet's bidi choice, which the context applies.
-    #[must_use]
-    pub const fn bidi(&self) -> Bidi {
-        self.bidi
-    }
-
-    /// The wallet's MF2 resources for the matcher, in load order, its formats first.
-    #[must_use]
-    pub const fn sources(&self) -> &AllOf<String> {
-        &self.sources
-    }
-
     /// The matcher's context before a request: the sources loaded.
     #[must_use]
-    pub const fn context(&self) -> &Context {
+    pub const fn context(&self) -> &Context<'static> {
         &self.context
     }
-
-    /// The context, which a request's transaction sources load into.
-    pub(crate) fn into_context(self) -> Context {
-        self.context
-    }
 }
 
-/// Bases are equal when their entries are: each loads its context from them over the build's
-/// formatters and schemas.
-impl PartialEq for Base {
-    fn eq(&self, other: &Self) -> bool {
-        self.locale == other.locale
-            && self.priority == other.priority
-            && self.bidi == other.bidi
-            && self.sources == other.sources
-    }
-}
-
-impl Eq for Base {}
-
-/// Why the matcher's context does not load a registration's sources.
+/// Why the wallet's sources do not load into the matcher's context (feature `register`).
+#[cfg(feature = "register")]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum ContextError {
     /// A base source the context refuses.
@@ -214,21 +144,11 @@ pub enum ContextError {
         #[source]
         cause: LoadError,
     },
-    /// A transaction type's source the context refuses.
-    #[error("the source of the transaction type \"{kind}\" does not load")]
-    #[explain(id = "context.transaction")]
-    Transaction {
-        /// The type.
-        kind: TransactionType<'static>,
-        /// The refusal.
-        #[source]
-        cause: LoadError,
-    },
-    /// The sources declare another locale than the one the registration records.
+    /// The sources declare another locale than the registration's.
     #[error("the sources declare another locale than the registration's {locale}")]
     #[explain(id = "context.locale")]
     Locale {
-        /// The locale the registration records.
+        /// The registration's locale.
         locale: LocaleTag,
         /// The sources' `@locale`; `None` for a context without one.
         declared: Option<LocaleTag>,

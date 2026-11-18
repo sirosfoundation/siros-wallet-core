@@ -5,15 +5,15 @@
 //! equals the wallet's. A claim label with no visible character refuses its entry before
 //! Credential Manager reads it.
 
-use std::io::Cursor;
-
 use serde_json::{Value, json};
 use siros_credman::register::write;
 use siros_credman::{Base, Emission, Emitted, Registration, Shown, emit};
-use siros_i18n::{Bidi, Context, LocaleTag};
+use siros_i18n::{Bidi, Context, LocaleTag, Message};
 use siros_openid4vp::consent::ConsentEntry;
 use siros_openid4vp::host::Timestamp;
-use siros_openid4vp::matching::{Accepted, Consent, Display, Match, Views, display, offer};
+use siros_openid4vp::matching::{
+    Accepted, Consent, Display, Match, Views, display, offer, statements,
+};
 use siros_openid4vp::request::Request;
 use siros_openid4vp::rows::{Choice, Env};
 use siros_openid4vp::wallet::Wallet;
@@ -48,9 +48,9 @@ pub fn shown<T>(
 }
 
 /// The registration the test app writes for its matcher in `language`, for `env`'s priority
-/// list: its sources in load order and no transaction type, read back through the matcher's
-/// reader.
-pub fn registered(language: Language, env: &Env) -> Registration<Cursor<Vec<u8>>> {
+/// list: its sources in load order, holding the texts of the statements of `wallet`'s cards, and
+/// no transaction type.
+pub fn registration(language: Language, env: &Env, wallet: &Wallet<'_>) -> Vec<u8> {
     let sources = language.sources().map(str::to_owned).to_vec();
     let base = Base::load(
         LocaleTag::parse(language.tag()).expect("a tag"),
@@ -60,14 +60,19 @@ pub fn registered(language: Language, env: &Env) -> Registration<Cursor<Vec<u8>>
         AllOf::new(sources).expect("the test app's sources"),
     )
     .expect("the base loads");
-    let blob = write(&base, &Keyed::empty()).expect("the registration");
-    let registration = Registration::open(
-        Cursor::new(blob),
-        render::builder().expect("the test app's builder"),
-    )
-    .expect("the matcher reads it");
-    assert_eq!(registration.base(), &base);
-    registration
+    let registry = registry().expect("the real registry");
+    let statements = statements(wallet, &registry, env, base.context().schemas())
+        .expect("the cards' statements");
+    let held: Vec<&dyn Message> = statements.iter().map(|statement| &**statement).collect();
+    let blob = write(&base, &Keyed::empty(), &held).expect("the registration");
+    let registration = opened(&blob);
+    assert_eq!(registration.priority(), base.priority());
+    blob
+}
+
+/// The matcher's reading of a registration over the test app's formatters.
+pub fn opened(blob: &Vec<u8>) -> Registration<'_> {
+    Registration::open(blob, render::functions()).expect("the matcher reads it")
 }
 
 /// What the End-User sees of a request: each view's record id, which commits to its texts, and
@@ -177,10 +182,11 @@ fn the_matcher_reads_the_wallets_registration_and_shows_an_ad_hoc_entry_as_the_w
     assert!(verified.refusals().is_empty(), "{:?}", verified.refusals());
     let converted = siros_paso::view::verified(&verified, own, env.priority()).expect("converted");
     assert_eq!(converted.len(), 1, "the JWT's source");
-    let wallet_context = loaded(own, converted.clone());
+    let wallet_context = loaded(Context::over(own), converted.clone());
 
     // The matcher reads the JWT unverified and converts it in the registration's context.
-    let registration = registered(Language::English, &env);
+    let blob = registration(Language::English, &env, &wallet);
+    let registration = opened(&blob);
     let matcher_context = registration
         .context(&request)
         .expect("the matcher's context");
@@ -218,13 +224,14 @@ fn a_label_with_no_visible_character_refuses_its_entry_and_the_display_emits() {
     let credential = card.credential().expect("a credential");
     let wallet = Wallet::new(vec![credential.clone()]).expect("a wallet");
     let env = english();
-    let registration = registered(Language::English, &env);
+    let blob = registration(Language::English, &env, &wallet);
+    let registration = opened(&blob);
     let base = registration
         .context(&request)
         .expect("the matcher's context");
     let read = Carried::read(&request).expect("a DC API request");
     let carried = siros_paso::view::carried(&read, &base, env.priority()).expect("converted");
-    let context = loaded(&base, carried);
+    let context = loaded(Context::over(&base), carried);
 
     let blank = request.entries().first().expect("the first entry");
     let refused = PasoProfile::default()

@@ -3,7 +3,7 @@
 //! module a resource whose keys are full ids, over the app's [`builder`].
 
 use siros_explain::Explain;
-use siros_i18n::{Bidi, Builder, Context, LoadError};
+use siros_i18n::{Bidi, Builder, Context, Functions, LoadError};
 use siros_i18n_formats::Numbers;
 use siros_openid4vp::rows::Env;
 use siros_syntax::{ISO, SchemaError, Schemas};
@@ -32,14 +32,14 @@ pub const GERMAN_TESTKIT: &str = include_str!("../locales/de/testkit.mf2");
 
 thread_local! {
     /// The English context, loaded once per thread.
-    static ENGLISH: Result<&'static Context, AppError> = Language::English.context().map(leak);
+    static ENGLISH: Result<&'static Context<'static>, AppError> = Language::English.context().map(leak);
     /// The German context, loaded once per thread.
-    static GERMAN: Result<&'static Context, AppError> = Language::German.context().map(leak);
+    static GERMAN: Result<&'static Context<'static>, AppError> = Language::German.context().map(leak);
     /// The English context with amounts as written, loaded once per thread.
-    static ENGLISH_WRITTEN: Result<&'static Context, AppError> =
+    static ENGLISH_WRITTEN: Result<&'static Context<'static>, AppError> =
         Language::English.written().map(leak);
     /// The German context with amounts as written, loaded once per thread.
-    static GERMAN_WRITTEN: Result<&'static Context, AppError> =
+    static GERMAN_WRITTEN: Result<&'static Context<'static>, AppError> =
         Language::German.written().map(leak);
 }
 
@@ -79,6 +79,12 @@ pub fn builder() -> Result<Builder, SchemaError> {
         .schemas(schemas))
 }
 
+/// The formatters the matcher of the test app opens a catalog over: its [`builder`]'s.
+#[must_use]
+pub fn functions() -> Functions {
+    Functions::new().formatter(Numbers::new())
+}
+
 /// The test app's context of `sources`, loaded in their order under `bidi`.
 ///
 /// # Errors
@@ -88,7 +94,7 @@ pub fn builder() -> Result<Builder, SchemaError> {
 pub fn loaded<S: AsRef<str>>(
     bidi: Bidi,
     sources: impl IntoIterator<Item = S>,
-) -> Result<Context, AppError> {
+) -> Result<Context<'static>, AppError> {
     let context = builder()?.bidi(bidi).build();
     Ok(sources
         .into_iter()
@@ -96,7 +102,7 @@ pub fn loaded<S: AsRef<str>>(
 }
 
 /// The context, for the rest of the thread's tests.
-fn leak(context: Context) -> &'static Context {
+fn leak(context: Context<'static>) -> &'static Context<'static> {
     Box::leak(Box::new(context))
 }
 
@@ -150,7 +156,7 @@ impl Language {
     /// # Errors
     ///
     /// The [`AppError`] of [`loaded`].
-    pub fn context(self) -> Result<Context, AppError> {
+    pub fn context(self) -> Result<Context<'static>, AppError> {
         loaded(Bidi::None, self.sources())
     }
 
@@ -159,7 +165,7 @@ impl Language {
     /// # Errors
     ///
     /// The [`AppError`] of [`loaded`].
-    pub fn shared(self) -> Result<&'static Context, AppError> {
+    pub fn shared(self) -> Result<&'static Context<'static>, AppError> {
         match self {
             Self::English => ENGLISH.with(Clone::clone),
             Self::German => GERMAN.with(Clone::clone),
@@ -188,7 +194,7 @@ impl Language {
     ///
     /// [`AppError::Amount`] for a PaSO wording without the amount it rewords, and the
     /// [`AppError`] of [`loaded`].
-    pub fn amounts_written(self) -> Result<&'static Context, AppError> {
+    pub fn amounts_written(self) -> Result<&'static Context<'static>, AppError> {
         match self {
             Self::English => ENGLISH_WRITTEN.with(Clone::clone),
             Self::German => GERMAN_WRITTEN.with(Clone::clone),
@@ -196,7 +202,7 @@ impl Language {
     }
 
     /// The context of [`Self::amounts_written`].
-    fn written(self) -> Result<Context, AppError> {
+    fn written(self) -> Result<Context<'static>, AppError> {
         let paso = match self {
             Self::English => ENGLISH_PASO,
             Self::German => GERMAN_PASO,
@@ -219,8 +225,8 @@ impl Language {
 /// The test app: its context in each language it speaks.
 #[derive(Debug, Clone)]
 pub struct App {
-    english: Context,
-    german: Context,
+    english: Context<'static>,
+    german: Context<'static>,
 }
 
 impl App {
@@ -238,7 +244,7 @@ impl App {
 
     /// The context in `language`.
     #[must_use]
-    pub const fn context(&self, language: Language) -> &Context {
+    pub const fn context(&self, language: Language) -> &Context<'static> {
         match language {
             Language::English => &self.english,
             Language::German => &self.german,

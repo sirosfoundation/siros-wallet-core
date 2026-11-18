@@ -119,7 +119,7 @@ fn authenticated<'e>(
 }
 
 /// The test app's English context.
-fn english() -> &'static siros_i18n::Context {
+fn english() -> &'static siros_i18n::Context<'static> {
     siros_testkit::render::Language::English
         .shared()
         .expect("the test app")

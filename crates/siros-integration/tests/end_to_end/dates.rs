@@ -22,7 +22,7 @@ use siros_testkit::fixtures::{Held, ORIGIN, parameters};
 use siros_testkit::issuer::{self, DOCUMENT, IssueError};
 use siros_testkit::render::Language;
 
-use crate::matcher::{registered, shown};
+use crate::matcher::{opened, registration, shown};
 
 const SPACE: &str = "org.iso.18013.5.1";
 
@@ -179,7 +179,9 @@ fn an_mdocs_dates_show_formatted_in_the_wallet_and_in_the_matcher() {
     for (language, card, long) in expected {
         let env = wallet_env(language);
         let own = language.shared().expect("the test app's context");
-        let matcher = registered(language, &env)
+        let blob = registration(language, &env, &wallet);
+        let registration = opened(&blob);
+        let matcher = registration
             .context(&request)
             .expect("the matcher's context");
         for context in [own, &matcher] {

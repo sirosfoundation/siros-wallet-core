@@ -477,6 +477,107 @@ impl<'q> ClaimsQuery<'q> {
     }
 }
 
+/// `Format::statements` of a claims format (feature `register`): every statement a card of the
+/// credential can show under `env`, each once, as [`ClaimsQuery::card`] says it. The card's title and
+/// subtitle; then the rows of each value the credential holds, selected alone, as a claim whose
+/// pointer selects it shows them. A literal reads by `schemas`. A text the card refuses, and a
+/// literal `schemas` read no value of, give no statement: a card that shows one fails alike.
+///
+/// # Errors
+///
+/// The view is no claims view.
+#[cfg(feature = "register")]
+pub fn statements(
+    format: &impl ClaimsFormat,
+    credential: &Credential<'_>,
+    env: &Env,
+    schemas: &siros_syntax::Schemas,
+) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
+    let view = ClaimsView::read(credential)?;
+    let locales = env.priority();
+    let display = Display::of(&view, locales);
+    let mut said: Vec<Said> = Vec::new();
+    let entry = format_entry(&view.display, locales);
+    let title = entry
+        .and_then(|entry| entry.get("name"))
+        .and_then(Node::as_str)
+        .map_or(Ok(None), Display::label);
+    if let Ok(title) = title {
+        said.push(title.unwrap_or(Said::Wallet(WalletText::Credential)));
+    }
+    let issuer = view.json.get("issuer").and_then(Node::as_str);
+    let named = format_entry(&view.issuer_display, locales)
+        .and_then(|entry| entry.get("name"))
+        .and_then(Node::as_str);
+    for name in named.into_iter().chain(issuer) {
+        if let Ok(Some(label)) = label_text(name) {
+            said.push(Said::Claim(ClaimText::Label { label }));
+        }
+    }
+    let mut nodes: Vec<(ConcretePath<'_>, &Node<'_>)> = Vec::new();
+    held_nodes(format, Vec::new(), &view.values, &mut nodes);
+    for (path, value) in nodes {
+        let Ok(rows) = value_rows(format, &path, value, &view.claims, display, None) else {
+            continue;
+        };
+        for row in rows {
+            said.push(row.label);
+            said.extend(row.value);
+        }
+    }
+    let mut distinct: Vec<Said> = Vec::with_capacity(said.len());
+    for said in said {
+        if !distinct.contains(&said) {
+            distinct.push(said);
+        }
+    }
+    let mut statements: Vec<Box<dyn siros_i18n::Message>> = Vec::with_capacity(distinct.len());
+    for said in distinct {
+        statements.push(match said {
+            Said::Wallet(text) => Box::new(text),
+            Said::Boolean(text) => Box::new(text),
+            Said::Claim(text) => Box::new(text),
+            Said::Literal(literal) => match literal.read(schemas) {
+                Ok(text) => Box::new(text),
+                Err(_) => continue,
+            },
+        });
+    }
+    Ok(statements)
+}
+
+/// Each value under `value`, at `path`, with its path: every member of an object and every
+/// element of an array the format holds a value for, depth first.
+#[cfg(feature = "register")]
+fn held_nodes<'n>(
+    format: &impl ClaimsFormat,
+    path: ConcretePath<'n>,
+    value: &'n Node<'n>,
+    out: &mut Vec<(ConcretePath<'n>, &'n Node<'n>)>,
+) {
+    use super::Concrete;
+    let children: Vec<(Concrete<'n>, &'n Node<'n>)> = match value {
+        Node::Object(object) => object
+            .members()
+            .iter()
+            .map(|member| (Concrete::Key(member.name.clone()), &member.value))
+            .collect(),
+        Node::Array(items) => items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !format.withheld(item))
+            .map(|(at, item)| (Concrete::Index(super::ArrayIndex::new(at)), item))
+            .collect(),
+        _ => Vec::new(),
+    };
+    for (step, child) in children {
+        let mut at = path.clone();
+        at.push(step);
+        out.push((at.clone(), child));
+        held_nodes(format, at, child, out);
+    }
+}
+
 /// The format's rule on the Verifier's `vp_formats_supported` value: an object whose
 /// `*_alg_values` members are non-empty arrays of the format's algorithm identifiers.
 #[must_use]

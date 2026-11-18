@@ -164,7 +164,7 @@ fn converted<'a, 'r: 'a>(
     context: &Context,
     priority: &[LocaleTag],
 ) -> Result<Vec<String>, ConvertError> {
-    let mut running = context.clone();
+    let mut running = Context::over(context);
     let mut sources: Vec<String> = Vec::new();
     for (kind, read) in jwts {
         let registered = Registered::of(kind.clone(), read.metadata());
@@ -199,19 +199,19 @@ pub fn convert(
     priority: &[LocaleTag],
 ) -> Result<String, ConvertError> {
     let conversion = written(registered, limits, context, priority)?;
-    context.clone().module(&conversion.source).map(drop)?;
+    Context::over(context).module(&conversion.source).map(drop)?;
     Ok(conversion.source)
 }
 
-/// The context with a type's converted source loaded, as [`convert`] writes it.
-pub(crate) fn load(
+/// A context over `context` with a type's converted source loaded, as [`convert`] writes it.
+pub(crate) fn load<'c>(
     registered: &Registered<'_>,
     limits: LabelLimits,
-    context: &Context,
+    context: &'c Context<'c>,
     priority: &[LocaleTag],
-) -> Result<Context, ConvertError> {
+) -> Result<Context<'c>, ConvertError> {
     let conversion = written(registered, limits, context, priority)?;
-    Ok(context.clone().module(&conversion.source)?)
+    Ok(Context::over(context).module(&conversion.source)?)
 }
 
 /// Whether the context words `id`: a message of that id resolves, or fails for a reason other

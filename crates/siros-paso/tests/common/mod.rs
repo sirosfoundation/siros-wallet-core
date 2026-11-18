@@ -145,13 +145,13 @@ pub fn en() -> Env {
 }
 
 /// The test app's context in `env`'s [`Language::of`].
-pub fn context(env: &Env) -> &'static Context {
+pub fn context(env: &Env) -> &'static Context<'static> {
     Language::of(env).shared().expect("the test app's context")
 }
 
 /// The test app's context in `env`'s [`Language::of`], its amounts worded as written: a wallet's
 /// choice (View §3 MAY).
-pub fn amounts_written(env: &Env) -> &'static Context {
+pub fn amounts_written(env: &Env) -> &'static Context<'static> {
     Language::of(env)
         .amounts_written()
         .expect("the test app's context")
@@ -317,10 +317,10 @@ pub fn converted(
     siros_paso::view::convert(&registered, LabelLimits::PASO, context, priority).ok()
 }
 
-/// The wallet's `base` context with the source each type of each card's PaSO document converts
-/// to, as the registration carries it.
-pub fn registered(base: &Context, cards: &[&Card], env: &Env) -> Context {
-    let mut context = base.clone();
+/// A context over the wallet's `base` context with the source each type of each card's PaSO
+/// document converts to, as the registration carries it.
+pub fn registered<'c>(base: &'c Context<'c>, cards: &[&Card], env: &Env) -> Context<'c> {
+    let mut context = Context::over(base);
     let mut loaded: Vec<String> = Vec::new();
     for card in cards {
         let node = siros_paso::document::PasoDocument::json(card.document.as_bytes())
@@ -341,12 +341,12 @@ pub fn registered(base: &Context, cards: &[&Card], env: &Env) -> Context {
 
 /// The matcher's context for a request: the [`registered`] context, with the sources of the
 /// ad-hoc metadata the request's entries carry, read unverified (`siros_paso::view::carried`).
-pub fn request_context(
-    base: &Context,
+pub fn request_context<'c>(
+    base: &'c Context<'c>,
     request: &siros_openid4vp::request::Request<'_>,
     cards: &[&Card],
     env: &Env,
-) -> Context {
+) -> Context<'c> {
     let mut context = registered(base, cards, env);
     let read = siros_paso::adhoc::Carried::read(request).expect("a DC API request");
     for source in siros_paso::view::carried(&read, &context, env.priority())

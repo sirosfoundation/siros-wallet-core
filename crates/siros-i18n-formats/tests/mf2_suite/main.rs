@@ -122,14 +122,19 @@ fn differs(
 ) -> Option<String> {
     let expected = format!("{:?}", resolved(loaded, case));
     let whole = loaded.compile(&[case]).expect("the context compiles");
-    let opened = Context::open(Window::whole(&whole).expect("a window"), &[], functions())
+    let opened = Context::open(Window::whole(&whole).expect("a window"), functions())
         .expect("the base opens");
     let from_base = format!("{:?}", resolved(&opened, case));
     let over = Context::over(context).module(module).expect("the case loads over the base");
     let layer = over.compile(&[]).expect("the layer compiles");
     let layers = [Window::whole(&layer).expect("a window")];
-    let opened = Context::open(Window::whole(&base).expect("a window"), &layers, functions())
-        .expect("the layer opens");
+    let base = Context::open(Window::whole(&base).expect("a window"), functions())
+        .expect("the base opens");
+    let opened = layers
+        .into_iter()
+        .try_fold(Context::layering(&base), siros_i18n::Layering::layer)
+        .expect("the layer opens")
+        .context();
     let from_layer = format!("{:?}", resolved(&opened, case));
     (from_base != expected || from_layer != expected).then(|| {
         format!("loaded {expected}, the base {from_base}, the layer {from_layer}")

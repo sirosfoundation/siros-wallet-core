@@ -182,6 +182,16 @@ impl Format for ProbeFormat {
         Ok(Box::new(ViewTypes::new(Vec::new())))
     }
 
+    /// The card's title: the credential's id.
+    fn statements(
+        &self,
+        credential: &Credential<'_>,
+        _env: &Env,
+        _schemas: &siros_syntax::Schemas,
+    ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
+        Ok(vec![Box::new(DoubleText::written(credential.id.as_str()))])
+    }
+
     /// Runs [`read_query`]'s closure when `query` is the one it reads.
     fn query<'q>(
         &'q self,
@@ -594,7 +604,7 @@ pub struct Selection<'a, H: Build> {
     /// The configuration.
     pub env: &'a Env,
     /// The context the texts resolve in.
-    pub context: &'a Context,
+    pub context: &'a Context<'a>,
 }
 
 /// The closure's result over the [`FetchedRecord`] phase 2 revalidates for the first selection the

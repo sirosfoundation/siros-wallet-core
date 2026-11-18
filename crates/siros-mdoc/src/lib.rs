@@ -175,6 +175,17 @@ impl Format for Mdoc {
         Some(Placement::NameSpaces)
     }
 
+    /// The claims kit's statements of the credential's card.
+    #[cfg(feature = "register")]
+    fn statements(
+        &self,
+        credential: &Credential<'_>,
+        env: &siros_openid4vp::rows::Env,
+        schemas: &siros_syntax::Schemas,
+    ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
+        kit::statements(self, credential, env, schemas)
+    }
+
     /// The credential's doctype: ISO/IEC 18013-5 defines no inheritance.
     fn additions<'c>(
         &self,

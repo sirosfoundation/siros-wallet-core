@@ -1,19 +1,17 @@
 //! The matcher's reader of a registration (the crate README's "Format"). Opening one reads the
-//! header, the directory, every span checked against the blob's size, and the base entries, and
-//! loads the base's context; a transaction type's source is read when a request names the type.
+//! header, the directory, every span checked against the blob's size, the priority list, and
+//! the head of the wording's catalog; the rest of the wording, and the layer of a transaction
+//! type a request names, are read as resolutions need them.
 
-use std::io::{self, Read, Seek, SeekFrom};
-use std::marker::PhantomData;
+use std::io;
 
 use siros_explain::Explain;
-use siros_i18n::{Bidi, Builder, Context, LocaleTag};
+use siros_i18n::{CatalogError, Context, Functions, LocaleTag, ReadAt, Window};
 use siros_openid4vp::ids::TransactionType;
 use siros_openid4vp::request::{Entry, Request};
 use siros_syntax::AllOf;
 
-use crate::registration::{
-    Base, COMMA, ContextError, HEADER, Kind, MAGIC, VERSION, bidi_of, canonical_tag,
-};
+use crate::registration::{COMMA, HEADER, Kind, MAGIC, VERSION, canonical_tag};
 
 /// A rule of the format a registration breaks (the crate README's "Format"). An `entry` is a
 /// directory entry's position, from 0.
@@ -98,8 +96,9 @@ pub enum Malformed {
         /// The blob's bytes.
         size: u32,
     },
-    /// An entry that starts elsewhere than where the bytes before it end: the previous entry, or
-    /// the directory for the first entry.
+    /// An entry that starts elsewhere than where the bytes before it end, the previous entry's
+    /// or the directory's for the first entry, and that is no transaction entry whose bytes are
+    /// an earlier transaction entry's.
     #[error("entry {entry} starts at {offset}, where the bytes before it end at {end}")]
     #[explain(id = "malformed.tiling")]
     Tiling {
@@ -142,32 +141,11 @@ pub enum Malformed {
         /// The kind.
         kind: Kind,
     },
-    /// A locale entry that is no language tag in its canonical form.
-    #[error("entry {entry}, the locale, is no language tag in its canonical form")]
-    #[explain(id = "malformed.locale")]
-    Locale {
-        /// The entry.
-        entry: usize,
-    },
     /// A priority entry that is no list of language tags in their canonical form, each followed
     /// by a comma but the last.
     #[error("entry {entry}, the priority list, is no list of language tags in canonical form")]
     #[explain(id = "malformed.priority")]
     Priority {
-        /// The entry.
-        entry: usize,
-    },
-    /// A bidi entry other than the byte 0 or 1.
-    #[error("entry {entry}, the bidi choice, is not the byte 0 or 1")]
-    #[explain(id = "malformed.bidi")]
-    Bidi {
-        /// The entry.
-        entry: usize,
-    },
-    /// A source or a transaction type's source that is no UTF-8 text.
-    #[error("entry {entry}, a source, is no UTF-8 text")]
-    #[explain(id = "malformed.text")]
-    Text {
         /// The entry.
         entry: usize,
     },
@@ -184,16 +162,7 @@ pub enum ReadError {
         #[from]
         cause: io::Error,
     },
-    /// The reader seeks elsewhere than asked.
-    #[error("the registration's reader seeks to {at} when asked for {offset}")]
-    #[explain(id = "read.seek")]
-    Seek {
-        /// The position asked for.
-        offset: u64,
-        /// The position the reader reports.
-        at: u64,
-    },
-    /// The bytes of an entry or of the directory find no memory.
+    /// The bytes of the directory or of the priority list find no memory.
     #[error("{length} bytes of the registration find no memory")]
     #[explain(id = "read.memory")]
     Memory {
@@ -203,114 +172,18 @@ pub enum ReadError {
     /// The registration breaks a rule of its format.
     #[error(transparent)]
     Malformed(#[from] Malformed),
-    /// The registration's sources do not load into the matcher's context.
-    #[error(transparent)]
-    Context(#[from] ContextError),
+    /// The wording's catalog, or a transaction entry's layer, breaks a rule of the catalog
+    /// format, or a read of its bytes fails.
+    #[error("entry {entry}'s catalog does not read")]
+    #[explain(id = "read.catalog")]
+    Catalog {
+        /// The entry.
+        entry: usize,
+        /// The rule, or the failure.
+        #[source]
+        cause: CatalogError,
+    },
 }
-
-/// An entry's kind as a type: what a [`Span`] holds, and how its bytes decode.
-trait Part {
-    /// What the entry holds.
-    type Value;
-
-    /// The bytes of the entry at position `entry` decoded.
-    fn decode(bytes: Vec<u8>, entry: usize) -> Result<Self::Value, Malformed>;
-}
-
-/// The locale entry.
-#[derive(Debug)]
-enum LocalePart {}
-
-/// The priority entry.
-#[derive(Debug)]
-enum PriorityPart {}
-
-/// The bidi entry.
-#[derive(Debug)]
-enum BidiPart {}
-
-/// A source entry.
-#[derive(Debug)]
-enum SourcePart {}
-
-/// A transaction entry.
-#[derive(Debug)]
-enum TransactionPart {}
-
-impl Part for LocalePart {
-    type Value = LocaleTag;
-
-    fn decode(bytes: Vec<u8>, entry: usize) -> Result<LocaleTag, Malformed> {
-        std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(canonical_tag)
-            .ok_or(Malformed::Locale { entry })
-    }
-}
-
-impl Part for PriorityPart {
-    type Value = AllOf<LocaleTag>;
-
-    fn decode(bytes: Vec<u8>, entry: usize) -> Result<AllOf<LocaleTag>, Malformed> {
-        std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(|text| text.split(COMMA).map(canonical_tag).collect())
-            .and_then(AllOf::new)
-            .ok_or(Malformed::Priority { entry })
-    }
-}
-
-impl Part for BidiPart {
-    type Value = Bidi;
-
-    fn decode(bytes: Vec<u8>, entry: usize) -> Result<Bidi, Malformed> {
-        match bytes.as_slice() {
-            [byte] => bidi_of(*byte),
-            _ => None,
-        }
-        .ok_or(Malformed::Bidi { entry })
-    }
-}
-
-impl Part for SourcePart {
-    type Value = String;
-
-    fn decode(bytes: Vec<u8>, entry: usize) -> Result<String, Malformed> {
-        text(bytes, entry)
-    }
-}
-
-impl Part for TransactionPart {
-    type Value = String;
-
-    fn decode(bytes: Vec<u8>, entry: usize) -> Result<String, Malformed> {
-        text(bytes, entry)
-    }
-}
-
-/// The text of a source entry's bytes.
-fn text(bytes: Vec<u8>, entry: usize) -> Result<String, Malformed> {
-    String::from_utf8(bytes).map_err(|_| Malformed::Text { entry })
-}
-
-/// The bytes of the entry at position `entry` in the blob, an entry of the kind `P`. Only
-/// [`Bounds::span`] makes one, and the bounds end within the blob.
-#[derive(Debug)]
-struct Span<P> {
-    entry: usize,
-    offset: u32,
-    length: u32,
-    part: PhantomData<fn() -> P>,
-}
-
-// Derived impls would bound `P`, a type without values.
-impl<P> Clone for Span<P> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<P> Copy for Span<P> {}
 
 /// An entry's offset and length, which end within the blob.
 #[derive(Debug, Clone, Copy)]
@@ -343,16 +216,6 @@ impl Bounds {
                 length,
                 size,
             })
-    }
-
-    /// The bounds as the span of an entry of kind `P`.
-    const fn span<P>(self) -> Span<P> {
-        Span {
-            entry: self.entry,
-            offset: self.offset,
-            length: self.length,
-            part: PhantomData,
-        }
     }
 }
 
@@ -397,42 +260,39 @@ struct Written<'b> {
     name: &'b [u8],
 }
 
-/// A registered transaction type and its source.
+/// A registered transaction type and its layer.
 #[derive(Debug)]
 struct Registered {
     kind: TransactionType<'static>,
-    span: Span<TransactionPart>,
+    bounds: Bounds,
 }
 
 /// The entries the directory lists so far.
 #[derive(Debug, Default)]
 struct Found {
-    locale: Option<Span<LocalePart>>,
-    priority: Option<Span<PriorityPart>>,
-    bidi: Option<Span<BidiPart>>,
-    sources: Vec<Span<SourcePart>>,
+    priority: Option<Bounds>,
+    wording: Option<Bounds>,
     transactions: Vec<Registered>,
 }
 
-/// The directory: the base entries' spans by kind and the registered transaction types, ascending.
+/// The directory: the priority list's and the wording's bounds, and the registered transaction
+/// types, ascending.
 #[derive(Debug)]
 struct Directory {
-    locale: Span<LocalePart>,
-    priority: Span<PriorityPart>,
-    bidi: Span<BidiPart>,
-    sources: AllOf<Span<SourcePart>>,
+    priority: Bounds,
+    wording: Bounds,
     transactions: Vec<Registered>,
 }
 
-/// The span in its slot, which holds none yet.
-fn once<P>(slot: &mut Option<Span<P>>, bounds: Bounds, kind: Kind) -> Result<(), Malformed> {
+/// The bounds in their slot, which holds none yet.
+fn once(slot: &mut Option<Bounds>, bounds: Bounds, kind: Kind) -> Result<(), Malformed> {
     match slot {
         Some(_) => Err(Malformed::Repeated {
             entry: bounds.entry,
             kind,
         }),
         None => {
-            *slot = Some(bounds.span());
+            *slot = Some(bounds);
             Ok(())
         }
     }
@@ -449,13 +309,8 @@ impl Found {
     fn add(&mut self, kind: Kind, name: &str, bounds: Bounds) -> Result<(), Malformed> {
         let entry = bounds.entry;
         match kind {
-            Kind::Locale => once(&mut self.locale, bounds, kind),
             Kind::Priority => once(&mut self.priority, bounds, kind),
-            Kind::Bidi => once(&mut self.bidi, bounds, kind),
-            Kind::Source => {
-                self.sources.push(bounds.span());
-                Ok(())
-            }
+            Kind::Wording => once(&mut self.wording, bounds, kind),
             Kind::Transaction => {
                 if let Some(last) = self.transactions.last() {
                     match name.cmp(last.kind.as_str()) {
@@ -470,28 +325,35 @@ impl Found {
                     .map_err(|_| Malformed::Name { entry })?;
                 self.transactions.push(Registered {
                     kind: registered,
-                    span: bounds.span(),
+                    bounds,
                 });
                 Ok(())
             }
         }
     }
 
-    /// The directory, once every kind it lists at least once is found.
+    /// Whether `bounds`, of an entry of `kind`, are those of an earlier transaction entry.
+    fn shares(&self, kind: Kind, bounds: Bounds) -> bool {
+        kind == Kind::Transaction
+            && self.transactions.iter().any(|registered| {
+                registered.bounds.offset == bounds.offset
+                    && registered.bounds.length == bounds.length
+            })
+    }
+
+    /// The directory, once every kind it lists once is found.
     ///
     /// # Errors
     ///
     /// [`Malformed::Missing`] for the first kind, in code order, without an entry.
     fn directory(self) -> Result<Directory, Malformed> {
         Ok(Directory {
-            locale: self
-                .locale
-                .ok_or(Malformed::Missing { kind: Kind::Locale })?,
             priority: self.priority.ok_or(Malformed::Missing {
                 kind: Kind::Priority,
             })?,
-            bidi: self.bidi.ok_or(Malformed::Missing { kind: Kind::Bidi })?,
-            sources: AllOf::new(self.sources).ok_or(Malformed::Missing { kind: Kind::Source })?,
+            wording: self.wording.ok_or(Malformed::Missing {
+                kind: Kind::Wording,
+            })?,
             transactions: self.transactions,
         })
     }
@@ -524,7 +386,8 @@ impl Directory {
                 return Err(Malformed::Named { entry, kind });
             }
             let bounds = Bounds::within(entry, written.offset, written.length, size)?;
-            if bounds.offset != end {
+            let shared = found.shares(kind, bounds);
+            if bounds.offset != end && !shared {
                 return Err(Malformed::Tiling {
                     entry,
                     offset: bounds.offset,
@@ -535,7 +398,9 @@ impl Directory {
                 return Err(Malformed::Order { entry });
             }
             found.add(kind, name, bounds)?;
-            end = bounds.end;
+            if !shared {
+                end = bounds.end;
+            }
             previous = Some(kind);
         }
         if end != size {
@@ -545,31 +410,12 @@ impl Directory {
     }
 }
 
-/// Moves `reader` to `offset`.
-///
-/// # Errors
-///
-/// [`ReadError::Io`] for a failing reader, and [`ReadError::Seek`] for one that moves elsewhere.
-fn seek<R: Seek>(reader: &mut R, offset: u32) -> Result<(), ReadError> {
-    let offset = u64::from(offset);
-    let at = reader.seek(SeekFrom::Start(offset))?;
-    if at == offset {
-        Ok(())
-    } else {
-        Err(ReadError::Seek { offset, at })
-    }
-}
-
 /// The `length` bytes at `offset`.
 ///
 /// # Errors
 ///
 /// [`ReadError::Memory`] for bytes that find no memory, and the reader's failure.
-fn bytes_at<R: Read + Seek>(
-    reader: &mut R,
-    offset: u32,
-    length: u32,
-) -> Result<Vec<u8>, ReadError> {
+fn bytes_at(reader: &dyn ReadAt, offset: u32, length: u32) -> Result<Vec<u8>, ReadError> {
     let memory = ReadError::Memory { length };
     let Ok(count) = usize::try_from(length) else {
         return Err(memory);
@@ -579,74 +425,78 @@ fn bytes_at<R: Read + Seek>(
         return Err(memory);
     }
     bytes.resize(count, 0);
-    seek(reader, offset)?;
-    reader.read_exact(&mut bytes)?;
+    reader.read_at(u64::from(offset), &mut bytes)?;
     Ok(bytes)
 }
 
-/// The value of the entry at `span`.
+/// The priority list the entry at `bounds` holds.
 ///
 /// # Errors
 ///
-/// The reader's failure, and the [`Malformed`] of an entry its kind does not decode.
-fn read<R: Read + Seek, P: Part>(reader: &mut R, span: Span<P>) -> Result<P::Value, ReadError> {
-    let bytes = bytes_at(reader, span.offset, span.length)?;
-    Ok(P::decode(bytes, span.entry)?)
+/// [`Malformed::Priority`] for bytes that are no list of tags in their canonical form, and the
+/// reader's failure.
+fn priority(reader: &dyn ReadAt, bounds: Bounds) -> Result<AllOf<LocaleTag>, ReadError> {
+    let bytes = bytes_at(reader, bounds.offset, bounds.length)?;
+    Ok(std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| text.split(COMMA).map(canonical_tag).collect())
+        .and_then(AllOf::new)
+        .ok_or(Malformed::Priority {
+            entry: bounds.entry,
+        })?)
 }
 
-/// A registration in a reader: its header, directory and base entries read, and its base's
-/// context loaded.
-#[derive(Debug)]
-pub struct Registration<R> {
-    reader: R,
-    base: Base,
+/// The window of the catalog the entry at `bounds` holds.
+///
+/// # Errors
+///
+/// [`ReadError::Catalog`] for a window the reader does not hold.
+fn window(reader: &dyn ReadAt, bounds: Bounds) -> Result<Window<'_>, ReadError> {
+    Window::new(reader, u64::from(bounds.offset), u64::from(bounds.length)).map_err(|cause| {
+        ReadError::Catalog {
+            entry: bounds.entry,
+            cause,
+        }
+    })
+}
+
+/// A registration in a reader: its header, directory and priority list read, and its wording's
+/// catalog opened.
+pub struct Registration<'r> {
+    reader: &'r dyn ReadAt,
+    priority: AllOf<LocaleTag>,
+    context: Context<'r>,
     transactions: Vec<Registered>,
 }
 
-impl<R> Registration<R> {
-    /// The base entries, which every request reads, and their context.
-    #[must_use]
-    pub const fn base(&self) -> &Base {
-        &self.base
-    }
-
-    /// The registered transaction types, ascending by their UTF-8 bytes.
-    pub fn transactions(&self) -> impl ExactSizeIterator<Item = &TransactionType<'static>> {
-        self.transactions.iter().map(|registered| &registered.kind)
-    }
-
-    /// The span of `kind`'s source; `None` for a type the registration does not register.
-    fn find(&self, kind: &TransactionType<'_>) -> Option<Span<TransactionPart>> {
-        let at = self
-            .transactions
-            .partition_point(|registered| registered.kind.as_str() < kind.as_str());
-        self.transactions
-            .get(at)
-            .filter(|registered| registered.kind.as_str() == kind.as_str())
-            .map(|registered| registered.span)
+impl std::fmt::Debug for Registration<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registration")
+            .field("priority", &self.priority)
+            .field("context", &self.context)
+            .field("transactions", &self.transactions)
+            .finish_non_exhaustive()
     }
 }
 
-impl<R: Read + Seek> Registration<R> {
+impl<'r> Registration<'r> {
     /// The registration `reader` holds from its start to its end: the header, the directory and
-    /// the base entries read, the base's sources loaded ([`Base::load`]) over the matcher's
-    /// `builder`, and every rule of the crate README's "Format" checked but those of a
-    /// transaction source, which [`Registration::transaction`] and [`Registration::context`]
-    /// check.
+    /// the priority list read, every rule of the crate README's "Format" checked, and the
+    /// wording's catalog opened over `functions`, the formatters the wallet's builder gave, in
+    /// its order: its head read, the rest of it read as resolutions need it.
     ///
     /// # Errors
     ///
     /// [`ReadError::Malformed`] for the first rule the registration breaks,
-    /// [`ReadError::Context`] for base sources that do not load, and the reader's failure.
-    pub fn open(mut reader: R, builder: Builder) -> Result<Self, ReadError> {
-        let size = reader.seek(SeekFrom::End(0))?;
+    /// [`ReadError::Catalog`] for a wording that does not open, and the reader's failure.
+    pub fn open(reader: &'r dyn ReadAt, functions: Functions) -> Result<Self, ReadError> {
+        let size = reader.size()?;
         let size = u32::try_from(size).map_err(|_| Malformed::Size { size })?;
         if size < HEADER {
             return Err(Malformed::Header { size }.into());
         }
-        seek(&mut reader, 0)?;
         let mut header = [0; HEADER as usize];
-        reader.read_exact(&mut header)?;
+        reader.read_at(0, &mut header)?;
         let [magic @ .., v0, v1, v2, v3, d0, d1, d2, d3] = header;
         if magic != MAGIC {
             return Err(Malformed::Magic.into());
@@ -660,68 +510,85 @@ impl<R: Read + Seek> Registration<R> {
             .checked_add(length)
             .filter(|end| *end <= size)
             .ok_or(Malformed::Directory { length, size })?;
-        let bytes = bytes_at(&mut reader, HEADER, length)?;
+        let bytes = bytes_at(reader, HEADER, length)?;
         let directory = Directory::parse(&bytes, start, size)?;
-        let base = Base::load(
-            read(&mut reader, directory.locale)?,
-            read(&mut reader, directory.priority)?,
-            read(&mut reader, directory.bidi)?,
-            builder,
-            directory.sources.try_map(|span| read(&mut reader, *span))?,
-        )?;
+        let priority = priority(reader, directory.priority)?;
+        let wording = window(reader, directory.wording)?;
+        let context = Context::open(wording, functions).map_err(|cause| ReadError::Catalog {
+            entry: directory.wording.entry,
+            cause,
+        })?;
         Ok(Self {
             reader,
-            base,
+            priority,
+            context,
             transactions: directory.transactions,
         })
     }
 
-    /// The converted View source of the transaction type `kind`; `None` for a type the
-    /// registration does not register.
-    ///
-    /// # Errors
-    ///
-    /// [`Malformed::Text`] for a source that is no UTF-8 text, and the reader's failure.
-    pub fn transaction(&mut self, kind: &TransactionType<'_>) -> Result<Option<String>, ReadError> {
-        self.find(kind)
-            .map(|span| read(&mut self.reader, span))
-            .transpose()
+    /// The End-User's ranked language tags: the matcher's `Env::priority`, over which the claims
+    /// kit picks a display entry and siros-paso runs PaSO View §4's Lookup.
+    #[must_use]
+    pub const fn priority(&self) -> &AllOf<LocaleTag> {
+        &self.priority
     }
 
-    /// The matcher's context for `request`: [`Base::context`] with the source of each registered
-    /// type the request's `transaction_data` names loaded, ascending by type, a source byte-equal
-    /// to one it loaded once. It reads no other entry, and it takes the registration: the matcher
-    /// opens one per request. A type the registration does not register loads nothing: its
-    /// profile converts the metadata the request carries.
+    /// The matcher's context before a request: the wording's catalog.
+    #[must_use]
+    pub const fn base(&self) -> &Context<'r> {
+        &self.context
+    }
+
+    /// The registered transaction types, ascending by their UTF-8 bytes.
+    pub fn transactions(&self) -> impl ExactSizeIterator<Item = &TransactionType<'static>> {
+        self.transactions.iter().map(|registered| &registered.kind)
+    }
+
+    /// The bounds of `kind`'s layer; `None` for a type the registration does not register.
+    fn find(&self, kind: &TransactionType<'_>) -> Option<Bounds> {
+        let at = self
+            .transactions
+            .partition_point(|registered| registered.kind.as_str() < kind.as_str());
+        self.transactions
+            .get(at)
+            .filter(|registered| registered.kind.as_str() == kind.as_str())
+            .map(|registered| registered.bounds)
+    }
+
+    /// The matcher's context for `request`: [`Registration::base`] with the layer of each
+    /// registered type the request's `transaction_data` names, ascending by type, a layer two
+    /// types share once. It reads the header of each layer it opens and no other entry. A type
+    /// the registration does not register opens nothing: its profile converts the metadata the
+    /// request carries.
     ///
     /// # Errors
     ///
-    /// [`ReadError::Context`] for a source the context refuses, [`Malformed::Text`] for a source
-    /// that is no UTF-8 text, and the reader's failure.
-    pub fn context(mut self, request: &Request<'_>) -> Result<Context, ReadError> {
+    /// [`ReadError::Catalog`] for a layer that does not open over the wording.
+    pub fn context(&self, request: &Request<'_>) -> Result<Context<'_>, ReadError> {
         let mut kinds: Vec<&TransactionType<'static>> =
             request.entries().iter().map(Entry::kind).collect();
         kinds.sort_unstable();
         kinds.dedup();
-        let mut sources: Vec<(&TransactionType<'static>, String)> = Vec::with_capacity(kinds.len());
+        let mut opened: Vec<Bounds> = Vec::with_capacity(kinds.len());
         for kind in kinds {
-            let Some(source) = self.transaction(kind)? else {
+            let Some(bounds) = self.find(kind) else {
                 continue;
             };
-            // Types whose metadata is one object convert to one source, which words its ids once.
-            if sources.iter().all(|(_, loaded)| *loaded != source) {
-                sources.push((kind, source));
+            // Types whose metadata is one object convert to one source, which one layer words.
+            let shared = opened.iter().any(|held| held.offset == bounds.offset);
+            if !shared {
+                opened.push(bounds);
             }
         }
-        let mut context = self.base.into_context();
-        for (kind, source) in sources {
-            context = context
-                .module(&source)
-                .map_err(|cause| ContextError::Transaction {
-                    kind: kind.clone(),
+        let mut layering = Context::layering(&self.context);
+        for bounds in opened {
+            layering = layering
+                .layer(window(self.reader, bounds)?)
+                .map_err(|cause| ReadError::Catalog {
+                    entry: bounds.entry,
                     cause,
                 })?;
         }
-        Ok(context)
+        Ok(layering.context())
     }
 }

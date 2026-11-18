@@ -6,7 +6,9 @@ use siros_syntax::code::{Reader, Undecoded};
 use siros_syntax::source::{Section, Setting};
 
 use crate::args::Args;
-use crate::catalog::{self, Catalog, CatalogError, Entry, FormatTable, Functions, Header, Part, Window};
+use crate::catalog::{
+    self, Catalog, CatalogError, Entry, FormatTable, Functions, Header, Part, Window,
+};
 use crate::compile::{self, Compiled};
 #[cfg(feature = "check")]
 use crate::error::CheckError;
@@ -121,13 +123,48 @@ impl<'a> std::ops::Deref for Shared<'a> {
     }
 }
 
-/// The wording below a context's own modules: none, a context it lies over, or the catalogs it
-/// opened, the base first.
+/// The wording below a context's own modules: none, a context it lies over with the layers it
+/// opened over it, or the base catalog it opened.
 #[derive(Debug, Clone)]
 enum Below<'a> {
     None,
-    Over(&'a Context<'a>),
-    Catalogs(Vec<Catalog<'a>>),
+    Over {
+        base: &'a Context<'a>,
+        layers: Vec<Catalog<'a>>,
+    },
+    Catalog(Catalog<'a>),
+}
+
+/// Layers opened over a base context: what [`Context::layering`] gives.
+#[derive(Debug, Clone)]
+pub struct Layering<'a> {
+    base: &'a Context<'a>,
+    layers: Vec<Catalog<'a>>,
+}
+
+impl<'a> Layering<'a> {
+    /// The layering with the layer `window` holds after the layers before it.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of the first rule the layer's header or head breaks, and
+    /// [`CatalogError::Layer`] for a layer compiled over another base.
+    pub fn layer(mut self, window: Window<'a>) -> Result<Self, CatalogError> {
+        let catalog = Context::layer(window, self.base.locale.as_ref(), &self.base.formatters)?;
+        self.layers.push(catalog);
+        Ok(self)
+    }
+
+    /// The context over the base with the layers.
+    #[must_use]
+    pub fn context(self) -> Context<'a> {
+        let mut context = Context::over(self.base);
+        context.below = Below::Over {
+            base: self.base,
+            layers: self.layers,
+        };
+        context
+    }
 }
 
 /// A message a context words: compiled from a module, or in a catalog.
@@ -141,10 +178,11 @@ enum Found<'c> {
 /// takes by default. [`Context::resolve`] resolves a [`Message`]'s id and arguments into a
 /// [`Text`].
 ///
-/// A context loads modules ([`Context::module`]), opens a catalog that [`Context::compile`]
+/// A context loads modules ([`Context::module`]), opens a base catalog that [`Context::compile`]
 /// wrote ([`Context::open`]), or lies over another context, whose wording and formatters it
-/// borrows ([`Context::over`]). A context that opened a catalog or lies over another loads
-/// messages alone; so does every context in a build without the feature `write`.
+/// borrows ([`Context::over`]), with the layers compiled over it ([`Context::layering`]). A
+/// context that opened a catalog or lies over another loads messages alone; so does every
+/// context in a build without the feature `write`.
 #[derive(Debug, Clone)]
 pub struct Context<'a> {
     locale: Option<LocaleTag>,
@@ -187,27 +225,36 @@ impl<'a> Context<'a> {
             bidi: base.bidi,
             formatters: Shared::Borrowed(&base.formatters),
             messages: Messages::default(),
-            below: Below::Over(base),
+            below: Below::Over {
+                base,
+                layers: Vec::new(),
+            },
             #[cfg(feature = "check")]
             worded: Vec::new(),
         }
     }
 
-    /// The context a base catalog and its layers hold, over `functions`, the formatters the
-    /// wallet's builder gave in its order: the locale, the bidi strategy, each formatter's state
-    /// and the schemas read from the base's head, the rest read as resolutions need it. A layer
-    /// holds messages compiled over the base: the wording of a module loaded over the base's
-    /// context. A catalog's ids are its own: the writer refuses an id two of them word.
+    /// The layering of catalogs over `base`, each compiled over a context of the base's wording
+    /// ([`Context::compile`] of a context over it): [`Layering::context`] words them, the first
+    /// layer's first, then the base's. A layer's ids are its own: the writer refuses an id the
+    /// base and a layer, or two layers, word.
+    #[must_use]
+    pub const fn layering(base: &'a Self) -> Layering<'a> {
+        Layering {
+            base,
+            layers: Vec::new(),
+        }
+    }
+
+    /// The context a base catalog holds, over `functions`, the formatters the wallet's builder
+    /// gave in its order: the locale, the bidi strategy, each formatter's state and the schemas
+    /// read from the catalog's head, the rest read as resolutions need it.
     ///
     /// # Errors
     ///
-    /// The [`CatalogError`] of the first rule a catalog's header or head breaks, the base's
-    /// first, or of a read that fails.
-    pub fn open(
-        base: Window<'a>,
-        layers: &[Window<'a>],
-        functions: Functions,
-    ) -> Result<Self, CatalogError> {
+    /// The [`CatalogError`] of the first rule the catalog's header or head breaks, or of a read
+    /// that fails.
+    pub fn open(base: Window<'a>, functions: Functions) -> Result<Self, CatalogError> {
         let header = Header::read(&base)?;
         let head = header.head(&base)?;
         let Some((&catalog::BASE, head)) = head.split_first() else {
@@ -250,16 +297,12 @@ impl<'a> Context<'a> {
         }
         let formats = Formats::Compiled(FormatTable::new(base, &header));
         let formatters = Formatters::new(restored, schemas, formats);
-        let mut catalogs = vec![Catalog::new(base, &header)];
-        for layer in layers {
-            catalogs.push(Self::layer(*layer, locale.as_ref(), &formatters)?);
-        }
         Ok(Self {
             locale,
             bidi,
             formatters: Shared::Owned(formatters),
             messages: Messages::default(),
-            below: Below::Catalogs(catalogs),
+            below: Below::Catalog(Catalog::new(base, &header)),
             #[cfg(feature = "check")]
             worded: Vec::new(),
         })
@@ -344,8 +387,9 @@ impl<'a> Context<'a> {
                     None => entry.key.to_string(),
                 };
                 let below = self
-                    .below_words(&id())
-                    .map_err(|cause| LoadError::Catalog { cause })?;
+                    .below(&id())
+                    .map_err(|cause| LoadError::Catalog { cause })?
+                    .is_some();
                 let slot = self.messages.slot(prefix, &entry.key);
                 if below || slot.is_some() {
                     return Err(LoadError::Repeated { id: id() });
@@ -454,26 +498,6 @@ impl<'a> Context<'a> {
         })
     }
 
-    /// Whether the wording below the context's own modules words `id`.
-    ///
-    /// # Errors
-    ///
-    /// The [`CatalogError`] of a catalog the search reads.
-    fn below_words(&self, id: &str) -> Result<bool, CatalogError> {
-        match &self.below {
-            Below::None => Ok(false),
-            Below::Over(base) => base.find(id).map(|found| found.is_some()),
-            Below::Catalogs(catalogs) => {
-                for catalog in catalogs {
-                    if catalog.message(id)?.is_some() {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-        }
-    }
-
     /// The message of `id`: the context's own, else the wording's below it.
     ///
     /// # Errors
@@ -483,18 +507,28 @@ impl<'a> Context<'a> {
         if let Some(compiled) = self.messages.find(id) {
             return Ok(Some(Found::Loaded(compiled)));
         }
-        match &self.below {
-            Below::None => Ok(None),
-            Below::Over(base) => base.find(id),
-            Below::Catalogs(catalogs) => {
-                for catalog in catalogs {
-                    if let Some(entry) = catalog.message(id)? {
-                        return Ok(Some(Found::Catalog(catalog, entry)));
-                    }
-                }
-                Ok(None)
+        self.below(id)
+    }
+
+    /// The message of `id` in the wording below the context's own modules.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a catalog the search reads.
+    fn below(&self, id: &str) -> Result<Option<Found<'_>>, CatalogError> {
+        let (layers, base): (&[Catalog<'a>], _) = match &self.below {
+            Below::None => return Ok(None),
+            Below::Catalog(catalog) => {
+                return Ok(catalog.message(id)?.map(|entry| Found::Catalog(catalog, entry)));
+            }
+            Below::Over { base, layers } => (layers, base),
+        };
+        for layer in layers {
+            if let Some(entry) = layer.message(id)? {
+                return Ok(Some(Found::Catalog(layer, entry)));
             }
         }
+        base.find(id)
     }
 
     /// The first module's `@locale`; `None` before the first module.
@@ -576,8 +610,8 @@ impl<'a> Context<'a> {
             (Shared::Owned(formatters), Below::None) => {
                 formatters.formats().map(|_| (formatters, false))
             }
-            (Shared::Borrowed(formatters), Below::Over(base))
-                if matches!(base.below, Below::None) =>
+            (Shared::Borrowed(formatters), Below::Over { base, layers })
+                if layers.is_empty() && matches!(base.below, Below::None) =>
             {
                 formatters.formats().map(|_| (*formatters, true))
             }
@@ -649,7 +683,7 @@ impl<'a> Context<'a> {
     #[cfg(feature = "check")]
     fn normalized(&self) -> Result<(), CheckError> {
         use crate::mf2::nfc::Unnormalized;
-        if let Below::Over(base) = &self.below {
+        if let Below::Over { base, .. } = &self.below {
             base.normalized()?;
         }
         for (id, text) in &self.worded {

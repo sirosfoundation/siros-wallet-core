@@ -102,7 +102,7 @@ mod text;
 mod write;
 
 pub use catalog::{CatalogError, Functions, Part, ReadAt, Table, Window};
-pub use context::{Bidi, Builder, Context};
+pub use context::{Bidi, Builder, Context, Layering};
 #[cfg(feature = "write")]
 pub use error::CompileError;
 pub use error::{CheckError, FormatRule, LoadError, Refusal, ResolveError, SyntaxRule};

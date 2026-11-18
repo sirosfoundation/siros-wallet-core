@@ -11,6 +11,9 @@ publish = false
 
 [features]
 default = ["resolve"]
+# The registration's side: the statements of a credential's card, which the registration writer
+# pre-renders. A build that enables siros-openid4vp's `register` enables this one.
+register = ["siros-openid4vp/register", "dep:siros-i18n"]
 # Phase 2: the presentation.
 resolve = ["siros-openid4vp/resolve", "dep:base64", "dep:rustc-hash", "dep:sha2"]
 
@@ -22,6 +25,8 @@ sha2 = { workspace = true, optional = true }
 thiserror = { workspace = true }
 siros-explain = { workspace = true }
 siros-syntax = { workspace = true }
+# The statements' type, `siros_i18n::Message` (feature `register`).
+siros-i18n = { workspace = true, optional = true }
 
 [dev-dependencies]
 siros-sdjwt = { path = ".", features = ["resolve"] }

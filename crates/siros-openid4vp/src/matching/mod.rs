@@ -36,6 +36,32 @@ use crate::rows::Env;
 use crate::wallet::{Credential, Holder, Wallet};
 use rules::{Formatted, Plan};
 
+/// Every statement a card of the wallet's credentials can show under `env` before any request,
+/// its literals read by `schemas` (feature `register`): what each credential's format gives
+/// ([`Format::statements`](crate::plugins::Format::statements)), in the wallet's order; one
+/// statement may come twice. A credential of a format `registry` lacks shows no card and gives
+/// none.
+///
+/// # Errors
+///
+/// The [`Fault`] of the first credential whose view its format does not read.
+#[cfg(feature = "register")]
+pub fn statements<H: crate::plugins::registry::Build>(
+    wallet: &Wallet<'_>,
+    registry: &crate::plugins::registry::Registry<H>,
+    env: &Env,
+    schemas: &siros_syntax::Schemas,
+) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
+    let mut statements: Vec<Box<dyn siros_i18n::Message>> = Vec::new();
+    for credential in wallet.credentials() {
+        let Some(format) = registry.format(&credential.format) else {
+            continue;
+        };
+        statements.extend(format.statements(credential, env, schemas)?);
+    }
+    Ok(statements)
+}
+
 /// A candidate by its position among a query's candidates. Only the core's match makes one
 /// ([`Match::indexed_candidates`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -291,7 +317,7 @@ struct QueryMatcher<'m, 'k> {
     catalog: &'m dyn Catalog,
     keys: &'k [AgreeableKey<'k>],
     env: &'k Env,
-    context: &'k Context,
+    context: &'k Context<'k>,
 }
 
 impl<'m, 'k> QueryMatcher<'m, 'k> {

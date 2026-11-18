@@ -1,18 +1,18 @@
-//! The matcher's emission over its registration: the context it loads from the registration's
-//! sources resolves what the wallet's resolves, so it emits the entries of the wallet's display;
+//! The matcher's emission over its registration: the context it opens from the registration's
+//! catalogs resolves what the wallet's resolves, so it emits the entries of the wallet's display;
 //! a choice that does not emit fails the emission; an icon Credential Manager does not draw gives
 //! way to the wallet's.
-
-use std::io::Cursor;
 
 use siros_credman::register::write;
 use siros_credman::{
     Base, CredmanEntry, Emission, Emitted, NotEmitted, Registration, Unshown, emit,
 };
-use siros_i18n::{Bidi, Context, LocaleTag, ResolveError, Text};
+use siros_i18n::{Bidi, Context, LocaleTag, Message, ReadAt, ResolveError, Text};
 use siros_openid4vp::consent::Card;
 use siros_openid4vp::ids::{StaticEntryId, TransactionType};
-use siros_openid4vp::matching::{Accepted, Consent, Match, StaticEntry, Views, display, offer};
+use siros_openid4vp::matching::{
+    Accepted, Consent, Match, StaticEntry, Views, display, offer, statements,
+};
 use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::request::Request;
 use siros_openid4vp::rows::{ClaimText, Env, Icon, IconReference, ImageMedia, Row, Value};
@@ -84,25 +84,30 @@ struct Emitting {
 }
 
 impl Case {
+    /// The wallet of the case's credentials.
+    fn wallet(&self) -> Wallet<'_> {
+        let credentials = self
+            .wallet
+            .iter()
+            .map(|holding| holding.credential().expect("credential"))
+            .collect();
+        Wallet::new(credentials).expect("wallet")
+    }
+
     /// The display of the request matched over the wallet under the context `context_of` gives
     /// for the request, the static entries `statics` resolves opening every set, and its
     /// emission.
-    fn emitted(
+    fn emitted<'c>(
         &self,
-        context_of: impl FnOnce(&Request<'_>) -> Context,
-        statics: impl Fn(&Context) -> Vec<StaticEntry>,
+        context_of: impl FnOnce(&Request<'_>) -> Context<'c>,
+        statics: impl Fn(&Context<'_>) -> Vec<StaticEntry>,
         env: &Env,
     ) -> Emitting {
         let registry = registry();
         let received = unsigned(&self.parameters).expect("received");
         let request = request_of(&received).expect("request");
         let context = context_of(&request);
-        let credentials = self
-            .wallet
-            .iter()
-            .map(|holding| holding.credential().expect("credential"))
-            .collect();
-        let wallet = Wallet::new(credentials).expect("wallet");
+        let wallet = self.wallet();
         let accepted = Accepted::new(&request, &registry).expect("accepted");
         let matched = Match::run(&accepted, &wallet, env, &context).expect("match");
         let consent = Consent::of(&matched).expect("consent");
@@ -152,7 +157,7 @@ fn tag(text: &str) -> LocaleTag {
 }
 
 /// A text as the context resolves the value written.
-fn written(context: &Context, value: &str) -> Text {
+fn written(context: &Context<'_>, value: &str) -> Text {
     context
         .resolve(&ClaimText::Text {
             value: value.to_owned(),
@@ -161,7 +166,7 @@ fn written(context: &Context, value: &str) -> Text {
 }
 
 /// The wallet's static entry `notice`.
-fn notice(context: &Context) -> Vec<StaticEntry> {
+fn notice(context: &Context<'_>) -> Vec<StaticEntry> {
     vec![StaticEntry {
         id: StaticEntryId::parse("notice").expect("an id"),
         card: Card {
@@ -176,8 +181,9 @@ fn notice(context: &Context) -> Vec<StaticEntry> {
     }]
 }
 
-/// The registration of the test app's English `sources` under `bidi`, opened.
-fn registered(sources: Vec<String>, bidi: Bidi) -> Registration<Cursor<Vec<u8>>> {
+/// The registration of the test app's English `sources` under `bidi`, holding the texts of the
+/// statements of `case`'s cards.
+fn registration(sources: Vec<String>, bidi: Bidi, case: &Case, env: &Env) -> Vec<u8> {
     let base = Base::load(
         tag("en"),
         AllOf::one(tag("en")),
@@ -186,12 +192,15 @@ fn registered(sources: Vec<String>, bidi: Bidi) -> Registration<Cursor<Vec<u8>>>
         AllOf::new(sources).expect("sources"),
     )
     .expect("the sources load");
-    let blob = write(&base, &Keyed::empty()).expect("written");
-    Registration::open(
-        Cursor::new(blob),
-        render::builder().expect("the test app's builder"),
-    )
-    .expect("opened")
+    let statements = statements(&case.wallet(), &registry(), env, base.context().schemas())
+        .expect("the cards' statements");
+    let held: Vec<&dyn Message> = statements.iter().map(|statement| &**statement).collect();
+    write(&base, &Keyed::empty(), &held).expect("written")
+}
+
+/// The matcher's reading of a registration over the test app's formatters.
+fn opened(blob: &dyn ReadAt) -> Registration<'_> {
+    Registration::open(blob, render::functions()).expect("opened")
 }
 
 /// The test app's English sources.
@@ -203,10 +212,10 @@ fn english() -> Vec<String> {
         .collect()
 }
 
-/// The `Env` of a registration's priority list.
-fn env_of(registration: &Registration<Cursor<Vec<u8>>>) -> Env {
+/// The `Env` of the English priority list.
+fn env() -> Env {
     Env::new(
-        registration.base().priority().items().to_vec(),
+        vec![tag("en")],
         Vec::new(),
         siros_openid4vp::rows::Choice::First,
     )
@@ -223,8 +232,10 @@ fn the_matcher_emits_the_wallets_display() {
         let wallet_context =
             render::loaded(bidi, Language::English.sources()).expect("the wallet's context");
         for case in cases() {
-            let registration = registered(english(), bidi);
-            let env = env_of(&registration);
+            let env = env();
+            let blob = registration(english(), bidi, &case, &env);
+            let registration = opened(&blob);
+            assert_eq!(registration.priority().items(), env.priority());
             let matcher = case.emitted(
                 |request| {
                     registration
@@ -271,8 +282,9 @@ fn a_choice_that_does_not_emit_fails_the_emission() {
         })
         .collect();
     let [_, _, optional] = cases();
-    let registration = registered(without_none, Bidi::None);
-    let env = env_of(&registration);
+    let env = env();
+    let blob = registration(without_none, Bidi::None, &optional, &env);
+    let registration = opened(&blob);
     let emitting = optional.emitted(
         |request| {
             registration

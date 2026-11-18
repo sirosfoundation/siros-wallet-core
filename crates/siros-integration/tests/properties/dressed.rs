@@ -43,7 +43,7 @@ pub struct Case<'c> {
     /// The wallet's configuration.
     pub env: &'c Env,
     /// The wallet's context, which words its texts.
-    pub context: &'c Context,
+    pub context: &'c Context<'c>,
     /// The wallet's static entries.
     pub statics: &'c [StaticEntry],
     /// The credentials as the wallet registers them.
@@ -66,7 +66,7 @@ pub struct Parsed<'c> {
     registry: Rc<Registry<HaipHost>>,
     held: &'c [Held],
     env: Env,
-    context: Rc<Context>,
+    context: Rc<Context<'static>>,
 }
 
 impl Parsed<'_> {

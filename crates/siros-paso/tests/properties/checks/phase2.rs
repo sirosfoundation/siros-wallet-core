@@ -70,7 +70,7 @@ pub(super) struct Answer<'a> {
     pub(super) bound: &'a Bound,
     pub(super) entry: &'a Value,
     /// The matcher's context, which the wallet's phase 2 reproduces.
-    pub(super) context: &'a Context,
+    pub(super) context: &'a Context<'a>,
 }
 
 impl Answer<'_> {

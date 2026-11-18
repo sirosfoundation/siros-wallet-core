@@ -39,7 +39,7 @@ fn registry() -> Registry<TestHost> {
     builder.build().expect("registry")
 }
 
-fn english() -> &'static Context {
+fn english() -> &'static Context<'static> {
     Language::English.shared().expect("the English context")
 }
 

@@ -39,4 +39,6 @@ pub use emit::{
 pub use entry::{CredmanEntry, EntryIcon, PaymentEntry, StandardEntry};
 pub use field::{Extent, FIELD_MAX, Field, FieldName, FieldText, NoName};
 pub use read::{Malformed, ReadError, Registration};
-pub use registration::{Base, ContextError, Kind};
+pub use registration::Kind;
+#[cfg(feature = "register")]
+pub use registration::{Base, ContextError};

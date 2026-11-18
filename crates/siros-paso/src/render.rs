@@ -3,7 +3,7 @@
 //! the locale (View §4 over the End-User's priority list), then the rows and UI labels (View
 //! §2-3) within the wallet's item bound. Every text then resolves through the wallet's context:
 //! a statement of its wording, or a display array's message of the type's converted source
-//! ([`crate::view`]), which a clone of the context loads when the context does not word it.
+//! ([`crate::view`]), which a context over the context loads when the context does not word it.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -195,7 +195,7 @@ pub struct Request<'r> {
     /// The wallet's configuration: its priority list selects the locale (View §4).
     pub env: &'r Env,
     /// The wallet's context, which words the texts.
-    pub context: &'r Context,
+    pub context: &'r Context<'r>,
     /// The schemas of the context that read PaSO's values.
     pub kinds: Kinds<'r>,
     /// View §2's item bound.
@@ -604,8 +604,9 @@ struct Names<'a> {
 }
 
 impl Plan {
-    /// The rendering, each text resolved through the request's context, or through a clone of it
-    /// that loads the type's converted source when the context does not word the plan's labels.
+    /// The rendering, each text resolved through the request's context, or through a context
+    /// over it that loads the type's converted source when the context does not word the plan's
+    /// labels.
     pub(crate) fn resolve(self, request: &Request<'_>) -> Result<TransactionView, Fault> {
         let context = self.context(request)?;
         let rows = self
@@ -627,8 +628,9 @@ impl Plan {
     }
 
     /// The context that words the plan: the request's when it words the plan's first converted
-    /// label or the plan has none; else a clone of it with the type's converted source loaded.
-    fn context<'c>(&self, request: &Request<'c>) -> Result<Cow<'c, Context>, Fault> {
+    /// label or the plan has none; else a context over it with the type's converted source
+    /// loaded.
+    fn context<'c>(&self, request: &Request<'c>) -> Result<Cow<'c, Context<'c>>, Fault> {
         let first = self
             .rows
             .iter()

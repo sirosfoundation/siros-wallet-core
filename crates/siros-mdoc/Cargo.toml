@@ -11,6 +11,9 @@ publish = false
 
 [features]
 default = ["resolve"]
+# The registration's side: the statements of a credential's card, which the registration writer
+# pre-renders. A build that enables siros-openid4vp's `register` enables this one.
+register = ["siros-openid4vp/register", "dep:siros-i18n"]
 # Phase 2: the presentation, in ISO/IEC 18013-5's CBOR and COSE.
 resolve = [
     "siros-openid4vp/resolve",
@@ -28,6 +31,8 @@ base64 = { workspace = true, optional = true }
 thiserror = { workspace = true }
 siros-explain = { workspace = true }
 siros-syntax = { workspace = true }
+# The statements' type, `siros_i18n::Message` (feature `register`).
+siros-i18n = { workspace = true, optional = true }
 # The stored mdoc's value digests (ISO/IEC 18013-5, 9.1.2.5) and its device signing input.
 sha2 = { workspace = true, optional = true }
 rustc-hash = { workspace = true, optional = true }

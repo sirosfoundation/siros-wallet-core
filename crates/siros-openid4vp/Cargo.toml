@@ -17,6 +17,9 @@ match = []
 # Phase 2: the route, the sealing of encrypted answers, A.4's errors, the session, `Prepared`, the
 # authentication step, the host's modules. It derives the records with the matcher's code.
 resolve = ["match"]
+# The registration's side: the statements a credential's card can show before any request
+# (`Format::statements`, `matching::statements`), which the registration writer pre-renders.
+register = ["match"]
 # Requests over the DC API (Annex A): `Received::dc_api`; the modes `dc_api` and `dc_api.jwt`.
 dc-api = ["match"]
 # Requests by URI (§5): the Authorization Request URI's parsers, the fetch of the Request Object,

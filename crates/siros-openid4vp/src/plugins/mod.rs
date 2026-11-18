@@ -401,6 +401,22 @@ pub trait Format: DynClone + Send + Sync {
         &self,
         credential: &'c Credential<'c>,
     ) -> Result<Box<dyn ViewAdditions + 'c>, Fault>;
+
+    /// Every statement a card of the credential can show under `env` before any request, its
+    /// literals read by `schemas` (feature `register`): the registration writer resolves each
+    /// once, and a card that shows one reads its text. A statement the card would refuse to
+    /// show is left out; one statement may come twice.
+    ///
+    /// # Errors
+    ///
+    /// The credential's view is none the format reads, a fault of the wallet's data.
+    #[cfg(feature = "register")]
+    fn statements(
+        &self,
+        credential: &Credential<'_>,
+        env: &Env,
+        schemas: &siros_syntax::Schemas,
+    ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault>;
 }
 
 /// What the core's registration view gains: a credential's types, which its format writes at
@@ -470,7 +486,7 @@ pub trait FormatQuery {
     ) -> Result<(), NoCandidate>;
 
     /// The credential's card showing the items, each text resolved by `context`. A format that
-    /// converts metadata into wording loads the converted source into a clone of `context`.
+    /// converts metadata into wording loads the converted source into a context over `context`.
     ///
     /// # Errors
     ///
@@ -668,7 +684,7 @@ pub trait Profile: Clone + Send + Sync + 'static {
 
     /// The entries of `binding.entries` the credential authorizes, with the header and overlay
     /// their texts resolved by `context`. A profile that converts the request's metadata into
-    /// wording loads the converted source into a clone of `context`.
+    /// wording loads the converted source into a context over `context`.
     ///
     /// # Errors
     ///

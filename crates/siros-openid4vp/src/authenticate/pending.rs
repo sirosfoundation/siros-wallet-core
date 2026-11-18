@@ -607,7 +607,7 @@ struct Check<'c, 'e> {
     rules: &'e [Box<dyn ObjectRule>],
     response_uri: Option<&'c ResponseUri>,
     config: &'c TrustConfig,
-    context: &'c Context,
+    context: &'c Context<'c>,
     now: crate::host::Timestamp,
 }
 

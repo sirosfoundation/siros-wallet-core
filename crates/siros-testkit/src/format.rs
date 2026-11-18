@@ -259,6 +259,25 @@ impl Format for TestFormat {
         Ok(Box::new(ViewTypes::new(Vec::new())))
     }
 
+    /// The card's texts a request does not name: the credential's id, `statement`, and each
+    /// typed row's kind and value. The query's id comes with the request.
+    fn statements(
+        &self,
+        credential: &Credential<'_>,
+        _env: &Env,
+        schemas: &Schemas,
+    ) -> Result<Vec<Box<dyn Message>>, Fault> {
+        let mut statements: Vec<Box<dyn Message>> = Vec::new();
+        for text in [credential.id.as_str(), "statement"] {
+            statements.push(Box::new(DoubleText::written(text)));
+        }
+        for row in typed(schemas).map_err(|e| caused(detail!("a test value"), e))? {
+            statements.push(Box::new(DoubleText::written(row.kind)));
+            statements.push(row.value);
+        }
+        Ok(statements)
+    }
+
     fn query<'q>(
         &'q self,
         query: &'q Query<'q>,

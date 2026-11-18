@@ -19,7 +19,7 @@ const LOGO: &str = "https://betelgeuse.example.com/public/education-logo.png";
 const LOGO_DE: &str = "https://betelgeuse.example.com/public/education-logo-de.png";
 
 /// The test app's English context, whose wording writes a label and a text value as written.
-fn english() -> &'static Context {
+fn english() -> &'static Context<'static> {
     Language::English.shared().expect("the test app")
 }
 

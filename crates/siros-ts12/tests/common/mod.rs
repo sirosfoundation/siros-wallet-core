@@ -89,7 +89,7 @@ pub fn env(locales: &[&str]) -> Env {
 
 /// The test app's context in the language of `env`'s first tag the app speaks, English when it
 /// speaks none, its amounts worded as written: a wallet's choice (View §3 MAY).
-pub fn context(env: &Env) -> &'static Context {
+pub fn context(env: &Env) -> &'static Context<'static> {
     Language::of(env)
         .amounts_written()
         .expect("the test app's context")
@@ -237,7 +237,7 @@ pub fn converted(
 
 /// The test app's [`context`] with the source the type converts to loaded, as a registration
 /// carries it to the matcher.
-pub fn registered(own: &str, kind: Ts12Type, env: &Env) -> Context {
+pub fn registered(own: &str, kind: Ts12Type, env: &Env) -> Context<'static> {
     let context = context(env);
     let source = converted(own, kind, context, env.priority()).expect("the type converts");
     context
