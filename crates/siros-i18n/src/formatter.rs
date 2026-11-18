@@ -4,9 +4,12 @@
 //! its modules define are the context's own.
 
 use siros_syntax::Field;
+use siros_syntax::code::Undecoded;
 pub use siros_syntax::source::Setting;
 
-use crate::error::{FormatRule, Refusal};
+#[cfg(feature = "write")]
+use crate::error::FormatRule;
+use crate::error::Refusal;
 
 /// A text's directionality: a message's, by its module's `@dir`, and a formatted value's, which
 /// MF2's Default Bidi Strategy isolates it by.
@@ -115,11 +118,13 @@ impl<'a> Selection<'a> {
 }
 
 /// A family of functions written in code: the sections it reads define them, and it resolves,
-/// formats and selects on the values its functions are called on. The context asks it, in this
-/// order: which sections it reads, then each such section's settings as a module loads; which
-/// function a name calls, and how a call's options, literal operand and selector keys check, as
-/// a message compiles; and the resolved value, the text or the selection of a value, as a
-/// message resolves. A clone of the context holds a clone of it.
+/// formats and selects on the values its functions are called on. Its state is what the loads
+/// of its sections gave, as bytes its [`Load`] half writes (feature `write`): a context restores
+/// it from those bytes, the wallet's after each section loads and the matcher's from a catalog.
+/// The context asks it, in this order: which sections it reads and its state; which function a
+/// name calls, and how a call's options, literal operand and selector keys check, as a message
+/// compiles; and the resolved value, the text or the selection of a value, as a message
+/// resolves. A clone of the context holds a clone of it.
 ///
 /// A call's operand is an [`Operand`]: a declared variable's value reaches a later call as the
 /// [`Resolved`] value the formatter or the format that resolved it gave, with its options. The
@@ -129,17 +134,12 @@ pub trait Formatter: dyn_clone::DynClone + 'static {
     /// Whether it reads the section `section` (the name between the brackets).
     fn reads(&self, section: &str) -> bool;
 
-    /// Loads the settings of its section `section`, of a module whose direction is `direction`.
+    /// Takes the state `state`, which [`Load::state`] wrote, in place of its own.
     ///
     /// # Errors
     ///
-    /// The [`FormatRule`] the settings break.
-    fn load(
-        &mut self,
-        section: &str,
-        settings: &[Setting<'_>],
-        direction: Direction,
-    ) -> Result<(), FormatRule>;
+    /// The [`Undecoded`] rule the bytes break.
+    fn restore(&mut self, state: &[u8]) -> Result<(), Undecoded>;
 
     /// The function the sections loaded so far define under `name`, without its colon.
     fn function(&self, name: &str) -> Option<FunctionId>;
@@ -217,3 +217,32 @@ pub trait Formatter: dyn_clone::DynClone + 'static {
 }
 
 dyn_clone::clone_trait_object!(Formatter);
+
+/// The wallet's half of a [`Formatter`] (feature `write`): it loads the settings of the sections
+/// the formatter reads, and writes the state they give as the bytes [`Formatter::restore`] takes.
+///
+/// # Implementing
+///
+/// `state` writes every setting a later call of the formatter reads, deterministically: equal
+/// loads give equal bytes. A formatter restored from them resolves, formats and selects as the
+/// formatter that loaded the sections would.
+#[cfg(feature = "write")]
+pub trait Load: dyn_clone::DynClone + 'static {
+    /// Loads the settings of the section `section`, of a module whose direction is `direction`.
+    ///
+    /// # Errors
+    ///
+    /// The [`FormatRule`] the settings break.
+    fn load(
+        &mut self,
+        section: &str,
+        settings: &[Setting<'_>],
+        direction: Direction,
+    ) -> Result<(), FormatRule>;
+
+    /// The state the sections loaded so far give.
+    fn state(&self) -> Vec<u8>;
+}
+
+#[cfg(feature = "write")]
+dyn_clone::clone_trait_object!(Load);

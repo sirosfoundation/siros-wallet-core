@@ -1,9 +1,13 @@
 //! [`Numbers`]: MF2's number functions, configured by a module's `[number]` section.
 
+#[cfg(feature = "write")]
+use siros_i18n::{FormatRule, Load, Setting};
 use siros_i18n::{
-    Direction, Field, FormatRule, Formatter, FunctionId, Operand, OptionValue, Refusal, Resolved,
-    Selection, Setting,
+    Direction, Field, Formatter, FunctionId, Operand, OptionValue, Refusal, Resolved, Selection,
 };
+#[cfg(feature = "write")]
+use siros_syntax::code::Writer;
+use siros_syntax::code::{Reader, Undecoded};
 use siros_syntax::{Conditions, Digits, Fields, Number, Schemas};
 
 use crate::digit::Numerals;
@@ -16,6 +20,7 @@ const CATEGORIES: [&str; 5] = ["zero", "one", "two", "few", "many"];
 /// The operands a plural rule reads (Unicode TR35 Part 3, "Operands"), of the number as
 /// written: `i` its integer digits, `v` and `w` the count of its fraction digits, with and
 /// without trailing zeros, `f` and `t` those digits, and `e` its exponent, which is 0.
+#[cfg(feature = "write")]
 const OPERANDS: [&str; 6] = ["i", "v", "w", "f", "t", "e"];
 
 /// What the plural rules name beside the operands: no schema and no table.
@@ -40,6 +45,7 @@ struct Locale {
 }
 
 /// `1` to `9`.
+#[cfg(feature = "write")]
 fn size(text: &str) -> Option<u8> {
     text.parse().ok().filter(|size| (1..=9).contains(size))
 }
@@ -269,11 +275,108 @@ fn category<'a>(rules: &'a Conditions, plain: &str) -> Result<&'a str, Refusal> 
     Ok(rules.first(&NONE, &fields).unwrap_or("other"))
 }
 
-impl Formatter for Numbers {
-    fn reads(&self, section: &str) -> bool {
-        section == "number"
+/// Whether each of `rules` names a category other than `other`, once.
+fn categorized(rules: &Conditions) -> bool {
+    let mut seen = [false; CATEGORIES.len()];
+    for name in rules.names() {
+        let at = CATEGORIES.iter().position(|category| *category == name);
+        match at.and_then(|at| seen.get_mut(at)) {
+            Some(seen) if !*seen => *seen = true,
+            Some(_) | None => return false,
+        }
+    }
+    true
+}
+
+/// A direction's byte: `0` left to right, `1` right to left, `2` unknown.
+#[cfg(feature = "write")]
+const fn direction_code(direction: Direction) -> u8 {
+    match direction {
+        Direction::Ltr => 0,
+        Direction::Rtl => 1,
+        Direction::Unknown => 2,
+    }
+}
+
+impl Locale {
+    /// Writes the section's settings as [`Locale::decode`] reads them: the direction, the ten
+    /// numerals, the decimal separator, the minus and plus signs, the texts around a
+    /// percentage's digits, the grouping minimum, the group sizes and separator, and the
+    /// cardinal and ordinal rules.
+    #[cfg(feature = "write")]
+    fn encode(&self, out: &mut Writer) {
+        out.byte(direction_code(self.direction));
+        let numerals: String = self.numerals.chars().iter().collect();
+        out.str(&numerals);
+        out.str(&self.decimal);
+        out.str(&self.minus);
+        out.str(&self.plus);
+        out.str(&self.percent.0);
+        out.str(&self.percent.1);
+        out.byte(self.grouping);
+        out.option(self.groups.as_ref(), |out, (groups, separator)| {
+            out.byte(groups.primary);
+            out.byte(groups.secondary);
+            out.str(separator);
+        });
+        out.option(self.cardinal.as_ref(), |out, rules| rules.encode(out));
+        out.option(self.ordinal.as_ref(), |out, rules| rules.encode(out));
     }
 
+    /// Reads the settings [`Locale::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Tag`] for a direction past `2`, and [`Undecoded::Value`] for numerals other
+    /// than ten, a size outside `1` to `9`, and rules that name a category twice or one outside
+    /// `zero`, `one`, `two`, `few` and `many`.
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        let direction = match input.byte()? {
+            0 => Direction::Ltr,
+            1 => Direction::Rtl,
+            2 => Direction::Unknown,
+            tag => return Err(Undecoded::Tag { tag }),
+        };
+        let numerals = Numerals::parse(input.str()?).ok_or(Undecoded::Value)?;
+        let decimal = input.boxed()?;
+        let minus = input.boxed()?;
+        let plus = input.boxed()?;
+        let percent = (input.boxed()?, input.boxed()?);
+        let sized = |input: &mut Reader<'_>| {
+            let size = input.byte()?;
+            (1..=9).contains(&size).then_some(size).ok_or(Undecoded::Value)
+        };
+        let grouping = sized(input)?;
+        let groups = input.option(|input| {
+            let groups = Groups {
+                primary: sized(input)?,
+                secondary: sized(input)?,
+            };
+            Ok((groups, input.boxed()?))
+        })?;
+        let rules = |input: &mut Reader<'_>| {
+            input.option(|input| {
+                let rules = Conditions::decode(input)?;
+                categorized(&rules).then_some(rules).ok_or(Undecoded::Value)
+            })
+        };
+        Ok(Self {
+            direction,
+            numerals,
+            decimal,
+            minus,
+            plus,
+            percent,
+            grouping,
+            groups,
+            cardinal: rules(input)?,
+            ordinal: rules(input)?,
+        })
+    }
+}
+
+#[cfg(feature = "write")]
+impl Load for Numbers {
     fn load(
         &mut self,
         section: &str,
@@ -335,7 +438,6 @@ impl Formatter for Numbers {
                 Some((groups, required(group, "group")?.into()))
             }
         };
-        // Each line is a category other than `other`, once, and its condition.
         let rules = |rules: Option<&str>, key: &str| {
             let Some(rules) = rules else {
                 return Ok(None);
@@ -343,15 +445,7 @@ impl Formatter for Numbers {
             let rules = NONE
                 .conditions(section, &OPERANDS, rules)
                 .map_err(|_| text(key))?;
-            let mut seen = [false; CATEGORIES.len()];
-            for name in rules.names() {
-                let at = CATEGORIES.iter().position(|category| *category == name);
-                match at.and_then(|at| seen.get_mut(at)) {
-                    Some(seen) if !*seen => *seen = true,
-                    Some(_) | None => return Err(text(key)),
-                }
-            }
-            Ok(Some(rules))
+            categorized(&rules).then_some(Some(rules)).ok_or_else(|| text(key))
         };
         self.locale = Some(Locale {
             direction,
@@ -372,6 +466,26 @@ impl Formatter for Numbers {
             cardinal: rules(cardinal, "plural.cardinal")?,
             ordinal: rules(ordinal, "plural.ordinal")?,
         });
+        Ok(())
+    }
+
+    fn state(&self) -> Vec<u8> {
+        let mut out = Writer::new();
+        out.option(self.locale.as_ref(), |out, locale| locale.encode(out));
+        out.into_bytes()
+    }
+}
+
+impl Formatter for Numbers {
+    fn reads(&self, section: &str) -> bool {
+        section == "number"
+    }
+
+    fn restore(&mut self, state: &[u8]) -> Result<(), Undecoded> {
+        let mut input = Reader::new(state);
+        let locale = input.option(Locale::decode)?;
+        input.finish()?;
+        self.locale = locale;
         Ok(())
     }
 

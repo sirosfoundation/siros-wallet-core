@@ -1,0 +1,88 @@
+//! What decoding a catalog's compiled message or format reads beside its bytes: the context's
+//! formatters, whose functions a call names, and the count of formats a call may name.
+
+#[cfg(feature = "write")]
+use siros_syntax::code::Writer;
+use siros_syntax::code::{Reader, Undecoded};
+
+use crate::format::{Coded, Function};
+use crate::formatter::Direction;
+
+/// What a decoded call may name: the context's formatters, and the formats numbered below
+/// `formats`.
+#[derive(Clone, Copy)]
+pub(crate) struct Decoding<'d> {
+    pub(crate) coded: &'d [Coded],
+    pub(crate) formats: usize,
+}
+
+impl Decoding<'_> {
+    /// A function and its name: a tag, `0` `:string`, `1` a format and its number, `2` a
+    /// formatter's function and the formatter's number, then the name.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Order`] for a format numbered at or past `formats`, and
+    /// [`Undecoded::Value`] for a formatter the context lacks or a name it defines no function
+    /// under.
+    pub(crate) fn function(&self, input: &mut Reader<'_>) -> Result<(Function, Box<str>), Undecoded> {
+        let tag = input.byte()?;
+        let function = match tag {
+            0 => None,
+            1 => {
+                let at = input.usize()?;
+                if at >= self.formats {
+                    return Err(Undecoded::Order);
+                }
+                Some(Function::Format(at))
+            }
+            2 => {
+                let by = input.usize()?;
+                let name = input.str()?;
+                let coded = self.coded.get(by).ok_or(Undecoded::Value)?;
+                let id = coded.formatter().function(name).ok_or(Undecoded::Value)?;
+                return Ok((Function::Formatted { by, id }, name.into()));
+            }
+            tag => return Err(Undecoded::Tag { tag }),
+        };
+        let name = input.boxed()?;
+        Ok((function.unwrap_or(Function::String), name))
+    }
+}
+
+/// Writes `function`, named `name`, as [`Decoding::function`] reads it.
+#[cfg(feature = "write")]
+pub(crate) fn encode_function(out: &mut Writer, function: Function, name: &str) {
+    match function {
+        Function::String => out.byte(0),
+        Function::Format(at) => {
+            out.byte(1);
+            out.usize(at);
+        }
+        Function::Formatted { by, .. } => {
+            out.byte(2);
+            out.usize(by);
+        }
+    }
+    out.str(name);
+}
+
+/// Writes a direction: `0` left to right, `1` right to left, `2` unknown.
+#[cfg(feature = "write")]
+pub(crate) fn encode_direction(out: &mut Writer, direction: Direction) {
+    out.byte(match direction {
+        Direction::Ltr => 0,
+        Direction::Rtl => 1,
+        Direction::Unknown => 2,
+    });
+}
+
+/// Reads a direction [`encode_direction`] wrote.
+pub(crate) fn decode_direction(input: &mut Reader<'_>) -> Result<Direction, Undecoded> {
+    match input.byte()? {
+        0 => Ok(Direction::Ltr),
+        1 => Ok(Direction::Rtl),
+        2 => Ok(Direction::Unknown),
+        tag => Err(Undecoded::Tag { tag }),
+    }
+}

@@ -87,7 +87,7 @@ fn currency_options_write_as_ecma_402() {
         .filter_map(|(message, expected)| {
             let resolved = cldr::context("en", Bidi::None, &format!("m = {message}"))
                 .map_err(|error| error.to_string())
-                .and_then(|context: Context| {
+                .and_then(|context: Context<'static>| {
                     let resolved = context.resolve(&Given::new("m"));
                     resolved.map_err(|error| error.to_string())
                 })
@@ -105,7 +105,7 @@ fn an_option_takes_its_variables_value() {
     for (message, d, expected) in CASES {
         let resolved = cldr::context("en", Bidi::None, &format!("m = {message}"))
             .map_err(|error| error.to_string())
-            .and_then(|context: Context| {
+            .and_then(|context: Context<'static>| {
                 let mut given = Given::new("m")
                     .with("a", cldr::read("amount", "12.5 EUR").expect("an amount"))
                     .with("x", String::from("1.5"));

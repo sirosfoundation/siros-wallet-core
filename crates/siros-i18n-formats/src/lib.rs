@@ -1,7 +1,10 @@
 //! MF2's number functions for siros-i18n: `:number`, `:integer`, `:offset` and `:percent`
 //! (spec/functions/number.md), which write the number their operand is or writes and select by
-//! it. Give [`Numbers`] to a context's builder; a module's `[number]` section configures it, and
-//! defines the four functions.
+//! it. Give [`Numbers`] to a context's builder (feature `write`) or to the [`Functions`] a
+//! catalog opens over; a module's `[number]` section configures it, and defines the four
+//! functions.
+//!
+//! [`Functions`]: siros_i18n::Functions
 //!
 //! # `[number]`
 //!

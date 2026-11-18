@@ -74,6 +74,12 @@ impl Numerals {
         chars.next().is_none().then_some(Self(numerals))
     }
 
+    /// The characters, from zero.
+    #[cfg(feature = "write")]
+    pub(crate) const fn chars(self) -> [char; 10] {
+        self.0
+    }
+
     /// The character of `digit`.
     pub(crate) const fn digit(self, digit: Digit) -> char {
         let [zero, one, two, three, four, five, six, seven, eight, nine] = self.0;

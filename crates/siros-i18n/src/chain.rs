@@ -9,8 +9,12 @@
 
 use std::borrow::Cow;
 
-use rustc_hash::{FxBuildHasher, FxHashMap};
+#[cfg(feature = "write")]
+use siros_syntax::code::Writer;
+use siros_syntax::code::{Reader, Undecoded};
 
+use crate::code::Decoding;
+use crate::catalog::CatalogError;
 use crate::error::{Fault, Refusal, ResolveError};
 use crate::format::{Function, STRING};
 use crate::formatter::{Direction, OptionValue};
@@ -49,25 +53,28 @@ pub(crate) enum Site {
 /// The call of a placeholder without a function.
 static STRING_CALL: Call = Call::new(Function::String, Cow::Borrowed(STRING), Vec::new(), None);
 
-/// A message's declared calls, each under its variable. A call's operand names no call declared
-/// after it.
+/// A message's declared calls, each under its variable, in declaration order. A call's operand
+/// names no call declared after it, and a variable is declared once.
 #[derive(Debug, Clone)]
-pub(crate) struct Declared(FxHashMap<Box<str>, Link>);
+pub(crate) struct Declared(Vec<(Box<str>, Link)>);
 
 impl Declared {
     /// No call, with room for `calls`.
     pub(crate) fn with_capacity(calls: usize) -> Self {
-        Self(FxHashMap::with_capacity_and_hasher(calls, FxBuildHasher))
+        Self(Vec::with_capacity(calls))
     }
 
     /// Declares `link` under `name`.
     pub(crate) fn declare(&mut self, name: &str, link: Link) {
-        self.0.extend([(name.into(), link)]);
+        self.0.push((name.into(), link));
     }
 
     /// The call declared under `name`.
     pub(crate) fn call(&self, name: &str) -> Option<&Link> {
-        self.0.get(name)
+        self.0
+            .iter()
+            .find(|(declared, _)| **declared == *name)
+            .map(|(_, link)| link)
     }
 
     /// The chain of `link`: its call, and the calls of its operand's value through the
@@ -318,6 +325,7 @@ impl Failed {
             },
             Failure::Unresolved(key) => ResolveError::Unresolved { id, key },
             Failure::Selector => ResolveError::Selector { id, function },
+            Failure::Catalog(cause) => ResolveError::Catalog { id, cause },
         }
     }
 }
@@ -335,6 +343,8 @@ pub(crate) enum Failure {
     /// The argument of this key, which the message does not give: the operand's or an
     /// option's (Unresolved Variable).
     Unresolved(String),
+    /// A catalog that breaks a rule of its format, read as the call resolves.
+    Catalog(CatalogError),
 }
 
 impl Failure {
@@ -343,6 +353,7 @@ impl Failure {
     pub(crate) fn under(self, name: &str) -> Self {
         match self {
             Self::Unresolved(key) => Self::Unresolved(key),
+            Self::Catalog(cause) => Self::Catalog(cause),
             Self::Operand | Self::Option(_) | Self::Selector => Self::Option(name.to_owned()),
         }
     }
@@ -365,7 +376,201 @@ impl Failure {
     }
 }
 
-/// The fault of `refusal` of a chain whose outermost call is `call`.
-pub(crate) fn fault(call: &Call, refusal: Refusal) -> Fault {
-    Fault::Call(call.name.to_string(), refusal)
+/// The fault of `refused` of a chain whose outermost call is `call`.
+pub(crate) fn fault(call: &Call, refused: Refused) -> Fault {
+    match refused {
+        Refused::Refusal(refusal) => Fault::Call(call.name.to_string(), refusal),
+        Refused::Catalog(cause) => Fault::Catalog(cause),
+    }
+}
+
+/// Why a check of a call fails as a module loads: its function's refusal, or a catalog the
+/// context reads that breaks a rule of its format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Refused {
+    Refusal(Refusal),
+    Catalog(CatalogError),
+}
+
+impl From<Refusal> for Refused {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refusal(refusal)
+    }
+}
+
+impl From<CatalogError> for Refused {
+    fn from(cause: CatalogError) -> Self {
+        Self::Catalog(cause)
+    }
+}
+
+impl Operand {
+    /// Writes a tag, `0` none, `1` literal, `2` argument, `3` variable, then its text.
+    #[cfg(feature = "write")]
+    fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::None => out.byte(0),
+            Self::Literal(text) => {
+                out.byte(1);
+                out.str(text);
+            }
+            Self::Argument(key) => {
+                out.byte(2);
+                out.str(key);
+            }
+            Self::Variable(name) => {
+                out.byte(3);
+                out.str(name);
+            }
+        }
+    }
+
+    /// Reads an operand [`Operand::encode`] wrote.
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        Ok(match input.byte()? {
+            0 => Self::None,
+            1 => Self::Literal(input.boxed()?),
+            2 => Self::Argument(input.boxed()?),
+            3 => Self::Variable(input.boxed()?),
+            tag => return Err(Undecoded::Tag { tag }),
+        })
+    }
+}
+
+impl Link {
+    /// Writes its operand, then its call.
+    #[cfg(feature = "write")]
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        self.operand.encode(out);
+        self.call.encode(out);
+    }
+
+    /// Reads a link [`Link::encode`] wrote.
+    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+        Ok(Self {
+            operand: Operand::decode(input)?,
+            call: Call::decode(input, decoding)?,
+        })
+    }
+}
+
+impl Site {
+    /// Writes a tag, `0` call, `1` literal, `2` variable, then its call or its text.
+    #[cfg(feature = "write")]
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Call(link) => {
+                out.byte(0);
+                link.encode(out);
+            }
+            Self::Literal(text) => {
+                out.byte(1);
+                out.str(text);
+            }
+            Self::Variable(name) => {
+                out.byte(2);
+                out.str(name);
+            }
+        }
+    }
+
+    /// Reads a site [`Site::encode`] wrote.
+    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+        Ok(match input.byte()? {
+            0 => Self::Call(Link::decode(input, decoding)?),
+            1 => Self::Literal(input.boxed()?),
+            2 => Self::Variable(input.boxed()?),
+            tag => return Err(Undecoded::Tag { tag }),
+        })
+    }
+}
+
+impl Value {
+    /// Writes a tag, `0` literal, `1` bound, `2` variable, then its text.
+    #[cfg(feature = "write")]
+    fn encode(&self, out: &mut Writer) {
+        let (tag, text) = match self {
+            Self::Literal(text) => (0, text),
+            Self::Bound(text) => (1, text),
+            Self::Variable(name) => (2, name),
+        };
+        out.byte(tag);
+        out.str(text);
+    }
+
+    /// Reads a value [`Value::encode`] wrote.
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        Ok(match input.byte()? {
+            0 => Self::Literal(input.boxed()?),
+            1 => Self::Bound(input.boxed()?),
+            2 => Self::Variable(input.boxed()?),
+            tag => return Err(Undecoded::Tag { tag }),
+        })
+    }
+}
+
+impl Call {
+    /// Writes its function and name, its options, each name and value, and its `u:dir` value.
+    #[cfg(feature = "write")]
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        crate::code::encode_function(out, self.function, &self.name);
+        out.list(&self.options, |out, option| {
+            out.str(&option.name);
+            option.value.encode(out);
+        });
+        out.option(self.dir.as_ref(), |out, dir| dir.encode(out));
+    }
+
+    /// Reads a call [`Call::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for an option named twice.
+    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+        let (function, name) = decoding.function(input)?;
+        let options: Vec<Opt> = input.list(|input| {
+            Ok(Opt {
+                name: input.boxed()?,
+                value: Value::decode(input)?,
+            })
+        })?;
+        if crate::seen::repeated(options.iter().map(|option| &*option.name)).is_some() {
+            return Err(Undecoded::Value);
+        }
+        let dir = input.option(Value::decode)?;
+        Ok(Self::new(function, Cow::Owned(name.into()), options, dir))
+    }
+}
+
+impl Declared {
+    /// Writes each declared call under its variable, in declaration order.
+    #[cfg(feature = "write")]
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        out.list(&self.0, |out, (name, link)| {
+            out.str(name);
+            link.encode(out);
+        });
+    }
+
+    /// Reads the calls [`Declared::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break, [`Undecoded::Value`] for a variable declared
+    /// twice, and [`Undecoded::Order`] for an operand that names a call declared after its own.
+    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+        let declared = Self(input.list(|input| Ok((input.boxed()?, Link::decode(input, decoding)?)))?);
+        let position = |name: &str| declared.0.iter().position(|(held, _)| **held == *name);
+        for (at, (name, link)) in declared.0.iter().enumerate() {
+            if position(name) != Some(at) {
+                return Err(Undecoded::Value);
+            }
+            if let Operand::Variable(operand) = &link.operand
+                && position(operand).is_some_and(|declared| declared >= at)
+            {
+                return Err(Undecoded::Order);
+            }
+        }
+        Ok(declared)
+    }
 }

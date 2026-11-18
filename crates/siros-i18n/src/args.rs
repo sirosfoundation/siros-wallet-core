@@ -1,10 +1,12 @@
 //! The arguments of one resolution, each under the key the message names it by: a message's
 //! arguments with their texts, or the fields of a value a format writes.
 
+use std::any::Any;
 use std::fmt::Write as _;
 
 use siros_explain::Arg;
-use siros_syntax::{Digits, Field, Fields, Number};
+use siros_syntax::code::Writer;
+use siros_syntax::{Digits, Field, Fields, Number, Value};
 
 use crate::message::Message;
 
@@ -31,6 +33,12 @@ pub(crate) enum Operand<'k> {
 }
 
 impl<'k> Args<'k> {
+    /// No argument.
+    #[cfg(feature = "write")]
+    pub(crate) const fn none() -> Self {
+        Self(Vec::new())
+    }
+
     /// The arguments `message` gives under `keys`.
     ///
     /// # Errors
@@ -73,6 +81,33 @@ impl<'k> Args<'k> {
                 None => None,
             });
         Self(args.collect())
+    }
+
+    /// The key a catalog holds the text of the message `id` under, whose wording names the
+    /// arguments `keys`: the id, then per key a tag, `0` for an argument the message lacks, `1`
+    /// before an argument's text, `2` before the schema and the text of a value a schema read.
+    /// What a resolution reads of an argument is its text and the schema of a value, so two
+    /// messages of one key resolve to one text.
+    pub(crate) fn key<'s>(&self, id: &str, keys: impl IntoIterator<Item = &'s str>) -> Vec<u8> {
+        let mut out = Writer::new();
+        out.str(id);
+        for key in keys {
+            match self.given(key) {
+                Some(Given::Arg { value, text }) => {
+                    let any: &dyn Any = *value;
+                    match any.downcast_ref::<Value>() {
+                        Some(value) => {
+                            out.byte(2);
+                            out.str(value.schema());
+                        }
+                        None => out.byte(1),
+                    }
+                    out.str(text);
+                }
+                Some(_) | None => out.byte(0),
+            }
+        }
+        out.into_bytes()
     }
 
     /// Whether an option whose value is the argument `key` is left out of its call: a format's

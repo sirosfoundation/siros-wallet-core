@@ -3,6 +3,10 @@
 
 use std::fmt;
 
+#[cfg(feature = "write")]
+use siros_syntax::code::Writer as Out;
+use siros_syntax::code::{Reader, Undecoded};
+
 /// A style that MF2 markup applies: `{#strong}…{/strong}`, `{#emphasis}…{/emphasis}`,
 /// `{#underline}…{/underline}`. A module whose markup names another is refused when it loads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -96,6 +100,39 @@ impl Text {
     #[must_use]
     pub fn spans(&self) -> &[Span] {
         &self.0
+    }
+
+    /// Writes each span: its text, then its styles' bits.
+    #[cfg(feature = "write")]
+    pub(crate) fn encode(&self, out: &mut Out) {
+        out.list(&self.0, |out, span| {
+            out.str(&span.text);
+            out.byte(span.styles.0);
+        });
+    }
+
+    /// Reads a text [`Text::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for an empty span, a
+    /// style no bit names, and two adjacent spans of the same styles.
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        let all = Style::ALL.iter().fold(0, |bits, style| bits | style.bit());
+        let mut spans: Vec<Span> = Vec::new();
+        for _ in 0..input.count()? {
+            let text = input.str()?;
+            let styles = input.byte()?;
+            let adjacent = spans.last().is_some_and(|last| last.styles.0 == styles);
+            if text.is_empty() || styles & !all != 0 || adjacent {
+                return Err(Undecoded::Value);
+            }
+            spans.push(Span {
+                text: text.to_owned(),
+                styles: Styles(styles),
+            });
+        }
+        Ok(Self(spans))
     }
 }
 

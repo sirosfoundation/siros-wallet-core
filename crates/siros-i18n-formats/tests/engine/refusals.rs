@@ -11,7 +11,7 @@ const NUMBER: &str =
     "[number]\ndigits = 0123456789\ndecimal = .\nminus = -\nplus = +\npercent = {0}%\n";
 
 /// A context of the ISO schemas with an English module of each of `modules`' bodies.
-fn modules(modules: &[&str]) -> Result<Context, LoadError> {
+fn modules(modules: &[&str]) -> Result<Context<'static>, LoadError> {
     modules
         .iter()
         .try_fold(cldr::empty(Bidi::None), |context, body| {

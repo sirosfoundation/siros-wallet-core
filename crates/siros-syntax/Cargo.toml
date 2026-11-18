@@ -10,6 +10,10 @@ rust-version.workspace = true
 publish = false
 readme = "README.md"
 
+[features]
+# The writers of compiled schemas, rules and conditions (`code::Writer`), which the wallet links.
+write = []
+
 [dependencies]
 siros-explain = { workspace = true }
 thiserror = { workspace = true }

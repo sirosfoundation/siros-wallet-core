@@ -23,6 +23,9 @@
 //! `scale(field)` is a number's count of fraction digits, and `key(table, text)` is the one key
 //! of the table that writes `text` in either case of its ASCII letters.
 
+#[cfg(feature = "write")]
+use crate::code::Writer;
+use crate::code::{Reader, Undecoded};
 use crate::number::Field;
 use crate::schema::Fields;
 use crate::table::Tables;
@@ -46,6 +49,30 @@ pub(crate) enum Op {
 }
 
 impl Op {
+    /// Every operator, by its code.
+    const ALL: [Self; 13] = [
+        Self::Or,
+        Self::And,
+        Self::Equal,
+        Self::Unequal,
+        Self::Less,
+        Self::LessEqual,
+        Self::Greater,
+        Self::GreaterEqual,
+        Self::Add,
+        Self::Subtract,
+        Self::Multiply,
+        Self::Divide,
+        Self::Remainder,
+    ];
+
+    /// Its code: its place in [`Op::ALL`].
+    #[cfg(feature = "write")]
+    fn code(self) -> u8 {
+        let at = Self::ALL.iter().position(|op| *op == self).unwrap_or_default();
+        u8::try_from(at).unwrap_or_default()
+    }
+
     /// Whether it is a comparison.
     const fn orders(self) -> bool {
         matches!(
@@ -105,6 +132,125 @@ pub(crate) enum Fault<'t> {
 }
 
 impl Expr {
+    /// Writes its nodes, in order: each a tag, then its parts.
+    #[cfg(feature = "write")]
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        out.list(&self.0, |out, node| match node {
+            Node::Int(value) => {
+                out.byte(0);
+                out.i64(*value);
+            }
+            Node::Text(text) => {
+                out.byte(1);
+                out.str(text);
+            }
+            Node::Field(slot) => {
+                out.byte(2);
+                out.u16(*slot);
+            }
+            Node::Present(slot) => {
+                out.byte(3);
+                out.u16(*slot);
+            }
+            Node::Scale(slot) => {
+                out.byte(4);
+                out.u16(*slot);
+            }
+            Node::Lookup(table) => {
+                out.byte(5);
+                out.u16(*table);
+            }
+            Node::Listed(table) => {
+                out.byte(6);
+                out.u16(*table);
+            }
+            Node::Key(table) => {
+                out.byte(7);
+                out.u16(*table);
+            }
+            Node::Not => out.byte(8),
+            Node::Negate => out.byte(9),
+            Node::Binary(op, left) => {
+                out.byte(10);
+                out.byte(op.code());
+                out.usize(*left);
+            }
+            Node::If(test, then) => {
+                out.byte(11);
+                out.usize(*test);
+                out.usize(*then);
+            }
+            Node::Else(left) => {
+                out.byte(12);
+                out.usize(*left);
+            }
+        });
+    }
+
+    /// Reads an expression [`Expr::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Tag`] for an unknown node or operator, [`Undecoded::Order`] for a node that
+    /// names a node at or after its own place, or that takes the node before it as its operand
+    /// and stands first, and [`Undecoded::Value`] for no node.
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        let mut at = 0;
+        let nodes = input.list(|input| {
+            let before = |place: usize| if place < at { Ok(place) } else { Err(Undecoded::Order) };
+            let operand = || if at > 0 { Ok(()) } else { Err(Undecoded::Order) };
+            let node = match input.byte()? {
+                0 => Node::Int(input.i64()?),
+                1 => Node::Text(input.boxed()?),
+                2 => Node::Field(input.u16()?),
+                3 => Node::Present(input.u16()?),
+                4 => Node::Scale(input.u16()?),
+                tag @ 5..=7 => {
+                    operand()?;
+                    let table = input.u16()?;
+                    match tag {
+                        5 => Node::Lookup(table),
+                        6 => Node::Listed(table),
+                        _ => Node::Key(table),
+                    }
+                }
+                8 => {
+                    operand()?;
+                    Node::Not
+                }
+                9 => {
+                    operand()?;
+                    Node::Negate
+                }
+                10 => {
+                    operand()?;
+                    let code = input.byte()?;
+                    let op = Op::ALL
+                        .get(usize::from(code))
+                        .copied()
+                        .ok_or(Undecoded::Tag { tag: code })?;
+                    Node::Binary(op, before(input.usize()?)?)
+                }
+                11 => {
+                    operand()?;
+                    let test = before(input.usize()?)?;
+                    Node::If(test, before(input.usize()?)?)
+                }
+                12 => {
+                    operand()?;
+                    Node::Else(before(input.usize()?)?)
+                }
+                tag => return Err(Undecoded::Tag { tag }),
+            };
+            at += 1;
+            Ok(node)
+        })?;
+        if nodes.is_empty() {
+            return Err(Undecoded::Value);
+        }
+        Ok(Self(nodes.into()))
+    }
+
     /// The expression `text` writes: `names` gives each field's slot and each table's number.
     pub(crate) fn parse<'t>(
         text: &'t str,

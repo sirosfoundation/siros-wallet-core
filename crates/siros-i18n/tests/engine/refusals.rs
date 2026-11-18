@@ -8,7 +8,7 @@ use siros_i18n::{Arg, Context, LoadError, LocaleTag, Message, Refusal, ResolveEr
 use crate::{Given, english};
 
 /// A context and a module of `body` in English.
-fn load(body: &str) -> Result<Context, LoadError> {
+fn load(body: &str) -> Result<Context<'static>, LoadError> {
     Context::new().module(&english(body))
 }
 
@@ -23,7 +23,7 @@ fn tag(text: &str) -> LocaleTag {
 #[test]
 fn each_load_rule_refuses_its_fixture() {
     let hello = || "hello".to_owned();
-    let cases: Vec<(Result<Context, LoadError>, LoadError)> = vec![
+    let cases: Vec<(Result<Context<'static>, LoadError>, LoadError)> = vec![
         (
             Context::new().module("@locale en\n---\n  stray\n"),
             syntax(3, SyntaxRule::Line),

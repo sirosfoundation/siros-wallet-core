@@ -20,6 +20,7 @@
 siros_explain::scope!("syntax");
 
 mod checked;
+pub mod code;
 mod expr;
 mod keyed;
 mod list;

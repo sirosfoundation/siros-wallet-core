@@ -11,9 +11,13 @@
 use std::borrow::Cow;
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+#[cfg(feature = "write")]
+use siros_syntax::code::Writer as Bytes;
+use siros_syntax::code::{Reader, Undecoded};
 
 use crate::args::Args;
-use crate::chain::{self, Call, Declared, Link, Operand, Opt, Root, Site, Value, fault};
+use crate::chain::{self, Call, Declared, Link, Operand, Opt, Refused, Root, Site, Value, fault};
+use crate::code::Decoding;
 use crate::context::Bidi;
 use crate::error::{Fault, Refusal, ResolveError};
 use crate::format::{Formatters, Function};
@@ -25,15 +29,14 @@ use crate::scope::{Object, Scope};
 use crate::text::{Style, Text, Writer};
 
 /// A message, compiled: its module's direction, its declared calls, the variables of those its
-/// options read, each after those its own value reads, the keys of the arguments it names, the
-/// formats it applies to the value it writes, and its body.
+/// options read, each after those its own value reads, the keys of the arguments it names, and
+/// its body.
 #[derive(Debug, Clone)]
 pub(crate) struct Compiled {
     direction: Direction,
     declared: Declared,
     read: Vec<Box<str>>,
     arguments: Box<[Box<str>]>,
-    applied: Box<[usize]>,
     body: Body,
 }
 
@@ -119,8 +122,9 @@ enum Bound<'a> {
 /// for, the declared calls, the variables of those options read, and the keys of the arguments
 /// the message names.
 struct Compiler<'c, 'a> {
-    formatters: &'c Formatters,
+    formatters: &'c Formatters<'c>,
     frame: Option<&'c Frame<'c>>,
+    #[cfg(feature = "write")]
     applied: Vec<usize>,
     bound: FxHashMap<&'a str, Bound<'a>>,
     declared: Declared,
@@ -136,12 +140,49 @@ struct Compiler<'c, 'a> {
 ///
 /// The [`Fault`] of a function no formatter defines, a call its function refuses, markup
 /// outside the styles or not nested, and, in a format's message, a variable outside its frame.
-pub(crate) fn compile<'a>(
+pub(crate) fn compile(
+    message: &Valid<'_, '_>,
+    direction: Direction,
+    formatters: &Formatters<'_>,
+) -> Result<Compiled, Fault> {
+    compiled(message, direction, formatters, None).map(|(compiled, _applied)| compiled)
+}
+
+/// Compiles a format's message of a module whose direction is `direction` over the format's
+/// `frame`, and gives the formats it applies to the value it writes: its calls of a format
+/// without an operand.
+///
+/// # Errors
+///
+/// As [`compile`].
+#[cfg(feature = "write")]
+pub(crate) fn compile_format(
+    message: &Valid<'_, '_>,
+    direction: Direction,
+    formatters: &Formatters<'_>,
+    frame: &Frame<'_>,
+) -> Result<(Compiled, Applied), Fault> {
+    compiled(message, direction, formatters, Some(frame))
+}
+
+/// The formats a format's message applies to the value it writes: what [`Format::load`]
+/// reads of them (feature `write`).
+///
+/// [`Format::load`]: crate::formats::Format
+#[cfg(feature = "write")]
+pub(crate) type Applied = Vec<usize>;
+
+/// Nothing, in a build that loads no format.
+#[cfg(not(feature = "write"))]
+pub(crate) type Applied = ();
+
+/// The message compiled, and the formats it applies.
+fn compiled<'a>(
     message: &Valid<'a, '_>,
     direction: Direction,
-    formatters: &Formatters,
+    formatters: &Formatters<'_>,
     frame: Option<&Frame<'_>>,
-) -> Result<Compiled, Fault> {
+) -> Result<(Compiled, Applied), Fault> {
     let declarations = message.declarations;
     let calls = declarations
         .iter()
@@ -153,6 +194,7 @@ pub(crate) fn compile<'a>(
     let mut compiler = Compiler {
         formatters,
         frame,
+        #[cfg(feature = "write")]
         applied: Vec::new(),
         bound: FxHashMap::with_capacity_and_hasher(declarations.len(), FxBuildHasher),
         declared: Declared::with_capacity(calls),
@@ -179,14 +221,17 @@ pub(crate) fn compile<'a>(
     {
         return Err(Fault::Variable(variable.to_string()));
     }
-    Ok(Compiled {
+    let compiled = Compiled {
         direction,
         declared: compiler.declared,
         read: compiler.read,
         arguments: compiler.arguments.into(),
-        applied: compiler.applied.into(),
         body,
-    })
+    };
+    #[cfg(feature = "write")]
+    return Ok((compiled, compiler.applied));
+    #[cfg(not(feature = "write"))]
+    Ok((compiled, ()))
 }
 
 impl<'c, 'a> Compiler<'c, 'a> {
@@ -225,6 +270,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                         operand: self.operand(expression),
                         call: self.call(function)?,
                     };
+                    #[cfg(feature = "write")]
                     self.applies(&link);
                     self.declared.declare(name, link);
                     (name, Bound::Variable(name))
@@ -237,6 +283,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
 
     /// Holds the format `link` applies to the value the message writes: a format's call
     /// without an operand.
+    #[cfg(feature = "write")]
     fn applies(&mut self, link: &Link) {
         if let (Operand::None, Function::Format(at)) = (&link.operand, link.call.function)
             && !self.applied.contains(&at)
@@ -278,8 +325,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let called = self
             .formatters
             .named(name)
+            .map_err(Fault::Catalog)?
             .ok_or_else(|| Fault::Function(name.to_owned()))?;
-        let refused = |refusal| Fault::Call(name.to_owned(), refusal);
+        let refused = |refused: Refused| match refused {
+            Refused::Refusal(refusal) => Fault::Call(name.to_owned(), refusal),
+            Refused::Catalog(cause) => Fault::Catalog(cause),
+        };
         let mut options = Vec::with_capacity(function.options.len());
         let mut dir = None;
         for option in &function.options {
@@ -292,7 +343,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                         .is_some_and(|text| chain::dir(text).is_none())
                     {
                         let option = chain::DIR.to_owned();
-                        return Err(refused(Refusal::Option { option }));
+                        return Err(refused(Refusal::Option { option }.into()));
                     }
                     dir = Some(value);
                 }
@@ -301,7 +352,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 "u:id" => {}
                 other if other.starts_with("u:") => {
                     let option = other.to_owned();
-                    return Err(refused(Refusal::Option { option }));
+                    return Err(refused(Refusal::Option { option }.into()));
                 }
                 other => {
                     self.checked(called, other, &option.value, &value)
@@ -329,10 +380,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
         option: &str,
         written: &ast::Operand<'_>,
         value: &Value,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), Refused> {
         let given = value.given();
-        let refused = || Refusal::Option {
-            option: option.to_owned(),
+        let refused = || -> Refused {
+            Refusal::Option {
+                option: option.to_owned(),
+            }
+            .into()
         };
         let (Some(frame), OptionValue::Variable(None)) = (self.frame, given) else {
             return self.formatters.option(called, option, given);
@@ -351,12 +405,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
                         .option(called, option, OptionValue::Literal(text))
                 })?;
                 if let Some(schema) = values.read()
-                    && !self.formatters.reads(called, option, schema)
+                    && !self.formatters.reads(called, option, schema)?
                 {
                     return Err(refused());
                 }
                 match &values.of {
-                    Some((function, of)) if *function == called && **of == *option => Ok(()),
+                    Some(of) if of.function == called && *of.option == *option => Ok(()),
                     Some(_) => Err(refused()),
                     None => Ok(()),
                 }
@@ -429,6 +483,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     operand: self.operand(expression),
                     call: self.call(function)?,
                 };
+                #[cfg(feature = "write")]
                 self.applies(&link);
                 Site::Call(link)
             }
@@ -483,7 +538,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                                 Ok(()) => Ok(Key::Literal(key.as_ref().into())),
                                 Err(refusal) => {
                                     let chain = self.declared.variable(&selector.variable);
-                                    Err(fault(&chain.outer, refusal))
+                                    Err(fault(&chain.outer, refusal.into()))
                                 }
                             }
                         }
@@ -577,7 +632,7 @@ impl Compiled {
         &self,
         id: &str,
         args: &Args<'_>,
-        formatters: &Formatters,
+        formatters: &Formatters<'_>,
         bidi: Bidi,
         object: Option<Object<'_>>,
     ) -> Result<Text, ResolveError> {
@@ -644,11 +699,6 @@ impl Compiled {
         Ok((text, direction, dir))
     }
 
-    /// The formats the message applies to the value it writes.
-    pub(crate) fn applied(&self) -> impl Iterator<Item = usize> {
-        self.applied.iter().copied()
-    }
-
     /// The keys of the arguments the message names: each `.input` declaration's, and each
     /// variable no declaration binds.
     pub(crate) fn arguments(&self) -> impl Iterator<Item = &str> {
@@ -675,5 +725,222 @@ impl Select {
                 crate::format::selected(&chain, scope).map_err(|failed| failed.error(id))
             })
             .collect()
+    }
+}
+
+/// The argument keys [`Compiled::encode_arguments`] wrote.
+///
+/// # Errors
+///
+/// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for a key given twice.
+pub(crate) fn decode_arguments(input: &mut Reader<'_>) -> Result<Box<[Box<str>]>, Undecoded> {
+    let arguments: Vec<Box<str>> = input.list(Reader::boxed)?;
+    if crate::seen::repeated(arguments.iter().map(|key| &**key)).is_some() {
+        return Err(Undecoded::Value);
+    }
+    Ok(arguments.into())
+}
+
+/// The style markup a pattern writes: `0` strong, `1` emphasis, `2` underline.
+#[cfg(feature = "write")]
+const fn style_code(style: Style) -> u8 {
+    match style {
+        Style::Strong => 0,
+        Style::Emphasis => 1,
+        Style::Underline => 2,
+    }
+}
+
+/// The style of a code [`style_code`] writes.
+const fn style_of(code: u8) -> Result<Style, Undecoded> {
+    match code {
+        0 => Ok(Style::Strong),
+        1 => Ok(Style::Emphasis),
+        2 => Ok(Style::Underline),
+        tag => Err(Undecoded::Tag { tag }),
+    }
+}
+
+/// Writes a pattern: each part a tag, `0` text, `1` placeholder, `2` open, `3` close, then its
+/// text, site or style.
+#[cfg(feature = "write")]
+fn encode_pattern(out: &mut Bytes, pattern: &Pattern) {
+    out.list(pattern, |out, part| match part {
+        Part::Text(text) => {
+            out.byte(0);
+            out.str(text);
+        }
+        Part::Placeholder(site) => {
+            out.byte(1);
+            site.encode(out);
+        }
+        Part::Open(style) => {
+            out.byte(2);
+            out.byte(style_code(*style));
+        }
+        Part::Close(style) => {
+            out.byte(3);
+            out.byte(style_code(*style));
+        }
+    });
+}
+
+/// Reads a pattern [`encode_pattern`] wrote.
+///
+/// # Errors
+///
+/// The [`Undecoded`] rule the bytes break, and [`Undecoded::Order`] for markup that opens a
+/// style open already, closes another than the last one open, or leaves one open.
+fn decode_pattern(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Pattern, Undecoded> {
+    let mut open: Vec<Style> = Vec::new();
+    let pattern = input.list(|input| {
+        Ok(match input.byte()? {
+            0 => Part::Text(input.boxed()?),
+            1 => Part::Placeholder(Site::decode(input, decoding)?),
+            2 => {
+                let style = style_of(input.byte()?)?;
+                if open.contains(&style) {
+                    return Err(Undecoded::Order);
+                }
+                open.push(style);
+                Part::Open(style)
+            }
+            3 => {
+                let style = style_of(input.byte()?)?;
+                if open.pop() != Some(style) {
+                    return Err(Undecoded::Order);
+                }
+                Part::Close(style)
+            }
+            tag => return Err(Undecoded::Tag { tag }),
+        })
+    })?;
+    if open.is_empty() {
+        Ok(pattern)
+    } else {
+        Err(Undecoded::Order)
+    }
+}
+
+impl Compiled {
+    /// Writes the message: its argument keys, then [`Compiled::encode_rest`].
+    #[cfg(feature = "write")]
+    pub(crate) fn encode(&self, out: &mut Bytes) {
+        self.encode_arguments(out);
+        self.encode_rest(out);
+    }
+
+    /// Writes the keys of the arguments it names.
+    #[cfg(feature = "write")]
+    pub(crate) fn encode_arguments(&self, out: &mut Bytes) {
+        out.list(&self.arguments, |out, key| out.str(key));
+    }
+
+    /// Writes all but its argument keys: its direction, declared calls, variables read and body,
+    /// a tag `0` pattern or `1` `.match`.
+    #[cfg(feature = "write")]
+    pub(crate) fn encode_rest(&self, out: &mut Bytes) {
+        crate::code::encode_direction(out, self.direction);
+        self.declared.encode(out);
+        out.list(&self.read, |out, name| out.str(name));
+        match &self.body {
+            Body::Pattern(pattern) => {
+                out.byte(0);
+                encode_pattern(out, pattern);
+            }
+            Body::Select(select) => {
+                out.byte(1);
+                out.list(&select.selectors, |out, selector| out.str(&selector.variable));
+                out.list(&select.variants, |out, variant| {
+                    out.list(&variant.keys, |out, key| match key {
+                        Key::Literal(key) => {
+                            out.byte(0);
+                            out.str(key);
+                        }
+                        Key::CatchAll => out.byte(1),
+                    });
+                    encode_pattern(out, &variant.pattern);
+                });
+                encode_pattern(out, &select.fallback);
+            }
+        }
+    }
+
+    /// Reads a message [`Compiled::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break.
+    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+        let arguments = decode_arguments(input)?;
+        Self::decode_rest(input, decoding, arguments)
+    }
+
+    /// Reads what [`Compiled::encode_rest`] wrote, of a message naming the arguments `arguments`.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break: [`Undecoded::Value`] for a variable read twice or
+    /// that no call declares, a selector of a variable no call declares and a variant with
+    /// another count of keys than selectors.
+    pub(crate) fn decode_rest(
+        input: &mut Reader<'_>,
+        decoding: &Decoding<'_>,
+        arguments: Box<[Box<str>]>,
+    ) -> Result<Self, Undecoded> {
+        let direction = crate::code::decode_direction(input)?;
+        let declared = Declared::decode(input, decoding)?;
+        let read: Vec<Box<str>> = input.list(Reader::boxed)?;
+        if read.iter().any(|name| declared.call(name).is_none())
+            || crate::seen::repeated(read.iter().map(|name| &**name)).is_some()
+        {
+            return Err(Undecoded::Value);
+        }
+        let body = match input.byte()? {
+            0 => Body::Pattern(decode_pattern(input, decoding)?),
+            1 => {
+                let selectors = input.list(|input| {
+                    let variable = input.boxed()?;
+                    let link = declared.call(&variable).ok_or(Undecoded::Value)?;
+                    Ok(Selector {
+                        selecting: link.call.function,
+                        variable,
+                    })
+                })?;
+                let variants = input.list(|input| {
+                    let keys = input.list(|input| match input.byte()? {
+                        0 => Ok(Key::Literal(input.boxed()?)),
+                        1 => Ok(Key::CatchAll),
+                        tag => Err(Undecoded::Tag { tag }),
+                    })?;
+                    if keys.len() != selectors.len() {
+                        return Err(Undecoded::Value);
+                    }
+                    Ok(Variant {
+                        keys,
+                        pattern: decode_pattern(input, decoding)?,
+                    })
+                })?;
+                Body::Select(Box::new(Select {
+                    selectors,
+                    variants,
+                    fallback: decode_pattern(input, decoding)?,
+                }))
+            }
+            tag => return Err(Undecoded::Tag { tag }),
+        };
+        Ok(Self {
+            direction,
+            declared,
+            read,
+            arguments,
+            body,
+        })
+    }
+
+    /// Whether it names no argument: its text is the same for every message of its id.
+    #[cfg(feature = "write")]
+    pub(crate) fn constant(&self) -> bool {
+        self.arguments.is_empty()
     }
 }

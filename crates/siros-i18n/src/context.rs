@@ -1,20 +1,28 @@
 //! A context: the modules of one locale, which resolve a message's id and arguments into text.
+//! Its wording comes from modules it loads, from a catalog it opens, or from a context it lies
+//! over; a resolution reads each the same way.
+
+use siros_syntax::code::{Reader, Undecoded};
+use siros_syntax::source::{Section, Setting};
 
 use crate::args::Args;
-use crate::compile;
+use crate::catalog::{self, Catalog, CatalogError, Entry, FormatTable, Functions, Header, Part, Window};
+use crate::compile::{self, Compiled};
 #[cfg(feature = "check")]
 use crate::error::CheckError;
 use crate::error::{Fault, LoadError, ResolveError};
-use crate::format::Formatters;
+use crate::format::{Coded, Formats, Formatters};
+#[cfg(feature = "write")]
 use crate::formats::{Format, section_rule};
-use crate::formatter::Formatter;
+#[cfg(feature = "write")]
+use crate::formatter::{Formatter, Load};
+use crate::formatter::Direction;
 use crate::locale::LocaleTag;
 use crate::message::Message;
 use crate::messages::{Messages, Prefix};
 use crate::mf2;
 use crate::resource;
 use crate::text::Text;
-use siros_syntax::source::Section;
 
 /// How a context isolates a placeholder's text from the text around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -28,11 +36,31 @@ pub enum Bidi {
     None,
 }
 
+impl Bidi {
+    /// The byte a catalog writes: `0` the default strategy, `1` none.
+    #[cfg(feature = "write")]
+    pub(crate) const fn code(self) -> u8 {
+        match self {
+            Self::Default => 0,
+            Self::None => 1,
+        }
+    }
+
+    /// The strategy of a code [`Bidi::code`] writes.
+    pub(crate) const fn of(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Default),
+            1 => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
 /// The formatters and the bidi strategy of a [`Context`] to build.
 #[derive(Debug, Clone, Default)]
 pub struct Builder {
     bidi: Bidi,
-    formatters: Formatters,
+    formatters: Formatters<'static>,
 }
 
 impl Builder {
@@ -42,11 +70,12 @@ impl Builder {
         Self { bidi, ..self }
     }
 
-    /// The builder with `formatter` after the formatters given before: a function name or a
-    /// type's default an earlier formatter defines stays the earlier one's.
+    /// The builder with `formatter` after the formatters given before (feature `write`): a
+    /// function name or a type's default an earlier formatter defines stays the earlier one's.
+    #[cfg(feature = "write")]
     #[must_use]
-    pub fn formatter(mut self, formatter: impl Formatter) -> Self {
-        self.formatters.push(Box::new(formatter));
+    pub fn formatter<F: Formatter + Load + Clone>(mut self, formatter: F) -> Self {
+        self.formatters.push(Coded::loading(formatter));
         self
     }
 
@@ -61,35 +90,81 @@ impl Builder {
 
     /// The context, without modules.
     #[must_use]
-    pub fn build(self) -> Context {
+    pub fn build(self) -> Context<'static> {
         Context {
             locale: None,
             bidi: self.bidi,
-            formatters: self.formatters,
+            formatters: Shared::Owned(self.formatters),
             messages: Messages::default(),
+            below: Below::None,
             #[cfg(feature = "check")]
-            unnormalized: Vec::new(),
+            worded: Vec::new(),
         }
     }
+}
+
+/// A context's formatters: its own, or those of the context it lies over.
+#[derive(Debug, Clone)]
+enum Shared<'a> {
+    Owned(Formatters<'a>),
+    Borrowed(&'a Formatters<'a>),
+}
+
+impl<'a> std::ops::Deref for Shared<'a> {
+    type Target = Formatters<'a>;
+
+    fn deref(&self) -> &Formatters<'a> {
+        match self {
+            Self::Owned(formatters) => formatters,
+            Self::Borrowed(formatters) => formatters,
+        }
+    }
+}
+
+/// The wording below a context's own modules: none, a context it lies over, or the catalogs it
+/// opened, the base first.
+#[derive(Debug, Clone)]
+enum Below<'a> {
+    None,
+    Over(&'a Context<'a>),
+    Catalogs(Vec<Catalog<'a>>),
+}
+
+/// A message a context words: compiled from a module, or in a catalog.
+enum Found<'c> {
+    Loaded(&'c Compiled),
+    Catalog(&'c Catalog<'c>, Entry),
 }
 
 /// The modules of one locale, each a W3C message resource of MF2 messages and of the settings
 /// of its formatters, which define the functions beyond `:string` and the one each argument type
 /// takes by default. [`Context::resolve`] resolves a [`Message`]'s id and arguments into a
 /// [`Text`].
-#[derive(Debug, Clone, Default)]
-pub struct Context {
+///
+/// A context loads modules ([`Context::module`]), opens a catalog that [`Context::compile`]
+/// wrote ([`Context::open`]), or lies over another context, whose wording and formatters it
+/// borrows ([`Context::over`]). A context that opened a catalog or lies over another loads
+/// messages alone; so does every context in a build without the feature `write`.
+#[derive(Debug, Clone)]
+pub struct Context<'a> {
     locale: Option<LocaleTag>,
     bidi: Bidi,
-    formatters: Formatters,
+    formatters: Shared<'a>,
     messages: Messages,
-    /// Each message, by its id, whose wording writes a name, an identifier, a key or a literal
-    /// outside NFC, and the first such text, in load order.
+    below: Below<'a>,
+    /// Each wording the modules loaded, by its message's id or its format's section, in load
+    /// order: what [`Context::check`] reads for NFC.
     #[cfg(feature = "check")]
-    unnormalized: Vec<(String, crate::mf2::nfc::Unnormalized)>,
+    worded: Vec<(String, String)>,
 }
 
-impl Context {
+impl Default for Context<'_> {
+    fn default() -> Self {
+        Builder::default().build()
+    }
+}
+
+impl<'a> Context<'a> {
     /// A context without modules or formatters, which isolates placeholders by MF2's Default
     /// Bidi Strategy: every argument takes `:string`.
     #[must_use]
@@ -103,8 +178,125 @@ impl Context {
         Builder::default()
     }
 
+    /// A context over `base`: its locale, its bidi strategy, its formatters and its wording,
+    /// borrowed, and no module of its own. Its modules hold messages alone.
+    #[must_use]
+    pub fn over(base: &'a Self) -> Self {
+        Self {
+            locale: base.locale.clone(),
+            bidi: base.bidi,
+            formatters: Shared::Borrowed(&base.formatters),
+            messages: Messages::default(),
+            below: Below::Over(base),
+            #[cfg(feature = "check")]
+            worded: Vec::new(),
+        }
+    }
+
+    /// The context a base catalog and its layers hold, over `functions`, the formatters the
+    /// wallet's builder gave in its order: the locale, the bidi strategy, each formatter's state
+    /// and the schemas read from the base's head, the rest read as resolutions need it. A layer
+    /// holds messages compiled over the base: the wording of a module loaded over the base's
+    /// context. A catalog's ids are its own: the writer refuses an id two of them word.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of the first rule a catalog's header or head breaks, the base's
+    /// first, or of a read that fails.
+    pub fn open(
+        base: Window<'a>,
+        layers: &[Window<'a>],
+        functions: Functions,
+    ) -> Result<Self, CatalogError> {
+        let header = Header::read(&base)?;
+        let head = header.head(&base)?;
+        let Some((&catalog::BASE, head)) = head.split_first() else {
+            return Err(CatalogError::Kind { expected: "base" });
+        };
+        let given = functions.into_vec();
+        let (locale, bidi, coded, schemas) = catalog::decoded(head, Part::Head, |input| {
+            let locale = input.option(Reader::boxed)?;
+            let bidi = Bidi::of(input.byte()?).ok_or(Undecoded::Value)?;
+            let states = input.list(|input| {
+                Ok((input.list(Reader::boxed)?, input.bytes()?.to_vec()))
+            })?;
+            let schemas = siros_syntax::Schemas::decode(input)?;
+            Ok((locale, bidi, states, schemas))
+        })?;
+        let locale = locale
+            .map(|tag| LocaleTag::parse(&tag).map_err(|_| CatalogError::Locale))
+            .transpose()?;
+        if coded.len() != given.len() {
+            return Err(CatalogError::Formatters {
+                catalog: coded.len(),
+                given: given.len(),
+            });
+        }
+        let mut restored = Vec::with_capacity(coded.len());
+        for (at, ((sections, state), formatter)) in coded.into_iter().zip(given).enumerate() {
+            if let Some(section) = sections.iter().find(|section| !formatter.reads(section)) {
+                return Err(CatalogError::Section {
+                    formatter: at,
+                    section: section.to_string(),
+                });
+            }
+            let coded = Coded::restored(formatter, &state).map_err(|rule| {
+                CatalogError::Undecoded {
+                    part: Part::Head,
+                    rule,
+                }
+            })?;
+            restored.push(coded);
+        }
+        let formats = Formats::Compiled(FormatTable::new(base, &header));
+        let formatters = Formatters::new(restored, schemas, formats);
+        let mut catalogs = vec![Catalog::new(base, &header)];
+        for layer in layers {
+            catalogs.push(Self::layer(*layer, locale.as_ref(), &formatters)?);
+        }
+        Ok(Self {
+            locale,
+            bidi,
+            formatters: Shared::Owned(formatters),
+            messages: Messages::default(),
+            below: Below::Catalogs(catalogs),
+            #[cfg(feature = "check")]
+            worded: Vec::new(),
+        })
+    }
+
+    /// The messages of the layer `window` holds, over a base of `locale` and `formatters`.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Kind`] for a base catalog, [`CatalogError::Layer`] for a layer compiled
+    /// over another base, and the rule its header or head breaks.
+    fn layer(
+        window: Window<'a>,
+        locale: Option<&LocaleTag>,
+        formatters: &Formatters<'_>,
+    ) -> Result<Catalog<'a>, CatalogError> {
+        let header = Header::read(&window)?;
+        let head = header.head(&window)?;
+        let Some((&catalog::LAYER, head)) = head.split_first() else {
+            return Err(CatalogError::Kind { expected: "layer" });
+        };
+        let (tag, coded, formats) = catalog::decoded(head, Part::Head, |input| {
+            Ok((input.option(Reader::boxed)?, input.usize()?, input.usize()?))
+        })?;
+        let same = tag.as_deref() == locale.map(LocaleTag::as_str)
+            && coded == formatters.coded().len()
+            && formats == formatters.count()
+            && !header.formats();
+        if !same {
+            return Err(CatalogError::Layer);
+        }
+        Ok(Catalog::new(window, &header))
+    }
+
     /// The context with the resource `source` loaded whole: its `@locale`, which the first
-    /// module sets and every later one repeats, its `@dir`, the sections its formatters read,
+    /// module sets and every later one repeats, and which a module over a base or a catalog
+    /// repeats from the base, its `@dir`, the sections its formatters read,
     /// and its messages, each id its section's prefix, a dot and the entry's key. A section a
     /// formatter reads gives it its settings before the module's messages compile, so a message
     /// calls the functions of the sections loaded before it or in its own module.
@@ -112,12 +304,14 @@ impl Context {
     /// # Errors
     ///
     /// The [`LoadError`] of the first rule the module breaks: its syntax and MF2's, its
-    /// locale, an id the context holds, a section its formatter refuses, a function no
-    /// formatter defines, or a call its function refuses.
+    /// locale, an id the context holds, a section its formatter refuses, a section that
+    /// configures a context that takes messages alone, a function no formatter defines, or a
+    /// call its function refuses.
     pub fn module(mut self, source: &str) -> Result<Self, LoadError> {
         let resource = resource::parse(source)?;
+        let owns = matches!(self.below, Below::None);
         match (&resource.locale, &self.locale) {
-            (Some(locale), None) => self.locale = Some(locale.clone()),
+            (Some(locale), None) if owns => self.locale = Some(locale.clone()),
             (Some(locale), Some(context)) if locale == context => {}
             (locale, context) => {
                 return Err(LoadError::Locale {
@@ -132,31 +326,7 @@ impl Context {
                 messages.push(Section { name, settings });
                 continue;
             };
-            let refused = |rule| LoadError::Format {
-                section: name.to_string(),
-                rule,
-            };
-            if name == "tables" || name.starts_with("schemas.") {
-                self.formatters
-                    .schemas
-                    .section(&name, settings)
-                    .map_err(|error| refused(section_rule(&name, error)))?;
-                continue;
-            }
-            if let Some(format) = name.strip_prefix("formats.") {
-                let format = Format::load(format, &settings, resource.direction, &self.formatters)?;
-                #[cfg(feature = "check")]
-                if let Some(unnormalized) = format.unnormalized.clone() {
-                    self.unnormalized.push((name.to_string(), unnormalized));
-                }
-                self.formatters.define(format);
-                continue;
-            }
-            let read = self
-                .formatters
-                .load(&name, &settings, resource.direction)
-                .map_err(refused)?;
-            if !read {
+            if let Some(settings) = self.configures(&name, settings, resource.direction)? {
                 messages.push(Section {
                     name: Some(name),
                     settings,
@@ -173,31 +343,170 @@ impl Context {
                     Some(name) => format!("{name}.{}", entry.key),
                     None => entry.key.to_string(),
                 };
+                let below = self
+                    .below_words(&id())
+                    .map_err(|cause| LoadError::Catalog { cause })?;
                 let slot = self.messages.slot(prefix, &entry.key);
-                if slot.is_some() {
+                if below || slot.is_some() {
                     return Err(LoadError::Repeated { id: id() });
                 }
                 let at = |fault: Fault| fault.at(&id(), entry.line);
                 let parsed = mf2::parse::parse(&entry.text).map_err(at)?;
-                #[cfg(feature = "check")]
-                if let Some(unnormalized) = parsed.unnormalized.clone() {
-                    self.unnormalized.push((id(), unnormalized));
-                }
                 let message = mf2::valid::Valid::of(&parsed)
                     .and_then(|valid| {
-                        compile::compile(&valid, resource.direction, &self.formatters, None)
+                        compile::compile(&valid, resource.direction, &self.formatters)
                     })
                     .map_err(at)?;
                 *slot = Some(Box::new(message));
+                #[cfg(feature = "check")]
+                self.worded.push((id(), entry.text.to_string()));
             }
         }
         Ok(self)
+    }
+
+    /// Loads the section `name`, when it configures the context: its tables, its schemas, a
+    /// format, or a formatter's settings; its `settings` back for a section of messages.
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::Configured`] for a context that takes messages alone, and the rule the
+    /// section breaks.
+    fn configures<'s>(
+        &mut self,
+        name: &str,
+        settings: Vec<Setting<'s>>,
+        direction: Direction,
+    ) -> Result<Option<Vec<Setting<'s>>>, LoadError> {
+        let configuring = name == "tables"
+            || name.starts_with("schemas.")
+            || name.starts_with("formats.")
+            || self.formatters.reads_section(name);
+        if !configuring {
+            return Ok(Some(settings));
+        }
+        self.configure(name, settings, direction)?;
+        Ok(None)
+    }
+
+    /// Loads the section `name`, which configures the context.
+    ///
+    /// # Errors
+    ///
+    /// As [`Context::configures`].
+    #[cfg(feature = "write")]
+    fn configure(
+        &mut self,
+        name: &str,
+        settings: Vec<Setting<'_>>,
+        direction: Direction,
+    ) -> Result<(), LoadError> {
+        let configured = || LoadError::Configured {
+            section: name.to_owned(),
+        };
+        let Shared::Owned(formatters) = &mut self.formatters else {
+            return Err(configured());
+        };
+        if formatters.loaded().is_none() {
+            return Err(configured());
+        }
+        if name == "tables" || name.starts_with("schemas.") {
+            return formatters
+                .schemas
+                .section(name, settings)
+                .map_err(|error| LoadError::Format {
+                    section: name.to_owned(),
+                    rule: section_rule(name, error),
+                });
+        }
+        if let Some(format) = name.strip_prefix("formats.") {
+            let format = Format::load(format, &settings, direction, formatters)?;
+            #[cfg(feature = "check")]
+            if let Some(message) = settings.iter().find(|setting| *setting.key == *"message") {
+                self.worded.push((name.to_owned(), message.text.to_string()));
+            }
+            formatters.loaded().ok_or_else(configured)?.push(format);
+            return Ok(());
+        }
+        match formatters.load(name, &settings, direction)? {
+            Some(true) => Ok(()),
+            Some(false) | None => Err(configured()),
+        }
+    }
+
+    /// Refuses the section `name`, which configures the context: a build without the feature
+    /// `write` loads messages alone.
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::Configured`].
+    #[cfg(not(feature = "write"))]
+    fn configure(
+        &mut self,
+        name: &str,
+        #[expect(unused_variables, reason = "a build without `write` reads no setting")]
+        settings: Vec<Setting<'_>>,
+        #[expect(unused_variables, reason = "a build without `write` reads no setting")]
+        direction: Direction,
+    ) -> Result<(), LoadError> {
+        Err(LoadError::Configured {
+            section: name.to_owned(),
+        })
+    }
+
+    /// Whether the wording below the context's own modules words `id`.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a catalog the search reads.
+    fn below_words(&self, id: &str) -> Result<bool, CatalogError> {
+        match &self.below {
+            Below::None => Ok(false),
+            Below::Over(base) => base.find(id).map(|found| found.is_some()),
+            Below::Catalogs(catalogs) => {
+                for catalog in catalogs {
+                    if catalog.message(id)?.is_some() {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// The message of `id`: the context's own, else the wording's below it.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a catalog the search reads.
+    fn find(&self, id: &str) -> Result<Option<Found<'_>>, CatalogError> {
+        if let Some(compiled) = self.messages.find(id) {
+            return Ok(Some(Found::Loaded(compiled)));
+        }
+        match &self.below {
+            Below::None => Ok(None),
+            Below::Over(base) => base.find(id),
+            Below::Catalogs(catalogs) => {
+                for catalog in catalogs {
+                    if let Some(entry) = catalog.message(id)? {
+                        return Ok(Some(Found::Catalog(catalog, entry)));
+                    }
+                }
+                Ok(None)
+            }
+        }
     }
 
     /// The first module's `@locale`; `None` before the first module.
     #[must_use]
     pub fn locale(&self) -> Option<&LocaleTag> {
         self.locale.as_ref()
+    }
+
+    /// The bidi strategy.
+    #[must_use]
+    pub const fn bidi(&self) -> Bidi {
+        self.bidi
     }
 
     /// The kinds of values the context formats: its builder's schemas and those its modules
@@ -211,30 +520,78 @@ impl Context {
     /// The message's id worded by the context's modules, over the arguments the wording names,
     /// each asked for by its key as the wording spells it. A call formats its argument by the
     /// function it names; a placeholder, a declaration or a selector that names none, by the
-    /// default function of the argument's type, `:string` where no formatter gives one.
+    /// default function of the argument's type, `:string` where no formatter gives one. A
+    /// catalog's text held for the message's arguments is the text.
     ///
     /// # Errors
     ///
     /// [`ResolveError`] for an id no module words, an argument whose `Display` fails, an
     /// argument the wording reads and the message lacks, a function that takes no value of the
-    /// argument's type, a selector or a key its type's default refuses, and a value or an option
-    /// text a function refuses.
+    /// argument's type, a selector or a key its type's default refuses, a value or an option
+    /// text a function refuses, and a catalog that breaks a rule of its format.
     pub fn resolve(&self, message: &dyn Message) -> Result<Text, ResolveError> {
         let id = message.id();
+        let catalog = |cause| ResolveError::Catalog {
+            id: id.to_owned(),
+            cause,
+        };
         let unknown = || ResolveError::Unknown { id: id.to_owned() };
-        let worded = self.messages.find(id).ok_or_else(unknown)?;
-        let args = Args::of(message, worded.arguments()).map_err(|key| ResolveError::Argument {
+        let argument = |key: &str| ResolveError::Argument {
             id: id.to_owned(),
             key: key.to_owned(),
-        })?;
-        worded.resolve(id, &args, &self.formatters, self.bidi, None)
+        };
+        match self.find(id).map_err(catalog)?.ok_or_else(unknown)? {
+            Found::Loaded(worded) => {
+                let args = Args::of(message, worded.arguments()).map_err(argument)?;
+                worded.resolve(id, &args, &self.formatters, self.bidi, None)
+            }
+            Found::Catalog(found, entry) => {
+                let head = found.head(entry).map_err(catalog)?;
+                let keys = head.arguments.iter().map(|key| &**key);
+                let args = Args::of(message, keys.clone()).map_err(argument)?;
+                if head.held
+                    && let Some(text) = found.held(&args.key(id, keys)).map_err(catalog)?
+                {
+                    return Ok(text);
+                }
+                let worded = found
+                    .body(entry, head.arguments.clone(), &self.formatters)
+                    .map_err(catalog)?;
+                worded.resolve(id, &args, &self.formatters, self.bidi, None)
+            }
+        }
+    }
+
+    /// The context's own messages, each with its id: what a catalog it compiles holds.
+    #[cfg(feature = "write")]
+    pub(crate) fn own(&self) -> Vec<(String, &Compiled)> {
+        self.messages.entries()
+    }
+
+    /// The formatters, and whether the context lies over a context its modules loaded: the
+    /// catalog it compiles is a layer then.
+    #[cfg(feature = "write")]
+    pub(crate) fn compiling(&self) -> Option<(&Formatters<'a>, bool)> {
+        match (&self.formatters, &self.below) {
+            (Shared::Owned(formatters), Below::None) => {
+                formatters.formats().map(|_| (formatters, false))
+            }
+            (Shared::Borrowed(formatters), Below::Over(base))
+                if matches!(base.below, Below::None) =>
+            {
+                formatters.formats().map(|_| (*formatters, true))
+            }
+            _ => None,
+        }
     }
 
     /// The wallet's completeness test: every error and statement the binary links has a wording
     /// that names only its arguments, in its `.input` declarations and in each variable no
     /// declaration binds; and every wording and format writes its variable names, identifiers,
     /// variant keys and literals in NFC, which MF2 compares them in. It reads the rows the derives register
-    /// under `check` (siros-explain's for errors, this crate's for statements).
+    /// under `check` (siros-explain's for errors, this crate's for statements), and the wordings
+    /// the context's modules and those of the context it lies over loaded: a catalog's were
+    /// checked where they loaded.
     ///
     /// # Errors
     ///
@@ -246,18 +603,7 @@ impl Context {
     /// lacks, each over the rows in the order of their ids.
     #[cfg(feature = "check")]
     pub fn check(&self) -> Result<(), CheckError> {
-        use crate::mf2::nfc::Unnormalized;
-        match self.unnormalized.first().cloned() {
-            None => {}
-            Some((id, Unnormalized::Name(name))) => return Err(CheckError::Name { id, name }),
-            Some((id, Unnormalized::Identifier(identifier))) => {
-                return Err(CheckError::Identifier { id, identifier });
-            }
-            Some((id, Unnormalized::Key(key))) => return Err(CheckError::Key { id, key }),
-            Some((id, Unnormalized::Literal(literal))) => {
-                return Err(CheckError::Literal { id, literal });
-            }
-        }
+        self.normalized()?;
         let mut rows: Vec<(&'static str, &'static [&'static str])> = siros_explain::check::rows()
             .map(|row| (row.id, row.keys))
             .chain(crate::check::rows().map(|row| (row.id, row.keys)))
@@ -270,19 +616,57 @@ impl Context {
         if let Some(id) = repeated {
             return Err(CheckError::Repeated { id: id.to_owned() });
         }
+        let catalog = |cause| CheckError::Catalog { cause };
         let mut worded = Vec::with_capacity(rows.len());
         for (id, keys) in &rows {
-            let found = self.messages.find(id).ok_or_else(|| CheckError::Unworded {
-                id: (*id).to_owned(),
-            })?;
-            worded.push((id, keys, found));
+            let found = self
+                .find(id)
+                .map_err(catalog)?
+                .ok_or_else(|| CheckError::Unworded {
+                    id: (*id).to_owned(),
+                })?;
+            let arguments: Vec<Box<str>> = match found {
+                Found::Loaded(compiled) => compiled.arguments().map(Box::from).collect(),
+                Found::Catalog(found, entry) => {
+                    found.head(entry).map_err(catalog)?.arguments.into_vec()
+                }
+            };
+            worded.push((id, keys, arguments));
         }
-        for (id, keys, found) in worded {
-            if let Some(key) = found.arguments().find(|key| !keys.iter().any(|k| k == key)) {
+        for (id, keys, arguments) in worded {
+            if let Some(key) = arguments.iter().find(|key| !keys.contains(&&***key)) {
                 return Err(CheckError::Unknown {
                     id: (*id).to_owned(),
-                    key: key.to_owned(),
+                    key: key.to_string(),
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses the first wording, in load order, that writes a name, an identifier, a key or a
+    /// literal outside NFC: those of the context it lies over first.
+    #[cfg(feature = "check")]
+    fn normalized(&self) -> Result<(), CheckError> {
+        use crate::mf2::nfc::Unnormalized;
+        if let Below::Over(base) = &self.below {
+            base.normalized()?;
+        }
+        for (id, text) in &self.worded {
+            let id = id.clone();
+            let found = mf2::parse::unnormalized(text).map_err(|_| CheckError::Syntax {
+                id: id.clone(),
+            })?;
+            match found {
+                None => {}
+                Some(Unnormalized::Name(name)) => return Err(CheckError::Name { id, name }),
+                Some(Unnormalized::Identifier(identifier)) => {
+                    return Err(CheckError::Identifier { id, identifier });
+                }
+                Some(Unnormalized::Key(key)) => return Err(CheckError::Key { id, key }),
+                Some(Unnormalized::Literal(literal)) => {
+                    return Err(CheckError::Literal { id, literal });
+                }
             }
         }
         Ok(())

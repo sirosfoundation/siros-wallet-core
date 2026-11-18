@@ -3402,6 +3402,7 @@ dependencies = [
  "icu_time",
  "serde_json",
  "siros-i18n",
+ "siros-i18n-formats",
  "siros-syntax",
  "writeable",
 ]

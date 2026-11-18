@@ -21,7 +21,7 @@ pub(crate) struct Object<'m> {
 /// variable an option reads.
 pub(crate) struct Scope<'m> {
     args: &'m Args<'m>,
-    pub(crate) formatters: &'m Formatters,
+    pub(crate) formatters: &'m Formatters<'m>,
     pub(crate) declared: &'m Declared,
     pub(crate) object: Option<Object<'m>>,
     values: FxHashMap<&'m str, Result<Cow<'m, str>, Failure>>,
@@ -32,7 +32,7 @@ impl<'m> Scope<'m> {
     /// context whose formatters are `formatters`: a format's message writing `object`.
     pub(crate) fn new(
         args: &'m Args<'m>,
-        formatters: &'m Formatters,
+        formatters: &'m Formatters<'m>,
         declared: &'m Declared,
         object: Option<Object<'m>>,
     ) -> Self {
@@ -63,7 +63,11 @@ impl<'m> Scope<'m> {
         let Some((key, true)) = chain.argument() else {
             return Ok(chain);
         };
-        Ok(chain.written(self.formatters.default_for(self.operand(key)?)))
+        let call = self
+            .formatters
+            .default_for(self.operand(key)?)
+            .map_err(Failure::Catalog)?;
+        Ok(chain.written(call))
     }
 
     /// The text of the argument `key`.

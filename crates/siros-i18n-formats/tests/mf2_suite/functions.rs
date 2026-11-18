@@ -2,7 +2,8 @@
 //! defines for its cases.
 
 use siros_i18n::{
-    Direction, Formatter, FunctionId, Operand, OptionValue, Refusal, Resolved, Selection, Setting,
+    Direction, Formatter, FunctionId, Load, Operand, OptionValue, Refusal, Resolved, Selection,
+    Setting, Undecoded,
 };
 use siros_syntax::Field;
 
@@ -118,11 +119,7 @@ fn number_literal(text: &str) -> bool {
     }
 }
 
-impl Formatter for TestFunctions {
-    fn reads(&self, _section: &str) -> bool {
-        false
-    }
-
+impl Load for TestFunctions {
     fn load(
         &mut self,
         _: &str,
@@ -130,6 +127,24 @@ impl Formatter for TestFunctions {
         _: Direction,
     ) -> Result<(), siros_i18n::FormatRule> {
         Ok(())
+    }
+
+    fn state(&self) -> Vec<u8> {
+        Vec::new()
+    }
+}
+
+impl Formatter for TestFunctions {
+    fn reads(&self, _section: &str) -> bool {
+        false
+    }
+
+    fn restore(&mut self, state: &[u8]) -> Result<(), Undecoded> {
+        if state.is_empty() {
+            Ok(())
+        } else {
+            Err(Undecoded::Trailing)
+        }
     }
 
     fn function(&self, name: &str) -> Option<FunctionId> {

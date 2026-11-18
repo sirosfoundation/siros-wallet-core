@@ -17,12 +17,34 @@ use crate::error::Fault;
 ///
 /// [`Fault::Syntax`] where the message leaves MF2's grammar.
 pub(crate) fn parse(source: &str) -> Result<Message<'_>, Fault> {
-    let mut parser = Parser {
+    parsed(source, Parser {
         source,
         rest: source,
         #[cfg(feature = "check")]
+        noting: false,
+        #[cfg(feature = "check")]
+        unnormalized: None,
+    })
+}
+
+/// The first name, identifier, key or literal the message `source` writes outside NFC.
+///
+/// # Errors
+///
+/// As [`parse`].
+#[cfg(feature = "check")]
+pub(crate) fn unnormalized(source: &str) -> Result<Option<Unnormalized>, Fault> {
+    let parser = Parser {
+        source,
+        rest: source,
+        noting: true,
         unnormalized: None,
     };
+    parsed(source, parser).map(|message| message.unnormalized)
+}
+
+/// The message `parser` parses from the start of `source`.
+fn parsed<'s>(source: &'s str, mut parser: Parser<'s>) -> Result<Message<'s>, Fault> {
     parser.o();
     let (declarations, body) = if parser.rest.starts_with('.') || parser.rest.starts_with("{{") {
         parser.complex()?
@@ -42,11 +64,13 @@ pub(crate) fn parse(source: &str) -> Result<Message<'_>, Fault> {
     }
 }
 
-/// A parser of `source`; `rest` is the suffix of `source` it has yet to read. Under `check` it
-/// holds the first name, identifier, key or literal it read outside NFC.
+/// A parser of `source`; `rest` is the suffix of `source` it has yet to read. Under `check`, when
+/// `noting`, it holds the first name, identifier, key or literal it read outside NFC.
 struct Parser<'s> {
     source: &'s str,
     rest: &'s str,
+    #[cfg(feature = "check")]
+    noting: bool,
     #[cfg(feature = "check")]
     unnormalized: Option<Unnormalized>,
 }
@@ -141,7 +165,7 @@ impl<'s> Parser<'s> {
     /// Holds `text`, which `kind` names, when it is the first text read outside NFC.
     #[cfg(feature = "check")]
     fn note(&mut self, kind: fn(String) -> Unnormalized, text: &str) {
-        if self.unnormalized.is_none() && !nfc::normal(text) {
+        if self.noting && self.unnormalized.is_none() && !nfc::normal(text) {
             self.unnormalized = Some(kind(text.to_owned()));
         }
     }

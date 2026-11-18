@@ -13,15 +13,20 @@ use std::any::Any;
 use std::borrow::Cow;
 use std::fmt;
 
+use siros_syntax::code::Undecoded;
 use siros_syntax::{Field, Schemas, Value};
 
 use crate::args::Operand as Given;
-use crate::chain::{Call, Chain, Failed, Failure, Root};
+use crate::catalog::{CatalogError, FormatTable};
+use crate::chain::{Call, Chain, Failed, Failure, Refused, Root};
+use crate::code::Decoding;
+#[cfg(feature = "write")]
+use crate::error::LoadError;
 use crate::error::Refusal;
 use crate::formats::{Format, Frame, Written};
-use crate::formatter::{
-    Direction, Formatter, FunctionId, Operand, OptionValue, Selection, Setting,
-};
+#[cfg(feature = "write")]
+use crate::formatter::{Load, Setting};
+use crate::formatter::{Direction, Formatter, FunctionId, Operand, OptionValue, Selection};
 use crate::scope::Scope;
 
 /// A function of a context: `:string`, a format of its modules, or one a formatter defines.
@@ -35,105 +40,294 @@ pub(crate) enum Function {
 /// The name of `:string`.
 pub(crate) const STRING: &str = "string";
 
-/// A context's functions beyond `:string`: its schemas and the formats over their values, in
-/// the order its modules define them, and its formatters, in the order its builder gives them.
-#[derive(Clone, Default)]
-pub(crate) struct Formatters {
-    coded: Vec<Box<dyn Formatter>>,
-    pub(crate) schemas: Schemas,
-    formats: Vec<Format>,
+/// A formatter of a context: the formatter, its state restored from its sections' loads, and,
+/// in the wallet's context, the half that loads them.
+#[derive(Clone)]
+pub(crate) struct Coded {
+    formatter: Box<dyn Formatter>,
+    #[cfg(feature = "write")]
+    loader: Option<Loader>,
 }
 
-impl fmt::Debug for Formatters {
+/// The half of a wallet's formatter that loads its sections, and the sections it loaded, in
+/// load order.
+#[cfg(feature = "write")]
+#[derive(Clone)]
+struct Loader {
+    load: Box<dyn Load>,
+    sections: Vec<Box<str>>,
+}
+
+impl Coded {
+    /// `formatter` with the state `state` its loads of `sections` gave.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the state breaks.
+    pub(crate) fn restored(mut formatter: Box<dyn Formatter>, state: &[u8]) -> Result<Self, Undecoded> {
+        formatter.restore(state)?;
+        Ok(Self {
+            formatter,
+            #[cfg(feature = "write")]
+            loader: None,
+        })
+    }
+
+    /// `formatter` before any section loads, which loads sections.
+    #[cfg(feature = "write")]
+    pub(crate) fn loading<F: Formatter + Load + Clone>(formatter: F) -> Self {
+        Self {
+            formatter: Box::new(formatter.clone()),
+            loader: Some(Loader {
+                load: Box::new(formatter),
+                sections: Vec::new(),
+            }),
+        }
+    }
+
+    /// The formatter.
+    pub(crate) fn formatter(&self) -> &dyn Formatter {
+        &*self.formatter
+    }
+
+    /// The sections its state comes from, in load order, and the state's bytes; `None` for a
+    /// formatter restored from a catalog.
+    #[cfg(feature = "write")]
+    pub(crate) fn state(&self) -> Option<(&[Box<str>], Vec<u8>)> {
+        self.loader
+            .as_ref()
+            .map(|loader| (&*loader.sections, loader.load.state()))
+    }
+}
+
+/// The formats of a context, in the order its modules define them: loaded from its modules, or
+/// read on demand from the catalog it opened.
+#[derive(Debug, Clone)]
+pub(crate) enum Formats<'a> {
+    Loaded(Vec<Format>),
+    Compiled(FormatTable<'a>),
+}
+
+/// A context's functions beyond `:string`: its schemas and the formats over their values, in
+/// the order its modules define them, and its formatters, in the order its builder gives them.
+#[derive(Clone)]
+pub(crate) struct Formatters<'a> {
+    coded: Vec<Coded>,
+    pub(crate) schemas: Schemas,
+    formats: Formats<'a>,
+}
+
+impl Default for Formatters<'_> {
+    fn default() -> Self {
+        Self {
+            coded: Vec::new(),
+            schemas: Schemas::default(),
+            formats: Formats::Loaded(Vec::new()),
+        }
+    }
+}
+
+impl fmt::Debug for Formatters<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "Formatters({} formats, {} coded)",
-            self.formats.len(),
+            self.count(),
             self.coded.len()
         )
     }
 }
 
-impl Formatters {
-    /// Adds `formatter` after the others.
-    pub(crate) fn push(&mut self, formatter: Box<dyn Formatter>) {
-        self.coded.push(formatter);
+impl<'a> Formatters<'a> {
+    /// The formatters `coded`, the schemas `schemas` and the formats `formats`.
+    pub(crate) const fn new(coded: Vec<Coded>, schemas: Schemas, formats: Formats<'a>) -> Self {
+        Self {
+            coded,
+            schemas,
+            formats,
+        }
     }
 
-    /// Adds `format` after the others.
-    pub(crate) fn define(&mut self, format: Format) {
-        self.formats.push(format);
+    /// Adds `coded` after the others.
+    #[cfg(feature = "write")]
+    pub(crate) fn push(&mut self, coded: Coded) {
+        self.coded.push(coded);
     }
 
-    /// The format a function names.
-    pub(crate) fn format(&self, at: usize) -> Option<&Format> {
-        self.formats.get(at)
+    /// The formatters, in order.
+    pub(crate) fn coded(&self) -> &[Coded] {
+        &self.coded
     }
 
-    /// The format that is the default of the schema `of`.
-    pub(crate) fn default_of(&self, of: &str) -> Option<(usize, &Format)> {
-        self.formats
-            .iter()
-            .enumerate()
-            .find(|(_, format)| format.defaults.iter().any(|schema| **schema == *of))
+    /// The formats a module adds to; `None` for those of a catalog.
+    #[cfg(feature = "write")]
+    pub(crate) const fn loaded(&mut self) -> Option<&mut Vec<Format>> {
+        match &mut self.formats {
+            Formats::Loaded(formats) => Some(formats),
+            Formats::Compiled(_) => None,
+        }
     }
 
-    /// Loads `settings` into the formatter that reads `section`; `false` for a section no
-    /// formatter reads.
+    /// The formats, loaded; `None` for those of a catalog.
+    #[cfg(feature = "write")]
+    pub(crate) fn formats(&self) -> Option<&[Format]> {
+        match &self.formats {
+            Formats::Loaded(formats) => Some(formats),
+            Formats::Compiled(_) => None,
+        }
+    }
+
+    /// The count of formats.
+    pub(crate) fn count(&self) -> usize {
+        match &self.formats {
+            Formats::Loaded(formats) => formats.len(),
+            Formats::Compiled(table) => table.count(),
+        }
+    }
+
+    /// What a call decoded from a catalog may name: these formatters, and the formats numbered
+    /// below `formats`.
+    pub(crate) fn decoding(&self, formats: usize) -> Decoding<'_> {
+        Decoding {
+            coded: &self.coded,
+            formats,
+        }
+    }
+
+    /// The format numbered `at`; `None` past the formats.
     ///
     /// # Errors
     ///
-    /// The formatter's [`FormatRule`](crate::FormatRule).
+    /// The [`CatalogError`] of a catalog's format that breaks a rule of its format.
+    pub(crate) fn format(&self, at: usize) -> Result<Option<Cow<'_, Format>>, CatalogError> {
+        match &self.formats {
+            Formats::Loaded(formats) => Ok(formats.get(at).map(Cow::Borrowed)),
+            Formats::Compiled(table) => table.format(at, self).map(|format| format.map(Cow::Owned)),
+        }
+    }
+
+    /// The number of the format that is the default of the schema `of`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Formatters::format`].
+    pub(crate) fn default_of(&self, of: &str) -> Result<Option<usize>, CatalogError> {
+        match &self.formats {
+            Formats::Loaded(formats) => Ok(formats
+                .iter()
+                .position(|format| format.defaults.iter().any(|schema| **schema == *of))),
+            Formats::Compiled(table) => table.default_of(of),
+        }
+    }
+
+    /// The name of the format numbered `at`; `None` past the formats.
+    ///
+    /// # Errors
+    ///
+    /// As [`Formatters::format`].
+    fn format_name(&self, at: usize) -> Result<Option<Cow<'_, str>>, CatalogError> {
+        match &self.formats {
+            Formats::Loaded(formats) => Ok(formats.get(at).map(|format| Cow::Borrowed(&*format.name))),
+            Formats::Compiled(table) => table.name(at).map(|name| name.map(Cow::Owned)),
+        }
+    }
+
+    /// Loads `settings` into the formatter that reads `section`, and restores the formatter's
+    /// state from what the load gave; `Ok(None)` for a section no formatter reads, `Ok(Some(false))`
+    /// for one a formatter restored from a catalog reads.
+    ///
+    /// # Errors
+    ///
+    /// The formatter's [`FormatRule`](crate::FormatRule), and as a [`LoadError::State`] the
+    /// [`Undecoded`] rule its own state breaks.
+    #[cfg(feature = "write")]
     pub(crate) fn load(
         &mut self,
         section: &str,
         settings: &[Setting<'_>],
         direction: Direction,
-    ) -> Result<bool, crate::FormatRule> {
-        match self
+    ) -> Result<Option<bool>, LoadError> {
+        let Some(coded) = self
             .coded
             .iter_mut()
-            .find(|formatter| formatter.reads(section))
-        {
-            Some(formatter) => formatter.load(section, settings, direction).map(|()| true),
-            None => Ok(false),
-        }
+            .find(|coded| coded.formatter.reads(section))
+        else {
+            return Ok(None);
+        };
+        let Some(loader) = &mut coded.loader else {
+            return Ok(Some(false));
+        };
+        loader
+            .load
+            .load(section, settings, direction)
+            .map_err(|rule| LoadError::Format {
+                section: section.to_owned(),
+                rule,
+            })?;
+        coded
+            .formatter
+            .restore(&loader.load.state())
+            .map_err(|cause| LoadError::State {
+                section: section.to_owned(),
+                cause,
+            })?;
+        loader.sections.push(section.into());
+        Ok(Some(true))
+    }
+
+    /// Whether a formatter reads `section`.
+    pub(crate) fn reads_section(&self, section: &str) -> bool {
+        self.coded.iter().any(|coded| coded.formatter.reads(section))
     }
 
     /// The function `name` calls: `:string`, else a format's, else the first formatter's that
     /// defines it.
-    pub(crate) fn named(&self, name: &str) -> Option<Function> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Formatters::format`].
+    pub(crate) fn named(&self, name: &str) -> Result<Option<Function>, CatalogError> {
         if name == STRING {
-            return Some(Function::String);
+            return Ok(Some(Function::String));
         }
-        if let Some(at) = self.formats.iter().position(|format| *format.name == *name) {
-            return Some(Function::Format(at));
+        let format = match &self.formats {
+            Formats::Loaded(formats) => formats.iter().position(|format| *format.name == *name),
+            Formats::Compiled(table) => table.named(name)?,
+        };
+        if let Some(at) = format {
+            return Ok(Some(Function::Format(at)));
         }
-        self.coded.iter().enumerate().find_map(|(by, formatter)| {
-            formatter
+        Ok(self.coded.iter().enumerate().find_map(|(by, coded)| {
+            coded
+                .formatter
                 .function(name)
                 .map(|id| Function::Formatted { by, id })
-        })
+        }))
     }
 
     fn formatter(&self, by: usize) -> Option<&dyn Formatter> {
-        self.coded.get(by).map(|formatter| &**formatter)
+        self.coded.get(by).map(|coded| &*coded.formatter)
     }
 
     /// The call `operand` takes where the wording names none: the default format of the schema
     /// that read a value, else `:string`, without options.
-    pub(crate) fn default_for(&self, operand: Given<'_>) -> Call {
+    ///
+    /// # Errors
+    ///
+    /// As [`Formatters::format`].
+    pub(crate) fn default_for(&self, operand: Given<'_>) -> Result<Call, CatalogError> {
         let Given::Arg(value) = operand else {
-            return bare(Function::String, STRING);
+            return Ok(bare(Function::String, STRING));
         };
         let any: &dyn Any = value;
-        any.downcast_ref::<Value>()
-            .and_then(|value| self.default_of(value.schema()))
-            .map_or_else(
-                || bare(Function::String, STRING),
-                |(at, format)| bare(Function::Format(at), &format.name),
-            )
+        let Some(value) = any.downcast_ref::<Value>() else {
+            return Ok(bare(Function::String, STRING));
+        };
+        let Some(at) = self.default_of(value.schema())? else {
+            return Ok(bare(Function::String, STRING));
+        };
+        let name = self.format_name(at)?.ok_or(CatalogError::Number { number: at })?;
+        Ok(bare(Function::Format(at), &name))
     }
 
     /// Checks a call's option: `:string` ignores the options a call writes, as
@@ -141,37 +335,41 @@ impl Formatters {
     ///
     /// # Errors
     ///
-    /// The function's [`Refusal`].
+    /// The function's [`Refusal`], and the [`CatalogError`] of a format read.
     pub(crate) fn option(
         &self,
         function: Function,
         name: &str,
         value: OptionValue<'_>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), Refused> {
         match function {
             Function::String => Ok(()),
             Function::Format(at) => self
-                .format(at)
+                .format(at)?
                 .ok_or(Refusal::Operand)?
                 .option(name, value, self),
-            Function::Formatted { by, id } => self
+            Function::Formatted { by, id } => Ok(self
                 .formatter(by)
                 .ok_or(Refusal::Operand)?
-                .option(id, name, value),
+                .option(id, name, value)?),
         }
     }
 
     /// Whether the option `name` of `function` takes every text the schema `schema` reads:
     /// `:string` ignores its options, a format's option that takes that schema's texts does,
     /// and a formatter's option is no option a schema's texts are known to feed.
-    pub(crate) fn reads(&self, function: Function, name: &str, schema: &str) -> bool {
-        match function {
+    ///
+    /// # Errors
+    ///
+    /// As [`Formatters::format`].
+    pub(crate) fn reads(&self, function: Function, name: &str, schema: &str) -> Result<bool, CatalogError> {
+        Ok(match function {
             Function::String => true,
             Function::Format(at) => self
-                .format(at)
+                .format(at)?
                 .is_some_and(|format| format.schema_of(name) == Some(schema)),
             Function::Formatted { .. } => false,
-        }
+        })
     }
 
     /// Checks a literal operand of a call of `function`: `:string` takes every literal, a
@@ -179,22 +377,22 @@ impl Formatters {
     ///
     /// # Errors
     ///
-    /// The function's [`Refusal`].
-    pub(crate) fn literal(&self, function: Function, text: &str) -> Result<(), Refusal> {
+    /// The function's [`Refusal`], and the [`CatalogError`] of a format read.
+    pub(crate) fn literal(&self, function: Function, text: &str) -> Result<(), Refused> {
         match function {
             Function::String => Ok(()),
             Function::Format(at) => {
-                let format = self.format(at).ok_or(Refusal::Operand)?;
+                let format = self.format(at)?.ok_or(Refusal::Operand)?;
                 if format.reads_text(text, &self.schemas) {
                     Ok(())
                 } else {
-                    Err(Refusal::Operand)
+                    Err(Refusal::Operand.into())
                 }
             }
-            Function::Formatted { by, id } => self
+            Function::Formatted { by, id } => Ok(self
                 .formatter(by)
                 .ok_or(Refusal::Operand)?
-                .literal(id, text),
+                .literal(id, text)?),
         }
     }
 
@@ -235,25 +433,25 @@ impl Formatters {
 /// when that value's schema lacks a field the called format reads.
 pub(crate) fn check(
     chain: &Chain<'_>,
-    formatters: &Formatters,
+    formatters: &Formatters<'_>,
     frame: Option<&Frame<'_>>,
-) -> Result<(), Refusal> {
+) -> Result<(), Refused> {
     let first = chain
         .calls()
         .next()
         .map_or(chain.outer.function, |call| call.function);
     match (chain.outer.function, first, chain.root) {
-        (Function::String, _, _) => crate::string::check(chain),
+        (Function::String, _, _) => Ok(crate::string::check(chain)?),
         (_, Function::Format(at), Root::None) => {
-            let format = formatters.format(at).ok_or(Refusal::Operand)?;
+            let format = formatters.format(at)?.ok_or(Refusal::Operand)?;
             let fields = frame.ok_or(Refusal::Operand)?.fields;
             if format.needs().all(|read| fields.contains(&read)) {
                 Ok(())
             } else {
-                Err(Refusal::Operand)
+                Err(Refusal::Operand.into())
             }
         }
-        (_, _, Root::None) => Err(Refusal::Operand),
+        (_, _, Root::None) => Err(Refusal::Operand.into()),
         (_, first, Root::Literal(text)) => formatters.literal(first, text),
         (_, _, Root::Argument(_)) => Ok(()),
     }
@@ -266,15 +464,15 @@ pub(crate) fn check(
 /// The [`Refusal`] of [`check`], and [`Refusal::Selector`] for a function that does not select.
 pub(crate) fn selecting(
     chain: &Chain<'_>,
-    formatters: &Formatters,
+    formatters: &Formatters<'_>,
     frame: Option<&Frame<'_>>,
-) -> Result<Function, Refusal> {
+) -> Result<Function, Refused> {
     check(chain, formatters, frame)?;
     let function = chain.outer.function;
     if formatters.selects(function) {
         Ok(function)
     } else {
-        Err(Refusal::Selector)
+        Err(Refusal::Selector.into())
     }
 }
 
@@ -432,9 +630,13 @@ fn resolve<'m>(
             })
         }
         Function::Format(at) => {
-            let format = scope.formatters.format(at).ok_or(Failure::Operand)?;
+            let format = scope
+                .formatters
+                .format(at)
+                .map_err(Failure::Catalog)?
+                .ok_or(Failure::Operand)?;
             let inherited = value.borrowed();
-            let written = value.written(format, scope)?;
+            let written = value.written(&format, scope)?;
             format.resolve(written, &inherited, &own, scope.formatters)?;
             let options = owned(&format.options(&inherited, &own));
             drop(inherited);
@@ -508,9 +710,13 @@ fn formatted(
             .text(scope)
             .map(|text| (text.to_owned(), Direction::Unknown)),
         Function::Format(at) => {
-            let format = scope.formatters.format(at).ok_or(Failure::Operand)?;
+            let format = scope
+                .formatters
+                .format(at)
+                .map_err(Failure::Catalog)?
+                .ok_or(Failure::Operand)?;
             let inherited = value.borrowed();
-            let written = value.written(format, scope)?;
+            let written = value.written(&format, scope)?;
             format.apply(written, &inherited, &own, scope.formatters)
         }
         Function::Formatted { by, id } => {

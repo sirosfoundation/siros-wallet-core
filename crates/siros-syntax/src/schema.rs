@@ -17,6 +17,9 @@ use std::fmt;
 use siros_explain::Explain;
 
 use crate::expr::{Expr, Fault, Named};
+#[cfg(feature = "write")]
+use crate::code::Writer;
+use crate::code::{Reader, Undecoded};
 use crate::number::Field;
 use crate::pattern::{self, Leaf, Piece};
 use crate::source::{Setting, Source, SourceRule};
@@ -250,6 +253,27 @@ struct Line {
 }
 
 impl Line {
+    /// Writes its field, its slot and its expression.
+    #[cfg(feature = "write")]
+    fn encode(&self, out: &mut Writer) {
+        out.str(&self.field);
+        out.u16(self.slot);
+        self.expr.encode(out);
+    }
+
+    /// Reads a line [`Line::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// As [`Expr::decode`].
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        Ok(Self {
+            field: input.boxed()?,
+            slot: input.u16()?,
+            expr: Expr::decode(input)?,
+        })
+    }
+
     /// The line with each slot through `to`; `None` for a slot `to` does not move.
     fn moved(&self, to: &dyn Fn(u16) -> Option<u16>) -> Option<Self> {
         Some(Self {
@@ -440,6 +464,42 @@ impl Schemas {
         let loaded = self.define(schema, &settings)?;
         self.schemas.push(loaded);
         Ok(())
+    }
+
+    /// Writes the schemas and their tables, for [`Schemas::decode`] (feature `write`).
+    #[cfg(feature = "write")]
+    pub fn encode(&self, out: &mut Writer) {
+        self.tables.encode(out);
+        out.list(&self.schemas, |out, loaded| loaded.encode(out));
+    }
+
+    /// Reads the schemas [`Schemas::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for a schema defined
+    /// twice or with an empty name.
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        let tables = Tables::decode(input)?;
+        let mut schemas = Self {
+            tables,
+            schemas: Vec::new(),
+        };
+        let count = input.count()?;
+        for _ in 0..count {
+            let loaded = Loaded::decode(input)?;
+            if loaded.name.is_empty() || schemas.loaded(&loaded.name).is_some() {
+                return Err(Undecoded::Value);
+            }
+            schemas.schemas.push(loaded);
+        }
+        Ok(schemas)
+    }
+
+    /// The count of its tables.
+    #[must_use]
+    pub fn tables(&self) -> usize {
+        self.tables.len()
     }
 
     /// The schema `name`.
@@ -680,6 +740,33 @@ fn syntax(of: &str, line: &str) -> SchemaError {
 }
 
 impl Loaded {
+    /// Writes its name, its fields, its patterns, its lets and its checks.
+    #[cfg(feature = "write")]
+    fn encode(&self, out: &mut Writer) {
+        out.str(&self.name);
+        out.list(&self.fields, |out, field| out.str(field));
+        out.list(&self.patterns, |out, pattern| {
+            out.list(pattern, |out, leaf| leaf.encode(out));
+        });
+        out.list(&self.lets, |out, line| line.encode(out));
+        out.list(&self.checks, |out, line| line.encode(out));
+    }
+
+    /// Reads a schema [`Loaded::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break.
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        Ok(Self {
+            name: input.boxed()?,
+            fields: input.list(Reader::boxed)?,
+            patterns: input.list(|input| input.list(Leaf::decode))?,
+            lets: input.list(Line::decode)?,
+            checks: input.list(Line::decode)?,
+        })
+    }
+
     /// Whether a pattern reads the field in `slot`.
     fn reads(&self, slot: u16) -> bool {
         self.patterns
@@ -851,6 +938,25 @@ impl<'s> Schema<'s> {
 }
 
 impl Ruled {
+    /// Writes its check and the slots it reaches.
+    #[cfg(feature = "write")]
+    fn encode(&self, out: &mut Writer) {
+        self.check.encode(out);
+        out.list(&self.reaches, |out, slot| out.usize(*slot));
+    }
+
+    /// Reads a check [`Ruled::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break.
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        Ok(Self {
+            check: Line::decode(input)?,
+            reaches: input.list(Reader::usize)?.into(),
+        })
+    }
+
     /// `check`, its given fields not yet followed.
     fn new(check: Line) -> Self {
         Self {
@@ -891,6 +997,52 @@ fn judge(
 }
 
 impl Rules {
+    /// Writes the rules, for [`Rules::decode`] (feature `write`).
+    #[cfg(feature = "write")]
+    pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.names, |out, name| out.str(name));
+        out.usize(self.given);
+        out.list(&self.before, |out, expr| expr.encode(out));
+        out.option(self.replacing.as_ref(), |out, replacing| {
+            out.list(&replacing.lines, |out, (slot, expr)| {
+                out.u16(*slot);
+                expr.encode(out);
+            });
+            out.list(&replacing.lets, |out, line| line.encode(out));
+            out.list(&replacing.checks, |out, ruled| ruled.encode(out));
+        });
+        out.list(&self.after, |out, expr| expr.encode(out));
+        out.list(&self.checks, |out, ruled| ruled.encode(out));
+    }
+
+    /// Reads the rules [`Rules::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for more given slots
+    /// than names.
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        let names = input.list(Reader::boxed)?;
+        let given = input.usize()?;
+        if given > names.len() {
+            return Err(Undecoded::Value);
+        }
+        Ok(Self {
+            names,
+            given,
+            before: input.list(Expr::decode)?,
+            replacing: input.option(|input| {
+                Ok(Replacing {
+                    lines: input.list(|input| Ok((input.u16()?, Expr::decode(input)?)))?,
+                    lets: input.list(Line::decode)?,
+                    checks: input.list(Ruled::decode)?,
+                })
+            })?,
+            after: input.list(Expr::decode)?,
+            checks: input.list(Ruled::decode)?,
+        })
+    }
+
     /// The fields the rules add after the known fields, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.names.iter().skip(self.given).map(|name| &**name)
@@ -1035,6 +1187,26 @@ impl Rules {
 }
 
 impl Conditions {
+    /// Writes each case's name and expression, for [`Conditions::decode`] (feature `write`).
+    #[cfg(feature = "write")]
+    pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.cases, |out, (name, expr)| {
+            out.str(name);
+            expr.encode(out);
+        });
+    }
+
+    /// Reads the conditions [`Conditions::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break.
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        Ok(Self {
+            cases: input.list(|input| Ok((input.boxed()?, Expr::decode(input)?)))?,
+        })
+    }
+
     /// The names, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.cases.iter().map(|(name, _)| &**name)

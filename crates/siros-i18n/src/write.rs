@@ -1,0 +1,260 @@
+//! The catalog writer (feature `write`): a loaded context's wording and formats as the bytes
+//! [`Context::open`] reads, with the texts of its constant messages and of the given messages
+//! resolved.
+
+use rustc_hash::FxHashSet;
+use siros_syntax::code::Writer;
+
+use crate::args::Args;
+use crate::catalog::{BASE, HEADER, LAYER, MAGIC, VERSION};
+use crate::compile::Compiled;
+use crate::context::Context;
+use crate::error::CompileError;
+use crate::format::Formatters;
+use crate::message::Message;
+
+/// A key and its value, before the data's place is known.
+struct Keyed {
+    key: Vec<u8>,
+    value: Vec<u8>,
+}
+
+/// A record table: its records, the data offsets among their words counting from the data's
+/// start.
+struct Out<const N: usize> {
+    records: Vec<[u32; N]>,
+    /// Which words of a record are data offsets.
+    offsets: [bool; N],
+}
+
+/// The bytes after the tables: keys and values.
+#[derive(Default)]
+struct Data(Vec<u8>);
+
+impl Data {
+    /// Appends `bytes`, and gives their offset in the data and their length.
+    fn put(&mut self, bytes: &[u8]) -> Result<[u32; 2], CompileError> {
+        let offset = u32::try_from(self.0.len()).map_err(|_| CompileError::Size)?;
+        let length = u32::try_from(bytes.len()).map_err(|_| CompileError::Size)?;
+        self.0.extend_from_slice(bytes);
+        Ok([offset, length])
+    }
+}
+
+impl<const N: usize> Out<N> {
+    /// No record; `offsets` marks the words of a record that are data offsets.
+    const fn new(offsets: [bool; N]) -> Self {
+        Self {
+            records: Vec::new(),
+            offsets,
+        }
+    }
+
+    /// The count of records.
+    fn count(&self) -> Result<u32, CompileError> {
+        u32::try_from(self.records.len()).map_err(|_| CompileError::Size)
+    }
+
+    /// The records' bytes.
+    fn length(&self) -> Result<u32, CompileError> {
+        let size = u32::try_from(4 * N).map_err(|_| CompileError::Size)?;
+        self.count()?.checked_mul(size).ok_or(CompileError::Size)
+    }
+
+    /// Writes the records to `out`, each data offset moved by `start`.
+    fn write(&self, out: &mut Vec<u8>, start: u32) -> Result<(), CompileError> {
+        for record in &self.records {
+            for (word, offset) in record.iter().zip(self.offsets) {
+                let word = if offset {
+                    word.checked_add(start).ok_or(CompileError::Size)?
+                } else {
+                    *word
+                };
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Context<'_> {
+    /// The catalog of the context's wording, for [`Context::open`] (feature `write`): a base
+    /// catalog of a context its modules loaded, its formatters' states, its schemas, its formats
+    /// and its messages; or a layer of a context that lies over one, its own messages alone. It
+    /// holds the text of each message that names no argument, and of each message of `held`
+    /// its own modules word, under its id and arguments; a message that fails to resolve holds
+    /// none, and resolves as the context would where it opens. Equal contexts and messages give
+    /// equal bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError::Opened`] for a context that opened a catalog or lies over one, and
+    /// [`CompileError::Size`] for a catalog past 4,294,967,295 bytes.
+    pub fn compile(&self, held: &[&dyn Message]) -> Result<Vec<u8>, CompileError> {
+        let (formatters, layer) = self.compiling().ok_or(CompileError::Opened)?;
+        let mut own = self.own();
+        own.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        let texts = self.texts(&own, held, formatters);
+        let holding: FxHashSet<&str> = texts.iter().map(|(id, _)| *id).collect();
+        let mut data = Data::default();
+        let mut messages = Out::new([true, false, true, false, false]);
+        for (id, compiled) in &own {
+            let mut head = Writer::new();
+            head.bool(holding.contains(id.as_str()));
+            compiled.encode_arguments(&mut head);
+            let mut body = Writer::new();
+            compiled.encode_rest(&mut body);
+            let [key, key_length] = data.put(id.as_bytes())?;
+            let [value, head_length] = data.put(&head.into_bytes())?;
+            let [_, body_length] = data.put(&body.into_bytes())?;
+            messages
+                .records
+                .push([key, key_length, value, head_length, body_length]);
+        }
+        let mut held_out = Out::new([true, false, true, false]);
+        for (_, keyed) in &texts {
+            let [key, key_length] = data.put(&keyed.key)?;
+            let [value, length] = data.put(&keyed.value)?;
+            held_out.records.push([key, key_length, value, length]);
+        }
+        let mut formats = Out::new([true, false, true, false]);
+        let mut names = Out::new([true, false, false]);
+        let mut defaults = Out::new([true, false, false]);
+        let mut head = Writer::new();
+        if layer {
+            head.byte(LAYER);
+            head.option(self.locale(), |out, tag| out.str(tag.as_str()));
+            head.usize(formatters.coded().len());
+            head.usize(formatters.count());
+        } else {
+            head.byte(BASE);
+            head.option(self.locale(), |out, tag| out.str(tag.as_str()));
+            head.byte(self.bidi().code());
+            let mut states = Vec::with_capacity(formatters.coded().len());
+            for coded in formatters.coded() {
+                states.push(coded.state().ok_or(CompileError::Opened)?);
+            }
+            head.list(&states, |out, (sections, state)| {
+                out.list(sections, |out, section| out.str(section));
+                out.bytes(state);
+            });
+            formatters.schemas.encode(&mut head);
+            Self::formats(formatters, &mut data, &mut formats, [&mut names, &mut defaults])?;
+        }
+        let head = head.into_bytes();
+        let tables = [
+            (messages.length()?, messages.count()?),
+            (held_out.length()?, held_out.count()?),
+            (formats.length()?, formats.count()?),
+            (names.length()?, names.count()?),
+            (defaults.length()?, defaults.count()?),
+        ];
+        let head_length = u32::try_from(head.len()).map_err(|_| CompileError::Size)?;
+        let mut at = HEADER.checked_add(head_length).ok_or(CompileError::Size)?;
+        let mut placed = Vec::with_capacity(tables.len());
+        for (length, count) in tables {
+            placed.push((at, count));
+            at = at.checked_add(length).ok_or(CompileError::Size)?;
+        }
+        let start = at;
+        let fits = u32::try_from(data.0.len())
+            .ok()
+            .and_then(|length| start.checked_add(length))
+            .is_some();
+        if !fits {
+            return Err(CompileError::Size);
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&MAGIC);
+        out.extend_from_slice(&VERSION.to_le_bytes());
+        out.extend_from_slice(&HEADER.to_le_bytes());
+        out.extend_from_slice(&head_length.to_le_bytes());
+        for (offset, count) in placed {
+            out.extend_from_slice(&offset.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+        }
+        out.extend_from_slice(&head);
+        messages.write(&mut out, start)?;
+        held_out.write(&mut out, start)?;
+        formats.write(&mut out, start)?;
+        names.write(&mut out, start)?;
+        defaults.write(&mut out, start)?;
+        out.extend_from_slice(&data.0);
+        Ok(out)
+    }
+
+    /// The texts the catalog holds, each with its message's id, ascending by key, each key once:
+    /// those of the messages that name no argument, and of each message of `held` the context's
+    /// own modules word, where it resolves.
+    fn texts<'m>(
+        &self,
+        own: &'m [(String, &'m Compiled)],
+        held: &[&dyn Message],
+        formatters: &Formatters<'_>,
+    ) -> Vec<(&'m str, Keyed)> {
+        let mut texts = Vec::new();
+        let none = Args::none();
+        for (id, compiled) in own.iter().filter(|(_, compiled)| compiled.constant()) {
+            if let Ok(text) = compiled.resolve(id, &none, formatters, self.bidi(), None) {
+                let mut value = Writer::new();
+                text.encode(&mut value);
+                let key = none.key(id, []);
+                texts.push((id.as_str(), Keyed { key, value: value.into_bytes() }));
+            }
+        }
+        for message in held {
+            let id = message.id();
+            let worded = own
+                .binary_search_by(|(held, _)| held.as_str().cmp(id))
+                .ok()
+                .and_then(|at| own.get(at));
+            // A message another context words holds no text here.
+            let Some((id, compiled)) = worded else {
+                continue;
+            };
+            let Ok(args) = Args::of(*message, compiled.arguments()) else {
+                continue;
+            };
+            if let Ok(text) = compiled.resolve(id, &args, formatters, self.bidi(), None) {
+                let mut value = Writer::new();
+                text.encode(&mut value);
+                let key = args.key(id, compiled.arguments());
+                texts.push((id.as_str(), Keyed { key, value: value.into_bytes() }));
+            }
+        }
+        texts.sort_unstable_by(|(_, a), (_, b)| a.key.cmp(&b.key));
+        texts.dedup_by(|(_, a), (_, b)| a.key == b.key);
+        texts
+    }
+
+    /// Writes the formats of `formatters` by number, their numbers by name and by the schema
+    /// whose default each is.
+    fn formats(
+        formatters: &Formatters<'_>,
+        data: &mut Data,
+        formats: &mut Out<4>,
+        [names, defaults]: [&mut Out<3>; 2],
+    ) -> Result<(), CompileError> {
+        let loaded = formatters.formats().ok_or(CompileError::Opened)?;
+        let mut named: Vec<(&str, u32)> = Vec::with_capacity(loaded.len());
+        let mut defaulted: Vec<(&str, u32)> = Vec::new();
+        for (at, format) in loaded.iter().enumerate() {
+            let number = u32::try_from(at).map_err(|_| CompileError::Size)?;
+            let mut bytes = Writer::new();
+            format.encode(&mut bytes);
+            let [value, length] = data.put(&bytes.into_bytes())?;
+            let [name, name_length] = data.put(format.name.as_bytes())?;
+            formats.records.push([value, length, name, name_length]);
+            named.push((&format.name, number));
+            defaulted.extend(format.defaults.iter().map(|schema| (&**schema, number)));
+        }
+        for (table, mut keyed) in [(names, named), (defaults, defaulted)] {
+            keyed.sort_unstable();
+            for (key, number) in keyed {
+                let [offset, length] = data.put(key.as_bytes())?;
+                table.records.push([offset, length, number]);
+            }
+        }
+        Ok(())
+    }
+}

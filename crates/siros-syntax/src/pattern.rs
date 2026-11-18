@@ -8,6 +8,9 @@
 //! count       = int ["-" [int]]
 //! ```
 
+#[cfg(feature = "write")]
+use crate::code::Writer;
+use crate::code::{Reader, Undecoded};
 use crate::number::{Field, Number};
 
 /// How many characters a part takes: at least `least`, at most `most`.
@@ -18,6 +21,27 @@ pub(crate) struct Count {
 }
 
 impl Count {
+    /// Writes its least and its most.
+    #[cfg(feature = "write")]
+    fn encode(self, out: &mut Writer) {
+        out.usize(self.least);
+        out.option(self.most.as_ref(), |out, most| out.usize(*most));
+    }
+
+    /// Reads a count [`Count::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Value`] for a most below the least.
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        let least = input.usize()?;
+        let most = input.option(Reader::usize)?;
+        if most.is_some_and(|most| most < least) {
+            return Err(Undecoded::Value);
+        }
+        Ok(Self { least, most })
+    }
+
     /// Exactly one.
     const ONE: Self = Self {
         least: 1,
@@ -206,6 +230,85 @@ pub(crate) struct Taken<'a> {
 }
 
 impl Leaf {
+    /// Writes the leaf: a tag, `0` text, `1` number, `2` characters, then its parts.
+    #[cfg(feature = "write")]
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Text(text) => {
+                out.byte(0);
+                out.str(text);
+            }
+            Self::Number {
+                slot,
+                signed,
+                integer,
+                fraction,
+            } => {
+                out.byte(1);
+                out.u16(*slot);
+                out.bool(*signed);
+                match integer {
+                    Integer::Natural => out.byte(0),
+                    Integer::Digits(count) => {
+                        out.byte(1);
+                        count.encode(out);
+                    }
+                }
+                out.option(fraction.as_ref(), |out, count| count.encode(out));
+            }
+            Self::Chars { slot, set, count } => {
+                out.byte(2);
+                out.u16(*slot);
+                out.list(set, |out, (low, high)| {
+                    out.byte(*low);
+                    out.byte(*high);
+                });
+                count.encode(out);
+            }
+        }
+    }
+
+    /// Reads a leaf [`Leaf::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Tag`] for an unknown tag, [`Undecoded::Value`] for an empty text, an empty
+    /// set, and a range whose low byte passes its high one.
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        Ok(match input.byte()? {
+            0 => {
+                let text = input.boxed()?;
+                if text.is_empty() {
+                    return Err(Undecoded::Value);
+                }
+                Self::Text(text)
+            }
+            1 => Self::Number {
+                slot: input.u16()?,
+                signed: input.bool()?,
+                integer: match input.byte()? {
+                    0 => Integer::Natural,
+                    1 => Integer::Digits(Count::decode(input)?),
+                    tag => return Err(Undecoded::Tag { tag }),
+                },
+                fraction: input.option(Count::decode)?,
+            },
+            2 => {
+                let slot = input.u16()?;
+                let set = input.list(|input| Ok((input.byte()?, input.byte()?)))?;
+                if set.is_empty() || set.iter().any(|(low, high)| low > high) {
+                    return Err(Undecoded::Value);
+                }
+                Self::Chars {
+                    slot,
+                    set,
+                    count: Count::decode(input)?,
+                }
+            }
+            tag => return Err(Undecoded::Tag { tag }),
+        })
+    }
+
     /// Its slot, when it gives a field.
     pub(crate) const fn slot(&self) -> Option<u16> {
         match self {

@@ -1,5 +1,8 @@
 //! Tables: each maps a key to a text. A table holds its text once and its entries in key order.
 
+#[cfg(feature = "write")]
+use crate::code::Writer;
+use crate::code::{Reader, Undecoded};
 use crate::number::{Digits, Field};
 
 /// A table: its lines, each `key text`, and where each entry's key and text stand. Entries
@@ -102,6 +105,65 @@ impl Table {
 }
 
 impl Table {
+    /// Writes the table: its text, its entries in order, and its first key.
+    #[cfg(feature = "write")]
+    fn encode(&self, out: &mut Writer) {
+        out.str(&self.text);
+        out.list(&self.entries, |out, entry| {
+            out.u32(entry.key);
+            out.u32(entry.space);
+            out.u32(entry.end);
+        });
+        out.option(self.first.as_ref(), |out, first| out.i64(*first));
+    }
+
+    /// Reads a table [`Table::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Value`] for an entry outside the text or one whose key and text do not stand
+    /// apart by a space, [`Undecoded::Order`] for entries out of their order: keys that count up
+    /// by one from the first, else keys ascending as texts.
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        let text: String = input.str()?.to_owned();
+        let entries = input.list(|input| {
+            Ok(Entry {
+                key: input.u32()?,
+                space: input.u32()?,
+                end: input.u32()?,
+            })
+        })?;
+        let first = input.option(Reader::i64)?;
+        let size = u32::try_from(text.len()).map_err(|_| Undecoded::Value)?;
+        let mut last: Option<&str> = None;
+        for (at, entry) in entries.iter().enumerate() {
+            let apart = entry.key < entry.space
+                && entry.space < entry.end
+                && entry.end <= size
+                && Self::part(&text, entry.space, entry.space + 1) == " ";
+            let key = Self::part(&text, entry.key, entry.space);
+            if !apart || key.is_empty() || Self::part(&text, entry.space + 1, entry.end).is_empty() {
+                return Err(Undecoded::Value);
+            }
+            let ordered = match first {
+                Some(first) => i64::try_from(at)
+                    .ok()
+                    .and_then(|at| first.checked_add(at))
+                    .is_some_and(|counted| Digits::of(counted).as_str() == key),
+                None => last.is_none_or(|last| last < key),
+            };
+            if !ordered {
+                return Err(Undecoded::Order);
+            }
+            last = Some(key);
+        }
+        Ok(Self {
+            text,
+            entries,
+            first,
+        })
+    }
+
     /// The one key that writes `key`'s text in either case of its ASCII letters; `None` for no
     /// such key and for two.
     pub(crate) fn key_folded(&self, key: &Field<'_>) -> Option<&str> {
@@ -148,5 +210,42 @@ impl Tables {
     /// The table of the number `at`.
     pub(crate) fn get(&self, at: u16) -> Option<&Table> {
         self.0.get(usize::from(at)).map(|(_, table)| table)
+    }
+
+    /// The count of tables.
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Writes each table under its name, in order.
+    #[cfg(feature = "write")]
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        out.list(&self.0, |out, (name, table)| {
+            out.str(name);
+            table.encode(out);
+        });
+    }
+
+    /// Reads the tables [`Tables::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// As [`Table::decode`], and [`Undecoded::Value`] for a name given twice, an empty name, and
+    /// more tables than a `u16` numbers.
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        let mut tables = Self::new();
+        let count = input.count()?;
+        if count > usize::from(u16::MAX) {
+            return Err(Undecoded::Value);
+        }
+        for _ in 0..count {
+            let name = input.str()?;
+            let table = Table::decode(input)?;
+            if name.is_empty() || tables.at(name).is_some() {
+                return Err(Undecoded::Value);
+            }
+            tables.0.push((name.into(), table));
+        }
+        Ok(tables)
     }
 }

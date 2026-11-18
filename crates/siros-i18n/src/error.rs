@@ -4,7 +4,9 @@
 use std::fmt;
 
 use siros_explain::Explain;
+use siros_syntax::code::Undecoded;
 
+use crate::catalog::CatalogError;
 use crate::locale::LocaleTag;
 
 /// Why [`Context::module`](crate::Context::module) refused a module: the first rule it breaks.
@@ -79,6 +81,33 @@ pub enum LoadError {
         #[source]
         refusal: Refusal,
     },
+    /// A section that configures the context, its tables, schemas, formats or formatters, in a
+    /// module of a context that opened a catalog or lies over another, or in a build without
+    /// the feature `write`.
+    #[error("[{section}] configures a context that takes messages alone")]
+    #[explain(id = "load.configured")]
+    Configured {
+        /// The section's name.
+        section: String,
+    },
+    /// The state a formatter's load gave does not restore: the formatter's bug.
+    #[error("[{section}]: the formatter's state does not restore")]
+    #[explain(id = "load.state")]
+    State {
+        /// The section's name.
+        section: String,
+        /// The rule the state breaks.
+        #[source]
+        cause: Undecoded,
+    },
+    /// A catalog the context reads breaks a rule of its format.
+    #[error("a catalog of the context is malformed")]
+    #[explain(id = "load.catalog")]
+    Catalog {
+        /// The rule.
+        #[source]
+        cause: CatalogError,
+    },
 }
 
 /// Why a message does not load, before its id and its line join it: [`Fault::at`] makes the
@@ -111,6 +140,8 @@ pub(crate) enum Fault {
     Call(String, Refusal),
     /// A variable of this name in a format's message, which its frame does not give.
     Variable(String),
+    /// A catalog the context reads that breaks a rule of its format.
+    Catalog(CatalogError),
 }
 
 impl Fault {
@@ -133,6 +164,7 @@ impl Fault {
             Self::MarkupOption(markup) => SyntaxRule::MarkupOption { id, markup },
             Self::Nesting(markup) => SyntaxRule::Nesting { id, markup },
             Self::Function(function) => return LoadError::Function { id, function },
+            Self::Catalog(cause) => return LoadError::Catalog { cause },
             Self::Variable(variable) => return LoadError::Variable { id, variable },
             Self::Call(function, refusal) => {
                 return LoadError::Call {
@@ -419,6 +451,16 @@ pub enum ResolveError {
         /// The argument's key, as the wording spells it.
         key: String,
     },
+    /// A catalog the context reads to resolve the message breaks a rule of its format.
+    #[error("{id}: a catalog of the context is malformed")]
+    #[explain(id = "resolve.catalog")]
+    Catalog {
+        /// The message's id.
+        id: String,
+        /// The rule.
+        #[source]
+        cause: CatalogError,
+    },
 }
 
 /// Why `Context::check` failed: the first of its rules a row breaks.
@@ -484,6 +526,36 @@ pub enum CheckError {
         /// The literal.
         literal: String,
     },
+    /// A wording the context loaded that no longer parses.
+    #[error("the wording of {id} no longer parses")]
+    #[explain(id = "check.syntax")]
+    Syntax {
+        /// The message's id, or the format's section.
+        id: String,
+    },
+    /// A catalog the context reads breaks a rule of its format.
+    #[error("a catalog of the context is malformed")]
+    #[explain(id = "check.catalog")]
+    Catalog {
+        /// The rule.
+        #[source]
+        cause: CatalogError,
+    },
+}
+
+/// Why [`Context::compile`](crate::Context::compile) writes no catalog.
+#[cfg(feature = "write")]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+pub enum CompileError {
+    /// A context that opened a catalog, or that lies over a context other than one its modules
+    /// loaded.
+    #[error("the context's wording comes from a catalog")]
+    #[explain(id = "compile.opened")]
+    Opened,
+    /// More bytes than a `u32` offset reaches.
+    #[error("the catalog passes the 4294967295 bytes a catalog holds")]
+    #[explain(id = "compile.size")]
+    Size,
 }
 
 /// A locale an error names, or `none`.

@@ -1,7 +1,9 @@
 //! The Unicode MessageFormat 2 test suite (unicode-org/message-format-wg `test/tests` at
 //! 16372a6a, in `suite/` under its license) over a context of the CLDR tool's formats,
 //! [`Numbers`] and the suite's test functions. Every case passes except those [`LISTED`]
-//! names; each listed case fails as its class says.
+//! names; each listed case fails as its class says. Each case that loads resolves the same
+//! from the catalogs its context compiles: a base that holds the case's text, and a layer over
+//! the locale's base.
 
 #[path = "../support/cldr.rs"]
 mod cldr;
@@ -13,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value as Json;
 use siros_i18n::{
-    Arg, Bidi, CheckError, Context, LoadError, Message, Refusal, ResolveError, SyntaxRule,
+    Arg, Bidi, CheckError, Context, Functions, LoadError, Message, Refusal, ResolveError,
+    SyntaxRule, Window,
 };
 use siros_i18n_formats::Numbers;
 use siros_syntax::{ISO, Schemas};
@@ -69,9 +72,10 @@ fn resource_value(message: &str) -> String {
 }
 
 /// The context of `locale` and `bidi`, with the CLDR fixture of its language loaded where the
-/// tool writes one, and the `@dir` line its case modules repeat. The suite's `ar` and `und`
+/// tool writes one, else a module of its locale alone, and the `@dir` line its case modules
+/// repeat. The suite's `ar` and `und`
 /// cases call only `:string` and the test functions.
-fn context(locale: &str, bidi: Bidi, schemas: &Schemas) -> (Context, String) {
+fn context(locale: &str, bidi: Bidi, schemas: &Schemas) -> (Context<'static>, String) {
     let mut context = Context::builder()
         .bidi(bidi)
         .schemas(schemas.clone())
@@ -85,8 +89,51 @@ fn context(locale: &str, bidi: Bidi, schemas: &Schemas) -> (Context, String) {
             head.push('\n');
         }
         context = context.module(&formats).expect("the CLDR fixture loads");
+    } else {
+        context = context.module(&format!("{head}---\n")).expect("the locale loads");
     }
     (context, head)
+}
+
+/// The formatters a catalog opens over: those [`context`] gives.
+fn functions() -> Functions {
+    Functions::new()
+        .formatter(Numbers::new())
+        .formatter(TestFunctions)
+}
+
+/// What `context` resolves `case` to.
+fn resolved(context: &Context<'_>, case: &dyn Message) -> Outcome {
+    match context.resolve(case) {
+        Ok(text) => Outcome::Text(text.to_string()),
+        Err(error) => Outcome::Resolve(error),
+    }
+}
+
+/// How the catalogs resolve a case its context loaded as `loaded`: from the base `loaded`
+/// compiles holding the case's text, and from the layer of the case's module over the base of
+/// the locale, `base` compiled from `context`. `None` where both resolve as the context.
+fn differs(
+    context: &Context<'static>,
+    base: &[u8],
+    module: &str,
+    loaded: &Context<'static>,
+    case: &dyn Message,
+) -> Option<String> {
+    let expected = format!("{:?}", resolved(loaded, case));
+    let whole = loaded.compile(&[case]).expect("the context compiles");
+    let opened = Context::open(Window::whole(&whole).expect("a window"), &[], functions())
+        .expect("the base opens");
+    let from_base = format!("{:?}", resolved(&opened, case));
+    let over = Context::over(context).module(module).expect("the case loads over the base");
+    let layer = over.compile(&[]).expect("the layer compiles");
+    let layers = [Window::whole(&layer).expect("a window")];
+    let opened = Context::open(Window::whole(&base).expect("a window"), &layers, functions())
+        .expect("the layer opens");
+    let from_layer = format!("{:?}", resolved(&opened, case));
+    (from_base != expected || from_layer != expected).then(|| {
+        format!("loaded {expected}, the base {from_base}, the layer {from_layer}")
+    })
 }
 
 /// What the context does with a case.
@@ -285,7 +332,7 @@ fn the_unicode_suite() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mf2_suite/suite");
     let schemas = Schemas::new().source(ISO).expect("the ISO schemas");
     // The context of each locale and strategy a case names, its CLDR fixture loaded once.
-    let mut contexts: Vec<((String, Bidi), (Context, String))> = Vec::new();
+    let mut contexts: Vec<((String, Bidi), (Context<'static>, String, Vec<u8>))> = Vec::new();
     let mut wrong = String::new();
     let mut seen = Vec::new();
     for file in files(&root) {
@@ -306,18 +353,23 @@ fn the_unicode_suite() {
             let at = match contexts.iter().position(|(held, _)| *held == key) {
                 Some(at) => at,
                 None => {
-                    contexts.push((key, context(test.locale(), test.bidi(), &schemas)));
+                    let (context, head) = context(test.locale(), test.bidi(), &schemas);
+                    let base = context.compile(&[]).expect("the locale's context compiles");
+                    contexts.push((key, (context, head, base)));
                     contexts.len() - 1
                 }
             };
-            let (context, head) = &contexts[at].1;
+            let (context, head, base) = &contexts[at].1;
             let module = format!("{head}---\n[t]\nm = {}\n", resource_value(test.src()));
+            let case = test.case(&schemas);
             let outcome = match context.clone().module(&module) {
                 Err(error) => Outcome::Load(error),
-                Ok(context) => match context.resolve(&test.case(&schemas)) {
-                    Ok(text) => Outcome::Text(text.to_string()),
-                    Err(error) => Outcome::Resolve(error),
-                },
+                Ok(loaded) => {
+                    if let Some(why) = differs(context, base, &module, &loaded, &case) {
+                        writeln!(wrong, "{file}#{index}: {why}").expect("a string takes the text");
+                    }
+                    resolved(&loaded, &case)
+                }
             };
             let listed = LISTED
                 .iter()

@@ -16,7 +16,7 @@ pub const LANGUAGES: [&str; 5] = ["en", "de", "es", "fr", "he"];
 
 /// A context of `language` with the tool's formats and a module of `messages`, without bidi
 /// isolation.
-pub fn context(language: &str, messages: &str) -> Context {
+pub fn context(language: &str, messages: &str) -> Context<'static> {
     cldr::context(language, Bidi::None, messages).expect("the modules load")
 }
 

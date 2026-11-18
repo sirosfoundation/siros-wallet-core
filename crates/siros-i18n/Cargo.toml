@@ -13,6 +13,9 @@ publish = false
 default = ["derive"]
 # `#[derive(Message)]`.
 derive = ["dep:siros-i18n-derive"]
+# The wallet's side: `Builder::formatter` and the `Load` half of a formatter, the sections that
+# configure a context (tables, schemas, formats, formatter settings), and `Context::compile`.
+write = ["siros-syntax/write"]
 # Test builds only: `Context::check`, every derived statement's row, and the NFC rule over the
 # wordings.
 check = ["siros-explain/check", "dep:inventory", "dep:icu_normalizer"]
@@ -31,7 +34,7 @@ icu_normalizer = { workspace = true, optional = true }
 [dev-dependencies]
 # The tests derive statements and check wordings whatever the build's features: cargo turns a
 # package's dev-dependency features on in its own test builds alone.
-siros-i18n = { path = ".", features = ["derive", "check"] }
+siros-i18n = { path = ".", features = ["derive", "check", "write"] }
 thiserror = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }

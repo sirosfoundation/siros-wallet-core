@@ -53,16 +53,29 @@
 
 use std::borrow::Cow;
 
+#[cfg(feature = "write")]
+use siros_syntax::code::Writer;
+use siros_syntax::code::{Reader, Undecoded};
+#[cfg(feature = "write")]
 use siros_syntax::source::Setting;
-use siros_syntax::{Field, Fields, Rules, Schema, SchemaError, Schemas};
+#[cfg(feature = "write")]
+use siros_syntax::SchemaError;
+use siros_syntax::{Field, Fields, Rules, Schema, Schemas};
 
 use crate::args::Args;
-use crate::chain::Failure;
-use crate::compile::{self, Compiled};
+use crate::catalog::CatalogError;
+use crate::chain::{Failure, Refused};
+use crate::code::Decoding;
+use crate::compile::Compiled;
+#[cfg(feature = "write")]
+use crate::compile;
 use crate::context::Bidi;
-use crate::error::{Fault, FormatRule, LoadError, Refusal};
+#[cfg(feature = "write")]
+use crate::error::{Fault, FormatRule, LoadError};
+use crate::error::Refusal;
 use crate::format::{Formatters, Function};
 use crate::formatter::{Direction, OptionValue};
+#[cfg(feature = "write")]
 use crate::mf2;
 use crate::scope::Object;
 
@@ -71,11 +84,20 @@ use crate::scope::Object;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Values {
     pub(crate) listed: Vec<Box<str>>,
-    /// The function, and its option whose values the option takes.
-    pub(crate) of: Option<(Function, Box<str>)>,
+    /// The function whose option's values the option takes.
+    pub(crate) of: Option<Of>,
     /// The schema that reads the option's text into fields of the frame.
     read: Option<Box<str>>,
     default: bool,
+}
+
+/// A function's option whose values a format's option takes: the function, its name and the
+/// option.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Of {
+    pub(crate) function: Function,
+    pub(crate) name: Box<str>,
+    pub(crate) option: Box<str>,
 }
 
 impl Values {
@@ -97,6 +119,7 @@ pub(crate) struct Choice {
 
 impl Choice {
     /// The key of its setting: `option.<name>` with a default, `optional.<name>` without.
+    #[cfg(feature = "write")]
     fn key(&self) -> String {
         let kind = if self.values.default {
             "option"
@@ -107,15 +130,23 @@ impl Choice {
     }
 
     /// Whether it takes `text`, which the load or a resolution gives.
-    fn takes(&self, text: &str, formatters: &Formatters) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a format the check reads.
+    fn takes(&self, text: &str, formatters: &Formatters<'_>) -> Result<bool, CatalogError> {
         let values = &self.values;
-        values.listed.iter().any(|value| **value == *text)
-            || values.of.as_ref().is_some_and(|(function, option)| {
-                formatters
-                    .option(*function, option, OptionValue::Literal(text))
-                    .is_ok()
-            })
-            || self.read(text, &formatters.schemas).is_some()
+        if values.listed.iter().any(|value| **value == *text) {
+            return Ok(true);
+        }
+        if let Some(of) = &values.of {
+            match formatters.option(of.function, &of.option, OptionValue::Literal(text)) {
+                Ok(()) => return Ok(true),
+                Err(Refused::Catalog(cause)) => return Err(cause),
+                Err(Refused::Refusal(_)) => {}
+            }
+        }
+        Ok(self.read(text, &formatters.schemas).is_some())
     }
 
     /// The fields its schema reads from `text`; `None` without a schema, and for a text the
@@ -179,9 +210,6 @@ pub(crate) struct Format {
     /// The frame's size.
     size: usize,
     message: Compiled,
-    /// The first name, identifier, key or literal of its message outside NFC.
-    #[cfg(feature = "check")]
-    pub(crate) unnormalized: Option<crate::mf2::nfc::Unnormalized>,
 }
 
 /// What a format writes: a text one of its schemas reads, or the fields a schema read.
@@ -192,6 +220,7 @@ pub(crate) enum Written<'a> {
 }
 
 /// The rule of the `let` or `check` setting `key` the schema engine refuses.
+#[cfg(feature = "write")]
 fn rule(key: &str, error: SchemaError) -> FormatRule {
     let key = key.to_owned();
     match error {
@@ -206,6 +235,7 @@ fn rule(key: &str, error: SchemaError) -> FormatRule {
 }
 
 /// The rule of a `[tables]` or `[schemas.<name>]` section the schema engine refuses.
+#[cfg(feature = "write")]
 pub(crate) fn section_rule(section: &str, error: SchemaError) -> FormatRule {
     match error {
         SchemaError::Unknown { name, .. } => FormatRule::Unknown {
@@ -223,7 +253,23 @@ pub(crate) fn section_rule(section: &str, error: SchemaError) -> FormatRule {
     }
 }
 
+/// Why a format's setting does not load: the rule it breaks, or a catalog the context reads
+/// that breaks a rule of its format.
+#[cfg(feature = "write")]
+enum Rejected {
+    Rule(FormatRule),
+    Catalog(CatalogError),
+}
+
+#[cfg(feature = "write")]
+impl From<FormatRule> for Rejected {
+    fn from(rule: FormatRule) -> Self {
+        Self::Rule(rule)
+    }
+}
+
 /// The settings of a format's section, each read once.
+#[cfg(feature = "write")]
 #[derive(Default)]
 struct Settings<'s, 't> {
     of: Option<&'s Setting<'t>>,
@@ -248,11 +294,12 @@ impl Format {
     /// name the context's functions hold, and a schema, field, function or table that is not
     /// defined; and the load error of its message, which names only the schema's fields, the
     /// options and the `let` fields.
+    #[cfg(feature = "write")]
     pub(crate) fn load(
         name: &str,
         settings: &[Setting<'_>],
         direction: Direction,
-        formatters: &Formatters,
+        formatters: &Formatters<'_>,
     ) -> Result<Self, LoadError> {
         let section = format!("formats.{name}");
         let refused = |rule: FormatRule| LoadError::Format {
@@ -268,12 +315,16 @@ impl Format {
                 name: name.into(),
             })
         };
-        if formatters.named(name).is_some() {
+        let catalog = |cause| LoadError::Catalog { cause };
+        if formatters.named(name).map_err(catalog)?.is_some() {
             return Err(repeated(&section));
         }
         let mut read = Settings::default();
         for entry in settings {
-            read.entry(entry, formatters).map_err(refused)?;
+            read.entry(entry, formatters).map_err(|error| match error {
+                Rejected::Rule(rule) => refused(rule),
+                Rejected::Catalog(cause) => LoadError::Catalog { cause },
+            })?;
         }
         let of = &*read.of.ok_or_else(|| missing("of"))?.text;
         let schema = formatters
@@ -302,7 +353,7 @@ impl Format {
             if held || (schema != of && also.iter().all(|read| **read != *schema)) {
                 return Err(text("default"));
             }
-            if formatters.default_of(schema).is_some() {
+            if formatters.default_of(schema).map_err(catalog)?.is_some() {
                 return Err(repeated("default"));
             }
             defaults.push(schema.into());
@@ -382,18 +433,17 @@ impl Format {
         };
         let at = |fault: Fault| fault.at(&section, message.line);
         let parsed = mf2::parse::parse(&message.text).map_err(at)?;
-        #[cfg(feature = "check")]
-        let unnormalized = parsed.unnormalized.clone();
-        let compiled = mf2::valid::Valid::of(&parsed)
-            .and_then(|valid| compile::compile(&valid, direction, formatters, Some(&frame)))
+        let (compiled, applied) = mf2::valid::Valid::of(&parsed)
+            .and_then(|valid| compile::compile_format(&valid, direction, formatters, &frame))
             .map_err(at)?;
         let slot = |name: &str| names.iter().position(|held| *held == name);
         let slots: Box<[usize]> = compiled.arguments().filter_map(slot).collect();
         let mut needs: Vec<Box<str>> = Vec::new();
-        let applied = compiled
-            .applied()
-            .filter_map(|at| formatters.format(at))
-            .flat_map(Self::needs);
+        let applied = applied
+            .into_iter()
+            .map(|at| formatters.format(at).map_err(catalog))
+            .collect::<Result<Vec<_>, _>>()?;
+        let applied = applied.iter().flatten().flat_map(|format| format.needs());
         let ruled = rules.reads();
         let ruled = ruled.iter().filter_map(|slot| fields.get(*slot).copied());
         for need in compiled.arguments().chain(ruled).chain(applied) {
@@ -419,8 +469,6 @@ impl Format {
             needs,
             slots,
             message: compiled,
-            #[cfg(feature = "check")]
-            unnormalized,
         })
     }
 
@@ -506,10 +554,13 @@ impl Format {
         &self,
         name: &str,
         value: OptionValue<'_>,
-        formatters: &Formatters,
-    ) -> Result<(), Refusal> {
-        let refused = || Refusal::Option {
-            option: name.to_owned(),
+        formatters: &Formatters<'_>,
+    ) -> Result<(), Refused> {
+        let refused = || -> Refused {
+            Refusal::Option {
+                option: name.to_owned(),
+            }
+            .into()
         };
         if let Some(given) = self.given.iter().find(|given| *given.field == *name) {
             return match value.text() {
@@ -527,7 +578,7 @@ impl Format {
             return Err(refused());
         }
         match value.text() {
-            Some(text) if !choice.takes(text, formatters) => Err(refused()),
+            Some(text) if !choice.takes(text, formatters)? => Err(refused()),
             Some(_) | None => Ok(()),
         }
     }
@@ -573,7 +624,7 @@ impl Format {
         value: &Written<'a>,
         inherited: &[(&'a str, &'a str)],
         own: &[(&'a str, &'a str)],
-        formatters: &'a Formatters,
+        formatters: &'a Formatters<'a>,
     ) -> Result<(Schema<'a>, Fields<'a>), Failure> {
         let schemas = &formatters.schemas;
         let schema = schemas.schema(&self.of).ok_or(Failure::Operand)?;
@@ -617,8 +668,9 @@ impl Format {
         let mut texts = Vec::with_capacity(self.options.len());
         for choice in &self.options {
             let given = options.iter().find(|(name, _)| **name == *choice.name);
+            let taken = |text| choice.takes(text, formatters).map_err(Failure::Catalog);
             let text = match given {
-                Some(&(_, text)) if choice.takes(text, formatters) => Some(text),
+                Some(&(_, text)) if taken(text)? => Some(text),
                 Some(&(name, _)) => return Err(refused(name)),
                 None => choice.default(),
             };
@@ -690,7 +742,7 @@ impl Format {
         value: Written<'a>,
         inherited: &[(&'a str, &'a str)],
         own: &[(&'a str, &'a str)],
-        formatters: &'a Formatters,
+        formatters: &'a Formatters<'a>,
     ) -> Result<(), Failure> {
         self.frame(&value, inherited, own, formatters).map(drop)
     }
@@ -707,7 +759,7 @@ impl Format {
         value: Written<'a>,
         inherited: &[(&'a str, &'a str)],
         own: &[(&'a str, &'a str)],
-        formatters: &'a Formatters,
+        formatters: &'a Formatters<'a>,
     ) -> Result<(String, Direction), Failure> {
         let (schema, frame) = self.frame(&value, inherited, own, formatters)?;
         let first = schema.fields().count();
@@ -725,7 +777,10 @@ impl Format {
         let text = self
             .message
             .resolve(&self.name, &args, formatters, Bidi::None, Some(object))
-            .map_err(|_| Failure::Operand)?;
+            .map_err(|error| match error {
+                crate::ResolveError::Catalog { cause, .. } => Failure::Catalog(cause),
+                _ => Failure::Operand,
+            })?;
         Ok((text.to_string(), self.direction))
     }
 }
@@ -757,6 +812,7 @@ impl Given {
     }
 }
 
+#[cfg(feature = "write")]
 impl<'s, 't> Settings<'s, 't> {
     /// Reads one setting of the section.
     ///
@@ -764,9 +820,13 @@ impl<'s, 't> Settings<'s, 't> {
     ///
     /// The [`FormatRule`] of a setting given twice, a setting the section does not take, an
     /// option's text outside its grammar, and a function no formatter defines.
-    fn entry(&mut self, entry: &'s Setting<'t>, formatters: &Formatters) -> Result<(), FormatRule> {
+    fn entry(
+        &mut self,
+        entry: &'s Setting<'t>,
+        formatters: &Formatters<'_>,
+    ) -> Result<(), Rejected> {
         let key = &*entry.key;
-        let repeated = || FormatRule::Repeated { key: key.into() };
+        let repeated = || Rejected::Rule(FormatRule::Repeated { key: key.into() });
         let slot = match key {
             "of" => &mut self.of,
             "reads" => &mut self.also,
@@ -818,9 +878,13 @@ impl<'s, 't> Settings<'s, 't> {
     /// # Errors
     ///
     /// As [`Settings::entry`].
-    fn declared(&mut self, entry: &Setting<'_>, formatters: &Formatters) -> Result<(), FormatRule> {
+    fn declared(
+        &mut self,
+        entry: &Setting<'_>,
+        formatters: &Formatters<'_>,
+    ) -> Result<(), Rejected> {
         let key = &*entry.key;
-        let text = || FormatRule::Text { key: key.into() };
+        let text = || Rejected::Rule(FormatRule::Text { key: key.into() });
         let (kind, name) = key
             .split_once('.')
             .filter(|(_, name)| !name.is_empty())
@@ -828,7 +892,7 @@ impl<'s, 't> Settings<'s, 't> {
         let held = self.options.iter().any(|choice| *choice.name == *name)
             || self.given.iter().any(|given| *given.field == *name);
         if held {
-            return Err(FormatRule::Repeated { key: key.into() });
+            return Err(FormatRule::Repeated { key: key.into() }.into());
         }
         let default = match kind {
             "field" => {
@@ -841,7 +905,7 @@ impl<'s, 't> Settings<'s, 't> {
             }
             "option" => true,
             "optional" => false,
-            _ => return Err(FormatRule::Undefined { key: key.into() }),
+            _ => return Err(FormatRule::Undefined { key: key.into() }.into()),
         };
         let mut listed: Vec<Box<str>> = Vec::new();
         let mut of = None;
@@ -866,11 +930,17 @@ impl<'s, 't> Settings<'s, 't> {
             let (function, option) = function.split_once('=').unwrap_or((function, name));
             let called = formatters
                 .named(function)
+                .map_err(Rejected::Catalog)?
                 .ok_or_else(|| FormatRule::Unknown {
                     key: key.into(),
                     name: function.into(),
                 })?;
-            if of.replace((called, Box::from(option))).is_some() {
+            let taken = Of {
+                function: called,
+                name: function.into(),
+                option: option.into(),
+            };
+            if of.replace(taken).is_some() {
                 return Err(text());
             }
         }
@@ -896,5 +966,108 @@ impl<'s, 't> Settings<'s, 't> {
             inherited: false,
         });
         Ok(())
+    }
+}
+
+impl Format {
+    /// Writes the format: its name, schemas, direction, options, field options, rules, the
+    /// fields it needs, the slots it reads, its frame and its message.
+    #[cfg(feature = "write")]
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        let strs = |out: &mut Writer, items: &[Box<str>]| out.list(items, |out, item| out.str(item));
+        out.str(&self.name);
+        out.str(&self.of);
+        strs(out, &self.defaults);
+        strs(out, &self.also);
+        crate::code::encode_direction(out, self.direction);
+        out.list(&self.options, |out, choice| {
+            out.str(&choice.name);
+            strs(out, &choice.values.listed);
+            out.option(choice.values.of.as_ref(), |out, of| {
+                crate::code::encode_function(out, of.function, &of.name);
+                out.str(&of.option);
+            });
+            out.option(choice.values.read.as_ref(), |out, read| out.str(read));
+            out.bool(choice.values.default);
+            out.bool(choice.literal);
+            out.bool(choice.inherited);
+        });
+        out.list(&self.given, |out, given| {
+            out.str(&given.field);
+            out.str(&given.schema);
+            out.bool(given.inherited);
+        });
+        self.rules.encode(out);
+        strs(out, &self.needs);
+        out.list(&self.read, |out, read| out.bool(*read));
+        out.list(&self.slots, |out, slot| out.usize(*slot));
+        out.usize(self.size);
+        self.message.encode(out);
+    }
+
+    /// Reads a format [`Format::encode`] wrote, whose calls name the formats `decoding` numbers
+    /// below its own.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for an empty name and a
+    /// slot outside its frame.
+    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+        let name = input.boxed()?;
+        let of = input.boxed()?;
+        let defaults = input.list(Reader::boxed)?;
+        let also = input.list(Reader::boxed)?;
+        let direction = crate::code::decode_direction(input)?;
+        let options = input.list(|input| {
+            Ok(Choice {
+                name: input.boxed()?,
+                values: Values {
+                    listed: input.list(Reader::boxed)?,
+                    of: input.option(|input| {
+                        let (function, name) = decoding.function(input)?;
+                        Ok(Of {
+                            function,
+                            name,
+                            option: input.boxed()?,
+                        })
+                    })?,
+                    read: input.option(Reader::boxed)?,
+                    default: input.bool()?,
+                },
+                literal: input.bool()?,
+                inherited: input.bool()?,
+            })
+        })?;
+        let given = input.list(|input| {
+            Ok(Given {
+                field: input.boxed()?,
+                schema: input.boxed()?,
+                inherited: input.bool()?,
+            })
+        })?;
+        let rules = Rules::decode(input)?;
+        let needs = input.list(Reader::boxed)?;
+        let read: Vec<bool> = input.list(Reader::bool)?;
+        let slots: Vec<usize> = input.list(Reader::usize)?;
+        let size = input.usize()?;
+        let message = Compiled::decode(input, decoding)?;
+        if name.is_empty() || slots.iter().any(|slot| *slot >= size) {
+            return Err(Undecoded::Value);
+        }
+        Ok(Self {
+            name,
+            of,
+            defaults,
+            also,
+            direction,
+            options,
+            given,
+            rules,
+            needs,
+            read: read.into(),
+            slots: slots.into(),
+            size,
+            message,
+        })
     }
 }
