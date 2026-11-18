@@ -172,6 +172,19 @@ All notable changes to this workspace. The format follows
   argument its row lacks, and a wording that writes a variable name, an
   identifier of a function, an option, a markup or an attribute, a variant key
   or a literal outside Unicode NFC (icu_normalizer, under `check` alone).
+- siros-i18n's catalogs: `Context::compile` (feature `write`) writes a context as bytes that
+  `Context::open` reads in place through `ReadAt`, a base catalog of a context its modules loaded
+  or a layer of a context over one (`Context::over`, `Context::layering`). A catalog holds the
+  text of every message that names no argument and of each given message, and a resolution reads
+  only the records it looks up, the text or the compiled message and the formats it calls: sorted
+  tables searched by bisection (gettext `.mo`), formats by number (`resources.arsc`), read in place
+  (ICU4X zerovec). A context resolves alike from its modules and from its catalog, and equal
+  contexts compile to equal bytes. `CatalogError` names the rule a catalog breaks. A formatter
+  restores its state from the catalog (`Formatter::restore`); its loading half is `Load`, under
+  `write`. siros-syntax's `write` encodes schemas, rules and conditions (`Schemas::encode`).
+- `siros-openid4vp`'s `register`: `plugins::Statements`, the statements of a format's card before
+  any request, which siros-sdjwt and siros-mdoc give through the claims kit's `statements` under
+  their own `register`, and `matching::statements` over a wallet's credentials.
 - `siros-i18n-derive`: `#[derive(Message)]` on a statement, its id under the crate's scope and
   its named fields as arguments. A repeated id fails the build; under `check` each id registers a
   row for `Context::check`.
@@ -241,19 +254,19 @@ All notable changes to this workspace. The format follows
   `Full` when the set needs no wallet display (A9, K4). `siros-openid4vp`
   composes the consent entry as platform-neutral data (`consent`), its
   transaction header filled by the profile.
-- `siros-credman` holds the registration, versioned, seekable and read lazily: a header, a directory
-  of entries each checked against the blob's size, then the entries: the locale it was written in,
-  the End-User's ranked locale tags, the wallet's bidi choice, the wallet's sources for the matcher,
-  formats first, and each registered transaction type's converted View source. `Base::load` loads
-  the base sources into one context in that locale, built by the build's `Builder` of formatters
-  and schemas, which `Registration::open` takes from the matcher. Under `register`, `register::write` takes a
-  `Base` and loads each transaction source into a clone of its context and all of them into one
-  clone before it writes. It refuses a transaction source that does not load
-  (`RegisterError::Transaction`).
-  `Registration::open` reads the header, the directory and the base; `Registration::context` loads
-  the sources of the types a request names into a clone of the base's context and reads no other
-  entry. The writer and `Registration::context` load a source byte-equal to an earlier type's once:
-  types whose metadata is one object share one converted source. The wallet registers again when
+- `siros-credman` holds the registration, versioned and read in place: a header, a directory of
+  entries each checked against the blob's size, then the entries: the End-User's ranked locale
+  tags, the wording, and each registered transaction type's layer. The writer precomputes
+  everything but the request. Under `register`, `Base::load` loads the wallet's sources into one
+  context built by the wallet's `Builder`, and `register::write` compiles it into the wording, a
+  siros-i18n base catalog holding the texts of the statements the wallet's cards show before any
+  request (`siros_openid4vp::matching::statements`). It compiles each transaction source into a
+  layer over the wording, alone and after the sources of the types before it, and refuses a
+  source that does not load (`RegisterError::Transaction`); types whose metadata is one object
+  share one layer's bytes. `Registration::open(&dyn ReadAt, Functions)` reads the header, the
+  directory and the priority list and opens the wording over the matcher's formatters;
+  `Registration::context` opens the layers of the types a request names and reads no other entry.
+  The matcher compiles no base source and parses no schema source. The wallet registers again when
   its language changes.
 - `siros-credman::emit` is the matcher's entry emission: every choice of a display as Credential
   Manager draws it, each text resolved through the registration's context. It fails as a whole on
@@ -499,7 +512,7 @@ All notable changes to this workspace. The format follows
 - The matcher offers an entry with ad-hoc PaSO metadata (Proof Metadata §5):
   `siros-paso::adhoc::Carried::read` reads each `metadata` JWT of a DC API
   request as a signed request is read, unverified; `view::carried` converts its
-  display rules to MF2 source, which the matcher loads into a clone of its
+  display rules to MF2 source, which the matcher loads into a context over its
   context. The wallet verifies the JWT as §5.3 states before it
   relies on it: the `typ`, the key (the `x5c` chain anchored in the trust
   store through the required `IssuerTrust` module, or the `kid` in the

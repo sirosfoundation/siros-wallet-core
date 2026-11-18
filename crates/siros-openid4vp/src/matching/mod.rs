@@ -37,27 +37,29 @@ use crate::wallet::{Credential, Holder, Wallet};
 use rules::{Formatted, Plan};
 
 /// Every statement a card of the wallet's credentials can show under `env` before any request,
-/// its literals read by `schemas` (feature `register`): what each credential's format gives
-/// ([`Format::statements`](crate::plugins::Format::statements)), in the wallet's order; one
-/// statement may come twice. A credential of a format `registry` lacks shows no card and gives
-/// none.
+/// its literals read by `schemas` (feature `register`): what the format of each credential
+/// among `formats` gives ([`Statements::statements`](crate::plugins::Statements::statements)),
+/// in the wallet's order; one statement may come twice. A credential of a format none of
+/// `formats` owns gives none.
 ///
 /// # Errors
 ///
 /// The [`Fault`] of the first credential whose view its format does not read.
 #[cfg(feature = "register")]
-pub fn statements<H: crate::plugins::registry::Build>(
+pub fn statements(
     wallet: &Wallet<'_>,
-    registry: &crate::plugins::registry::Registry<H>,
+    formats: &[&dyn crate::plugins::Statements],
     env: &Env,
     schemas: &siros_syntax::Schemas,
 ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
     let mut statements: Vec<Box<dyn siros_i18n::Message>> = Vec::new();
     for credential in wallet.credentials() {
-        let Some(format) = registry.format(&credential.format) else {
-            continue;
-        };
-        statements.extend(format.statements(credential, env, schemas)?);
+        let owner = formats
+            .iter()
+            .find(|format| format.id() == credential.format);
+        if let Some(format) = owner {
+            statements.extend(format.statements(credential, env, schemas)?);
+        }
     }
     Ok(statements)
 }

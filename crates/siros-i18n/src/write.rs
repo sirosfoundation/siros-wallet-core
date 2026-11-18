@@ -139,7 +139,12 @@ impl Context<'_> {
                 out.bytes(state);
             });
             formatters.schemas.encode(&mut head);
-            Self::formats(formatters, &mut data, &mut formats, [&mut names, &mut defaults])?;
+            Self::formats(
+                formatters,
+                &mut data,
+                &mut formats,
+                [&mut names, &mut defaults],
+            )?;
         }
         let head = head.into_bytes();
         let tables = [
@@ -199,7 +204,13 @@ impl Context<'_> {
                 let mut value = Writer::new();
                 text.encode(&mut value);
                 let key = none.key(id, []);
-                texts.push((id.as_str(), Keyed { key, value: value.into_bytes() }));
+                texts.push((
+                    id.as_str(),
+                    Keyed {
+                        key,
+                        value: value.into_bytes(),
+                    },
+                ));
             }
         }
         for message in held {
@@ -219,7 +230,13 @@ impl Context<'_> {
                 let mut value = Writer::new();
                 text.encode(&mut value);
                 let key = args.key(id, compiled.arguments());
-                texts.push((id.as_str(), Keyed { key, value: value.into_bytes() }));
+                texts.push((
+                    id.as_str(),
+                    Keyed {
+                        key,
+                        value: value.into_bytes(),
+                    },
+                ));
             }
         }
         texts.sort_unstable_by(|(_, a), (_, b)| a.key.cmp(&b.key));

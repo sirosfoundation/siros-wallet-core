@@ -18,7 +18,7 @@ match = []
 # authentication step, the host's modules. It derives the records with the matcher's code.
 resolve = ["match"]
 # The registration's side: the statements a credential's card can show before any request
-# (`Format::statements`, `matching::statements`), which the registration writer pre-renders.
+# (`plugins::Statements`, `matching::statements`), which the registration writer pre-renders.
 register = ["match"]
 # Requests over the DC API (Annex A): `Received::dc_api`; the modes `dc_api` and `dc_api.jwt`.
 dc-api = ["match"]

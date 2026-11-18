@@ -136,8 +136,8 @@ presentation flows, and keeps it pure and offline.
   the wallet's `Context`. A credential's display metadata shows as written. Converters write PaSO's
   and TS12's Views as MF2 source for that context. A record commits to the SHA-256 of its entry's
   shown texts (`shown`); phase 2 resolves again and refuses a pick whose digest differs. The DC API
-  matcher builds its context from the registration's sources and resolves through the wallet's code
-  path.
+  matcher opens its context from the registration's compiled wording, which holds the texts of the
+  wallet's cards resolved, and resolves the rest through the wallet's code path.
 
 The design was gated against itself. The requirement trace covers its 20 traced sources: 1,511
 rows, of which 569 bind the Wallet, all 569 with an owner; 101 more stand under the umbrella row
@@ -3318,19 +3318,19 @@ extends, and turns on the core features of the mechanisms it uses; the owner rul
 primitives crates, so each mechanism is a feature of the core.
 
 ```text
-siros-openid4vp     the core: a request in, a response built               match | resolve | dc-api | uri | signed | request-decryption | cbor | transaction-data | sha3 | blake2 | k12 | sri | claims
+siros-openid4vp     the core: a request in, a response built               match | resolve | register | dc-api | uri | signed | request-decryption | cbor | transaction-data | sha3 | blake2 | k12 | sri | claims
 ├── siros-x509      x509_hash, x509_san_dns                                 signed
-├── siros-mdoc      mso_mdoc; B.2.6's handover; module DeviceMac            claims; resolve: cbor
-├── siros-sdjwt     dc+sd-jwt                                               claims
+├── siros-mdoc      mso_mdoc; B.2.6's handover; module DeviceMac            claims; resolve: cbor; register: register
+├── siros-sdjwt     dc+sd-jwt                                               claims; register: register
 ├── siros-paso      PaSO's transaction data; modules Paso, RandomIds, CoseEncrypt   transaction-data, sri; sealed-signals: cbor
 │   └── siros-ts12  TS12 on PaSO's engine                                   transaction-data
 ├── siros-qes       CSC's QES transaction data                              sri; default resolve, sha3: its SHA-3 approval hashes
 ├── siros-credman   Credential Manager's entries; the entry emission; the registration; register: its writer   match
 ├── siros-webuild   WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer     signed, uri
 └── siros-zkp-req   zkp_req's existing format, until the zkp_req proposal   resolve, cbor
-siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats   derive | check
-siros-i18n-formats  Numbers: :number and :integer, configured by a module's [number] section
-siros-syntax        checked!, Keyed, AllOf; the value kinds as schemas; ISO with the ISO 4217 table
+siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats; catalogs   derive | check | write
+siros-i18n-formats  Numbers: :number and :integer, configured by a module's [number] section   write
+siros-syntax        checked!, Keyed, AllOf; the value kinds as schemas; ISO with the ISO 4217 table   write
 siros-explain       the error contract: Explain, its derive and scope!          derive | check
 siros-testkit       the core's test doubles                                 tests
 siros-integration   the HAIP and WE BUILD builds end to end                 tests
@@ -3348,7 +3348,7 @@ siros-matcher       siros-dc-matcher: the core and the plug-ins without resolve,
 | siros-sdjwt | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract, `checked!` and `AllOf` |
 | siros-paso | the core; siros-explain; siros-syntax; siros-i18n with `derive`; siros-x509 under `resolve` | the traits it implements; PaSO View's values, read by its schemas `SCHEMAS` over siros-syntax's `ISO`; its statements; its converted View sources, which call `:date`, `:time`, `:datetime` and `:currency` (section 4.14); an ad-hoc metadata JWT's `x5c` chain, its leaf's key and subject (Proof Metadata §5.3) |
 | siros-ts12 | the core; siros-paso; siros-explain; siros-syntax; siros-i18n | siros-paso's engine renders TS12's entries (section 4.10.3); the core's `ViewAdditions` gives a credential's `types` (reading 26); the error contract (section 4.13); `Keyed`, `AllOf`, and the `ISO` schemas phase 2 reads PaSO's values with; the `Context` in `view::convert`'s signature |
-| siros-credman | the core; siros-explain; siros-syntax; siros-i18n | the consent entry it maps; its errors' contract; the registration's `AllOf` and `Keyed`; the registration's sources and the matcher's `Context`, which the build's `Builder` builds from them (section 4.14) |
+| siros-credman | the core; siros-explain; siros-syntax; siros-i18n | the consent entry it maps; its errors' contract; the registration's `AllOf` and `Keyed`; the registration's catalogs and the matcher's `Context`, which `Context::open` reads from them over the build's formatters, and under `register` siros-i18n's `write`, which compiles them (section 4.14) |
 | siros-i18n | siros-explain; siros-syntax; siros-i18n-derive under `derive` | its errors' contract; the source reader and the schemas its modules' `[tables]`, `[schemas.<name>]` and `[formats.<name>]` sections load into (section 4.14); `#[derive(Message)]` |
 | siros-i18n-formats | siros-i18n; siros-syntax | the `Formatter` trait `Numbers` implements; the numbers it writes and the conditions its plural rules load into (`Number`, `Conditions`) |
 | siros-syntax | siros-explain | the contract of its errors `Malformed`, `SchemaError` and `Repeated` |
@@ -3438,16 +3438,19 @@ whether or not another crate turns `sealed-signals` on.
   build with neither channel, `sri` nor `transaction-data` leaves it unused, and no request reaches
   such a build.
 - siros-i18n's features: `derive`, the default, `#[derive(Message)]` from siros-i18n-derive;
-  `check`, the wallet's completeness test (section 4.14), which turns on siros-explain's. A crate
-  that derives `Message` turns on `derive`: the core, siros-paso, siros-qes and siros-testkit.
+  `check`, the wallet's completeness test (section 4.14), which turns on siros-explain's; `write`,
+  the catalog writer (`Context::compile`, `Load`), which turns on siros-syntax's `write` and which
+  siros-credman's `register` turns on, a matcher build never. A crate that derives `Message` turns
+  on `derive`: the core, siros-paso, siros-qes and siros-testkit.
   siros-x509, siros-ts12 and siros-credman name siros-i18n without a feature, for its `Context`;
   siros-mdoc and siros-sdjwt name it as a dev-dependency alone. A context's functions beyond
   `:string` come from its builder and its modules: siros-i18n-formats' `Numbers` defines `:number`
   and `:integer`, and each `[formats.<name>]` section defines `:<name>`. The wallet app gives its
   builder the formatters and the schemas its wording needs, and a module that calls a function no
   formatter and no earlier format defines fails to load (`LoadError::Function`). The matcher's
-  build gives its builder the wallet's: `Registration::open` refuses a source its context refuses
-  (`ContextError::Source`). siros-i18n's errors derive `Explain` under `scope!("i18n")`. It names
+  build gives the wallet builder's formatters, in their order (`Functions`): `Registration::open`
+  refuses a wording of another count of formatters (`CatalogError::Formatters`) or a state from a
+  section its formatter does not read (`CatalogError::Section`). siros-i18n's errors derive `Explain` under `scope!("i18n")`. It names
   siros-syntax (the source reader and the schemas), dyn-clone (a context clones its formatters)
   and inventory under `check`. siros-i18n-formats names siros-i18n and siros-syntax alone.
   siros-cldr names icu_properties (a currency symbol's edge). siros-explain names inventory
@@ -3520,7 +3523,10 @@ differ:
 | WE BUILD | siros-sdjwt, siros-x509, siros-paso, siros-ts12, siros-webuild; `vp_token`; `direct_post.jwt`, `direct_post`, `dc_api.jwt`; `RequestPost`, `EncryptedRequests`; `Sha2` | ciborium, ciborium-io, ciborium-ll, half, zerocopy, zerocopy-derive, coset; p256, elliptic-curve, primeorder, crypto-bigint, ff, group; sha3, keccak, blake2, k12, sponge-cursor; inventory | `derive` |
 
 Each row's wallet and its matcher compile siros-i18n with `derive`, which the core turns on, and
-siros-i18n-formats, whose `Numbers` defines `:number` and `:integer`. The wallet's modules define
+siros-i18n-formats, whose `Numbers` defines `:number` and `:integer`. Each row's matcher compiles
+none of the writer's features: siros-credman's, siros-openid4vp's and the row's formats'
+`register`, and siros-i18n's, siros-i18n-formats' and siros-syntax's `write`; nor the core's
+`resolve`. The wallet's modules define
 every other function the row's texts call as a format: `:date` and `:datetime` for mdoc's dates and
 PaSO's, `:time` and `:currency` for PaSO's. No row compiles `check`, which links inventory.
 
@@ -4133,8 +4139,9 @@ they are; any other argument is text, which the format's schema reads as it read
 `{$n :number}` writes `1,234`, and `.match $n` on plural categories needs `.input {$n :number}`.
 A call's resolved value carries the options the call applies, and a later call on it applies them
 under its own: `.local $n = {$x :number useGrouping=never} {{{$n :number}}}` writes `1234`. The wallet
-makes its `Builder` once, its formatters and its schemas, and builds each context from it, the
-matcher's included: a registration holds no formatter and no schema. A crate that makes a `Value`
+makes its `Builder` once, its formatters and its schemas, and builds each context from it. The
+registration's wording holds each formatter's state and the schemas compiled, and the matcher opens
+it over the same formatters (`Functions`). A crate that makes a `Value`
 to resolve reads it with `Context::schemas`, so the context's formats take what the schema read. An
 `Option` argument that is `None` reads as `""`, so a message that selects on absence selects on the
 empty text.
@@ -4309,12 +4316,14 @@ siros-ts12's view (`siros_ts12::view::convert`, over siros-paso's).
 - Each tag of the priority list that View §4 can select is a section `paso.view.<digest>.<tag>`,
   `<digest>` the hexadecimal SHA-256 of the metadata's compact JSON (`ViewId`), so any set of
   converted sources loads into one context. A converter writes one source per digest. Types whose
-  metadata is one object share that source, which the registration's writer and reader load once.
+  metadata is one object share that source, which the registration's writer compiles into one
+  layer.
 - Every issuer text goes through `escape`.
 - A date, a time, a date and time and an amount call the context's format of their kind (`:date`,
   `:time`, `:datetime`, `:currency`) over the `Value` siros-paso's schemas read; any other value
   names no function. The formats come from the wallet's modules in the same context.
-- `view::convert` checks that the source loads into a clone of the context (`ConvertError::Load`).
+- `view::convert` checks that the source loads into a context over the context
+  (`ConvertError::Load`).
 - **PaSO's rules.** Each display array is one message of a tag's section, under a claim's
   `claim_<k>` or a UI label's name. Its text is the entries View §4 tries for that tag: one entry's,
   or, for a template an absent claim discards, a selection over each entry's argument `e<j>` (`live`
@@ -4342,44 +4351,71 @@ siros-ts12's view (`siros_ts12::view::convert`, over siros-paso's).
   text with typed values resolves each typed value through its statement and shows the joined text
   through `ClaimText::Text`.
 - **Binding.** siros-paso renders an entry through the context it receives when that context
-  words the entry's first converted label, and otherwise through a clone with the type's
-  converted source loaded. The matcher's context holds the source the registration carries, and a
+  words the entry's first converted label, and otherwise through a context over it with the type's
+  converted source loaded. The matcher's context holds the layer the registration carries, and a
   context refuses an id it already words (`LoadError::Repeated`).
 
-**The registration** belongs to siros-credman: versioned, seekable and read lazily. The owner: "the
+**The registration** belongs to siros-credman: versioned, read in place and lazily. The owner: "the
 credential blob should not be read by reading everything … a binary format that can be lazily
-loaded as needed efficiently". Its layout is the OpenType table directory's, with WebAssembly's
-magic and version and PNG's signature bytes: a 16-byte header (the magic
-`89 53 43 4D 0D 0A 1A 0A`, version 1, the directory's length), a directory of records (kind,
-offset, length, name), then the entries' bytes, which tile the rest of the blob exactly.
+loaded as needed efficiently". The wallet's writer precomputes everything but the request. Its
+layout is the OpenType table directory's, with WebAssembly's magic and version and PNG's signature
+bytes: a 16-byte header (the magic `89 53 43 4D 0D 0A 1A 0A`, version 1, the directory's length),
+a directory of records (kind, offset, length, name), then the entries' bytes, which tile the rest
+of the blob exactly; a transaction entry may name the exact bytes of an earlier one.
 siros-credman's README (`## Format`) states the layout and the reader's rules in order.
 
 | Code | Kind | Entries | Bytes |
 | :-- | :-- | :-- | :-- |
-| 1 | locale | exactly 1 | the locale the wallet wrote the registration in, every source's `@locale` |
-| 2 | priority | exactly 1 | the End-User's ranked tags, the matcher's `Env.priority` (View §4, `format_entry`) |
-| 3 | bidi | exactly 1 | the wallet's bidi choice: `0` MF2's Default Bidi Strategy, `1` none |
-| 4 | source | 1 or more | the wallet's sources its matcher needs, in load order, its formats first |
-| 5 | transaction | 0 or more, each named by its type, ascending | the type's converted View source |
+| 1 | priority | exactly 1 | the End-User's ranked tags, the matcher's `Env.priority` (View §4, `format_entry`) |
+| 2 | wording | exactly 1 | the wallet's context compiled: a siros-i18n base catalog |
+| 3 | transaction | 0 or more, each named by its type, ascending | the type's converted View source compiled: a siros-i18n layer over the wording |
 
-- **Writing.** Only `Base::load(locale, priority, bidi, builder, sources)` makes a `Base`: it
-  loads the sources into one context under the bidi choice, built by the build's `Builder`, its
-  formatters and its schemas, and refuses a source the context refuses
+- **Catalogs.** A catalog is a context compiled to bytes (siros-i18n's crate documentation,
+  "Catalogs"), read in place: gettext `.mo`'s sorted tables of fixed-size records searched by
+  bisection where they lie, `resources.arsc`'s formats by number, and ICU4X zerovec's reads of the
+  bytes a lookup needs. `Context::compile(&[&dyn Message])` (feature `write`) writes a context its
+  modules loaded as a base catalog: its locale, bidi strategy, each formatter's state
+  (`Load::state`), schemas (`Schemas::encode`), formats and messages. It writes a context over a
+  base as a layer, its own messages alone. Each holds the text of every message that names no
+  argument, and of each given message its own modules word, under the message's id and arguments.
+  `Context::open(Window, Functions)` reads a base catalog's header and head, and each formatter
+  restores its state (`Formatter::restore`); `Context::layering(&base)` opens layers over it. A
+  resolution reads the message's records, then the held text, or the compiled message and the
+  formats it calls. `Context::resolve` serves a text alike whether a catalog holds it, compiles it,
+  or a module loaded it. A context that opened a catalog or lies over another loads messages alone
+  (`LoadError::Configured`).
+- **Writing.** Only `Base::load(locale, priority, bidi, builder, sources)` makes a `Base` (feature
+  `register`): it loads the sources into one context under the bidi choice, built by the wallet's
+  `Builder`, its formatters and its schemas, and refuses a source the context refuses
   (`ContextError::Source`) and sources of another locale (`ContextError::Locale`).
-  `register::write(&Base, &Keyed<TransactionType, String>)`, under feature `register`, loads each
-  transaction source into a clone of the base's context, alone and after the sources of the types
-  before it. A source byte-equal to an earlier type's loads once, and each type keeps its directory
-  entry. It refuses the first transaction source that does not load
-  (`RegisterError::Transaction { kind, cause }`). A distinct source that words an id of an earlier
-  type's source is refused (`LoadError::Repeated`). Any set of types a request names then loads.
-  `RegisterError::Name` refuses a type longer than 65,535 bytes and `RegisterError::Size`
-  a registration longer than 4,294,967,295 bytes.
-- **Reading.** `Registration::open(reader, builder)` reads the header, the directory and the base
-  entries, checks the format's rules, and loads the base through `Base::load` over the matcher's
-  `builder`. `Registration::context(&Request)` reads
-  only the source of each registered type the request's `transaction_data` names, and loads each
-  into the base's context, ascending by type, a source byte-equal to one it loaded once (I37). It
-  takes the registration: the matcher opens one per request. A blob that breaks a rule is a `Malformed` naming the rule, whoever wrote it.
+  `register::write(&Base, &Keyed<TransactionType, String>, &[&dyn Message])` compiles the base's
+  context into the wording, holding the texts of the statements it is given:
+  `siros_openid4vp::matching::statements(wallet, formats, env, schemas)`, each card's title,
+  subtitle and the rows of each value it holds, from each format's `plugins::Statements` (feature
+  `register` of siros-openid4vp and of the format), the claims kit's for siros-sdjwt and
+  siros-mdoc. It loads each transaction source into a context over the base's, alone and after the
+  sources of the types before it, and compiles the first into the type's layer. A source
+  byte-equal to an earlier type's gives that type's layer, and both directory entries name its
+  bytes. It refuses the first transaction source that does not load
+  (`RegisterError::Transaction { kind, cause }`): a source that configures a formatter
+  (`LoadError::Configured`), and a distinct source that words an id of an earlier type's source
+  (`LoadError::Repeated`). Any set of types a request names then opens. `RegisterError::Name`
+  refuses a type longer than 65,535 bytes, `RegisterError::Size` a registration longer than
+  4,294,967,295 bytes, and `RegisterError::Compile` a catalog that does not compile. The writer
+  keeps every check of the load; the wallet's `Context::check` test checks its wording's NFC.
+  Equal inputs write equal bytes.
+- **Reading.** `Registration::open(&dyn ReadAt, Functions)` reads the header, the directory and
+  the priority list, checks the format's rules, and opens the wording over the matcher's
+  formatters, the wallet builder's in its order. `Registration::context(&Request)` opens the layer
+  of each registered type the request's `transaction_data` names, ascending by type, a layer two
+  types share once. The matcher reads the header and head of each catalog it opens, then the
+  records and the bytes each resolution looks up (I37). It compiles no base source and parses no
+  schema source. A blob that breaks a rule is a `Malformed` naming the rule, whoever wrote it, and
+  a catalog that does not open a `ReadError::Catalog` naming its entry and the `CatalogError`.
+- **What the matcher compiles.** The MF2 source a request's ad-hoc PaSO metadata converts to
+  (below), and the source of a type a layer lacks: siros-paso's and siros-ts12's matchers link the
+  MF2 parser and compiler for those alone. siros-sdjwt's and siros-mdoc's matchers link neither,
+  nor the schema-source parser, nor a formatter's loading half (`Load`).
 - **Emitting.** The matcher passes that context to `Match::run` and `Views::of`, with an `Env` of
   the registration's priority tags. `emit(&Display, &Context) -> Result<Emission, NotEmitted>` lays
   out Credential Manager's entries from the display and the same context. The matcher resolves every
@@ -4389,14 +4425,14 @@ siros-credman's README (`## Format`) states the layout and the reader's rules in
   the wording or a converter. A defect gets a local abort. The wallet's `Context::check` test proves
   its wording complete.
 
-The registration records the locale it was written in, and the wallet registers again when its
+The wording records the locale it was written in, and the wallet registers again when its
 language changes.
 
 **Ad-hoc metadata** (PaSO Proof Metadata §5). A `transaction_data` entry's `metadata` JWT stands in
 for the stored metadata for that transaction (§5.4), so its texts depend on the request, and the
 matcher handles it. It reads the JWT as it reads a signed request: the payload parsed, unverified
 (siros-paso's `adhoc::Carried::read`, over a DC API request alone). `view::carried` converts its
-display rules into MF2 source, which the matcher loads into a clone of its context; it runs View
+display rules into MF2 source, which the matcher loads into a context over its context; it runs View
 §4 over them and resolves the entry's texts. The wallet verifies the JWT as §5.3 states (the
 `typ`, the signature, the key's trust, `iss`, `exp`, the credential binding of §7 step 6, the
 type) before it relies on it: in phase 2, and in the URI flow before it converts. In the URI flow
@@ -5239,13 +5275,13 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `NotEmitted` | `credman::emit` | The first choice that does not emit, which fails the emission | Holds: public fields: the choice's `EntryId` and its `Unshown` cause |
 | `Unshown` | `credman::emit` | Why a choice does not emit: a `ResolveError` or a `NoName` | Holds: a refusal enum, one transparent variant per cause |
 | `Kind` | `credman::registration` | A registration entry's kind, which the directory writes as its code | Holds: an enum whose every variant is a kind of version 1; an unknown code is `Malformed::Kind` |
-| `Base` | `credman::registration` | The entries every request reads, and the matcher's context before a request | Holds: private fields; only `Base::load` makes one, so its sources load in its locale |
+| `Base` | `credman::registration` | The wallet's side of a registration (feature `register`): the priority list and the context the writer compiles | Holds: private fields; only `Base::load` makes one, so its sources load in its locale |
 | `BaseApi` | `credman::registration` | Loads and reads a base | Holds: the inherent methods of `Base` |
-| `ContextError` | `credman::registration` | Why the matcher's context does not load a registration's sources | Holds: a refusal enum, one variant per rule |
-| `Registration` | `credman::read` | A registration in a reader: header, directory and base read, each transaction source's span | Holds: private fields; only `Registration::open` makes one, every offset and length checked against the blob's size into a typed span |
-| `RegistrationApi` | `credman::read` | Opens a registration and reads a request's context | Holds: the inherent methods of `Registration`; `context` reads the sources the request names alone |
+| `ContextError` | `credman::registration` | Why the wallet's sources do not load into a base (feature `register`) | Holds: a refusal enum, one variant per rule |
+| `Registration` | `credman::read` | A registration in a reader: header, directory and priority list read, the wording opened, each transaction layer's span | Holds: private fields; only `Registration::open` makes one, every offset and length checked against the blob's size into a typed span |
+| `RegistrationApi` | `credman::read` | Opens a registration and a request's context | Holds: the inherent methods of `Registration`; `context` opens the layers the request names alone |
 | `Malformed` | `credman::read` | A rule of the format a blob breaks | Holds: a refusal enum, one variant per rule, checked in the README's order |
-| `ReadError` | `credman::read` | Why a registration is not read | Holds: a refusal enum: the reader's failure, `Malformed`, `ContextError` |
+| `ReadError` | `credman::read` | Why a registration is not read | Holds: a refusal enum: the reader's failure, memory, `Malformed`, a catalog that does not open (`Catalog`, its entry and `CatalogError`) |
 | `RegisterError` | `credman::register` | Why a registration is not written | Holds: a refusal enum, one variant per rule |
 | `CredmanApi` | `credman` | `register::write` and `emit` | Holds: the crate's free functions; `write` takes a `Base`, so its sources load |
 | `RequiredClaim` | `webuild` | A claim CS-02 §8.2 requires | Holds: an enum whose every variant is a claim |
@@ -5366,6 +5402,12 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `FieldNames` | `§4.2` | Names a constant writes, distinct | Holds: private array; `const fn new -> Option` |
 | `ClaimText` | `§4.14` | A claim value shown alone: its text, or the `Value` a schema read | Holds: an enum deriving `Message`, one variant per value form; `Number`, `Date` and `DateTime` hold a `Value`, which only a schema makes; `Bytes` holds a `u64` |
 | `Builder` | `§4.14` | The formatters, the schemas and the bidi strategy of a context to build | Holds: private fields; `Context::builder` makes one, and `build` makes the context |
+| `Functions` | `§4.14` | The formatters a catalog opens over, in the wallet builder's order | Holds: private `Vec`; each restores its state from the catalog's head (`CatalogError::Formatters`, `CatalogError::Section`) |
+| `ReadAt` | `§4.14` | Bytes read at an offset | Holds: a trait; a read past `size` fails |
+| `Window` | `§4.14` | A catalog's bytes within a source | Holds: private fields; `new` refuses a window past its source or past 4,294,967,295 bytes (`CatalogError::Window`) |
+| `Layering` | `§4.14` | Layers opened over a base context | Holds: private fields; `Context::layering` makes one, `layer` refuses a layer compiled over another base (`CatalogError::Layer`) |
+| `CatalogError` | `§4.14` | A rule of the catalog format a catalog breaks, or a read that fails | Holds: a refusal enum, one variant per rule |
+| `Statements` | `§4.14` | A format's statements of a card before any request (feature `register`) | Holds: a trait over `Format`; the matcher links none |
 | `Formatter` | `§4.14` | Functions written in code, configured by the module sections it reads | Holds: a trait; the context checks each call against it as a module loads (`LoadError::Call`) |
 | `Span` | `§4.14` | A run of a `Text`: its text and its styles | Holds: public fields; `Text` holds its spans private, and only `Context::resolve` makes a `Text` (I28) |
 | `Style` | `§4.14` | A style MF2 markup opens | Holds: an enum whose every variant is a style |
@@ -5390,8 +5432,9 @@ Phase 1, inside Credential Manager (feature `match`):
    registered DC API mode (`dc_api` or `dc_api.jwt`).
 4. Core: `Request::parse(&envelope)` (C0, DCQL, N1), over the registry the envelope holds.
 5. Core: `Accepted::new(&request, &registry)` (C1 to C8; the mode's rules, C7 for `dc_api.jwt`),
-   `Match::run`, `Views`, over the matcher's `Context`: the registration's sources, and a
-   request's ad-hoc metadata converted into a clone (`view::carried`). Records commit to
+   `Match::run`, `Views`, over the matcher's `Context`: the registration's wording and the layers
+   the request names, and a request's ad-hoc metadata converted into a context over it
+   (`view::carried`). Records commit to
    `received.digest()` and to each entry's `shown`; siros-credman's `emit` lays the entries out, the
    matcher writes them and hides a refused request.
 
@@ -5806,7 +5849,7 @@ section 4.5's recourse says.
 | I34 | The shipped crates link no i18n crate (decision 19). | `cargo tree -e normal` of the shipped crates and the matcher lists no rust-mf2 or jiff crate, and no ICU4X crate outside `icu_properties`, which reads general categories, and idna's own dependency `idna_adapter` (with icu_normalizer and the crates they pull in), of which `HttpsUrl`, calling `idna::punycode` alone, links no item. siros-syntax's schema `currency` and its table `iso4217` answer as a second reading of `list-one.xml` for all 17,576 three-letter codes: 178 listed with their minor units, 17,398 refused. |
 | I35 | Dates and times resolve as ICU4X formats them. | For en, de, es, fr and he, the `:date`, `:time` and `:datetime` formats the CLDR tool writes, over values of siros-syntax's ISO schemas, with each value of their options, equal ICU4X 2.4's `DateTimeFormatter` with the field set each call names, over the same CLDR release: `:date` for each day of 2000 to 2030; `:time` at 00:00, 09:05, 12:00 and 23:59, alone and at four offsets; `:datetime` on the first day of each month at those times, on the same days as dates alone at 00:00, and on 1 January of each year at four offsets; dates and dates with times with a year for 4 March and 31 December of every year 0 to 3000 and of 9999; `:time` and `:datetime` with `hour12` `true` and `false` at those times, alone and at the offsets, against the locale's `-u-hc-h12` and `-u-hc-h23`; `:date`, `:time` and `:datetime` with `timeZone` `UTC`, `-00:00` and three offsets over four times of eleven days at month, year and leap-day ends, at five offsets and without one, against the instant ICU4X places at the zone's offset: 0 differences (siros-i18n-formats' differential over its fixtures). Classed: German `year-month-day-weekday` `long` dates before year 1000, where CLDR 49's pattern holds the field `Y` and ICU4X writes a literal `Y`; the field set `ET` without a zone, written by ICU4X through its own pattern with that pattern's names, since its formatter loads the names of the pattern with seconds alone. In the per-merge tier (`#[ignore]`). |
 | I36 | Numbers, percentages, plural categories and currencies resolve as ICU4X formats them. | For en, de, es, fr and he: `Numbers`' plural categories and number texts for the 153 values of the probe (integers, decimals with and without trailing zeros, negatives, large numbers), each a value of the ISO schema `decimal`, against ICU4X over the number without trailing fraction zeros (`:number`'s `minimumFractionDigits` is 0); `:percent`'s texts of those values, by default and with `maximumFractionDigits=2`, against icu_experimental 0.7's `PercentFormatter` over the number times 100 rounded half away from zero to those digits; an amount of the schema `amount` in every currency of ISO 4217 List One, through the CLDR tool's `:currency` by symbol, narrow symbol, code and name: each, with the module the CLDR tool writes, equal to ICU4X 2.4 over the same CLDR release: 0 differences (siros-i18n-formats' differential over its fixtures). Classed: the cells where CLDR 49 sets a symbol to its code and ICU4X's datagen keeps no symbol, so ICU4X writes root's; such a cell compares with ICU4X's text of the code. In the per-merge tier (`#[ignore]`). |
-| I37 | The matcher reads the registration's base entries and the sources its request names, counted in bytes (section 4.14). | siros-credman's bytes-read test: over a registration of the test app's English sources and the types `t0` and `t1`, a request naming `t1` reads the header, the directory, the base entries and `t1`'s source, each byte once, and no byte of `t0`'s; the expected ranges come from the README's layout. Its context words `t1`'s message and the base's, and `t0`'s message is `ResolveError::Unknown`. One fixture per rule of the README's "Reading" refuses its blob with that rule's `Malformed`. Six fixtures refuse sources that do not load: `Base::load` a base source that does not load and sources of another locale; the writer a type's source that loads only after another type's, and two types' sources that word one id; the reader a blob whose base source, or whose named type's source, does not load. One fixture writes one source under two types, and a request naming both loads it. An entry with ad-hoc PaSO metadata (Proof Metadata §5) is offered and resolved by the matcher, its texts equal to the wallet's for the verified JWT: 0 differences; phase 2 refuses it as incompatible when its JWT fails a §5.3 step, one fixture per step. An ad-hoc claim label with no visible character refuses its entry (`LabelViolation::Invisible`), and the matcher emits the request's next entry. |
+| I37 | The matcher reads the registration's header, directory and priority list, the head of the wording and of each layer its request names, and the records its resolutions look up, counted in bytes; a text resolves alike from the registration and from the wallet's context (section 4.14). | siros-credman's bytes-read test: over a registration of the test app's English sources and the types `t0` and `t1`, opening reads the header, the directory, the priority list and the wording's header and head, each byte once; a request naming `t1` reads `t1`'s layer's header and head, each byte once; its resolutions read within the wording and `t1`'s layer; no byte of `t0`'s layer is read. The expected ranges come from the README's layout and the catalog header. Its context words `t1`'s message and the base's, and `t0`'s message is `ResolveError::Unknown`. One fixture per rule of the README's "Reading" refuses its blob with that rule's `Malformed`, and a transaction entry naming an earlier one's bytes opens. Six fixtures refuse what does not load or open: `Base::load` a base source that does not load and sources of another locale; the writer a type's source that configures a formatter, and two types' sources that word one id; the reader a wording that is a layer (`CatalogError::Kind`), and a named type's layer compiled over another base (`CatalogError::Layer`). One fixture writes one source under two types as one layer, and a request naming both opens it. siros-i18n-formats' MF2 suite resolves every case from its module, from a base catalog that holds the case's text and from a layer, with one result; siros-credman's emission test emits the wallet's display from a registration that holds its cards' statements. An entry with ad-hoc PaSO metadata (Proof Metadata §5) is offered and resolved by the matcher, its texts equal to the wallet's for the verified JWT: 0 differences; phase 2 refuses it as incompatible when its JWT fails a §5.3 step, one fixture per step. An ad-hoc claim label with no visible character refuses its entry (`LabelViolation::Invisible`), and the matcher emits the request's next entry. |
 | I39 | A build compiles what it registers (section 4.11, decision 20). | `cargo tree -e normal,features` of each build of section 4.11's per-build table, the core and the plug-ins it registers, with the features its crates turn on: each lists none of the crates its row names, and siros-i18n with the features its row names alone; the SD-JWT and the mdoc DC API builds each compile fewer crates than 96, the count at `a307cca`, and the two counts differ. `cargo xtask builds` holds the count clause per row (`fewer_than`, `differs_from`). |
 | I40 | The core's own cases are peers of an extension's. | The core's four modes, `vp_token` and its hash algorithms reach the core through its public API alone: `pub(crate)` items named in `modes.rs`, `hash.rs` and `VpToken`'s implementation: 0; the two files compiled outside the core raise no privacy error (E0603, E0624). Every registered mode passes I2's property, the core's and `TestMode`. Each extension point of section 4.12's table has its `# Implementing` section (I26), its test double, and one fixture per registry conflict (section 8.2): 0 missing. |
 | I41 | The engine and `Numbers` follow Unicode MessageFormat 2 (LDML 48), the class A and B rulings aside (section 4.14). | siros-i18n-formats' `mf2_suite` runs the suite's 462 cases (message-format-wg `16372a6a`, vendored with its license) over the CLDR tool's fixtures, in the default tier. Every case passes but the 110 its list names by file and index, each failing as its class says: 79 class A, where MF2 writes fallback output beside its errors and the engine refuses the message, naming one of the classes the case expects; 19 class A, a valid message the engine refuses, naming the class the list gives (Bad Option for a markup option and an option its function lacks; none for a markup style it does not apply); 11 class B, a name or key outside NFC, which the check tool refuses; and syntax.json #90, implementation-defined. An unlisted failure, a listed case that passes, and a listed case absent from the suite fail the test. |

@@ -225,29 +225,6 @@ impl Format for StandIn {
         )))
     }
 
-    /// The card's texts: the credential's id, and each cell of the view's `rows`.
-    fn statements(
-        &self,
-        credential: &siros_openid4vp::wallet::Credential<'_>,
-        _env: &Env,
-        _schemas: &siros_syntax::Schemas,
-    ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
-        let view = view(credential)?;
-        let mut statements: Vec<Box<dyn siros_i18n::Message>> =
-            vec![Box::new(DoubleText::written(credential.id.as_str()))];
-        for row in view.get("rows").and_then(Node::as_array).unwrap_or(&[]) {
-            for at in 0..2 {
-                let cell = row
-                    .as_array()
-                    .and_then(|cells| cells.get(at))
-                    .and_then(Node::as_str)
-                    .unwrap_or("");
-                statements.push(Box::new(DoubleText::written(cell)));
-            }
-        }
-        Ok(statements)
-    }
-
     fn query<'q>(
         &'q self,
         _query: &'q Query<'q>,

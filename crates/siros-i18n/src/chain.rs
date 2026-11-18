@@ -13,8 +13,8 @@ use std::borrow::Cow;
 use siros_syntax::code::Writer;
 use siros_syntax::code::{Reader, Undecoded};
 
-use crate::code::Decoding;
 use crate::catalog::CatalogError;
+use crate::code::Decoding;
 use crate::error::{Fault, Refusal, ResolveError};
 use crate::format::{Function, STRING};
 use crate::formatter::{Direction, OptionValue};
@@ -446,7 +446,10 @@ impl Link {
     }
 
     /// Reads a link [`Link::encode`] wrote.
-    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+    pub(crate) fn decode(
+        input: &mut Reader<'_>,
+        decoding: &Decoding<'_>,
+    ) -> Result<Self, Undecoded> {
         Ok(Self {
             operand: Operand::decode(input)?,
             call: Call::decode(input, decoding)?,
@@ -475,7 +478,10 @@ impl Site {
     }
 
     /// Reads a site [`Site::encode`] wrote.
-    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+    pub(crate) fn decode(
+        input: &mut Reader<'_>,
+        decoding: &Decoding<'_>,
+    ) -> Result<Self, Undecoded> {
         Ok(match input.byte()? {
             0 => Self::Call(Link::decode(input, decoding)?),
             1 => Self::Literal(input.boxed()?),
@@ -526,7 +532,10 @@ impl Call {
     /// # Errors
     ///
     /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for an option named twice.
-    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+    pub(crate) fn decode(
+        input: &mut Reader<'_>,
+        decoding: &Decoding<'_>,
+    ) -> Result<Self, Undecoded> {
         let (function, name) = decoding.function(input)?;
         let options: Vec<Opt> = input.list(|input| {
             Ok(Opt {
@@ -558,8 +567,12 @@ impl Declared {
     ///
     /// The [`Undecoded`] rule the bytes break, [`Undecoded::Value`] for a variable declared
     /// twice, and [`Undecoded::Order`] for an operand that names a call declared after its own.
-    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
-        let declared = Self(input.list(|input| Ok((input.boxed()?, Link::decode(input, decoding)?)))?);
+    pub(crate) fn decode(
+        input: &mut Reader<'_>,
+        decoding: &Decoding<'_>,
+    ) -> Result<Self, Undecoded> {
+        let declared =
+            Self(input.list(|input| Ok((input.boxed()?, Link::decode(input, decoding)?)))?);
         let position = |name: &str| declared.0.iter().position(|(held, _)| **held == *name);
         for (at, (name, link)) in declared.0.iter().enumerate() {
             if position(name) != Some(at) {

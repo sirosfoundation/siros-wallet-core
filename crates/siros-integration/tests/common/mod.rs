@@ -222,7 +222,10 @@ pub fn own_modules(env: &Env, amounts: Amounts) -> &'static Context<'static> {
 
 /// `context` with each source loaded once, in order: two credentials of one type convert to
 /// one source.
-pub fn loaded<'c>(mut context: Context<'c>, sources: impl IntoIterator<Item = String>) -> Context<'c> {
+pub fn loaded<'c>(
+    mut context: Context<'c>,
+    sources: impl IntoIterator<Item = String>,
+) -> Context<'c> {
     let mut seen: Vec<String> = Vec::new();
     for source in sources {
         if !seen.contains(&source) {

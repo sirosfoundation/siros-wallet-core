@@ -137,15 +137,6 @@ impl siros_openid4vp::plugins::Format for Scripted {
     ) -> Result<Box<dyn siros_openid4vp::plugins::ViewAdditions + 'c>, Fault> {
         self.0.additions(credential)
     }
-
-    fn statements(
-        &self,
-        credential: &siros_openid4vp::wallet::Credential<'_>,
-        env: &siros_openid4vp::rows::Env,
-        schemas: &siros_syntax::Schemas,
-    ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
-        self.0.statements(credential, env, schemas)
-    }
     fn query<'q>(
         &'q self,
         query: &'q siros_openid4vp::request::Query<'q>,

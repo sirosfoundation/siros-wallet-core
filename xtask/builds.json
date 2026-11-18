@@ -93,7 +93,12 @@
         ],
         "forbid": [
           "siros-openid4vp/resolve",
-          "siros-credman/register"
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-sdjwt/register"
         ],
         "exact": [
           {
@@ -192,7 +197,12 @@
         ],
         "forbid": [
           "siros-openid4vp/resolve",
-          "siros-credman/register"
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-mdoc/register"
         ],
         "exact": [
           {
@@ -289,7 +299,12 @@
         ],
         "forbid": [
           "siros-openid4vp/resolve",
-          "siros-credman/register"
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-sdjwt/register"
         ],
         "exact": [
           {
@@ -399,7 +414,12 @@
         ],
         "forbid": [
           "siros-openid4vp/resolve",
-          "siros-credman/register"
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-sdjwt/register"
         ],
         "exact": [
           {
@@ -502,7 +522,13 @@
         ],
         "forbid": [
           "siros-openid4vp/resolve",
-          "siros-credman/register"
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-sdjwt/register",
+          "siros-mdoc/register"
         ],
         "exact": [
           {
@@ -626,7 +652,12 @@
         ],
         "forbid": [
           "siros-openid4vp/resolve",
-          "siros-credman/register"
+          "siros-credman/register",
+          "siros-openid4vp/register",
+          "siros-i18n/write",
+          "siros-i18n-formats/write",
+          "siros-syntax/write",
+          "siros-sdjwt/register"
         ],
         "exact": [
           {

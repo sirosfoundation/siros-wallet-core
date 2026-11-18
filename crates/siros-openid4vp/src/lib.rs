@@ -48,6 +48,7 @@
 //! | `sha3`, `blake2`, `k12` | `Sha3`, `Blake2`, `K12`; each implies `transaction-data` |
 //! | `sri` | W3C SRI |
 //! | `claims` | the claims kit |
+//! | `register` | the registration's side: `plugins::Statements`, `matching::statements` and the claims kit's `statements`, which the registration writer pre-renders; implies `match`. A matcher build leaves it out |
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs, unused_must_use, unused_results)]

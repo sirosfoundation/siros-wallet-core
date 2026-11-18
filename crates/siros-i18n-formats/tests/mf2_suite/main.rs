@@ -90,7 +90,9 @@ fn context(locale: &str, bidi: Bidi, schemas: &Schemas) -> (Context<'static>, St
         }
         context = context.module(&formats).expect("the CLDR fixture loads");
     } else {
-        context = context.module(&format!("{head}---\n")).expect("the locale loads");
+        context = context
+            .module(&format!("{head}---\n"))
+            .expect("the locale loads");
     }
     (context, head)
 }
@@ -125,7 +127,9 @@ fn differs(
     let opened = Context::open(Window::whole(&whole).expect("a window"), functions())
         .expect("the base opens");
     let from_base = format!("{:?}", resolved(&opened, case));
-    let over = Context::over(context).module(module).expect("the case loads over the base");
+    let over = Context::over(context)
+        .module(module)
+        .expect("the case loads over the base");
     let layer = over.compile(&[]).expect("the layer compiles");
     let layers = [Window::whole(&layer).expect("a window")];
     let base = Context::open(Window::whole(&base).expect("a window"), functions())
@@ -136,9 +140,8 @@ fn differs(
         .expect("the layer opens")
         .context();
     let from_layer = format!("{:?}", resolved(&opened, case));
-    (from_base != expected || from_layer != expected).then(|| {
-        format!("loaded {expected}, the base {from_base}, the layer {from_layer}")
-    })
+    (from_base != expected || from_layer != expected)
+        .then(|| format!("loaded {expected}, the base {from_base}, the layer {from_layer}"))
 }
 
 /// What the context does with a case.
@@ -332,12 +335,16 @@ fn listed_fails(test: &Test<'_>, outcome: &Outcome, listed: Listed) -> Result<()
     }
 }
 
+/// A locale and strategy's context: its CLDR fixture loaded, the frontmatter of its cases'
+/// modules, and its base catalog.
+type Loaded = (Context<'static>, String, Vec<u8>);
+
 #[test]
 fn the_unicode_suite() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mf2_suite/suite");
     let schemas = Schemas::new().source(ISO).expect("the ISO schemas");
     // The context of each locale and strategy a case names, its CLDR fixture loaded once.
-    let mut contexts: Vec<((String, Bidi), (Context<'static>, String, Vec<u8>))> = Vec::new();
+    let mut contexts: Vec<((String, Bidi), Loaded)> = Vec::new();
     let mut wrong = String::new();
     let mut seen = Vec::new();
     for file in files(&root) {

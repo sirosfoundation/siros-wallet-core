@@ -27,6 +27,19 @@ assert_eq!(date.read("2026-02-29").err(), Some(refused));
 [`Keyed`] holds values under distinct keys, [`AllOf`] one or more values, and [`checked!`] makes
 a value of a type whose rule a `const fn` holds when the crate builds.
 
+## Compiled schemas
+
+`Schemas::encode` (feature `write`) writes loaded schemas as bytes, and [`Schemas::decode`] reads
+them back without the source parser: a wallet compiles its schemas once, and its matcher reads
+them from the registration. `Rules` and `Conditions` encode and decode alike. The [`code`] module
+gives the encoding: LEB128 varints, length-prefixed texts and lists, and option and tag bytes.
+
+## Features
+
+| Feature | Default | Enables |
+|---|---|---|
+| `write` | off | `code::Writer`'s encoders and the `encode` methods of `Schemas`, `Rules` and `Conditions`: the wallet's side |
+
 ## Sources
 
 A source is in the message resource syntax [`source`] reads: `---`, then `[section]` heads with

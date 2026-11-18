@@ -24,9 +24,9 @@ use crate::code::Decoding;
 use crate::error::LoadError;
 use crate::error::Refusal;
 use crate::formats::{Format, Frame, Written};
+use crate::formatter::{Direction, Formatter, FunctionId, Operand, OptionValue, Selection};
 #[cfg(feature = "write")]
 use crate::formatter::{Load, Setting};
-use crate::formatter::{Direction, Formatter, FunctionId, Operand, OptionValue, Selection};
 use crate::scope::Scope;
 
 /// A function of a context: `:string`, a format of its modules, or one a formatter defines.
@@ -64,7 +64,10 @@ impl Coded {
     /// # Errors
     ///
     /// The [`Undecoded`] rule the state breaks.
-    pub(crate) fn restored(mut formatter: Box<dyn Formatter>, state: &[u8]) -> Result<Self, Undecoded> {
+    pub(crate) fn restored(
+        mut formatter: Box<dyn Formatter>,
+        state: &[u8],
+    ) -> Result<Self, Undecoded> {
         formatter.restore(state)?;
         Ok(Self {
             formatter,
@@ -227,7 +230,9 @@ impl<'a> Formatters<'a> {
     /// As [`Formatters::format`].
     fn format_name(&self, at: usize) -> Result<Option<Cow<'_, str>>, CatalogError> {
         match &self.formats {
-            Formats::Loaded(formats) => Ok(formats.get(at).map(|format| Cow::Borrowed(&*format.name))),
+            Formats::Loaded(formats) => {
+                Ok(formats.get(at).map(|format| Cow::Borrowed(&*format.name)))
+            }
             Formats::Compiled(table) => table.name(at).map(|name| name.map(Cow::Owned)),
         }
     }
@@ -277,7 +282,9 @@ impl<'a> Formatters<'a> {
 
     /// Whether a formatter reads `section`.
     pub(crate) fn reads_section(&self, section: &str) -> bool {
-        self.coded.iter().any(|coded| coded.formatter.reads(section))
+        self.coded
+            .iter()
+            .any(|coded| coded.formatter.reads(section))
     }
 
     /// The function `name` calls: `:string`, else a format's, else the first formatter's that
@@ -326,7 +333,9 @@ impl<'a> Formatters<'a> {
         let Some(at) = self.default_of(value.schema())? else {
             return Ok(bare(Function::String, STRING));
         };
-        let name = self.format_name(at)?.ok_or(CatalogError::Number { number: at })?;
+        let name = self
+            .format_name(at)?
+            .ok_or(CatalogError::Number { number: at })?;
         Ok(bare(Function::Format(at), &name))
     }
 
@@ -362,7 +371,12 @@ impl<'a> Formatters<'a> {
     /// # Errors
     ///
     /// As [`Formatters::format`].
-    pub(crate) fn reads(&self, function: Function, name: &str, schema: &str) -> Result<bool, CatalogError> {
+    pub(crate) fn reads(
+        &self,
+        function: Function,
+        name: &str,
+        schema: &str,
+    ) -> Result<bool, CatalogError> {
         Ok(match function {
             Function::String => true,
             Function::Format(at) => self

@@ -54,25 +54,25 @@
 use std::borrow::Cow;
 
 #[cfg(feature = "write")]
+use siros_syntax::SchemaError;
+#[cfg(feature = "write")]
 use siros_syntax::code::Writer;
 use siros_syntax::code::{Reader, Undecoded};
 #[cfg(feature = "write")]
 use siros_syntax::source::Setting;
-#[cfg(feature = "write")]
-use siros_syntax::SchemaError;
 use siros_syntax::{Field, Fields, Rules, Schema, Schemas};
 
 use crate::args::Args;
 use crate::catalog::CatalogError;
 use crate::chain::{Failure, Refused};
 use crate::code::Decoding;
-use crate::compile::Compiled;
 #[cfg(feature = "write")]
 use crate::compile;
+use crate::compile::Compiled;
 use crate::context::Bidi;
+use crate::error::Refusal;
 #[cfg(feature = "write")]
 use crate::error::{Fault, FormatRule, LoadError};
-use crate::error::Refusal;
 use crate::format::{Formatters, Function};
 use crate::formatter::{Direction, OptionValue};
 #[cfg(feature = "write")]
@@ -974,7 +974,8 @@ impl Format {
     /// fields it needs, the slots it reads, its frame and its message.
     #[cfg(feature = "write")]
     pub(crate) fn encode(&self, out: &mut Writer) {
-        let strs = |out: &mut Writer, items: &[Box<str>]| out.list(items, |out, item| out.str(item));
+        let strs =
+            |out: &mut Writer, items: &[Box<str>]| out.list(items, |out, item| out.str(item));
         out.str(&self.name);
         out.str(&self.of);
         strs(out, &self.defaults);
@@ -1012,7 +1013,10 @@ impl Format {
     ///
     /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for an empty name and a
     /// slot outside its frame.
-    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+    pub(crate) fn decode(
+        input: &mut Reader<'_>,
+        decoding: &Decoding<'_>,
+    ) -> Result<Self, Undecoded> {
         let name = input.boxed()?;
         let of = input.boxed()?;
         let defaults = input.list(Reader::boxed)?;

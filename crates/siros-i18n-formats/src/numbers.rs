@@ -1,10 +1,10 @@
 //! [`Numbers`]: MF2's number functions, configured by a module's `[number]` section.
 
-#[cfg(feature = "write")]
-use siros_i18n::{FormatRule, Load, Setting};
 use siros_i18n::{
     Direction, Field, Formatter, FunctionId, Operand, OptionValue, Refusal, Resolved, Selection,
 };
+#[cfg(feature = "write")]
+use siros_i18n::{FormatRule, Load, Setting};
 #[cfg(feature = "write")]
 use siros_syntax::code::Writer;
 use siros_syntax::code::{Reader, Undecoded};
@@ -344,7 +344,10 @@ impl Locale {
         let percent = (input.boxed()?, input.boxed()?);
         let sized = |input: &mut Reader<'_>| {
             let size = input.byte()?;
-            (1..=9).contains(&size).then_some(size).ok_or(Undecoded::Value)
+            (1..=9)
+                .contains(&size)
+                .then_some(size)
+                .ok_or(Undecoded::Value)
         };
         let grouping = sized(input)?;
         let groups = input.option(|input| {
@@ -445,7 +448,9 @@ impl Load for Numbers {
             let rules = NONE
                 .conditions(section, &OPERANDS, rules)
                 .map_err(|_| text(key))?;
-            categorized(&rules).then_some(Some(rules)).ok_or_else(|| text(key))
+            categorized(&rules)
+                .then_some(Some(rules))
+                .ok_or_else(|| text(key))
         };
         self.locale = Some(Locale {
             direction,

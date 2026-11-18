@@ -25,7 +25,10 @@ impl Decoding<'_> {
     /// [`Undecoded::Order`] for a format numbered at or past `formats`, and
     /// [`Undecoded::Value`] for a formatter the context lacks or a name it defines no function
     /// under.
-    pub(crate) fn function(&self, input: &mut Reader<'_>) -> Result<(Function, Box<str>), Undecoded> {
+    pub(crate) fn function(
+        &self,
+        input: &mut Reader<'_>,
+    ) -> Result<(Function, Box<str>), Undecoded> {
         let tag = input.byte()?;
         let function = match tag {
             0 => None,

@@ -199,7 +199,9 @@ pub fn convert(
     priority: &[LocaleTag],
 ) -> Result<String, ConvertError> {
     let conversion = written(registered, limits, context, priority)?;
-    Context::over(context).module(&conversion.source).map(drop)?;
+    Context::over(context)
+        .module(&conversion.source)
+        .map(drop)?;
     Ok(conversion.source)
 }
 

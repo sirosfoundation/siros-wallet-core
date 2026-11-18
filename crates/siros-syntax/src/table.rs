@@ -142,7 +142,8 @@ impl Table {
                 && entry.end <= size
                 && Self::part(&text, entry.space, entry.space + 1) == " ";
             let key = Self::part(&text, entry.key, entry.space);
-            if !apart || key.is_empty() || Self::part(&text, entry.space + 1, entry.end).is_empty() {
+            if !apart || key.is_empty() || Self::part(&text, entry.space + 1, entry.end).is_empty()
+            {
                 return Err(Undecoded::Value);
             }
             let ordered = match first {

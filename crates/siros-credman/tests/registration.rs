@@ -83,7 +83,10 @@ fn laid_out(records: &[Record], tail: &[u8]) -> Vec<u8> {
 /// Where the directory entry at position `entry` starts in `blob`, whose names are those of
 /// `names`, in order.
 fn start_of(names: &[&[u8]], entry: usize) -> usize {
-    16 + names[..entry].iter().map(|name| 11 + name.len()).sum::<usize>()
+    16 + names[..entry]
+        .iter()
+        .map(|name| 11 + name.len())
+        .sum::<usize>()
 }
 
 /// The u32 at `offset` of `blob`.
@@ -132,7 +135,10 @@ fn honest() -> Vec<Record> {
     let base = honest_base();
     vec![
         record(1, b"en,de-CH"),
-        record(2, &base.context().compile(&[]).expect("the wording compiles")),
+        record(
+            2,
+            &base.context().compile(&[]).expect("the wording compiles"),
+        ),
         named(3, b"t1", &layer(&base, T1)),
     ]
 }
@@ -234,7 +240,10 @@ fn the_reader_gives_back_what_the_writer_writes() {
         let id: &'static str = ["type0.label", "type1.label", "type2.label", "type3.label"][at];
         assert_eq!(resolved(&context, id), Ok((*label).to_owned()), "{id}");
     }
-    assert_eq!(resolved(&context, "third.label"), Ok("third, بالعربية".to_owned()));
+    assert_eq!(
+        resolved(&context, "third.label"),
+        Ok("third, بالعربية".to_owned())
+    );
 }
 
 /// The README's name limit: the writer writes a type of 65,535 bytes, which reads back, and
@@ -318,7 +327,12 @@ fn a_registration_that_breaks_a_rule_is_refused_with_the_rule() {
     };
     let shared = sharing(2);
     let opened = Registration::open(&shared, functions()).expect("a shared layer opens");
-    assert!(opened.transactions().map(TransactionType::as_str).eq(["t1", "t2"]));
+    assert!(
+        opened
+            .transactions()
+            .map(TransactionType::as_str)
+            .eq(["t1", "t2"])
+    );
     let span = changed(start_of(&names, 2) + 5, &(length(2) + 1).to_le_bytes());
     let tiling = {
         let mut blob = honest_blob.clone();
@@ -657,7 +671,11 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
     };
     let directory_end = u64::try_from(start_of(&names, 4)).expect("a u64");
     let (priority, wording, zero, one) = (span(0), span(1), span(2), span(3));
-    assert_eq!(u64::from(priority.0), directory_end, "the entries follow the directory");
+    assert_eq!(
+        u64::from(priority.0),
+        directory_end,
+        "the entries follow the directory"
+    );
 
     let (sender, reads) = mpsc::channel();
     let counting = Counting {
@@ -672,15 +690,27 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
         joined(vec![(0, u64::from(priority.1)), wording_head]),
         "the header, the directory, the priority list and the wording's head"
     );
-    assert_eq!(length_of(&opening), length_of(&joined(opening.clone())), "each byte once");
+    assert_eq!(
+        length_of(&opening),
+        length_of(&joined(opening.clone())),
+        "each byte once"
+    );
 
     let text = request_naming(&["t1"]);
     let received = unsigned(&text).expect("received");
     let request: Request<'_> = request_of(&received).expect("request");
     let context = registration.context(&request).expect("the context");
     let layering: Vec<(u64, u64)> = reads.try_iter().collect();
-    assert_eq!(joined(layering.clone()), [head_of(&blob, one.0)], "t1's layer's head");
-    assert_eq!(length_of(&layering), length_of(&joined(layering.clone())), "each byte once");
+    assert_eq!(
+        joined(layering.clone()),
+        [head_of(&blob, one.0)],
+        "t1's layer's head"
+    );
+    assert_eq!(
+        length_of(&layering),
+        length_of(&joined(layering.clone())),
+        "each byte once"
+    );
 
     assert_eq!(resolved(&context, "gate.t1"), Ok("Type one".to_owned()));
     assert!(matches!(
@@ -705,7 +735,9 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
     );
     let every: Vec<(u64, u64)> = [opening, layering, resolving.clone()].concat();
     assert!(
-        every.iter().all(|(start, end)| *end <= u64::from(zero.0) || *start >= u64::from(zero.1)),
+        every
+            .iter()
+            .all(|(start, end)| *end <= u64::from(zero.0) || *start >= u64::from(zero.1)),
         "no byte of t0's layer"
     );
     let read = length_of(&joined(every));

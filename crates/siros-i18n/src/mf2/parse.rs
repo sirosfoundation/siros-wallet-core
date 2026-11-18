@@ -17,14 +17,17 @@ use crate::error::Fault;
 ///
 /// [`Fault::Syntax`] where the message leaves MF2's grammar.
 pub(crate) fn parse(source: &str) -> Result<Message<'_>, Fault> {
-    parsed(source, Parser {
+    parsed(
         source,
-        rest: source,
-        #[cfg(feature = "check")]
-        noting: false,
-        #[cfg(feature = "check")]
-        unnormalized: None,
-    })
+        Parser {
+            source,
+            rest: source,
+            #[cfg(feature = "check")]
+            noting: false,
+            #[cfg(feature = "check")]
+            unnormalized: None,
+        },
+    )
 }
 
 /// The first name, identifier, key or literal the message `source` writes outside NFC.

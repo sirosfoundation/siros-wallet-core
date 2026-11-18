@@ -16,10 +16,10 @@ use std::fmt;
 
 use siros_explain::Explain;
 
-use crate::expr::{Expr, Fault, Named};
 #[cfg(feature = "write")]
 use crate::code::Writer;
 use crate::code::{Reader, Undecoded};
+use crate::expr::{Expr, Fault, Named};
 use crate::number::Field;
 use crate::pattern::{self, Leaf, Piece};
 use crate::source::{Setting, Source, SourceRule};

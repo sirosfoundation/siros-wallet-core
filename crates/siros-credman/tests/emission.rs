@@ -192,7 +192,8 @@ fn registration(sources: Vec<String>, bidi: Bidi, case: &Case, env: &Env) -> Vec
         AllOf::new(sources).expect("sources"),
     )
     .expect("the sources load");
-    let statements = statements(&case.wallet(), &registry(), env, base.context().schemas())
+    let format = TestFormat::new().expect("test format");
+    let statements = statements(&case.wallet(), &[&format], env, base.context().schemas())
         .expect("the cards' statements");
     let held: Vec<&dyn Message> = statements.iter().map(|statement| &**statement).collect();
     write(&base, &Keyed::empty(), &held).expect("written")

@@ -1,7 +1,7 @@
 //! A catalog: a context compiled to bytes, which [`Context::open`](crate::Context::open) reads in
 //! place, each part when a resolution needs it. Its layout follows gettext's `.mo` files: sorted
 //! tables of fixed-size records, each the offset and length of a key and of its value, searched
-//! by bisection where they lie. The crate README's "Catalog" gives the format.
+//! by bisection where they lie. The crate documentation's "Catalogs" gives the format.
 
 use std::fmt;
 use std::io;
@@ -178,7 +178,7 @@ impl fmt::Display for Part {
 }
 
 /// A rule of the catalog format a catalog breaks, or a read of its bytes that fails (the crate
-/// README's "Catalog"). Offsets count from the catalog's start.
+/// documentation's "Catalogs"). Offsets count from the catalog's start.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum CatalogError {
     /// The source fails to give bytes it holds.
@@ -307,7 +307,9 @@ pub enum CatalogError {
         given: usize,
     },
     /// A formatter's state from a section the opener's formatter does not read.
-    #[error("formatter {formatter}'s state comes from the section {section}, which the opener's formatter does not read")]
+    #[error(
+        "formatter {formatter}'s state comes from the section {section}, which the opener's formatter does not read"
+    )]
     #[explain(id = "catalog.section")]
     Section {
         /// The formatter's position, from 0.
@@ -487,7 +489,11 @@ impl<const N: usize> Records<N> {
     /// # Errors
     ///
     /// [`CatalogError::Table`] for records that end past the window.
-    fn of(window: &Window<'_>, table: Table, [offset, count]: [u32; 2]) -> Result<Self, CatalogError> {
+    fn of(
+        window: &Window<'_>,
+        table: Table,
+        [offset, count]: [u32; 2],
+    ) -> Result<Self, CatalogError> {
         let ends = count
             .checked_mul(Self::SIZE)
             .and_then(|length| offset.checked_add(length))
@@ -678,7 +684,9 @@ impl<'a> Catalog<'a> {
     pub(crate) fn message(&self, id: &str) -> Result<Option<Entry>, CatalogError> {
         let found = self
             .messages
-            .find(&self.window, id.as_bytes(), |&[key, length, ..]| [key, length])?;
+            .find(&self.window, id.as_bytes(), |&[key, length, ..]| {
+                [key, length]
+            })?;
         Ok(found.map(|[_, _, value, head, body]| Entry { value, head, body }))
     }
 
@@ -709,11 +717,14 @@ impl<'a> Catalog<'a> {
         arguments: Box<[Box<str>]>,
         formatters: &Formatters<'_>,
     ) -> Result<Compiled, CatalogError> {
-        let start = entry.value.checked_add(entry.head).ok_or(CatalogError::Span {
-            offset: entry.value,
-            length: entry.head,
-            size: self.window.size,
-        })?;
+        let start = entry
+            .value
+            .checked_add(entry.head)
+            .ok_or(CatalogError::Span {
+                offset: entry.value,
+                length: entry.head,
+                size: self.window.size,
+            })?;
         let bytes = self.window.bytes(start, entry.body)?;
         let decoding = formatters.decoding(formatters.count());
         decoded(&bytes, Part::Message, |input| {
@@ -782,7 +793,10 @@ impl<'a> FormatTable<'a> {
         };
         let bytes = self.window.bytes(offset, length)?;
         let decoding = formatters.decoding(at);
-        decoded(&bytes, Part::Format, |input| Format::decode(input, &decoding)).map(Some)
+        decoded(&bytes, Part::Format, |input| {
+            Format::decode(input, &decoding)
+        })
+        .map(Some)
     }
 
     /// The name of the format numbered `at`; `None` past the formats.

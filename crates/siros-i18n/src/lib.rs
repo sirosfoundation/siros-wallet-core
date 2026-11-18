@@ -47,9 +47,80 @@
 //! }
 //! ```
 //!
+//! # Catalogs
+//!
+//! `Context::compile` (feature `write`) writes a context's wording as a catalog, which
+//! [`Context::open`] reads in place through a [`ReadAt`], each part when a resolution needs it. A
+//! base catalog holds a context its modules loaded: its locale, its bidi strategy, each
+//! formatter's state, its schemas, its formats and its messages. A layer holds the messages of a
+//! context over a base ([`Context::over`]); [`Context::layering`] opens it over the context the
+//! base catalog opened to. Each catalog holds the text of every message that names no argument,
+//! and of each message given to `compile` that the context's own modules word, under the message's
+//! id and arguments, so a resolution of that message reads the text. Every other resolution reads
+//! the message's compiled form and the formats it calls. A context resolves alike from its modules
+//! and from its catalog. A context that opened a catalog or lies over another loads messages
+//! alone ([`LoadError::Configured`] for a section that configures it). Equal contexts and messages
+//! compile to equal bytes.
+//!
+//! The layout takes from three formats. gettext's `.mo` files: sorted tables of fixed-size records,
+//! each the offset and length of a key and of its value, searched by bisection where they lie, so
+//! the writer orders and no hash function is shared. Android's `resources.arsc`: a table indexed
+//! by number, which a compiled call names its format by. ICU4X's zerovec: data read in place, so a
+//! lookup reads its records and the bytes they point to and decodes nothing else.
+//!
+//! ## Layout
+//!
+//! Every integer of the header and of a record is a little-endian `u32`; offsets count bytes from
+//! the catalog's start. The header:
+//!
+//! | Offset | Bytes | Field |
+//! |---|---|---|
+//! | 0 | 8 | The magic: `89 53 4D 43 0D 0A 1A 0A` |
+//! | 8 | 4 | The version: `1` |
+//! | 12 | 8 | The head's offset and length |
+//! | 20 | 8 | The messages table's offset and count of records |
+//! | 28 | 8 | The held table's |
+//! | 36 | 8 | The formats table's |
+//! | 44 | 8 | The names table's |
+//! | 52 | 8 | The defaults table's |
+//!
+//! | Table | A record | Order |
+//! |---|---|---|
+//! | messages | the id's offset and length, the value's offset, the lengths of its head and of its body | ascending by id |
+//! | held | the key's offset and length, the text's offset and length | ascending by key |
+//! | formats | the format's offset and length, its name's offset and length | by number, from 0 |
+//! | names | the name's offset and length, the format's number | ascending by name |
+//! | defaults | the schema's name's offset and length, the number of the format that is its default | ascending by name |
+//!
+//! Keys order by their bytes. The head, a message's value, a format and a held text are in
+//! `siros_syntax::code`'s encoding. A base catalog's head is the byte `0`, the locale (an option
+//! of a tag), the bidi strategy (`0` the default, `1` none), each formatter's state (a list, each
+//! the sections it read and its state's bytes) and the schemas (`Schemas::encode`). A layer's head
+//! is the byte `1`, its base's locale, its base's count of formatters and of formats; its formats,
+//! names and defaults tables hold no record. A message's value is its head, whether texts of it
+//! are held and the keys of the arguments it names, then its body, the compiled message. A held
+//! text's key is the message's id, then per argument key a tag: `0` for an argument the message
+//! lacks, `1` before its text, `2` before the schema and the text of a value a schema read.
+//!
+//! ## Reading
+//!
+//! [`Window::new`] refuses a window past its source (`Window`). [`Context::open`] and
+//! [`Layering::layer`] refuse a catalog at the first rule it breaks, in this order; the
+//! [`CatalogError`] variant names the rule. `Header` for fewer than 60 bytes; `Magic`; `Version` for another than 1; `Span` for a head past
+//! the catalog; `Table` for a table whose records end past it; `Kind` for a layer where a base
+//! catalog stands, or a base catalog where a layer does; `Undecoded` for a head that breaks its
+//! encoding; `Locale` for a locale that is no tag; `Formatters` for another count of formatters
+//! than the opener gives; `Section` for a state from a section its formatter does not read; and
+//! `Layer` for a layer compiled over another base. A lookup then refuses a key a bisection reads
+//! outside the keys it read on either side (`Order`), bytes past the catalog (`Span`), a number
+//! past the formats (`Number`) and a part that breaks its encoding (`Undecoded`). Every offset and
+//! length is checked before it is read.
+//!
 //! # Features
 //!
 //! - `derive` (default): `#[derive(Message)]`.
+//! - `write`: `Context::compile`, and `Load`, the loading half of a formatter: the wallet's side
+//!   of a catalog. A matcher build leaves it out.
 //! - `check`: `Context::check`, over one row per derived error and statement of every crate the
 //!   binary links, and over the variable names, identifiers, variant keys and literals of every
 //!   wording, which it refuses outside Unicode NFC. Test builds turn it on; a build without it
@@ -112,12 +183,12 @@ pub use formatter::Load;
 pub use formatter::{
     Direction, Formatter, FunctionId, Operand, OptionValue, Resolved, Selection, Setting,
 };
-pub use siros_syntax::code::Undecoded;
 pub use locale::{InvalidTag, LocaleTag};
 pub use message::Message;
 pub use siros_explain::{Arg, scope};
 #[cfg(feature = "derive")]
 pub use siros_i18n_derive::Message;
+pub use siros_syntax::code::Undecoded;
 pub use siros_syntax::{Field, Number, Schemas, Value};
 pub use text::{Span, Style, Styles, Text};
 

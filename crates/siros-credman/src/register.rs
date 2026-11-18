@@ -91,7 +91,8 @@ impl Data {
 ///
 /// [`RegisterError::Name`] for a name past 65,535 bytes.
 fn listed(name: &str) -> Result<(u16, u32), RegisterError> {
-    let length = u16::try_from(name.len()).map_err(|_| RegisterError::Name { length: name.len() })?;
+    let length =
+        u16::try_from(name.len()).map_err(|_| RegisterError::Name { length: name.len() })?;
     Ok((length, ENTRY + u32::from(length)))
 }
 
@@ -126,7 +127,10 @@ fn layers(
     for entry in types {
         let source = entry.value().as_str();
         // Types whose metadata is one object convert to one source, which one layer words.
-        let earlier = placed.iter().find(|(held, _)| *held == source).map(|(_, at)| *at);
+        let earlier = placed
+            .iter()
+            .find(|(held, _)| *held == source)
+            .map(|(_, at)| *at);
         if let Some(at) = earlier {
             placed.push((source, at));
             continue;
@@ -199,7 +203,10 @@ pub fn write(
     blob.extend_from_slice(&MAGIC);
     blob.extend_from_slice(&VERSION.to_le_bytes());
     blob.extend_from_slice(&directory.to_le_bytes());
-    let base_entries = [(Kind::Priority, "", 0, priority), (Kind::Wording, "", 0, wording)];
+    let base_entries = [
+        (Kind::Priority, "", 0, priority),
+        (Kind::Wording, "", 0, wording),
+    ];
     let transaction_entries = types
         .iter()
         .zip(names)

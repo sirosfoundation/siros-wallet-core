@@ -16,8 +16,8 @@ doctest = false
 
 [dev-dependencies]
 siros-openid4vp = { workspace = true, features = ["resolve"] }
-siros-sdjwt = { path = "../siros-sdjwt" }
-siros-mdoc = { path = "../siros-mdoc", features = ["test-util"] }
+siros-sdjwt = { path = "../siros-sdjwt", features = ["register"] }
+siros-mdoc = { path = "../siros-mdoc", features = ["test-util", "register"] }
 siros-paso = { path = "../siros-paso", features = ["test-util", "sealed-signals"] }
 siros-qes = { path = "../siros-qes" }
 siros-credman = { workspace = true, features = ["register"] }

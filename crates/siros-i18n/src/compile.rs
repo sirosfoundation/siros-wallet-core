@@ -850,7 +850,9 @@ impl Compiled {
             }
             Body::Select(select) => {
                 out.byte(1);
-                out.list(&select.selectors, |out, selector| out.str(&selector.variable));
+                out.list(&select.selectors, |out, selector| {
+                    out.str(&selector.variable)
+                });
                 out.list(&select.variants, |out, variant| {
                     out.list(&variant.keys, |out, key| match key {
                         Key::Literal(key) => {
@@ -871,7 +873,10 @@ impl Compiled {
     /// # Errors
     ///
     /// The [`Undecoded`] rule the bytes break.
-    pub(crate) fn decode(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+    pub(crate) fn decode(
+        input: &mut Reader<'_>,
+        decoding: &Decoding<'_>,
+    ) -> Result<Self, Undecoded> {
         let arguments = decode_arguments(input)?;
         Self::decode_rest(input, decoding, arguments)
     }

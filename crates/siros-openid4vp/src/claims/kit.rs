@@ -477,10 +477,10 @@ impl<'q> ClaimsQuery<'q> {
     }
 }
 
-/// `Format::statements` of a claims format (feature `register`): every statement a card of the
-/// credential can show under `env`, each once, as [`ClaimsQuery::card`] says it. The card's title and
-/// subtitle; then the rows of each value the credential holds, selected alone, as a claim whose
-/// pointer selects it shows them. A literal reads by `schemas`. A text the card refuses, and a
+/// `Statements::statements` of a claims format (feature `register`): every statement a card of
+/// the credential can show under `env`, each once, as [`ClaimsQuery::card`] says it. The card's
+/// title and subtitle; then the rows of each value the credential holds, selected alone, as a
+/// claim whose pointer selects it shows them. A literal reads by `schemas`. A text the card refuses, and a
 /// literal `schemas` read no value of, give no statement: a card that shows one fails alike.
 ///
 /// # Errors

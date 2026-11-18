@@ -69,7 +69,10 @@ impl Op {
     /// Its code: its place in [`Op::ALL`].
     #[cfg(feature = "write")]
     fn code(self) -> u8 {
-        let at = Self::ALL.iter().position(|op| *op == self).unwrap_or_default();
+        let at = Self::ALL
+            .iter()
+            .position(|op| *op == self)
+            .unwrap_or_default();
         u8::try_from(at).unwrap_or_default()
     }
 
@@ -197,8 +200,20 @@ impl Expr {
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
         let mut at = 0;
         let nodes = input.list(|input| {
-            let before = |place: usize| if place < at { Ok(place) } else { Err(Undecoded::Order) };
-            let operand = || if at > 0 { Ok(()) } else { Err(Undecoded::Order) };
+            let before = |place: usize| {
+                if place < at {
+                    Ok(place)
+                } else {
+                    Err(Undecoded::Order)
+                }
+            };
+            let operand = || {
+                if at > 0 {
+                    Ok(())
+                } else {
+                    Err(Undecoded::Order)
+                }
+            };
             let node = match input.byte()? {
                 0 => Node::Int(input.i64()?),
                 1 => Node::Text(input.boxed()?),

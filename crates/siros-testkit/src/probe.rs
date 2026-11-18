@@ -182,16 +182,6 @@ impl Format for ProbeFormat {
         Ok(Box::new(ViewTypes::new(Vec::new())))
     }
 
-    /// The card's title: the credential's id.
-    fn statements(
-        &self,
-        credential: &Credential<'_>,
-        _env: &Env,
-        _schemas: &siros_syntax::Schemas,
-    ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
-        Ok(vec![Box::new(DoubleText::written(credential.id.as_str()))])
-    }
-
     /// Runs [`read_query`]'s closure when `query` is the one it reads.
     fn query<'q>(
         &'q self,
@@ -791,4 +781,16 @@ pub fn sealed_to_b26(metadata: &str) -> Result<(String, TestChoice), FixtureErro
             enc: ContentEncryption::A128GCM,
         },
     ))
+}
+
+/// The card's title: the credential's id.
+impl siros_openid4vp::plugins::Statements for ProbeFormat {
+    fn statements(
+        &self,
+        credential: &Credential<'_>,
+        _env: &Env,
+        _schemas: &siros_syntax::Schemas,
+    ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
+        Ok(vec![Box::new(DoubleText::written(credential.id.as_str()))])
+    }
 }

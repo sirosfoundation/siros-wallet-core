@@ -16,9 +16,9 @@ use crate::error::{Fault, LoadError, ResolveError};
 use crate::format::{Coded, Formats, Formatters};
 #[cfg(feature = "write")]
 use crate::formats::{Format, section_rule};
+use crate::formatter::Direction;
 #[cfg(feature = "write")]
 use crate::formatter::{Formatter, Load};
-use crate::formatter::Direction;
 use crate::locale::LocaleTag;
 use crate::message::Message;
 use crate::messages::{Messages, Prefix};
@@ -264,9 +264,8 @@ impl<'a> Context<'a> {
         let (locale, bidi, coded, schemas) = catalog::decoded(head, Part::Head, |input| {
             let locale = input.option(Reader::boxed)?;
             let bidi = Bidi::of(input.byte()?).ok_or(Undecoded::Value)?;
-            let states = input.list(|input| {
-                Ok((input.list(Reader::boxed)?, input.bytes()?.to_vec()))
-            })?;
+            let states =
+                input.list(|input| Ok((input.list(Reader::boxed)?, input.bytes()?.to_vec())))?;
             let schemas = siros_syntax::Schemas::decode(input)?;
             Ok((locale, bidi, states, schemas))
         })?;
@@ -287,12 +286,11 @@ impl<'a> Context<'a> {
                     section: section.to_string(),
                 });
             }
-            let coded = Coded::restored(formatter, &state).map_err(|rule| {
-                CatalogError::Undecoded {
+            let coded =
+                Coded::restored(formatter, &state).map_err(|rule| CatalogError::Undecoded {
                     part: Part::Head,
                     rule,
-                }
-            })?;
+                })?;
             restored.push(coded);
         }
         let formats = Formats::Compiled(FormatTable::new(base, &header));
@@ -467,7 +465,8 @@ impl<'a> Context<'a> {
             let format = Format::load(format, &settings, direction, formatters)?;
             #[cfg(feature = "check")]
             if let Some(message) = settings.iter().find(|setting| *setting.key == *"message") {
-                self.worded.push((name.to_owned(), message.text.to_string()));
+                self.worded
+                    .push((name.to_owned(), message.text.to_string()));
             }
             formatters.loaded().ok_or_else(configured)?.push(format);
             return Ok(());
@@ -519,7 +518,9 @@ impl<'a> Context<'a> {
         let (layers, base): (&[Catalog<'a>], _) = match &self.below {
             Below::None => return Ok(None),
             Below::Catalog(catalog) => {
-                return Ok(catalog.message(id)?.map(|entry| Found::Catalog(catalog, entry)));
+                return Ok(catalog
+                    .message(id)?
+                    .map(|entry| Found::Catalog(catalog, entry)));
             }
             Below::Over { base, layers } => (layers, base),
         };
@@ -688,9 +689,8 @@ impl<'a> Context<'a> {
         }
         for (id, text) in &self.worded {
             let id = id.clone();
-            let found = mf2::parse::unnormalized(text).map_err(|_| CheckError::Syntax {
-                id: id.clone(),
-            })?;
+            let found = mf2::parse::unnormalized(text)
+                .map_err(|_| CheckError::Syntax { id: id.clone() })?;
             match found {
                 None => {}
                 Some(Unnormalized::Name(name)) => return Err(CheckError::Name { id, name }),

@@ -208,17 +208,6 @@ impl Format for SdJwtVc {
         Some(Placement::Claims)
     }
 
-    /// The claims kit's statements of the credential's card.
-    #[cfg(feature = "register")]
-    fn statements(
-        &self,
-        credential: &Credential<'_>,
-        env: &siros_openid4vp::rows::Env,
-        schemas: &siros_syntax::Schemas,
-    ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
-        kit::statements(self, credential, env, schemas)
-    }
-
     /// The credential's `vct`, then the types it extends, nearest first (§6.4).
     fn additions<'c>(
         &self,
@@ -430,5 +419,18 @@ where
         host: &H,
     ) -> Result<siros_openid4vp::host::Presentation, siros_openid4vp::host::PresentError> {
         presentation::present(presenting, host)
+    }
+}
+
+/// The claims kit's statements of the credential's card.
+#[cfg(feature = "register")]
+impl siros_openid4vp::plugins::Statements for SdJwtVc {
+    fn statements(
+        &self,
+        credential: &Credential<'_>,
+        env: &siros_openid4vp::rows::Env,
+        schemas: &siros_syntax::Schemas,
+    ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
+        kit::statements(self, credential, env, schemas)
     }
 }

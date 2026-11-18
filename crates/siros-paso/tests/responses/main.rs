@@ -87,15 +87,6 @@ impl Format for Standing {
         )))
     }
 
-    fn statements(
-        &self,
-        credential: &siros_openid4vp::wallet::Credential<'_>,
-        env: &siros_openid4vp::rows::Env,
-        schemas: &siros_syntax::Schemas,
-    ) -> Result<Vec<Box<dyn siros_i18n::Message>>, siros_openid4vp::plugins::Fault> {
-        self.inner.statements(credential, env, schemas)
-    }
-
     fn query<'q>(
         &'q self,
         query: &'q Query<'q>,

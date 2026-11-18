@@ -59,7 +59,7 @@ proves its sources complete for each locale it ships.
 | `siros-qes` | CSC's QES transaction data; its SHA-3 approval hashes under `sha3` |
 | `siros-ts12` | TS12's payments and logins under `urn:eudi:sca:`: the registration document, typed payloads, the translation into PaSO's model, the request rules T1 to T6 and the Key Binding JWT's claims, rendered through siros-paso's engine |
 | `siros-webuild` | WE BUILD's CS-02 rules: the Request Object claims CS-02 §8.2 requires (`Cs02Claims`) and the Verifier's error answer of CS-02 §8.3 (`Cs02ErrorAnswer`) |
-| `siros-credman` | Android Credential Manager's Standard and Payment entries of the core's consent entries, and each set's delegation (A9, K4), for the matcher; the registration, read lazily, from whose MF2 sources the matcher resolves every text, and under `register` its writer |
+| `siros-credman` | Android Credential Manager's Standard and Payment entries of the core's consent entries, and each set's delegation (A9, K4), for the matcher; the registration, read in place: the wallet's wording compiled, holding its cards' texts resolved, from which the matcher resolves every text, and under `register` its writer |
 | `siros-trust` | Issuer trust at registration: the trust store, issuer chains, the `Facts` the core matches a query's `trusted_authorities` against |
 | `siros-wallet-state` | The decrypted wallet state of the private data container, and the instance of a batch a presentation uses |
 | `siros-i18n` | The wallet's texts: a `Context` of MessageFormat 2 sources resolves an error or a statement (`Message`) to `Text` |
@@ -77,15 +77,15 @@ proves its sources complete for each locale it ships.
 Each mechanism of the core is a feature, which the crates that use it turn on;
 a build compiles what it registers. The right column names the core's features
 each crate turns on: those it always turns on, then `feature: core features`
-for each of its own features that turns more on. siros-i18n's format functions
-are features too: the core turns on none, siros-paso turns on `currency` and
-`date`, and the app turns on those its wording calls.
+for each of its own features that turns more on. siros-i18n-formats' `Numbers`
+defines `:number` and `:integer`; the wallet's modules define every other
+format its wording calls.
 
 ```text
-siros-openid4vp       the core: a request in, a response built   match | resolve | dc-api | uri | signed | request-decryption | cbor | transaction-data | sha3 | blake2 | k12 | sri | claims
+siros-openid4vp       the core: a request in, a response built   match | resolve | register | dc-api | uri | signed | request-decryption | cbor | transaction-data | sha3 | blake2 | k12 | sri | claims
 ├── siros-x509        x509_hash, x509_san_dns                     signed
-├── siros-mdoc        mso_mdoc; B.2.6's handover; module DeviceMac; the stored mdoc's reading and registration   claims; resolve: resolve, cbor
-├── siros-sdjwt       dc+sd-jwt; the issued SD-JWT's registration and presentation   claims; resolve: resolve
+├── siros-mdoc        mso_mdoc; B.2.6's handover; module DeviceMac; the stored mdoc's reading and registration   claims; resolve: resolve, cbor; register: register
+├── siros-sdjwt       dc+sd-jwt; the issued SD-JWT's registration and presentation   claims; resolve: resolve; register: register
 ├── siros-paso        PaSO's transaction data; modules Paso, RandomIds, IssuerTrust, CoseEncrypt; resolve: siros-x509's x5c   transaction-data, sri; resolve: resolve; sealed-signals: cbor
 ├── siros-qes         CSC's QES transaction data                  sri; resolve: resolve; sha3: its SHA-3 approval hashes
 ├── siros-credman     Credential Manager's entries for the matcher; the entry emission; the registration; register: its writer   match
@@ -94,11 +94,11 @@ siros-openid4vp       the core: a request in, a response built   match | resolve
 ├── siros-trust       issuer trust at registration                match, resolve
 ├── siros-zkp-req     zkp_req's protocol layer                    resolve, cbor
 ├── siros-zkp-catalogues   the zkp_req rulebooks: nym_auth         resolve, cbor, dc-api, uri
-├── siros-testkit     the core's test doubles                     resolve, dc-api, request-decryption, cbor, sha3, blake2, k12, sri, claims
+├── siros-testkit     the core's test doubles                     resolve, register, dc-api, request-decryption, cbor, sha3, blake2, k12, sri, claims
 └── siros-integration the HAIP and WE BUILD builds end to end     resolve
-siros-i18n            Message, Context, Text                      derive | check | number | currency | date
+siros-i18n            Message, Context, Text; catalogs            derive | check | write
 siros-i18n-derive     #[derive(Message)]
-siros-syntax          checked!, Keyed, AllOf; values in their literal forms; ISO 4217 List One
+siros-syntax          checked!, Keyed, AllOf; values in their literal forms; ISO 4217 List One   write
 siros-cldr            CLDR format options as MF2 source
 siros-explain         the error contract: Explain, scope!         derive | check
 siros-explain-derive  #[derive(Explain)]

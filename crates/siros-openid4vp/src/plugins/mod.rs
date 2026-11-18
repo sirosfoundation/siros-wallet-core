@@ -401,16 +401,19 @@ pub trait Format: DynClone + Send + Sync {
         &self,
         credential: &'c Credential<'c>,
     ) -> Result<Box<dyn ViewAdditions + 'c>, Fault>;
+}
 
+/// A format whose cards' statements the registration writer resolves once (feature
+/// `register`): the wallet links it, the matcher does not.
+#[cfg(feature = "register")]
+pub trait Statements: Format {
     /// Every statement a card of the credential can show under `env` before any request, its
-    /// literals read by `schemas` (feature `register`): the registration writer resolves each
-    /// once, and a card that shows one reads its text. A statement the card would refuse to
-    /// show is left out; one statement may come twice.
+    /// literals read by `schemas`: a card that shows one reads its text from the registration.
+    /// A statement the card would refuse to show is left out; one statement may come twice.
     ///
     /// # Errors
     ///
     /// The credential's view is none the format reads, a fault of the wallet's data.
-    #[cfg(feature = "register")]
     fn statements(
         &self,
         credential: &Credential<'_>,

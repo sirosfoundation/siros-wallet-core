@@ -8,7 +8,7 @@
 use serde_json::{Value, json};
 use siros_credman::register::write;
 use siros_credman::{Base, Emission, Emitted, Registration, Shown, emit};
-use siros_i18n::{Bidi, Context, LocaleTag, Message};
+use siros_i18n::{Bidi, Context, LocaleTag, Message, ReadAt};
 use siros_openid4vp::consent::ConsentEntry;
 use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::matching::{
@@ -60,8 +60,9 @@ pub fn registration(language: Language, env: &Env, wallet: &Wallet<'_>) -> Vec<u
         AllOf::new(sources).expect("the test app's sources"),
     )
     .expect("the base loads");
-    let registry = registry().expect("the real registry");
-    let statements = statements(wallet, &registry, env, base.context().schemas())
+    let sd_jwt = siros_sdjwt::SdJwtVc::new().expect("the SD-JWT VC plug-in");
+    let mdoc = siros_mdoc::Mdoc::new().expect("the mdoc plug-in");
+    let statements = statements(wallet, &[&sd_jwt, &mdoc], env, base.context().schemas())
         .expect("the cards' statements");
     let held: Vec<&dyn Message> = statements.iter().map(|statement| &**statement).collect();
     let blob = write(&base, &Keyed::empty(), &held).expect("the registration");
@@ -71,7 +72,7 @@ pub fn registration(language: Language, env: &Env, wallet: &Wallet<'_>) -> Vec<u
 }
 
 /// The matcher's reading of a registration over the test app's formatters.
-pub fn opened(blob: &Vec<u8>) -> Registration<'_> {
+pub fn opened(blob: &dyn ReadAt) -> Registration<'_> {
     Registration::open(blob, render::functions()).expect("the matcher reads it")
 }
 

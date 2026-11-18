@@ -4,17 +4,18 @@ Android Credential Manager's side of the SIROS wallet core's matcher: the regist
 builds its wording from, the entries it adds for the core's consent display, and the delegation of
 each set (A9, K4).
 
-- [`Base::load`]: the entries every request reads, made by loading the wallet's MF2 sources into
-  the matcher's `siros_i18n::Context` in the registration's locale, built by the build's
-  `siros_i18n::Builder`: its formatters and its schemas. The context resolves every text on the
-  wallet's code path when the matcher's builder is the wallet's.
-- `register::write` (feature `register`): the wallet's writer of the registration. It writes once
-  the source of each transaction type loads beside the base's, so every request's context loads.
-- [`Registration`]: the matcher's reader of the registration, through `std::io::Read + Seek`. It
-  reads the header, the directory and the base entries, then the source of each registered
-  transaction type a request names ([`Registration::context`]), and no other byte. Every offset
-  and length is checked against the blob's size; a registration that breaks a rule of its format
-  is a [`Malformed`] naming the rule.
+- `Base::load` (feature `register`): the wallet's side of a registration. It loads the wallet's
+  MF2 sources into one `siros_i18n::Context` in the registration's locale, built by the wallet's
+  `siros_i18n::Builder`: its formatters and its schemas.
+- `register::write` (feature `register`): the wallet's writer of the registration. It compiles
+  the base's context into the wording, a `siros_i18n` base catalog that holds the text of every
+  statement the wallet's cards show before any request, and each transaction type's source into a
+  layer over it. Every request's context then opens.
+- [`Registration`]: the matcher's reader of the registration, through `siros_i18n::ReadAt`. It
+  reads the header, the directory and the priority list, opens the wording in place, then opens
+  the layer of each registered transaction type a request names ([`Registration::context`]). Every
+  offset and length is checked against the blob's size; a registration that breaks a rule of its
+  format is a [`Malformed`] naming the rule.
 - [`emit`]: each choice of the core's display as Credential Manager draws it, a Standard or a
   Payment entry ([`CredmanEntry`]), each row a [`Field`] of at most [`FIELD_MAX`] characters, and
   the empty choice's title. The first choice that does not emit fails the emission
@@ -28,41 +29,42 @@ each set (A9, K4).
 The wallet writes the registration; the matcher opens it and builds its context for a request.
 
 ```rust
-use std::io::Cursor;
-
 use siros_credman::{Base, Registration};
-use siros_i18n::{Bidi, Context, LocaleTag};
+use siros_i18n::{Bidi, Context, Functions, LocaleTag};
 use siros_syntax::{AllOf, ISO, Keyed, Schemas};
 
 let english = LocaleTag::parse("en")?;
-// The build's builder, the wallet's and the matcher's alike: its formatters and its schemas.
-let builder = || Schemas::new().source(ISO).map(|schemas| Context::builder().schemas(schemas));
-// The wallet loads its sources, then writes the registration (feature `register`).
+// The wallet's builder: its formatters, here none, and its schemas.
+let builder = Context::builder().schemas(Schemas::new().source(ISO)?);
+// The wallet loads its sources, then writes the registration (feature `register`), holding the
+// texts of its cards' statements, here none.
 let base = Base::load(
     english.clone(),
     AllOf::one(english),
     Bidi::Default,
-    builder()?,
-    AllOf::one("@locale en\n---\n".to_owned()),
+    builder,
+    AllOf::one("@locale en\n---\n[app]\ntitle = Wallet\n".to_owned()),
 )?;
-let blob = siros_credman::register::write(&base, &Keyed::empty())?;
+let blob = siros_credman::register::write(&base, &Keyed::empty(), &[])?;
 
-// The matcher opens it: it reads what every request reads and loads the base's context.
-let registration = Registration::open(Cursor::new(blob), builder()?)?;
-assert_eq!(registration.base(), &base);
+// The matcher opens it over its builder's formatters, the wallet's, in their order.
+let registration = Registration::open(&blob, Functions::new())?;
+assert_eq!(registration.priority(), base.priority());
 assert_eq!(registration.transactions().len(), 0);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-For a request, the matcher passes `registration.context(&request)` to `Match::run` and
-`Views::of`, with an `Env` of the base's priority tags, and hands the display and the same context
-to [`emit`].
+The wallet gives `write` the statements of `siros_openid4vp::matching::statements` over its
+credentials and its formats (feature `register` of siros-openid4vp and of each format). For a
+request, the matcher passes `registration.context(&request)` to `Match::run` and `Views::of`, with
+an `Env` of the registration's priority tags, and hands the display and the same context to
+[`emit`]. A text resolves alike from the registration and from the wallet's own context.
 
 ## Features
 
 | Feature | Default | Enables |
 |---|---|---|
-| `register` | off | `register::write` and `register::RegisterError`, the wallet's writer |
+| `register` | off | `Base`, `ContextError`, `register::write` and `register::RegisterError`: the wallet's writer, over siros-i18n's `write`. A matcher build turns it off (`cargo xtask builds`). |
 
 ## Format
 
@@ -101,16 +103,19 @@ their names' UTF-8 bytes.
 
 | Code | Kind | Entries | Name | Bytes |
 |---|---|---|---|---|
-| 1 | locale | exactly 1 | empty | The tag of the locale the wallet wrote the registration in, every source's `@locale` |
-| 2 | priority | exactly 1 | empty | The End-User's ranked tags, at least one, a comma (`0x2C`) between two |
-| 3 | bidi | exactly 1 | empty | One byte: `0` MF2's Default Bidi Strategy, `1` none |
-| 4 | source | 1 or more | empty | One of the wallet's MF2 resources, UTF-8; the entries in load order, the formats' options first |
-| 5 | transaction | 0 or more | The transaction data type (OpenID4VP §5.1), each once | The type's converted View source, an MF2 resource, UTF-8 |
+| 1 | priority | exactly 1 | empty | The End-User's ranked tags, at least one, a comma (`0x2C`) between two |
+| 2 | wording | exactly 1 | empty | The matcher's wording: a base catalog of siros-i18n's format |
+| 3 | transaction | 0 or more | The transaction data type (OpenID4VP §5.1), each once | The type's converted View source, compiled to a layer of siros-i18n's format over the wording |
 
 A tag is RFC 4647 §2.1's `1*8ALPHA *("-" 1*8alphanum)` in RFC 5646 §2.1.1's case, as
 `siros_i18n::LocaleTag` writes it: the first subtag and every subtag after a one-character
 subtag in lowercase; before that, a two-character subtag in uppercase, a four-letter subtag with
 its first letter in uppercase and the rest in lowercase, any other in lowercase.
+
+The wording holds the locale, the bidi choice, each formatter's state, the schemas, the formats
+and the messages of the wallet's sources, and the text of each statement the writer was given
+that its messages word. A layer holds its source's messages and the texts of those that name no
+argument.
 
 ### Limits
 
@@ -133,35 +138,40 @@ A reader refuses a registration at the first rule it breaks, checked in this ord
    3. `Name`: the name is UTF-8.
    4. `Named`: only a transaction entry has a name; every other name is empty.
    5. `Span`: the entry's bytes end within the blob.
-   6. `Tiling`: the entry's bytes start where the bytes before them end.
+   6. `Tiling`: the entry's bytes start where the bytes before them end, or are the exact bytes of
+      an earlier transaction entry: types whose metadata is one object convert to one source,
+      which one layer holds.
    7. `Order`: the kind's code is at least the previous record's, and a transaction's name is at
       least the previous transaction's name, compared by UTF-8 bytes.
-   8. `Repeated`: no second locale, priority or bidi entry, and no transaction type twice.
+   8. `Repeated`: no second priority or wording entry, and no transaction type twice.
+   9. `Name`: a transaction's name is a transaction data type.
 7. `Trailing`: the last entry ends at the blob's end.
-8. `Missing`: the directory lists a locale, a priority, a bidi and a source entry, checked in that
-   order.
-9. The entries' bytes, each read when it is needed: `Locale` and `Priority` for a tag that breaks
-   the tag rule, `Bidi` for other than one byte `0` or `1`, `Text` for a source or a transaction
-   source that is no UTF-8.
-10. The sources, loaded into the matcher's context ([`ContextError`]): `Source` for a base source
-    the context refuses, `Locale` for base sources whose `@locale` is not the locale entry's tag,
-    `Transaction` for a transaction source the context refuses.
+8. `Missing`: the directory lists a priority and a wording entry, checked in that order.
+9. `Priority`: the priority entry is UTF-8 tags in the tag rule's case, a comma between two.
+10. The catalogs, each opened when it is needed ([`ReadError::Catalog`] naming the entry and the
+    `siros_i18n::CatalogError`): the wording, a base catalog over the matcher's formatters, when
+    the registration opens; a transaction's layer, compiled over the wording, when a request
+    names its type.
 
-[`Registration::open`] reads the header, the directory and the base entries (locale, priority,
-bidi and every source), checks every rule but a transaction source's, and loads the base sources
-in their order into one context under the bidi choice, built by the matcher's builder
-([`Base::load`]). The registration holds no formatter or schema: the matcher's build gives the
-wallet's.
-[`Registration::context`] reads the source of each registered type a request's `transaction_data`
-names, and no other entry, and loads each into that context, ascending by type. It takes the
-registration: the matcher opens one per request. It loads a source byte-equal to one it loaded
-once: types whose metadata is one object convert to one source.
+[`Registration::open`] reads the header, the directory and the priority list, checks every rule
+of the directory, and opens the wording over the matcher's formatters, the wallet's builder's in
+its order (`siros_i18n::Functions`): it reads the catalog's header and head, and each formatter
+restores its state from the head. [`Registration::context`] opens the layer of each registered
+type a request's `transaction_data` names, ascending by type, a layer two types share once, and
+reads each one's header and head. A resolution then reads the records it looks up and the bytes
+they point to, in the layers before the wording: a held text, or a message and the formats it
+calls. The matcher reads no other byte.
 
 ### Writing
 
-`register::write` writes a [`Base`], whose sources load. It loads each transaction source into a
-clone of the base's context, alone and after the sources of the types before it. A source
-byte-equal to an earlier type's loads once, and each type keeps its directory entry. It refuses the
-first transaction source that does not load (`RegisterError::Transaction`). A distinct source that
-words an id of an earlier type's source is refused (`LoadError::Repeated`). Every request's context
-then loads from what it writes. A reader checks every rule of a blob it opens, whoever wrote it.
+`register::write(&Base, &Keyed<TransactionType, String>, &[&dyn Message])` compiles the base's
+context into the wording (`siros_i18n::Context::compile`), holding the text of every message that
+names no argument and of each given statement the wallet's sources word. It loads each transaction
+source into a context over the base's, alone and after the sources of the types before it, and
+compiles the first into the type's layer. A source byte-equal to an earlier type's gives that
+type's layer, which both directory entries point to. It refuses the first transaction source that
+does not load (`RegisterError::Transaction`): a source that configures a formatter
+(`LoadError::Configured`), and a distinct source that words an id of an earlier type's source
+(`LoadError::Repeated`). Every request's context then opens from what it writes, and equal inputs
+write equal bytes. The writer keeps every check of the load; the wallet's `Context::check` test
+checks its wording's NFC. A reader checks the structure of a blob it opens, whoever wrote it.
