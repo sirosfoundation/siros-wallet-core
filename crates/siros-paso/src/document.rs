@@ -1,6 +1,7 @@
 //! The PaSO document a credential's registration holds under [`DOCUMENT`]: the issuer's signed
 //! credential metadata (Proof Metadata §4) as the wallet verified it at issuance, with the JWT's
-//! integrity value, the credential's type and its issuer's key material.
+//! integrity value, the credential's type and its issuer's key material. Reading it parses each
+//! transaction type's metadata once ([`Listed`]).
 //!
 //! `{"integrity": SRI, "type": the credential type, "issuer": {"iss", "keys": {kid: JWK}} or
 //! {"iss", "x5c": {"root", "subject"}}, "transaction_data_types": {type: metadata},
@@ -15,6 +16,9 @@ use siros_openid4vp::json::{JsonError, Node, Object};
 use siros_openid4vp::request::{AgreeableKey, Agreements, ContentEncryption};
 use siros_openid4vp::sri::Integrity;
 
+use crate::labels::LabelLimits;
+use crate::outcome::Outcome;
+use crate::render::Typed;
 use crate::rulebook::PasoType;
 
 /// The key of the PaSO document in a credential's registration.
@@ -97,6 +101,18 @@ impl<'d> Issuer<'d> {
     }
 }
 
+/// A transaction type the signed credential metadata lists, read with the document.
+#[derive(Debug, Clone)]
+pub struct Listed<'d> {
+    /// The type.
+    pub kind: PasoType<'d>,
+    /// Its metadata as written, which its risk signals read (Risk Signals §4).
+    pub given: &'d Node<'d>,
+    /// Its metadata parsed under Proof Metadata §3.3's limits, or the rule it breaks, which
+    /// keeps every entry of the type from rendering with it.
+    pub typed: Result<Typed<'d>, Outcome>,
+}
+
 /// A credential's PaSO document, read.
 #[derive(Debug, Clone)]
 pub struct PasoDocument<'d> {
@@ -107,7 +123,7 @@ pub struct PasoDocument<'d> {
     pub credential_type: &'d str,
     /// Its issuer's key material.
     pub issuer: Issuer<'d>,
-    types: &'d Object<'d>,
+    types: Vec<Listed<'d>>,
     keys: &'d [Node<'d>],
 }
 
@@ -118,7 +134,9 @@ impl<'d> PasoDocument<'d> {
         Ok(Node::parse(text)?)
     }
 
-    /// Reads the document.
+    /// Reads the document, each listed type's metadata parsed. A member of
+    /// `transaction_data_types` outside `urn:paso:sca:` names no type an entry requests of the
+    /// PaSO profile, which keeps none.
     pub fn read(node: &'d Node<'d>) -> Result<Self, DocumentError> {
         let text = |name: &'static str| {
             node.get(name)
@@ -169,20 +187,23 @@ impl<'d> PasoDocument<'d> {
             })?,
             credential_type: text("type")?,
             issuer,
-            types: node
-                .get("transaction_data_types")
-                .and_then(Node::as_object)
-                .ok_or(DocumentError::Member {
-                    member: "transaction_data_types",
-                })?,
+            types: listed(
+                node.get("transaction_data_types")
+                    .and_then(Node::as_object)
+                    .ok_or(DocumentError::Member {
+                        member: "transaction_data_types",
+                    })?,
+            ),
             keys,
         })
     }
 
-    /// The metadata the signed credential metadata lists for a type.
+    /// The type the signed credential metadata lists.
     #[must_use]
-    pub fn metadata(&self, kind: &PasoType<'_>) -> Option<&'d Node<'d>> {
-        self.types.get(kind.as_str())
+    pub fn metadata(&self, kind: &PasoType<'_>) -> Option<&Listed<'d>> {
+        self.types
+            .iter()
+            .find(|listed| listed.kind.as_str() == kind.as_str())
     }
 
     /// Risk Signals §7.3: the first published key, `use` `enc` with a `kid` and an `alg`, that
@@ -208,6 +229,23 @@ impl<'d> PasoDocument<'d> {
                 })
         })
     }
+}
+
+/// The types of `transaction_data_types` under `urn:paso:sca:`, each metadata parsed.
+fn listed<'d>(types: &'d Object<'d>) -> Vec<Listed<'d>> {
+    types
+        .members()
+        .iter()
+        .filter_map(|member| {
+            let kind = PasoType::parse(&member.name).ok()?;
+            let typed = Typed::parse(&kind, &member.value, LabelLimits::PASO);
+            Some(Listed {
+                kind,
+                given: &member.value,
+                typed,
+            })
+        })
+        .collect()
 }
 
 /// The ECDH-ES key agreements of RFC 7518 §4.6.

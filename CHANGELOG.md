@@ -24,7 +24,9 @@ All notable changes to this workspace. The format follows
 - `siros-integration` holds the WE BUILD build beside HAIP's: `x509_hash` alone,
   `DcApiProtocols::SIGNED`, siros-paso and siros-ts12, CS-02's rules, a host without `CoseEncrypt`
   or `DeviceMac`, over F11 and F12.
-- `siros-paso` opens `render::Request`, `Registered`, `LabelLimits` and `bound` to a second profile.
+- `siros-paso` opens `render::Request`, `render::Typed`, `LabelLimits` and `bound` to a second
+  profile. `Typed::parse(kind, given, limits)` parses a type's metadata with its rulebook and
+  limits, which `render::Request::typed` carries.
   `render::Request` and `image::resolve` take the image resolver as `&dyn Fn(&str) -> Resolution`,
   so every profile shares one render engine.
 - `Profile::reserves`: a credential a profile reserves answers only a query its own entries name.
@@ -503,6 +505,10 @@ All notable changes to this workspace. The format follows
   do. A time of day holds seconds 00 to
   59; a date-time's second 60 is RFC 3339's leap second. A value's refusal names the rule it breaks
   (`value::Breach`).
+- `siros-paso` reads a credential's PaSO document once per binding and parses each listed type's
+  metadata as it reads it (`document::Listed`): a type whose stored metadata breaks a rule keeps
+  that outcome for every entry of the type. `adhoc::Verified::of` reads each credential's document
+  once. `Rulebook::Generic` and `Rulebook::Mandate` hold `GenericSubtype` and `MandateSubtype`.
 - `siros-paso` parses a template against the claims it names (`template::Template`): a template
   label with the metadata, a template value with the payload's conformance, which reads it by its
   inner value type before View §4 picks a locale. A placeholder naming an `image`, a `label_only`

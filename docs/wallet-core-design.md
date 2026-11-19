@@ -3273,15 +3273,17 @@ impl Profile for Ts12Profile { /* refusals: T1 to T6; members: placement Claims 
 
 siros-ts12 renders through siros-paso. siros-paso opens three seams and holds no TS12 code:
 
-- `render::Request` becomes public with its fields, and gains `limits: LabelLimits`. Its `resolve`
-  is `&dyn Fn(&str) -> Resolution<'r>`, as `image::resolve`'s argument is: every profile shares one
-  engine in a build. Its type, family and metadata become one `Registered`. `Registered::of(PasoType, given)` makes one across
-  the crate boundary, and `PasoType::rendered_by(text, family)`, which `PasoType::parse` calls,
-  names a profile's own identifier.
+- `render::Request` becomes public with its fields. Its `resolve` is
+  `&dyn Fn(&str) -> Resolution<'r>`, as `image::resolve`'s argument is: every profile shares one
+  engine in a build. Its `typed`, a `render::Typed`, holds a type's parsed metadata, its rulebook
+  and its `LabelLimits`. `Typed::parse(&PasoType, given, limits)` makes one across the crate
+  boundary, and `PasoType::rendered_by(text, family)`, which `PasoType::parse` calls, names a
+  profile's own identifier. siros-paso parses each type a PaSO document lists as it reads the
+  document (`document::Listed`); siros-ts12 parses the metadata it translates for an entry.
 - `LabelLimits { claim_name, title, affirmative, denial, hint }`, each a `NonZeroUsize`, replaces
   `LabelSlot::max`'s constants; `LabelLimits::PASO` holds Proof Metadata §3.3's 60, 100, 40, 40
   and 160, and `label_limit!` fixes a profile's own. The renderer holds every label to them
-  (`render::Request`).
+  (`render::Typed`).
 - `bound(view, attested, entries)` becomes public: a rendering's `Bound`, with what the
   profile's record attests (siros-paso: `display_locale` and `metadata_integrity`; siros-ts12:
   nothing); `entries` is the `BoundEntries` that `BoundEntries::select` took among those offered.
@@ -4849,9 +4851,9 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `SessionTranscriptBytesApi` | `plugins` | Reads the bytes | Holds: the inherent methods of `SessionTranscriptBytes` |
 | `DeviceMac` | `plugins` | A MAC under EMacKey (ISO/IEC 18013-5 §9.1.3.5) | Holds: a trait; the transcript enters as `SessionTranscriptBytes` |
 | `LabelLimits` | `profile` | Label limits in grapheme clusters, each one or more (Proof Metadata §3.3) | Holds: public `NonZeroUsize` fields; a fixed limit by `label_limit!`, which fails the build at zero |
-| `Registered` | `profile` | A registered transaction type: its identifier, family and metadata | Holds: private fields; `of(PasoType, given)` holds the type and its metadata together |
-| `RegisteredApi` | `profile` | The accessors of `Registered` | Holds: the inherent methods of `Registered` |
-| `Request` | `profile` | What a PaSO rendering reads | Fixed (tag in one structure and its data in another): `registered`, a `Registered`, holds the type, its family and its metadata together |
+| `Typed` | `profile` | A transaction type's parsed metadata, its rulebook and its label limits | Holds: private fields; `parse(&PasoType, given, limits)` parses the metadata and reads the rulebook together |
+| `TypedApi` | `profile` | The accessors of `Typed` | Holds: the inherent methods of `Typed` |
+| `Request` | `profile` | What a PaSO rendering reads | Fixed (tag in one structure and its data in another): `typed`, a `Typed`, holds the metadata, its rulebook and its limits together |
 | `RequestApi` | `profile` | Renders in PaSO Core §7.4.2's order | Holds: the inherent methods of `Request` |
 | `BoundApi` | `profile` | A rendering's `Bound` | Fixed (relational rule outside a step): `bound` takes `BoundEntries`, which `BoundEntries::select` makes from the offered entries |
 | `ViewApi` | `profile` | Renders display rules through the wallet's context; reads a claim value by its value type (View §3) | Holds: a trait; refuses with `NotCompatible` |
@@ -5709,7 +5711,7 @@ By module:
 | Core, changed | `request/mod.rs` (scope), `request/metadata.rs` (the agreeable-key vocabulary as checked names), `request/digest.rs` (the multisigned and URI rows), `ids.rs` (N1; `ClientId`'s Appendix A.1 rule), `matching/rules.rs`, `matching/mod.rs` (`ExcludedBy`, `UnmetCode`, `Match::unmet`, `Candidate::bound` as `TransactionBinding`), `matching/display.rs` (the consent entry), `resolve/mod.rs` (`RouteBreach`, `ParameterBreach`), `resolve/prepared.rs` (`Prepared` over the `Authenticated`), `resolve/response.rs` (the bodies, the delivery, `ResponseMember`), `session.rs` (the binding facts), `txhash.rs` (the registered algorithms), `runtime.rs` → `host.rs` (the access traits, `Platform`, `Haip`, `RequestDecryption`, `KeyHandle`, `Inherence`), `refusal.rs` (the open `ErrorCode`), `plugins/mod.rs` (`placement`, `Presentation`, `ViewAdditions`), `plugins/registry.rs`, `lib.rs`, `Cargo.toml` (the features of section 4.11). `boxes.rs` leaves for siros-credman. |
 | New crate | siros-x509 (x509-cert, der, spki, sha2, base64): `verifier_info` and the `dcql_query` in its evaluation's context; the leaf's key as a public JWK. siros-ts12 (siros-openid4vp, siros-paso, siros-syntax, siros-i18n, base64; the core's `ViewAdditions` for a credential's `types`). siros-syntax (siros-explain; ISO 4217 List One, vendored as `list-one.xml`): `checked!`, `Keyed`, `AllOf`, out of siros-explain, the schemas with `ISO`, and the ISO 4217 table. siros-i18n-derive: `#[derive(Message)]`. siros-i18n-formats (siros-i18n, siros-syntax): `Numbers`, `:number` and `:integer`. siros-credman (siros-openid4vp, siros-i18n, siros-syntax, icu_properties, rustc-hash): Credential Manager's entries and the registration. siros-webuild (siros-openid4vp): `Cs02Claims`, `Cs02ErrorAnswer`. |
 | siros-mdoc, siros-sdjwt | Their tests' sessions; `wallet_formats`; `placement`. siros-mdoc: B.2.6's handover with `HandoverUri`, `Thumbprint` and `SessionTranscript` from the session's binding facts, with the core's `cbor`; `DeviceKey`, `SignatureAlgorithm::made_on`, `DeviceAuthRefused`; the `DeviceMac` double behind `test-util`. siros-sdjwt: the registration view's `types` through `ViewAdditions`, `meta_matches` over them; `Resolved`, `PermanentClaim`, `ValidityClaim`, `JwkCoordinate`, `FixedSd`. |
-| siros-paso, siros-qes | `wanted`; `revalidate` from fetched resources; `authentication`; members by placement. siros-paso: public `render::Request` with `LabelLimits` and one lifetime, `Registered::of`, `PasoType::rendered_by`, `label_limit!`, `WalletVersion`, public `bound`, `adhoc::Read::parse`, `adhoc::Verified::of`, `PasoProfile::with_verified`, `PasoFinding::refused`, `BiometricClass`, the `RandomIds` module with uuid, the `IssuerTrust` module with siros-x509, the `CoseEncrypt` module and the `sealed-signals` feature, the `styled` feature, the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` doubles behind `test-util`. siros-qes: the `sha3` feature. |
+| siros-paso, siros-qes | `wanted`; `revalidate` from fetched resources; `authentication`; members by placement. siros-paso: public `render::Request` with one lifetime, `render::Typed::parse` with `LabelLimits`, `PasoType::rendered_by`, `label_limit!`, `WalletVersion`, public `bound`, `adhoc::Read::parse`, `adhoc::Verified::of`, `PasoProfile::with_verified`, `PasoFinding::refused`, `BiometricClass`, the `RandomIds` module with uuid, the `IssuerTrust` module with siros-x509, the `CoseEncrypt` module and the `sealed-signals` feature, the `styled` feature, the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` doubles behind `test-util`. siros-qes: the `sha3` feature. |
 | siros-credman | `emit` over a `Display` and the matcher's `Context`: `Emission`, `Emitted`, `Shown`, `NotEmitted`, `Unshown`; the registration: `Kind`, `Base`, `ContextError`, its lazy reader `Registration` with `ReadError` and `Malformed`, and under feature `register` its writer `register::write` with `RegisterError`; `SetFacts::of`, `Fulfilment::check` and `Field::of` over the resolved texts. |
 | siros-zkp-req | What the core's API forces: its `Prover` module and `ProofRequest` (decision 13), `QueryContext`, `AllOf` refusals, an empty `wallet_formats`, `placement` `None`. |
 | siros-testkit | `TestPrefix` (both endpoint bases, configurable answers), `TestMode` (either channel, answers and errors, its body's channel `TestBody`, an unchecked key choice `TestChoice` with `Foreign`, an undeclared metadata name), the probes `read_query`, `read_parsed`, `read_phase_two`, `read_record`, `read_session` and `read_redirect_session` with `ProbeFormat`, `ProfileProbe` and `NamedPrefix`, `probe::dc_api` and `probe::sealed_to_b26` for their routes, `JweHaip` (a real ECDH-ES sealing), `fixtures::authenticate` and `fixtures::trust_config`, `TestResponseType`, `TestResponseParameters`, `TestPostContribution`, `TestAnswerReader`, `TestObjectRule`, `TestHash`, `TestScope`, a test trust service (registration-certificate answers too), the core's module doubles with their counters in `Cell`s, `test_host!`, signed fixtures as real JWS with `client_id`. |

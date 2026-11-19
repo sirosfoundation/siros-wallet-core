@@ -34,7 +34,7 @@ use crate::markdown;
 use crate::metadata::{DisplayArray, Displayed, LabelForm, Localized, Metadata, RESERVED, UiKey};
 use crate::outcome::{Excluded, NotCompatible, Outcome, RenderedAt, Unsupported};
 use crate::path::{Mismatch, at, concrete_text};
-use crate::rulebook::{Family, PasoType, Rulebook, Subtype};
+use crate::rulebook::{Family, GenericSubtype, MandateSubtype, PasoType, Rulebook};
 use crate::template::{Reads, Template};
 use crate::value::{FormattedKind, Kinds, Parsed, Shown as ValueShown, ValueKind};
 use crate::{caused, fault};
@@ -168,33 +168,68 @@ impl TransactionView {
     }
 }
 
-/// A transaction type a profile registered: its identifier, the rulebook that renders it, and its
-/// metadata in PaSO's form (Proof Metadata §3), read together by each profile's registry lookup.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Registered<'r> {
-    kind: PasoType<'r>,
-    given: &'r Node<'r>,
+/// A transaction type's metadata parsed for rendering (Proof Metadata §3), with the rulebook that
+/// renders the type and the labels' maximum lengths, which every label it renders meets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Typed<'m> {
+    metadata: Metadata<'m>,
+    rulebook: Rulebook,
+    limits: LabelLimits,
 }
 
-impl<'r> Registered<'r> {
-    /// The type and its metadata.
-    #[must_use]
-    pub const fn of(kind: PasoType<'r>, given: &'r Node<'r>) -> Self {
-        Self { kind, given }
+impl<'m> Typed<'m> {
+    /// `given`, a type's metadata in PaSO's form, parsed for `kind`: the Mandate rulebook's own
+    /// metadata with the given metadata's `security_hint`, else the given metadata; the Generic
+    /// subtype read once the metadata parsed (Generic §1). Each label meets `limits`.
+    ///
+    /// # Errors
+    ///
+    /// [`Outcome`]: the rule of Proof Metadata §3, View §3 or the rulebook the metadata breaks.
+    pub fn parse(
+        kind: &PasoType<'m>,
+        given: &'m Node<'m>,
+        limits: LabelLimits,
+    ) -> Result<Self, Outcome> {
+        if *given == Node::Null {
+            return Err(Unsupported::NoEntry {
+                kind: kind.to_owned_type(),
+            }
+            .into());
+        }
+        let (metadata, rulebook) = match kind.family() {
+            Family::Mandate => {
+                let subtype = MandateSubtype::of(kind)?;
+                (
+                    mandate::metadata(given, limits)?,
+                    Rulebook::Mandate(subtype),
+                )
+            }
+            Family::View => (Metadata::parse(given, limits)?, Rulebook::View),
+            Family::Payment => (Metadata::parse(given, limits)?, Rulebook::Payment),
+            Family::Generic => {
+                let metadata = Metadata::parse(given, limits)?;
+                (metadata, Rulebook::Generic(GenericSubtype::of(kind)?))
+            }
+        };
+        Ok(Self {
+            metadata,
+            rulebook,
+            limits,
+        })
     }
 
-    /// The type's metadata.
+    /// The metadata.
     #[must_use]
-    pub const fn given(&self) -> &'r Node<'r> {
-        self.given
+    pub const fn metadata(&self) -> &Metadata<'m> {
+        &self.metadata
     }
 }
 
 /// What a rendering reads.
 #[derive(Clone)]
 pub struct Request<'r> {
-    /// The type, its rulebook and its metadata.
-    pub registered: Registered<'r>,
+    /// The type's metadata, its rulebook and its labels' limits.
+    pub typed: &'r Typed<'r>,
     /// The payload, in PaSO's value forms.
     pub payload: Payload<'r>,
     /// The wallet's configuration: its priority list selects the locale (View §4).
@@ -205,8 +240,6 @@ pub struct Request<'r> {
     pub kinds: Kinds<'r>,
     /// View §2's item bound.
     pub bound: ItemBound,
-    /// The labels' maximum lengths.
-    pub limits: LabelLimits,
     /// What the wallet knows of an https image.
     pub resolve: &'r dyn Fn(&str) -> Resolution<'r>,
 }
@@ -277,17 +310,19 @@ impl<'r> Request<'r> {
 
     /// The rendering, every rule in View's order.
     fn rendering(&self) -> Result<TransactionView, Stop> {
-        let (metadata, rulebook) = rulebook_metadata(&self.registered, self.limits)?;
+        let Typed {
+            metadata, rulebook, ..
+        } = self.typed;
         rulebook.check_payload(self.payload)?;
-        let conformed = conform(self.payload, &metadata, &rulebook, self.kinds)?;
+        let conformed = conform(self.payload, metadata, rulebook, self.kinds)?;
         let reads = Reads {
             payload: self.payload.node(),
             conformed: &conformed,
             kinds: self.kinds,
         };
-        let shown = self.images(&metadata, &rulebook, &conformed)?;
-        let discarded = discarded(&metadata, reads, &shown)?;
-        let arrays = arrays(&metadata);
+        let shown = self.images(metadata, rulebook, &conformed)?;
+        let discarded = discarded(metadata, reads, &shown)?;
+        let arrays = arrays(metadata);
         let locale = self.locale(&arrays, &discarded)?;
         let taken = |key: ArrayKey, array: &DisplayArray<'_>| {
             matched(key, array, &locale, &discarded)
@@ -298,7 +333,7 @@ impl<'r> Request<'r> {
         for shown in shown {
             let key = ArrayKey::Claim(shown.instance.claim);
             let position = taken(key, &shown.instance.display.names)?;
-            rows.push(self.row(reads, &rulebook, position, shown)?);
+            rows.push(self.row(reads, rulebook, position, shown)?);
         }
         let ui = |key: UiKey| -> Result<Option<Text>, Stop> {
             let Some(label) = metadata.ui.iter().find(|label| label.key == key) else {
@@ -308,7 +343,7 @@ impl<'r> Request<'r> {
             let placed = Placed {
                 entries: &label.entries,
                 position,
-                limit: self.limits.of(key.slot()),
+                limit: self.typed.limits.of(key.slot()),
                 at: RenderedAt::Ui { key },
             };
             self.label(reads, &NullIndices::default(), placed).map(Some)
@@ -369,7 +404,7 @@ impl<'r> Request<'r> {
     fn images<'p>(
         &self,
         metadata: &'p Metadata<'p>,
-        rulebook: &Rulebook<'_>,
+        rulebook: &Rulebook,
         conformed: &Conformed<'p>,
     ) -> Result<Vec<Shown<'p>>, Stop>
     where
@@ -479,7 +514,7 @@ impl<'r> Request<'r> {
     fn row(
         &self,
         reads: Reads<'_, '_>,
-        rulebook: &Rulebook<'_>,
+        rulebook: &Rulebook,
         position: usize,
         shown: Shown<'_>,
     ) -> Result<ViewRow, Stop> {
@@ -488,7 +523,7 @@ impl<'r> Request<'r> {
         let placed = Placed {
             entries: &instance.display.names,
             position,
-            limit: self.limits.of(LabelSlot::ClaimName),
+            limit: self.typed.limits.of(LabelSlot::ClaimName),
             at: RenderedAt::Claim { claim: claim() },
         };
         let label = self.label(reads, &instance.nulls, placed)?;
@@ -609,38 +644,6 @@ struct Placed<'a, 'm> {
     position: usize,
     limit: NonZeroUsize,
     at: RenderedAt,
-}
-
-/// The metadata a type renders with and its rulebook: the Mandate rulebook's own metadata with
-/// the given metadata's `security_hint`, else the given metadata; the Generic subtype read once
-/// the metadata parsed (Generic §1).
-pub(crate) fn rulebook_metadata<'m>(
-    registered: &'m Registered<'m>,
-    limits: LabelLimits,
-) -> Result<(Metadata<'m>, Rulebook<'m>), Outcome> {
-    let kind = &registered.kind;
-    let given = registered.given;
-    if *given == Node::Null {
-        return Err(Unsupported::NoEntry {
-            kind: kind.to_owned_type(),
-        }
-        .into());
-    }
-    Ok(match kind.family() {
-        Family::Mandate => {
-            let subtype = Subtype::mandate(kind)?;
-            (
-                mandate::metadata(given, limits)?,
-                Rulebook::Mandate(subtype),
-            )
-        }
-        Family::View => (Metadata::parse(given, limits)?, Rulebook::View),
-        Family::Payment => (Metadata::parse(given, limits)?, Rulebook::Payment),
-        Family::Generic => {
-            let metadata = Metadata::parse(given, limits)?;
-            (metadata, Rulebook::Generic(Subtype::generic(kind)?))
-        }
-    })
 }
 
 /// The path of an element's `#integrity` sibling: its member name suffixed.

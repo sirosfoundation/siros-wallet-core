@@ -185,7 +185,7 @@ fn read<'p>(
 pub(crate) fn conform<'p, 'm: 'p>(
     payload: Payload<'p>,
     metadata: &Metadata<'m>,
-    rulebook: &Rulebook<'_>,
+    rulebook: &Rulebook,
     kinds: Kinds<'_>,
 ) -> Result<Conformed<'p>, NotCompatible> {
     Coverage {
@@ -396,7 +396,7 @@ struct Partial<'m> {
 /// The claim instances the payload holds, in the rulebook's order: claims order with View §2's
 /// recursive rule for `null` paths, or the Generic rulebook's payload member order.
 pub(crate) fn instances<'p>(
-    rulebook: &Rulebook<'_>,
+    rulebook: &Rulebook,
     metadata: &'p Metadata<'p>,
     payload: Payload<'p>,
 ) -> Result<Vec<Instance<'p>>, NotCompatible> {

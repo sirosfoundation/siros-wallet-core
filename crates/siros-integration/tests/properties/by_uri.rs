@@ -4,6 +4,7 @@
 //! request derived it: a record commits to the request as received.
 
 use serde_json::{Value, json};
+use siros_explain::Explain;
 use siros_openid4vp::authenticate::{OriginPolicy, TrustConfig};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::host::Seconds;
@@ -14,13 +15,15 @@ use siros_openid4vp::resolve::{Finding, Outcome, Prepared};
 use siros_openid4vp::uri::{Fetch, FetchAnswer, RequestObjectFetch};
 use siros_openid4vp::wallet::Wallet;
 use siros_paso::PasoProfile;
-use siros_paso::adhoc::Verified;
+use siros_paso::adhoc::{AdhocFailure, Verified};
 use siros_testkit::TestTrust;
 use siros_testkit::fixtures::{self, REQUEST_OBJECT_HEADER, first_selection};
 use siros_testkit::jose::{VERIFIER_SECRET, Zip, compact_jws, encrypt_to};
 
 use crate::common::{HaipHost, own_modules, registry, registry_with};
+use crate::dressed::document;
 use crate::generate::{Dressed, ENC_KEY};
+use crate::response::refused_step;
 use crate::tally::Tally;
 
 const RESPONSE_URI: &str = "https://verifier.example/post";
@@ -117,11 +120,41 @@ pub fn check(dressed: &Dressed, k: usize, tally: &mut Tally) {
             .collect(),
     )
     .expect("a wallet");
-    // The wallet verifies each ad-hoc metadata JWT before it relies on it.
+    // The wallet verifies each ad-hoc metadata JWT for each credential with a PaSO document
+    // before it relies on it, and refuses it with the first step of Proof Metadata §5.3 it fails.
     let held: Vec<_> = wallet.credentials().iter().collect();
     let verified = Verified::of(&request, &held, &host).expect("the PaSO documents read");
-    tally.add_many("URI ad-hoc JWTs verified", verified.relied());
-    tally.add_many("URI ad-hoc JWTs refused", verified.refusals().len());
+    let pairs: Vec<(&str, &str, Option<AdhocFailure>)> = request
+        .entries()
+        .iter()
+        .filter(|entry| entry.kind().as_str().starts_with("urn:paso:sca:"))
+        .filter_map(|entry| entry.members().get("metadata").and_then(Node::as_str))
+        .flat_map(|jwt| {
+            held.iter().filter_map(move |credential| {
+                let paso = document(credential, "paso")?;
+                let failure = refused_step(jwt, &paso, credential.format.as_str());
+                Some((jwt, credential.id.as_str(), failure))
+            })
+        })
+        .collect();
+    let want: Vec<(&str, &str, &str)> = pairs
+        .iter()
+        .filter_map(|(jwt, id, failure)| failure.as_ref().map(|failure| (*jwt, *id, failure.id())))
+        .collect();
+    let got: Vec<(&str, &str, &str)> = verified
+        .refusals()
+        .iter()
+        .map(|refused| {
+            (
+                refused.jwt.as_str(),
+                refused.credential.as_str(),
+                refused.failure.id(),
+            )
+        })
+        .collect();
+    assert_eq!(got, want, "R-uri: the ad-hoc metadata JWTs refused");
+    tally.add_many("URI ad-hoc JWTs verified", pairs.len() - want.len());
+    tally.add_many("URI ad-hoc JWTs refused", want.len());
     let verifying =
         registry_with(PasoProfile::default().with_verified(&verified)).expect("the registry");
     let Ok(ids) = first_selection(&request, &wallet, &verifying, &dressed.env, own) else {

@@ -327,7 +327,7 @@ fn found(finding: &ProfileFinding) -> Found {
 /// than the issuer key's deterministic ES256 one (step 2, RFC 6979), an `exp` at or before `NOW`
 /// (step 5), a `sub` or `format` other than the credential's (step 6). The generator writes no
 /// other defect.
-fn refused_step(jwt: &str, document: &Value, format: &str) -> Option<AdhocFailure> {
+pub fn refused_step(jwt: &str, document: &Value, format: &str) -> Option<AdhocFailure> {
     let parts: Vec<&str> = jwt.split('.').collect();
     let header: Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).expect("base64url"))

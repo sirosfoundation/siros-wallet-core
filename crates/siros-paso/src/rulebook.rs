@@ -128,94 +128,100 @@ impl fmt::Display for PasoType<'_> {
     }
 }
 
-/// A subtype's name: `[a-z0-9-]+`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SubtypeName<'t>(&'t str);
-
-impl<'t> SubtypeName<'t> {
-    fn parse(text: &'t str) -> Option<Self> {
-        (!text.is_empty()
-            && text
+/// The subtype of `<base>:1` or `<base>:<subtype>:1`, `Some("")` for none; `None` for an
+/// identifier of another form or a subtype outside `[a-z0-9-]+`.
+fn subtype<'t>(kind: &'t str, base: &str) -> Option<&'t str> {
+    let middle = kind.strip_prefix(base)?.strip_suffix(":1")?;
+    if middle.is_empty() {
+        return Some(middle);
+    }
+    middle.strip_prefix(':').filter(|name| {
+        !name.is_empty()
+            && name
                 .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
-        .then_some(Self(text))
-    }
-
-    /// The name.
-    #[must_use]
-    pub const fn as_str(self) -> &'t str {
-        self.0
-    }
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
 }
 
-/// A Generic or Mandate type identifier's subtype.
+/// A Generic type identifier's subtype (Generic §1), as the wallet's wording tells subtypes apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Subtype<'t> {
-    /// `urn:paso:sca:global:<rulebook>:1`.
+pub enum GenericSubtype {
+    /// `urn:paso:sca:global:generic:1`.
     None,
-    /// `urn:paso:sca:global:<rulebook>:<subtype>:1`.
-    Named(SubtypeName<'t>),
+    /// `urn:paso:sca:global:generic:aisp:1`.
+    Aisp,
+    /// Any other `urn:paso:sca:global:generic:<subtype>:1`.
+    Other,
 }
 
-impl<'t> Subtype<'t> {
-    /// The subtype of `<base>:1` or `<base>:<subtype>:1`.
-    fn parse(kind: &'t str, base: &str) -> Option<Self> {
-        let middle = kind.strip_prefix(base)?.strip_suffix(":1")?;
-        if middle.is_empty() {
-            return Some(Self::None);
+impl GenericSubtype {
+    /// The subtype of a Generic type identifier.
+    pub(crate) fn of(kind: &PasoType<'_>) -> Result<Self, Unsupported> {
+        match subtype(kind.as_str(), GENERIC) {
+            Some("") => Ok(Self::None),
+            Some("aisp") => Ok(Self::Aisp),
+            Some(_) => Ok(Self::Other),
+            None => Err(Unsupported::NotGeneric {
+                kind: kind.to_owned_type(),
+            }),
         }
-        middle
-            .strip_prefix(':')
-            .and_then(SubtypeName::parse)
-            .map(Self::Named)
     }
+}
 
-    /// A Generic type identifier's subtype (Generic §1).
-    pub(crate) fn generic(kind: &'t PasoType<'_>) -> Result<Self, Unsupported> {
-        Self::parse(kind.as_str(), GENERIC).ok_or_else(|| Unsupported::NotGeneric {
-            kind: kind.to_owned_type(),
-        })
-    }
+/// A Mandate type identifier's subtype (Mandate §1), as the wallet's wording tells subtypes apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MandateSubtype {
+    /// `urn:paso:sca:global:mandate:1`.
+    None,
+    /// `urn:paso:sca:global:mandate:emandate:1`.
+    Emandate,
+    /// `urn:paso:sca:global:mandate:agentic:1`.
+    Agentic,
+    /// Any other `urn:paso:sca:global:mandate:<subtype>:1`.
+    Other,
+}
 
-    /// A Mandate type identifier's subtype (Mandate §1).
-    pub(crate) fn mandate(kind: &'t PasoType<'_>) -> Result<Self, Unsupported> {
-        Self::parse(kind.as_str(), MANDATE).ok_or_else(|| Unsupported::NotMandate {
-            kind: kind.to_owned_type(),
-        })
-    }
-
-    /// Whether it is the named subtype.
-    fn is(self, name: &str) -> bool {
-        matches!(self, Self::Named(own) if own.as_str() == name)
+impl MandateSubtype {
+    /// The subtype of a Mandate type identifier.
+    pub(crate) fn of(kind: &PasoType<'_>) -> Result<Self, Unsupported> {
+        match subtype(kind.as_str(), MANDATE) {
+            Some("") => Ok(Self::None),
+            Some("emandate") => Ok(Self::Emandate),
+            Some("agentic") => Ok(Self::Agentic),
+            Some(_) => Ok(Self::Other),
+            None => Err(Unsupported::NotMandate {
+                kind: kind.to_owned_type(),
+            }),
+        }
     }
 }
 
 /// The rulebook of a type with its subtype: what renders it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Rulebook<'t> {
+pub enum Rulebook {
     /// PaSO View's generic renderer.
     View,
     /// The Payment rulebook.
     Payment,
     /// The Generic rulebook and the type's subtype.
-    Generic(Subtype<'t>),
+    Generic(GenericSubtype),
     /// The Mandate rulebook and the type's subtype.
-    Mandate(Subtype<'t>),
+    Mandate(MandateSubtype),
 }
 
-impl Rulebook<'_> {
+impl Rulebook {
     /// The wallet's transaction title when the metadata gives none (Proof Metadata §3.2).
     #[must_use]
     pub fn title(&self) -> Title {
         match self {
             Self::View => Title::Transaction,
             Self::Payment => Title::Payment,
-            Self::Generic(sub) if sub.is("aisp") => Title::DataSharing,
-            Self::Generic(_) => Title::GenericPayment,
-            Self::Mandate(Subtype::None) => Title::AccountDelegate,
-            Self::Mandate(sub) if sub.is("emandate") => Title::RecurringPayment,
-            Self::Mandate(sub) if sub.is("agentic") => Title::AgentPurchase,
-            Self::Mandate(_) => Title::Mandate,
+            Self::Generic(GenericSubtype::Aisp) => Title::DataSharing,
+            Self::Generic(GenericSubtype::None | GenericSubtype::Other) => Title::GenericPayment,
+            Self::Mandate(MandateSubtype::None) => Title::AccountDelegate,
+            Self::Mandate(MandateSubtype::Emandate) => Title::RecurringPayment,
+            Self::Mandate(MandateSubtype::Agentic) => Title::AgentPurchase,
+            Self::Mandate(MandateSubtype::Other) => Title::Mandate,
         }
     }
 
@@ -224,12 +230,14 @@ impl Rulebook<'_> {
     pub fn confirm(&self) -> Confirm {
         match self {
             Self::View => Confirm::Confirm,
-            Self::Generic(sub) if sub.is("aisp") => Confirm::AllowSharing,
-            Self::Payment | Self::Generic(_) => Confirm::Pay,
-            Self::Mandate(Subtype::None) => Confirm::Delegate,
-            Self::Mandate(sub) if sub.is("emandate") => Confirm::Mandate,
-            Self::Mandate(sub) if sub.is("agentic") => Confirm::Agent,
-            Self::Mandate(_) => Confirm::Authorize,
+            Self::Generic(GenericSubtype::Aisp) => Confirm::AllowSharing,
+            Self::Payment | Self::Generic(GenericSubtype::None | GenericSubtype::Other) => {
+                Confirm::Pay
+            }
+            Self::Mandate(MandateSubtype::None) => Confirm::Delegate,
+            Self::Mandate(MandateSubtype::Emandate) => Confirm::Mandate,
+            Self::Mandate(MandateSubtype::Agentic) => Confirm::Agent,
+            Self::Mandate(MandateSubtype::Other) => Confirm::Authorize,
         }
     }
 
@@ -240,8 +248,10 @@ impl Rulebook<'_> {
         match self {
             Self::View | Self::Payment => None,
             Self::Generic(_) => Some(Section::PaymentDetails),
-            Self::Mandate(sub) if sub.is("emandate") => Some(Section::FirstCollection),
-            Self::Mandate(_) => Some(Section::Payment),
+            Self::Mandate(MandateSubtype::Emandate) => Some(Section::FirstCollection),
+            Self::Mandate(
+                MandateSubtype::None | MandateSubtype::Agentic | MandateSubtype::Other,
+            ) => Some(Section::Payment),
         }
     }
 

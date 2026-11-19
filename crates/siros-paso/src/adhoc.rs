@@ -346,19 +346,31 @@ mod verify {
                 + siros_openid4vp::host::Has<dyn IssuerTrust>,
         {
             let modules = Modules::of(host);
+            let nodes = credentials
+                .iter()
+                .filter_map(|credential| {
+                    let bytes = credential.document(DOCUMENT)?;
+                    Some(
+                        PasoDocument::json(bytes)
+                            .map(|node| (*credential, node))
+                            .map_err(|e| caused(detail!("the PaSO document"), e)),
+                    )
+                })
+                .collect::<Result<Vec<_>, Fault>>()?;
+            let documents = nodes
+                .iter()
+                .map(|(credential, node)| {
+                    PasoDocument::read(node)
+                        .map(|document| (*credential, document))
+                        .map_err(|e| caused(detail!("the PaSO document"), e))
+                })
+                .collect::<Result<Vec<_>, Fault>>()?;
             let mut relied = Vec::new();
             let mut refusals = Vec::new();
             for (kind, jwt) in jwts(request) {
-                for credential in credentials {
-                    let Some(bytes) = credential.document(DOCUMENT) else {
-                        continue;
-                    };
-                    let node = PasoDocument::json(bytes)
-                        .map_err(|e| caused(detail!("the PaSO document"), e))?;
-                    let document = PasoDocument::read(&node)
-                        .map_err(|e| caused(detail!("the PaSO document"), e))?;
+                for (credential, document) in &documents {
                     let binding = Binding {
-                        document: &document,
+                        document,
                         format: &credential.format,
                         kind: &kind,
                     };
@@ -378,12 +390,6 @@ mod verify {
                 }
             }
             Ok(Self { relied, refusals })
-        }
-
-        /// The number of pairs of a JWT and a credential it verifies for.
-        #[must_use]
-        pub const fn relied(&self) -> usize {
-            self.relied.len()
         }
 
         /// Each JWT for each credential it fails for, with the step.

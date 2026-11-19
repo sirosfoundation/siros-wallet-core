@@ -101,7 +101,7 @@ use siros_paso::image::{ImageFailure, Resolution};
 use siros_paso::label_limit;
 use siros_paso::labels::LabelLimits;
 use siros_paso::outcome::Outcome;
-use siros_paso::render::{self, ItemBound, Registered};
+use siros_paso::render::{self, ItemBound, Typed};
 use siros_paso::value::Kinds;
 use siros_syntax::{AllOf, Keyed};
 
@@ -297,14 +297,15 @@ impl Ts12Profile {
         let translated = translate(&document, entry, kinds).map_err(Excluding::Rule)?;
         let payload = Payload::of(&translated.payload)
             .ok_or_else(|| fault(detail!("a payload that is no object")))?;
+        let typed = Typed::parse(&translated.kind.paso_type(), &translated.metadata, LIMITS)
+            .map_err(Excluding::from)?;
         let view = render::Request {
-            registered: Registered::of(translated.kind.paso_type(), &translated.metadata),
+            typed: &typed,
             payload,
             env,
             context,
             kinds,
             bound: self.bound,
-            limits: LIMITS,
             resolve: &|url: &str| self.resolution(url),
         }
         .render()?
