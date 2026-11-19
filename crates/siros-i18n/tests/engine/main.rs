@@ -1,7 +1,7 @@
 //! The context's rules: each load and resolution refusal names its fixture's rule, `:string`'s
-//! values isolate by MF2's Default Bidi Strategy, markup styles the spans, a derived statement
-//! gives its named fields, an escaped text resolves to itself, and a language tag takes RFC 5646's
-//! case.
+//! values isolate by MF2's Default Bidi Strategy, markup styles the spans and a catalog refuses
+//! markup that does not nest, a derived statement gives its named fields, and a language tag takes
+//! RFC 5646's case.
 
 mod locale;
 mod refusals;

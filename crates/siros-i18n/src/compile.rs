@@ -806,24 +806,19 @@ fn encode_pattern(out: &mut Bytes, pattern: &Pattern) {
 /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Order`] for markup that opens a
 /// style open already, closes another than the last one open, or leaves one open.
 fn decode_pattern(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Pattern, Undecoded> {
-    let mut open: Vec<Style> = Vec::new();
+    let mut open = OpenStyles::default();
     let pattern = input.list(|input| {
         Ok(match input.byte()? {
             0 => Part::Text(input.boxed()?),
             1 => Part::Placeholder(Site::decode(input, decoding)?),
             2 => {
                 let style = Style::of(input.byte()?)?;
-                if open.contains(&style) {
-                    return Err(Undecoded::Order);
-                }
-                open.push(style);
+                open.open(style)?;
                 Part::Open(style)
             }
             3 => {
                 let style = Style::of(input.byte()?)?;
-                if open.pop() != Some(style) {
-                    return Err(Undecoded::Order);
-                }
+                open.close(style)?;
                 Part::Close(style)
             }
             tag => return Err(Undecoded::Tag { tag }),
@@ -833,6 +828,47 @@ fn decode_pattern(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Pat
         Ok(pattern)
     } else {
         Err(Undecoded::Order)
+    }
+}
+
+/// The styles open at a point of a decoded pattern, outermost first, the open ones a prefix. A
+/// style opens once at a time, so three slots hold every nesting.
+#[derive(Default)]
+struct OpenStyles([Option<Style>; 3]);
+
+impl OpenStyles {
+    /// Opens `style`; [`Undecoded::Order`] when it is open already.
+    fn open(&mut self, style: Style) -> Result<(), Undecoded> {
+        if self.0.contains(&Some(style)) {
+            return Err(Undecoded::Order);
+        }
+        let slot = self
+            .0
+            .iter_mut()
+            .find(|slot| slot.is_none())
+            .ok_or(Undecoded::Order)?;
+        *slot = Some(style);
+        Ok(())
+    }
+
+    /// Closes `style`; [`Undecoded::Order`] when it is not the innermost open style.
+    fn close(&mut self, style: Style) -> Result<(), Undecoded> {
+        let last = self
+            .0
+            .iter_mut()
+            .rev()
+            .find(|slot| slot.is_some())
+            .ok_or(Undecoded::Order)?;
+        if *last != Some(style) {
+            return Err(Undecoded::Order);
+        }
+        *last = None;
+        Ok(())
+    }
+
+    /// Whether no style is open.
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
     }
 }
 
