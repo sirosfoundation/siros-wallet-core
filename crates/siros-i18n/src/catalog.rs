@@ -567,15 +567,39 @@ impl<const N: usize> Records<N> {
         self.count == 0
     }
 
-    /// Every record, read at once.
+    /// Every record, read at once; none for an empty table.
     ///
     /// # Errors
     ///
     /// [`CatalogError::Memory`] for records that find no memory, and the window's failure.
-    fn all(&self, window: &Window<'_>) -> Result<Vec<[u32; N]>, CatalogError> {
+    fn all(&self, window: &Window<'_>) -> Result<Rows<N>, CatalogError> {
+        if self.is_empty() {
+            return Ok(Rows(Box::default()));
+        }
         // `of` checked that the records end within the window.
         let words = window.words_at(self.offset, self.count * Self::SIZE)?;
-        Ok(words.as_chunks::<N>().0.to_vec())
+        Ok(Rows(words.into_boxed_slice()))
+    }
+}
+
+/// A table's records, read at once: `N` words each, which it gives as arrays.
+#[derive(Debug, Clone)]
+pub(crate) struct Rows<const N: usize>(Box<[u32]>);
+
+impl<const N: usize> std::ops::Deref for Rows<N> {
+    type Target = [[u32; N]];
+
+    fn deref(&self) -> &[[u32; N]] {
+        self.0.as_chunks::<N>().0
+    }
+}
+
+impl<'r, const N: usize> IntoIterator for &'r Rows<N> {
+    type Item = &'r [u32; N];
+    type IntoIter = std::slice::Iter<'r, [u32; N]>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        (**self).iter()
     }
 }
 
@@ -584,7 +608,7 @@ impl<const N: usize> Records<N> {
 /// keys ascend strictly, record by record, so a search finds every key it holds.
 #[derive(Debug, Clone)]
 pub(crate) struct Index<const N: usize> {
-    records: Box<[[u32; N]]>,
+    records: Rows<N>,
     /// The bytes from the first key's start to the last key's end.
     keys: Box<[u8]>,
     /// The offset `keys` start at.
@@ -599,11 +623,7 @@ impl<const N: usize> Index<N> {
     ///
     /// [`CatalogError::Span`] for a key past the window, and the window's failure.
     fn read(window: &Window<'_>, records: Records<N>) -> Result<Self, CatalogError> {
-        let all = if records.is_empty() {
-            Vec::new()
-        } else {
-            records.all(window)?
-        };
+        let all = records.all(window)?;
         let (mut from, mut to) = (u32::MAX, 0);
         for record in &all {
             let &[offset, length] = record.first_chunk().ok_or(CatalogError::Table {
@@ -619,7 +639,7 @@ impl<const N: usize> Index<N> {
         let from = from.min(to);
         let keys = window.bytes(from, to - from)?.into_boxed_slice();
         Ok(Self {
-            records: all.into_boxed_slice(),
+            records: all,
             keys,
             from,
         })
@@ -931,24 +951,13 @@ impl<'a> Catalog<'a> {
     }
 }
 
-/// Every record of `records`, read at once; none for an empty table.
-fn all<const N: usize>(
-    window: &Window<'_>,
-    records: Records<N>,
-) -> Result<Box<[[u32; N]]>, CatalogError> {
-    if records.is_empty() {
-        return Ok(Box::default());
-    }
-    records.all(window).map(Vec::into_boxed_slice)
-}
-
 /// The formats of a base catalog, read in place: their records and their names read when it
 /// opens, each format decoded where a resolution asks for it. A format's record is the offset of
 /// the fields it needs, their length and the length of its body, which follows them.
 #[derive(Debug, Clone)]
 pub(crate) struct FormatTable<'a> {
     window: Window<'a>,
-    formats: Box<[[u32; 3]]>,
+    formats: Rows<3>,
     names: Names,
 }
 
@@ -960,7 +969,7 @@ impl<'a> FormatTable<'a> {
     /// As [`Names::read`].
     pub(crate) fn new(window: Window<'a>, header: &Header) -> Result<Self, CatalogError> {
         Ok(Self {
-            formats: all(&window, header.formats)?,
+            formats: header.formats.all(&window)?,
             names: Names::read(&window, header.names)?,
             window,
         })
@@ -1092,7 +1101,7 @@ impl<'a> FormatTable<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct SchemaTable<'a> {
     window: Window<'a>,
-    schemas: Box<[[u32; 3]]>,
+    schemas: Rows<3>,
     names: Names,
     store: Store<'a>,
 }
@@ -1105,7 +1114,7 @@ impl<'a> SchemaTable<'a> {
     /// As [`Names::read`] and [`Store::new`].
     pub(crate) fn new(window: Window<'a>, header: &Header) -> Result<Self, CatalogError> {
         Ok(Self {
-            schemas: all(&window, header.schemas)?,
+            schemas: header.schemas.all(&window)?,
             names: Names::read(&window, header.schema_names)?,
             store: Store::new(window, header)?,
             window,
@@ -1229,7 +1238,7 @@ impl<'a> Store<'a> {
     /// past the catalog, [`CatalogError::Undecoded`] for an index that breaks a rule of its
     /// encoding, and the window's failure.
     fn new(window: Window<'a>, header: &Header) -> Result<Self, CatalogError> {
-        let records = all(&window, header.tables)?;
+        let records = header.tables.all(&window)?;
         let mut tables = Vec::with_capacity(records.len());
         for &[number, offset, length, texts] in &records {
             let number = u16::try_from(number).map_err(|_| CatalogError::Number {
