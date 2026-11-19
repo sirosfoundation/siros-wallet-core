@@ -396,8 +396,10 @@ impl Flow {
 
 /// Adds `field` to the ascending fields `reached`, once.
 fn joined(reached: &mut Vec<usize>, field: usize) {
-    if let Err(at) = reached.binary_search(&field) {
-        reached.insert(at, field);
+    if let Err(at) = reached.binary_search(&field)
+        && let Some((before, after)) = reached.split_at_checked(at)
+    {
+        *reached = [before, &[field], after].concat();
     }
 }
 
