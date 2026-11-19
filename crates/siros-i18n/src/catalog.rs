@@ -521,6 +521,21 @@ impl<'a> Window<'a> {
         Ok(bytes)
     }
 
+    /// The little-endian `u32`s of the `length` bytes at `offset`, a multiple of 4.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Memory`] for words that find no memory, and the window's failure.
+    fn words_at(&self, offset: u32, length: u32) -> Result<Vec<u32>, CatalogError> {
+        let memory = || CatalogError::Memory { length };
+        let words = usize::try_from(length / 4).map_err(|_| memory())?;
+        let mut bytes: Vec<[u8; 4]> = Vec::new();
+        bytes.try_reserve_exact(words).map_err(|_| memory())?;
+        bytes.resize(words, [0; 4]);
+        self.fill(offset, bytes.as_flattened_mut())?;
+        Ok(bytes.into_iter().map(u32::from_le_bytes).collect())
+    }
+
     /// The `N` little-endian `u32`s at `offset`.
     fn words<const N: usize>(&self, offset: u32) -> Result<[u32; N], CatalogError> {
         let mut bytes = [[0_u8; 4]; N];
@@ -585,18 +600,9 @@ impl<const N: usize> Records<N> {
     ///
     /// [`CatalogError::Memory`] for records that find no memory, and the window's failure.
     fn all(&self, window: &Window<'_>) -> Result<Vec<[u32; N]>, CatalogError> {
-        let length = self.count * Self::SIZE;
-        let memory = CatalogError::Memory { length };
-        let count = usize::try_from(self.count).map_err(|_| memory.clone())?;
-        let mut bytes: Vec<[[u8; 4]; N]> = Vec::new();
-        bytes.try_reserve_exact(count).map_err(|_| memory)?;
-        bytes.resize(count, [[0; 4]; N]);
         // `of` checked that the records end within the window.
-        window.fill(self.offset, bytes.as_flattened_mut().as_flattened_mut())?;
-        Ok(bytes
-            .into_iter()
-            .map(|record| record.map(u32::from_le_bytes))
-            .collect())
+        let words = window.words_at(self.offset, self.count * Self::SIZE)?;
+        Ok(words.as_chunks::<N>().0.to_vec())
     }
 }
 

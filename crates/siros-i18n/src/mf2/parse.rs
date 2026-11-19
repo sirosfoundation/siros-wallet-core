@@ -96,7 +96,7 @@ impl<'s> Parser<'s> {
     }
 
     /// Steps over the longest prefix of `rest` whose characters `admitted` admits; returns it.
-    fn run(&mut self, admitted: impl Fn(char) -> bool) -> &'s str {
+    fn run(&mut self, admitted: fn(char) -> bool) -> &'s str {
         let run = self
             .rest
             .split_once(|c| !admitted(c))
