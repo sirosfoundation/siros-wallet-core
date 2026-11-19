@@ -334,7 +334,8 @@ mod verify {
         ///
         /// # Errors
         ///
-        /// A [`Fault`]: a credential's PaSO document does not read.
+        /// A [`Fault`]: a credential's PaSO document does not read, for a request carrying an
+        /// ad-hoc metadata JWT.
         pub fn of<H>(
             request: &Request<'_>,
             credentials: &[&Credential<'_>],
@@ -346,6 +347,13 @@ mod verify {
                 + siros_openid4vp::host::Has<dyn IssuerTrust>,
         {
             let modules = Modules::of(host);
+            let jwts = jwts(request);
+            if jwts.is_empty() {
+                return Ok(Self {
+                    relied: Vec::new(),
+                    refusals: Vec::new(),
+                });
+            }
             let nodes = credentials
                 .iter()
                 .filter_map(|credential| {
@@ -367,7 +375,7 @@ mod verify {
                 .collect::<Result<Vec<_>, Fault>>()?;
             let mut relied = Vec::new();
             let mut refusals = Vec::new();
-            for (kind, jwt) in jwts(request) {
+            for (kind, jwt) in jwts {
                 for (credential, document) in &documents {
                     let binding = Binding {
                         document,
