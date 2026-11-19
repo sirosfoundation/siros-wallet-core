@@ -12,6 +12,7 @@
 //! reads past, and the first byte of a read field whose check gives 0. A `[tables]` section
 //! holds a table per setting, each line a key and its text.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use siros_explain::Explain;
@@ -19,7 +20,7 @@ use siros_explain::Explain;
 #[cfg(feature = "write")]
 use crate::code::Writer;
 use crate::code::{Reader, Undecoded};
-use crate::expr::{Expr, Fault, Named};
+use crate::expr::{Expr, Fault, Named, Names};
 use crate::number::Field;
 use crate::pattern::{self, Leaf, Piece};
 use crate::source::{Setting, Source, SourceRule};
@@ -261,16 +262,28 @@ impl Line {
         self.expr.encode(out);
     }
 
-    /// Reads a line [`Line::encode`] wrote.
+    /// Reads a line [`Line::encode`] wrote over the fields `fields`, its expression naming
+    /// what `names` holds.
     ///
     /// # Errors
     ///
-    /// As [`Expr::decode`].
-    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+    /// As [`Expr::decode`], and [`Undecoded::Value`] for a field other than the one `fields`
+    /// names in its slot.
+    fn decode<S: AsRef<str>>(
+        input: &mut Reader<'_>,
+        fields: &[S],
+        names: Names<'_>,
+    ) -> Result<Self, Undecoded> {
+        let field = input.boxed()?;
+        let slot = input.u16()?;
+        let named = fields.get(usize::from(slot)).map(AsRef::as_ref);
+        if named != Some(&*field) {
+            return Err(Undecoded::Value);
+        }
         Ok(Self {
-            field: input.boxed()?,
-            slot: input.u16()?,
-            expr: Expr::decode(input)?,
+            field,
+            slot,
+            expr: Expr::decode(input, names)?,
         })
     }
 
@@ -284,27 +297,32 @@ impl Line {
     }
 }
 
-/// A set of schemas and the tables their expressions read.
+/// A set of schemas and the tables their expressions read, each table under the number of its
+/// name's place.
 #[derive(Debug, Clone, Default)]
 pub struct Schemas {
+    names: Vec<Box<str>>,
     tables: Tables,
     schemas: Vec<Loaded>,
 }
 
-/// A schema of a set.
-#[derive(Debug, Clone, Copy)]
+/// A schema and the tables it reads: borrowed from its set, or owned, as
+/// [`Schema::decode`] reads it. Its expressions name the tables by their numbers in its set.
+#[derive(Debug, Clone)]
 pub struct Schema<'s> {
-    schemas: &'s Schemas,
-    loaded: &'s Loaded,
+    loaded: Cow<'s, Loaded>,
+    tables: Cow<'s, Tables>,
 }
 
 /// Fields computed from a value's fields and further known fields: `field = expression` lines,
-/// each line's field known to the lines after it, then `field: expression` checks.
+/// each line's field known to the lines after it, then `field: expression` checks. The rules
+/// hold the tables they read.
 ///
 /// A line that names a field the value's schema reads replaces it. Such lines stand together;
 /// after them the schema computes its own fields again and its checks apply.
 #[derive(Debug, Clone)]
 pub struct Rules {
+    tables: Tables,
     /// The names of the slots: the schema's fields, the known fields, the added fields.
     names: Vec<Box<str>>,
     /// How many slots the fields given before the rules take: the schema's and the known.
@@ -378,9 +396,13 @@ impl Flow {
     }
 }
 
-/// Named conditions: `name: expression` lines over a list of known fields.
+/// Named conditions: `name: expression` lines over a list of known fields, and the tables they
+/// read.
 #[derive(Debug, Clone)]
 pub struct Conditions {
+    tables: Tables,
+    /// The count of known fields.
+    known: usize,
     cases: Vec<(Box<str>, Expr)>,
 }
 
@@ -404,6 +426,7 @@ impl Schemas {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            names: Vec::new(),
             tables: Tables::new(),
             schemas: Vec::new(),
         }
@@ -446,12 +469,15 @@ impl Schemas {
     pub fn section(&mut self, name: &str, settings: Vec<Setting<'_>>) -> Result<(), SchemaError> {
         if name == "tables" {
             return settings.into_iter().try_for_each(|setting| {
-                if self.tables.define(&setting.key, setting.text.into_owned()) {
-                    Ok(())
-                } else {
-                    Err(SchemaError::Table {
+                let named = self.names.iter().any(|held| **held == *setting.key);
+                match named {
+                    false if self.tables.define(setting.text.into_owned()).is_some() => {
+                        self.names.push(setting.key.into());
+                        Ok(())
+                    }
+                    _ => Err(SchemaError::Table {
                         table: setting.key.into_owned(),
-                    })
+                    }),
                 }
             });
         }
@@ -466,48 +492,17 @@ impl Schemas {
         Ok(())
     }
 
-    /// Writes the schemas and their tables, for [`Schemas::decode`] (feature `write`).
-    #[cfg(feature = "write")]
-    pub fn encode(&self, out: &mut Writer) {
-        self.tables.encode(out);
-        out.list(&self.schemas, |out, loaded| loaded.encode(out));
+    /// The names of its schemas, in the order their sources define them.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.schemas.iter().map(|loaded| &*loaded.name)
     }
 
-    /// Reads the schemas `Schemas::encode` (feature `write`) wrote.
-    ///
-    /// # Errors
-    ///
-    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for a schema defined
-    /// twice or with an empty name.
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
-        let tables = Tables::decode(input)?;
-        let mut schemas = Self {
-            tables,
-            schemas: Vec::new(),
-        };
-        let count = input.count()?;
-        for _ in 0..count {
-            let loaded = Loaded::decode(input)?;
-            if loaded.name.is_empty() || schemas.loaded(&loaded.name).is_some() {
-                return Err(Undecoded::Value);
-            }
-            schemas.schemas.push(loaded);
-        }
-        Ok(schemas)
-    }
-
-    /// The count of its tables.
-    #[must_use]
-    pub fn tables(&self) -> usize {
-        self.tables.len()
-    }
-
-    /// The schema `name`.
+    /// The schema `name`, borrowed.
     #[must_use]
     pub fn schema(&self, name: &str) -> Option<Schema<'_>> {
         self.loaded(name).map(|loaded| Schema {
-            schemas: self,
-            loaded,
+            loaded: Cow::Borrowed(loaded),
+            tables: Cow::Borrowed(&self.tables),
         })
     }
 
@@ -571,6 +566,7 @@ impl Schemas {
             checks: loaded.checks.iter().cloned().map(Ruled::new).collect(),
         });
         let mut rules = Rules {
+            tables: Tables::new(),
             names,
             given,
             before,
@@ -579,6 +575,7 @@ impl Schemas {
             checks: Vec::new(),
         };
         rules.reach().ok_or_else(|| syntax(of, text))?;
+        rules.tables = self.tables.of(rules.table_numbers());
         Ok(rules)
     }
 
@@ -601,7 +598,15 @@ impl Schemas {
             let expr = self.expr(of, line, expr, &slot)?;
             cases.push((name.trim().into(), expr));
         }
-        Ok(Conditions { cases })
+        let mut read = Vec::new();
+        for (_, expr) in &cases {
+            expr.tables(&mut |table| read.push(table));
+        }
+        Ok(Conditions {
+            tables: self.tables.of(read),
+            known: known.len(),
+            cases,
+        })
     }
 
     /// The expression `text` writes on `line`, each field's slot given by `slot`.
@@ -614,7 +619,10 @@ impl Schemas {
     ) -> Result<Expr, SchemaError> {
         let names = |named: Named<'_>| match named {
             Named::Field(name) => slot(name),
-            Named::Table(name) => self.tables.at(name),
+            Named::Table(name) => {
+                let at = self.names.iter().position(|held| **held == *name)?;
+                u16::try_from(at).ok()
+            }
         };
         Expr::parse(text, &names).map_err(|fault| match fault {
             Fault::Syntax => syntax(of, line),
@@ -731,6 +739,15 @@ impl Schemas {
     }
 }
 
+/// Whether no item of `items` is given twice.
+fn distinct<'a>(items: impl Iterator<Item = &'a str>) -> bool {
+    let mut items: Vec<&str> = items.collect();
+    let count = items.len();
+    items.sort_unstable();
+    items.dedup();
+    items.len() == count
+}
+
 /// The refusal of `line` by the schema or the section `of`.
 fn syntax(of: &str, line: &str) -> SchemaError {
     SchemaError::Syntax {
@@ -752,19 +769,85 @@ impl Loaded {
         out.list(&self.checks, |out, line| line.encode(out));
     }
 
-    /// Reads a schema [`Loaded::encode`] wrote.
+    /// Reads a schema [`Loaded::encode`] wrote, whose expressions read `tables`, with the shape
+    /// [`Schemas::source`] gives one.
     ///
     /// # Errors
     ///
-    /// The [`Undecoded`] rule the bytes break.
-    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
-        Ok(Self {
-            name: input.boxed()?,
-            fields: input.list(Reader::boxed)?,
-            patterns: input.list(|input| input.list(Leaf::decode))?,
-            lets: input.list(Line::decode)?,
-            checks: input.list(Line::decode)?,
-        })
+    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for a name or a field
+    /// that is no name, a field given twice, a slot past the fields, a pattern that reads a slot
+    /// twice, a let of a field a pattern reads or that an earlier let gives, a let that reads
+    /// a field neither a pattern nor an earlier let gives, a check of a field no pattern reads,
+    /// and a field that neither a pattern reads nor a let gives.
+    fn decode(input: &mut Reader<'_>, tables: &Tables) -> Result<Self, Undecoded> {
+        let name = input.boxed()?;
+        let fields: Vec<Box<str>> = input.list(Reader::boxed)?;
+        let named = |field: &str| pattern::is_name(field);
+        if !named(&name)
+            || !fields.iter().all(|field| named(field))
+            || !distinct(fields.iter().map(|field| &**field))
+            || u16::try_from(fields.len()).is_err()
+        {
+            return Err(Undecoded::Value);
+        }
+        let slots = fields.len();
+        let patterns: Vec<Vec<Leaf>> =
+            input.list(|input| input.list(|input| Leaf::decode(input, slots)))?;
+        let names = Names { slots, tables };
+        let lets = input.list(|input| Line::decode(input, &fields, names))?;
+        let checks = input.list(|input| Line::decode(input, &fields, names))?;
+        let loaded = Self {
+            name,
+            fields,
+            patterns,
+            lets,
+            checks,
+        };
+        loaded.shaped().then_some(loaded).ok_or(Undecoded::Value)
+    }
+
+    /// Whether it has the shape [`Schemas::source`] gives a schema: no pattern reads a slot
+    /// twice; each let gives a field no pattern reads and no let before it gives, from fields
+    /// the patterns read and the lets before it give; each check is of a field a pattern
+    /// reads; and every field is read or given.
+    fn shaped(&self) -> bool {
+        let once = |pattern: &Vec<Leaf>| {
+            let mut slots: Vec<u16> = pattern.iter().filter_map(Leaf::slot).collect();
+            let count = slots.len();
+            slots.sort_unstable();
+            slots.dedup();
+            slots.len() == count
+        };
+        if !self.patterns.iter().all(once) {
+            return false;
+        }
+        for (at, line) in self.lets.iter().enumerate() {
+            let before = self.lets.get(..at).unwrap_or_default();
+            let given = |slot: u16| before.iter().any(|earlier| earlier.slot == slot);
+            if self.reads(line.slot) || given(line.slot) {
+                return false;
+            }
+            let mut known = true;
+            line.expr
+                .slots(&mut |slot| known &= self.reads(slot) || given(slot));
+            if !known {
+                return false;
+            }
+        }
+        let given = |slot: u16| self.lets.iter().any(|line| line.slot == slot);
+        self.checks.iter().all(|line| self.reads(line.slot))
+            && (0..self.fields.len())
+                .filter_map(|slot| u16::try_from(slot).ok())
+                .all(|slot| self.reads(slot) || given(slot))
+    }
+
+    /// The numbers of the tables its expressions read.
+    fn table_numbers(&self) -> Vec<u16> {
+        let mut read = Vec::new();
+        for line in self.lets.iter().chain(&self.checks) {
+            line.expr.tables(&mut |table| read.push(table));
+        }
+        read
     }
 
     /// Whether a pattern reads the field in `slot`.
@@ -857,15 +940,65 @@ impl Loaded {
 }
 
 impl<'s> Schema<'s> {
+    /// Writes the schema and the tables it reads, for [`Schema::decode`] (feature `write`).
+    #[cfg(feature = "write")]
+    pub fn encode(&self, out: &mut Writer) {
+        self.tables.of(self.loaded.table_numbers()).encode(out);
+        self.loaded.encode(out);
+    }
+
+    /// Reads a schema [`Schema::encode`] wrote, with the shape a source gives one.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break: [`Undecoded::Value`] for a name or a field that is
+    /// no name, a field given twice, a slot past the fields, a table its expressions do not
+    /// name, a pattern that reads a slot twice, a let of a field a pattern reads or an earlier
+    /// let gives, a let that reads a field neither a pattern nor an earlier let gives, a check of
+    /// a field no pattern reads, and a field neither read nor given.
+    pub fn decode(input: &mut Reader<'_>) -> Result<Schema<'static>, Undecoded> {
+        let tables = Tables::decode(input)?;
+        let loaded = Loaded::decode(input, &tables)?;
+        tables.exactly(loaded.table_numbers())?;
+        Ok(Schema {
+            loaded: Cow::Owned(loaded),
+            tables: Cow::Owned(tables),
+        })
+    }
+
+    /// The schema with what it borrows owned: the tables it reads alone.
+    #[must_use]
+    pub fn owned(&self) -> Schema<'static> {
+        Schema {
+            loaded: Cow::Owned(self.loaded.clone().into_owned()),
+            tables: Cow::Owned(self.tables.of(self.loaded.table_numbers())),
+        }
+    }
+
+    /// The schema, borrowed from this one.
+    #[must_use]
+    pub fn borrowed(&self) -> Schema<'_> {
+        Schema {
+            loaded: Cow::Borrowed(&self.loaded),
+            tables: Cow::Borrowed(&self.tables),
+        }
+    }
+
     /// Its name.
     #[must_use]
-    pub fn name(&self) -> &'s str {
+    pub fn name(&self) -> &str {
         &self.loaded.name
     }
 
     /// The names of its fields, by slot: those its patterns read and those it computes.
-    pub fn fields(&self) -> impl Iterator<Item = &'s str> + use<'s> {
+    pub fn fields(&self) -> impl Iterator<Item = &str> {
         self.loaded.fields.iter().map(|field| &**field)
+    }
+
+    /// The count of its fields.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.loaded.fields.len()
     }
 
     /// The slot of the field `name`.
@@ -874,15 +1007,18 @@ impl<'s> Schema<'s> {
         slot_of(&self.loaded.fields, name).map(usize::from)
     }
 
+    /// Whether a pattern reads the field in `slot`.
+    #[must_use]
+    pub fn reads(&self, slot: usize) -> bool {
+        u16::try_from(slot).is_ok_and(|slot| self.loaded.reads(slot))
+    }
+
     /// Reads `text`: its fields, by slot.
     ///
     /// # Errors
     ///
     /// [`Malformed`] at the first byte that leaves the form.
-    pub fn read<'a>(&self, text: &'a str) -> Result<Fields<'a>, Malformed>
-    where
-        's: 'a,
-    {
+    pub fn read<'a>(&'a self, text: &'a str) -> Result<Fields<'a>, Malformed> {
         let mut fields = Fields::with_capacity(self.loaded.fields.len());
         self.read_into(text, &mut fields)?;
         Ok(fields)
@@ -893,12 +1029,9 @@ impl<'s> Schema<'s> {
     /// # Errors
     ///
     /// [`Malformed`] at the first byte that leaves the form.
-    pub fn read_into<'a>(&self, text: &'a str, fields: &mut Fields<'a>) -> Result<(), Malformed>
-    where
-        's: 'a,
-    {
-        let loaded: &'a Loaded = self.loaded;
-        let tables: &'a Tables = &self.schemas.tables;
+    pub fn read_into<'a>(&'a self, text: &'a str, fields: &mut Fields<'a>) -> Result<(), Malformed> {
+        let loaded: &'a Loaded = &self.loaded;
+        let tables: &'a Tables = &self.tables;
         let refused = |at: usize| Malformed {
             of: loaded.name.to_string(),
             at,
@@ -938,25 +1071,6 @@ impl<'s> Schema<'s> {
 }
 
 impl Ruled {
-    /// Writes its check and the slots it reaches.
-    #[cfg(feature = "write")]
-    fn encode(&self, out: &mut Writer) {
-        self.check.encode(out);
-        out.list(&self.reaches, |out, slot| out.usize(*slot));
-    }
-
-    /// Reads a check [`Ruled::encode`] wrote.
-    ///
-    /// # Errors
-    ///
-    /// The [`Undecoded`] rule the bytes break.
-    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
-        Ok(Self {
-            check: Line::decode(input)?,
-            reaches: input.list(Reader::usize)?.into(),
-        })
-    }
-
     /// `check`, its given fields not yet followed.
     fn new(check: Line) -> Self {
         Self {
@@ -997,9 +1111,11 @@ fn judge(
 }
 
 impl Rules {
-    /// Writes the rules, for [`Rules::decode`] (feature `write`).
+    /// Writes the rules and the tables they read, for [`Rules::decode`] (feature `write`). The
+    /// slots each check reaches follow from the lines.
     #[cfg(feature = "write")]
     pub fn encode(&self, out: &mut Writer) {
+        self.tables.encode(out);
         out.list(&self.names, |out, name| out.str(name));
         out.usize(self.given);
         out.list(&self.before, |out, expr| expr.encode(out));
@@ -1009,38 +1125,136 @@ impl Rules {
                 expr.encode(out);
             });
             out.list(&replacing.lets, |out, line| line.encode(out));
-            out.list(&replacing.checks, |out, ruled| ruled.encode(out));
+            out.list(&replacing.checks, |out, ruled| ruled.check.encode(out));
         });
         out.list(&self.after, |out, expr| expr.encode(out));
-        out.list(&self.checks, |out, ruled| ruled.encode(out));
+        out.list(&self.checks, |out, ruled| ruled.check.encode(out));
     }
 
-    /// Reads the rules `Rules::encode` (feature `write`) wrote.
+    /// Reads the rules `Rules::encode` (feature `write`) wrote, with the shape
+    /// [`Schemas::rules`] and [`Rules::checked`] give them, and follows each check's fields
+    /// back to the given fields.
     ///
     /// # Errors
     ///
-    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for more given slots
-    /// than names.
+    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for a name given twice,
+    /// more given slots than names, a line that reads a slot no field before it holds, a
+    /// replacing line of a slot past the given fields or given twice, no replacing line where
+    /// they stand, a check or a let of another field than its slot's, a table no expression
+    /// reads, and another count of names than of given fields and lines.
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
-        let names = input.list(Reader::boxed)?;
+        let tables = Tables::decode(input)?;
+        let names: Vec<Box<str>> = input.list(Reader::boxed)?;
         let given = input.usize()?;
-        if given > names.len() {
+        if given > names.len()
+            || !distinct(names.iter().map(|name| &**name))
+            || u16::try_from(names.len()).is_err()
+        {
             return Err(Undecoded::Value);
         }
-        Ok(Self {
+        let over = |slots: usize| Names {
+            slots,
+            tables: &tables,
+        };
+        let mut before = Vec::new();
+        let count = input.count()?;
+        for at in 0..count {
+            before.push(Expr::decode(input, over(given + at))?);
+        }
+        let known = given + before.len();
+        let replacing = input.option(|input| {
+            let lines = input.list(|input| {
+                let slot = input.u16()?;
+                if usize::from(slot) >= given {
+                    return Err(Undecoded::Value);
+                }
+                Ok((slot, Expr::decode(input, over(known))?))
+            })?;
+            let mut slots: Vec<u16> = lines.iter().map(|(slot, _)| *slot).collect();
+            slots.sort_unstable();
+            slots.dedup();
+            if lines.is_empty() || slots.len() != lines.len() {
+                return Err(Undecoded::Value);
+            }
+            let given_names = names.get(..given).unwrap_or_default();
+            Ok(Replacing {
+                lines,
+                lets: input.list(|input| Line::decode(input, given_names, over(given)))?,
+                checks: input.list(|input| {
+                    Line::decode(input, given_names, over(given)).map(Ruled::new)
+                })?,
+            })
+        })?;
+        let mut after = Vec::new();
+        let count = input.count()?;
+        for at in 0..count {
+            after.push(Expr::decode(input, over(known + at))?);
+        }
+        let checks = input.list(|input| {
+            Line::decode(input, &names, over(names.len())).map(Ruled::new)
+        })?;
+        if names.len() != known + after.len() {
+            return Err(Undecoded::Value);
+        }
+        let mut rules = Self {
+            tables: Tables::new(),
             names,
             given,
-            before: input.list(Expr::decode)?,
-            replacing: input.option(|input| {
-                Ok(Replacing {
-                    lines: input.list(|input| Ok((input.u16()?, Expr::decode(input)?)))?,
-                    lets: input.list(Line::decode)?,
-                    checks: input.list(Ruled::decode)?,
-                })
-            })?,
-            after: input.list(Expr::decode)?,
-            checks: input.list(Ruled::decode)?,
-        })
+            before,
+            replacing,
+            after,
+            checks,
+        };
+        rules.reach().ok_or(Undecoded::Value)?;
+        tables.exactly(rules.table_numbers())?;
+        rules.tables = tables;
+        Ok(rules)
+    }
+
+    /// Whether they are rules over a value of `schema` and the known fields `known`, as
+    /// [`Schemas::rules`] gives them: the given fields are the schema's, then `known`; a
+    /// replacing line replaces a field the schema reads; and the schema's lets and checks apply
+    /// after the replacing lines.
+    #[must_use]
+    pub fn over(&self, schema: &Schema<'_>, known: &[&str]) -> bool {
+        let given = schema.fields().chain(known.iter().copied());
+        let named = self.names.get(..self.given).unwrap_or_default();
+        if !given.eq(named.iter().map(|name| &**name)) {
+            return false;
+        }
+        let Some(replacing) = &self.replacing else {
+            return true;
+        };
+        let checks = replacing.checks.iter().map(|ruled| &ruled.check);
+        replacing
+            .lines
+            .iter()
+            .all(|(slot, _)| schema.loaded.reads(*slot))
+            && replacing.lets == schema.loaded.lets
+            && checks.eq(schema.loaded.checks.iter())
+    }
+
+    /// The numbers of the tables their expressions read.
+    fn table_numbers(&self) -> Vec<u16> {
+        let mut read = Vec::new();
+        let mut visit = |table| read.push(table);
+        let mut lines: Vec<&Expr> = self.before.iter().chain(&self.after).collect();
+        lines.extend(self.checks.iter().map(|ruled| &ruled.check.expr));
+        if let Some(replacing) = &self.replacing {
+            lines.extend(replacing.lines.iter().map(|(_, expr)| expr));
+            lines.extend(replacing.lets.iter().map(|line| &line.expr));
+            lines.extend(replacing.checks.iter().map(|ruled| &ruled.check.expr));
+        }
+        for expr in lines {
+            expr.tables(&mut visit);
+        }
+        read
+    }
+
+    /// The count of fields the rules know: the given fields, then those they add.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.names.len()
     }
 
     /// The fields the rules add after the known fields, in order.
@@ -1055,11 +1269,13 @@ impl Rules {
     /// [`SchemaError::Syntax`] for a line that is no `field: expression`, and
     /// [`SchemaError::Unknown`] for a field or a table not defined. Each names `of`.
     pub fn checked(mut self, schemas: &Schemas, of: &str, text: &str) -> Result<Self, SchemaError> {
+        let mut read = self.table_numbers();
         for line in text.lines() {
             let (field, expr) = line.split_once(':').ok_or_else(|| syntax(of, line))?;
             let field = field.trim();
             let slot = |name: &str| slot_of(&self.names, name);
             let expr = schemas.expr(of, line, expr, &slot)?;
+            expr.tables(&mut |table| read.push(table));
             let at = slot(field).ok_or_else(|| SchemaError::Unknown {
                 schema: of.to_owned(),
                 name: field.to_owned(),
@@ -1071,6 +1287,7 @@ impl Rules {
             }));
         }
         self.reach().ok_or_else(|| syntax(of, text))?;
+        self.tables = schemas.tables.of(read);
         Ok(self)
     }
 
@@ -1125,19 +1342,15 @@ impl Rules {
 
     /// Computes the rules into `fields`, which hold the value's fields by slot and the known
     /// fields: each replaced field in its slot, each added field after the others, over the
-    /// fields before it and the tables of `schemas`. After the lines that replace fields, the
-    /// schema computes its own fields again and its checks apply.
+    /// fields before it and the rules' tables. After the lines that replace fields, the schema
+    /// computes its own fields again and its checks apply.
     ///
     /// # Errors
     ///
     /// [`Refused`] for the first check, of a field the value has, that does not give 1: a check
     /// of the schema after the lines that replace fields, then a check of the rules.
-    pub fn derive<'a>(
-        &'a self,
-        schemas: &'a Schemas,
-        fields: &mut Fields<'a>,
-    ) -> Result<(), Refused> {
-        self.run(&schemas.tables, fields, &|_| true)
+    pub fn derive<'a>(&'a self, fields: &mut Fields<'a>) -> Result<(), Refused> {
+        self.run(fields, &|_| true)
     }
 
     /// Checks the rules over no given field: a check that reads no given field, through the
@@ -1146,23 +1359,21 @@ impl Rules {
     /// # Errors
     ///
     /// [`Refused`] for the first such check that refuses every value.
-    pub fn constant(&self, schemas: &Schemas) -> Result<(), Refused> {
+    pub fn constant(&self) -> Result<(), Refused> {
         let mut fields = Fields::with_capacity(self.names.len());
         for _ in 0..self.given {
             fields.push(None);
         }
-        self.run(&schemas.tables, &mut fields, &|ruled| {
-            ruled.reaches.is_empty()
-        })
+        self.run(&mut fields, &|ruled| ruled.reaches.is_empty())
     }
 
     /// Computes the rules into `fields`, judging the checks `judged` takes.
     fn run<'a>(
         &'a self,
-        tables: &'a Tables,
         fields: &mut Fields<'a>,
         judged: &dyn Fn(&Ruled) -> bool,
     ) -> Result<(), Refused> {
+        let tables = &self.tables;
         for expr in &self.before {
             let value = expr.eval(fields, tables);
             fields.push(value);
@@ -1187,9 +1398,12 @@ impl Rules {
 }
 
 impl Conditions {
-    /// Writes each case's name and expression, for [`Conditions::decode`] (feature `write`).
+    /// Writes the tables they read, the count of known fields, and each case's name and
+    /// expression, for [`Conditions::decode`] (feature `write`).
     #[cfg(feature = "write")]
     pub fn encode(&self, out: &mut Writer) {
+        self.tables.encode(out);
+        out.usize(self.known);
         out.list(&self.cases, |out, (name, expr)| {
             out.str(name);
             expr.encode(out);
@@ -1200,11 +1414,33 @@ impl Conditions {
     ///
     /// # Errors
     ///
-    /// The [`Undecoded`] rule the bytes break.
+    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for a slot past the
+    /// known fields and a table no expression reads.
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        let tables = Tables::decode(input)?;
+        let known = input.usize()?;
+        let names = Names {
+            slots: known,
+            tables: &tables,
+        };
+        let cases: Vec<(Box<str>, Expr)> =
+            input.list(|input| Ok((input.boxed()?, Expr::decode(input, names)?)))?;
+        let mut read = Vec::new();
+        for (_, expr) in &cases {
+            expr.tables(&mut |table| read.push(table));
+        }
+        tables.exactly(read)?;
         Ok(Self {
-            cases: input.list(|input| Ok((input.boxed()?, Expr::decode(input)?)))?,
+            tables,
+            known,
+            cases,
         })
+    }
+
+    /// The count of known fields its expressions read by slot.
+    #[must_use]
+    pub const fn known(&self) -> usize {
+        self.known
     }
 
     /// The names, in order.
@@ -1212,17 +1448,12 @@ impl Conditions {
         self.cases.iter().map(|(name, _)| &**name)
     }
 
-    /// The name of the first condition that gives 1 over `fields` and the tables of `schemas`.
+    /// The name of the first condition that gives 1 over `fields`, the known fields by slot.
     #[must_use]
-    pub fn first<'s: 'a, 'a>(
-        &'s self,
-        schemas: &'a Schemas,
-        fields: &Fields<'a>,
-    ) -> Option<&'s str> {
-        let holds = |expr: &'a Expr| expr.truth(fields, &schemas.tables);
+    pub fn first<'s>(&'s self, fields: &Fields<'_>) -> Option<&'s str> {
         self.cases
             .iter()
-            .find(|(_, expr)| holds(expr) == Some(true))
+            .find(|(_, expr)| expr.truth(fields, &self.tables) == Some(true))
             .map(|(name, _)| &**name)
     }
 }

@@ -9,6 +9,8 @@ use std::io;
 use siros_explain::Explain;
 use siros_syntax::code::{Reader, Undecoded};
 
+use siros_syntax::Schema;
+
 use crate::compile::{self, Compiled};
 use crate::format::Formatters;
 use crate::formats::Format;
@@ -23,7 +25,10 @@ pub(crate) const VERSION: u32 = 1;
 
 /// The header's bytes: the magic, the version, the head's offset and length, and each table's
 /// offset and count of records.
-pub(crate) const HEADER: u32 = 60;
+pub(crate) const HEADER: u32 = 68;
+
+/// The bytes of a base catalog's identity, which its head and each layer's head hold.
+pub(crate) const IDENTITY: usize = 32;
 
 /// The head's first byte in a base catalog.
 pub(crate) const BASE: u8 = 0;
@@ -63,13 +68,8 @@ impl ReadAt for [u8] {
             .ok()
             .and_then(|start| self.get(start..start.checked_add(into.len())?));
         match found {
-            Some(bytes) => {
-                // `bytes` holds `into.len()` bytes.
-                for (to, from) in into.iter_mut().zip(bytes) {
-                    *to = *from;
-                }
-                Ok(())
-            }
+            // `bytes` holds `into.len()` bytes.
+            Some(mut bytes) => io::Read::read_exact(&mut bytes, into),
             None => Err(io::ErrorKind::UnexpectedEof.into()),
         }
     }
@@ -161,6 +161,8 @@ pub enum Table {
     Names,
     /// The formats' numbers, by the schema whose default each is.
     Defaults,
+    /// The schemas, by name.
+    Schemas,
 }
 
 impl fmt::Display for Table {
@@ -171,6 +173,7 @@ impl fmt::Display for Table {
             Self::Formats => "formats",
             Self::Names => "names",
             Self::Defaults => "defaults",
+            Self::Schemas => "schemas",
         })
     }
 }
@@ -186,6 +189,8 @@ pub enum Part {
     Held,
     /// A format.
     Format,
+    /// A schema.
+    Schema,
 }
 
 impl fmt::Display for Part {
@@ -195,6 +200,7 @@ impl fmt::Display for Part {
             Self::Message => "message",
             Self::Held => "held text",
             Self::Format => "format",
+            Self::Schema => "schema",
         })
     }
 }
@@ -279,7 +285,7 @@ pub enum CatalogError {
         /// The catalog's bytes.
         size: u32,
     },
-    /// A table whose keys do not ascend.
+    /// A table whose keys do not ascend strictly, record by record.
     #[error("the keys of the {table} table do not ascend")]
     #[explain(id = "catalog.order")]
     Order {
@@ -310,11 +316,18 @@ pub enum CatalogError {
         /// The kind that stands there: `base` or `layer`.
         expected: &'static str,
     },
-    /// A layer compiled over another base: another locale, another count of formatters or of
-    /// formats, or formats of its own.
+    /// A layer compiled over another base: another locale or another base's identity, or
+    /// formats or schemas of its own.
     #[error("a layer of the catalog was compiled over another base")]
     #[explain(id = "catalog.layer")]
     Layer,
+    /// A layer that words an id its base or an earlier layer words.
+    #[error("a layer words {id}, which its base or an earlier layer words")]
+    #[explain(id = "catalog.repeated")]
+    Repeated {
+        /// The id.
+        id: String,
+    },
     /// A locale that is no language tag.
     #[error("the catalog's locale is no language tag")]
     #[explain(id = "catalog.locale")]
@@ -539,6 +552,11 @@ impl<const N: usize> Records<N> {
         self.count
     }
 
+    /// Whether it holds no record.
+    const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
     /// The record at position `at`; `None` past the records.
     fn get(&self, window: &Window<'_>, at: u32) -> Result<Option<[u32; N]>, CatalogError> {
         if at >= self.count {
@@ -548,45 +566,100 @@ impl<const N: usize> Records<N> {
         window.words(self.offset + at * Self::SIZE).map(Some)
     }
 
-    /// The record whose key, its first offset and length, is `key`; `None` for a key the table
-    /// lacks. Each key the search reads lies strictly between the keys it read before on either
-    /// side.
+    /// Every record, read at once.
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Order`] for a key outside those bounds, and the window's failure.
-    fn find(
-        &self,
-        window: &Window<'_>,
-        key: &[u8],
-        key_of: impl Fn(&[u32; N]) -> [u32; 2],
-    ) -> Result<Option<[u32; N]>, CatalogError> {
-        let (mut low, mut high) = (0, self.count);
-        let (mut below, mut above): (Option<Vec<u8>>, Option<Vec<u8>>) = (None, None);
-        let order = CatalogError::Order { table: self.table };
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let record = self.get(window, middle)?.ok_or_else(|| order.clone())?;
-            let [offset, length] = key_of(&record);
-            let held = window.bytes(offset, length)?;
-            let ordered = below.as_ref().is_none_or(|below| *below < held)
-                && above.as_ref().is_none_or(|above| held < *above);
-            if !ordered {
-                return Err(order);
-            }
-            match held.as_slice().cmp(key) {
-                std::cmp::Ordering::Equal => return Ok(Some(record)),
-                std::cmp::Ordering::Less => {
-                    low = middle + 1;
-                    below = Some(held);
-                }
-                std::cmp::Ordering::Greater => {
-                    high = middle;
-                    above = Some(held);
-                }
-            }
+    /// [`CatalogError::Memory`] for records that find no memory, and the window's failure.
+    fn all(&self, window: &Window<'_>) -> Result<Vec<[u32; N]>, CatalogError> {
+        let length = self.count * Self::SIZE;
+        let memory = CatalogError::Memory { length };
+        let count = usize::try_from(self.count).map_err(|_| memory.clone())?;
+        let mut bytes: Vec<[[u8; 4]; N]> = Vec::new();
+        bytes.try_reserve_exact(count).map_err(|_| memory)?;
+        bytes.resize(count, [[0; 4]; N]);
+        // `of` checked that the records end within the window.
+        window.fill(self.offset, bytes.as_flattened_mut().as_flattened_mut())?;
+        Ok(bytes
+            .into_iter()
+            .map(|record| record.map(u32::from_le_bytes))
+            .collect())
+    }
+}
+
+/// A table searched by key, its records and the bytes of its keys read when its catalog opens:
+/// the first two words of a record are its key's offset and length. Its keys ascend strictly,
+/// record by record, so a search finds every key it holds.
+#[derive(Debug, Clone)]
+pub(crate) struct Index<const N: usize> {
+    records: Box<[[u32; N]]>,
+    /// The bytes from the first key's start to the last key's end.
+    keys: Box<[u8]>,
+    /// The offset `keys` start at.
+    from: u32,
+}
+
+impl<const N: usize> Index<N> {
+    /// The index of `records`: their records and the bytes from the first key's start to the
+    /// last key's end, each read once.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Span`] for a key past the window, [`CatalogError::Order`] for keys that
+    /// do not ascend strictly, and the window's failure.
+    fn read(window: &Window<'_>, records: Records<N>) -> Result<Self, CatalogError> {
+        let order = || CatalogError::Order {
+            table: records.table,
+        };
+        let all = if records.is_empty() {
+            Vec::new()
+        } else {
+            records.all(window)?
+        };
+        let (mut from, mut to) = (u32::MAX, 0);
+        for record in &all {
+            let &[offset, length] = record.first_chunk().ok_or_else(order)?;
+            window.within(offset, length)?;
+            from = from.min(offset);
+            // `within` checked that the key ends within the window.
+            to = to.max(offset + length);
         }
-        Ok(None)
+        let from = from.min(to);
+        let keys = window.bytes(from, to - from)?.into_boxed_slice();
+        let index = Self {
+            records: all.into_boxed_slice(),
+            keys,
+            from,
+        };
+        let ascending = index.records.windows(2).all(|pair| match pair {
+            [a, b] => index.key(a).zip(index.key(b)).is_some_and(|(a, b)| a < b),
+            _ => false,
+        });
+        if !ascending {
+            return Err(order());
+        }
+        Ok(index)
+    }
+
+    /// The bytes of `record`'s key; `None` for a key outside those `read` read.
+    fn key(&self, record: &[u32; N]) -> Option<&[u8]> {
+        let &[offset, length] = record.first_chunk()?;
+        let start = usize::try_from(offset.checked_sub(self.from)?).ok()?;
+        let end = start.checked_add(usize::try_from(length).ok()?)?;
+        self.keys.get(start..end)
+    }
+
+    /// The record whose key is `key`; `None` for a key the table lacks.
+    fn find(&self, key: &[u8]) -> Option<&[u32; N]> {
+        self.records
+            .binary_search_by(|record| self.key(record).cmp(&Some(key)))
+            .ok()
+            .and_then(|at| self.records.get(at))
+    }
+
+    /// The keys, ascending.
+    fn keys(&self) -> impl Iterator<Item = &[u8]> {
+        self.records.iter().filter_map(|record| self.key(record))
     }
 }
 
@@ -599,6 +672,7 @@ pub(crate) struct Header {
     formats: Records<4>,
     names: Records<3>,
     defaults: Records<3>,
+    schemas: Records<4>,
 }
 
 impl Header {
@@ -618,12 +692,12 @@ impl Header {
         if magic != MAGIC {
             return Err(CatalogError::Magic);
         }
-        let [version, head, head_length, rest @ ..] = window.words::<13>(8)?;
+        let [version, head, head_length, rest @ ..] = window.words::<15>(8)?;
         if version != VERSION {
             return Err(CatalogError::Version { version });
         }
         window.within(head, head_length)?;
-        let [m0, m1, h0, h1, f0, f1, n0, n1, d0, d1] = rest;
+        let [m0, m1, h0, h1, f0, f1, n0, n1, d0, d1, s0, s1] = rest;
         Ok(Self {
             head: [head, head_length],
             messages: Records::of(window, Table::Messages, [m0, m1])?,
@@ -631,6 +705,7 @@ impl Header {
             formats: Records::of(window, Table::Formats, [f0, f1])?,
             names: Records::of(window, Table::Names, [n0, n1])?,
             defaults: Records::of(window, Table::Defaults, [d0, d1])?,
+            schemas: Records::of(window, Table::Schemas, [s0, s1])?,
         })
     }
 
@@ -640,9 +715,12 @@ impl Header {
         window.bytes(offset, length)
     }
 
-    /// Whether the catalog holds formats of its own.
+    /// Whether the catalog holds formats or schemas of its own.
     pub(crate) const fn formats(&self) -> bool {
-        self.formats.count > 0 || self.names.count > 0 || self.defaults.count > 0
+        !(self.formats.is_empty()
+            && self.names.is_empty()
+            && self.defaults.is_empty()
+            && self.schemas.is_empty())
     }
 }
 
@@ -680,36 +758,39 @@ pub(crate) struct Head {
     pub(crate) arguments: Box<[Box<str>]>,
 }
 
-/// The messages and held texts of one catalog, read in place.
+/// The messages and held texts of one catalog: their indexes, read when it opens, and the rest
+/// read in place.
 #[derive(Debug, Clone)]
 pub(crate) struct Catalog<'a> {
     window: Window<'a>,
-    messages: Records<5>,
-    held: Records<4>,
+    messages: Index<5>,
+    held: Index<4>,
 }
 
 impl<'a> Catalog<'a> {
     /// The messages and held texts of the catalog `window` holds under `header`.
-    pub(crate) const fn new(window: Window<'a>, header: &Header) -> Self {
-        Self {
-            window,
-            messages: header.messages,
-            held: header.held,
-        }
-    }
-
-    /// The message of `id`; `None` for an id the catalog does not word.
     ///
     /// # Errors
     ///
-    /// As [`Records::find`].
-    pub(crate) fn message(&self, id: &str) -> Result<Option<Entry>, CatalogError> {
-        let found = self
-            .messages
-            .find(&self.window, id.as_bytes(), |&[key, length, ..]| {
-                [key, length]
-            })?;
-        Ok(found.map(|[_, _, value, head, body]| Entry { value, head, body }))
+    /// As [`Index::read`].
+    pub(crate) fn new(window: Window<'a>, header: &Header) -> Result<Self, CatalogError> {
+        Ok(Self {
+            messages: Index::read(&window, header.messages)?,
+            held: Index::read(&window, header.held)?,
+            window,
+        })
+    }
+
+    /// The message of `id`; `None` for an id the catalog does not word.
+    pub(crate) fn message(&self, id: &str) -> Option<Entry> {
+        self.messages
+            .find(id.as_bytes())
+            .map(|&[_, _, value, head, body]| Entry { value, head, body })
+    }
+
+    /// The ids it words, ascending by their bytes.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &[u8]> {
+        self.messages.keys()
     }
 
     /// The head of `entry`.
@@ -760,10 +841,7 @@ impl<'a> Catalog<'a> {
     ///
     /// As [`Catalog::head`].
     pub(crate) fn held(&self, key: &[u8]) -> Result<Option<Text>, CatalogError> {
-        let found = self
-            .held
-            .find(&self.window, key, |&[key, length, ..]| [key, length])?;
-        let Some([_, _, offset, length]) = found else {
+        let Some(&[_, _, offset, length]) = self.held.find(key) else {
             return Ok(None);
         };
         let bytes = self.window.bytes(offset, length)?;
@@ -777,19 +855,23 @@ impl<'a> Catalog<'a> {
 pub(crate) struct FormatTable<'a> {
     window: Window<'a>,
     formats: Records<4>,
-    names: Records<3>,
-    defaults: Records<3>,
+    names: Index<3>,
+    defaults: Index<3>,
 }
 
 impl<'a> FormatTable<'a> {
     /// The formats of the catalog `window` holds under `header`.
-    pub(crate) const fn new(window: Window<'a>, header: &Header) -> Self {
-        Self {
-            window,
+    ///
+    /// # Errors
+    ///
+    /// As [`Index::read`].
+    pub(crate) fn new(window: Window<'a>, header: &Header) -> Result<Self, CatalogError> {
+        Ok(Self {
             formats: header.formats,
-            names: header.names,
-            defaults: header.defaults,
-        }
+            names: Index::read(&window, header.names)?,
+            defaults: Index::read(&window, header.defaults)?,
+            window,
+        })
     }
 
     /// The count of formats.
@@ -851,10 +933,9 @@ impl<'a> FormatTable<'a> {
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Number`] for a number past the formats, and as [`Records::find`].
+    /// [`CatalogError::Number`] for a number past the formats.
     pub(crate) fn named(&self, name: &str) -> Result<Option<usize>, CatalogError> {
-        let key = |&[key, length, _]: &[u32; 3]| [key, length];
-        self.number(self.names.find(&self.window, name.as_bytes(), key)?)
+        self.number(self.names.find(name.as_bytes()))
     }
 
     /// The number of the format that is the default of the schema `of`.
@@ -863,13 +944,12 @@ impl<'a> FormatTable<'a> {
     ///
     /// As [`FormatTable::named`].
     pub(crate) fn default_of(&self, of: &str) -> Result<Option<usize>, CatalogError> {
-        let key = |&[key, length, _]: &[u32; 3]| [key, length];
-        self.number(self.defaults.find(&self.window, of.as_bytes(), key)?)
+        self.number(self.defaults.find(of.as_bytes()))
     }
 
     /// The format number a names or defaults record holds.
-    fn number(&self, record: Option<[u32; 3]>) -> Result<Option<usize>, CatalogError> {
-        let Some([_, _, number]) = record else {
+    fn number(&self, record: Option<&[u32; 3]>) -> Result<Option<usize>, CatalogError> {
+        let Some(&[_, _, number]) = record else {
             return Ok(None);
         };
         // A `u32` fits a `usize` on every target the crate builds for.
@@ -878,5 +958,53 @@ impl<'a> FormatTable<'a> {
             return Err(CatalogError::Number { number });
         }
         Ok(Some(number))
+    }
+}
+
+/// The schemas of a base catalog, by name: the index read when it opens, each schema read and
+/// decoded where a resolution or a reader of values asks for it.
+#[derive(Debug, Clone)]
+pub(crate) struct SchemaTable<'a> {
+    window: Window<'a>,
+    schemas: Index<4>,
+}
+
+impl<'a> SchemaTable<'a> {
+    /// The schemas of the catalog `window` holds under `header`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Index::read`].
+    pub(crate) fn new(window: Window<'a>, header: &Header) -> Result<Self, CatalogError> {
+        Ok(Self {
+            schemas: Index::read(&window, header.schemas)?,
+            window,
+        })
+    }
+
+    /// The schema named `name`, decoded; `None` for a name the catalog holds no schema under.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Undecoded`] for a schema that breaks a rule of its encoding or that
+    /// another name names, and the window's failure.
+    pub(crate) fn schema(&self, name: &str) -> Result<Option<Schema<'static>>, CatalogError> {
+        let Some(&[_, _, offset, length]) = self.schemas.find(name.as_bytes()) else {
+            return Ok(None);
+        };
+        let bytes = self.window.bytes(offset, length)?;
+        let schema = decoded(&bytes, Part::Schema, Schema::decode)?;
+        if schema.name() != name {
+            return Err(CatalogError::Undecoded {
+                part: Part::Schema,
+                rule: Undecoded::Value,
+            });
+        }
+        Ok(Some(schema))
+    }
+
+    /// Whether it holds a schema named `name`.
+    pub(crate) fn holds(&self, name: &str) -> bool {
+        self.schemas.find(name.as_bytes()).is_some()
     }
 }

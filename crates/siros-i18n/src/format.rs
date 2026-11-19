@@ -14,10 +14,10 @@ use std::borrow::Cow;
 use std::fmt;
 
 use siros_syntax::code::Undecoded;
-use siros_syntax::{Field, Schemas, Value};
+use siros_syntax::{Field, Schema, Value};
 
 use crate::args::Operand as Given;
-use crate::catalog::{CatalogError, FormatTable};
+use crate::catalog::{CatalogError, FormatTable, IDENTITY};
 use crate::chain::{Call, Chain, Failed, Failure, Refused, Root};
 use crate::code::Decoding;
 #[cfg(feature = "write")]
@@ -27,6 +27,7 @@ use crate::formats::{Format, Frame, Written};
 use crate::formatter::{Direction, Formatter, FunctionId, Operand, OptionValue, Selection};
 #[cfg(feature = "write")]
 use crate::formatter::{Load, Setting};
+use crate::schemas::Kinds;
 use crate::scope::Scope;
 
 /// A function of a context: `:string`, a format of its modules, or one a formatter defines.
@@ -116,16 +117,19 @@ pub(crate) enum Formats<'a> {
 #[derive(Clone)]
 pub(crate) struct Formatters<'a> {
     coded: Vec<Coded>,
-    pub(crate) schemas: Schemas,
+    pub(crate) schemas: Kinds<'a>,
     formats: Formats<'a>,
+    /// The identity of the base catalog it was restored from.
+    identity: Option<[u8; IDENTITY]>,
 }
 
 impl Default for Formatters<'_> {
     fn default() -> Self {
         Self {
             coded: Vec::new(),
-            schemas: Schemas::default(),
+            schemas: Kinds::default(),
             formats: Formats::Loaded(Vec::new()),
+            identity: None,
         }
     }
 }
@@ -142,13 +146,35 @@ impl fmt::Debug for Formatters<'_> {
 }
 
 impl<'a> Formatters<'a> {
-    /// The formatters `coded`, the schemas `schemas` and the formats `formats`.
-    pub(crate) const fn new(coded: Vec<Coded>, schemas: Schemas, formats: Formats<'a>) -> Self {
+    /// The formatters `coded`, the schemas `schemas` and the formats `formats` of the base
+    /// catalog of identity `identity`.
+    pub(crate) const fn restored(
+        coded: Vec<Coded>,
+        schemas: Kinds<'a>,
+        formats: Formats<'a>,
+        identity: [u8; IDENTITY],
+    ) -> Self {
         Self {
             coded,
             schemas,
             formats,
+            identity: Some(identity),
         }
+    }
+
+    /// The identity of the base catalog they were restored from; `None` for formatters a
+    /// builder gave.
+    pub(crate) const fn identity(&self) -> Option<&[u8; IDENTITY]> {
+        self.identity.as_ref()
+    }
+
+    /// The schema `name`.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a catalog's schema that breaks a rule of its format.
+    pub(crate) fn schema(&self, name: &str) -> Result<Option<Schema<'_>>, CatalogError> {
+        self.schemas.handle().schema(name)
     }
 
     /// Adds `coded` after the others.
@@ -158,6 +184,7 @@ impl<'a> Formatters<'a> {
     }
 
     /// The formatters, in order.
+    #[cfg(feature = "write")]
     pub(crate) fn coded(&self) -> &[Coded] {
         &self.coded
     }
@@ -397,7 +424,7 @@ impl<'a> Formatters<'a> {
             Function::String => Ok(()),
             Function::Format(at) => {
                 let format = self.format(at)?.ok_or(Refusal::Operand)?;
-                if format.reads_text(text, &self.schemas) {
+                if format.reads_text(text) {
                     Ok(())
                 } else {
                     Err(Refusal::Operand.into())
@@ -565,31 +592,42 @@ impl<'m> Resolution<'m> {
             .collect()
     }
 
-    /// The value as a format writes it: the value the message writes for no operand, a value a
-    /// schema read by that schema, and any other value's text by the format's schemas.
+    /// The value as a format writes it: the value the message writes for no operand, a value
+    /// of another schema than the format's with that schema, the format's own or the context's,
+    /// and any other value's text by the format's schemas.
     ///
     /// # Errors
     ///
-    /// As [`Resolution::text`].
-    fn written<'s>(&'s self, format: &Format, scope: &'s Scope<'m>) -> Result<Written<'s>, Failure>
+    /// As [`Resolution::text`], [`Failure::Operand`] for a value of a schema the context lacks,
+    /// and [`Failure::Catalog`] for a schema that breaks a rule of its format.
+    fn written<'s>(
+        &'s self,
+        format: &'s Format,
+        scope: &'s Scope<'m>,
+    ) -> Result<Written<'s>, Failure>
     where
         'm: 's,
     {
         if let Base::None = self.base {
             let object = scope.object.ok_or(Failure::Operand)?;
-            return Ok(Written::Fields(object.schema, Cow::Borrowed(object.fields)));
+            return Ok(Written::Fields(object.schema, object.fields));
         }
         if let Base::Argument(key) = self.base
             && let Given::Arg(value) = scope.operand(key)?
         {
             let any: &dyn Any = value;
             if let Some(value) = any.downcast_ref::<Value>()
-                && *value.schema() != *format.of
+                && value.schema() != format.of()
             {
-                let schemas = &scope.formatters.schemas;
-                let schema = schemas.schema(value.schema()).ok_or(Failure::Operand)?;
-                let fields = schema.read(value.text()).map_err(|_| Failure::Operand)?;
-                return Ok(Written::Fields(schema, Cow::Owned(fields)));
+                let schema = match format.reading(value.schema()) {
+                    Some(schema) => schema.borrowed(),
+                    None => scope
+                        .formatters
+                        .schema(value.schema())
+                        .map_err(Failure::Catalog)?
+                        .ok_or(Failure::Operand)?,
+                };
+                return Ok(Written::Value(schema, value.text()));
             }
         }
         self.text(scope).map(Written::Text)
@@ -651,7 +689,7 @@ fn resolve<'m>(
                 .ok_or(Failure::Operand)?;
             let inherited = value.borrowed();
             let written = value.written(&format, scope)?;
-            format.resolve(written, &inherited, &own, scope.formatters)?;
+            format.resolve(&written, &inherited, &own, scope.formatters)?;
             let options = owned(&format.options(&inherited, &own));
             drop(inherited);
             Ok(Resolution {
@@ -731,7 +769,7 @@ fn formatted(
                 .ok_or(Failure::Operand)?;
             let inherited = value.borrowed();
             let written = value.written(&format, scope)?;
-            format.apply(written, &inherited, &own, scope.formatters)
+            format.apply(&written, &inherited, &own, scope.formatters)
         }
         Function::Formatted { by, id } => {
             let formatter = scope.formatters.formatter(by).ok_or(Failure::Operand)?;

@@ -5,7 +5,7 @@
 //! [option, ...]}, "logo"?: uri, "carries"?: bool, "alg": its algorithm}`. The Verifier's
 //! `vp_formats_supported` value for "test": `{"algs"?: [...]}`.
 
-use siros_i18n::{Context, Message, Text};
+use siros_i18n::{CatalogError, Context, Message, Schemas, Text};
 use siros_openid4vp::consent::Card;
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
@@ -23,7 +23,7 @@ use siros_openid4vp::rows::{BooleanText, Env, Row, Value as RowValue};
 use siros_openid4vp::session::Session;
 use siros_openid4vp::wallet::Credential;
 use siros_openid4vp::wallet_metadata::Placement;
-use siros_syntax::{AllOf, Malformed, Schemas, Value};
+use siros_syntax::{AllOf, Malformed, Value};
 
 use crate::rules::{Excluded, FormatRule};
 use crate::{caused, fault};
@@ -146,12 +146,15 @@ enum TestValue {
     /// A text the schema refuses.
     #[error(transparent)]
     Malformed(#[from] Malformed),
+    /// A catalog that holds the schema malformed.
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
 }
 
 /// `text` as `schemas`' schema `schema` reads it.
-fn value(schemas: &Schemas, schema: &'static str, text: &str) -> Result<Value, TestValue> {
+fn value(schemas: Schemas<'_>, schema: &'static str, text: &str) -> Result<Value, TestValue> {
     Ok(schemas
-        .schema(schema)
+        .schema(schema)?
         .ok_or(TestValue::Schema { schema })?
         .value(text)?)
 }
@@ -159,7 +162,7 @@ fn value(schemas: &Schemas, schema: &'static str, text: &str) -> Result<Value, T
 /// A value of every kind PaSO View §3 types but an image, one row each in every card, under the
 /// kind's name: a boolean, a frequency, a date, a time, a date-time, a currency, an amount, a
 /// `mini_markdown` text and a URL; each typed one read by `schemas`.
-fn typed(schemas: &Schemas) -> Result<Vec<Typed>, TestValue> {
+fn typed(schemas: Schemas<'_>) -> Result<Vec<Typed>, TestValue> {
     Ok(vec![
         Typed::of("boolean", BooleanText::Yes),
         Typed::of("frequency", DoubleText::Monthly),
@@ -584,7 +587,7 @@ impl siros_openid4vp::plugins::Statements for TestFormat {
         &self,
         credential: &Credential<'_>,
         _env: &Env,
-        schemas: &Schemas,
+        schemas: Schemas<'_>,
     ) -> Result<Vec<Box<dyn Message>>, Fault> {
         let mut statements: Vec<Box<dyn Message>> = Vec::new();
         for text in [credential.id.as_str(), "statement"] {

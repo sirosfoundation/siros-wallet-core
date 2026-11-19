@@ -165,6 +165,7 @@ mod message;
 mod messages;
 mod mf2;
 mod resource;
+mod schemas;
 mod scope;
 mod seen;
 mod string;
@@ -189,7 +190,8 @@ pub use siros_explain::{Arg, scope};
 #[cfg(feature = "derive")]
 pub use siros_i18n_derive::Message;
 pub use siros_syntax::code::Undecoded;
-pub use siros_syntax::{Field, Number, Schemas, Value};
+pub use schemas::Schemas;
+pub use siros_syntax::{Field, Number, Value};
 pub use text::{Span, Style, Styles, Text};
 
 /// One row of [`check::rows`]: `#[derive(Message)]`'s expansion registers one per id. It expands

@@ -381,7 +381,7 @@ impl siros_openid4vp::plugins::Statements for Mdoc {
         &self,
         credential: &Credential<'_>,
         env: &siros_openid4vp::rows::Env,
-        schemas: &siros_syntax::Schemas,
+        schemas: siros_i18n::Schemas<'_>,
     ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
         kit::statements(self, credential, env, schemas)
     }

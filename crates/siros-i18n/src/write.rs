@@ -3,10 +3,11 @@
 //! resolved.
 
 use rustc_hash::FxHashSet;
+use sha2::{Digest, Sha256};
 use siros_syntax::code::Writer;
 
 use crate::args::Args;
-use crate::catalog::{BASE, HEADER, LAYER, MAGIC, VERSION};
+use crate::catalog::{BASE, HEADER, IDENTITY, LAYER, MAGIC, VERSION};
 use crate::compile::Compiled;
 use crate::context::Context;
 use crate::error::CompileError;
@@ -77,10 +78,98 @@ impl<const N: usize> Out<N> {
     }
 }
 
+/// What a base catalog holds beside its wording, encoded: its head's locale, bidi strategy and
+/// formatters' states, each format with its name and the schemas it is the default of, and each
+/// schema with its name, ascending by name.
+struct Configuration<'f> {
+    head: Vec<u8>,
+    formats: Vec<Encoded<'f>>,
+    schemas: Vec<(&'f str, Vec<u8>)>,
+}
+
+/// A format, encoded: its name, its bytes and the schemas it is the default of.
+struct Encoded<'f> {
+    name: &'f str,
+    bytes: Vec<u8>,
+    defaults: &'f [Box<str>],
+}
+
+impl<'f> Configuration<'f> {
+    /// The configuration of a base of `locale` and `bidi` over `formatters`, which its modules
+    /// loaded.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError::Opened`] for formatters a catalog gave.
+    fn of(
+        locale: Option<&str>,
+        bidi: crate::Bidi,
+        formatters: &'f Formatters<'_>,
+    ) -> Result<Self, CompileError> {
+        let mut head = Writer::new();
+        head.option(locale, |out, tag| out.str(tag));
+        head.byte(bidi.code());
+        let mut states = Vec::with_capacity(formatters.coded().len());
+        for coded in formatters.coded() {
+            states.push(coded.state().ok_or(CompileError::Opened)?);
+        }
+        head.list(&states, |out, (sections, state)| {
+            out.list(sections, |out, section| out.str(section));
+            out.bytes(state);
+        });
+        let loaded = formatters.formats().ok_or(CompileError::Opened)?;
+        let formats = loaded
+            .iter()
+            .map(|format| {
+                let mut bytes = Writer::new();
+                format.encode(&mut bytes);
+                Encoded {
+                    name: &format.name,
+                    bytes: bytes.into_bytes(),
+                    defaults: &format.defaults,
+                }
+            })
+            .collect();
+        let held = formatters.schemas.held().ok_or(CompileError::Opened)?;
+        let mut schemas: Vec<(&str, Vec<u8>)> = held
+            .names()
+            .filter_map(|name| held.schema(name).map(|schema| (name, schema)))
+            .map(|(name, schema)| {
+                let mut bytes = Writer::new();
+                schema.encode(&mut bytes);
+                (name, bytes.into_bytes())
+            })
+            .collect();
+        schemas.sort_unstable_by_key(|(name, _)| *name);
+        Ok(Self {
+            head: head.into_bytes(),
+            formats,
+            schemas,
+        })
+    }
+
+    /// The base's identity: the SHA-256 digest of the configuration.
+    fn identity(&self) -> [u8; IDENTITY] {
+        let mut all = Writer::new();
+        all.bytes(&self.head);
+        all.list(&self.formats, |out, format| {
+            out.str(format.name);
+            out.bytes(&format.bytes);
+            out.list(format.defaults, |out, schema| out.str(schema));
+        });
+        all.list(&self.schemas, |out, (name, bytes)| {
+            out.str(name);
+            out.bytes(bytes);
+        });
+        Sha256::digest(all.into_bytes()).into()
+    }
+}
+
 impl Context<'_> {
     /// The catalog of the context's wording, for [`Context::open`] (feature `write`): a base
     /// catalog of a context its modules loaded, its formatters' states, its schemas, its formats
-    /// and its messages; or a layer of a context that lies over one, its own messages alone. It
+    /// and its messages; or a layer of a context that lies over one, its own messages alone,
+    /// bound to the base by the base's identity, a digest of all but its messages. It
     /// holds the text of each message that names no argument, and of each message of `held`
     /// its own modules word, under its id and arguments; a message that fails to resolve holds
     /// none, and resolves as the context would where it opens. Equal contexts and messages give
@@ -120,32 +209,24 @@ impl Context<'_> {
         let mut formats = Out::new([true, false, true, false]);
         let mut names = Out::new([true, false, false]);
         let mut defaults = Out::new([true, false, false]);
+        let mut schemas = Out::new([true, false, true, false]);
+        let locale = self.locale().map(crate::LocaleTag::as_str);
+        let configuration = Configuration::of(locale, self.bidi(), formatters)?;
         let mut head = Writer::new();
         if layer {
             head.byte(LAYER);
-            head.option(self.locale(), |out, tag| out.str(tag.as_str()));
-            head.usize(formatters.coded().len());
-            head.usize(formatters.count());
+            head.option(locale, |out, tag| out.str(tag));
         } else {
             head.byte(BASE);
-            head.option(self.locale(), |out, tag| out.str(tag.as_str()));
-            head.byte(self.bidi().code());
-            let mut states = Vec::with_capacity(formatters.coded().len());
-            for coded in formatters.coded() {
-                states.push(coded.state().ok_or(CompileError::Opened)?);
-            }
-            head.list(&states, |out, (sections, state)| {
-                out.list(sections, |out, section| out.str(section));
-                out.bytes(state);
-            });
-            formatters.schemas.encode(&mut head);
-            Self::formats(
-                formatters,
+            head.raw(&configuration.head);
+            configuration.write(
                 &mut data,
                 &mut formats,
                 [&mut names, &mut defaults],
+                &mut schemas,
             )?;
         }
+        head.raw(&configuration.identity());
         let head = head.into_bytes();
         let tables = [
             (messages.length()?, messages.count()?),
@@ -153,6 +234,7 @@ impl Context<'_> {
             (formats.length()?, formats.count()?),
             (names.length()?, names.count()?),
             (defaults.length()?, defaults.count()?),
+            (schemas.length()?, schemas.count()?),
         ];
         let head_length = u32::try_from(head.len()).map_err(|_| CompileError::Size)?;
         let mut at = HEADER.checked_add(head_length).ok_or(CompileError::Size)?;
@@ -184,6 +266,7 @@ impl Context<'_> {
         formats.write(&mut out, start)?;
         names.write(&mut out, start)?;
         defaults.write(&mut out, start)?;
+        schemas.write(&mut out, start)?;
         out.extend_from_slice(&data.0);
         Ok(out)
     }
@@ -243,26 +326,26 @@ impl Context<'_> {
         texts.dedup_by(|(_, a), (_, b)| a.key == b.key);
         texts
     }
+}
 
-    /// Writes the formats of `formatters` by number, their numbers by name and by the schema
-    /// whose default each is.
-    fn formats(
-        formatters: &Formatters<'_>,
+impl Configuration<'_> {
+    /// Writes the formats by number, their numbers by name and by the schema whose default each
+    /// is, and the schemas by name.
+    fn write(
+        &self,
         data: &mut Data,
         formats: &mut Out<4>,
         [names, defaults]: [&mut Out<3>; 2],
+        schemas: &mut Out<4>,
     ) -> Result<(), CompileError> {
-        let loaded = formatters.formats().ok_or(CompileError::Opened)?;
-        let mut named: Vec<(&str, u32)> = Vec::with_capacity(loaded.len());
+        let mut named: Vec<(&str, u32)> = Vec::with_capacity(self.formats.len());
         let mut defaulted: Vec<(&str, u32)> = Vec::new();
-        for (at, format) in loaded.iter().enumerate() {
+        for (at, format) in self.formats.iter().enumerate() {
             let number = u32::try_from(at).map_err(|_| CompileError::Size)?;
-            let mut bytes = Writer::new();
-            format.encode(&mut bytes);
-            let [value, length] = data.put(&bytes.into_bytes())?;
-            let [name, name_length] = data.put(format.name.as_bytes())?;
-            formats.records.push([value, length, name, name_length]);
-            named.push((&format.name, number));
+            let [value, length] = data.put(&format.bytes)?;
+            let [key, key_length] = data.put(format.name.as_bytes())?;
+            formats.records.push([value, length, key, key_length]);
+            named.push((format.name, number));
             defaulted.extend(format.defaults.iter().map(|schema| (&**schema, number)));
         }
         for (table, mut keyed) in [(names, named), (defaults, defaulted)] {
@@ -271,6 +354,11 @@ impl Context<'_> {
                 let [offset, length] = data.put(key.as_bytes())?;
                 table.records.push([offset, length, number]);
             }
+        }
+        for (name, bytes) in &self.schemas {
+            let [key, key_length] = data.put(name.as_bytes())?;
+            let [value, length] = data.put(bytes)?;
+            schemas.records.push([key, key_length, value, length]);
         }
         Ok(())
     }

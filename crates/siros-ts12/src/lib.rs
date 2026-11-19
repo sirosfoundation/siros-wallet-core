@@ -95,7 +95,7 @@ use siros_paso::label_limit;
 use siros_paso::labels::LabelLimits;
 use siros_paso::outcome::Outcome;
 use siros_paso::render::{self, ItemBound, Registered};
-use siros_paso::value::Kinds;
+use siros_paso::value::{KindSchemas, Kinds};
 use siros_syntax::{AllOf, Keyed};
 
 #[cfg(feature = "resolve")]
@@ -285,8 +285,9 @@ impl Ts12Profile {
         let document = read_registered(&node)?;
         self.supported(&document, binding.additions)
             .map_err(Excluding::from)?;
-        let kinds = Kinds::of(context.schemas())
+        let schemas = KindSchemas::of(context.schemas())
             .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?;
+        let kinds = schemas.kinds();
         let translated = translate(&document, entry, kinds).map_err(Excluding::Rule)?;
         let payload = Payload::of(&translated.payload)
             .ok_or_else(|| fault(detail!("a payload that is no object")))?;

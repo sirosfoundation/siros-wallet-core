@@ -268,13 +268,23 @@ impl Leaf {
         }
     }
 
-    /// Reads a leaf [`Leaf::encode`] wrote.
+    /// Reads a leaf [`Leaf::encode`] wrote, whose slot is below `slots`, with the shape
+    /// [`parse`] gives one.
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Tag`] for an unknown tag, [`Undecoded::Value`] for an empty text, an empty
-    /// set, and a range whose low byte passes its high one.
-    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+    /// [`Undecoded::Tag`] for an unknown tag, [`Undecoded::Value`] for an empty text, a slot
+    /// at or past `slots`, integer digits whose count may be 0, an empty set, a range whose low
+    /// byte passes its high one, and a byte past ASCII.
+    pub(crate) fn decode(input: &mut Reader<'_>, slots: usize) -> Result<Self, Undecoded> {
+        let slot = |input: &mut Reader<'_>| {
+            let slot = input.u16()?;
+            if usize::from(slot) < slots {
+                Ok(slot)
+            } else {
+                Err(Undecoded::Value)
+            }
+        };
         Ok(match input.byte()? {
             0 => {
                 let text = input.boxed()?;
@@ -284,19 +294,26 @@ impl Leaf {
                 Self::Text(text)
             }
             1 => Self::Number {
-                slot: input.u16()?,
+                slot: slot(input)?,
                 signed: input.bool()?,
                 integer: match input.byte()? {
                     0 => Integer::Natural,
-                    1 => Integer::Digits(Count::decode(input)?),
+                    1 => {
+                        let count = Count::decode(input)?;
+                        if count.least == 0 {
+                            return Err(Undecoded::Value);
+                        }
+                        Integer::Digits(count)
+                    }
                     tag => return Err(Undecoded::Tag { tag }),
                 },
                 fraction: input.option(Count::decode)?,
             },
             2 => {
-                let slot = input.u16()?;
+                let slot = slot(input)?;
                 let set = input.list(|input| Ok((input.byte()?, input.byte()?)))?;
-                if set.is_empty() || set.iter().any(|(low, high)| low > high) {
+                let ranged = |(low, high): &(u8, u8)| low <= high && high.is_ascii();
+                if set.is_empty() || !set.iter().all(ranged) {
                     return Err(Undecoded::Value);
                 }
                 Self::Chars {

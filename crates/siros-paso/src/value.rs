@@ -8,11 +8,11 @@ use std::borrow::Cow;
 use std::fmt;
 
 use siros_explain::Explain;
-use siros_i18n::Message;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::refusal::ReprItem;
 use siros_openid4vp::rows::{BooleanText, ClaimText, HttpsUrl};
-use siros_syntax::{Schema, Schemas, Value};
+use siros_i18n::{CatalogError, Message, Schemas};
+use siros_syntax::{Schema, Value};
 
 use crate::frequency::Frequency;
 
@@ -183,14 +183,24 @@ pub enum Breach {
 /// `paso_currency_amount`. The wallet's context loads them, and its formats write their values.
 pub const SCHEMAS: &str = include_str!("paso.schemas");
 
-/// The schemas of [`SCHEMAS`] in a context's schemas, which read the values of their kinds.
-#[derive(Debug, Clone, Copy)]
-pub struct Kinds<'s> {
+/// The schemas of [`SCHEMAS`], read from a context's schemas: what [`Kinds`] borrows.
+#[derive(Debug, Clone)]
+pub struct KindSchemas<'s> {
     date: Schema<'s>,
     time: Schema<'s>,
     date_time: Schema<'s>,
     currency: Schema<'s>,
     amount: Schema<'s>,
+}
+
+/// The schemas of [`SCHEMAS`] in a context's schemas, which read the values of their kinds.
+#[derive(Debug, Clone, Copy)]
+pub struct Kinds<'k> {
+    date: &'k Schema<'k>,
+    time: &'k Schema<'k>,
+    date_time: &'k Schema<'k>,
+    currency: &'k Schema<'k>,
+    amount: &'k Schema<'k>,
 }
 
 /// Schemas without a schema of [`SCHEMAS`].
@@ -202,16 +212,30 @@ pub struct MissingKind {
     pub schema: String,
 }
 
-impl<'s> Kinds<'s> {
-    /// The schemas of [`SCHEMAS`] in `schemas`.
+/// Why a context's schemas give no [`KindSchemas`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+pub enum KindsError {
+    /// The schemas lack one of [`SCHEMAS`].
+    #[error(transparent)]
+    Missing(#[from] MissingKind),
+    /// The catalog that holds the schemas breaks a rule of its format.
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
+}
+
+impl<'s> KindSchemas<'s> {
+    /// The schemas of [`SCHEMAS`] in `schemas`, each read once.
     ///
     /// # Errors
     ///
-    /// [`MissingKind`] for the first schema `schemas` lack.
-    pub fn of(schemas: &'s Schemas) -> Result<Self, MissingKind> {
+    /// [`KindsError::Missing`] for the first schema `schemas` lack, and
+    /// [`KindsError::Catalog`] for a schema its catalog holds malformed.
+    pub fn of(schemas: Schemas<'s>) -> Result<Self, KindsError> {
         let schema = |name: &str| {
-            schemas.schema(name).ok_or_else(|| MissingKind {
-                schema: name.to_owned(),
+            schemas.schema(name)?.ok_or_else(|| {
+                KindsError::from(MissingKind {
+                    schema: name.to_owned(),
+                })
             })
         };
         Ok(Self {
@@ -223,6 +247,20 @@ impl<'s> Kinds<'s> {
         })
     }
 
+    /// The kinds, borrowed.
+    #[must_use]
+    pub const fn kinds(&self) -> Kinds<'_> {
+        Kinds {
+            date: &self.date,
+            time: &self.time,
+            date_time: &self.date_time,
+            currency: &self.currency,
+            amount: &self.amount,
+        }
+    }
+}
+
+impl Kinds<'_> {
     /// The minor units of the ISO 4217 code `code`; `None` for a text `paso_currency` refuses.
     #[must_use]
     pub fn minor_units(self, code: &str) -> Option<u8> {
@@ -323,7 +361,7 @@ pub fn formatted(
         _ if kind == FormattedKind::Boolean => return Err(bad(Breach::NotBoolean)),
         _ => return Err(bad(Breach::NotString)),
     };
-    let read = |schema: Schema<'_>, why: Breach| schema.value(text).map_err(|_| bad(why));
+    let read = |schema: &Schema<'_>, why: Breach| schema.value(text).map_err(|_| bad(why));
     Ok(match kind {
         FormattedKind::Boolean => return Err(bad(Breach::NotBoolean)),
         FormattedKind::Text => Parsed::Text(text.to_owned()),

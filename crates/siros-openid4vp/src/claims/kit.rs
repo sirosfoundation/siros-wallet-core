@@ -42,7 +42,7 @@ use crate::plugins::{Clause, Exclude, Fault, Member, OptionIndex, Shown};
 use crate::plugins::{caused, fault};
 use crate::refusal::{Refusal, ReprList};
 use crate::request::{Item, Query};
-use crate::rows::{ClaimText, Env, Row, Value, WalletText};
+use crate::rows::{ClaimText, Env, Row, Value, ValueError, WalletText};
 use crate::text::TextError;
 use crate::wallet::Credential;
 
@@ -491,7 +491,7 @@ pub fn statements(
     format: &impl ClaimsFormat,
     credential: &Credential<'_>,
     env: &Env,
-    schemas: &siros_syntax::Schemas,
+    schemas: siros_i18n::Schemas<'_>,
 ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
     let view = ClaimsView::read(credential)?;
     let locales = env.priority();
@@ -539,7 +539,10 @@ pub fn statements(
             Said::Claim(text) => Box::new(text),
             Said::Literal(literal) => match literal.read(schemas) {
                 Ok(text) => Box::new(text),
-                Err(_) => continue,
+                Err(ValueError::Catalog(cause)) => {
+                    return Err(caused(detail!("a literal's schema"), cause));
+                }
+                Err(ValueError::Kind { .. } | ValueError::Malformed(_)) => continue,
             },
         });
     }

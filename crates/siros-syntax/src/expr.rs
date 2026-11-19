@@ -22,6 +22,9 @@
 //! has, `key @ table` is 1 for a key of the table, `table[key]` is the entry's text,
 //! `scale(field)` is a number's count of fraction digits, and `key(table, text)` is the one key
 //! of the table that writes `text` in either case of its ASCII letters.
+//!
+//! An expression nests at most [`DEPTH`] operations deep: `a + b + c` nests two, `not not a`
+//! two. Each of its operations takes its own operands, so its evaluation reads each node once.
 
 #[cfg(feature = "write")]
 use crate::code::Writer;
@@ -29,6 +32,18 @@ use crate::code::{Reader, Undecoded};
 use crate::number::Field;
 use crate::schema::Fields;
 use crate::table::Tables;
+
+/// The deepest an expression nests: its operations on the longest path from its value to a
+/// field, a table's operand or a literal, that leaf included.
+pub(crate) const DEPTH: usize = 64;
+
+/// What a decoded expression may name: the fields of the slots below `slots`, and the tables
+/// `tables` holds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Names<'t> {
+    pub(crate) slots: usize,
+    pub(crate) tables: &'t Tables,
+}
 
 /// A binary operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,79 +205,60 @@ impl Expr {
         });
     }
 
-    /// Reads an expression [`Expr::encode`] wrote.
+    /// Reads an expression [`Expr::encode`] wrote, which names what `names` holds.
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Tag`] for an unknown node or operator, [`Undecoded::Order`] for a node that
-    /// names a node at or after its own place, or that takes the node before it as its operand
-    /// and stands first, and [`Undecoded::Value`] for no node.
-    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
-        let mut at = 0;
+    /// [`Undecoded::Tag`] for an unknown node or operator; [`Undecoded::Value`] for a slot or a
+    /// table `names` lacks, and for no node; [`Undecoded::Order`] for nodes that are no tree:
+    /// a node whose operands are not the trees just before it, in its order, and nodes left
+    /// over after the last; and [`Undecoded::Depth`] for a tree deeper than [`DEPTH`].
+    pub(crate) fn decode(input: &mut Reader<'_>, names: Names<'_>) -> Result<Self, Undecoded> {
+        let slot = |input: &mut Reader<'_>| {
+            let slot = input.u16()?;
+            if usize::from(slot) < names.slots {
+                Ok(slot)
+            } else {
+                Err(Undecoded::Value)
+            }
+        };
         let nodes = input.list(|input| {
-            let before = |place: usize| {
-                if place < at {
-                    Ok(place)
-                } else {
-                    Err(Undecoded::Order)
-                }
-            };
-            let operand = || {
-                if at > 0 {
-                    Ok(())
-                } else {
-                    Err(Undecoded::Order)
-                }
-            };
-            let node = match input.byte()? {
+            Ok(match input.byte()? {
                 0 => Node::Int(input.i64()?),
                 1 => Node::Text(input.boxed()?),
-                2 => Node::Field(input.u16()?),
-                3 => Node::Present(input.u16()?),
-                4 => Node::Scale(input.u16()?),
+                2 => Node::Field(slot(input)?),
+                3 => Node::Present(slot(input)?),
+                4 => Node::Scale(slot(input)?),
                 tag @ 5..=7 => {
-                    operand()?;
                     let table = input.u16()?;
+                    if !names.tables.holds(table) {
+                        return Err(Undecoded::Value);
+                    }
                     match tag {
                         5 => Node::Lookup(table),
                         6 => Node::Listed(table),
                         _ => Node::Key(table),
                     }
                 }
-                8 => {
-                    operand()?;
-                    Node::Not
-                }
-                9 => {
-                    operand()?;
-                    Node::Negate
-                }
+                8 => Node::Not,
+                9 => Node::Negate,
                 10 => {
-                    operand()?;
                     let code = input.byte()?;
                     let op = Op::ALL
                         .get(usize::from(code))
                         .copied()
                         .ok_or(Undecoded::Tag { tag: code })?;
-                    Node::Binary(op, before(input.usize()?)?)
+                    Node::Binary(op, input.usize()?)
                 }
-                11 => {
-                    operand()?;
-                    let test = before(input.usize()?)?;
-                    Node::If(test, before(input.usize()?)?)
-                }
-                12 => {
-                    operand()?;
-                    Node::Else(before(input.usize()?)?)
-                }
+                11 => Node::If(input.usize()?, input.usize()?),
+                12 => Node::Else(input.usize()?),
                 tag => return Err(Undecoded::Tag { tag }),
-            };
-            at += 1;
-            Ok(node)
+            })
         })?;
         if nodes.is_empty() {
             return Err(Undecoded::Value);
         }
+        shaped(&nodes)?;
         Ok(Self(nodes.into()))
     }
 
@@ -276,14 +272,27 @@ impl Expr {
             nodes: Vec::with_capacity(tokens.len()),
             tokens,
             at: 0,
+            nesting: 0,
             names,
             unknown: None,
         };
         let parsed = parser.expr();
         match (parsed, parser.unknown) {
             (_, Some(name)) => Err(Fault::Unknown(name)),
-            (Some(_), None) if parser.at == parser.tokens.len() => Ok(Self(parser.nodes.into())),
+            (Some(_), None) if parser.at == parser.tokens.len() => {
+                shaped(&parser.nodes).map_err(|_| Fault::Syntax)?;
+                Ok(Self(parser.nodes.into()))
+            }
             _ => Err(Fault::Syntax),
+        }
+    }
+
+    /// Calls `visit` on the number of each table it reads.
+    pub(crate) fn tables(&self, visit: &mut dyn FnMut(u16)) {
+        for node in &self.0 {
+            if let Node::Lookup(table) | Node::Listed(table) | Node::Key(table) = node {
+                visit(*table);
+            }
         }
     }
 
@@ -457,6 +466,58 @@ impl Expr {
     }
 }
 
+/// Refuses `nodes` that are no tree of at most [`DEPTH`] levels: each node takes as its
+/// operands the trees that end just before it, the one that ends at the node before it last, and
+/// names the place of each other's root; one tree remains, the last node its root.
+///
+/// # Errors
+///
+/// [`Undecoded::Order`] for a node whose operands are not those trees and for trees left over,
+/// and [`Undecoded::Depth`] for a tree deeper than [`DEPTH`].
+fn shaped(nodes: &[Node]) -> Result<(), Undecoded> {
+    // Each tree not yet an operand: its root's place and its depth.
+    let mut trees: Vec<(usize, usize)> = Vec::with_capacity(DEPTH);
+    for (at, node) in nodes.iter().enumerate() {
+        let operand = at.checked_sub(1);
+        let below = match node {
+            Node::Int(_) | Node::Text(_) | Node::Field(_) | Node::Present(_) | Node::Scale(_) => 0,
+            Node::Lookup(_) | Node::Listed(_) | Node::Key(_) | Node::Not | Node::Negate => {
+                taken(&mut trees, operand)?
+            }
+            Node::Binary(_, left) | Node::Else(left) => {
+                let right = taken(&mut trees, operand)?;
+                right.max(taken(&mut trees, Some(*left))?)
+            }
+            Node::If(test, then) => {
+                let otherwise = taken(&mut trees, operand)?;
+                let then = taken(&mut trees, Some(*then))?;
+                otherwise.max(then).max(taken(&mut trees, Some(*test))?)
+            }
+        };
+        let depth = below + 1;
+        if depth > DEPTH {
+            return Err(Undecoded::Depth);
+        }
+        trees.push((at, depth));
+    }
+    match trees.as_slice() {
+        [_] => Ok(()),
+        _ => Err(Undecoded::Order),
+    }
+}
+
+/// The depth of the last of `trees`, taken off, whose root stands at `place`.
+///
+/// # Errors
+///
+/// [`Undecoded::Order`] for no tree, no place, and a last tree rooted elsewhere.
+fn taken(trees: &mut Vec<(usize, usize)>, place: Option<usize>) -> Result<usize, Undecoded> {
+    match (trees.pop(), place) {
+        (Some((root, depth)), Some(place)) if root == place => Ok(depth),
+        _ => Err(Undecoded::Order),
+    }
+}
+
 /// A token of an expression's source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Token<'t> {
@@ -503,6 +564,8 @@ fn tokens(text: &str) -> Option<Vec<Token<'_>>> {
 struct Parser<'t, 'n> {
     tokens: Vec<Token<'t>>,
     at: usize,
+    /// How many rules that nest the parse is inside.
+    nesting: usize,
     nodes: Vec<Node>,
     names: &'n dyn Fn(Named<'_>) -> Option<u16>,
     unknown: Option<&'t str>,
@@ -550,13 +613,26 @@ impl<'t> Parser<'t, '_> {
         Some(left)
     }
 
-    fn expr(&mut self) -> Option<usize> {
-        let mut left = self.either()?;
-        while self.take("else") {
-            let _: usize = self.either()?;
-            left = self.push(Node::Else(left));
+    /// `rule` one level deeper; `None` past [`DEPTH`] levels, whose tree [`shaped`] refuses.
+    fn nested(&mut self, rule: fn(&mut Self) -> Option<usize>) -> Option<usize> {
+        if self.nesting >= DEPTH {
+            return None;
         }
-        Some(left)
+        self.nesting += 1;
+        let parsed = rule(self);
+        self.nesting -= 1;
+        parsed
+    }
+
+    fn expr(&mut self) -> Option<usize> {
+        self.nested(|parser| {
+            let mut left = parser.either()?;
+            while parser.take("else") {
+                let _: usize = parser.either()?;
+                left = parser.push(Node::Else(left));
+            }
+            Some(left)
+        })
     }
 
     fn either(&mut self) -> Option<usize> {
@@ -569,7 +645,7 @@ impl<'t> Parser<'t, '_> {
 
     fn negated(&mut self) -> Option<usize> {
         if self.take("not") {
-            let _: usize = self.negated()?;
+            let _: usize = self.nested(Self::negated)?;
             return Some(self.push(Node::Not));
         }
         let left = self.sum()?;
@@ -606,7 +682,7 @@ impl<'t> Parser<'t, '_> {
 
     fn signed(&mut self) -> Option<usize> {
         if self.take("-") {
-            let _: usize = self.signed()?;
+            let _: usize = self.nested(Self::signed)?;
             return Some(self.push(Node::Negate));
         }
         self.atom()

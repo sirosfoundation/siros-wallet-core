@@ -69,6 +69,11 @@ impl Declared {
         self.0.push((name.into(), link));
     }
 
+    /// Each declared call under its variable, in declaration order.
+    pub(crate) fn links(&self) -> impl Iterator<Item = (&str, &Link)> {
+        self.0.iter().map(|(name, link)| (&**name, link))
+    }
+
     /// The call declared under `name`.
     pub(crate) fn call(&self, name: &str) -> Option<&Link> {
         self.0
@@ -162,6 +167,14 @@ pub(crate) enum Value {
 }
 
 impl Value {
+    /// The variable it names; `None` for a literal.
+    fn variable(&self) -> Option<&str> {
+        match self {
+            Self::Variable(name) => Some(name),
+            Self::Literal(_) | Self::Bound(_) => None,
+        }
+    }
+
     /// The value as the load sees it: a literal, or a variable with the literal a declaration
     /// binds to it.
     pub(crate) fn given(&self) -> OptionValue<'_> {
@@ -244,6 +257,12 @@ impl Call {
                 Ok((&*option.name, text))
             })
             .collect()
+    }
+
+    /// The variables its options' values name, `u:dir`'s included, in the order written.
+    pub(crate) fn variables(&self) -> impl Iterator<Item = &str> {
+        let options = self.options.iter().map(|option| &option.value);
+        options.chain(&self.dir).filter_map(Value::variable)
     }
 
     /// The direction its `u:dir` option gives its value, `Some` when the option isolates the

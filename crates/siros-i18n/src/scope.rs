@@ -12,7 +12,7 @@ use crate::format::Formatters;
 /// The value a format's message writes: its schema and its fields.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Object<'m> {
-    pub(crate) schema: Schema<'m>,
+    pub(crate) schema: &'m Schema<'m>,
     pub(crate) fields: &'m Fields<'m>,
 }
 

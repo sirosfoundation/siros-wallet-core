@@ -31,7 +31,7 @@ base64 = { workspace = true, optional = true }
 thiserror = { workspace = true }
 siros-explain = { workspace = true }
 siros-syntax = { workspace = true }
-# The statements' type, `siros_i18n::Message` (feature `register`).
+# The statements' types, `siros_i18n::Message` and `siros_i18n::Schemas` (feature `register`).
 siros-i18n = { workspace = true, optional = true }
 # The stored mdoc's value digests (ISO/IEC 18013-5, 9.1.2.5) and its device signing input.
 sha2 = { workspace = true, optional = true }

@@ -112,9 +112,25 @@ fn resolved(context: &Context<'_>, case: &dyn Message) -> Outcome {
     }
 }
 
+/// The context the base catalog `window` holds.
+fn opened(window: Window<'_>) -> Context<'_> {
+    Context::open(window, functions()).expect("the base opens")
+}
+
+/// `catalog` with its held table emptied: each resolution decodes its message's body. The
+/// header's 32nd to 36th bytes count the held texts.
+fn bodies(mut catalog: Vec<u8>) -> Vec<u8> {
+    catalog
+        .get_mut(32..36)
+        .expect("a header")
+        .copy_from_slice(&0_u32.to_le_bytes());
+    catalog
+}
+
 /// How the catalogs resolve a case its context loaded as `loaded`: from the base `loaded`
-/// compiles holding the case's text, and from the layer of the case's module over the base of
-/// the locale, `base` compiled from `context`. `None` where both resolve as the context.
+/// compiles holding the case's text, from that base with no text held, and from the layer of
+/// the case's module, with no text held, over the base of the locale, `base` compiled from
+/// `context`. `None` where each resolves as the context.
 fn differs(
     context: &Context<'static>,
     base: &[u8],
@@ -124,24 +140,31 @@ fn differs(
 ) -> Option<String> {
     let expected = format!("{:?}", resolved(loaded, case));
     let whole = loaded.compile(&[case]).expect("the context compiles");
-    let opened = Context::open(Window::whole(&whole).expect("a window"), functions())
-        .expect("the base opens");
-    let from_base = format!("{:?}", resolved(&opened, case));
+    let window = Window::whole(&whole).expect("a window");
+    let from_held = format!("{:?}", resolved(&opened(window), case));
+    let whole = bodies(whole);
+    let window = Window::whole(&whole).expect("a window");
+    let from_body = format!("{:?}", resolved(&opened(window), case));
     let over = Context::over(context)
         .module(module)
         .expect("the case loads over the base");
-    let layer = over.compile(&[]).expect("the layer compiles");
+    let layer = bodies(over.compile(&[]).expect("the layer compiles"));
     let layers = [Window::whole(&layer).expect("a window")];
-    let base = Context::open(Window::whole(&base).expect("a window"), functions())
-        .expect("the base opens");
-    let opened = layers
+    let base = opened(Window::whole(&base).expect("a window"));
+    let layered = layers
         .into_iter()
         .try_fold(Context::layering(&base), siros_i18n::Layering::layer)
         .expect("the layer opens")
         .context();
-    let from_layer = format!("{:?}", resolved(&opened, case));
-    (from_base != expected || from_layer != expected)
-        .then(|| format!("loaded {expected}, the base {from_base}, the layer {from_layer}"))
+    let from_layer = format!("{:?}", resolved(&layered, case));
+    let same = [&from_held, &from_body, &from_layer]
+        .iter()
+        .all(|from| **from == expected);
+    (!same).then(|| {
+        format!(
+            "loaded {expected}, the base held {from_held}, its bodies {from_body}, the layer {from_layer}"
+        )
+    })
 }
 
 /// What the context does with a case.

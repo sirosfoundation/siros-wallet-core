@@ -7,7 +7,7 @@
 use serde_json::Value as Json;
 use siros_paso::frequency::Frequency;
 use siros_paso::markdown::{Span, Style, commonmark_html, spans};
-use siros_paso::value::{Breach, FormattedKind, Kinds, Parsed, SCHEMAS, Written, formatted};
+use siros_paso::value::{Breach, FormattedKind, KindSchemas, Parsed, SCHEMAS, Written, formatted};
 use siros_syntax::{ISO, Schemas, Value};
 
 fn styled(parts: &[(&str, Style)]) -> Vec<Span> {
@@ -144,8 +144,8 @@ fn schemas() -> Schemas {
 
 /// A value parsed, or the rule it breaks.
 fn shown(schemas: &Schemas, kind: FormattedKind, written: Written<'_>) -> Result<Parsed, Breach> {
-    let kinds = Kinds::of(schemas).expect("siros-paso's kinds");
-    formatted(kind, written, kinds).map_err(|bad| bad.why)
+    let kinds = KindSchemas::of(schemas.into()).expect("siros-paso's kinds");
+    formatted(kind, written, kinds.kinds()).map_err(|bad| bad.why)
 }
 
 fn text(text: &str) -> Parsed {
@@ -483,9 +483,9 @@ fn a_value_shown_alone_is_a_statement_of_its_literal() {
         ),
     ];
     let schemas = schemas();
-    let kinds = Kinds::of(&schemas).expect("siros-paso's kinds");
+    let kinds = KindSchemas::of((&schemas).into()).expect("siros-paso's kinds");
     for (kind, written, id, want) in table {
-        let statement = formatted(kind, written, kinds).expect("conforms").shown();
+        let statement = formatted(kind, written, kinds.kinds()).expect("conforms").shown();
         let args: Vec<(&str, Option<String>)> = want
             .iter()
             .map(|(key, _)| (*key, statement.arg(key).map(ToString::to_string)))

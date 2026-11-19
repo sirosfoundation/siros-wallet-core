@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::num::NonZeroU32;
 
 use siros_explain::Explain;
-use siros_i18n::Message;
-use siros_syntax::{Malformed, Schemas, Value};
+use siros_i18n::{CatalogError, Message, Schemas};
+use siros_syntax::{Malformed, Value};
 
 use crate::ids::LocaleTag;
 use crate::media::{MediaType, NotMediaType};
@@ -93,8 +93,9 @@ impl ClaimText {
     ///
     /// # Errors
     ///
-    /// [`ValueError`]: `schemas` define no `decimal`, or it refuses `literal`.
-    pub fn number(schemas: &Schemas, literal: &str) -> Result<Self, ValueError> {
+    /// [`ValueError`]: `schemas` define no `decimal`, it refuses `literal`, or the catalog
+    /// that holds it breaks a rule of its format.
+    pub fn number(schemas: Schemas<'_>, literal: &str) -> Result<Self, ValueError> {
         Ok(Self::Number {
             value: value(schemas, DECIMAL, literal)?,
         })
@@ -104,8 +105,9 @@ impl ClaimText {
     ///
     /// # Errors
     ///
-    /// [`ValueError`]: `schemas` define no `date`, or it refuses `literal`.
-    pub fn date(schemas: &Schemas, literal: &str) -> Result<Self, ValueError> {
+    /// [`ValueError`]: `schemas` define no `date`, it refuses `literal`, or the catalog that
+    /// holds it breaks a rule of its format.
+    pub fn date(schemas: Schemas<'_>, literal: &str) -> Result<Self, ValueError> {
         Ok(Self::Date {
             value: value(schemas, DATE, literal)?,
         })
@@ -115,8 +117,9 @@ impl ClaimText {
     ///
     /// # Errors
     ///
-    /// [`ValueError`]: `schemas` define no `date_time`, or it refuses `literal`.
-    pub fn date_time(schemas: &Schemas, literal: &str) -> Result<Self, ValueError> {
+    /// [`ValueError`]: `schemas` define no `date_time`, it refuses `literal`, or the catalog
+    /// that holds it breaks a rule of its format.
+    pub fn date_time(schemas: Schemas<'_>, literal: &str) -> Result<Self, ValueError> {
         Ok(Self::DateTime {
             value: value(schemas, DATE_TIME, literal)?,
         })
@@ -124,8 +127,8 @@ impl ClaimText {
 }
 
 /// The value the schema `schema` of `schemas` reads from `literal`.
-fn value(schemas: &Schemas, schema: &str, literal: &str) -> Result<Value, ValueError> {
-    let read = schemas.schema(schema).ok_or_else(|| ValueError::Kind {
+fn value(schemas: Schemas<'_>, schema: &str, literal: &str) -> Result<Value, ValueError> {
+    let read = schemas.schema(schema)?.ok_or_else(|| ValueError::Kind {
         schema: schema.to_owned(),
     })?;
     Ok(read.value(literal)?)
@@ -144,6 +147,9 @@ pub enum ValueError {
     /// The schema refuses the literal.
     #[error(transparent)]
     Malformed(#[from] Malformed),
+    /// The catalog that holds the schema breaks a rule of its format.
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
 }
 
 /// A boolean's text.

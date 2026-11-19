@@ -1,7 +1,7 @@
 //! A credential's card from its display metadata: the display entry for the wallet's locales and
 //! the rows of its claims.
 
-use siros_syntax::Schemas;
+use siros_i18n::Schemas;
 
 use super::super::{ArrayIndex, Concrete};
 use super::{CardError, ClaimEntry, ClaimsFormat, Display};
@@ -171,8 +171,9 @@ impl Literal {
     /// # Errors
     ///
     /// [`ValueError::Kind`] for schemas without the literal's schema, [`ValueError::Malformed`]
-    /// for a literal the schema refuses.
-    pub(crate) fn read(&self, schemas: &Schemas) -> Result<ClaimText, ValueError> {
+    /// for a literal the schema refuses, and [`ValueError::Catalog`] for a schema its catalog
+    /// holds malformed.
+    pub(crate) fn read(&self, schemas: Schemas<'_>) -> Result<ClaimText, ValueError> {
         match self {
             Self::Number(text) => ClaimText::number(schemas, text),
             Self::Date(text) => ClaimText::date(schemas, text),

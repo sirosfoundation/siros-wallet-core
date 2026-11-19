@@ -17,7 +17,7 @@ use siros_openid4vp::rows::HttpsUrl;
 use siros_openid4vp::wallet_metadata::Placement;
 use siros_paso::metadata::UiKey;
 use siros_paso::outcome::Outcome;
-use siros_paso::value::{Kinds, SCHEMAS};
+use siros_paso::value::{KindSchemas, SCHEMAS};
 use siros_syntax::{Entry, ISO, Keyed, Schemas};
 use siros_ts12::{
     ComposeError, DataUrl, DateForm, Expected, FetchedDocument, Integrity, PayloadRefusal,
@@ -129,8 +129,8 @@ fn parsed(kind: Ts12Type, payload: &str) -> Result<Ts12Payload, PayloadRefusal> 
         .source(ISO)
         .and_then(|schemas| schemas.source(SCHEMAS))
         .expect("the schemas");
-    let kinds = Kinds::of(&schemas).expect("siros-paso's kinds");
-    Ts12Payload::parse(kind, &Node::parse(payload).expect("JSON"), kinds)
+    let kinds = KindSchemas::of((&schemas).into()).expect("siros-paso's kinds");
+    Ts12Payload::parse(kind, &Node::parse(payload).expect("JSON"), kinds.kinds())
 }
 
 /// A payment payload with `amount`'s text and `more` members.

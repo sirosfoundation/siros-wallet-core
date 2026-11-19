@@ -418,7 +418,7 @@ pub trait Statements: Format {
         &self,
         credential: &Credential<'_>,
         env: &Env,
-        schemas: &siros_syntax::Schemas,
+        schemas: siros_i18n::Schemas<'_>,
     ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault>;
 }
 

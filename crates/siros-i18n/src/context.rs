@@ -7,7 +7,8 @@ use siros_syntax::source::{Section, Setting};
 
 use crate::args::Args;
 use crate::catalog::{
-    self, Catalog, CatalogError, Entry, FormatTable, Functions, Header, Part, Window,
+    self, Catalog, CatalogError, Entry, FormatTable, Functions, Header, IDENTITY, Part,
+    SchemaTable, Window,
 };
 use crate::compile::{self, Compiled};
 #[cfg(feature = "check")]
@@ -24,6 +25,7 @@ use crate::message::Message;
 use crate::messages::{Messages, Prefix};
 use crate::mf2;
 use crate::resource;
+use crate::schemas::{Kinds, Schemas};
 use crate::text::Text;
 
 /// How a context isolates a placeholder's text from the text around it.
@@ -86,7 +88,7 @@ impl Builder {
     /// write.
     #[must_use]
     pub fn schemas(mut self, schemas: siros_syntax::Schemas) -> Self {
-        self.formatters.schemas = schemas;
+        self.formatters.schemas = Kinds::Loaded(schemas);
         self
     }
 
@@ -96,7 +98,7 @@ impl Builder {
         Context {
             locale: None,
             bidi: self.bidi,
-            formatters: Shared::Owned(self.formatters),
+            formatters: Shared::Owned(Box::new(self.formatters)),
             messages: Messages::default(),
             below: Below::None,
             #[cfg(feature = "check")]
@@ -108,7 +110,7 @@ impl Builder {
 /// A context's formatters: its own, or those of the context it lies over.
 #[derive(Debug, Clone)]
 enum Shared<'a> {
-    Owned(Formatters<'a>),
+    Owned(Box<Formatters<'a>>),
     Borrowed(&'a Formatters<'a>),
 }
 
@@ -147,10 +149,21 @@ impl<'a> Layering<'a> {
     ///
     /// # Errors
     ///
-    /// The [`CatalogError`] of the first rule the layer's header or head breaks, and
-    /// [`CatalogError::Layer`] for a layer compiled over another base.
+    /// The [`CatalogError`] of the first rule the layer's header or head breaks,
+    /// [`CatalogError::Layer`] for a layer compiled over another base or over a base no catalog
+    /// holds, and [`CatalogError::Repeated`] for an id the base or an earlier layer words.
     pub fn layer(mut self, window: Window<'a>) -> Result<Self, CatalogError> {
         let catalog = Context::layer(window, self.base.locale.as_ref(), &self.base.formatters)?;
+        for id in catalog.ids() {
+            let id = std::str::from_utf8(id).map_err(|_| CatalogError::Undecoded {
+                part: Part::Message,
+                rule: Undecoded::Text,
+            })?;
+            let earlier = self.layers.iter().any(|layer| layer.message(id).is_some());
+            if earlier || self.base.find(id)?.is_some() {
+                return Err(CatalogError::Repeated { id: id.to_owned() });
+            }
+        }
         self.layers.push(catalog);
         Ok(self)
     }
@@ -247,8 +260,9 @@ impl<'a> Context<'a> {
     }
 
     /// The context a base catalog holds, over `functions`, the formatters the wallet's builder
-    /// gave in its order: the locale, the bidi strategy, each formatter's state and the schemas
-    /// read from the catalog's head, the rest read as resolutions need it.
+    /// gave in its order: the locale, the bidi strategy and each formatter's state read from
+    /// the catalog's head, and the indexes of its tables read whole; each message, held text,
+    /// format and schema read as resolutions and readers of values need it.
     ///
     /// # Errors
     ///
@@ -261,13 +275,12 @@ impl<'a> Context<'a> {
             return Err(CatalogError::Kind { expected: "base" });
         };
         let given = functions.into_vec();
-        let (locale, bidi, coded, schemas) = catalog::decoded(head, Part::Head, |input| {
+        let (locale, bidi, coded, identity) = catalog::decoded(head, Part::Head, |input| {
             let locale = input.option(Reader::boxed)?;
             let bidi = Bidi::of(input.byte()?).ok_or(Undecoded::Value)?;
             let states =
                 input.list(|input| Ok((input.list(Reader::boxed)?, input.bytes()?.to_vec())))?;
-            let schemas = siros_syntax::Schemas::decode(input)?;
-            Ok((locale, bidi, states, schemas))
+            Ok((locale, bidi, states, identity(input)?))
         })?;
         let locale = locale
             .map(|tag| LocaleTag::parse(&tag).map_err(|_| CatalogError::Locale))
@@ -293,14 +306,15 @@ impl<'a> Context<'a> {
                 })?;
             restored.push(coded);
         }
-        let formats = Formats::Compiled(FormatTable::new(base, &header));
-        let formatters = Formatters::new(restored, schemas, formats);
+        let formats = Formats::Compiled(FormatTable::new(base, &header)?);
+        let schemas = Kinds::Compiled(SchemaTable::new(base, &header)?);
+        let formatters = Formatters::restored(restored, schemas, formats, identity);
         Ok(Self {
             locale,
             bidi,
-            formatters: Shared::Owned(formatters),
+            formatters: Shared::Owned(Box::new(formatters)),
             messages: Messages::default(),
-            below: Below::Catalog(Catalog::new(base, &header)),
+            below: Below::Catalog(Catalog::new(base, &header)?),
             #[cfg(feature = "check")]
             worded: Vec::new(),
         })
@@ -311,7 +325,8 @@ impl<'a> Context<'a> {
     /// # Errors
     ///
     /// [`CatalogError::Kind`] for a base catalog, [`CatalogError::Layer`] for a layer compiled
-    /// over another base, and the rule its header or head breaks.
+    /// over another base or over formatters no base catalog gave, and the rule its header or
+    /// head breaks.
     fn layer(
         window: Window<'a>,
         locale: Option<&LocaleTag>,
@@ -322,17 +337,16 @@ impl<'a> Context<'a> {
         let Some((&catalog::LAYER, head)) = head.split_first() else {
             return Err(CatalogError::Kind { expected: "layer" });
         };
-        let (tag, coded, formats) = catalog::decoded(head, Part::Head, |input| {
-            Ok((input.option(Reader::boxed)?, input.usize()?, input.usize()?))
+        let (tag, over) = catalog::decoded(head, Part::Head, |input| {
+            Ok((input.option(Reader::boxed)?, identity(input)?))
         })?;
         let same = tag.as_deref() == locale.map(LocaleTag::as_str)
-            && coded == formatters.coded().len()
-            && formats == formatters.count()
+            && formatters.identity() == Some(&over)
             && !header.formats();
         if !same {
             return Err(CatalogError::Layer);
         }
-        Ok(Catalog::new(window, &header))
+        Catalog::new(window, &header)
     }
 
     /// The context with the resource `source` loaded whole: its `@locale`, which the first
@@ -455,6 +469,8 @@ impl<'a> Context<'a> {
         if name == "tables" || name.starts_with("schemas.") {
             return formatters
                 .schemas
+                .loaded()
+                .ok_or_else(configured)?
                 .section(name, settings)
                 .map_err(|error| LoadError::Format {
                     section: name.to_owned(),
@@ -519,13 +535,13 @@ impl<'a> Context<'a> {
             Below::None => return Ok(None),
             Below::Catalog(catalog) => {
                 return Ok(catalog
-                    .message(id)?
+                    .message(id)
                     .map(|entry| Found::Catalog(catalog, entry)));
             }
             Below::Over { base, layers } => (layers, base),
         };
         for layer in layers {
-            if let Some(entry) = layer.message(id)? {
+            if let Some(entry) = layer.message(id) {
                 return Ok(Some(Found::Catalog(layer, entry)));
             }
         }
@@ -545,11 +561,12 @@ impl<'a> Context<'a> {
     }
 
     /// The kinds of values the context formats: its builder's schemas and those its modules
-    /// define. A crate that makes a [`Value`](siros_syntax::Value) to resolve reads it with
-    /// these, so its formats take what the schema read.
+    /// define, or those of the base catalog it opened. A crate that makes a
+    /// [`Value`](siros_syntax::Value) to resolve reads it with these, so its formats take what
+    /// the schema read.
     #[must_use]
-    pub fn schemas(&self) -> &siros_syntax::Schemas {
-        &self.formatters.schemas
+    pub fn schemas(&self) -> Schemas<'_> {
+        self.formatters.schemas.handle()
     }
 
     /// The message's id worded by the context's modules, over the arguments the wording names,
@@ -609,7 +626,7 @@ impl<'a> Context<'a> {
     pub(crate) fn compiling(&self) -> Option<(&Formatters<'a>, bool)> {
         match (&self.formatters, &self.below) {
             (Shared::Owned(formatters), Below::None) => {
-                formatters.formats().map(|_| (formatters, false))
+                formatters.formats().map(|_| (&**formatters, false))
             }
             (Shared::Borrowed(formatters), Below::Over { base, layers })
                 if layers.is_empty() && matches!(base.below, Below::None) =>
@@ -705,4 +722,17 @@ impl<'a> Context<'a> {
         }
         Ok(())
     }
+}
+
+/// A base catalog's identity, as a head holds it.
+///
+/// # Errors
+///
+/// [`Undecoded::End`] for fewer bytes than an identity holds.
+fn identity(input: &mut Reader<'_>) -> Result<[u8; IDENTITY], Undecoded> {
+    input
+        .raw(IDENTITY)?
+        .first_chunk()
+        .copied()
+        .ok_or(Undecoded::End)
 }

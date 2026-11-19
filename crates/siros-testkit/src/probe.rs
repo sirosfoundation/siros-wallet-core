@@ -789,7 +789,7 @@ impl siros_openid4vp::plugins::Statements for ProbeFormat {
         &self,
         credential: &Credential<'_>,
         _env: &Env,
-        _schemas: &siros_syntax::Schemas,
+        _schemas: siros_i18n::Schemas<'_>,
     ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
         Ok(vec![Box::new(DoubleText::written(credential.id.as_str()))])
     }

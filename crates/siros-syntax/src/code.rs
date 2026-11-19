@@ -42,6 +42,10 @@ pub enum Undecoded {
     #[error("a reference names a part that does not come before it")]
     #[explain(id = "undecoded.order")]
     Order,
+    /// An expression that nests deeper than its bound.
+    #[error("an expression nests past its bound")]
+    #[explain(id = "undecoded.depth")]
+    Depth,
     /// A value outside what its type holds: a slot or a count past its bound, an empty name.
     #[error("a value is outside what its type holds")]
     #[explain(id = "undecoded.value")]
@@ -55,6 +59,9 @@ pub struct Reader<'b> {
 }
 
 impl<'b> Reader<'b> {
+    /// The most items [`Reader::list`] takes room for before they decode.
+    pub const ROOM: usize = 32;
+
     /// The reader of `bytes`, from their start.
     #[must_use]
     pub const fn new(bytes: &'b [u8]) -> Self {
@@ -224,7 +231,8 @@ impl<'b> Reader<'b> {
         self.str().map(Box::from)
     }
 
-    /// A list, each item read by `item`.
+    /// A list, each item read by `item`. The list grows as its items decode: room for at most
+    /// [`Reader::ROOM`] items is taken before the first, whatever the count says.
     ///
     /// # Errors
     ///
@@ -234,7 +242,7 @@ impl<'b> Reader<'b> {
         mut item: impl FnMut(&mut Self) -> Result<T, Undecoded>,
     ) -> Result<Vec<T>, Undecoded> {
         let count = self.count()?;
-        let mut items = Vec::with_capacity(count);
+        let mut items = Vec::with_capacity(count.min(Self::ROOM));
         for _ in 0..count {
             items.push(item(self)?);
         }
@@ -359,7 +367,7 @@ impl Writer {
     }
 
     /// An option, its value written by `value`.
-    pub fn option<T>(&mut self, option: Option<&T>, value: impl FnOnce(&mut Self, &T)) {
+    pub fn option<T: ?Sized>(&mut self, option: Option<&T>, value: impl FnOnce(&mut Self, &T)) {
         match option {
             None => self.bool(false),
             Some(held) => {

@@ -50,7 +50,7 @@ pub fn statements(
     wallet: &Wallet<'_>,
     formats: &[&dyn crate::plugins::Statements],
     env: &Env,
-    schemas: &siros_syntax::Schemas,
+    schemas: siros_i18n::Schemas<'_>,
 ) -> Result<Vec<Box<dyn siros_i18n::Message>>, Fault> {
     let mut statements: Vec<Box<dyn siros_i18n::Message>> = Vec::new();
     for credential in wallet.credentials() {

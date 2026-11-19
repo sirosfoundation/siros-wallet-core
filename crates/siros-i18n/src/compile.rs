@@ -47,6 +47,21 @@ enum Body {
     Select(Box<Select>),
 }
 
+impl Body {
+    /// Its patterns: the pattern, or each variant's and the fallback.
+    fn patterns(&self) -> Vec<&Pattern> {
+        match self {
+            Self::Pattern(pattern) => vec![pattern],
+            Self::Select(select) => select
+                .variants
+                .iter()
+                .map(|variant| &variant.pattern)
+                .chain([&select.fallback])
+                .collect(),
+        }
+    }
+}
+
 /// `.match`: its selectors, its variants with a literal key, and the pattern of the variant
 /// whose keys are all `*`.
 #[derive(Debug, Clone)]
@@ -886,8 +901,10 @@ impl Compiled {
     /// # Errors
     ///
     /// The [`Undecoded`] rule the bytes break: [`Undecoded::Value`] for a variable read twice or
-    /// that no call declares, a selector of a variable no call declares and a variant with
-    /// another count of keys than selectors.
+    /// that no call declares, a selector of a variable no call declares, a variant with
+    /// another count of keys than selectors, and a declared variable an option names that the
+    /// variables read lack; [`Undecoded::Order`] for a variable read before one its chain's
+    /// options name.
     pub(crate) fn decode_rest(
         input: &mut Reader<'_>,
         decoding: &Decoding<'_>,
@@ -934,13 +951,55 @@ impl Compiled {
             }
             tag => return Err(Undecoded::Tag { tag }),
         };
-        Ok(Self {
+        let message = Self {
             direction,
             declared,
             read,
             arguments,
             body,
-        })
+        };
+        message.reads_in_order()?;
+        Ok(message)
+    }
+
+    /// Checks the variables read as the compile gives them: each declared variable an option of
+    /// a call of the message names, each after those the options of its own chain name.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Value`] for a variable an option names that `read` lacks, and
+    /// [`Undecoded::Order`] for a variable before one its chain's options name.
+    fn reads_in_order(&self) -> Result<(), Undecoded> {
+        let declared = &self.declared;
+        let position = |name: &str| self.read.iter().position(|held| **held == *name);
+        let calls = declared.links().map(|(_, link)| &link.call);
+        let placed = self.body.patterns().into_iter().flatten().filter_map(|part| match part {
+            Part::Placeholder(Site::Call(link)) => Some(&link.call),
+            Part::Placeholder(Site::Literal(_) | Site::Variable(_))
+            | Part::Text(_)
+            | Part::Open(_)
+            | Part::Close(_) => None,
+        });
+        let mut named = calls
+            .chain(placed)
+            .flat_map(Call::variables)
+            .filter(|name| declared.call(name).is_some());
+        if named.any(|name| position(name).is_none()) {
+            return Err(Undecoded::Value);
+        }
+        for (at, name) in self.read.iter().enumerate() {
+            let link = declared.call(name).ok_or(Undecoded::Value)?;
+            let chain = declared.chain(link);
+            let before = chain
+                .calls()
+                .flat_map(Call::variables)
+                .filter(|name| declared.call(name).is_some())
+                .all(|name| position(name).is_some_and(|read| read < at));
+            if !before {
+                return Err(Undecoded::Order);
+            }
+        }
+        Ok(())
     }
 
     /// Whether it names no argument: its text is the same for every message of its id.

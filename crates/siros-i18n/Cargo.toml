@@ -15,7 +15,7 @@ default = ["derive"]
 derive = ["dep:siros-i18n-derive"]
 # The wallet's side: `Builder::formatter` and the `Load` half of a formatter, the sections that
 # configure a context (tables, schemas, formats, formatter settings), and `Context::compile`.
-write = ["siros-syntax/write"]
+write = ["siros-syntax/write", "dep:sha2"]
 # Test builds only: `Context::check`, every derived statement's row, and the NFC rule over the
 # wordings.
 check = ["siros-explain/check", "dep:inventory", "dep:icu_normalizer"]
@@ -28,6 +28,8 @@ rustc-hash = { workspace = true }
 # A context clones its formatters as trait objects.
 dyn-clone = { workspace = true }
 siros-syntax = { workspace = true }
+# The writer's digest of a base catalog, which binds each layer to its base.
+sha2 = { workspace = true, optional = true }
 inventory = { workspace = true, optional = true }
 icu_normalizer = { workspace = true, optional = true }
 

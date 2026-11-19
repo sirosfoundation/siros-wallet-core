@@ -8,7 +8,9 @@ use siros_i18n::{FormatRule, Load, Setting};
 #[cfg(feature = "write")]
 use siros_syntax::code::Writer;
 use siros_syntax::code::{Reader, Undecoded};
-use siros_syntax::{Conditions, Digits, Fields, Number, Schemas};
+#[cfg(feature = "write")]
+use siros_syntax::Schemas;
+use siros_syntax::{Conditions, Digits, Fields, Number};
 
 use crate::digit::Numerals;
 use crate::number::decimal::Fixed;
@@ -21,9 +23,13 @@ const CATEGORIES: [&str; 5] = ["zero", "one", "two", "few", "many"];
 /// written: `i` its integer digits, `v` and `w` the count of its fraction digits, with and
 /// without trailing zeros, `f` and `t` those digits, and `e` its exponent, which is 0.
 #[cfg(feature = "write")]
-const OPERANDS: [&str; 6] = ["i", "v", "w", "f", "t", "e"];
+const OPERANDS: [&str; OPERAND_COUNT] = ["i", "v", "w", "f", "t", "e"];
+
+/// The count of operands a plural rule reads.
+const OPERAND_COUNT: usize = 6;
 
 /// What the plural rules name beside the operands: no schema and no table.
+#[cfg(feature = "write")]
 static NONE: Schemas = Schemas::new();
 
 /// A `[number]` section.
@@ -272,11 +278,14 @@ fn category<'a>(rules: &'a Conditions, plain: &str) -> Result<&'a str, Refusal> 
     for operand in operands {
         fields.push(Some(operand.ok_or(Refusal::Operand)?));
     }
-    Ok(rules.first(&NONE, &fields).unwrap_or("other"))
+    Ok(rules.first(&fields).unwrap_or("other"))
 }
 
-/// Whether each of `rules` names a category other than `other`, once.
+/// Whether `rules` read the operands, and each names a category other than `other`, once.
 fn categorized(rules: &Conditions) -> bool {
+    if rules.known() != OPERAND_COUNT {
+        return false;
+    }
     let mut seen = [false; CATEGORIES.len()];
     for name in rules.names() {
         let at = CATEGORIES.iter().position(|category| *category == name);

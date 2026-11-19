@@ -135,6 +135,7 @@ impl Table {
         })?;
         let first = input.option(Reader::i64)?;
         let size = u32::try_from(text.len()).map_err(|_| Undecoded::Value)?;
+        Self::tiled(&text, &entries, size)?;
         let mut last: Option<&str> = None;
         for (at, entry) in entries.iter().enumerate() {
             let apart = entry.key < entry.space
@@ -165,6 +166,34 @@ impl Table {
         })
     }
 
+    /// Refuses entries that do not tile `text`, of `size` bytes, line by line as [`Table::of`]
+    /// reads it: by where their keys start, the first at 0, each after the line before, the
+    /// last ending the text, a key without a space and no part across a line.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Value`] for no entry and for entries that do not tile the text.
+    fn tiled(text: &str, entries: &[Entry], size: u32) -> Result<(), Undecoded> {
+        let mut starts: Vec<(u32, u32, u32)> = entries
+            .iter()
+            .map(|entry| (entry.key, entry.space, entry.end))
+            .collect();
+        starts.sort_unstable();
+        let mut next = 0;
+        for (key, space, end) in &starts {
+            let line = Self::part(text, *key, *end);
+            let held = Self::part(text, *key, *space);
+            if *key != next || held.contains(' ') || line.contains('\n') {
+                return Err(Undecoded::Value);
+            }
+            next = end.checked_add(1).ok_or(Undecoded::Value)?;
+        }
+        if starts.is_empty() || next != size + 1 {
+            return Err(Undecoded::Value);
+        }
+        Ok(())
+    }
+
     /// The one key that writes `key`'s text in either case of its ASCII letters; `None` for no
     /// such key and for two.
     pub(crate) fn key_folded(&self, key: &Field<'_>) -> Option<&str> {
@@ -180,9 +209,10 @@ impl Table {
     }
 }
 
-/// The tables of a set of schemas, each under its name, in the order their sources define them.
+/// Tables, each under its number, ascending: those of a set of schemas, numbered in the order
+/// their sources define them, or those a schema, rules or conditions read.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Tables(Vec<(Box<str>, Table)>);
+pub(crate) struct Tables(Vec<(u16, Table)>);
 
 impl Tables {
     /// No table.
@@ -190,39 +220,66 @@ impl Tables {
         Self(Vec::new())
     }
 
-    /// Defines the table `name` of `text`'s lines; `false` for a text that is no table and a name
-    /// a table has.
-    pub(crate) fn define(&mut self, name: &str, text: String) -> bool {
-        match Table::of(text) {
-            Some(table) if self.at(name).is_none() => {
-                self.0.push((name.into(), table));
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// The number of the table `name`.
-    pub(crate) fn at(&self, name: &str) -> Option<u16> {
-        let at = self.0.iter().position(|(table, _)| **table == *name)?;
-        u16::try_from(at).ok()
+    /// Adds the table of `text`'s lines after the others, under the number after the last;
+    /// `None` for a text that is no table and for more tables than a `u16` numbers.
+    pub(crate) fn define(&mut self, text: String) -> Option<u16> {
+        let table = Table::of(text)?;
+        let at = u16::try_from(self.0.len()).ok()?;
+        self.0.push((at, table));
+        Some(at)
     }
 
     /// The table of the number `at`.
     pub(crate) fn get(&self, at: u16) -> Option<&Table> {
-        self.0.get(usize::from(at)).map(|(_, table)| table)
+        let found = self.0.binary_search_by_key(&at, |(number, _)| *number).ok()?;
+        self.0.get(found).map(|(_, table)| table)
     }
 
-    /// The count of tables.
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
+    /// Whether it holds a table of the number `at`.
+    pub(crate) fn holds(&self, at: u16) -> bool {
+        self.get(at).is_some()
     }
 
-    /// Writes each table under its name, in order.
+    /// The tables of the numbers `read` gives, each once.
+    pub(crate) fn of(&self, read: impl IntoIterator<Item = u16>) -> Self {
+        let mut numbers: Vec<u16> = read.into_iter().collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        Self(
+            numbers
+                .into_iter()
+                .filter_map(|at| Some((at, self.get(at)?.clone())))
+                .collect(),
+        )
+    }
+
+    /// The numbers, ascending.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = u16> + '_ {
+        self.0.iter().map(|(number, _)| *number)
+    }
+
+    /// Refuses tables other than those of the numbers `read` gives.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Value`] for a table no number names; a number of no table the readers of
+    /// the expressions refused before.
+    pub(crate) fn exactly(&self, read: impl IntoIterator<Item = u16>) -> Result<(), Undecoded> {
+        let mut numbers: Vec<u16> = read.into_iter().collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        if self.numbers().eq(numbers) {
+            Ok(())
+        } else {
+            Err(Undecoded::Value)
+        }
+    }
+
+    /// Writes each table under its number, ascending.
     #[cfg(feature = "write")]
     pub(crate) fn encode(&self, out: &mut Writer) {
-        out.list(&self.0, |out, (name, table)| {
-            out.str(name);
+        out.list(&self.0, |out, (number, table)| {
+            out.u16(*number);
             table.encode(out);
         });
     }
@@ -231,22 +288,16 @@ impl Tables {
     ///
     /// # Errors
     ///
-    /// As [`Table::decode`], and [`Undecoded::Value`] for a name given twice, an empty name, and
-    /// more tables than a `u16` numbers.
+    /// As [`Table::decode`], and [`Undecoded::Order`] for numbers that do not ascend.
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
-        let mut tables = Self::new();
-        let count = input.count()?;
-        if count > usize::from(u16::MAX) {
-            return Err(Undecoded::Value);
+        let tables: Vec<(u16, Table)> =
+            input.list(|input| Ok((input.u16()?, Table::decode(input)?)))?;
+        let ascending = tables
+            .windows(2)
+            .all(|pair| matches!(pair, [(a, _), (b, _)] if a < b));
+        if !ascending {
+            return Err(Undecoded::Order);
         }
-        for _ in 0..count {
-            let name = input.str()?;
-            let table = Table::decode(input)?;
-            if name.is_empty() || tables.at(name).is_some() {
-                return Err(Undecoded::Value);
-            }
-            tables.0.push((name.into(), table));
-        }
-        Ok(tables)
+        Ok(Self(tables))
     }
 }
