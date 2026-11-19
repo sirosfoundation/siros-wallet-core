@@ -167,10 +167,10 @@ fn answer<H: CoreHost>(
     let env = en();
     let matcher = common::context(&env);
     let accepted = Accepted::new(request, registry).expect("accepted");
-    let matched = Match::run(&accepted, &wallet, &env, &matcher).expect("match");
+    let matched = Match::run(&accepted, &wallet, &env, matcher).expect("match");
     let consent = Consent::of(&matched).expect("the wallet meets the request");
     let sets = offer(&matched, &consent, Choice::First);
-    let views = Views::of(&matched, &env, &matcher).expect("views");
+    let views = Views::of(&matched, &env, matcher).expect("views");
     let shown = display(&sets, &views, &[]).expect("display");
     let ids: Vec<&str> = shown.sets()[0]
         .iter()

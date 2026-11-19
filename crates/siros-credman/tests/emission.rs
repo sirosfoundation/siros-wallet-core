@@ -234,11 +234,7 @@ fn the_matcher_emits_the_wallets_display() {
             let blob = registration(english(), bidi, &case, &env);
             let registration = opened(&blob);
             assert_eq!(registration.priority().items(), env.priority());
-            let matcher = case.emitted(
-                registration.context(),
-                notice,
-                &env,
-            );
+            let matcher = case.emitted(registration.context(), notice, &env);
             let wallet = case.emitted(&wallet_context, notice, &env);
             assert_eq!(matcher.emission, wallet.emission, "{}", case.parameters);
             let emission = matcher.emission.expect("every choice emits");
@@ -279,11 +275,7 @@ fn a_choice_that_does_not_emit_fails_the_emission() {
     let env = env();
     let blob = registration(without_none, Bidi::None, &optional, &env);
     let registration = opened(&blob);
-    let emitting = optional.emitted(
-        registration.context(),
-        notice,
-        &env,
-    );
+    let emitting = optional.emitted(registration.context(), notice, &env);
     assert!(
         emitting
             .ids

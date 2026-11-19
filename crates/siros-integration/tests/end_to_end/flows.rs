@@ -182,15 +182,7 @@ fn built<T>(
     host: &HaipHost,
     read: impl FnOnce(&Built<'_>) -> T,
 ) -> Result<T, Outcome> {
-    built_by(
-        authenticated,
-        held,
-        registry,
-        published,
-        host,
-        own(),
-        read,
-    )
+    built_by(authenticated, held, registry, published, host, own(), read)
 }
 
 /// What `read` takes from phase 2's outcome of phase 1's first selection in `context`, phase 2's

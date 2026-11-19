@@ -7,11 +7,13 @@ use siros_syntax::code::{Reader, Undecoded};
 use siros_syntax::source::{Section, Setting};
 
 use crate::args::Args;
-use crate::catalog::{self, Catalog, CatalogError, Entry, FormatTable, Functions, Header, Part, Window};
-#[cfg(any(feature = "load", feature = "write"))]
-use crate::compile::Compiled;
+use crate::catalog::{
+    self, Catalog, CatalogError, Entry, FormatTable, Functions, Header, Part, Window,
+};
 #[cfg(feature = "load")]
 use crate::compile;
+#[cfg(any(feature = "load", feature = "write"))]
+use crate::compile::Compiled;
 #[cfg(feature = "check")]
 use crate::error::CheckError;
 use crate::error::ResolveError;
@@ -501,9 +503,9 @@ impl<'a> Context<'a> {
     /// The wallet's completeness test: every error and statement the binary links has a wording
     /// that names only its arguments, in its `.input` declarations and in each variable no
     /// declaration binds; and every wording and format writes its variable names, identifiers,
-    /// variant keys and literals in NFC, which MF2 compares them in. It reads the rows the derives register
-    /// under `check` (siros-explain's for errors, this crate's for statements), and the wordings
-    /// the context's modules loaded: a catalog's were checked where they loaded.
+    /// variant keys and literals in NFC, which MF2 compares them in. It reads the rows the derives
+    /// register under `check` (siros-explain's for errors, this crate's for statements), and the
+    /// wordings the context's modules loaded: a catalog's were checked where they loaded.
     ///
     /// # Errors
     ///

@@ -301,9 +301,8 @@ pub fn case(case: &Case, tally: &mut Tally) {
     }
     assert_eq!(bound.attested.pairs(), attested.as_slice(), "P-attested");
     let meta = given(&entry, &types).expect("the metadata that rendered");
-    let matcher = context;
     let answered = Answer {
-        context: &matcher,
+        context,
         request: &request,
         request_object: request.request_object().expect("signed"),
         card: &card,

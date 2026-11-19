@@ -2,7 +2,7 @@
 //! text plain. The display's texts are those the matcher's context resolved, the wallet's code
 //! path; the context resolves the empty choice's title. Every entry is laid out before the first
 //! is added, and a choice that does not emit fails the emission: its cause is a defect of the
-//! wallet's wording or of a converter.
+//! wallet's wording.
 
 use siros_explain::Explain;
 use siros_i18n::{Context, ResolveError, Text};

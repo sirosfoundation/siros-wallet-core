@@ -78,12 +78,11 @@ impl<const N: usize> Out<N> {
 }
 
 impl Context<'_> {
-    /// The catalog of the context's wording, for [`Context::open`] (feature `write`): of a
-    /// context its modules loaded, its formatters' states, its schemas, its formats and its
-    /// messages. It holds the text of each message that names no argument, and of each message of `held`
-    /// its own modules word, under its id and arguments; a message that fails to resolve holds
-    /// none, and resolves as the context would where it opens. Equal contexts and messages give
-    /// equal bytes.
+    /// The catalog of the context's wording, for [`Context::open`] (feature `write`): of a context
+    /// its modules loaded, its formatters' states, its schemas, its formats and its messages. It
+    /// holds the text of each message that names no argument, and of each message of `held` its own
+    /// modules word, under its id and arguments; a message that fails to resolve holds none, and
+    /// resolves as the context would where it opens. Equal contexts and messages give equal bytes.
     ///
     /// # Errors
     ///

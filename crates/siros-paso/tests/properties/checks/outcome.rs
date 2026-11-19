@@ -60,9 +60,7 @@ pub(super) fn outcome(
         .get(typed_by)
         .and_then(Value::as_str)
     {
-        Some("mini_markdown" | "template:mini_markdown") => {
-            unmarked(text)
-        }
+        Some("mini_markdown" | "template:mini_markdown") => unmarked(text),
         _ => text.to_owned(),
     };
     let claim_count = meta["claims"].as_array().map_or(0, Vec::len);

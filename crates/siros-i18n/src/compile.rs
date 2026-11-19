@@ -18,9 +18,9 @@ use siros_syntax::code::Writer as Bytes;
 use siros_syntax::code::{Reader, Undecoded};
 
 use crate::args::Args;
-use crate::chain::{Declared, Site};
 #[cfg(feature = "load")]
 use crate::chain::{self, Call, Link, Operand, Opt, Refused, Root, Value, fault};
+use crate::chain::{Declared, Site};
 use crate::code::Decoding;
 use crate::context::Bidi;
 use crate::error::ResolveError;
@@ -29,9 +29,9 @@ use crate::error::{Fault, Refusal};
 use crate::format::{Formatters, Function};
 #[cfg(feature = "load")]
 use crate::formats::Frame;
-use crate::formatter::{Direction, Selection};
 #[cfg(feature = "load")]
 use crate::formatter::OptionValue;
+use crate::formatter::{Direction, Selection};
 #[cfg(feature = "load")]
 use crate::mf2::ast::{self, MarkupKind};
 #[cfg(feature = "load")]
@@ -73,7 +73,10 @@ struct Selector {
     variable: Box<str>,
     #[cfg_attr(
         not(feature = "load"),
-        expect(dead_code, reason = "a catalog decodes alike in every build; loading reads it")
+        expect(
+            dead_code,
+            reason = "a catalog decodes alike in every build; loading reads it"
+        )
     )]
     selecting: Function,
 }
@@ -120,7 +123,10 @@ type Pattern = Vec<Part>;
 #[derive(Debug, Clone)]
 #[cfg_attr(
     not(any(feature = "styled", feature = "write")),
-    expect(dead_code, reason = "markup styles nothing without `styled`, and `write` alone writes it")
+    expect(
+        dead_code,
+        reason = "markup styles nothing without `styled`, and `write` alone writes it"
+    )
 )]
 enum Part {
     Text(Box<str>),

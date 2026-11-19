@@ -756,7 +756,10 @@ pub(crate) struct FormatTable<'a> {
     formats: Records<4>,
     #[cfg_attr(
         not(feature = "load"),
-        expect(dead_code, reason = "a catalog decodes alike in every build; loading reads it")
+        expect(
+            dead_code,
+            reason = "a catalog decodes alike in every build; loading reads it"
+        )
     )]
     names: Records<3>,
     defaults: Records<3>,

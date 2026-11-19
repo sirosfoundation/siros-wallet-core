@@ -206,7 +206,10 @@ pub(crate) struct Format {
     /// The fields of the value it reads, those of the formats it applies included.
     #[cfg_attr(
         not(feature = "load"),
-        expect(dead_code, reason = "a catalog decodes alike in every build; loading reads it")
+        expect(
+            dead_code,
+            reason = "a catalog decodes alike in every build; loading reads it"
+        )
     )]
     needs: Vec<Box<str>>,
     /// Whether it reads each field of its schema, by slot.

@@ -157,8 +157,7 @@ pub fn check(dressed: &Dressed, k: usize, tally: &mut Tally) {
     // The same selection as the DC API request derived it: records of another request.
     let dc_api = dressed.received();
     let dc_api = fixtures::request_of(&dc_api).expect("the DC API request");
-    let Ok(foreign) = first_selection(&dc_api, &wallet, &registry, &dressed.env, own)
-    else {
+    let Ok(foreign) = first_selection(&dc_api, &wallet, &registry, &dressed.env, own) else {
         return;
     };
     let foreign: Vec<&str> = foreign.iter().map(String::as_str).collect();

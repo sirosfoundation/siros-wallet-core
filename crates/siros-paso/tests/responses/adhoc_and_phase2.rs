@@ -21,9 +21,7 @@ use siros_testkit::{Published, PublishedResource};
 
 use crate::paso_host::PasoHost;
 
-use crate::common::{
-    CARD_TYPE, Card, ExcludedBy, PAY, annex, en, parameters, png, sri,
-};
+use crate::common::{CARD_TYPE, Card, ExcludedBy, PAY, annex, en, parameters, png, sri};
 
 use super::{NOW, answer, card, digest_b64, payment, payment_meta, proof, registry};
 
@@ -49,7 +47,7 @@ pub(super) fn adhoc_case(
     let matcher = crate::common::context(&en());
     {
         let accepted = Accepted::new(&request, &registry).expect("accepted");
-        let matched = Match::run(&accepted, &wallet, &en(), &matcher).expect("match");
+        let matched = Match::run(&accepted, &wallet, &en(), matcher).expect("match");
         if let Some(excluded) = matched.excluded().first() {
             return Err(AdhocOutcome::Excluded(ExcludedBy::of(&excluded.exclude)));
         }
@@ -78,7 +76,7 @@ pub(super) fn adhoc_case(
             let profile_findings: Vec<&ProfileFinding> = vec![finding];
             let informed = registry.informed(&profile_findings).expect("informed");
             let accepted = Accepted::new(&request, &informed).expect("accepted");
-            let again = Match::run(&accepted, &wallet, &en(), &matcher).expect("match");
+            let again = Match::run(&accepted, &wallet, &en(), matcher).expect("match");
             let query = request.indexed_queries().next().expect("query").0;
             Err(AdhocOutcome::Fallback(
                 Box::new(data),
@@ -541,8 +539,8 @@ pub(super) fn phase_2_answers_only_the_request_and_records_the_matcher_displayed
     let env = en();
     let matcher = crate::common::context(&env);
     let accepted = Accepted::new(&shown_request, &registry).expect("accepted");
-    let matched = Match::run(&accepted, &wallet, &env, &matcher).expect("match");
-    let views = Views::of(&matched, &env, &matcher).expect("views");
+    let matched = Match::run(&accepted, &wallet, &env, matcher).expect("match");
+    let views = Views::of(&matched, &env, matcher).expect("views");
     let id = views
         .iter()
         .next()

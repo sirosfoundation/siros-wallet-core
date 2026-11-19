@@ -190,9 +190,9 @@ pub use siros_explain::{Arg, scope};
 pub use siros_i18n_derive::Message;
 pub use siros_syntax::code::Undecoded;
 pub use siros_syntax::{Field, Number, Schemas, Value};
-pub use text::{Text, TextWriter};
 #[cfg(feature = "styled")]
 pub use text::{Span, Style, Styles};
+pub use text::{Text, TextWriter};
 
 /// One row of [`check::rows`]: `#[derive(Message)]`'s expansion registers one per id. It expands
 /// to nothing in a build without `check`, so a deriving crate follows this crate's feature.

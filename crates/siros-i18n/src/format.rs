@@ -23,9 +23,9 @@ use crate::code::Decoding;
 #[cfg(feature = "write")]
 use crate::error::LoadError;
 use crate::error::Refusal;
-use crate::formats::{Format, Written};
 #[cfg(feature = "load")]
 use crate::formats::Frame;
+use crate::formats::{Format, Written};
 use crate::formatter::{Direction, Formatter, FunctionId, Operand, OptionValue, Selection};
 #[cfg(feature = "write")]
 use crate::formatter::{Load, Setting};
@@ -240,9 +240,9 @@ impl<'a> Formatters<'a> {
         }
     }
 
-    /// Loads `settings` into the formatter that reads `section`, and restores the formatter's
-    /// state from what the load gave; `Ok(None)` for a section no formatter reads, `Ok(Some(false))`
-    /// for one a formatter restored from a catalog reads.
+    /// Loads `settings` into the formatter that reads `section`, and restores the formatter's state
+    /// from what the load gave; `Ok(None)` for a section no formatter reads, `Ok(Some(false))` for
+    /// one a formatter restored from a catalog reads.
     ///
     /// # Errors
     ///

@@ -1,17 +1,19 @@
 //! Core §7.1 and §7.4.2, View §2-4 and the rulebooks on a payload: conformance, templates,
 //! images, the rulebooks' rules, the wallet's bound on items, and the locales.
 
+use siros_i18n::Bidi;
 use siros_openid4vp::media::MediaType;
 use siros_openid4vp::rows::HttpsUrl;
 use siros_paso::image::ImageFailure;
-use siros_paso::labels::LabelViolation;
+use siros_paso::labels::{Directional, LabelViolation};
 use siros_paso::outcome::{NotCompatible, Outcome};
 use siros_paso::render::ItemBound;
 use siros_paso::{Fetch, PasoProfile};
+use siros_testkit::render::{Language, loaded};
 
 use crate::common::{CUSTOM, PAY, data_png, en, env, plain, png, sri};
 
-use super::{claims, render, render_with, shown};
+use super::{claims, render, render_in, render_with, shown};
 
 #[test]
 pub(super) fn a_payload_that_does_not_conform_makes_the_entry_not_compatible() {
@@ -427,6 +429,47 @@ pub(super) fn each_rulebook_payload_rule_makes_the_entry_not_compatible() {
             &PasoProfile::default()
         ),
         Outcome::NotCompatible(NotCompatible::PaymentRequired { .. })
+    );
+}
+
+/// View §2: a formatted value holds no directional embedding, override or open isolate. The
+/// wallet's wording of a boolean opens an override.
+#[test]
+pub(super) fn a_formatted_value_with_a_directional_override_makes_the_entry_not_compatible() {
+    let overriding: Vec<String> = Language::English
+        .sources()
+        .iter()
+        .map(|source| source.replacen("\nyes = Yes\n", "\nyes = \u{202e}Yes\n", 1))
+        .collect();
+    assert_ne!(
+        overriding,
+        Language::English.sources().map(str::to_owned),
+        "the test app words a boolean's yes"
+    );
+    let context = loaded(Bidi::None, &overriding).expect("the wording loads");
+    let meta = claims(&format!(
+        r#"{{"path": ["flag"], "value_type": "boolean", "display": {}}}"#,
+        shown("Flag")
+    ));
+    let payload = r#"{"transaction_id": "t", "flag": true}"#;
+    let profile = PasoProfile::default();
+    assert!(
+        render_in(
+            CUSTOM,
+            &meta,
+            payload,
+            &en(),
+            crate::common::context(&en()),
+            &profile
+        )
+        .is_ok()
+    );
+    decided!(
+        render_in(CUSTOM, &meta, payload, &en(), &context, &profile),
+        Outcome::NotCompatible(NotCompatible::FormattedDirectional {
+            violation: Directional::Embedding('\u{202e}'),
+            ..
+        })
     );
 }
 

@@ -15,9 +15,9 @@ use siros_syntax::code::{Reader, Undecoded};
 
 use crate::catalog::CatalogError;
 use crate::code::Decoding;
-use crate::error::{Refusal, ResolveError};
 #[cfg(feature = "load")]
 use crate::error::Fault;
+use crate::error::{Refusal, ResolveError};
 use crate::format::{Function, STRING};
 use crate::formatter::Direction;
 #[cfg(feature = "load")]

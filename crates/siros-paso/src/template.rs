@@ -1,9 +1,9 @@
 //! View §3 `template:`: placeholders `{n}` naming the claim at index `n` of the metadata's
 //! `claims`, each `null` of the referenced path resolved to the referencing instance's index. A
-//! template label shows each referenced value as its statement shows it alone. A template value of an inner text kind joins its text and each referenced
-//! value of a typed kind, shown as its statement shows it alone (step 3); an inner kind that
-//! parses its text reads the interpolation as written, as its value type takes precedence over
-//! theirs.
+//! template label shows each referenced value as its statement shows it alone. A template value
+//! of an inner text kind joins its text and each referenced value of a typed kind, shown as its
+//! statement shows it alone (step 3); an inner kind that parses its text reads the interpolation
+//! as written, as its value type takes precedence over theirs.
 
 use siros_openid4vp::claims::{Concrete, ConcretePath, Step};
 use siros_openid4vp::json::Node;
@@ -11,10 +11,10 @@ use siros_openid4vp::text::DisplayText;
 
 use crate::conform::{ClaimIndex, Conformed, NullIndices, Read, written};
 use crate::markdown::plain;
-use crate::value::{BadValue, Breach, FormattedKind, Kinds, Parsed, ValueKind, Written, formatted};
 use crate::metadata::{ClaimMeta, RESERVED, ValueType, kind_name};
 use crate::outcome::NotCompatible;
 use crate::path::{at, substitute};
+use crate::value::{BadValue, Breach, FormattedKind, Kinds, Parsed, ValueKind, Written, formatted};
 
 /// A piece of a template: text as written, or a placeholder `\{[0-9]+\}`. A template's pieces,
 /// in order, write it exactly.
@@ -287,12 +287,13 @@ impl Template<'_> {
         nulls: &NullIndices,
     ) -> Result<Valued, NotCompatible> {
         let interpolated = self.interpolate(reads, nulls)?;
-        let read = formatted(kind, Written::Text(&interpolated.written), reads.kinds).map_err(
-            |bad| NotCompatible::Value {
-                value_type: kind_name(ValueKind::Formatted(kind)),
-                bad,
-            },
-        )?;
+        let read =
+            formatted(kind, Written::Text(&interpolated.written), reads.kinds).map_err(|bad| {
+                NotCompatible::Value {
+                    value_type: kind_name(ValueKind::Formatted(kind)),
+                    bad,
+                }
+            })?;
         if !matches!(kind, FormattedKind::Text | FormattedKind::MiniMarkdown) {
             return Ok(Valued::Alone(read));
         }

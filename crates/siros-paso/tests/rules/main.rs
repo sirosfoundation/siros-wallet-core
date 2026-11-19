@@ -7,6 +7,7 @@
 mod common;
 
 use common::{CUSTOM, Card, en, entry};
+use siros_i18n::Context;
 use siros_openid4vp::ids::{CredentialId, FormatId};
 use siros_openid4vp::rows::Env;
 use siros_openid4vp::wallet::{Credential, Facts, Holder};
@@ -23,6 +24,25 @@ fn render_with(
     env: &Env,
     profile: &PasoProfile,
 ) -> Result<Rendered, Outcome> {
+    render_in(
+        kind,
+        meta,
+        payload,
+        env,
+        crate::common::context(env),
+        profile,
+    )
+}
+
+/// An entry of a type for a credential whose metadata gives `meta` for it, rendered in `context`.
+fn render_in(
+    kind: &str,
+    meta: &str,
+    payload: &str,
+    env: &Env,
+    context: &Context,
+    profile: &PasoProfile,
+) -> Result<Rendered, Outcome> {
     let card = Card::sd_jwt(&format!(r#"{{"{kind}": {meta}}}"#));
     let entry_json =
         format!(r#"{{"type": "{kind}", "credential_ids": ["q"], "payload": {payload}}}"#);
@@ -33,7 +53,7 @@ fn render_with(
             &card.credential(),
             crate::common::placement(&card.credential().format),
             env,
-            crate::common::context(env),
+            context,
         )
         .expect("no fault")
 }

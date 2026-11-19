@@ -473,7 +473,7 @@ pub(super) fn a_build_without_cose_encrypt_falls_back_before_authentication_on_a
             &request,
             &card,
             &env,
-            &matcher,
+            matcher,
             |_: &Resource| Fetch::Unfetched,
             &held,
             move |record, host| {
@@ -500,7 +500,7 @@ pub(super) fn a_build_without_cose_encrypt_falls_back_before_authentication_on_a
         let wallet = Wallet::new(vec![card.credential()]).expect("wallet");
         let informed = registry.informed(&[finding]).expect("informed");
         let accepted = Accepted::new(&request, &informed).expect("accepted");
-        let again = Match::run(&accepted, &wallet, &en(), &matcher).expect("match");
+        let again = Match::run(&accepted, &wallet, &en(), matcher).expect("match");
         let query = request.indexed_queries().next().expect("query").0;
         assert_eq!(again.candidates(query).len(), 0);
         let entry = request.entries().first().expect("an entry");

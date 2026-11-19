@@ -20,6 +20,7 @@ pub(crate) const VERSION: u32 = 1;
 pub(crate) const HEADER: u32 = 16;
 
 /// A directory record's bytes: the kind, the offset and the length.
+#[cfg(feature = "register")]
 pub(crate) const ENTRY: u32 = 9;
 
 /// The separator between two tags of the priority list.

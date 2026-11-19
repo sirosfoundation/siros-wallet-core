@@ -327,9 +327,7 @@ pub fn formatted(
     Ok(match kind {
         FormattedKind::Boolean => return Err(bad(Breach::NotBoolean)),
         FormattedKind::Text => Parsed::Text(text.to_owned()),
-        FormattedKind::MiniMarkdown => {
-            Parsed::Text(plain(text))
-        }
+        FormattedKind::MiniMarkdown => Parsed::Text(plain(text)),
         FormattedKind::Frequency => {
             Parsed::Frequency(Frequency::parse(text).ok_or_else(|| bad(Breach::NotFrequency))?)
         }

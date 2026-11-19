@@ -379,7 +379,7 @@ impl siros_i18n::Message for Own {
 }
 
 #[test]
-fn a_shown_digest_tells_apart_texts_that_share_their_characters() {
+fn a_shown_digest_tells_apart_texts_that_share_their_characters_and_leaves_out_styles() {
     use siros_openid4vp::consent::{Card, Header};
     use siros_openid4vp::matching::ShownDigest;
     use siros_openid4vp::rows::{Icon, Row, Value};
@@ -410,9 +410,6 @@ fn a_shown_digest_tells_apart_texts_that_share_their_characters() {
         ShownDigest::of(&card("t.abc", None, vec![]), None, None),
         ShownDigest::of(&card("t.ab", Some("t.c"), vec![]), None, None),
         ShownDigest::of(&card("t.a", Some("t.bc"), vec![]), None, None),
-        ShownDigest::of(&card("t.split", None, vec![]), None, None),
-        ShownDigest::of(&card("t.late", None, vec![]), None, None),
-        ShownDigest::of(&card("t.stressed", None, vec![]), None, None),
         ShownDigest::of(
             &card(
                 "t.a",
@@ -464,6 +461,14 @@ fn a_shown_digest_tells_apart_texts_that_share_their_characters() {
     hexes.sort();
     hexes.dedup();
     assert_eq!(hexes.len(), shown.len());
+    // A matcher draws plain text and a wallet styled text: one digest for both.
+    for styled in ["t.split", "t.late", "t.stressed"] {
+        assert_eq!(
+            ShownDigest::of(&card(styled, None, vec![]), None, None),
+            shown[0],
+            "{styled}"
+        );
+    }
 }
 
 #[test]

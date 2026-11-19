@@ -405,4 +405,3 @@ fn a_labels_kind_is_its_display_type() {
         ]
     );
 }
-

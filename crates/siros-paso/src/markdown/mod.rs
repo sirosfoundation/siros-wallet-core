@@ -78,9 +78,17 @@ pub(crate) fn write<E>(
 /// A piece's styles: emphasis, strong and underline with the feature `styled`, none without.
 #[cfg(feature = "styled")]
 type Styled = Styles;
-/// A piece's styles: emphasis, strong and underline with the feature `styled`, none without.
+/// A piece's styles: none without the feature `styled`.
 #[cfg(not(feature = "styled"))]
-type Styled = ();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Styled;
+
+/// A line's styles outside every emphasis and underline.
+#[cfg(feature = "styled")]
+const UNSTYLED: Styled = Styles::empty();
+/// A line's styles outside every emphasis and underline.
+#[cfg(not(feature = "styled"))]
+const UNSTYLED: Styled = Styled;
 
 /// `styled` with `style` added.
 #[cfg(feature = "styled")]
@@ -88,11 +96,30 @@ const fn with(styled: Styled, style: Style) -> Styled {
     styled.with(style)
 }
 
+/// `styled` inside an emphasis, strong or not.
+#[cfg(feature = "styled")]
+const fn emphasised(styled: Styled, strong: bool) -> Styled {
+    with(
+        styled,
+        if strong {
+            Style::Strong
+        } else {
+            Style::Emphasis
+        },
+    )
+}
+
+/// `styled` inside an emphasis, which styles nothing without the feature `styled`.
+#[cfg(not(feature = "styled"))]
+const fn emphasised(styled: Styled, _strong: bool) -> Styled {
+    styled
+}
+
 /// One line's pieces with their styles: emphasis by its tree, then `<u>` and `</u>` paired in
 /// order across it, a tag without its pair as written.
 fn line_pieces(line: &str) -> Vec<(String, Styled)> {
     let mut flat = Vec::new();
-    flatten(inlines(line), Styled::default(), &mut flat);
+    flatten(inlines(line), UNSTYLED, &mut flat);
     let mut open = Vec::new();
     let mut pairs = Vec::new();
     for (k, item) in flat.iter().enumerate() {
@@ -124,7 +151,7 @@ fn line_pieces(line: &str) -> Vec<(String, Styled)> {
             item.style
         };
         #[cfg(not(feature = "styled"))]
-        let styles = ();
+        let styles = item.style;
         match out.last_mut() {
             Some((last, held)) if *held == styles => last.push_str(&text),
             _ => out.push((text, styles)),
@@ -142,7 +169,6 @@ enum Piece {
 
 struct Flat {
     piece: Piece,
-    #[cfg(feature = "styled")]
     style: Styled,
 }
 
@@ -300,19 +326,12 @@ fn flatten(inlines: Vec<Inline>, style: Styled, out: &mut Vec<Flat>) {
             Inline::Run(run) => Piece::Text(run.text()),
             Inline::Underline(Tag::Open) => Piece::Open,
             Inline::Underline(Tag::Close) => Piece::Close,
-            #[cfg_attr(not(feature = "styled"), expect(unused_variables, reason = "no style"))]
             Inline::Emphasis { strong, children } => {
-                #[cfg(feature = "styled")]
-                let style = with(style, if strong { Style::Strong } else { Style::Emphasis });
-                flatten(children, style, out);
+                flatten(children, emphasised(style, strong), out);
                 continue;
             }
         };
-        out.push(Flat {
-            piece,
-            #[cfg(feature = "styled")]
-            style,
-        });
+        out.push(Flat { piece, style });
     }
 }
 

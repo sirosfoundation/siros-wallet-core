@@ -142,11 +142,12 @@ fn read<'p>(
     let kind = match value_type {
         ValueType::LabelOnly => return Ok(Read::Alone),
         ValueType::Template(inner) => {
-            return value.as_str().map(|text| Read::Template(inner, text)).ok_or_else(|| {
-                NotCompatible::TemplateNotString {
+            return value
+                .as_str()
+                .map(|text| Read::Template(inner, text))
+                .ok_or_else(|| NotCompatible::TemplateNotString {
                     claim: claim_text(claim.path.steps()),
-                }
-            });
+                });
         }
         ValueType::Kind(ValueKind::Image) => {
             return value

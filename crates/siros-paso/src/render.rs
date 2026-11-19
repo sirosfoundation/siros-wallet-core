@@ -30,9 +30,7 @@ use crate::labels::{self, Directional, LabelLimits, LabelSlot, LabelViolation};
 use crate::locale::{ArrayKey, Discarded, matched, select};
 use crate::mandate;
 use crate::markdown;
-use crate::metadata::{
-    DisplayArray, Displayed, LabelForm, Localized, Metadata, RESERVED, UiKey,
-};
+use crate::metadata::{DisplayArray, Displayed, LabelForm, Localized, Metadata, RESERVED, UiKey};
 use crate::outcome::{Excluded, NotCompatible, Outcome, RenderedAt, Unsupported};
 use crate::path::{Mismatch, at, concrete_text};
 use crate::rulebook::{Family, PasoType, Rulebook, Subtype};
@@ -390,9 +388,7 @@ impl<'r> Request<'r> {
                         Some(path) => at(self.payload.node(), &path)?,
                         None => None,
                     };
-                    Content::Image(
-                        image::resolve(url, sibling, self.resolve).map_err(NotCompatible::from)?,
-                    )
+                    Content::Image(image::resolve(url, sibling, self.resolve)?)
                 }
             };
             out.push(Shown { instance, content });
@@ -453,7 +449,11 @@ impl<'r> Request<'r> {
             values.push(resolved(self.context, value.shown().as_ref())?);
         }
         let mut values = values.into_iter();
-        let lost = || fault(detail!("a template label's mini_markdown lost a placeholder"));
+        let lost = || {
+            fault(detail!(
+                "a template label's mini_markdown lost a placeholder"
+            ))
+        };
         let (marked, _) = marked(template, reads.claims);
         let mut out = TextWriter::new();
         markdown::write(&marked, &mut out, |out, piece| {
@@ -543,7 +543,9 @@ impl<'r> Request<'r> {
                     .text(|typed| {
                         resolved(self.context, typed.shown().as_ref()).map(|text| text.to_string())
                     })?
-                    .ok_or_else(|| fault(detail!("a template value's mini_markdown lost a value")))?;
+                    .ok_or_else(|| {
+                        fault(detail!("a template value's mini_markdown lost a value"))
+                    })?;
                 resolved(self.context, &ClaimText::Text { value })
             }
         }
