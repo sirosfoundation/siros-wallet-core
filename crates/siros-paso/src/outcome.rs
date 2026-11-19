@@ -361,8 +361,7 @@ pub enum NotCompatible {
     #[error("every locale lost an entry to a template's absent claim")]
     #[explain(id = "not_compatible.templates_exhausted")]
     TemplatesExhausted,
-    /// A template label that breaks §3.3 once interpolated (View §2), or shows no visible
-    /// character once rendered.
+    /// A template label whose shown text breaks §3.3 (View §2) or holds no visible character.
     #[error("{}: {violation}", .at.logged())]
     #[explain(id = "not_compatible.rendered_label")]
     RenderedLabel {
