@@ -207,7 +207,7 @@ impl fmt::Display for Text {
 }
 
 /// A text written in order: given text, and the texts of resolved messages. With the feature
-/// `styled`, each piece takes the styles set ([`TextWriter::style`]), a resolved text's spans
+/// `styled`, each piece takes the styles set (`TextWriter::style`), a resolved text's spans
 /// keeping their own. It merges text under equal styles into one span and drops empty text, so
 /// equal texts are equal values.
 #[derive(Debug, Default)]

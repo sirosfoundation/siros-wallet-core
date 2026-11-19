@@ -12,7 +12,7 @@ each set (A9, K4).
   statement the wallet's cards show before any request.
 - [`Registration`]: the matcher's reader of the registration, through `siros_i18n::ReadAt`. It
   reads the header, the directory and the priority list, and opens the wording in place
-  ([`Registration::base`]), the context of every request. Every offset and length is checked
+  ([`Registration::context`]), the context of every request. Every offset and length is checked
   against the blob's size; a registration that breaks a rule of its format is a [`Malformed`]
   naming the rule.
 - [`emit`]: each choice of the core's display as Credential Manager draws it, a Standard or a

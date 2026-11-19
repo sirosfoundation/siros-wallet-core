@@ -54,7 +54,7 @@
 //! under the message's id and arguments, so a resolution of that message reads the text. Every
 //! other resolution reads the message's compiled form and the formats it calls. A context
 //! resolves alike from its modules and from its catalog. A context that opened a catalog loads
-//! messages alone (feature `load`; [`LoadError::Configured`] for a section that configures it).
+//! messages alone (feature `load`; `LoadError::Configured` for a section that configures it).
 //! Equal contexts and messages compile to equal bytes.
 //!
 //! The layout takes from three formats. gettext's `.mo` files: sorted tables of fixed-size records,
