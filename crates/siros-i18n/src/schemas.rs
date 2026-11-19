@@ -1,9 +1,51 @@
 //! The kinds of values a context formats: the schemas its builder and modules define, or those
-//! of the base catalog it opened, each decoded where it is asked for.
+//! of the base catalog it opened, each decoded where it is asked for, and the tables they read.
 
-use siros_syntax::Schema;
+use std::borrow::Cow;
 
-use crate::catalog::{CatalogError, SchemaTable};
+use siros_syntax::code::Undecoded;
+use siros_syntax::{Index, Lookups, Malformed, Schema, Tables, Value};
+
+use crate::catalog::{CatalogError, Part, SchemaTable, Store};
+
+/// The tables a context's schemas and formats read: those its builder and modules define, or
+/// those of the base catalog it opened.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Source<'c> {
+    Memory(&'c Tables),
+    Catalog(&'c Store<'c>),
+}
+
+impl Lookups for Source<'_> {
+    type Error = CatalogError;
+
+    fn index(&self, table: u16) -> Option<&Index> {
+        match self {
+            Self::Memory(tables) => tables.index(table),
+            Self::Catalog(store) => store.index(table),
+        }
+    }
+
+    fn text(&self, table: u16, entry: usize) -> Result<Option<Cow<'_, str>>, CatalogError> {
+        match self {
+            Self::Memory(tables) => match tables.text(table, entry) {
+                Ok(text) => Ok(text),
+                Err(never) => match never {},
+            },
+            Self::Catalog(store) => store.text(table, entry),
+        }
+    }
+
+    fn texts(&self, table: u16) -> Result<Option<Cow<'_, str>>, CatalogError> {
+        match self {
+            Self::Memory(tables) => match tables.texts(table) {
+                Ok(texts) => Ok(texts),
+                Err(never) => match never {},
+            },
+            Self::Catalog(store) => store.texts(table),
+        }
+    }
+}
 
 /// A context's schemas: loaded, or the table of the catalog it opened.
 #[derive(Debug, Clone)]
@@ -44,6 +86,56 @@ impl<'a> Kinds<'a> {
             Self::Compiled(table) => Schemas(Held::Compiled(table)),
         }
     }
+
+    /// The tables the schemas and the formats read.
+    pub(crate) const fn source(&self) -> Source<'_> {
+        self.handle().source()
+    }
+
+    /// The schema numbered `number`, its tables read from [`Kinds::source`]; `None` past the
+    /// schemas.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a catalog's schema that breaks a rule of its format, or of a
+    /// read that fails.
+    pub(crate) fn at(&self, number: usize) -> Result<Option<Schema<'_, Source<'_>>>, CatalogError> {
+        self.handle().at(number)
+    }
+
+    /// The number of the schema `name`.
+    pub(crate) fn number(&self, name: &str) -> Option<usize> {
+        self.handle().number(name)
+    }
+
+    /// The count of schemas.
+    pub(crate) fn count(&self) -> usize {
+        match self {
+            Self::Loaded(schemas) => schemas.len(),
+            Self::Compiled(table) => table.count(),
+        }
+    }
+
+    /// The numbers of the schemas a catalog names the format numbered `format` the default of;
+    /// none for loaded schemas, whose defaults the formats hold.
+    pub(crate) fn defaulted(&self, format: usize) -> impl Iterator<Item = usize> {
+        let table = match self {
+            Self::Loaded(_) => None,
+            Self::Compiled(table) => Some(table),
+        };
+        table
+            .into_iter()
+            .flat_map(move |table| table.defaulted(format))
+    }
+
+    /// The number of the format a catalog names the default of the schema numbered `number`;
+    /// `None` for loaded schemas, whose defaults the formats hold.
+    pub(crate) fn default_of(&self, number: usize) -> Option<usize> {
+        match self {
+            Self::Loaded(_) => None,
+            Self::Compiled(table) => table.default_of(number),
+        }
+    }
 }
 
 /// The schemas a reader of values takes them from: a set in memory, or a catalog's table.
@@ -55,7 +147,7 @@ enum Held<'c> {
 
 /// The kinds of values a context formats, by name: what [`Context::schemas`](crate::Context::schemas)
 /// gives, or a set in memory ([`Schemas::from`]). A catalog's schema decodes each time it is
-/// asked for.
+/// asked for, and reads its tables where the catalog lies.
 #[derive(Debug, Clone, Copy)]
 pub struct Schemas<'c>(Held<'c>);
 
@@ -65,26 +157,92 @@ impl<'c> From<&'c siros_syntax::Schemas> for Schemas<'c> {
     }
 }
 
+/// A schema of a context's [`Schemas`], which reads its tables where they lie.
+#[derive(Debug, Clone)]
+pub struct Kind<'c>(Schema<'c, Source<'c>>);
+
+impl Kind<'_> {
+    /// Its name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    /// `text` as a value of the schema, or the [`Malformed`] at the first byte that leaves the
+    /// form.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a read of a table that fails.
+    pub fn value(&self, text: &str) -> Result<Result<Value, Malformed>, CatalogError> {
+        self.0.try_value(text)
+    }
+
+    /// The schema, owned, with the tables it reads in memory: a schema whose reads of values
+    /// cannot fail.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a table that breaks a rule of its format, or of a read that
+    /// fails.
+    pub fn detached(&self) -> Result<Schema<'static, Tables>, CatalogError> {
+        self.0
+            .detached()?
+            .map_err(|rule: Undecoded| CatalogError::Undecoded {
+                part: Part::Table,
+                rule,
+            })
+    }
+}
+
 impl<'c> Schemas<'c> {
+    /// The tables the schemas read.
+    pub(crate) const fn source(self) -> Source<'c> {
+        match self.0 {
+            Held::Loaded(schemas) => Source::Memory(schemas.tables()),
+            Held::Compiled(table) => Source::Catalog(table.store()),
+        }
+    }
+
+    /// The schema numbered `number`; `None` past the schemas.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a catalog's schema that breaks a rule of its format, or of a
+    /// read that fails.
+    pub(crate) fn at(self, number: usize) -> Result<Option<Schema<'c, Source<'c>>>, CatalogError> {
+        match self.0 {
+            Held::Loaded(schemas) => {
+                Ok(schemas.at(number).map(|schema| schema.over(self.source())))
+            }
+            Held::Compiled(table) => table.schema(number),
+        }
+    }
+
+    /// The number of the schema `name`.
+    pub(crate) fn number(self, name: &str) -> Option<usize> {
+        match self.0 {
+            Held::Loaded(schemas) => schemas.number(name),
+            Held::Compiled(table) => table.number(name),
+        }
+    }
+
     /// The schema `name`; `None` for a name no schema has.
     ///
     /// # Errors
     ///
     /// The [`CatalogError`] of a catalog's schema that breaks a rule of its format, or of a
     /// read that fails.
-    pub fn schema(&self, name: &str) -> Result<Option<Schema<'c>>, CatalogError> {
-        match self.0 {
-            Held::Loaded(schemas) => Ok(schemas.schema(name)),
-            Held::Compiled(table) => table.schema(name),
-        }
+    pub fn schema(&self, name: &str) -> Result<Option<Kind<'c>>, CatalogError> {
+        let Some(number) = self.number(name) else {
+            return Ok(None);
+        };
+        Ok(self.at(number)?.map(Kind))
     }
 
     /// Whether a schema is named `name`.
     #[must_use]
     pub fn holds(&self, name: &str) -> bool {
-        match self.0 {
-            Held::Loaded(schemas) => schemas.schema(name).is_some(),
-            Held::Compiled(table) => table.holds(name),
-        }
+        self.number(name).is_some()
     }
 }

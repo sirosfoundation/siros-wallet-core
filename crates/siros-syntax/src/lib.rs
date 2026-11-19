@@ -40,5 +40,6 @@ pub use keyed::{Entry, Keyed, Repeated};
 pub use list::AllOf;
 pub use number::{Digits, Field, Number};
 pub use schema::{
-    Conditions, Fields, Malformed, Refused, Rules, Schema, SchemaError, Schemas, Value,
+    Conditions, Fields, Held, Malformed, Refused, Rules, Schema, SchemaError, Schemas, Value,
 };
+pub use table::{Index, Lookups, Tables};

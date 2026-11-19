@@ -12,7 +12,7 @@ use siros_i18n::{CatalogError, Message, Schemas};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::refusal::ReprItem;
 use siros_openid4vp::rows::{BooleanText, ClaimText, HttpsUrl};
-use siros_syntax::{Schema, Value};
+use siros_syntax::{Schema, Tables, Value};
 
 use crate::frequency::Frequency;
 
@@ -185,22 +185,25 @@ pub const SCHEMAS: &str = include_str!("paso.schemas");
 
 /// The schemas of [`SCHEMAS`], read from a context's schemas: what [`Kinds`] borrows.
 #[derive(Debug, Clone)]
-pub struct KindSchemas<'s> {
-    date: Schema<'s>,
-    time: Schema<'s>,
-    date_time: Schema<'s>,
-    currency: Schema<'s>,
-    amount: Schema<'s>,
+pub struct KindSchemas {
+    date: Kind,
+    time: Kind,
+    date_time: Kind,
+    currency: Kind,
+    amount: Kind,
 }
+
+/// A schema of [`SCHEMAS`], with the tables it reads.
+type Kind = Schema<'static, Tables>;
 
 /// The schemas of [`SCHEMAS`] in a context's schemas, which read the values of their kinds.
 #[derive(Debug, Clone, Copy)]
 pub struct Kinds<'k> {
-    date: &'k Schema<'k>,
-    time: &'k Schema<'k>,
-    date_time: &'k Schema<'k>,
-    currency: &'k Schema<'k>,
-    amount: &'k Schema<'k>,
+    date: &'k Kind,
+    time: &'k Kind,
+    date_time: &'k Kind,
+    currency: &'k Kind,
+    amount: &'k Kind,
 }
 
 /// Schemas without a schema of [`SCHEMAS`].
@@ -223,20 +226,21 @@ pub enum KindsError {
     Catalog(#[from] CatalogError),
 }
 
-impl<'s> KindSchemas<'s> {
-    /// The schemas of [`SCHEMAS`] in `schemas`, each read once.
+impl KindSchemas {
+    /// The schemas of [`SCHEMAS`] in `schemas`, each read once with the tables it reads.
     ///
     /// # Errors
     ///
     /// [`KindsError::Missing`] for the first schema `schemas` lack, and
     /// [`KindsError::Catalog`] for a schema its catalog holds malformed.
-    pub fn of(schemas: Schemas<'s>) -> Result<Self, KindsError> {
+    pub fn of(schemas: Schemas<'_>) -> Result<Self, KindsError> {
         let schema = |name: &str| {
-            schemas.schema(name)?.ok_or_else(|| {
+            let kind = schemas.schema(name)?.ok_or_else(|| {
                 KindsError::from(MissingKind {
                     schema: name.to_owned(),
                 })
-            })
+            })?;
+            Ok::<_, KindsError>(kind.detached()?)
         };
         Ok(Self {
             date: schema("paso_date")?,
@@ -361,7 +365,7 @@ pub fn formatted(
         _ if kind == FormattedKind::Boolean => return Err(bad(Breach::NotBoolean)),
         _ => return Err(bad(Breach::NotString)),
     };
-    let read = |schema: &Schema<'_>, why: Breach| schema.value(text).map_err(|_| bad(why));
+    let read = |schema: &Kind, why: Breach| schema.value(text).map_err(|_| bad(why));
     Ok(match kind {
         FormattedKind::Boolean => return Err(bad(Breach::NotBoolean)),
         FormattedKind::Text => Parsed::Text(text.to_owned()),

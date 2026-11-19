@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use siros_syntax::code::Writer;
 
 use crate::args::Args;
-use crate::catalog::{BASE, HEADER, IDENTITY, LAYER, MAGIC, VERSION};
+use crate::catalog::{BASE, HEADER, IDENTITY, LAYER, MAGIC, NO_DEFAULT, VERSION};
 use crate::compile::Compiled;
 use crate::context::Context;
 use crate::error::CompileError;
@@ -88,19 +88,37 @@ impl<const N: usize> Out<N> {
 }
 
 /// What a base catalog holds beside its wording, encoded: its head's locale, bidi strategy and
-/// formatters' states, each format with its name and the schemas it is the default of, and each
-/// schema with its name, ascending by name.
+/// formatters' states, each format by number, each schema by number, and each table its
+/// schemas and formats read, by number.
 struct Configuration<'f> {
     head: Vec<u8>,
     formats: Vec<Encoded<'f>>,
-    schemas: Vec<(&'f str, Vec<u8>)>,
+    schemas: Vec<Kind>,
+    tables: Vec<(u16, Vec<u8>, &'f str)>,
 }
 
-/// A format, encoded: its name, its bytes and the schemas it is the default of.
+/// A format, encoded: its name, the fields it needs and its body.
 struct Encoded<'f> {
     name: &'f str,
+    needs: Vec<u8>,
+    body: Vec<u8>,
+}
+
+/// A schema, encoded: its name, its bytes and the number of the format that is its default, or
+/// [`NO_DEFAULT`].
+struct Kind {
+    name: Box<str>,
     bytes: Vec<u8>,
-    defaults: &'f [Box<str>],
+    default: u32,
+}
+
+/// The tables of a base catalog's configuration, as the writer fills them.
+struct Parts {
+    formats: Out<3>,
+    names: Out<3>,
+    schemas: Out<3>,
+    schema_names: Out<3>,
+    tables: Out<4>,
 }
 
 impl<'f> Configuration<'f> {
@@ -109,7 +127,8 @@ impl<'f> Configuration<'f> {
     ///
     /// # Errors
     ///
-    /// [`CompileError::Opened`] for formatters a catalog gave.
+    /// [`CompileError::Opened`] for formatters a catalog gave, and [`CompileError::Size`] for a
+    /// format number past a `u32`.
     fn of(
         locale: Option<&str>,
         bidi: crate::Bidi,
@@ -130,30 +149,44 @@ impl<'f> Configuration<'f> {
         let formats = loaded
             .iter()
             .map(|format| {
-                let mut bytes = Writer::new();
-                format.encode(&mut bytes);
+                let mut needs = Writer::new();
+                format.encode_needs(&mut needs);
+                let mut body = Writer::new();
+                format.encode(&mut body);
                 Encoded {
                     name: &format.name,
-                    bytes: bytes.into_bytes(),
-                    defaults: &format.defaults,
+                    needs: needs.into_bytes(),
+                    body: body.into_bytes(),
                 }
             })
             .collect();
+        let defaults = formatters.defaults().ok_or(CompileError::Opened)?;
         let held = formatters.schemas.held().ok_or(CompileError::Opened)?;
-        let mut schemas: Vec<(&str, Vec<u8>)> = held
-            .names()
-            .filter_map(|name| held.schema(name).map(|schema| (name, schema)))
-            .map(|(name, schema)| {
-                let mut bytes = Writer::new();
-                schema.encode(&mut bytes);
-                (name, bytes.into_bytes())
-            })
+        let mut schemas = Vec::with_capacity(held.len());
+        for number in 0..held.len() {
+            let schema = held.at(number).ok_or(CompileError::Opened)?;
+            let mut bytes = Writer::new();
+            schema.encode(&mut bytes);
+            let default = match defaults.iter().find(|(of, _)| *of == number) {
+                Some((_, format)) => u32::try_from(*format).map_err(|_| CompileError::Size)?,
+                None => NO_DEFAULT,
+            };
+            schemas.push(Kind {
+                name: schema.name().into(),
+                bytes: bytes.into_bytes(),
+                default,
+            });
+        }
+        let tables = held
+            .tables()
+            .iter()
+            .map(|(number, index, texts)| (number, index.encode(), texts))
             .collect();
-        schemas.sort_unstable_by_key(|(name, _)| *name);
         Ok(Self {
             head: head.into_bytes(),
             formats,
             schemas,
+            tables,
         })
     }
 
@@ -163,12 +196,18 @@ impl<'f> Configuration<'f> {
         all.bytes(&self.head);
         all.list(&self.formats, |out, format| {
             out.str(format.name);
-            out.bytes(&format.bytes);
-            out.list(format.defaults, |out, schema| out.str(schema));
+            out.bytes(&format.needs);
+            out.bytes(&format.body);
         });
-        all.list(&self.schemas, |out, (name, bytes)| {
-            out.str(name);
-            out.bytes(bytes);
+        all.list(&self.schemas, |out, schema| {
+            out.str(&schema.name);
+            out.bytes(&schema.bytes);
+            out.bytes(&schema.default.to_le_bytes());
+        });
+        all.list(&self.tables, |out, (number, index, texts)| {
+            out.u16(*number);
+            out.bytes(index);
+            out.str(texts);
         });
         Sha256::digest(all.into_bytes()).into()
     }
@@ -215,10 +254,13 @@ impl Context<'_> {
             let [value, length] = data.put(&keyed.value)?;
             held_out.records.push([key, key_length, value, length]);
         }
-        let mut formats = Out::new([true, false, true, false]);
-        let mut names = Out::new([true, false, false]);
-        let mut defaults = Out::new([true, false, false]);
-        let mut schemas = Out::new([true, false, true, false]);
+        let mut parts = Parts {
+            formats: Out::new([true, false, false]),
+            names: Out::new([true, false, false]),
+            schemas: Out::new([true, false, false]),
+            schema_names: Out::new([true, false, false]),
+            tables: Out::new([false, true, false, true]),
+        };
         let locale = self.locale().map(crate::LocaleTag::as_str);
         let configuration = Configuration::of(locale, self.bidi(), formatters)?;
         let mut head = Writer::new();
@@ -228,22 +270,18 @@ impl Context<'_> {
         } else {
             head.byte(BASE);
             head.raw(&configuration.head);
-            configuration.write(
-                &mut data,
-                &mut formats,
-                [&mut names, &mut defaults],
-                &mut schemas,
-            )?;
+            configuration.write(&mut data, &mut parts)?;
         }
         head.raw(&configuration.identity());
         let head = head.into_bytes();
         let tables = [
             (messages.length()?, messages.count()?),
             (held_out.length()?, held_out.count()?),
-            (formats.length()?, formats.count()?),
-            (names.length()?, names.count()?),
-            (defaults.length()?, defaults.count()?),
-            (schemas.length()?, schemas.count()?),
+            (parts.formats.length()?, parts.formats.count()?),
+            (parts.names.length()?, parts.names.count()?),
+            (parts.schemas.length()?, parts.schemas.count()?),
+            (parts.schema_names.length()?, parts.schema_names.count()?),
+            (parts.tables.length()?, parts.tables.count()?),
         ];
         let head_length = u32::try_from(head.len()).map_err(|_| CompileError::Size)?;
         let mut at = HEADER.checked_add(head_length).ok_or(CompileError::Size)?;
@@ -272,10 +310,11 @@ impl Context<'_> {
         out.extend_from_slice(&head);
         messages.write(&mut out, start)?;
         held_out.write(&mut out, start)?;
-        formats.write(&mut out, start)?;
-        names.write(&mut out, start)?;
-        defaults.write(&mut out, start)?;
-        schemas.write(&mut out, start)?;
+        parts.formats.write(&mut out, start)?;
+        parts.names.write(&mut out, start)?;
+        parts.schemas.write(&mut out, start)?;
+        parts.schema_names.write(&mut out, start)?;
+        parts.tables.write(&mut out, start)?;
         out.extend_from_slice(&data.0);
         Ok(out)
     }
@@ -338,36 +377,40 @@ impl Context<'_> {
 }
 
 impl Configuration<'_> {
-    /// Writes the formats by number, their numbers by name and by the schema whose default each
-    /// is, and the schemas by name.
-    fn write(
-        &self,
-        data: &mut Data,
-        formats: &mut Out<4>,
-        [names, defaults]: [&mut Out<3>; 2],
-        schemas: &mut Out<4>,
-    ) -> Result<(), CompileError> {
+    /// Writes the formats by number and their numbers by name, the schemas by number and their
+    /// numbers by name, and the tables by number: their indexes together, then their texts.
+    fn write(&self, data: &mut Data, parts: &mut Parts) -> Result<(), CompileError> {
+        let number = |at: usize| u32::try_from(at).map_err(|_| CompileError::Size);
         let mut named: Vec<(&str, u32)> = Vec::with_capacity(self.formats.len());
-        let mut defaulted: Vec<(&str, u32)> = Vec::new();
         for (at, format) in self.formats.iter().enumerate() {
-            let number = u32::try_from(at).map_err(|_| CompileError::Size)?;
-            let [value, length] = data.put(&format.bytes)?;
-            let [key, key_length] = data.put(format.name.as_bytes())?;
-            formats.records.push([value, length, key, key_length]);
-            named.push((format.name, number));
-            defaulted.extend(format.defaults.iter().map(|schema| (&**schema, number)));
+            let [offset, needs] = data.put(&format.needs)?;
+            let [_, body] = data.put(&format.body)?;
+            parts.formats.records.push([offset, needs, body]);
+            named.push((format.name, number(at)?));
         }
-        for (table, mut keyed) in [(names, named), (defaults, defaulted)] {
+        let mut schema_named: Vec<(&str, u32)> = Vec::with_capacity(self.schemas.len());
+        for (at, schema) in self.schemas.iter().enumerate() {
+            let [offset, length] = data.put(&schema.bytes)?;
+            parts.schemas.records.push([offset, length, schema.default]);
+            schema_named.push((&schema.name, number(at)?));
+        }
+        for (table, mut keyed) in [
+            (&mut parts.names, named),
+            (&mut parts.schema_names, schema_named),
+        ] {
             keyed.sort_unstable();
-            for (key, number) in keyed {
-                let [offset, length] = data.put(key.as_bytes())?;
-                table.records.push([offset, length, number]);
+            let keys = data.keys(keyed.iter().map(|(key, _)| key.as_bytes()))?;
+            for ((_, number), [offset, length]) in keyed.iter().zip(keys) {
+                table.records.push([offset, length, *number]);
             }
         }
-        let keys = data.keys(self.schemas.iter().map(|(name, _)| name.as_bytes()))?;
-        for ((_, bytes), [key, key_length]) in self.schemas.iter().zip(keys) {
-            let [value, length] = data.put(bytes)?;
-            schemas.records.push([key, key_length, value, length]);
+        let indexes = data.keys(self.tables.iter().map(|(_, index, _)| index.as_slice()))?;
+        for ((number, _, texts), [index, length]) in self.tables.iter().zip(indexes) {
+            let [texts, _] = data.put(texts.as_bytes())?;
+            parts
+                .tables
+                .records
+                .push([u32::from(*number), index, length, texts]);
         }
         Ok(())
     }

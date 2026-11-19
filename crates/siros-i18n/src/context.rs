@@ -463,7 +463,7 @@ impl<'a> Context<'a> {
         let Shared::Owned(formatters) = &mut self.formatters else {
             return Err(configured());
         };
-        if formatters.loaded().is_none() {
+        if !formatters.loads() {
             return Err(configured());
         }
         if name == "tables" || name.starts_with("schemas.") {
@@ -478,13 +478,15 @@ impl<'a> Context<'a> {
                 });
         }
         if let Some(format) = name.strip_prefix("formats.") {
-            let format = Format::load(format, &settings, direction, formatters)?;
+            let (format, defaults) = Format::load(format, &settings, direction, formatters)?;
             #[cfg(feature = "check")]
             if let Some(message) = settings.iter().find(|setting| *setting.key == *"message") {
                 self.worded
                     .push((name.to_owned(), message.text.to_string()));
             }
-            formatters.loaded().ok_or_else(configured)?.push(format);
+            formatters
+                .define(format, &defaults)
+                .ok_or_else(configured)?;
             return Ok(());
         }
         match formatters.load(name, &settings, direction)? {

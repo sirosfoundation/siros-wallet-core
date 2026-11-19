@@ -340,7 +340,6 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let called = self
             .formatters
             .named(name)
-            .map_err(Fault::Catalog)?
             .ok_or_else(|| Fault::Function(name.to_owned()))?;
         let refused = |refused: Refused| match refused {
             Refused::Refusal(refusal) => Fault::Call(name.to_owned(), refusal),
@@ -419,7 +418,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     self.formatters
                         .option(called, option, OptionValue::Literal(text))
                 })?;
-                if let Some(schema) = values.read()
+                if let Some(schema) = values.read
                     && !self.formatters.reads(called, option, schema)?
                 {
                     return Err(refused());
@@ -712,6 +711,33 @@ impl Compiled {
         let (text, direction) =
             crate::format::format(&chain, scope).map_err(|failed| failed.error(id))?;
         Ok((text, direction, dir))
+    }
+
+    /// The formats a format's message applies to the value it writes, by number, each once:
+    /// its calls of a format without an operand.
+    pub(crate) fn applied(&self) -> Vec<usize> {
+        let declared = self.declared.links().map(|(_, link)| link);
+        let placed = self
+            .body
+            .patterns()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| match part {
+                Part::Placeholder(Site::Call(link)) => Some(link),
+                Part::Placeholder(Site::Literal(_) | Site::Variable(_))
+                | Part::Text(_)
+                | Part::Open(_)
+                | Part::Close(_) => None,
+            });
+        let mut applied = Vec::new();
+        for link in declared.chain(placed) {
+            if let (Operand::None, Function::Format(at)) = (&link.operand, link.call.function)
+                && !applied.contains(&at)
+            {
+                applied.push(at);
+            }
+        }
+        applied
     }
 
     /// The keys of the arguments the message names: each `.input` declaration's, and each

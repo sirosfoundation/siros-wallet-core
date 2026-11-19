@@ -64,7 +64,7 @@ impl<'k> Args<'k> {
     /// A key whose slot holds no field is no argument; `omitted` tells the slots of a format's
     /// options without a default, whose key an option's value leaves out of its call.
     pub(crate) fn fields(
-        fields: &Fields<'k>,
+        fields: &'k Fields<'_>,
         keys: impl IntoIterator<Item = (&'k str, usize)>,
         omitted: impl Fn(usize) -> bool,
     ) -> Self {

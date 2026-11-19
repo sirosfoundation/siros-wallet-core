@@ -156,7 +156,7 @@ fn value(schemas: Schemas<'_>, schema: &'static str, text: &str) -> Result<Value
     Ok(schemas
         .schema(schema)?
         .ok_or(TestValue::Schema { schema })?
-        .value(text)?)
+        .value(text)??)
 }
 
 /// A value of every kind PaSO View §3 types but an image, one row each in every card, under the

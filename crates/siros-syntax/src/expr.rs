@@ -28,21 +28,23 @@
 
 #[cfg(feature = "write")]
 use crate::code::Writer;
+use std::borrow::Cow;
+
 use crate::code::{Reader, Undecoded};
 use crate::number::Field;
-use crate::schema::Fields;
-use crate::table::Tables;
+use crate::schema::{Fields, Held};
+use crate::table::Lookups;
 
 /// The deepest an expression nests: its operations on the longest path from its value to a
 /// field, a table's operand or a literal, that leaf included.
 pub(crate) const DEPTH: usize = 64;
 
 /// What a decoded expression may name: the fields of the slots below `slots`, and the tables
-/// `tables` holds.
-#[derive(Debug, Clone, Copy)]
+/// whose numbers `tables` holds.
+#[derive(Clone, Copy)]
 pub(crate) struct Names<'t> {
     pub(crate) slots: usize,
-    pub(crate) tables: &'t Tables,
+    pub(crate) tables: &'t dyn Fn(u16) -> bool,
 }
 
 /// A binary operator.
@@ -149,6 +151,17 @@ pub(crate) enum Fault<'t> {
     Unknown(&'t str),
 }
 
+/// The value of an option, else `Ok(None)` from the function: an absent operand makes its
+/// operation absent.
+macro_rules! present {
+    ($option:expr) => {
+        match $option {
+            Some(value) => value,
+            None => return Ok(None),
+        }
+    };
+}
+
 impl Expr {
     /// Writes its nodes, in order: each a tag, then its parts.
     #[cfg(feature = "write")]
@@ -209,8 +222,8 @@ impl Expr {
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Tag`] for an unknown node or operator; [`Undecoded::Value`] for a slot or a
-    /// table `names` lacks, and for no node; [`Undecoded::Order`] for nodes that are no tree:
+    /// [`Undecoded::Tag`] for an unknown node or operator; [`Undecoded::Number`] for a table
+    /// `names` lacks; [`Undecoded::Value`] for a slot `names` lacks, and for no node; [`Undecoded::Order`] for nodes that are no tree:
     /// a node whose operands are not the trees just before it, in its order, and nodes left
     /// over after the last; and [`Undecoded::Depth`] for a tree deeper than [`DEPTH`].
     pub(crate) fn decode(input: &mut Reader<'_>, names: Names<'_>) -> Result<Self, Undecoded> {
@@ -231,8 +244,8 @@ impl Expr {
                 4 => Node::Scale(slot(input)?),
                 tag @ 5..=7 => {
                     let table = input.u16()?;
-                    if !names.tables.holds(table) {
-                        return Err(Undecoded::Value);
+                    if !(names.tables)(table) {
+                        return Err(Undecoded::Number);
                     }
                     match tag {
                         5 => Node::Lookup(table),
@@ -320,69 +333,98 @@ impl Expr {
     }
 
     /// Its value over `fields` and `tables`; `None` when it is absent.
-    pub(crate) fn eval<'a>(&'a self, fields: &Fields<'a>, tables: &'a Tables) -> Option<Field<'a>> {
-        self.value(self.0.len().checked_sub(1)?, fields, tables)
+    ///
+    /// # Errors
+    ///
+    /// The failure of a read of a table's text.
+    pub(crate) fn eval<'a, L: Lookups + ?Sized>(
+        &'a self,
+        fields: &Fields<'a>,
+        tables: &'a L,
+    ) -> Result<Option<Held<'a>>, L::Error> {
+        let root = present!(self.0.len().checked_sub(1));
+        Ok(self.value(root, fields, tables)?.map(Got::held))
     }
 
     /// Whether its value is an integer other than 0; `None` when it is absent or no integer.
-    pub(crate) fn truth<'a>(&'a self, fields: &Fields<'a>, tables: &'a Tables) -> Option<bool> {
-        let value = self.int(self.0.len().checked_sub(1)?, fields, tables)?;
-        Some(value != 0)
+    ///
+    /// # Errors
+    ///
+    /// As [`Expr::eval`].
+    pub(crate) fn truth<'a, L: Lookups + ?Sized>(
+        &'a self,
+        fields: &Fields<'a>,
+        tables: &'a L,
+    ) -> Result<Option<bool>, L::Error> {
+        let root = present!(self.0.len().checked_sub(1));
+        Ok(self.int(root, fields, tables)?.map(|value| value != 0))
     }
 
     /// The value of the node at `at`.
-    fn value<'a>(
+    fn value<'a, 'v, L: Lookups + ?Sized>(
         &'a self,
         at: usize,
-        fields: &Fields<'a>,
-        tables: &'a Tables,
-    ) -> Option<Field<'a>> {
+        fields: &'v Fields<'a>,
+        tables: &'a L,
+    ) -> Result<Option<Got<'a, 'v>>, L::Error> {
         let operand = at.checked_sub(1);
-        Some(match self.0.get(at)? {
-            Node::Text(text) => Field::Text(text),
-            Node::Field(slot) => fields.get(usize::from(*slot))?,
+        Ok(Some(match present!(self.0.get(at)) {
+            Node::Text(text) => Got::Lent(Field::Text(text)),
+            Node::Field(slot) => match present!(fields.cell(usize::from(*slot))) {
+                Held::Field(field) => Got::Lent(*field),
+                Held::Text(text) => Got::Slot(text),
+            },
             Node::Lookup(table) => {
-                let key = self.value(operand?, fields, tables)?;
-                Field::Text(tables.get(*table)?.lookup(&key)?)
+                let key = present!(self.value(present!(operand), fields, tables)?);
+                let index = present!(tables.index(*table));
+                let entry = present!(index.find(&key.field()));
+                Got::of(present!(tables.text(*table, entry)?))
             }
             Node::Key(table) => {
-                let key = self.value(operand?, fields, tables)?;
-                Field::Text(tables.get(*table)?.key_folded(&key)?)
+                let key = present!(self.value(present!(operand), fields, tables)?);
+                let index = present!(tables.index(*table));
+                Got::of(present!(index.folded(&key.field())))
             }
             Node::If(test, then) => {
-                let chosen = if self.int(*test, fields, tables)? == 0 {
-                    operand?
+                let chosen = if present!(self.int(*test, fields, tables)?) == 0 {
+                    present!(operand)
                 } else {
                     *then
                 };
-                self.value(chosen, fields, tables)?
+                present!(self.value(chosen, fields, tables)?)
             }
-            Node::Else(left) => match self.value(*left, fields, tables) {
+            Node::Else(left) => match self.value(*left, fields, tables)? {
                 Some(value) => value,
-                None => self.value(operand?, fields, tables)?,
+                None => present!(self.value(present!(operand), fields, tables)?),
             },
-            _ => Field::Int(self.int(at, fields, tables)?),
-        })
+            _ => Got::Lent(Field::Int(present!(self.int(at, fields, tables)?))),
+        }))
     }
 
     /// The value of the node at `at` as an integer; `None` when it is absent or no integer an
     /// `i64` holds.
-    fn int<'a>(&'a self, at: usize, fields: &Fields<'a>, tables: &'a Tables) -> Option<i64> {
-        match self.0.get(at)? {
+    fn int<'a, L: Lookups + ?Sized>(
+        &'a self,
+        at: usize,
+        fields: &Fields<'a>,
+        tables: &'a L,
+    ) -> Result<Option<i64>, L::Error> {
+        Ok(match present!(self.0.get(at)) {
             Node::Int(value) => Some(*value),
             Node::Field(slot) => fields.int(usize::from(*slot)),
-            Node::Not => Some(i64::from(
-                self.int(at.checked_sub(1)?, fields, tables)? == 0,
-            )),
+            Node::Not => {
+                let value = present!(self.int(present!(at.checked_sub(1)), fields, tables)?);
+                Some(i64::from(value == 0))
+            }
             Node::Binary(op, left) => {
-                let right = at.checked_sub(1)?;
-                let held = self.int(*left, fields, tables);
+                let right = present!(at.checked_sub(1));
+                let held = self.int(*left, fields, tables)?;
                 match (op, held) {
-                    (Op::And, Some(0)) => return Some(0),
-                    (Op::Or, Some(held)) if held != 0 => return Some(1),
+                    (Op::And, Some(0)) => return Ok(Some(0)),
+                    (Op::Or, Some(held)) if held != 0 => return Ok(Some(1)),
                     _ => {}
                 }
-                let (Some(held), Some(given)) = (held, self.int(right, fields, tables)) else {
+                let (Some(held), Some(given)) = (held, self.int(right, fields, tables)?) else {
                     return self.wide(at, fields, tables);
                 };
                 if op.orders() && !(self.counts(*left) || self.counts(right)) {
@@ -403,8 +445,8 @@ impl Expr {
                     Op::Remainder => held.checked_rem_euclid(given),
                 }
             }
-            _ => self.wide(at, fields, tables),
-        }
+            _ => return self.wide(at, fields, tables),
+        })
     }
 
     /// Whether the node at `at` is an integer by its form. A comparison with such a side orders
@@ -427,27 +469,38 @@ impl Expr {
     /// [`Self::int`] of the forms and the operands it leaves: a number past an `i64`, two
     /// sides that may be texts, a table, a field's presence or scale, a negation.
     #[inline(never)]
-    fn wide<'a>(&'a self, at: usize, fields: &Fields<'a>, tables: &'a Tables) -> Option<i64> {
+    fn wide<'a, L: Lookups + ?Sized>(
+        &'a self,
+        at: usize,
+        fields: &Fields<'a>,
+        tables: &'a L,
+    ) -> Result<Option<i64>, L::Error> {
         let operand = at.checked_sub(1);
-        Some(match self.0.get(at)? {
+        Ok(Some(match present!(self.0.get(at)) {
             Node::Present(slot) => i64::from(fields.get(usize::from(*slot)).is_some()),
             Node::Listed(table) => {
-                let key = self.value(operand?, fields, tables)?;
-                i64::from(tables.get(*table)?.lookup(&key).is_some())
+                let key = present!(self.value(present!(operand), fields, tables)?);
+                let index = present!(tables.index(*table));
+                i64::from(index.find(&key.field()).is_some())
             }
-            Node::Scale(slot) => match fields.get(usize::from(*slot))? {
-                Field::Number(number) => i64::try_from(number.fraction().len()).ok()?,
+            Node::Scale(slot) => match present!(fields.get(usize::from(*slot))) {
+                Field::Number(number) => present!(i64::try_from(number.fraction().len()).ok()),
                 Field::Int(_) => 0,
-                Field::Text(_) => return None,
+                Field::Text(_) => return Ok(None),
             },
-            Node::Negate => self.int(operand?, fields, tables)?.checked_neg()?,
+            Node::Negate => {
+                let value = present!(self.int(present!(operand), fields, tables)?);
+                present!(value.checked_neg())
+            }
             Node::Binary(Op::Remainder, left) => {
-                let divisor = self.int(operand?, fields, tables)?;
-                self.value(*left, fields, tables)?.remainder(divisor)?
+                let divisor = present!(self.int(present!(operand), fields, tables)?);
+                let held = present!(self.value(*left, fields, tables)?);
+                present!(held.field().remainder(divisor))
             }
             Node::Binary(op, left) if op.orders() => {
-                let held = self.value(*left, fields, tables)?;
-                let order = held.compare(&self.value(operand?, fields, tables)?)?;
+                let held = present!(self.value(*left, fields, tables)?);
+                let given = present!(self.value(present!(operand), fields, tables)?);
+                let order = present!(held.field().compare(&given.field()));
                 i64::from(match op {
                     Op::Equal => order.is_eq(),
                     Op::Unequal => order.is_ne(),
@@ -458,11 +511,48 @@ impl Expr {
                 })
             }
             // An operand of `and`, `or`, `not` or of arithmetic is absent or no integer.
-            Node::Int(_) | Node::Field(_) | Node::Not | Node::Binary(..) => return None,
+            Node::Int(_) | Node::Field(_) | Node::Not | Node::Binary(..) => return Ok(None),
             Node::Text(_) | Node::Lookup(_) | Node::Key(_) | Node::If(..) | Node::Else(_) => {
-                self.value(at, fields, tables)?.int()?
+                let value = present!(self.value(at, fields, tables)?);
+                present!(value.field().int())
             }
-        })
+        }))
+    }
+}
+
+/// What a node gives: a field the text, the expression or a table in memory lends, the text a
+/// field of the value holds, or a text a read of a table gave.
+enum Got<'a, 'v> {
+    Lent(Field<'a>),
+    Slot(&'v str),
+    Owned(Box<str>),
+}
+
+impl<'a> Got<'a, '_> {
+    /// The text a table gave.
+    fn of(text: Cow<'a, str>) -> Self {
+        match text {
+            Cow::Borrowed(text) => Self::Lent(Field::Text(text)),
+            Cow::Owned(text) => Self::Owned(text.into()),
+        }
+    }
+
+    /// It as a field.
+    fn field(&self) -> Field<'_> {
+        match self {
+            Self::Lent(field) => *field,
+            Self::Slot(text) => Field::Text(text),
+            Self::Owned(text) => Field::Text(text),
+        }
+    }
+
+    /// It as a value's field holds it.
+    fn held(self) -> Held<'a> {
+        match self {
+            Self::Lent(field) => Held::Field(field),
+            Self::Slot(text) => Held::Text(text.into()),
+            Self::Owned(text) => Held::Text(text),
+        }
     }
 }
 

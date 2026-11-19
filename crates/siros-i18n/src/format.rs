@@ -14,7 +14,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use siros_syntax::code::Undecoded;
-use siros_syntax::{Field, Schema, Value};
+use siros_syntax::{Field, Value};
 
 use crate::args::Operand as Given;
 use crate::catalog::{CatalogError, FormatTable, IDENTITY};
@@ -23,7 +23,7 @@ use crate::code::Decoding;
 #[cfg(feature = "write")]
 use crate::error::LoadError;
 use crate::error::Refusal;
-use crate::formats::{Format, Frame, Written};
+use crate::formats::{Bound, Format, Frame, Written};
 use crate::formatter::{Direction, Formatter, FunctionId, Operand, OptionValue, Selection};
 #[cfg(feature = "write")]
 use crate::formatter::{Load, Setting};
@@ -104,11 +104,15 @@ impl Coded {
     }
 }
 
-/// The formats of a context, in the order its modules define them: loaded from its modules, or
-/// read on demand from the catalog it opened.
+/// The formats of a context, in the order its modules define them: loaded from its modules,
+/// with the number of the format that is a schema's default under the schema's number, or read
+/// on demand from the catalog it opened.
 #[derive(Debug, Clone)]
 pub(crate) enum Formats<'a> {
-    Loaded(Vec<Format>),
+    Loaded {
+        formats: Vec<Format>,
+        defaults: Vec<(usize, usize)>,
+    },
     Compiled(FormatTable<'a>),
 }
 
@@ -128,7 +132,10 @@ impl Default for Formatters<'_> {
         Self {
             coded: Vec::new(),
             schemas: Kinds::default(),
-            formats: Formats::Loaded(Vec::new()),
+            formats: Formats::Loaded {
+                formats: Vec::new(),
+                defaults: Vec::new(),
+            },
             identity: None,
         }
     }
@@ -168,15 +175,6 @@ impl<'a> Formatters<'a> {
         self.identity.as_ref()
     }
 
-    /// The schema `name`.
-    ///
-    /// # Errors
-    ///
-    /// The [`CatalogError`] of a catalog's schema that breaks a rule of its format.
-    pub(crate) fn schema(&self, name: &str) -> Result<Option<Schema<'_>>, CatalogError> {
-        self.schemas.handle().schema(name)
-    }
-
     /// Adds `coded` after the others.
     #[cfg(feature = "write")]
     pub(crate) fn push(&mut self, coded: Coded) {
@@ -189,20 +187,44 @@ impl<'a> Formatters<'a> {
         &self.coded
     }
 
-    /// The formats a module adds to; `None` for those of a catalog.
+    /// Adds `format` after the others, the default of the schemas numbered `defaults`; `None`
+    /// for formats of a catalog.
     #[cfg(feature = "write")]
-    pub(crate) const fn loaded(&mut self) -> Option<&mut Vec<Format>> {
-        match &mut self.formats {
-            Formats::Loaded(formats) => Some(formats),
-            Formats::Compiled(_) => None,
-        }
+    pub(crate) fn define(&mut self, format: Format, defaults: &[usize]) -> Option<()> {
+        let Formats::Loaded {
+            formats,
+            defaults: held,
+        } = &mut self.formats
+        else {
+            return None;
+        };
+        let number = formats.len();
+        formats.push(format);
+        held.extend(defaults.iter().map(|schema| (*schema, number)));
+        Some(())
+    }
+
+    /// Whether its formats are loaded, and a module may add to them.
+    #[cfg(feature = "write")]
+    pub(crate) const fn loads(&self) -> bool {
+        matches!(self.formats, Formats::Loaded { .. })
     }
 
     /// The formats, loaded; `None` for those of a catalog.
     #[cfg(feature = "write")]
     pub(crate) fn formats(&self) -> Option<&[Format]> {
         match &self.formats {
-            Formats::Loaded(formats) => Some(formats),
+            Formats::Loaded { formats, .. } => Some(formats),
+            Formats::Compiled(_) => None,
+        }
+    }
+
+    /// The numbers of each schema that has a default format and of the format, loaded; `None`
+    /// for those of a catalog.
+    #[cfg(feature = "write")]
+    pub(crate) fn defaults(&self) -> Option<&[(usize, usize)]> {
+        match &self.formats {
+            Formats::Loaded { defaults, .. } => Some(defaults),
             Formats::Compiled(_) => None,
         }
     }
@@ -210,17 +232,19 @@ impl<'a> Formatters<'a> {
     /// The count of formats.
     pub(crate) fn count(&self) -> usize {
         match &self.formats {
-            Formats::Loaded(formats) => formats.len(),
+            Formats::Loaded { formats, .. } => formats.len(),
             Formats::Compiled(table) => table.count(),
         }
     }
 
     /// What a call decoded from a catalog may name: these formatters, and the formats numbered
-    /// below `formats`.
+    /// below `formats`; and what a decoded format may name: the context's schemas and tables.
     pub(crate) fn decoding(&self, formats: usize) -> Decoding<'_> {
         Decoding {
             coded: &self.coded,
             formats,
+            schemas: self.schemas.count(),
+            tables: self.schemas.source(),
         }
     }
 
@@ -231,36 +255,59 @@ impl<'a> Formatters<'a> {
     /// The [`CatalogError`] of a catalog's format that breaks a rule of its format.
     pub(crate) fn format(&self, at: usize) -> Result<Option<Cow<'_, Format>>, CatalogError> {
         match &self.formats {
-            Formats::Loaded(formats) => Ok(formats.get(at).map(Cow::Borrowed)),
-            Formats::Compiled(table) => table.format(at, self).map(|format| format.map(Cow::Owned)),
+            Formats::Loaded { formats, .. } => Ok(formats.get(at).map(Cow::Borrowed)),
+            Formats::Compiled(table) => table
+                .format(at, &self.decoding(at))
+                .map(|format| format.map(Cow::Owned)),
         }
     }
 
-    /// The number of the format that is the default of the schema `of`.
+    /// The format numbered `at` with the schemas it reads; `None` past the formats. A
+    /// catalog's format is checked against its schemas, and writes the values of each schema
+    /// whose default it is.
     ///
     /// # Errors
     ///
-    /// As [`Formatters::format`].
-    pub(crate) fn default_of(&self, of: &str) -> Result<Option<usize>, CatalogError> {
+    /// As [`Formatters::format`], the [`CatalogError`] of a schema it reads, and
+    /// [`CatalogError::Undecoded`] for a catalog's format that breaks the shape a load gives.
+    pub(crate) fn bound(&self, at: usize) -> Result<Option<Bound<'_>>, CatalogError> {
+        let Some(format) = self.format(at)? else {
+            return Ok(None);
+        };
+        if let Cow::Borrowed(_) = format {
+            return Bound::new(format, self.schemas.handle()).map(Some);
+        }
+        if !self
+            .schemas
+            .defaulted(at)
+            .all(|schema| format.writes(schema))
+        {
+            return Err(CatalogError::Undecoded {
+                part: crate::catalog::Part::Format,
+                rule: Undecoded::Value,
+            });
+        }
+        Bound::new(format, self.schemas.handle())?
+            .checked()
+            .map(Some)
+    }
+
+    /// The number of the format that is the default of the schema numbered `schema`.
+    pub(crate) fn default_of(&self, schema: usize) -> Option<usize> {
         match &self.formats {
-            Formats::Loaded(formats) => Ok(formats
+            Formats::Loaded { defaults, .. } => defaults
                 .iter()
-                .position(|format| format.defaults.iter().any(|schema| **schema == *of))),
-            Formats::Compiled(table) => table.default_of(of),
+                .find(|(held, _)| *held == schema)
+                .map(|(_, format)| *format),
+            Formats::Compiled(_) => self.schemas.default_of(schema),
         }
     }
 
     /// The name of the format numbered `at`; `None` past the formats.
-    ///
-    /// # Errors
-    ///
-    /// As [`Formatters::format`].
-    fn format_name(&self, at: usize) -> Result<Option<Cow<'_, str>>, CatalogError> {
+    fn format_name(&self, at: usize) -> Option<&str> {
         match &self.formats {
-            Formats::Loaded(formats) => {
-                Ok(formats.get(at).map(|format| Cow::Borrowed(&*format.name)))
-            }
-            Formats::Compiled(table) => table.name(at).map(|name| name.map(Cow::Owned)),
+            Formats::Loaded { formats, .. } => formats.get(at).map(|format| &*format.name),
+            Formats::Compiled(table) => table.name(at),
         }
     }
 
@@ -316,27 +363,25 @@ impl<'a> Formatters<'a> {
 
     /// The function `name` calls: `:string`, else a format's, else the first formatter's that
     /// defines it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Formatters::format`].
-    pub(crate) fn named(&self, name: &str) -> Result<Option<Function>, CatalogError> {
+    pub(crate) fn named(&self, name: &str) -> Option<Function> {
         if name == STRING {
-            return Ok(Some(Function::String));
+            return Some(Function::String);
         }
         let format = match &self.formats {
-            Formats::Loaded(formats) => formats.iter().position(|format| *format.name == *name),
-            Formats::Compiled(table) => table.named(name)?,
+            Formats::Loaded { formats, .. } => {
+                formats.iter().position(|format| *format.name == *name)
+            }
+            Formats::Compiled(table) => table.named(name),
         };
         if let Some(at) = format {
-            return Ok(Some(Function::Format(at)));
+            return Some(Function::Format(at));
         }
-        Ok(self.coded.iter().enumerate().find_map(|(by, coded)| {
+        self.coded.iter().enumerate().find_map(|(by, coded)| {
             coded
                 .formatter
                 .function(name)
                 .map(|id| Function::Formatted { by, id })
-        }))
+        })
     }
 
     fn formatter(&self, by: usize) -> Option<&dyn Formatter> {
@@ -357,13 +402,18 @@ impl<'a> Formatters<'a> {
         let Some(value) = any.downcast_ref::<Value>() else {
             return Ok(bare(Function::String, STRING));
         };
-        let Some(at) = self.default_of(value.schema())? else {
+        let Some(at) = self
+            .schemas
+            .number(value.schema())
+            .and_then(|schema| self.default_of(schema))
+        else {
             return Ok(bare(Function::String, STRING));
         };
-        let name = self
-            .format_name(at)?
-            .ok_or(CatalogError::Number { number: at })?;
-        Ok(bare(Function::Format(at), &name))
+        let name = self.format_name(at).ok_or(CatalogError::Number {
+            table: crate::catalog::Table::Formats,
+            number: at,
+        })?;
+        Ok(bare(Function::Format(at), name))
     }
 
     /// Checks a call's option: `:string` ignores the options a call writes, as
@@ -381,7 +431,7 @@ impl<'a> Formatters<'a> {
         match function {
             Function::String => Ok(()),
             Function::Format(at) => self
-                .format(at)?
+                .bound(at)?
                 .ok_or(Refusal::Operand)?
                 .option(name, value, self),
             Function::Formatted { by, id } => Ok(self
@@ -391,7 +441,8 @@ impl<'a> Formatters<'a> {
         }
     }
 
-    /// Whether the option `name` of `function` takes every text the schema `schema` reads:
+    /// Whether the option `name` of `function` takes every text the schema numbered `schema`
+    /// reads:
     /// `:string` ignores its options, a format's option that takes that schema's texts does,
     /// and a formatter's option is no option a schema's texts are known to feed.
     ///
@@ -402,7 +453,7 @@ impl<'a> Formatters<'a> {
         &self,
         function: Function,
         name: &str,
-        schema: &str,
+        schema: usize,
     ) -> Result<bool, CatalogError> {
         Ok(match function {
             Function::String => true,
@@ -423,8 +474,8 @@ impl<'a> Formatters<'a> {
         match function {
             Function::String => Ok(()),
             Function::Format(at) => {
-                let format = self.format(at)?.ok_or(Refusal::Operand)?;
-                if format.reads_text(text) {
+                let format = self.bound(at)?.ok_or(Refusal::Operand)?;
+                if format.reads_text(text)? {
                     Ok(())
                 } else {
                     Err(Refusal::Operand.into())
@@ -602,7 +653,7 @@ impl<'m> Resolution<'m> {
     /// and [`Failure::Catalog`] for a schema that breaks a rule of its format.
     fn written<'s>(
         &'s self,
-        format: &'s Format,
+        format: &'s Bound<'s>,
         scope: &'s Scope<'m>,
     ) -> Result<Written<'s>, Failure>
     where
@@ -610,24 +661,25 @@ impl<'m> Resolution<'m> {
     {
         if let Base::None = self.base {
             let object = scope.object.ok_or(Failure::Operand)?;
-            return Ok(Written::Fields(object.schema, object.fields));
+            return Ok(Written::Fields(object.number, object.schema, object.fields));
         }
         if let Base::Argument(key) = self.base
             && let Given::Arg(value) = scope.operand(key)?
         {
             let any: &dyn Any = value;
-            if let Some(value) = any.downcast_ref::<Value>()
-                && value.schema() != format.of()
-            {
-                let schema = match format.reading(value.schema()) {
-                    Some(schema) => schema.borrowed(),
-                    None => scope
-                        .formatters
-                        .schema(value.schema())
-                        .map_err(Failure::Catalog)?
-                        .ok_or(Failure::Operand)?,
-                };
-                return Ok(Written::Value(schema, value.text()));
+            if let Some(value) = any.downcast_ref::<Value>() {
+                let schemas = &scope.formatters.schemas;
+                let number = schemas.number(value.schema()).ok_or(Failure::Operand)?;
+                if number != format.format().of() {
+                    let schema = match format.reading(number) {
+                        Some(schema) => schema.borrowed(),
+                        None => schemas
+                            .at(number)
+                            .map_err(Failure::Catalog)?
+                            .ok_or(Failure::Operand)?,
+                    };
+                    return Ok(Written::Value(schema, value.text()));
+                }
             }
         }
         self.text(scope).map(Written::Text)
@@ -684,13 +736,13 @@ fn resolve<'m>(
         Function::Format(at) => {
             let format = scope
                 .formatters
-                .format(at)
+                .bound(at)
                 .map_err(Failure::Catalog)?
                 .ok_or(Failure::Operand)?;
             let inherited = value.borrowed();
             let written = value.written(&format, scope)?;
             format.resolve(&written, &inherited, &own, scope.formatters)?;
-            let options = owned(&format.options(&inherited, &own));
+            let options = owned(&format.format().options(&inherited, &own));
             drop(inherited);
             Ok(Resolution {
                 base: value.base,
@@ -764,7 +816,7 @@ fn formatted(
         Function::Format(at) => {
             let format = scope
                 .formatters
-                .format(at)
+                .bound(at)
                 .map_err(Failure::Catalog)?
                 .ok_or(Failure::Operand)?;
             let inherited = value.borrowed();

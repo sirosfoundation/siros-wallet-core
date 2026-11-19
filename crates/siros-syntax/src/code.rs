@@ -46,6 +46,10 @@ pub enum Undecoded {
     #[error("an expression nests past its bound")]
     #[explain(id = "undecoded.depth")]
     Depth,
+    /// A number that names no part: a table, a schema or a format past those it may name.
+    #[error("a number names no part it may name")]
+    #[explain(id = "undecoded.number")]
+    Number,
     /// A value outside what its type holds: a slot or a count past its bound, an empty name.
     #[error("a value is outside what its type holds")]
     #[explain(id = "undecoded.value")]

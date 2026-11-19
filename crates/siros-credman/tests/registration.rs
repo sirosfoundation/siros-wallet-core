@@ -653,6 +653,38 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
     let head_start = usize::try_from(u32_at(&wording, 12)).expect("a usize");
     // The head: the kind byte, the locale `en` as an option of a text, then the bidi byte.
     head[head_start + 5] = 7;
+    let past = u32::from(u16::MAX);
+    let first_word = |table: usize, word: usize, value: u32| {
+        let mut broken = wording.clone();
+        put_u32(
+            &mut broken,
+            records_of(&wording, table)[0] + 4 * word,
+            value,
+        );
+        broken
+    };
+    let format_named = first_word(3, 2, past);
+    let schema_named = first_word(5, 2, past);
+    let defaulted_past = first_word(4, 2, past);
+    let named_twice = first_word(5, 2, u32_at(&wording, records_of(&wording, 5)[1] + 8));
+    let tables = records_of(&wording, 6);
+    let mut tables_swapped = wording.clone();
+    let swapped: Vec<u8> = [
+        &wording[tables[1]..tables[1] + 16],
+        &wording[tables[0]..tables[0] + 16],
+    ]
+    .concat();
+    tables_swapped[tables[0]..tables[0] + 32].copy_from_slice(&swapped);
+    // The first table searched by key: its first key moved past the second.
+    let keyed = tables
+        .iter()
+        .map(|record| usize::try_from(u32_at(&wording, record + 4)).expect("a usize"))
+        .find(|index| wording[index + 4] == 0)
+        .expect("a keyed table");
+    let entries = usize::try_from(u32_at(&wording, keyed)).expect("a usize");
+    let keys = keyed + 6 + entries * 2 * usize::from(wording[keyed + 5]);
+    let mut unordered_keys = wording.clone();
+    unordered_keys[keys] = b'~';
     for (broken, want, rule) in [
         (
             &table,
@@ -686,6 +718,52 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
                 rule: Undecoded::Value,
             },
             "a head that breaks a rule of its encoding",
+        ),
+        (
+            &format_named,
+            CatalogError::Number {
+                table: Table::Names,
+                number: usize::from(u16::MAX),
+            },
+            "a format number past the formats",
+        ),
+        (
+            &schema_named,
+            CatalogError::Number {
+                table: Table::SchemaNames,
+                number: usize::from(u16::MAX),
+            },
+            "a schema number past the schemas",
+        ),
+        (
+            &defaulted_past,
+            CatalogError::Number {
+                table: Table::Schemas,
+                number: usize::from(u16::MAX),
+            },
+            "a default format number past the formats",
+        ),
+        (
+            &named_twice,
+            CatalogError::Named {
+                table: Table::SchemaNames,
+            },
+            "a part named twice",
+        ),
+        (
+            &tables_swapped,
+            CatalogError::Order {
+                table: Table::Tables,
+            },
+            "tables whose numbers do not ascend",
+        ),
+        (
+            &unordered_keys,
+            CatalogError::Undecoded {
+                part: Part::Table,
+                rule: Undecoded::Order,
+            },
+            "a table whose keys do not ascend",
         ),
     ] {
         assert_eq!(opened(broken), want, "{rule}");
@@ -755,31 +833,49 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
         );
     }
 
-    // Rules of the parts a resolution or a reader of values reads: a schema's value under
-    // another name, a format number past the formats, a format whose default is of no schema
-    // it reads, and a message's variables read without one an option names or out of order.
-    let date = record_keyed(&wording, 5, b"date");
-    let mut renamed = wording.clone();
+    // Rules of the parts a resolution or a reader of values reads: a schema number, a read
+    // schema's number and a table number past those the catalog holds, a format the default of
+    // a schema it does not read, a format that needs fewer fields than a format it applies, and
+    // a message's variables read without one an option names or out of order.
+    let format_of = |name: &[u8]| {
+        let named = record_keyed(&wording, 3, name);
+        let at = usize::try_from(u32_at(&wording, named + 8)).expect("a usize");
+        records_of(&wording, 2)[at]
+    };
+    let schema_number = |name: &[u8]| u32_at(&wording, record_keyed(&wording, 5, name) + 8);
+    let (date, datetime) = (format_of(b"date"), format_of(b"datetime"));
+    let needs_of = |record: usize| span_at(&wording, record);
+    let body_of = |record: usize| {
+        let start = usize::try_from(u32_at(&wording, record) + u32_at(&wording, record + 4))
+            .expect("a usize");
+        start..start + usize::try_from(u32_at(&wording, record + 8)).expect("a usize")
+    };
+    // A format's body starts with the number of its schema, one byte below 128.
+    let mut schema_past = wording.clone();
+    schema_past[body_of(date).start] = 0x7f;
+    // `datetime`'s option `timeZone`: no listed value, no function's values, then the number of
+    // the schema `time_zone`, one byte below 128.
+    let zone = u8::try_from(schema_number(b"time_zone")).expect("a byte");
+    let mut read_past = wording.clone();
     replaced(
-        &mut renamed,
-        span_at(&wording, date + 8),
-        b"\x04date",
-        b"\x04eate",
+        &mut read_past,
+        body_of(datetime),
+        &[b"\x08timeZone\x00\x00\x01".as_slice(), &[zone]].concat(),
+        b"\x08timeZone\x00\x00\x01\x7f",
     );
-    let mut numbered = wording.clone();
-    for record in records_of(&wording, 3) {
-        put_u32(&mut numbered, record + 8, u32::from(u16::MAX));
-    }
-    let date_format = record_keyed(&wording, 3, b"date");
-    let at = usize::try_from(u32_at(&wording, date_format + 8)).expect("a usize");
-    let format = records_of(&wording, 2)[at];
-    // The format's defaults, `date`, then its direction, `0`.
+    let mut table_past = wording.clone();
+    put_u32(&mut table_past, *tables.last().expect("a table"), past);
+    let offset_time =
+        records_of(&wording, 4)[usize::try_from(schema_number(b"offset_time")).expect("a usize")];
+    let date_number = u32_at(&wording, record_keyed(&wording, 3, b"date") + 8);
     let mut defaulted = wording.clone();
+    put_u32(&mut defaulted, offset_time + 8, date_number);
+    let mut needs_less = wording.clone();
     replaced(
-        &mut defaulted,
-        span_at(&wording, format),
-        b"\x01\x04date\x00",
-        b"\x01\x04xate\x00",
+        &mut needs_less,
+        needs_of(datetime),
+        b"\x04year",
+        b"\x04yeaz",
     );
     let body = |from: &[u8], to: &[u8]| {
         let mut read = wording.clone();
@@ -802,7 +898,6 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
         let context = registration.context(&request).expect("the context");
         check(&context)
     };
-    let schema_of = |context: &Context<'_>| context.schemas().schema("date").err();
     let loaded = |module: &'static str| {
         move |context: &Context<'_>| match Context::over(context).module(module) {
             Err(LoadError::Catalog { cause }) => Some(cause),
@@ -814,28 +909,38 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
         _ => None,
     };
     let undecoded = |part, rule| CatalogError::Undecoded { part, rule };
-    let named_date = loaded("@locale en\n---\n[x]\nm = {$d :date}\n");
     let literal_date = loaded("@locale en\n---\n[x]\nm = {|2026-01-02| :date}\n");
-    let rows: [(&[u8], &Check, CatalogError, &str); 5] = [
+    let literal_datetime = loaded("@locale en\n---\n[x]\nm = {|2026-01-02T10:15:30Z| :datetime}\n");
+    let rows: [(&[u8], &Check, CatalogError, &str); 7] = [
         (
-            &renamed,
-            &schema_of,
-            undecoded(Part::Schema, Undecoded::Value),
-            "a schema under another name",
+            &schema_past,
+            &literal_date,
+            undecoded(Part::Format, Undecoded::Number),
+            "a format's schema number past the schemas",
         ),
         (
-            &numbered,
-            &named_date,
-            CatalogError::Number {
-                number: usize::from(u16::MAX),
-            },
-            "a format number past the formats",
+            &read_past,
+            &literal_datetime,
+            undecoded(Part::Format, Undecoded::Number),
+            "an option's read schema number past the schemas",
+        ),
+        (
+            &table_past,
+            &literal_date,
+            undecoded(Part::Format, Undecoded::Number),
+            "a table number the catalog lacks",
         ),
         (
             &defaulted,
             &literal_date,
             undecoded(Part::Format, Undecoded::Value),
             "a format the default of a schema it does not read",
+        ),
+        (
+            &needs_less,
+            &literal_datetime,
+            undecoded(Part::Format, Undecoded::Value),
+            "a format that needs fewer fields than a format it applies",
         ),
         (
             &unread,
@@ -929,30 +1034,33 @@ fn length_of(ranges: &[(u64, u64)]) -> u64 {
     ranges.iter().map(|(start, end)| end - start).sum()
 }
 
-/// The bytes of the catalog header and head at `offset` of `blob`: the catalog format's 68
+/// The bytes of the catalog header and head at `offset` of `blob`: the catalog format's 76
 /// header bytes, then the head, whose length the header's u32 at 16 gives.
 fn head_of(blob: &[u8], offset: u32) -> (u64, u64) {
     let start = usize::try_from(offset).expect("a usize");
     let head = u32_at(blob, start + 16);
-    (u64::from(offset), u64::from(offset) + 68 + u64::from(head))
+    (u64::from(offset), u64::from(offset) + 76 + u64::from(head))
 }
 
 /// The words of a record of each of a catalog's tables, in the header's order: messages, held
-/// texts, formats, format names, defaults and schemas.
-const RECORD_WORDS: [usize; 6] = [5, 4, 4, 3, 3, 4];
+/// texts, formats, format names, schemas, schema names and tables.
+const RECORD_WORDS: [usize; 7] = [5, 4, 3, 3, 3, 3, 4];
 
-/// Whether a table of the header's order is searched by key: all but the formats.
-const KEYED: [bool; 6] = [true, true, false, true, true, true];
+/// The word of a record of each table of the header's order where the span of bytes a catalog
+/// reads when it opens starts, the offset and the length of a key or of a table's index; `None`
+/// for a table whose records alone it reads.
+const SPANS: [Option<usize>; 7] = [Some(0), Some(0), None, Some(0), None, Some(0), Some(1)];
 
 /// The bytes a catalog at `offset` of `blob` reads when it opens beside its header and head:
-/// each keyed table's records, and the span from its first key's start to its last key's end.
+/// each table's records, and for the tables of [`SPANS`] the span from the first key's or
+/// index's start to the last one's end.
 fn indexes_of(blob: &[u8], offset: u32) -> Vec<(u64, u64)> {
     let start = usize::try_from(offset).expect("a usize");
     let mut ranges = Vec::new();
-    for (table, (words, keyed)) in RECORD_WORDS.iter().zip(KEYED).enumerate() {
+    for (table, (words, spans)) in RECORD_WORDS.iter().zip(SPANS).enumerate() {
         let at = start + 20 + 8 * table;
         let (records, count) = (u32_at(blob, at), u32_at(blob, at + 4));
-        if !keyed || count == 0 {
+        if count == 0 {
             continue;
         }
         let size = 4 * u32::try_from(*words).expect("a u32");
@@ -960,13 +1068,16 @@ fn indexes_of(blob: &[u8], offset: u32) -> Vec<(u64, u64)> {
             u64::from(offset + records),
             u64::from(offset + records + count * size),
         ));
-        let keys = (0..count).map(|record| {
-            let at = start + usize::try_from(records + record * size).expect("a usize");
+        let Some(word) = spans else {
+            continue;
+        };
+        let spanned = (0..count).map(|record| {
+            let at = start + usize::try_from(records + record * size).expect("a usize") + 4 * word;
             let key = u32_at(blob, at);
             (key, key + u32_at(blob, at + 4))
         });
-        let from = keys.clone().map(|(key, _)| key).min().expect("a record");
-        let to = keys.map(|(_, end)| end).max().expect("a record");
+        let from = spanned.clone().map(|(key, _)| key).min().expect("a record");
+        let to = spanned.map(|(_, end)| end).max().expect("a record");
         ranges.push((u64::from(offset + from), u64::from(offset + to)));
     }
     ranges
@@ -975,12 +1086,12 @@ fn indexes_of(blob: &[u8], offset: u32) -> Vec<(u64, u64)> {
 /// The span of each schema's value in the catalog at `offset` of `blob`.
 fn schema_values_of(blob: &[u8], offset: u32) -> Vec<(u64, u64)> {
     let start = usize::try_from(offset).expect("a usize");
-    let (records, count) = (u32_at(blob, start + 60), u32_at(blob, start + 64));
+    let (records, count) = (u32_at(blob, start + 52), u32_at(blob, start + 56));
     (0..count)
         .map(|record| {
-            let at = start + usize::try_from(records + record * 16).expect("a usize");
-            let value = offset + u32_at(blob, at + 8);
-            (u64::from(value), u64::from(value + u32_at(blob, at + 12)))
+            let at = start + usize::try_from(records + record * 12).expect("a usize");
+            let value = offset + u32_at(blob, at);
+            (u64::from(value), u64::from(value + u32_at(blob, at + 4)))
         })
         .collect()
 }

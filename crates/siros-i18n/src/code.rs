@@ -1,5 +1,6 @@
 //! What decoding a catalog's compiled message or format reads beside its bytes: the context's
-//! formatters, whose functions a call names, and the count of formats a call may name.
+//! formatters, whose functions a call names, the count of formats a call may name, and the
+//! schemas and tables a format may name.
 
 #[cfg(feature = "write")]
 use siros_syntax::code::Writer;
@@ -7,13 +8,17 @@ use siros_syntax::code::{Reader, Undecoded};
 
 use crate::format::{Coded, Function};
 use crate::formatter::Direction;
+use crate::schemas::Source;
 
 /// What a decoded call may name: the context's formatters, and the formats numbered below
-/// `formats`.
+/// `formats`; and what a decoded format may name: the schemas numbered below `schemas`, and
+/// the tables of `tables`.
 #[derive(Clone, Copy)]
 pub(crate) struct Decoding<'d> {
     pub(crate) coded: &'d [Coded],
     pub(crate) formats: usize,
+    pub(crate) schemas: usize,
+    pub(crate) tables: Source<'d>,
 }
 
 impl Decoding<'_> {
@@ -22,7 +27,7 @@ impl Decoding<'_> {
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Order`] for a format numbered at or past `formats`, and
+    /// [`Undecoded::Number`] for a format numbered at or past `formats`, and
     /// [`Undecoded::Value`] for a formatter the context lacks or a name it defines no function
     /// under.
     pub(crate) fn function(
@@ -35,7 +40,7 @@ impl Decoding<'_> {
             1 => {
                 let at = input.usize()?;
                 if at >= self.formats {
-                    return Err(Undecoded::Order);
+                    return Err(Undecoded::Number);
                 }
                 Some(Function::Format(at))
             }

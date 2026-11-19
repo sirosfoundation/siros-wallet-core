@@ -131,7 +131,7 @@ fn value(schemas: Schemas<'_>, schema: &str, literal: &str) -> Result<Value, Val
     let read = schemas.schema(schema)?.ok_or_else(|| ValueError::Kind {
         schema: schema.to_owned(),
     })?;
-    Ok(read.value(literal)?)
+    Ok(read.value(literal)??)
 }
 
 /// A literal the schemas read no value of.

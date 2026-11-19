@@ -3,16 +3,18 @@
 use std::borrow::Cow;
 
 use rustc_hash::FxHashMap;
-use siros_syntax::{Fields, Schema};
+use siros_syntax::Fields;
 
 use crate::args::{Args, Operand};
 use crate::chain::{Chain, Declared, Failure, Value};
 use crate::format::Formatters;
+use crate::formats::Over;
 
-/// The value a format's message writes: its schema and its fields.
+/// The value a format's message writes: its schema's number, its schema and its fields.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Object<'m> {
-    pub(crate) schema: &'m Schema<'m>,
+    pub(crate) number: usize,
+    pub(crate) schema: &'m Over<'m>,
     pub(crate) fields: &'m Fields<'m>,
 }
 

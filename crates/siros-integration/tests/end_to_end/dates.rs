@@ -200,6 +200,7 @@ fn an_mdocs_dates_show_formatted_in_the_wallet_and_in_the_matcher() {
                 .expect("the catalog reads")
                 .expect("the schema")
                 .value(text)
+                .expect("the tables read")
                 .expect("the value")
         };
         let birth = value("date", "1961-08-17");
