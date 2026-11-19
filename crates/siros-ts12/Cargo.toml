@@ -13,8 +13,8 @@ publish = false
 default = ["resolve", "styled"]
 # Phase 2: the https logo's revalidation, the authentication need and the Key Binding JWT's claims.
 resolve = ["siros-openid4vp/resolve", "siros-paso/resolve"]
-# Styled labels, siros-paso's `styled`: a `mini_markdown` label's emphasis, strong and underline
-# spans. A matcher leaves it out.
+# Styled texts, siros-paso's `styled`: a `mini_markdown` label's or value's emphasis, strong and
+# underline spans. A matcher leaves it out.
 styled = ["siros-paso/styled"]
 
 [dependencies]
@@ -29,7 +29,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
-siros-paso = { path = "../siros-paso", features = ["test-util"] }
+siros-paso = { path = "../siros-paso", default-features = false, features = ["test-util"] }
 siros-openid4vp = { workspace = true, features = ["resolve"] }
 siros-testkit = { workspace = true, features = ["paso"] }
 siros-i18n = { workspace = true }

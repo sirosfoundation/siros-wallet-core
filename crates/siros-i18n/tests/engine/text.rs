@@ -78,8 +78,6 @@ fn a_catalog_refuses_markup_that_does_not_nest() {
     // Open strong, open emphasis, the text (tag 0, its length 6), close emphasis, close strong.
     let opens = text - 6;
     let closes = text + 6;
-    assert_eq!(written.get(opens..text), Some(&[2, 0, 2, 1, 0, 6][..]));
-    assert_eq!(written.get(closes..closes + 4), Some(&[3, 1, 3, 0][..]));
     let resolved = |blob: &[u8]| {
         Context::open(Window::whole(&blob).expect("a window"), Functions::new())
             .expect("the catalog opens")

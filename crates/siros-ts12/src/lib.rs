@@ -18,7 +18,11 @@
     doc = "- TS12 §3.6: the `amr` claim (`amr`, with the feature `resolve`)."
 )]
 //!
+//! The profile registered in a build with `resolve`, whose host holds a platform and siros-paso's
+//! `RandomIds`:
+//!
 //! ```
+//! # #[cfg(feature = "resolve")] {
 //! use siros_syntax::{AllOf, checked};
 //! use siros_openid4vp::hash::Sha2;
 //! use siros_openid4vp::host::Platform;
@@ -42,6 +46,7 @@
 //! builder.hash(Sha2::Sha256);
 //! Ts12Profile::new(AllOf::one(IBAN)).register(&mut builder);
 //! assert!(builder.build().is_ok());
+//! # }
 //! ```
 //!
 //! # Features

@@ -4,18 +4,24 @@
 //! the fields ISO 8601 and ISO 4217 give them, and the statement that shows each value alone with
 //! its literal.
 
+#[cfg(feature = "styled")]
 use serde_json::Value as Json;
+#[cfg(feature = "styled")]
 use siros_i18n::{Span, Style, Styles};
 use siros_paso::frequency::Frequency;
-use siros_paso::markdown::{self, commonmark_html};
+use siros_paso::markdown;
+#[cfg(feature = "styled")]
+use siros_paso::markdown::commonmark_html;
 use siros_paso::value::{Breach, FormattedKind, Kinds, Parsed, SCHEMAS, Shown, Written, formatted};
 use siros_syntax::{ISO, Schemas, Value};
 
 /// The spans of a `mini_markdown` text.
+#[cfg(feature = "styled")]
 fn spans(markdown: &str) -> Vec<Span> {
     markdown::text(markdown).spans().to_vec()
 }
 
+#[cfg(feature = "styled")]
 fn styled(parts: &[(&str, Styles)]) -> Vec<Span> {
     parts
         .iter()
@@ -26,12 +32,17 @@ fn styled(parts: &[(&str, Styles)]) -> Vec<Span> {
         .collect()
 }
 
+#[cfg(feature = "styled")]
 const EM: Styles = Styles::empty().with(Style::Emphasis);
+#[cfg(feature = "styled")]
 const STRONG: Styles = Styles::empty().with(Style::Strong);
+#[cfg(feature = "styled")]
 const PLAIN: Styles = Styles::empty();
+#[cfg(feature = "styled")]
 const UNDERLINE: Styles = Styles::empty().with(Style::Underline);
 
 #[test]
+#[cfg(feature = "styled")]
 fn commonmark_emphasis_examples_render_as_the_specification_states() {
     let spec: Json =
         serde_json::from_str(include_str!("data/commonmark-0.31.2-spec.json")).expect("spec");
@@ -94,6 +105,7 @@ fn commonmark_emphasis_examples_render_as_the_specification_states() {
 }
 
 #[test]
+#[cfg(feature = "styled")]
 fn mini_markdown_keeps_every_other_construct_literal() {
     // <u> underlines; escapes, code spans and raw HTML take precedence and stay literal;
     // emphasis does not pair across lines.

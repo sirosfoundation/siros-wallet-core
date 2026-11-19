@@ -488,8 +488,8 @@ pub trait FormatQuery {
         env: &Env,
     ) -> Result<(), NoCandidate>;
 
-    /// The credential's card showing the items, each text resolved by `context`. A format that
-    /// converts metadata into wording loads the converted source into a context over `context`.
+    /// The credential's card showing the items, each text resolved by `context`, which holds the
+    /// wallet's wording; the format reads the credential's metadata as data.
     ///
     /// # Errors
     ///
@@ -686,8 +686,8 @@ pub trait Profile: Clone + Send + Sync + 'static {
     fn members(&self, placement: Placement) -> Option<&[Member]>;
 
     /// The entries of `binding.entries` the credential authorizes, with the header and overlay
-    /// their texts resolved by `context`. A profile that converts the request's metadata into
-    /// wording loads the converted source into a context over `context`.
+    /// their texts resolved by `context`, which holds the wallet's wording; the profile reads the
+    /// request's metadata as data.
     ///
     /// # Errors
     ///

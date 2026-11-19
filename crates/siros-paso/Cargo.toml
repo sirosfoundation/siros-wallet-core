@@ -20,9 +20,9 @@ sealed-signals = ["siros-openid4vp/cbor"]
 # The `Paso`, `RandomIds`, `IssuerTrust` and, with `sealed-signals`, `CoseEncrypt` doubles for the
 # tests of crates that register siros-paso.
 test-util = ["resolve"]
-# Styled labels: a `mini_markdown` label's emphasis, strong and underline spans, as siros-i18n's
-# `styled` texts carry them. Without it a label shows its text, its markup left out, as
-# Credential Manager draws plain fields. A matcher leaves it out.
+# Styled texts: a `mini_markdown` label's or value's emphasis, strong and underline spans, as
+# siros-i18n's `styled` texts carry them. Without it a text shows its characters, its markup left
+# out, as Credential Manager draws plain fields. A matcher leaves it out.
 styled = ["siros-i18n/styled"]
 
 [dependencies]
@@ -47,7 +47,7 @@ siros-x509 = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
-siros-paso = { path = ".", features = ["test-util", "sealed-signals"] }
+siros-paso = { path = ".", default-features = false, features = ["test-util", "sealed-signals"] }
 siros-openid4vp = { workspace = true, features = ["resolve"] }
 siros-testkit = { workspace = true, features = ["paso"] }
 siros-i18n = { workspace = true }

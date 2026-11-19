@@ -36,7 +36,7 @@ siros-i18n = { workspace = true, features = ["derive", "write"] }
 siros-i18n-formats = { workspace = true, features = ["write"] }
 # The type of a document number, which the test app's formatters take.
 siros-qes = { path = "../siros-qes" }
-siros-paso = { path = "../siros-paso", optional = true }
+siros-paso = { path = "../siros-paso", optional = true, default-features = false }
 p256 = { workspace = true, features = ["ecdsa", "ecdh"] }
 aes-gcm = { workspace = true }
 miniz_oxide = { workspace = true }
