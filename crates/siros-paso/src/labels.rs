@@ -10,7 +10,6 @@ use siros_openid4vp::text::DisplayText;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::markdown::plain;
-use crate::metadata::RESERVED;
 
 /// A string that breaks the directional rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Explain)]
@@ -188,8 +187,9 @@ fn as_written(text: &str, limit: NonZeroUsize) -> Result<(), LabelViolation> {
 }
 
 /// Proof Metadata §3.3's character rules: no C0 (U+0000 to U+001F) or C1 (U+0080 to U+009F)
-/// control character, then the directional rule.
-fn characters(text: &str) -> Result<(), LabelViolation> {
+/// control character, then the directional rule. A template label's own text meets them in
+/// every locale, and §3.3's limit on the text it shows ([`rendered`]).
+pub(crate) fn characters(text: &str) -> Result<(), LabelViolation> {
     if let Some(control) = text
         .chars()
         .find(|c| matches!(u32::from(*c), 0..0x20 | 0x80..0xA0))
@@ -212,31 +212,6 @@ const fn longest(clusters: usize, limit: NonZeroUsize) -> Result<(), LabelViolat
     } else {
         Ok(())
     }
-}
-
-/// Proof Metadata §3.3 on a template label's own text, `marked` with each reference standing
-/// as [`RESERVED`]: its characters as written, and at most `limit` extended grapheme clusters
-/// in the text it shows however its references show. A value may join the first cluster of the
-/// text after its reference, which the count leaves out.
-///
-/// # Errors
-///
-/// [`LabelViolation`]: the first rule the text breaks, in that order.
-pub(crate) fn template_text(marked: &str, limit: NonZeroUsize) -> Result<(), LabelViolation> {
-    characters(marked)?;
-    let clusters = plain(marked)
-        .split(RESERVED)
-        .enumerate()
-        .map(|(k, piece)| {
-            let clusters = piece.graphemes(true).count();
-            if k == 0 {
-                clusters
-            } else {
-                clusters.saturating_sub(1)
-            }
-        })
-        .sum();
-    longest(clusters, limit)
 }
 
 /// Proof Metadata §3.3 and the visible character on the text a template label shows, once

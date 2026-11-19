@@ -142,9 +142,8 @@ pub enum LabelForm<'m> {
     /// ([`LabelText::markdown`]).
     Markdown(LabelText<'m>),
     /// `template:mini_markdown`: its references checked against the claims they name, its own
-    /// text meeting §3.3 as written however its references show
-    /// ([`labels::template_text`]); the limit and the visible character apply to what it shows
-    /// once rendered.
+    /// text meeting §3.3's character rules; §3.3's limit and the visible character apply to the
+    /// text it shows once rendered.
     Template(Template<'m>),
     /// A Mandate claim's label: a text of the wallet's own, which the rulebook names.
     Own(MandateLabel),
@@ -276,8 +275,7 @@ impl<'m> DisplayArray<'m> {
                     }
                     RawType::Template => {
                         let template = Template::parse(text, referents)?;
-                        labels::template_text(&template.marked(RESERVED), shape.limit)
-                            .map_err(|v| shape.at.label(v))?;
+                        labels::characters(text).map_err(|v| shape.at.label(v))?;
                         LabelForm::Template(template)
                     }
                 };

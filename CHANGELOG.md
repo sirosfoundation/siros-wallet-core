@@ -515,8 +515,8 @@ All notable changes to this workspace. The format follows
   or a template claim, or one with more `null`s than the referencing claim, is refused whatever
   the payload holds (`NotCompatible::ForbiddenReference`, `NotCompatible::MoreNulls`).
   `template:boolean` is unsupported (`NotCompatible::ValueType`). A template label's own text
-  meets Proof Metadata §3.3 in every locale (`Unsupported::ClaimLabel`, `Unsupported::UiLabel`),
-  and the text it shows meets the limit and the visible character
+  meets Proof Metadata §3.3's character rules in every locale (`Unsupported::ClaimLabel`,
+  `Unsupported::UiLabel`), and the text it shows meets the limit and the visible character
   (`NotCompatible::RenderedLabel`).
 - PaSO View's vocabulary is `siros-paso`'s: its value types (`value`:
   `ValueKind`, `FormattedKind`, `Parsed`, `Written`, `BadValue`,

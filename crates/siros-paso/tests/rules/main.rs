@@ -215,13 +215,6 @@ fn metadata_that_breaks_proof_metadata_section_3_makes_the_type_unsupported() {
             "\\u202E{0}".to_owned(),
             LabelViolation::Directional(Directional::Embedding('\u{202E}')),
         ),
-        (
-            format!("{}{{0}}", "x".repeat(61)),
-            LabelViolation::TooLong {
-                clusters: 61,
-                max: 60,
-            },
-        ),
     ];
     for (name, violation) in violations {
         decided!(

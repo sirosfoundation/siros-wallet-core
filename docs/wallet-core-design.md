@@ -4362,10 +4362,10 @@ wallet's wording alone; the renderer reads the metadata, registered or ad-hoc, a
   shows alone, under the styles around it: a referenced string is text. A fixed label without a
   visible character leaves the metadata unsupported (`Unsupported::ClaimLabel` or
   `Unsupported::UiLabel` with `LabelViolation::Invisible`), a `mini_markdown` label judged by its
-  text. A template label's own text meets §3.3 in every locale when the metadata parses: no
-  control character, the directional rule, and the length its text shows however its references
-  show (`labels::template_text`). The text a template label shows meets §3.3's limit and the
-  visible character, or leaves the entry not compatible (`NotCompatible::RenderedLabel`). A
+  text. A template label's own text meets §3.3's character rules in every locale when the metadata
+  parses: no control character, and the directional rule. The text a template label shows meets
+  §3.3's limit and the visible character, or leaves the entry not compatible
+  (`NotCompatible::RenderedLabel`). A
   template label holding U+FDD0 is unsupported (`Unsupported::Reserved`).
 - **Values shown.** A value resolves through the statement that shows it alone (`Parsed::shown`):
   `ClaimText::{Text, Date, DateTime}`, `BooleanText`, `Frequency`, and siros-paso's

@@ -1,7 +1,7 @@
 //! View §3 `template:`: placeholders `{n}` naming the claim at index `n` of the metadata's
 //! `claims`, each `null` of the referenced path resolved to the referencing instance's index.
 //!
-//! A template is parsed against the claims it can name ([`Template::parse`]): a placeholder
+//! A template is parsed against the claims it can name: a placeholder
 //! naming an `image`, a `label_only` or a template claim, or a claim whose path holds more
 //! `null`s than the referencing claim's, leaves the entry not compatible whatever the payload
 //! holds. A template label parses with the metadata, a template value with the payload.
