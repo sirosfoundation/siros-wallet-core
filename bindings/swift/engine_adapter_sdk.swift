@@ -3280,6 +3280,15 @@ public struct ResponseEncryptionKeyParams {
      * id.
      */
     public var credentialConfigurationId: String
+    /**
+     * The negotiated key-agreement algorithm (the engine resolved it
+     * against the issuer's credential_response_encryption).
+     */
+    public var alg: String
+    /**
+     * The negotiated content-encryption method.
+     */
+    public var enc: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -3292,9 +3301,18 @@ public struct ResponseEncryptionKeyParams {
          * (the #558 pairing): the client pairs the key — and the
          * credential it decrypts — with the completion entry of the same
          * id.
-         */credentialConfigurationId: String) {
+         */credentialConfigurationId: String, 
+        /**
+         * The negotiated key-agreement algorithm (the engine resolved it
+         * against the issuer's credential_response_encryption).
+         */alg: String, 
+        /**
+         * The negotiated content-encryption method.
+         */enc: String) {
         self.flowId = flowId
         self.credentialConfigurationId = credentialConfigurationId
+        self.alg = alg
+        self.enc = enc
     }
 }
 
@@ -3308,12 +3326,20 @@ extension ResponseEncryptionKeyParams: Equatable, Hashable {
         if lhs.credentialConfigurationId != rhs.credentialConfigurationId {
             return false
         }
+        if lhs.alg != rhs.alg {
+            return false
+        }
+        if lhs.enc != rhs.enc {
+            return false
+        }
         return true
     }
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(flowId)
         hasher.combine(credentialConfigurationId)
+        hasher.combine(alg)
+        hasher.combine(enc)
     }
 }
 
@@ -3326,13 +3352,17 @@ public struct FfiConverterTypeResponseEncryptionKeyParams: FfiConverterRustBuffe
         return
             try ResponseEncryptionKeyParams(
                 flowId: FfiConverterString.read(from: &buf), 
-                credentialConfigurationId: FfiConverterString.read(from: &buf)
+                credentialConfigurationId: FfiConverterString.read(from: &buf), 
+                alg: FfiConverterString.read(from: &buf), 
+                enc: FfiConverterString.read(from: &buf)
         )
     }
 
     public static func write(_ value: ResponseEncryptionKeyParams, into buf: inout [UInt8]) {
         FfiConverterString.write(value.flowId, into: &buf)
         FfiConverterString.write(value.credentialConfigurationId, into: &buf)
+        FfiConverterString.write(value.alg, into: &buf)
+        FfiConverterString.write(value.enc, into: &buf)
     }
 }
 
