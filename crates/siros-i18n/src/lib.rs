@@ -119,17 +119,23 @@
 //! head past the catalog; `Table` for a table whose records end past it; `Undecoded` for a head
 //! that breaks its encoding; `Locale` for a locale that is no tag; `Formatters` for another count
 //! of formatters than the opener gives; `Section` for a state from a section its formatter does
-//! not read; then, table by table, `Span` for a format, a schema, a key, an index or texts past
-//! the catalog, `Order` for keys or table numbers that do not ascend strictly, `Named` for a names
-//! table that names a part twice or not at all, `Number` for a name's number past its parts or a
-//! default past the formats, and `Undecoded` for a table's index that breaks its encoding. A
+//! not read; then, table by table, `Span` for a key or an index past the catalog, `Number` for a
+//! table number past a `u16`, and `Undecoded` for a table's index that breaks its encoding. A
 //! lookup then refuses bytes past the catalog (`Span`), a table entry's text that is no UTF-8 or
-//! holds a line break, and a part that breaks its encoding or that no compile gives (`Undecoded`):
-//! `Undecoded::Number` for a schema, a table or a format a format, a schema or a message names
-//! past those the catalog holds; and a decoded message, format and schema has the shape its
-//! source gives it, each index checked against its count, each expression a tree of at most 64
-//! levels, each format needing the fields of each format it applies, and writing the values of
-//! each schema whose default it is. Every offset and length is checked before it is read.
+//! holds a line break, and a part that breaks its encoding (`Undecoded`): `Undecoded::Number`
+//! for a schema, a table or a format a format, a schema or a message names past those the
+//! catalog holds, and `Undecoded::Value` for a slot past its fields. Every offset and length is
+//! checked before it is read.
+//!
+//! The writer checks the rest, and the reader trusts it: [`Context::compile`] refuses a catalog
+//! [`Context::verify`] refuses (`CompileError::Catalog`). `Order` for keys or table numbers that
+//! do not ascend strictly; `Named` for a names table that names a part twice or not at all, or
+//! by a name that is no UTF-8; `Number` for a name's number past its parts or a default past the
+//! formats; `Span` for a table's texts past the catalog; and `Undecoded` for a part of another
+//! shape than its source gives it: a table index whose keys or ends break its rules, an
+//! expression that is no tree of at most 64 levels, a schema or a format of another shape, a
+//! format that needs fewer fields than a format it applies or does not write the values of a
+//! schema whose default it is, and a message whose variables read break the compile's order.
 //!
 //! # Features
 //!

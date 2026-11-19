@@ -1306,6 +1306,8 @@ impl<'a> Store<'a> {
     ///
     /// [`CatalogError::Undecoded`] for bytes that are no UTF-8 or that hold a line break, and
     /// the window's failure.
+    // One copy for every lookup the evaluator inlines: the smaller build.
+    #[inline(never)]
     fn read(&self, offset: u32, length: u32) -> Result<Cow<'_, str>, CatalogError> {
         let refused = |rule| CatalogError::Undecoded {
             part: Part::Table,

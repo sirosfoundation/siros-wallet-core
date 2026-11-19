@@ -153,6 +153,9 @@ byte.
 `register::write(&Base, &[&dyn Message])` compiles the base's context into the wording
 (`siros_i18n::Context::compile`), holding the text of every message that names no argument and of
 each given statement the wallet's sources word. Every request's context then opens from what it
-writes, and equal inputs write equal bytes. The writer keeps every check of the load; the
-wallet's `Context::check` test checks its wording's NFC. A reader checks the structure of a blob
-it opens, whoever wrote it.
+writes, and equal inputs write equal bytes. The writer keeps every check of the load, and
+refuses a wording that `siros_i18n::Context::verify` refuses (`RegisterError::Compile` with
+`CompileError::Catalog`): keys and table numbers that ascend, names tables that name each part
+once, and each part of the shape its source gives it. The wallet's `Context::check` test checks
+its wording's NFC. The reader trusts what the writer checks, and refuses whatever would take a
+read past the blob, whoever wrote it.

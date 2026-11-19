@@ -179,8 +179,8 @@ All notable changes to this workspace. The format follows
 - siros-i18n's catalogs: `Context::compile` (feature `write`) writes a context its modules loaded
   as bytes that `Context::open` reads in place through `ReadAt`. A catalog holds the text of every
   message that names no argument and of each given message. Opening reads the head, each table's
-  records, the keys of the tables searched by key and each table's index, and checks their order
-  and each record's number against its count; a resolution reads the text or the compiled message
+  records, the keys of the tables searched by key and each table's index; a resolution reads the
+  text or the compiled message
   and the formats it calls, each with the schemas it reads and the text of each table entry it
   looks up: sorted tables searched by bisection (gettext `.mo`), formats, schemas and tables by
   number (`resources.arsc`), read in place (ICU4X zerovec). The writer resolves every name a
@@ -188,8 +188,12 @@ All notable changes to this workspace. The format follows
   schema refuses a number past its count (`Undecoded::Number`). `Context::schemas` gives a
   `Schemas` handle that decodes the schema asked for, and `Schemas::named` a `Named` schema that
   decodes where it reads a value. A context resolves alike from its modules and from its catalog,
-  and equal contexts compile to equal bytes. `CatalogError` names the rule a catalog breaks; a
-  decoded message, format and schema has the shape its source gives it. A formatter
+  and equal contexts compile to equal bytes. `CatalogError` names the rule a catalog breaks. The
+  writer checks, and the reader trusts: `Context::verify` (feature `write`) checks every rule of
+  the catalog format, `Context::compile` refuses a catalog it refuses (`CompileError::Catalog`),
+  and the reader refuses what would take a read past the catalog and a number past its parts;
+  siros-syntax's `Schema::check`, `Rules::check` and `Index::check` (feature `write`) check
+  what their decoders trust. A formatter
   restores its state from the catalog (`Formatter::restore`); its loading half is `Load`, under
   `write`. siros-syntax's tables are an `Index` read in memory and texts read through `Lookups`
   (`Tables` in memory), and `Schema::decode` reads a schema over the lookups of its tables. Its
