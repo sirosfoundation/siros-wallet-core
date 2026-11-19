@@ -127,8 +127,8 @@
 //! catalog holds, and `Undecoded::Value` for a slot past its fields. Every offset and length is
 //! checked before it is read.
 //!
-//! The writer checks the rest, and the reader trusts it: [`Context::compile`] refuses a catalog
-//! [`Context::verify`] refuses (`CompileError::Catalog`). `Order` for keys or table numbers that
+//! The writer checks the rest, and the reader trusts it: `Context::compile` (feature `write`)
+//! refuses a catalog `Context::verify` refuses (`CompileError::Catalog`). `Order` for keys or table numbers that
 //! do not ascend strictly; `Named` for a names table that names a part twice or not at all, or
 //! by a name that is no UTF-8; `Number` for a name's number past its parts or a default past the
 //! formats; `Span` for a table's texts past the catalog; and `Undecoded` for a part of another

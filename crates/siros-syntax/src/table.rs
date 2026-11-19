@@ -51,7 +51,7 @@ impl Index {
     /// [`Undecoded::End`] for bytes that end inside it, [`Undecoded::Tag`] for an unknown kind,
     /// [`Undecoded::Trailing`] for bytes after a counted index's ends, and [`Undecoded::Value`]
     /// for no entry, a width other than 2 and 4, and counted keys past an `i64`. The writer
-    /// checks its keys and ends ([`Index::check`]).
+    /// checks its keys and ends (`Index::check`, feature `write`).
     pub fn decode(bytes: impl Into<Box<[u8]>>) -> Result<Self, Undecoded> {
         let bytes = bytes.into();
         let (&count, rest) = bytes.split_first_chunk::<4>().ok_or(Undecoded::End)?;
