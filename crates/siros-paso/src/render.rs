@@ -4,9 +4,10 @@
 //! priority list), then the rows and UI labels (View §2-3) within the wallet's item bound.
 //!
 //! A label is the metadata's text: a plain label as written, a `mini_markdown` label its text
-//! ([`crate::markdown::text`]), a template label its text with each referenced value as its
-//! statement shows it alone. A value, and a label of the wallet's own, resolves through the
-//! wallet's context: a statement of its wording, its format writing a typed value.
+//! ([`crate::markdown::text`]), a template label its text with each referenced value as it shows
+//! alone. A value, and a label of the wallet's own, resolves through the wallet's context: a
+//! statement of its wording, its format writing a typed value; a `mini_markdown` value is its
+//! text, a `template:mini_markdown` value its text with each referenced value as it shows alone.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -19,14 +20,14 @@ use siros_openid4vp::detail;
 use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Fault;
-use siros_openid4vp::rows::{ClaimText, Env, Image, Row, Value, WalletText};
+use siros_openid4vp::rows::{Env, Image, Row, Value, WalletText};
 
 use crate::conform::{
-    ClaimIndex, Conformed, Instance, NullIndices, Placement, Read, conform, instances,
+    ClaimIndex, Conformed, Instance, Marked, NullIndices, Placement, Read, conform, instances,
 };
 use crate::entry::Payload;
 use crate::image::{self, Resolution};
-use crate::labels::{self, Directional, LabelLimits, LabelSlot, LabelViolation};
+use crate::labels::{self, Directional, LabelLimits, LabelSlot};
 use crate::locale::{ArrayKey, Discarded, matched, select};
 use crate::mandate;
 use crate::markdown;
@@ -34,8 +35,8 @@ use crate::metadata::{DisplayArray, Displayed, LabelForm, Localized, Metadata, R
 use crate::outcome::{Excluded, NotCompatible, Outcome, RenderedAt, Unsupported};
 use crate::path::{Mismatch, at, concrete_text};
 use crate::rulebook::{Family, PasoType, Rulebook, Subtype};
-use crate::template::{Reads, Template, Valued, marked, shows_visible};
-use crate::value::{FormattedKind, Kinds, Parsed, ValueKind};
+use crate::template::{Reads, Template};
+use crate::value::{FormattedKind, Kinds, Parsed, Shown as ValueShown, ValueKind};
 use crate::{caused, fault};
 
 /// The wallet's bound on a rendering's items: its rows and UI elements (View §2), at least 200.
@@ -218,8 +219,9 @@ enum Content<'p> {
     Image(Image),
     /// The value read by a kind.
     Formatted(FormattedKind, Parsed),
-    /// The value interpolated, then read by the inner kind.
-    Template(FormattedKind, &'p str),
+    /// A `template:mini_markdown` value; `None` when the payload lacks a referenced value, which
+    /// discards every label of the claim.
+    Template(Option<Marked<'p>>),
 }
 
 /// A claim instance shown, with what its row shows.
@@ -279,7 +281,6 @@ impl<'r> Request<'r> {
         rulebook.check_payload(self.payload)?;
         let conformed = conform(self.payload, &metadata, &rulebook, self.kinds)?;
         let reads = Reads {
-            claims: &metadata.claims,
             payload: self.payload.node(),
             conformed: &conformed,
             kinds: self.kinds,
@@ -289,21 +290,21 @@ impl<'r> Request<'r> {
         let arrays = arrays(&metadata);
         let locale = self.locale(&arrays, &discarded)?;
         let taken = |key: ArrayKey, array: &DisplayArray<'_>| {
-            matched(key, array, &locale, &discarded).map(|(position, _)| position)
+            matched(key, array, &locale, &discarded)
+                .map(|(position, _)| position)
+                .ok_or_else(|| fault(detail!("an array the selected locale does not match")))
         };
         let mut rows = Vec::with_capacity(shown.len());
         for shown in shown {
             let key = ArrayKey::Claim(shown.instance.claim);
-            let position = taken(key, &shown.instance.display.names)
-                .ok_or(NotCompatible::TemplatesExhausted)?;
+            let position = taken(key, &shown.instance.display.names)?;
             rows.push(self.row(reads, &rulebook, position, shown)?);
         }
         let ui = |key: UiKey| -> Result<Option<Text>, Stop> {
             let Some(label) = metadata.ui.iter().find(|label| label.key == key) else {
                 return Ok(None);
             };
-            let position = taken(ArrayKey::Ui(key), &label.entries)
-                .ok_or(NotCompatible::TemplatesExhausted)?;
+            let position = taken(ArrayKey::Ui(key), &label.entries)?;
             let placed = Placed {
                 entries: &label.entries,
                 position,
@@ -382,7 +383,7 @@ impl<'r> Request<'r> {
             let content = match read {
                 Read::Alone => Content::Alone,
                 Read::Formatted(kind, parsed) => Content::Formatted(*kind, parsed.clone()),
-                Read::Template(kind, text) => Content::Template(*kind, text),
+                Read::Template(marked) => Content::Template(marked.clone()),
                 Read::Image(url) => {
                     let sibling = match integrity_sibling(&instance.path) {
                         Some(path) => at(self.payload.node(), &path)?,
@@ -397,8 +398,8 @@ impl<'r> Request<'r> {
     }
 
     /// A label's text: the wallet's own, the metadata's as written, a `mini_markdown` label's
-    /// text, or a template label's, which is held to §3.3 for its slot (View §2) interpolated as
-    /// written and to the visible character over what it shows.
+    /// text, or a template label's, which is held to §3.3 for its slot and to the visible
+    /// character over what it shows (View §2).
     fn label(
         &self,
         reads: Reads<'_, '_>,
@@ -409,66 +410,69 @@ impl<'r> Request<'r> {
             .entries
             .entries()
             .get(placed.position)
-            .ok_or(NotCompatible::TemplatesExhausted)?;
-        match entry.label {
-            LabelForm::Own(label) => Ok(resolved(self.context, &label)?),
+            .ok_or_else(|| fault(detail!("a matched position its array lacks")))?;
+        match &entry.label {
+            LabelForm::Own(label) => Ok(resolved(self.context, label)?),
             LabelForm::Plain(text) => {
                 let mut out = TextWriter::new();
                 out.push_str(text.as_str());
                 Ok(out.finish())
             }
             LabelForm::Markdown(text) => Ok(markdown::text(text.as_str())),
-            LabelForm::Template(template) => self.template_label(reads, template, nulls, placed),
+            LabelForm::Template(template) => {
+                let interpolation = template.resolve(reads, nulls)?.ok_or_else(|| {
+                    fault(detail!("a template label the locale took lacks a value"))
+                })?;
+                let text = self.interpolated(template, RESERVED, interpolation.values)?;
+                if let Err(violation) = labels::rendered(&text.to_string(), placed.limit) {
+                    return Err(NotCompatible::RenderedLabel {
+                        at: placed.at,
+                        violation,
+                    }
+                    .into());
+                }
+                Ok(text)
+            }
         }
     }
 
-    /// A template label's text: its `mini_markdown` text with each placeholder naming a claim
-    /// the referenced value as its statement shows it alone, under the styles around it.
-    fn template_label(
+    /// A template's `mini_markdown` text with each reference, standing as `slot` while the markup
+    /// is read, the referenced value as it shows alone, under the styles around it.
+    fn interpolated(
         &self,
-        reads: Reads<'_, '_>,
-        template: &str,
-        nulls: &NullIndices,
-        placed: Placed<'_, '_>,
-    ) -> Result<Text, Stop> {
-        let interpolated = Template(template).interpolate(reads, nulls)?;
-        let violation = match labels::as_written(&interpolated.written, placed.limit) {
-            Err(violation) => Some(violation),
-            Ok(()) => (!shows_visible(template, reads.claims, &interpolated))
-                .then_some(LabelViolation::Invisible),
-        };
-        if let Some(violation) = violation {
-            return Err(NotCompatible::RenderedLabel {
-                at: placed.at,
-                violation,
-            }
-            .into());
+        template: &Template<'_>,
+        slot: char,
+        values: Vec<Parsed>,
+    ) -> Result<Text, Fault> {
+        let mut texts = Vec::with_capacity(values.len());
+        for value in values {
+            texts.push(self.value_text(value)?);
         }
-        let mut values = Vec::with_capacity(interpolated.values.len());
-        for (_, value) in interpolated.values {
-            values.push(resolved(self.context, value.shown().as_ref())?);
-        }
-        let mut values = values.into_iter();
-        let lost = || {
-            fault(detail!(
-                "a template label's mini_markdown lost a placeholder"
-            ))
-        };
-        let (marked, _) = marked(template, reads.claims);
+        let mut texts = texts.into_iter();
+        let lost = || fault(detail!("a template's mini_markdown lost a reference"));
         let mut out = TextWriter::new();
-        markdown::write(&marked, &mut out, |out, piece| {
-            for (k, part) in piece.split(RESERVED).enumerate() {
+        markdown::write(&template.marked(slot), &mut out, |out, piece| {
+            for (k, part) in piece.split(slot).enumerate() {
                 if k > 0 {
-                    out.push(&values.next().ok_or_else(lost)?);
+                    out.push(&texts.next().ok_or_else(lost)?);
                 }
                 out.push_str(part);
             }
             Ok::<(), Fault>(())
         })?;
-        if values.next().is_some() {
-            return Err(lost().into());
+        if texts.next().is_some() {
+            return Err(lost());
         }
         Ok(out.finish())
+    }
+
+    /// A value's text as it shows alone: its statement's in the wallet's context, or a
+    /// `mini_markdown` text's.
+    fn value_text(&self, value: Parsed) -> Result<Text, Fault> {
+        match value.shown() {
+            ValueShown::Statement(statement) => resolved(self.context, statement.as_ref()),
+            ValueShown::Text(text) => Ok(text),
+        }
     }
 
     /// One instance's row: its label in the presentation's language, its value, its section.
@@ -493,14 +497,20 @@ impl<'r> Request<'r> {
             Content::Image(image) => (Some(ValueKind::Image), Some(Value::Image(image))),
             Content::Formatted(kind, parsed) => (
                 Some(ValueKind::Formatted(kind)),
-                Some(Value::Text(self.shown(Valued::Alone(parsed))?)),
+                Some(Value::Text(self.value_text(parsed)?)),
             ),
-            Content::Template(kind, template) => {
-                let valued = Template(template).value(kind, reads, &instance.nulls)?;
-                (
-                    Some(ValueKind::Formatted(kind)),
-                    Some(Value::Text(self.shown(valued)?)),
-                )
+            Content::Template(Some(marked)) => (
+                Some(ValueKind::Formatted(FormattedKind::MiniMarkdown)),
+                Some(Value::Text(self.interpolated(
+                    &marked.template,
+                    marked.slot,
+                    marked.values,
+                )?)),
+            ),
+            Content::Template(None) => {
+                return Err(
+                    fault(detail!("a template value the locale took lacks a value")).into(),
+                );
             }
         };
         if let Some(violation) = value
@@ -532,24 +542,6 @@ impl<'r> Request<'r> {
             path: owned(&instance.path),
         })
     }
-
-    /// A value's text: a value alone as its statement shows it; a template value's text joined
-    /// with each typed value as its statement shows it, shown as a text.
-    fn shown(&self, valued: Valued) -> Result<Text, Fault> {
-        match valued {
-            Valued::Alone(value) => resolved(self.context, value.shown().as_ref()),
-            Valued::Joined(joined) => {
-                let value = joined
-                    .text(|typed| {
-                        resolved(self.context, typed.shown().as_ref()).map(|text| text.to_string())
-                    })?
-                    .ok_or_else(|| {
-                        fault(detail!("a template value's mini_markdown lost a value"))
-                    })?;
-                resolved(self.context, &ClaimText::Text { value })
-            }
-        }
-    }
 }
 
 /// The display entries templates whose claim is absent discard: a claim's template label
@@ -572,30 +564,28 @@ fn discarded(
     for (claim, display, instances) in &uses {
         let key = ArrayKey::Claim(*claim);
         for (position, entry) in display.names.entries().iter().enumerate() {
-            let LabelForm::Template(text) = entry.label else {
+            let LabelForm::Template(template) = &entry.label else {
                 continue;
             };
             for shown in instances {
-                if !Template(text).complete(reads, &shown.instance.nulls)? {
+                if template.resolve(reads, &shown.instance.nulls)?.is_none() {
                     discarded.discard(key, position);
-                    break;
                 }
             }
         }
-        for shown in instances {
-            if let Content::Template(_, text) = shown.content
-                && !Template(text).complete(reads, &shown.instance.nulls)?
-            {
-                for position in 0..display.names.entries().len() {
-                    discarded.discard(key, position);
-                }
+        if instances
+            .iter()
+            .any(|shown| matches!(shown.content, Content::Template(None)))
+        {
+            for position in 0..display.names.entries().len() {
+                discarded.discard(key, position);
             }
         }
     }
     for label in &metadata.ui {
         for (position, entry) in label.entries.entries().iter().enumerate() {
-            if let LabelForm::Template(text) = entry.label
-                && !Template(text).complete(reads, &NullIndices::default())?
+            if let LabelForm::Template(template) = &entry.label
+                && template.resolve(reads, &NullIndices::default())?.is_none()
             {
                 discarded.discard(ArrayKey::Ui(label.key), position);
             }

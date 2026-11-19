@@ -96,7 +96,7 @@ pub mod risk;
 pub mod rulebook;
 pub mod rules;
 pub mod sca;
-mod template;
+pub mod template;
 pub mod value;
 
 pub use conform::{ClaimIndex, Placement};

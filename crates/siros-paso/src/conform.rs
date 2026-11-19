@@ -7,7 +7,7 @@ use std::fmt;
 
 use rustc_hash::FxHashMap;
 
-use crate::value::{FormattedKind, Kinds, Parsed, ValueKind, Written, formatted};
+use crate::value::{BadValue, Breach, FormattedKind, Kinds, Parsed, ValueKind, Written, formatted};
 use siros_openid4vp::claims::{ArrayIndex, ClaimPath, Concrete, ConcretePath, Step};
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::refusal::ReprItem;
@@ -18,6 +18,7 @@ use crate::metadata::{ClaimMeta, Displayed, Mandatory, Metadata, ValueType, kind
 use crate::outcome::NotCompatible;
 use crate::path::{Mismatch, at, claim_text, concrete_text, select, selects};
 use crate::rulebook::Rulebook;
+use crate::template::{Reads, Referent, Referents, Template, nulls};
 
 /// A claim by its position in the metadata's `claims`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -42,14 +43,23 @@ impl fmt::Display for ClaimIndex {
 pub(crate) struct NullIndices(Vec<usize>);
 
 impl NullIndices {
+    /// The array elements a concrete path a claim's path selects takes at each `null`.
+    fn of(steps: &[Step<'_>], path: &[Concrete<'_>]) -> Self {
+        Self(
+            steps
+                .iter()
+                .zip(path)
+                .filter_map(|(step, part)| match (step, part) {
+                    (Step::All, Concrete::Index(index)) => Some(index.position()),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
     /// The indices with the next `null` resolved to `element`.
     fn then(&self, element: usize) -> Self {
         Self(self.0.iter().copied().chain([element]).collect())
-    }
-
-    /// How many `null`s resolved.
-    pub(crate) const fn len(&self) -> usize {
-        self.0.len()
     }
 
     /// The elements, in path order.
@@ -109,11 +119,20 @@ pub(crate) enum Read<'p> {
     Alone,
     /// An image's URL as written.
     Image(&'p str),
-    /// A value of a kind other than an image, of the kind given.
+    /// A value of a kind other than an image, of the kind given: a template value of an inner
+    /// kind other than `mini_markdown` its interpolation as written read by the kind.
     Formatted(FormattedKind, Parsed),
-    /// A template value's text and its inner kind, which reads the interpolation (View §3
-    /// `template:`).
-    Template(FormattedKind, &'p str),
+    /// A `template:mini_markdown` value; `None` when the payload lacks a referenced value.
+    Template(Option<Marked<'p>>),
+}
+
+/// A `template:mini_markdown` value: its template, the character its references stand as while
+/// its markup is read, and each referenced value as read, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Marked<'p> {
+    pub(crate) template: Template<'p>,
+    pub(crate) slot: char,
+    pub(crate) values: Vec<Parsed>,
 }
 
 /// What conformance read: each element a displayed claim selects, by the claim and the
@@ -130,25 +149,16 @@ impl<'p> Conformed<'p> {
     }
 }
 
-/// A displayed element read by its value type, a value of a template or of `label_only` by
-/// what they show: an image a string, a template value a string, every other kind parsed
-/// (View §3).
+/// A displayed element read by its value type, a value of `label_only` by what it shows: an
+/// image a string, every other kind but a template parsed (View §3).
 fn read<'p>(
     value_type: ValueType,
     value: &'p Node<'p>,
-    claim: &ClaimMeta<'_>,
     kinds: Kinds<'_>,
 ) -> Result<Read<'p>, NotCompatible> {
     let kind = match value_type {
         ValueType::LabelOnly => return Ok(Read::Alone),
-        ValueType::Template(inner) => {
-            return value
-                .as_str()
-                .map(|text| Read::Template(inner, text))
-                .ok_or_else(|| NotCompatible::TemplateNotString {
-                    claim: claim_text(claim.path.steps()),
-                });
-        }
+        ValueType::Template(inner) => inner,
         ValueType::Kind(ValueKind::Image) => {
             return value
                 .as_str()
@@ -171,10 +181,10 @@ fn read<'p>(
 /// Core §7.4.2 step 2: every payload field is covered by a claim path, an `#integrity`
 /// companion by its claim's; no payload string breaks the directional rule (Proof Metadata
 /// §3.3); every mandatory claim is present; every displayed value conforms to its value type,
-/// read by it.
-pub(crate) fn conform<'p>(
+/// read by it, a template value once the values it references are read.
+pub(crate) fn conform<'p, 'm: 'p>(
     payload: Payload<'p>,
-    metadata: &Metadata<'_>,
+    metadata: &Metadata<'m>,
     rulebook: &Rulebook<'_>,
     kinds: Kinds<'_>,
 ) -> Result<Conformed<'p>, NotCompatible> {
@@ -183,6 +193,7 @@ pub(crate) fn conform<'p>(
     }
     .walk(payload.node(), &mut Vec::new())?;
     let mut conformed = Conformed::default();
+    let mut templates = Vec::new();
     for (k, claim) in metadata.claims.iter().enumerate() {
         let found = select(payload.node(), &claim.path)?;
         if claim.mandatory == Mandatory::Yes && found.is_empty() {
@@ -195,16 +206,78 @@ pub(crate) fn conform<'p>(
         };
         let mut elements = FxHashMap::default();
         for (path, value) in found {
-            let read = if rulebook.label_alone(&path, value) {
-                Read::Alone
+            if rulebook.label_alone(&path, value) {
+                drop(elements.insert(path, Read::Alone));
+            } else if let ValueType::Template(inner) = display.value {
+                templates.push((ClaimIndex(k), claim, inner, path, value));
             } else {
-                read(display.value, value, claim, kinds)?
-            };
-            drop(elements.insert(path, read));
+                drop(elements.insert(path, read(display.value, value, kinds)?));
+            }
         }
         drop(conformed.read.insert(ClaimIndex(k), elements));
     }
+    let referents: Vec<Referent<'_, 'm>> = metadata.claims.iter().map(Referent::of).collect();
+    let reads = Reads {
+        payload: payload.node(),
+        conformed: &conformed,
+        kinds,
+    };
+    let mut read_templates = Vec::with_capacity(templates.len());
+    for (index, claim, inner, path, value) in templates {
+        let text = value
+            .as_str()
+            .ok_or_else(|| NotCompatible::TemplateNotString {
+                claim: claim_text(claim.path.steps()),
+            })?;
+        let referents = Referents {
+            claims: &referents,
+            nulls: nulls(claim.path.steps()),
+        };
+        let nulls = NullIndices::of(claim.path.steps(), &path);
+        let read = template_value(inner, text, referents, reads, &nulls)?;
+        read_templates.push((index, path, read));
+    }
+    for (index, path, read) in read_templates {
+        drop(conformed.read.entry(index).or_default().insert(path, read));
+    }
     Ok(conformed)
+}
+
+/// A template value of the inner kind `inner` read for the instance whose `null`s resolved to
+/// `nulls`: a `mini_markdown` one as its template and referenced values, any other its
+/// interpolation as written read by the kind (View §3 template).
+fn template_value<'p>(
+    inner: FormattedKind,
+    text: &'p str,
+    referents: Referents<'_, 'p>,
+    reads: Reads<'_, 'p>,
+    nulls: &NullIndices,
+) -> Result<Read<'p>, NotCompatible> {
+    let template = Template::parse(text, referents)?;
+    let Some(interpolation) = template.resolve(reads, nulls)? else {
+        return Ok(Read::Template(None));
+    };
+    let refused = |bad: BadValue| NotCompatible::Value {
+        value_type: kind_name(ValueKind::Formatted(inner)),
+        bad,
+    };
+    if inner != FormattedKind::MiniMarkdown {
+        return formatted(inner, Written::Text(&interpolation.written), reads.kinds)
+            .map(|parsed| Read::Formatted(inner, parsed))
+            .map_err(refused);
+    }
+    let slot = template.slot().ok_or_else(|| {
+        refused(BadValue {
+            kind: inner,
+            written: Written::Text(text).named(),
+            why: Breach::NoSlot,
+        })
+    })?;
+    Ok(Read::Template(Some(Marked {
+        template,
+        slot,
+        values: interpolation.values,
+    })))
 }
 
 /// The claim paths that cover a payload.

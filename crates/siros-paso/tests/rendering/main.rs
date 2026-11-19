@@ -127,9 +127,26 @@ fn templates_interpolate_in_one_pass_and_discard_a_locale_entry_whose_claim_is_a
         )),
         ["Name", "Quantity", "Quantity"]
     );
+    // A referenced string without a value type is text in a label and in a value (View §3,
+    // §5.1): its markup shows as written.
+    let both = claims(&format!(
+        r#"{{"path": ["s"]}}, {{"path": ["v"], "value_type": "template:mini_markdown", "display": [{{"locale": "en", "name": "_{{1}}_", {TEMPLATE}}}]}}"#
+    ));
+    let rendered = render(
+        &both,
+        r#"{"transaction_id": "t", "s": "*1*2", "v": "_{1}_"}"#,
+    )
+    .expect("renders");
+    assert_eq!(
+        rendered.rows(),
+        [(
+            "*1*2".to_owned(),
+            Some(("mini_markdown", "*1*2".to_owned())),
+            None
+        )]
+    );
     // A template value: each referenced value formatted by its value type (View §3 template step
-    // 3: CLDR's en amount), the result read by its inner type; a mini_markdown value shows its
-    // text without its styles.
+    // 3: CLDR's en amount), the result read by its inner type, under its styles.
     let note = claims(&format!(
         r#"{amount}, {{"path": ["note"], "value_type": "template:mini_markdown", "display": [{{"locale": "en", "name": "Note"}}]}}"#
     ));
@@ -142,6 +159,18 @@ fn templates_interpolate_in_one_pass_and_discard_a_locale_entry_whose_claim_is_a
         rendered.rows()[1].1,
         Some(("mini_markdown", "Pay €49.99 now".to_owned()))
     );
+    let strong = rendered.view.rows[1]
+        .row
+        .value
+        .as_ref()
+        .and_then(Value::text)
+        .and_then(|text| {
+            text.spans()
+                .iter()
+                .find(|span| span.styles == Styles::empty().with(Style::Strong))
+        })
+        .map(|span| span.text.as_str());
+    assert_eq!(strong, Some("€49.99"));
     // A template label names the referenced value as its message's argument, formatted by its
     // type, inside the label's styles.
     let title = claims(&format!(

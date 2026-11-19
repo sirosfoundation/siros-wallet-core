@@ -4276,6 +4276,8 @@ language the End-User understands, are the wallet's to decide when it builds its
   the transaction type's claims and UI labels takes the entry RFC 4647 Lookup (§3.4) finds with
   the tag as the range over the array's tagged entries, else its first entry without a locale
   (its default entry); an entry a template with an absent claim discards takes no part (View §3).
+  An entry's `locale` is a language tag (`LocaleTag::parse`, RFC 4647 §2.1's grammar); another
+  value leaves the metadata unsupported (`Unsupported::InvalidLocale`).
   The first tag whose every array matches is selected, its matched entries render, and no later
   tag is tried. A default entry is a match: the tag stands when some or all arrays matched through
   their default entries. When no tag matches every array the credential is excluded (View §4);
@@ -4336,28 +4338,39 @@ wallet's wording alone; the renderer reads the metadata, registered or ad-hoc, a
   displayed claim selects by its value type (View §3): `date`, `time` and `date_time` as `Value`s
   of siros-paso's schemas `paso_date`, `paso_time` and `paso_date_time` (`value::SCHEMAS`, over
   siros-syntax's `ISO`), `currency_amount` as one `paso_currency_amount`, `currency` as a
-  `paso_currency`, `boolean` and `frequency` as what they state, `mini_markdown` as its text
-  without the markers, `text` and `url` as their text.
+  `paso_currency`, `boolean` and `frequency` as what they state, `mini_markdown` as written,
+  `text` and `url` as their text.
   A value its type refuses leaves the entry not compatible (`NotCompatible::Value`).
   `value::Kinds::of` finds the schemas among the context's, and a context without them is a fault
   (`MissingKind`); siros-ts12 reads a currency's minor units from `paso_currency`
-  (`Kinds::minor_units`). A template value reads by its inner type once its placeholders are
-  filled, as View §3's precedence of the template's value type writes it.
+  (`Kinds::minor_units`). A template value is read after the values it references: its template
+  parses against the claims (`template::Template`), and an inner type other than
+  `mini_markdown` reads the interpolation as written, as View §3's precedence of the template's
+  value type writes it. `template:boolean` reads no string, and is a value type the wallet does
+  not support (`NotCompatible::ValueType`).
+- **References.** A placeholder naming an `image`, a `label_only` or a template claim
+  (`NotCompatible::ForbiddenReference`), or a claim whose path holds more `null`s than the
+  referencing claim's (`NotCompatible::MoreNulls`), is refused whatever the payload holds: a
+  template label's when the metadata parses, a template value's when the payload conforms.
 - **Labels.** Each label is the entry View §4 selects, shown as the metadata writes it. A `plain`
   label is its text. A `mini_markdown` label is its text with CommonMark's emphasis, strong
   emphasis and `<u>` underline (`markdown::text`): spans under `styled`, its characters without
   the markers otherwise (View §3 lets mini_markdown render as plain text). A `template:` label
-  fills each `{n}` with the referenced value as its statement shows it alone. A fixed label
-  without a visible character leaves the metadata unsupported (`Unsupported::ClaimLabel` or
+  reads its markup with each reference standing as U+FDD0, then shows each referenced value as it
+  shows alone, under the styles around it: a referenced string is text. A fixed label without a
+  visible character leaves the metadata unsupported (`Unsupported::ClaimLabel` or
   `Unsupported::UiLabel` with `LabelViolation::Invisible`), a `mini_markdown` label judged by its
-  text. A template label whose rendered text shows none leaves the entry not compatible
-  (`NotCompatible::RenderedLabel`). A template holding U+FDD0, the renderer's placeholder mark, or
-  U+0000 is unsupported (`Unsupported::Reserved`).
-- **Values shown.** A value outside a template resolves through the statement that shows it alone
-  (`Parsed::shown`): `ClaimText::{Text, Date, DateTime}`, `BooleanText`, `Frequency`, and
-  siros-paso's `ValueText::{Time, Currency, Amount}`, each format the wallet's (`:date`, `:time`,
-  `:datetime`, `:currency`). A template value that joins text with typed values resolves each
-  typed value through its statement and shows the joined text through `ClaimText::Text`.
+  text. A template label's own text meets §3.3 in every locale when the metadata parses: no
+  control character, the directional rule, and the length its text shows however its references
+  show (`labels::template_text`). The text a template label shows meets §3.3's limit and the
+  visible character, or leaves the entry not compatible (`NotCompatible::RenderedLabel`). A
+  template label holding U+FDD0 is unsupported (`Unsupported::Reserved`).
+- **Values shown.** A value resolves through the statement that shows it alone (`Parsed::shown`):
+  `ClaimText::{Text, Date, DateTime}`, `BooleanText`, `Frequency`, and siros-paso's
+  `ValueText::{Time, Currency, Amount}`, each format the wallet's (`:date`, `:time`, `:datetime`,
+  `:currency`). A `mini_markdown` value is its text (`markdown::text`), and a
+  `template:mini_markdown` value renders as a template label does: spans under `styled`, its
+  characters without the markers otherwise.
 - **View §2's checks.** A formatted value holding a directional embedding, an override or an
   isolate without its U+2069 leaves the entry not compatible (`NotCompatible::FormattedDirectional`).
   A rendering of more rows and UI elements than the wallet's bound (`ItemBound`, at least 200)

@@ -479,12 +479,13 @@ All notable changes to this workspace. The format follows
   discards left out; the first tag whose every array matches is
   `display_locale`, and none excludes the credential. Two entries of an array
   whose tags are equal without ASCII case leave the metadata unsupported
-  (`Unsupported::LocaleRepeated`). It renders a type's
+  (`Unsupported::LocaleRepeated`), and so does a locale outside RFC 4647 §2.1's grammar or of
+  another kind (`Unsupported::InvalidLocale`). It renders a type's
   display rules, stored or ad-hoc, through the wallet's context: each label as
   the metadata writes it, a `mini_markdown` label with its emphasis, strong and
   underline spans under the default feature `styled` and as its text without
   the markers otherwise (View §3 lets mini_markdown render as plain text), a
-  template label's `{n}` the referenced value as its statement shows it alone.
+  template label's `{n}` the referenced value as it shows alone, a referenced string as text.
   The payload's conformance reads each displayed value by its value type once
   (`conform`), and rendering looks up labels and shows the values it read: a
   date, a time, a date and time and an amount through the context's `:date`,
@@ -498,11 +499,19 @@ All notable changes to this workspace. The format follows
   `paso_currency_amount`) over siros-syntax's `ISO`, which the wallet's context
   loads; `value::Kinds::of` takes them from the context, and a context without
   them is a fault. `siros-ts12` reads a currency's minor units from
-  `paso_currency`. A template value of an inner text or `mini_markdown` kind sets each referenced
-  value of a typed kind as its typed text (View §3 step 3). A `mini_markdown`
-  value shows its text without its styles. A time of day holds seconds 00 to
+  `paso_currency`. A `mini_markdown` value and a `template:mini_markdown` value render as labels
+  do. A time of day holds seconds 00 to
   59; a date-time's second 60 is RFC 3339's leap second. A value's refusal names the rule it breaks
   (`value::Breach`).
+- `siros-paso` parses a template against the claims it names (`template::Template`): a template
+  label with the metadata, a template value with the payload's conformance, which reads it by its
+  inner value type before View §4 picks a locale. A placeholder naming an `image`, a `label_only`
+  or a template claim, or one with more `null`s than the referencing claim, is refused whatever
+  the payload holds (`NotCompatible::ForbiddenReference`, `NotCompatible::MoreNulls`).
+  `template:boolean` is unsupported (`NotCompatible::ValueType`). A template label's own text
+  meets Proof Metadata §3.3 in every locale (`Unsupported::ClaimLabel`, `Unsupported::UiLabel`),
+  and the text it shows meets the limit and the visible character
+  (`NotCompatible::RenderedLabel`).
 - PaSO View's vocabulary is `siros-paso`'s: its value types (`value`:
   `ValueKind`, `FormattedKind`, `Parsed`, `Written`, `BadValue`,
   `formatted`), the ISO 20022 frequencies (`frequency`) and the

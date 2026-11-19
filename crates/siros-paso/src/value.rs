@@ -1,14 +1,15 @@
 //! PaSO View §3's value types, and a written value of a kind other than an image parsed into the
 //! value it shows ([`Parsed`]): a date, a time, a date and time, a currency and an amount as
-//! values of [`SCHEMAS`]' schemas, a boolean and a frequency as what they state, every other kind
-//! as its text. Shown alone, a value resolves through the statement that carries it
+//! values of [`SCHEMAS`]' schemas, a boolean and a frequency as what they state, a
+//! `mini_markdown` text as written, every other kind as its text. Shown alone, a value resolves
+//! through the statement that carries it, a `mini_markdown` text through its spans
 //! ([`Parsed::shown`]).
 
 use std::borrow::Cow;
 use std::fmt;
 
 use siros_explain::Explain;
-use siros_i18n::Message;
+use siros_i18n::{Message, Text};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::refusal::ReprItem;
 use siros_openid4vp::rows::{BooleanText, ClaimText, HttpsUrl};
@@ -16,7 +17,7 @@ use siros_syntax::{Schema, Schemas, Value};
 
 use crate::frequency::Frequency;
 
-use crate::markdown::plain;
+use crate::markdown;
 
 /// A value kind (PaSO View §3 value types).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -235,9 +236,10 @@ impl<'s> Kinds<'s> {
 /// A written value of a kind other than an image, parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Parsed {
-    /// A text as shown: a text as written, a `mini_markdown` text without its styles, a URL's
-    /// [`HttpsUrl::ascii`].
+    /// A text as shown: a text as written, a URL's [`HttpsUrl::ascii`].
     Text(String),
+    /// A `mini_markdown` text as written.
+    Markdown(String),
     /// A boolean.
     Boolean(bool),
     /// A frequency.
@@ -255,13 +257,22 @@ pub enum Parsed {
     Amount(Value),
 }
 
+/// How a value shows alone: a statement the wallet's context resolves, or a text of its own.
+pub enum Shown {
+    /// The statement.
+    Statement(Box<dyn Message>),
+    /// A `mini_markdown` text's spans ([`markdown::text`]).
+    Text(Text),
+}
+
 impl Parsed {
-    /// The statement that shows the value alone: siros-openid4vp's [`ClaimText`] for a text, a
-    /// date and a date and time, [`BooleanText`] for a boolean, the crate's [`Frequency`] and
-    /// [`ValueText`] for the other kinds.
+    /// How the value shows alone: siros-openid4vp's [`ClaimText`] for a text, a date and a date
+    /// and time, [`BooleanText`] for a boolean, the crate's [`Frequency`] and [`ValueText`] for
+    /// the other kinds; a `mini_markdown` text its spans.
     #[must_use]
-    pub fn shown(self) -> Box<dyn Message> {
-        match self {
+    pub fn shown(self) -> Shown {
+        let statement: Box<dyn Message> = match self {
+            Self::Markdown(text) => return Shown::Text(markdown::text(&text)),
             Self::Text(value) => Box::new(ClaimText::Text { value }),
             Self::Boolean(true) => Box::new(BooleanText::Yes),
             Self::Boolean(false) => Box::new(BooleanText::No),
@@ -271,7 +282,8 @@ impl Parsed {
             Self::DateTime(value) => Box::new(ClaimText::DateTime { value }),
             Self::Currency(code) => Box::new(ValueText::Currency { code }),
             Self::Amount(value) => Box::new(ValueText::Amount { value }),
-        }
+        };
+        Shown::Statement(statement)
     }
 }
 
@@ -327,7 +339,7 @@ pub fn formatted(
     Ok(match kind {
         FormattedKind::Boolean => return Err(bad(Breach::NotBoolean)),
         FormattedKind::Text => Parsed::Text(text.to_owned()),
-        FormattedKind::MiniMarkdown => Parsed::Text(plain(text)),
+        FormattedKind::MiniMarkdown => Parsed::Markdown(text.to_owned()),
         FormattedKind::Frequency => {
             Parsed::Frequency(Frequency::parse(text).ok_or_else(|| bad(Breach::NotFrequency))?)
         }

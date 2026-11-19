@@ -10,6 +10,7 @@ use siros_openid4vp::text::DisplayText;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::markdown::plain;
+use crate::metadata::RESERVED;
 
 /// A string that breaks the directional rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Explain)]
@@ -181,24 +182,73 @@ impl<'t> LabelText<'t> {
 /// # Errors
 ///
 /// [`LabelViolation`]: the first rule the text breaks, in that order.
-pub(crate) fn as_written(text: &str, limit: NonZeroUsize) -> Result<(), LabelViolation> {
+fn as_written(text: &str, limit: NonZeroUsize) -> Result<(), LabelViolation> {
+    characters(text)?;
+    longest(text.graphemes(true).count(), limit)
+}
+
+/// Proof Metadata §3.3's character rules: no C0 (U+0000 to U+001F) or C1 (U+0080 to U+009F)
+/// control character, then the directional rule.
+fn characters(text: &str) -> Result<(), LabelViolation> {
     if let Some(control) = text
         .chars()
         .find(|c| matches!(u32::from(*c), 0..0x20 | 0x80..0xA0))
     {
         return Err(LabelViolation::Control(control));
     }
-    if let Some(directional) = Directional::find(text) {
-        return Err(directional.into());
+    match Directional::find(text) {
+        Some(directional) => Err(directional.into()),
+        None => Ok(()),
     }
-    let clusters = text.graphemes(true).count();
+}
+
+/// At most `limit` extended grapheme clusters.
+const fn longest(clusters: usize, limit: NonZeroUsize) -> Result<(), LabelViolation> {
     if clusters > limit.get() {
-        return Err(LabelViolation::TooLong {
+        Err(LabelViolation::TooLong {
             clusters,
             max: limit.get(),
-        });
+        })
+    } else {
+        Ok(())
     }
-    Ok(())
+}
+
+/// Proof Metadata §3.3 on a template label's own text, `marked` with each reference standing
+/// as [`RESERVED`]: its characters as written, and at most `limit` extended grapheme clusters
+/// in the text it shows however its references show. A value may join the first cluster of the
+/// text after its reference, which the count leaves out.
+///
+/// # Errors
+///
+/// [`LabelViolation`]: the first rule the text breaks, in that order.
+pub(crate) fn template_text(marked: &str, limit: NonZeroUsize) -> Result<(), LabelViolation> {
+    characters(marked)?;
+    let clusters = plain(marked)
+        .split(RESERVED)
+        .enumerate()
+        .map(|(k, piece)| {
+            let clusters = piece.graphemes(true).count();
+            if k == 0 {
+                clusters
+            } else {
+                clusters.saturating_sub(1)
+            }
+        })
+        .sum();
+    longest(clusters, limit)
+}
+
+/// Proof Metadata §3.3 and the visible character on the text a template label shows, once
+/// interpolated and rendered (View §2).
+///
+/// # Errors
+///
+/// [`LabelViolation`]: the first rule the text breaks: §3.3's in [`LabelText::parse`]'s order,
+/// then the visible character.
+pub(crate) fn rendered(shown: &str, limit: NonZeroUsize) -> Result<(), LabelViolation> {
+    as_written(shown, limit)?;
+    shows(shown.chars())
 }
 
 /// The visible-character rule over the characters a label shows.

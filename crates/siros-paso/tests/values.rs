@@ -8,7 +8,7 @@ use serde_json::Value as Json;
 use siros_i18n::{Span, Style, Styles};
 use siros_paso::frequency::Frequency;
 use siros_paso::markdown::{self, commonmark_html};
-use siros_paso::value::{Breach, FormattedKind, Kinds, Parsed, SCHEMAS, Written, formatted};
+use siros_paso::value::{Breach, FormattedKind, Kinds, Parsed, SCHEMAS, Shown, Written, formatted};
 use siros_syntax::{ISO, Schemas, Value};
 
 /// The spans of a `mini_markdown` text.
@@ -174,7 +174,7 @@ fn value(parsed: &Parsed) -> Option<&Value> {
         | Parsed::DateTime(value)
         | Parsed::Currency(value)
         | Parsed::Amount(value) => Some(value),
-        Parsed::Text(_) | Parsed::Boolean(_) | Parsed::Frequency(_) => None,
+        Parsed::Text(_) | Parsed::Markdown(_) | Parsed::Boolean(_) | Parsed::Frequency(_) => None,
     }
 }
 
@@ -338,7 +338,11 @@ fn value_kinds_parse_as_paso_view_section_3_states() {
             T("100. JPY"),
             Refused(Breach::NumberForm { digits: 0 }),
         ),
-        (K::MiniMarkdown, T("*a*"), raw("a")),
+        (
+            K::MiniMarkdown,
+            T("*a*"),
+            Is(Parsed::Markdown("*a*".to_owned())),
+        ),
         (
             K::MiniMarkdown,
             Written::Other(&other),
@@ -450,7 +454,7 @@ fn a_value_shown_alone_is_a_statement_of_its_literal() {
     use Written::{Boolean as B, Text as T};
     /// A value, the statement's id and its arguments.
     type Case<'a> = (K, Written<'a>, &'a str, &'a [(&'a str, &'a str)]);
-    let table: [Case<'_>; 9] = [
+    let table: [Case<'_>; 8] = [
         (K::Boolean, B(false), "openid4vp.wallet.no", &[]),
         (K::Frequency, T("QUTR"), "paso.frequency.qutr", &[]),
         (
@@ -484,12 +488,6 @@ fn a_value_shown_alone_is_a_statement_of_its_literal() {
             &[("value", "42.50 EUR")],
         ),
         (
-            K::MiniMarkdown,
-            T("**a**"),
-            "openid4vp.wallet.text",
-            &[("value", "a")],
-        ),
-        (
             K::Text,
             T("{0}"),
             "openid4vp.wallet.text",
@@ -499,7 +497,11 @@ fn a_value_shown_alone_is_a_statement_of_its_literal() {
     let schemas = schemas();
     let kinds = Kinds::of(&schemas).expect("siros-paso's kinds");
     for (kind, written, id, want) in table {
-        let statement = formatted(kind, written, kinds).expect("conforms").shown();
+        let Shown::Statement(statement) =
+            formatted(kind, written, kinds).expect("conforms").shown()
+        else {
+            panic!("{kind:?} {written:?} shows as a statement");
+        };
         let args: Vec<(&str, Option<String>)> = want
             .iter()
             .map(|(key, _)| (*key, statement.arg(key).map(ToString::to_string)))
