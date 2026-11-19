@@ -506,7 +506,8 @@ All notable changes to this workspace. The format follows
 - PaSO View's vocabulary is `siros-paso`'s: its value types (`value`:
   `ValueKind`, `FormattedKind`, `Parsed`, `Written`, `BadValue`,
   `formatted`), the ISO 20022 frequencies (`frequency`) and the
-  `mini_markdown` parser (`markdown`). The core keeps RFC 4647 matching and
+  `mini_markdown` parser (`markdown`), which pairs a line's emphasis in time linear in its
+  length (CommonMark's openers bottom) and without recursion. The core keeps RFC 4647 matching and
   Python's whitespace in `text`. A PaSO rendering's row states its value's
   kind (`ViewRow::kind`).
 - A library's diagnostic stays out of its error's message arguments

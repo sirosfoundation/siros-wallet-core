@@ -1,11 +1,13 @@
 //! PaSO View §3's `mini_markdown`: CommonMark 0.31.2 §6.2 emphasis and strong emphasis, `<u>`
 //! underline (§6.6), every other construct literal. Backslash escapes, code spans, raw HTML
 //! and autolinks keep their precedence over emphasis and render literally. Each line is its own
-//! block: emphasis pairs within a line.
+//! block: emphasis pairs within a line, in time linear in its length and without recursion, so a
+//! line nested to any depth renders.
 
 mod atoms;
 
-use atoms::{atom, punctuation, space};
+use atoms::{Backticks, atom, punctuation, space};
+use rustc_hash::FxHashMap;
 #[cfg(feature = "styled")]
 use siros_i18n::{Style, Styles};
 use siros_i18n::{Text, TextWriter};
@@ -96,56 +98,47 @@ const fn with(styled: Styled, style: Style) -> Styled {
     styled.with(style)
 }
 
-/// `styled` inside an emphasis, strong or not.
-#[cfg(feature = "styled")]
-const fn emphasised(styled: Styled, strong: bool) -> Styled {
-    with(
-        styled,
-        if strong {
-            Style::Strong
-        } else {
-            Style::Emphasis
-        },
-    )
-}
-
-/// `styled` inside an emphasis, which styles nothing without the feature `styled`.
-#[cfg(not(feature = "styled"))]
-const fn emphasised(styled: Styled, _strong: bool) -> Styled {
-    styled
-}
-
-/// One line's pieces with their styles: emphasis by its tree, then `<u>` and `</u>` paired in
-/// order across it, a tag without its pair as written.
+/// One line's pieces with their styles: emphasis by its pairs, then `<u>` and `</u>` paired in
+/// order across it, a tag without its pair as written. A tag is paired when the line's depth of
+/// open tags later falls below its own; a piece is underlined when it later falls below the
+/// piece's.
 fn line_pieces(line: &str) -> Vec<(String, Styled)> {
-    let mut flat = Vec::new();
-    flatten(inlines(line), UNSTYLED, &mut flat);
-    let mut open = Vec::new();
-    let mut pairs = Vec::new();
-    for (k, item) in flat.iter().enumerate() {
-        match &item.piece {
-            Piece::Open => open.push(k),
-            Piece::Close => {
-                if let Some(start) = open.pop() {
-                    pairs.push((start, k));
-                }
+    let flat = flatten(inlines(line));
+    let mut depth = 0usize;
+    let depths: Vec<(usize, usize)> = flat
+        .iter()
+        .map(|item| {
+            let before = depth;
+            match item.piece {
+                Piece::Open => depth += 1,
+                Piece::Close => depth = depth.saturating_sub(1),
+                Piece::Text(_) => {}
             }
-            Piece::Text(_) => {}
-        }
-    }
-    let paired = |k: usize| pairs.iter().any(|&(a, b)| a == k || b == k);
-    #[cfg(feature = "styled")]
-    let underlined = |k: usize| pairs.iter().any(|&(a, b)| a < k && k < b);
+            (before, depth)
+        })
+        .collect();
+    let mut lowest = usize::MAX;
+    let mut later: Vec<usize> = depths
+        .iter()
+        .rev()
+        .map(|&(_, after)| {
+            let later = lowest;
+            lowest = lowest.min(after);
+            later
+        })
+        .collect();
+    later.reverse();
     let mut out: Vec<(String, Styled)> = Vec::new();
-    for (k, item) in flat.into_iter().enumerate() {
+    for ((item, (before, after)), later) in flat.into_iter().zip(depths).zip(later) {
         let text = match item.piece {
-            Piece::Open | Piece::Close if paired(k) => continue,
+            Piece::Open if later < after => continue,
+            Piece::Close if before > 0 => continue,
             Piece::Open => "<u>".to_owned(),
             Piece::Close => "</u>".to_owned(),
             Piece::Text(text) => text,
         };
         #[cfg(feature = "styled")]
-        let styles = if underlined(k) {
+        let styles = if later < after {
             with(item.style, Style::Underline)
         } else {
             item.style
@@ -160,7 +153,7 @@ fn line_pieces(line: &str) -> Vec<(String, Styled)> {
     out
 }
 
-/// What a flattened inline item holds.
+/// What a flattened item holds.
 enum Piece {
     Text(String),
     Open,
@@ -179,13 +172,11 @@ enum Tag {
     Close,
 }
 
-/// An inline of a line: text, an underline tag, the delimiters a run keeps, or emphasis owning
-/// the inlines it encloses.
+/// An inline of a line as scanned: text, an underline tag, or a delimiter run.
 enum Inline {
     Text(String),
     Underline(Tag),
     Run(Run),
-    Emphasis { strong: bool, children: Vec<Inline> },
 }
 
 /// A delimiter run (CommonMark §6.2): its character, the delimiters it keeps, its length as
@@ -198,27 +189,132 @@ struct Run {
     can_close: bool,
 }
 
-/// A line's inlines, emphasis processed (CommonMark §6.3 "process emphasis" over the whole
-/// line).
-fn inlines(line: &str) -> Vec<Inline> {
-    let mut done: Vec<Inline> = Vec::new();
-    for inline in scan(line) {
-        match inline {
-            Inline::Run(run) if run.can_close => close(&mut done, run),
-            other => done.push(other),
+/// Emphasis a pair of delimiter runs makes: of one delimiter each, or strong of two.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Emphasis {
+    Em,
+    Strong,
+}
+
+impl Emphasis {
+    /// The delimiters each run of the pair spends.
+    const fn delimiters(self) -> usize {
+        match self {
+            Self::Em => 1,
+            Self::Strong => 2,
         }
     }
-    done
+}
+
+/// An inline in the line's order, with the emphasis that ends before it and the emphasis that
+/// begins after it: `closes` in the order they end, `opens` in the order they were paired, the
+/// innermost first.
+struct Item {
+    inline: Inline,
+    closes: Vec<Emphasis>,
+    opens: Vec<Emphasis>,
+}
+
+impl Item {
+    const fn new(inline: Inline) -> Self {
+        Self {
+            inline,
+            closes: Vec::new(),
+            opens: Vec::new(),
+        }
+    }
+
+    /// Pairs the item, a run that opens emphasis `closer` closes, with it: each spends the
+    /// pair's delimiters; `None` when it is no such run.
+    fn take(&mut self, closer: &mut Run) -> Option<Emphasis> {
+        let Inline::Run(opener) = &mut self.inline else {
+            return None;
+        };
+        if !opener.opens(closer) {
+            return None;
+        }
+        let emphasis = if opener.count >= 2 && closer.count >= 2 {
+            Emphasis::Strong
+        } else {
+            Emphasis::Em
+        };
+        opener.count -= emphasis.delimiters();
+        closer.count -= emphasis.delimiters();
+        self.opens.push(emphasis);
+        Some(emphasis)
+    }
+
+    /// Whether the item is a run that kept no delimiter.
+    const fn spent(&self) -> bool {
+        matches!(&self.inline, Inline::Run(run) if run.count == 0)
+    }
+}
+
+/// The runs that may still open emphasis, as positions among the line's items, the nearest
+/// last; and for each kind of closer, how many of the earliest no closer of its kind can pair
+/// with (CommonMark's `openers_bottom`): a closer seeks an opener above it alone.
+#[derive(Default)]
+struct Openers {
+    stack: Vec<usize>,
+    bottoms: FxHashMap<CloserKind, usize>,
+}
+
+/// What decides which runs a closer pairs with besides the runs': its character, whether it can
+/// open, and its length as written modulo 3 (the rule of 3).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CloserKind {
+    ch: char,
+    can_open: bool,
+    length: usize,
+}
+
+impl Openers {
+    /// The first position of the stack a closer of the kind seeks an opener at.
+    fn bottom(&self, kind: CloserKind) -> usize {
+        // No closer of the kind paired with none yet: the stack's first.
+        self.bottoms.get(&kind).copied().unwrap_or(0)
+    }
+
+    /// The stack cut to its first `len` openers, no bottom above its top: a run pushed later
+    /// is above every bottom.
+    fn truncate(&mut self, len: usize) {
+        self.stack.truncate(len);
+        for bottom in self.bottoms.values_mut() {
+            *bottom = (*bottom).min(len);
+        }
+    }
+}
+
+/// A line's items, emphasis paired by CommonMark §6.3's "process emphasis" over the whole line:
+/// each closer, in order, with the nearest run before it that opens it, again while it keeps
+/// delimiters; the runs between them can open no later emphasis.
+fn inlines(line: &str) -> Vec<Item> {
+    let mut items: Vec<Item> = Vec::new();
+    let mut openers = Openers::default();
+    for inline in scan(line) {
+        match inline {
+            Inline::Run(run) if run.can_close => close(&mut items, &mut openers, run),
+            Inline::Run(run) => {
+                if run.can_open {
+                    openers.stack.push(items.len());
+                }
+                items.push(Item::new(Inline::Run(run)));
+            }
+            other => items.push(Item::new(other)),
+        }
+    }
+    items
 }
 
 /// The line as text, underline tags and delimiter runs, in order.
 fn scan(line: &str) -> Vec<Inline> {
     let chars: Vec<char> = line.chars().collect();
+    let mut backticks = Backticks::default();
     let mut out = Vec::new();
     let mut text = String::new();
     let mut i = 0;
     while let Some(&c) = chars.get(i) {
-        let end = atom(&chars, i);
+        let end = atom(&chars, i, &mut backticks);
         if end > i {
             text.extend(chars.iter().skip(i).take(end - i));
             i = end;
@@ -251,87 +347,153 @@ fn flush(out: &mut Vec<Inline>, text: &mut String) {
     }
 }
 
-/// Pairs the closer with the nearest opener before it, again while it keeps delimiters; the
-/// inlines between them become the emphasis's children. A closer without an opener stays a
-/// possible opener when it can open.
-fn close(done: &mut Vec<Inline>, mut closer: Run) {
-    while let Some((mut opener, children)) = take_opener(done, &closer) {
-        let used = if opener.count >= 2 && closer.count >= 2 {
-            2
-        } else {
-            1
-        };
-        opener.count -= used;
-        closer.count -= used;
-        done.push(Inline::Run(opener));
-        done.push(Inline::Emphasis {
-            strong: used == 2,
-            children,
-        });
-        if closer.count == 0 {
+/// Pairs the closer with the nearest opener above its kind's bottom, again while it keeps
+/// delimiters, the openers above a paired one leaving the stack; a closer that pairs with none
+/// raises its kind's bottom to the stack's top. A closer that keeps delimiters stays a possible
+/// opener when it can open.
+fn close(items: &mut Vec<Item>, openers: &mut Openers, mut closer: Run) {
+    let kind = closer.kind();
+    let mut closes = Vec::new();
+    while closer.count > 0 {
+        let bottom = openers.bottom(kind);
+        let paired = openers
+            .stack
+            .iter()
+            .enumerate()
+            .skip(bottom)
+            .rev()
+            .find_map(|(k, &at)| {
+                items
+                    .get_mut(at)
+                    .and_then(|item| item.take(&mut closer))
+                    .map(|emphasis| (k, at, emphasis))
+            });
+        let Some((k, at, emphasis)) = paired else {
+            let top = openers.stack.len();
+            *openers.bottoms.entry(kind).or_default() = top;
             break;
-        }
+        };
+        closes.push(emphasis);
+        let spent = items.get(at).is_some_and(Item::spent);
+        openers.truncate(if spent { k } else { k + 1 });
     }
-    done.push(Inline::Run(closer));
-}
-
-/// The nearest run of `done` that opens emphasis `closer` closes, taken out with the inlines
-/// after it; `done` unchanged when none does.
-fn take_opener(done: &mut Vec<Inline>, closer: &Run) -> Option<(Run, Vec<Inline>)> {
-    let mut after = Vec::new();
-    while let Some(inline) = done.pop() {
-        match inline {
-            Inline::Run(run) if run.opens(closer) => {
-                after.reverse();
-                return Some((run, after));
-            }
-            other => after.push(other),
-        }
+    let opens = closer.count > 0 && closer.can_open;
+    items.push(Item {
+        inline: Inline::Run(closer),
+        closes,
+        opens: Vec::new(),
+    });
+    if opens {
+        openers.stack.push(items.len() - 1);
     }
-    done.extend(after.into_iter().rev());
-    None
 }
 
 /// The inlines as CommonMark HTML.
-fn html(inlines: &[Inline]) -> String {
-    inlines
-        .iter()
-        .map(|inline| match inline {
-            Inline::Text(text) => text
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;"),
-            Inline::Run(run) => run.text(),
-            Inline::Underline(Tag::Open) => "<u>".to_owned(),
-            Inline::Underline(Tag::Close) => "</u>".to_owned(),
-            Inline::Emphasis {
-                strong: false,
-                children,
-            } => format!("<em>{}</em>", html(children)),
-            Inline::Emphasis {
-                strong: true,
-                children,
-            } => format!("<strong>{}</strong>", html(children)),
-        })
-        .collect()
+fn html(items: &[Item]) -> String {
+    let tag = |emphasis: Emphasis, closing: bool| {
+        let name = match emphasis {
+            Emphasis::Em => "em",
+            Emphasis::Strong => "strong",
+        };
+        if closing {
+            format!("</{name}>")
+        } else {
+            format!("<{name}>")
+        }
+    };
+    let mut out = String::new();
+    for item in items {
+        for &emphasis in &item.closes {
+            out.push_str(&tag(emphasis, true));
+        }
+        match &item.inline {
+            Inline::Text(text) => out.push_str(
+                &text
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('"', "&quot;"),
+            ),
+            Inline::Run(run) => out.push_str(&run.text()),
+            Inline::Underline(Tag::Open) => out.push_str("<u>"),
+            Inline::Underline(Tag::Close) => out.push_str("</u>"),
+        }
+        for &emphasis in item.opens.iter().rev() {
+            out.push_str(&tag(emphasis, false));
+        }
+    }
+    out
 }
 
-/// The inlines' pieces, each with its styles.
-fn flatten(inlines: Vec<Inline>, style: Styled, out: &mut Vec<Flat>) {
-    for inline in inlines {
-        let piece = match inline {
-            Inline::Text(text) => Piece::Text(text),
-            Inline::Run(run) if run.count == 0 => continue,
-            Inline::Run(run) => Piece::Text(run.text()),
-            Inline::Underline(Tag::Open) => Piece::Open,
-            Inline::Underline(Tag::Close) => Piece::Close,
-            Inline::Emphasis { strong, children } => {
-                flatten(children, emphasised(style, strong), out);
-                continue;
-            }
+/// The items' pieces, each with the styles of the emphasis around it.
+fn flatten(items: Vec<Item>) -> Vec<Flat> {
+    let mut depth = Depth::default();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        for emphasis in item.closes {
+            depth.close(emphasis);
+        }
+        let piece = match item.inline {
+            Inline::Text(text) => Some(Piece::Text(text)),
+            Inline::Run(run) if run.count == 0 => None,
+            Inline::Run(run) => Some(Piece::Text(run.text())),
+            Inline::Underline(Tag::Open) => Some(Piece::Open),
+            Inline::Underline(Tag::Close) => Some(Piece::Close),
         };
-        out.push(Flat { piece, style });
+        if let Some(piece) = piece {
+            out.push(Flat {
+                piece,
+                style: depth.styled(),
+            });
+        }
+        for emphasis in item.opens {
+            depth.open(emphasis);
+        }
+    }
+    out
+}
+
+/// How many emphasis and strong emphasis pairs enclose the next piece.
+#[derive(Default)]
+struct Depth {
+    em: usize,
+    strong: usize,
+}
+
+impl Depth {
+    const fn count(&mut self, emphasis: Emphasis) -> &mut usize {
+        match emphasis {
+            Emphasis::Em => &mut self.em,
+            Emphasis::Strong => &mut self.strong,
+        }
+    }
+
+    const fn open(&mut self, emphasis: Emphasis) {
+        *self.count(emphasis) += 1;
+    }
+
+    fn close(&mut self, emphasis: Emphasis) {
+        let count = self.count(emphasis);
+        *count = count.saturating_sub(1);
+    }
+
+    /// The styles of a piece the pairs enclose.
+    #[cfg(feature = "styled")]
+    const fn styled(&self) -> Styled {
+        let mut styled = UNSTYLED;
+        if self.em > 0 {
+            styled = with(styled, Style::Emphasis);
+        }
+        if self.strong > 0 {
+            styled = with(styled, Style::Strong);
+        }
+        styled
+    }
+
+    /// The styles of a piece: none without the feature `styled`.
+    #[cfg(not(feature = "styled"))]
+    const fn styled(&self) -> Styled {
+        UNSTYLED
     }
 }
 
@@ -364,6 +526,15 @@ impl Run {
     /// The delimiters the run keeps, as text.
     fn text(&self) -> String {
         self.ch.to_string().repeat(self.count)
+    }
+
+    /// The kind of closer it is.
+    const fn kind(&self) -> CloserKind {
+        CloserKind {
+            ch: self.ch,
+            can_open: self.can_open,
+            length: self.original % 3,
+        }
     }
 
     /// Whether the run opens emphasis `closer` closes: of one character, able to open, holding

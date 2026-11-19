@@ -140,6 +140,14 @@ fn mini_markdown_keeps_every_other_construct_literal() {
     );
 }
 
+/// A `mini_markdown` value is a payload's: a line of emphasis nested 5,000 deep renders, its
+/// markup left out.
+#[test]
+fn a_line_nested_five_thousand_deep_renders() {
+    let line = format!("{}{}", "*a ".repeat(5_000), "a* ".repeat(5_000));
+    assert_eq!(markdown::plain(&line), "a ".repeat(10_000));
+}
+
 /// siros-syntax's ISO schemas and siros-paso's, as a wallet's context holds them.
 fn schemas() -> Schemas {
     Schemas::new()
