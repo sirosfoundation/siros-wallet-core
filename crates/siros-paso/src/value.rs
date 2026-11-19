@@ -16,7 +16,7 @@ use siros_syntax::{Schema, Schemas, Value};
 
 use crate::frequency::Frequency;
 
-use crate::markdown::spans;
+use crate::markdown::plain;
 
 /// A value kind (PaSO View §3 value types).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -328,7 +328,7 @@ pub fn formatted(
         FormattedKind::Boolean => return Err(bad(Breach::NotBoolean)),
         FormattedKind::Text => Parsed::Text(text.to_owned()),
         FormattedKind::MiniMarkdown => {
-            Parsed::Text(spans(text).into_iter().map(|span| span.text).collect())
+            Parsed::Text(plain(text))
         }
         FormattedKind::Frequency => {
             Parsed::Frequency(Frequency::parse(text).ok_or_else(|| bad(Breach::NotFrequency))?)

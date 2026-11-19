@@ -22,7 +22,7 @@ use siros_testkit::{Published, PublishedResource};
 use crate::paso_host::PasoHost;
 
 use crate::common::{
-    CARD_TYPE, Card, ExcludedBy, PAY, annex, en, parameters, png, request_context, sri,
+    CARD_TYPE, Card, ExcludedBy, PAY, annex, en, parameters, png, sri,
 };
 
 use super::{NOW, answer, card, digest_b64, payment, payment_meta, proof, registry};
@@ -46,7 +46,7 @@ pub(super) fn adhoc_case(
     let host = PasoHost::at(Timestamp(NOW));
     let credential = card.credential();
     let wallet = Wallet::new(vec![credential.clone()]).expect("wallet");
-    let matcher = request_context(crate::common::context(&en()), &request, &[card], &en());
+    let matcher = crate::common::context(&en());
     {
         let accepted = Accepted::new(&request, &registry).expect("accepted");
         let matched = Match::run(&accepted, &wallet, &en(), &matcher).expect("match");
@@ -380,7 +380,7 @@ pub(super) fn a_jwt_failing_a_step_of_proof_metadata_5_3_is_refused_in_phase_2_a
             )),
             "{step}"
         );
-        // In the URI flow the wallet refuses it before it converts, and binds no entry.
+        // In the URI flow the wallet refuses it before first match, and binds no entry.
         let request_parameters = adhoc_parameters(&jwt);
         siros_testkit::signed_request!(let request = &request_parameters);
         let credential = card.credential();
@@ -390,7 +390,6 @@ pub(super) fn a_jwt_failing_a_step_of_proof_metadata_5_3_is_refused_in_phase_2_a
             std::slice::from_ref(&refusal),
             "{step}"
         );
-        assert_eq!(verified.jwts().count(), 0, "{step}: nothing converts");
         assert_eq!(
             uri_rendering(
                 &PasoProfile::default().with_verified(&verified),
@@ -540,7 +539,7 @@ pub(super) fn phase_2_answers_only_the_request_and_records_the_matcher_displayed
     let credential = card.credential();
     let wallet = Wallet::new(vec![credential]).expect("wallet");
     let env = en();
-    let matcher = request_context(crate::common::context(&env), &shown_request, &[&card], &env);
+    let matcher = crate::common::context(&env);
     let accepted = Accepted::new(&shown_request, &registry).expect("accepted");
     let matched = Match::run(&accepted, &wallet, &env, &matcher).expect("match");
     let views = Views::of(&matched, &env, &matcher).expect("views");

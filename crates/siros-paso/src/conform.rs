@@ -1,10 +1,13 @@
-//! Core §7.4.2 step 2, a payload's conformance to its metadata, and the claim instances a
-//! rendering shows, in its rulebook's order (View §2, Generic §4, Mandate §2.1).
+//! Core §7.4.2 step 2, a payload's conformance to its metadata, which reads each displayed
+//! element by its claim's value type once ([`Conformed`]), and the claim instances a rendering
+//! shows, in its rulebook's order (View §2, Generic §4, Mandate §2.1).
 
 use std::borrow::Cow;
 use std::fmt;
 
-use crate::value::{Kinds, ValueKind, Written, formatted};
+use rustc_hash::FxHashMap;
+
+use crate::value::{FormattedKind, Kinds, Parsed, ValueKind, Written, formatted};
 use siros_openid4vp::claims::{ArrayIndex, ClaimPath, Concrete, ConcretePath, Step};
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::refusal::ReprItem;
@@ -65,8 +68,7 @@ pub enum Placement {
 }
 
 /// One claim instance a rendering shows: the claim and how it is displayed, the payload
-/// element and its path, the array indices the claim path's `null`s resolved to, and where it
-/// sits.
+/// element's path, the array indices the claim path's `null`s resolved to, and where it sits.
 #[derive(Debug, Clone)]
 pub struct Instance<'p> {
     /// The claim.
@@ -75,8 +77,6 @@ pub struct Instance<'p> {
     pub display: &'p Displayed<'p>,
     /// The element's path.
     pub path: ConcretePath<'p>,
-    /// The element.
-    pub value: &'p Node<'p>,
     /// The element each `null` of the claim's path resolved to.
     pub(crate) nulls: NullIndices,
     /// Where it sits.
@@ -102,45 +102,87 @@ pub fn written<'n>(node: &'n Node<'n>) -> Written<'n> {
     }
 }
 
-/// Whether a payload value conforms to a value type other than `label_only` and a template:
-/// an image is a string, every other kind parses (View §3).
-pub(crate) fn conforms(
-    kind: ValueKind,
-    value: &Node<'_>,
-    kinds: Kinds<'_>,
-) -> Result<(), NotCompatible> {
-    match kind {
-        ValueKind::Image => match value {
-            Node::String(_) => Ok(()),
-            _ => Err(NotCompatible::ImageNotString {
-                path: ReprItem::repr(value),
-            }),
-        },
-        ValueKind::Formatted(kind) => {
-            formatted(kind, written(value), kinds)
-                .map(drop)
-                .map_err(|bad| NotCompatible::Value {
-                    value_type: kind_name(ValueKind::Formatted(kind)),
-                    bad,
-                })
-        }
+/// A displayed payload element read by its claim's value type (View §3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Read<'p> {
+    /// No value shown: `label_only`, or a label alone by the rulebook.
+    Alone,
+    /// An image's URL as written.
+    Image(&'p str),
+    /// A value of a kind other than an image, of the kind given.
+    Formatted(FormattedKind, Parsed),
+    /// A template value's text and its inner kind, which reads the interpolation (View §3
+    /// `template:`).
+    Template(FormattedKind, &'p str),
+}
+
+/// What conformance read: each element a displayed claim selects, by the claim and the
+/// element's path.
+#[derive(Debug, Default)]
+pub(crate) struct Conformed<'p> {
+    read: FxHashMap<ClaimIndex, FxHashMap<ConcretePath<'p>, Read<'p>>>,
+}
+
+impl<'p> Conformed<'p> {
+    /// What conformance read of the element at `path` that `claim` selects.
+    pub(crate) fn get(&self, claim: ClaimIndex, path: &[Concrete<'p>]) -> Option<&Read<'p>> {
+        self.read.get(&claim)?.get(path)
     }
+}
+
+/// A displayed element read by its value type, a value of a template or of `label_only` by
+/// what they show: an image a string, a template value a string, every other kind parsed
+/// (View §3).
+fn read<'p>(
+    value_type: ValueType,
+    value: &'p Node<'p>,
+    claim: &ClaimMeta<'_>,
+    kinds: Kinds<'_>,
+) -> Result<Read<'p>, NotCompatible> {
+    let kind = match value_type {
+        ValueType::LabelOnly => return Ok(Read::Alone),
+        ValueType::Template(inner) => {
+            return value.as_str().map(|text| Read::Template(inner, text)).ok_or_else(|| {
+                NotCompatible::TemplateNotString {
+                    claim: claim_text(claim.path.steps()),
+                }
+            });
+        }
+        ValueType::Kind(ValueKind::Image) => {
+            return value
+                .as_str()
+                .map(Read::Image)
+                .ok_or_else(|| NotCompatible::ImageNotString {
+                    path: ReprItem::repr(value),
+                });
+        }
+        ValueType::Plain => FormattedKind::Text,
+        ValueType::Kind(ValueKind::Formatted(kind)) => kind,
+    };
+    formatted(kind, written(value), kinds)
+        .map(|parsed| Read::Formatted(kind, parsed))
+        .map_err(|bad| NotCompatible::Value {
+            value_type: kind_name(ValueKind::Formatted(kind)),
+            bad,
+        })
 }
 
 /// Core §7.4.2 step 2: every payload field is covered by a claim path, an `#integrity`
 /// companion by its claim's; no payload string breaks the directional rule (Proof Metadata
-/// §3.3); every mandatory claim is present; every displayed value conforms to its value type.
-pub(crate) fn conform(
-    payload: Payload<'_>,
+/// §3.3); every mandatory claim is present; every displayed value conforms to its value type,
+/// read by it.
+pub(crate) fn conform<'p>(
+    payload: Payload<'p>,
     metadata: &Metadata<'_>,
     rulebook: &Rulebook<'_>,
     kinds: Kinds<'_>,
-) -> Result<(), NotCompatible> {
+) -> Result<Conformed<'p>, NotCompatible> {
     Coverage {
         paths: metadata.claims.iter().map(|claim| &claim.path).collect(),
     }
     .walk(payload.node(), &mut Vec::new())?;
-    for claim in &metadata.claims {
+    let mut conformed = Conformed::default();
+    for (k, claim) in metadata.claims.iter().enumerate() {
         let found = select(payload.node(), &claim.path)?;
         if claim.mandatory == Mandatory::Yes && found.is_empty() {
             return Err(NotCompatible::MandatoryAbsent {
@@ -150,27 +192,18 @@ pub(crate) fn conform(
         let Some(display) = &claim.display else {
             continue;
         };
+        let mut elements = FxHashMap::default();
         for (path, value) in found {
-            if display.value == ValueType::LabelOnly || rulebook.label_alone(&path, value) {
-                continue;
-            }
-            match display.value {
-                ValueType::Template(_) => {
-                    if value.as_str().is_none() {
-                        return Err(NotCompatible::TemplateNotString {
-                            claim: claim_text(claim.path.steps()),
-                        });
-                    }
-                }
-                other => {
-                    if let Some(kind) = other.rendered() {
-                        conforms(kind, value, kinds)?;
-                    }
-                }
-            }
+            let read = if rulebook.label_alone(&path, value) {
+                Read::Alone
+            } else {
+                read(display.value, value, claim, kinds)?
+            };
+            drop(elements.insert(path, read));
         }
+        drop(conformed.read.insert(ClaimIndex(k), elements));
     }
-    Ok(())
+    Ok(conformed)
 }
 
 /// The claim paths that cover a payload.
@@ -346,12 +379,11 @@ pub(crate) fn instances<'p>(
     };
     let mut present = Vec::with_capacity(candidates.len());
     for candidate in candidates {
-        if let Some(value) = at(payload.node(), &candidate.path)? {
+        if at(payload.node(), &candidate.path)?.is_some() {
             present.push(Instance {
                 claim: candidate.claim,
                 display: candidate.display,
                 path: candidate.path,
-                value,
                 nulls: candidate.nulls,
                 placement: candidate.placement,
             });

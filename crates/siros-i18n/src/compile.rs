@@ -8,25 +8,36 @@
 //! selects when the matcher picks a variant (spec/formatting.md "Pattern Selection"). A variable
 //! an option reads gives its value once per resolution.
 
+#[cfg(feature = "load")]
 use std::borrow::Cow;
 
+#[cfg(feature = "load")]
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 #[cfg(feature = "write")]
 use siros_syntax::code::Writer as Bytes;
 use siros_syntax::code::{Reader, Undecoded};
 
 use crate::args::Args;
-use crate::chain::{self, Call, Declared, Link, Operand, Opt, Refused, Root, Site, Value, fault};
+use crate::chain::{Declared, Site};
+#[cfg(feature = "load")]
+use crate::chain::{self, Call, Link, Operand, Opt, Refused, Root, Value, fault};
 use crate::code::Decoding;
 use crate::context::Bidi;
-use crate::error::{Fault, Refusal, ResolveError};
+use crate::error::ResolveError;
+#[cfg(feature = "load")]
+use crate::error::{Fault, Refusal};
 use crate::format::{Formatters, Function};
+#[cfg(feature = "load")]
 use crate::formats::Frame;
-use crate::formatter::{Direction, OptionValue, Selection};
+use crate::formatter::{Direction, Selection};
+#[cfg(feature = "load")]
+use crate::formatter::OptionValue;
+#[cfg(feature = "load")]
 use crate::mf2::ast::{self, MarkupKind};
+#[cfg(feature = "load")]
 use crate::mf2::valid::{Shape, Valid};
 use crate::scope::{Object, Scope};
-use crate::text::{Style, Text, Writer};
+use crate::text::{Style, Text, TextWriter};
 
 /// A message, compiled: its module's direction, its declared calls, the variables of those its
 /// options read, each after those its own value reads, the keys of the arguments it names, and
@@ -60,6 +71,10 @@ struct Select {
 #[derive(Debug, Clone)]
 struct Selector {
     variable: Box<str>,
+    #[cfg_attr(
+        not(feature = "load"),
+        expect(dead_code, reason = "a catalog decodes alike in every build; loading reads it")
+    )]
     selecting: Function,
 }
 
@@ -103,6 +118,10 @@ type Pattern = Vec<Part>;
 
 /// A part of a compiled pattern.
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    not(any(feature = "styled", feature = "write")),
+    expect(dead_code, reason = "markup styles nothing without `styled`, and `write` alone writes it")
+)]
 enum Part {
     Text(Box<str>),
     Placeholder(Site),
@@ -110,6 +129,7 @@ enum Part {
     Close(Style),
 }
 
+#[cfg(feature = "load")]
 /// What a declared variable stands for where a later expression names it: the literal its
 /// declaration binds, or a variable, its own when its declaration binds a call or an argument.
 #[derive(Debug, Clone, Copy)]
@@ -118,6 +138,7 @@ enum Bound<'a> {
     Variable(&'a str),
 }
 
+#[cfg(feature = "load")]
 /// The compilation of one message: the context's formatters, what each declared variable stands
 /// for, the declared calls, the variables of those options read, and the keys of the arguments
 /// the message names.
@@ -133,6 +154,7 @@ struct Compiler<'c, 'a> {
     arguments: Vec<Box<str>>,
 }
 
+#[cfg(feature = "load")]
 /// Compiles a message of a module whose direction is `direction`: a format's message when
 /// `frame` is its frame.
 ///
@@ -173,9 +195,10 @@ pub(crate) fn compile_format(
 pub(crate) type Applied = Vec<usize>;
 
 /// Nothing, in a build that loads no format.
-#[cfg(not(feature = "write"))]
+#[cfg(all(feature = "load", not(feature = "write")))]
 pub(crate) type Applied = ();
 
+#[cfg(feature = "load")]
 /// The message compiled, and the formats it applies.
 fn compiled<'a>(
     message: &Valid<'a, '_>,
@@ -234,6 +257,7 @@ fn compiled<'a>(
     Ok((compiled, ()))
 }
 
+#[cfg(feature = "load")]
 impl<'c, 'a> Compiler<'c, 'a> {
     /// Holds `key` as an argument the message names.
     fn argument(&mut self, key: &str) {
@@ -652,21 +676,25 @@ impl Compiled {
                     .map_or(&select.fallback, |variant| &variant.pattern)
             }
         };
-        let mut writer = Writer::default();
+        let mut writer = TextWriter::default();
         for part in pattern {
             match part {
-                Part::Text(text) => writer.text(text),
+                Part::Text(text) => writer.push_str(text),
+                #[cfg(feature = "styled")]
                 Part::Open(style) => writer.open(*style),
+                #[cfg(feature = "styled")]
                 Part::Close(style) => writer.close(*style),
+                #[cfg(not(feature = "styled"))]
+                Part::Open(_) | Part::Close(_) => {}
                 Part::Placeholder(site) => {
                     let (text, value, dir) = self.placeholder(site, &scope, id)?;
                     match isolation(bidi, value, self.direction, dir) {
                         Some(open) => {
-                            writer.text(open);
-                            writer.text(&text);
-                            writer.text("\u{2069}");
+                            writer.push_str(open);
+                            writer.push_str(&text);
+                            writer.push_str("\u{2069}");
                         }
-                        None => writer.text(&text),
+                        None => writer.push_str(&text),
                     }
                 }
             }
@@ -741,26 +769,6 @@ pub(crate) fn decode_arguments(input: &mut Reader<'_>) -> Result<Box<[Box<str>]>
     Ok(arguments.into())
 }
 
-/// The style markup a pattern writes: `0` strong, `1` emphasis, `2` underline.
-#[cfg(feature = "write")]
-const fn style_code(style: Style) -> u8 {
-    match style {
-        Style::Strong => 0,
-        Style::Emphasis => 1,
-        Style::Underline => 2,
-    }
-}
-
-/// The style of a code [`style_code`] writes.
-const fn style_of(code: u8) -> Result<Style, Undecoded> {
-    match code {
-        0 => Ok(Style::Strong),
-        1 => Ok(Style::Emphasis),
-        2 => Ok(Style::Underline),
-        tag => Err(Undecoded::Tag { tag }),
-    }
-}
-
 /// Writes a pattern: each part a tag, `0` text, `1` placeholder, `2` open, `3` close, then its
 /// text, site or style.
 #[cfg(feature = "write")]
@@ -776,11 +784,11 @@ fn encode_pattern(out: &mut Bytes, pattern: &Pattern) {
         }
         Part::Open(style) => {
             out.byte(2);
-            out.byte(style_code(*style));
+            out.byte(style.code());
         }
         Part::Close(style) => {
             out.byte(3);
-            out.byte(style_code(*style));
+            out.byte(style.code());
         }
     });
 }
@@ -798,7 +806,7 @@ fn decode_pattern(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Pat
             0 => Part::Text(input.boxed()?),
             1 => Part::Placeholder(Site::decode(input, decoding)?),
             2 => {
-                let style = style_of(input.byte()?)?;
+                let style = Style::of(input.byte()?)?;
                 if open.contains(&style) {
                     return Err(Undecoded::Order);
                 }
@@ -806,7 +814,7 @@ fn decode_pattern(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Pat
                 Part::Open(style)
             }
             3 => {
-                let style = style_of(input.byte()?)?;
+                let style = Style::of(input.byte()?)?;
                 if open.pop() != Some(style) {
                     return Err(Undecoded::Order);
                 }

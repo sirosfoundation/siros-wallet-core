@@ -2,8 +2,7 @@
 //! 16372a6a, in `suite/` under its license) over a context of the CLDR tool's formats,
 //! [`Numbers`] and the suite's test functions. Every case passes except those [`LISTED`]
 //! names; each listed case fails as its class says. Each case that loads resolves the same
-//! from the catalogs its context compiles: a base that holds the case's text, and a layer over
-//! the locale's base.
+//! from the catalog its context compiles, which holds the case's text.
 
 #[path = "../support/cldr.rs"]
 mod cldr;
@@ -112,36 +111,15 @@ fn resolved(context: &Context<'_>, case: &dyn Message) -> Outcome {
     }
 }
 
-/// How the catalogs resolve a case its context loaded as `loaded`: from the base `loaded`
-/// compiles holding the case's text, and from the layer of the case's module over the base of
-/// the locale, `base` compiled from `context`. `None` where both resolve as the context.
-fn differs(
-    context: &Context<'static>,
-    base: &[u8],
-    module: &str,
-    loaded: &Context<'static>,
-    case: &dyn Message,
-) -> Option<String> {
+/// How the catalog `loaded` compiles holding the case's text resolves the case; `None` where it
+/// resolves as the context.
+fn differs(loaded: &Context<'static>, case: &dyn Message) -> Option<String> {
     let expected = format!("{:?}", resolved(loaded, case));
     let whole = loaded.compile(&[case]).expect("the context compiles");
     let opened = Context::open(Window::whole(&whole).expect("a window"), functions())
-        .expect("the base opens");
-    let from_base = format!("{:?}", resolved(&opened, case));
-    let over = Context::over(context)
-        .module(module)
-        .expect("the case loads over the base");
-    let layer = over.compile(&[]).expect("the layer compiles");
-    let layers = [Window::whole(&layer).expect("a window")];
-    let base = Context::open(Window::whole(&base).expect("a window"), functions())
-        .expect("the base opens");
-    let opened = layers
-        .into_iter()
-        .try_fold(Context::layering(&base), siros_i18n::Layering::layer)
-        .expect("the layer opens")
-        .context();
-    let from_layer = format!("{:?}", resolved(&opened, case));
-    (from_base != expected || from_layer != expected)
-        .then(|| format!("loaded {expected}, the base {from_base}, the layer {from_layer}"))
+        .expect("the catalog opens");
+    let from_catalog = format!("{:?}", resolved(&opened, case));
+    (from_catalog != expected).then(|| format!("loaded {expected}, the catalog {from_catalog}"))
 }
 
 /// What the context does with a case.
@@ -335,9 +313,9 @@ fn listed_fails(test: &Test<'_>, outcome: &Outcome, listed: Listed) -> Result<()
     }
 }
 
-/// A locale and strategy's context: its CLDR fixture loaded, the frontmatter of its cases'
-/// modules, and its base catalog.
-type Loaded = (Context<'static>, String, Vec<u8>);
+/// A locale and strategy's context: its CLDR fixture loaded, and the frontmatter of its cases'
+/// modules.
+type Loaded = (Context<'static>, String);
 
 #[test]
 fn the_unicode_suite() {
@@ -365,19 +343,17 @@ fn the_unicode_suite() {
             let at = match contexts.iter().position(|(held, _)| *held == key) {
                 Some(at) => at,
                 None => {
-                    let (context, head) = context(test.locale(), test.bidi(), &schemas);
-                    let base = context.compile(&[]).expect("the locale's context compiles");
-                    contexts.push((key, (context, head, base)));
+                    contexts.push((key, context(test.locale(), test.bidi(), &schemas)));
                     contexts.len() - 1
                 }
             };
-            let (context, head, base) = &contexts[at].1;
+            let (context, head) = &contexts[at].1;
             let module = format!("{head}---\n[t]\nm = {}\n", resource_value(test.src()));
             let case = test.case(&schemas);
             let outcome = match context.clone().module(&module) {
                 Err(error) => Outcome::Load(error),
                 Ok(loaded) => {
-                    if let Some(why) = differs(context, base, &module, &loaded, &case) {
+                    if let Some(why) = differs(&loaded, &case) {
                         writeln!(wrong, "{file}#{index}: {why}").expect("a string takes the text");
                     }
                     resolved(&loaded, &case)

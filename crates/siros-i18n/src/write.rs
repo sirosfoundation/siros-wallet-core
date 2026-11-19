@@ -6,7 +6,7 @@ use rustc_hash::FxHashSet;
 use siros_syntax::code::Writer;
 
 use crate::args::Args;
-use crate::catalog::{BASE, HEADER, LAYER, MAGIC, VERSION};
+use crate::catalog::{HEADER, MAGIC, VERSION};
 use crate::compile::Compiled;
 use crate::context::Context;
 use crate::error::CompileError;
@@ -78,20 +78,19 @@ impl<const N: usize> Out<N> {
 }
 
 impl Context<'_> {
-    /// The catalog of the context's wording, for [`Context::open`] (feature `write`): a base
-    /// catalog of a context its modules loaded, its formatters' states, its schemas, its formats
-    /// and its messages; or a layer of a context that lies over one, its own messages alone. It
-    /// holds the text of each message that names no argument, and of each message of `held`
+    /// The catalog of the context's wording, for [`Context::open`] (feature `write`): of a
+    /// context its modules loaded, its formatters' states, its schemas, its formats and its
+    /// messages. It holds the text of each message that names no argument, and of each message of `held`
     /// its own modules word, under its id and arguments; a message that fails to resolve holds
     /// none, and resolves as the context would where it opens. Equal contexts and messages give
     /// equal bytes.
     ///
     /// # Errors
     ///
-    /// [`CompileError::Opened`] for a context that opened a catalog or lies over one, and
+    /// [`CompileError::Opened`] for a context that opened a catalog, and
     /// [`CompileError::Size`] for a catalog past 4,294,967,295 bytes.
     pub fn compile(&self, held: &[&dyn Message]) -> Result<Vec<u8>, CompileError> {
-        let (formatters, layer) = self.compiling().ok_or(CompileError::Opened)?;
+        let formatters = self.compiling().ok_or(CompileError::Opened)?;
         let mut own = self.own();
         own.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         let texts = self.texts(&own, held, formatters);
@@ -121,31 +120,23 @@ impl Context<'_> {
         let mut names = Out::new([true, false, false]);
         let mut defaults = Out::new([true, false, false]);
         let mut head = Writer::new();
-        if layer {
-            head.byte(LAYER);
-            head.option(self.locale(), |out, tag| out.str(tag.as_str()));
-            head.usize(formatters.coded().len());
-            head.usize(formatters.count());
-        } else {
-            head.byte(BASE);
-            head.option(self.locale(), |out, tag| out.str(tag.as_str()));
-            head.byte(self.bidi().code());
-            let mut states = Vec::with_capacity(formatters.coded().len());
-            for coded in formatters.coded() {
-                states.push(coded.state().ok_or(CompileError::Opened)?);
-            }
-            head.list(&states, |out, (sections, state)| {
-                out.list(sections, |out, section| out.str(section));
-                out.bytes(state);
-            });
-            formatters.schemas.encode(&mut head);
-            Self::formats(
-                formatters,
-                &mut data,
-                &mut formats,
-                [&mut names, &mut defaults],
-            )?;
+        head.option(self.locale(), |out, tag| out.str(tag.as_str()));
+        head.byte(self.bidi().code());
+        let mut states = Vec::with_capacity(formatters.coded().len());
+        for coded in formatters.coded() {
+            states.push(coded.state().ok_or(CompileError::Opened)?);
         }
+        head.list(&states, |out, (sections, state)| {
+            out.list(sections, |out, section| out.str(section));
+            out.bytes(state);
+        });
+        formatters.schemas.encode(&mut head);
+        Self::formats(
+            formatters,
+            &mut data,
+            &mut formats,
+            [&mut names, &mut defaults],
+        )?;
         let head = head.into_bytes();
         let tables = [
             (messages.length()?, messages.count()?),

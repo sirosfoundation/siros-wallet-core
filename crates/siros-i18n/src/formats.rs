@@ -101,6 +101,7 @@ pub(crate) struct Of {
 }
 
 impl Values {
+    #[cfg(feature = "load")]
     /// The schema whose texts the option takes.
     pub(crate) fn read(&self) -> Option<&str> {
         self.read.as_deref()
@@ -176,6 +177,7 @@ struct Given {
     inherited: bool,
 }
 
+#[cfg(feature = "load")]
 /// What a format's message may name.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Frame<'a> {
@@ -202,6 +204,10 @@ pub(crate) struct Format {
     given: Vec<Given>,
     rules: Rules,
     /// The fields of the value it reads, those of the formats it applies included.
+    #[cfg_attr(
+        not(feature = "load"),
+        expect(dead_code, reason = "a catalog decodes alike in every build; loading reads it")
+    )]
     needs: Vec<Box<str>>,
     /// Whether it reads each field of its schema, by slot.
     read: Box<[bool]>,
@@ -472,6 +478,7 @@ impl Format {
         })
     }
 
+    #[cfg(feature = "load")]
     /// The fields of the value it reads.
     pub(crate) fn needs(&self) -> impl Iterator<Item = &str> {
         self.needs.iter().map(|need| &**need)
@@ -520,6 +527,7 @@ impl Format {
         blamed.map_or(Failure::Operand, |name| Failure::Option(name.to_owned()))
     }
 
+    #[cfg(feature = "load")]
     /// The schema whose texts its option `name` takes: an option's `{:<schema>}`, or the
     /// schema of a `field.` option.
     pub(crate) fn schema_of(&self, name: &str) -> Option<&str> {
@@ -599,6 +607,7 @@ impl Format {
         options
     }
 
+    #[cfg(feature = "load")]
     /// Whether one of its schemas reads `text`.
     pub(crate) fn reads_text(&self, text: &str, schemas: &Schemas) -> bool {
         [&self.of]

@@ -118,8 +118,8 @@ impl ArrayAt {
     }
 }
 
-/// The character a template label's conversion reads its placeholders as ([`crate::view`]): a
-/// template label that holds it is unsupported.
+/// The character a template label's rendering reads its placeholders as while its
+/// `mini_markdown` is read: a template label that holds it is unsupported.
 pub(crate) const RESERVED: char = '\u{FDD0}';
 
 /// A display entry's locale.

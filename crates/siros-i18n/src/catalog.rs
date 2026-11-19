@@ -25,12 +25,6 @@ pub(crate) const VERSION: u32 = 1;
 /// offset and count of records.
 pub(crate) const HEADER: u32 = 60;
 
-/// The head's first byte in a base catalog.
-pub(crate) const BASE: u8 = 0;
-
-/// The head's first byte in a layer.
-pub(crate) const LAYER: u8 = 1;
-
 /// Bytes a reader reads at an offset. A catalog reads its bytes through one, a part at a time.
 ///
 /// # Implementing
@@ -303,18 +297,6 @@ pub enum CatalogError {
         #[source]
         rule: Undecoded,
     },
-    /// A layer where the base catalog stands, or a base catalog where a layer stands.
-    #[error("a catalog of another kind stands where a {expected} catalog does")]
-    #[explain(id = "catalog.kind")]
-    Kind {
-        /// The kind that stands there: `base` or `layer`.
-        expected: &'static str,
-    },
-    /// A layer compiled over another base: another locale, another count of formatters or of
-    /// formats, or formats of its own.
-    #[error("a layer of the catalog was compiled over another base")]
-    #[explain(id = "catalog.layer")]
-    Layer,
     /// A locale that is no language tag.
     #[error("the catalog's locale is no language tag")]
     #[explain(id = "catalog.locale")]
@@ -639,11 +621,6 @@ impl Header {
         let [offset, length] = self.head;
         window.bytes(offset, length)
     }
-
-    /// Whether the catalog holds formats of its own.
-    pub(crate) const fn formats(&self) -> bool {
-        self.formats.count > 0 || self.names.count > 0 || self.defaults.count > 0
-    }
 }
 
 /// `bytes` decoded whole by `decode`, a part of the catalog.
@@ -777,6 +754,10 @@ impl<'a> Catalog<'a> {
 pub(crate) struct FormatTable<'a> {
     window: Window<'a>,
     formats: Records<4>,
+    #[cfg_attr(
+        not(feature = "load"),
+        expect(dead_code, reason = "a catalog decodes alike in every build; loading reads it")
+    )]
     names: Records<3>,
     defaults: Records<3>,
 }
@@ -847,6 +828,7 @@ impl<'a> FormatTable<'a> {
         }
     }
 
+    #[cfg(feature = "load")]
     /// The number of the format named `name`.
     ///
     /// # Errors

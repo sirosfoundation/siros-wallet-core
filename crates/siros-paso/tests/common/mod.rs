@@ -18,10 +18,8 @@ use siros_openid4vp::request::Entry;
 use siros_openid4vp::rows::{Choice, Env, Row, Value};
 use siros_openid4vp::wallet::{Credential, Document, Facts, Holder};
 use siros_paso::Rendered;
-use siros_paso::labels::LabelLimits;
 use siros_paso::outcome::Excluded;
-use siros_paso::render::{Registered, TransactionView, ViewRow};
-use siros_paso::rulebook::PasoType;
+use siros_paso::render::{TransactionView, ViewRow};
 use siros_paso::rules::BindExcluded;
 use siros_paso::value::ValueKind;
 use siros_testkit::render::Language;
@@ -302,59 +300,6 @@ pub fn shown(label: &str, value: Option<(&'static str, &str)>) -> Shown {
         value.map(|(kind, text)| (kind, text.to_owned())),
         None,
     )
-}
-
-/// The source a type's metadata converts to for a priority list in a context; `None` for
-/// metadata that does not convert, whose entries do not render.
-pub fn converted(
-    kind: &str,
-    meta: &str,
-    context: &Context,
-    priority: &[LocaleTag],
-) -> Option<String> {
-    let given = Node::parse(meta).expect("the metadata");
-    let registered = Registered::of(PasoType::parse(kind).ok()?, &given);
-    siros_paso::view::convert(&registered, LabelLimits::PASO, context, priority).ok()
-}
-
-/// A context over the wallet's `base` context with the source each type of each card's PaSO
-/// document converts to, as the registration carries it.
-pub fn registered<'c>(base: &'c Context<'c>, cards: &[&Card], env: &Env) -> Context<'c> {
-    let mut context = Context::over(base);
-    let mut loaded: Vec<String> = Vec::new();
-    for card in cards {
-        let node = siros_paso::document::PasoDocument::json(card.document.as_bytes())
-            .expect("the document");
-        let document = siros_paso::document::PasoDocument::read(&node).expect("the document");
-        for (kind, meta) in document.types() {
-            let meta = meta.json_compact().to_string();
-            if let Some(source) = converted(kind.as_str(), &meta, &context, env.priority())
-                && !loaded.contains(&source)
-            {
-                context = context.module(&source).expect("a converted source loads");
-                loaded.push(source);
-            }
-        }
-    }
-    context
-}
-
-/// The matcher's context for a request: the [`registered`] context, with the sources of the
-/// ad-hoc metadata the request's entries carry, read unverified (`siros_paso::view::carried`).
-pub fn request_context<'c>(
-    base: &'c Context<'c>,
-    request: &siros_openid4vp::request::Request<'_>,
-    cards: &[&Card],
-    env: &Env,
-) -> Context<'c> {
-    let mut context = registered(base, cards, env);
-    let read = siros_paso::adhoc::Carried::read(request).expect("a DC API request");
-    for source in siros_paso::view::carried(&read, &context, env.priority())
-        .expect("the carried metadata's sources load")
-    {
-        context = context.module(&source).expect("a carried source loads");
-    }
-    context
 }
 
 /// A text as plain text.

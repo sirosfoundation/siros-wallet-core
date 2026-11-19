@@ -91,22 +91,3 @@ pub(crate) fn select(
         })
         .cloned()
 }
-
-/// The tags of the priority list View §4 can select, each once: those for which every array
-/// matches while no entry is discarded.
-pub(crate) fn selectable(
-    arrays: &[(ArrayKey, &DisplayArray<'_>)],
-    priority: &[LocaleTag],
-) -> Vec<LocaleTag> {
-    let mut out: Vec<LocaleTag> = Vec::new();
-    for tag in priority {
-        if !out.contains(tag)
-            && arrays
-                .iter()
-                .all(|(_, array)| !chain(array, tag).is_empty())
-        {
-            out.push(tag.clone());
-        }
-    }
-    out
-}

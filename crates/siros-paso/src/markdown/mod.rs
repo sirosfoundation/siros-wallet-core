@@ -6,42 +6,9 @@
 mod atoms;
 
 use atoms::{atom, punctuation, space};
-
-/// The styles a span carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Style(u8);
-
-impl Style {
-    /// No style.
-    pub const PLAIN: Self = Self(0);
-    /// Emphasis.
-    pub const EM: Self = Self(1);
-    /// Strong emphasis.
-    pub const STRONG: Self = Self(2);
-    /// Underline.
-    pub const UNDERLINE: Self = Self(4);
-
-    /// The union of two styles.
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Whether the style holds all of `other`.
-    #[must_use]
-    pub const fn has(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-}
-
-/// A run of text in one style.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Span {
-    /// The text.
-    pub text: String,
-    /// Its style.
-    pub style: Style,
-}
+#[cfg(feature = "styled")]
+use siros_i18n::{Style, Styles};
+use siros_i18n::{Text, TextWriter};
 
 /// One line's emphasis tree as CommonMark 0.31.2 HTML: a paragraph of `<em>` and `<strong>`
 /// elements, text escaped, `<u>` and `</u>` as written. CommonMark's own examples state their
@@ -51,35 +18,81 @@ pub fn commonmark_html(line: &str) -> String {
     format!("<p>{}</p>\n", html(&inlines(line)))
 }
 
-/// The text as styled spans, adjacent spans of one style merged.
+/// The text as a [`Text`]: with the feature `styled`, its emphasis, strong and underline spans;
+/// without it, the text of its spans, the markup left out.
 #[must_use]
-pub fn spans(text: &str) -> Vec<Span> {
-    let mut out = Vec::new();
-    for (k, line) in text.split('\n').enumerate() {
+pub fn text(markdown: &str) -> Text {
+    let mut out = TextWriter::new();
+    let Ok(()) = write(markdown, &mut out, |out, piece| {
+        out.push_str(piece);
+        Ok::<(), std::convert::Infallible>(())
+    });
+    out.finish()
+}
+
+/// The text of the spans, the markup left out: what a `mini_markdown` value shows (View §3,
+/// which lets a value render as plain text).
+#[must_use]
+pub fn plain(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    for (k, line) in markdown.split('\n').enumerate() {
         if k > 0 {
-            push(&mut out, "\n", Style::PLAIN);
+            out.push('\n');
         }
-        for span in line_spans(line) {
-            push(&mut out, &span.text, span.style);
+        for (text, _) in line_pieces(line) {
+            out.push_str(&text);
         }
     }
     out
 }
 
-fn push(out: &mut Vec<Span>, text: &str, style: Style) {
-    match out.last_mut() {
-        Some(last) if last.style == style => last.text.push_str(text),
-        _ => out.push(Span {
-            text: text.to_owned(),
-            style,
-        }),
+/// Writes the text's pieces to `out` in order, each by `piece` under its styles (set on `out`
+/// with the feature `styled`), each line's pieces after a line feed.
+///
+/// # Errors
+///
+/// The first error `piece` gives.
+pub(crate) fn write<E>(
+    markdown: &str,
+    out: &mut TextWriter,
+    mut piece: impl FnMut(&mut TextWriter, &str) -> Result<(), E>,
+) -> Result<(), E> {
+    for (k, line) in markdown.split('\n').enumerate() {
+        if k > 0 {
+            #[cfg(feature = "styled")]
+            out.style(Styles::empty());
+            piece(out, "\n")?;
+        }
+        #[cfg_attr(not(feature = "styled"), expect(unused_variables, reason = "no style"))]
+        for (text, styles) in line_pieces(line) {
+            #[cfg(feature = "styled")]
+            out.style(styles);
+            piece(out, &text)?;
+        }
     }
+    #[cfg(feature = "styled")]
+    out.style(Styles::empty());
+    Ok(())
 }
 
-/// One line's spans: emphasis by its tree, then `<u>` and `</u>` paired in order across it.
-fn line_spans(line: &str) -> Vec<Span> {
+/// A piece's styles: emphasis, strong and underline with the feature `styled`, none without.
+#[cfg(feature = "styled")]
+type Styled = Styles;
+/// A piece's styles: emphasis, strong and underline with the feature `styled`, none without.
+#[cfg(not(feature = "styled"))]
+type Styled = ();
+
+/// `styled` with `style` added.
+#[cfg(feature = "styled")]
+const fn with(styled: Styled, style: Style) -> Styled {
+    styled.with(style)
+}
+
+/// One line's pieces with their styles: emphasis by its tree, then `<u>` and `</u>` paired in
+/// order across it, a tag without its pair as written.
+fn line_pieces(line: &str) -> Vec<(String, Styled)> {
     let mut flat = Vec::new();
-    flatten(inlines(line), Style::PLAIN, &mut flat);
+    flatten(inlines(line), Styled::default(), &mut flat);
     let mut open = Vec::new();
     let mut pairs = Vec::new();
     for (k, item) in flat.iter().enumerate() {
@@ -94,21 +107,28 @@ fn line_spans(line: &str) -> Vec<Span> {
         }
     }
     let paired = |k: usize| pairs.iter().any(|&(a, b)| a == k || b == k);
+    #[cfg(feature = "styled")]
     let underlined = |k: usize| pairs.iter().any(|&(a, b)| a < k && k < b);
-    let mut out = Vec::new();
-    for (k, item) in flat.iter().enumerate() {
-        let text = match &item.piece {
+    let mut out: Vec<(String, Styled)> = Vec::new();
+    for (k, item) in flat.into_iter().enumerate() {
+        let text = match item.piece {
             Piece::Open | Piece::Close if paired(k) => continue,
-            Piece::Open => "<u>",
-            Piece::Close => "</u>",
-            Piece::Text(text) => text.as_str(),
+            Piece::Open => "<u>".to_owned(),
+            Piece::Close => "</u>".to_owned(),
+            Piece::Text(text) => text,
         };
-        let style = if underlined(k) {
-            item.style.with(Style::UNDERLINE)
+        #[cfg(feature = "styled")]
+        let styles = if underlined(k) {
+            with(item.style, Style::Underline)
         } else {
             item.style
         };
-        push(&mut out, text, style);
+        #[cfg(not(feature = "styled"))]
+        let styles = ();
+        match out.last_mut() {
+            Some((last, held)) if *held == styles => last.push_str(&text),
+            _ => out.push((text, styles)),
+        }
     }
     out
 }
@@ -122,7 +142,8 @@ enum Piece {
 
 struct Flat {
     piece: Piece,
-    style: Style,
+    #[cfg(feature = "styled")]
+    style: Styled,
 }
 
 /// An underline tag as written.
@@ -271,7 +292,7 @@ fn html(inlines: &[Inline]) -> String {
 }
 
 /// The inlines' pieces, each with its styles.
-fn flatten(inlines: Vec<Inline>, style: Style, out: &mut Vec<Flat>) {
+fn flatten(inlines: Vec<Inline>, style: Styled, out: &mut Vec<Flat>) {
     for inline in inlines {
         let piece = match inline {
             Inline::Text(text) => Piece::Text(text),
@@ -279,13 +300,19 @@ fn flatten(inlines: Vec<Inline>, style: Style, out: &mut Vec<Flat>) {
             Inline::Run(run) => Piece::Text(run.text()),
             Inline::Underline(Tag::Open) => Piece::Open,
             Inline::Underline(Tag::Close) => Piece::Close,
+            #[cfg_attr(not(feature = "styled"), expect(unused_variables, reason = "no style"))]
             Inline::Emphasis { strong, children } => {
-                let added = if strong { Style::STRONG } else { Style::EM };
-                flatten(children, style.with(added), out);
+                #[cfg(feature = "styled")]
+                let style = with(style, if strong { Style::Strong } else { Style::Emphasis });
+                flatten(children, style, out);
                 continue;
             }
         };
-        out.push(Flat { piece, style });
+        out.push(Flat {
+            piece,
+            #[cfg(feature = "styled")]
+            style,
+        });
     }
 }
 

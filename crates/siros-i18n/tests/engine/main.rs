@@ -3,7 +3,6 @@
 //! gives its named fields, an escaped text resolves to itself, and a language tag takes RFC 5646's
 //! case.
 
-mod escape;
 mod locale;
 mod refusals;
 mod statements;

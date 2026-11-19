@@ -7,7 +7,8 @@
 //!
 //! - TS12 §4.1: the registration document, composed at issuance ([`document`]).
 //! - TS12 §4.3: the typed payloads ([`payload`]).
-//! - TS12 §3.3: the display rules, translated into PaSO's metadata ([`translate`], [`view`]).
+//! - TS12 §3.3: the display rules, translated into PaSO's metadata ([`translate`]), which
+//!   siros-paso's renderer shows.
 #![cfg_attr(
     feature = "resolve",
     doc = "- TS12 §3.6: the `amr` claim ([`mod@amr`])."
@@ -70,7 +71,6 @@ pub mod payload;
 mod phase2;
 mod rules;
 pub mod translate;
-pub mod view;
 
 use std::error::Error;
 

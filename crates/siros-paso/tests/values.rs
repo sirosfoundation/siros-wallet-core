@@ -5,25 +5,31 @@
 //! its literal.
 
 use serde_json::Value as Json;
+use siros_i18n::{Span, Style, Styles};
 use siros_paso::frequency::Frequency;
-use siros_paso::markdown::{Span, Style, commonmark_html, spans};
+use siros_paso::markdown::{self, commonmark_html};
 use siros_paso::value::{Breach, FormattedKind, Kinds, Parsed, SCHEMAS, Written, formatted};
 use siros_syntax::{ISO, Schemas, Value};
 
-fn styled(parts: &[(&str, Style)]) -> Vec<Span> {
+/// The spans of a `mini_markdown` text.
+fn spans(markdown: &str) -> Vec<Span> {
+    markdown::text(markdown).spans().to_vec()
+}
+
+fn styled(parts: &[(&str, Styles)]) -> Vec<Span> {
     parts
         .iter()
-        .map(|(text, style)| Span {
+        .map(|(text, styles)| Span {
             text: (*text).to_owned(),
-            style: *style,
+            styles: *styles,
         })
         .collect()
 }
 
-const EM: Style = Style::EM;
-const STRONG: Style = Style::STRONG;
-const PLAIN: Style = Style::PLAIN;
-const UNDERLINE: Style = Style::UNDERLINE;
+const EM: Styles = Styles::empty().with(Style::Emphasis);
+const STRONG: Styles = Styles::empty().with(Style::Strong);
+const PLAIN: Styles = Styles::empty();
+const UNDERLINE: Styles = Styles::empty().with(Style::Underline);
 
 #[test]
 fn commonmark_emphasis_examples_render_as_the_specification_states() {
@@ -54,9 +60,9 @@ fn commonmark_emphasis_examples_render_as_the_specification_states() {
     // The section's examples where emphasis nests, which a span carries as one style, and where
     // an escape, raw HTML, a code span or an autolink takes precedence over emphasis, which
     // mini_markdown keeps as written.
-    let flattened: [(u64, &[(&str, Style)]); 13] = [
+    let flattened: [(u64, &[(&str, Styles)]); 13] = [
         (408, &[("foo bar", EM)]),
-        (467, &[("foo", Style::EM.with(Style::STRONG))]),
+        (467, &[("foo", EM.with(Style::Strong))]),
         (437, &[("foo ", PLAIN), ("\\*", EM)]),
         (440, &[("foo ", PLAIN), ("\\*", STRONG)]),
         (449, &[("foo ", PLAIN), ("\\_", EM)]),
@@ -83,8 +89,8 @@ fn commonmark_emphasis_examples_render_as_the_specification_states() {
         );
     }
     let [strong_em] = spans("***foo***").try_into().expect("one span");
-    assert!(strong_em.style.has(EM) && strong_em.style.has(STRONG));
-    assert!(!strong_em.style.has(UNDERLINE));
+    assert!(strong_em.styles.contains(Style::Emphasis) && strong_em.styles.contains(Style::Strong));
+    assert!(!strong_em.styles.contains(Style::Underline));
 }
 
 #[test]
@@ -108,7 +114,7 @@ fn mini_markdown_keeps_every_other_construct_literal() {
     // literal, as an unpaired <u> or </u> does. §6.5-6.6: a delimiter inside an autolink or a
     // tag is text. A `<` that starts neither, such as one before a digit, leaves its delimiters
     // free to pair.
-    let cases: [(&str, &[(&str, Style)]); 14] = [
+    let cases: [(&str, &[(&str, Styles)]); 14] = [
         ("a `b *c*", &[("a `b ", PLAIN), ("c", EM)]),
         ("`a``b *c*", &[("`a``b ", PLAIN), ("c", EM)]),
         ("``a`b *c*`", &[("``a`b *c*`", PLAIN)]),

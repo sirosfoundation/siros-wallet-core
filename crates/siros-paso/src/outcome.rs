@@ -360,6 +360,17 @@ pub enum NotCompatible {
         #[source]
         violation: LabelViolation,
     },
+    /// A claim's formatted value with a directional embedding, override or open isolate
+    /// (View §2).
+    #[error("claim {}: formatted value {violation}", .claim.repr_text())]
+    #[explain(id = "not_compatible.formatted_directional")]
+    FormattedDirectional {
+        /// The claim's path.
+        claim: ReprItem,
+        /// The violation.
+        #[source]
+        violation: Directional,
+    },
     /// More rendered items than the wallet's bound (View §2).
     #[error("{items} rendered items, over the bound {bound}")]
     #[explain(id = "not_compatible.too_many_items")]
@@ -476,7 +487,7 @@ impl NotCompatible {
             | Self::ReferenceNotString { .. }
             | Self::TemplatesExhausted => "View §3 template",
             Self::RenderedLabel { .. } => "View §2; Proof Metadata §3.3",
-            Self::TooManyItems { .. } => "View §2",
+            Self::FormattedDirectional { .. } | Self::TooManyItems { .. } => "View §2",
             Self::PaymentRequired { .. } => "Payment §1; Core §7.4.2 step 2",
             Self::GenericProperties | Self::GenericTransactionId => "Generic §3",
             Self::GenericCustom { .. } => "Generic §3.1",

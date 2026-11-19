@@ -10,7 +10,7 @@ mod paso_host;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::{Card, PAY, annex, en, member, parameters, request_context, section, tables};
+use common::{Card, PAY, annex, en, member, parameters, section, tables};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use siros_openid4vp::effects::{Fetch, Resource};
@@ -165,7 +165,7 @@ fn answer<H: CoreHost>(
     let credential = card.credential();
     let wallet = Wallet::new(vec![credential]).expect("wallet");
     let env = en();
-    let matcher = request_context(common::context(&env), request, &[card], &env);
+    let matcher = common::context(&env);
     let accepted = Accepted::new(request, registry).expect("accepted");
     let matched = Match::run(&accepted, &wallet, &env, &matcher).expect("match");
     let consent = Consent::of(&matched).expect("the wallet meets the request");

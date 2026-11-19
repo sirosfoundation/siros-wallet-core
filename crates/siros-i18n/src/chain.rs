@@ -15,9 +15,13 @@ use siros_syntax::code::{Reader, Undecoded};
 
 use crate::catalog::CatalogError;
 use crate::code::Decoding;
-use crate::error::{Fault, Refusal, ResolveError};
+use crate::error::{Refusal, ResolveError};
+#[cfg(feature = "load")]
+use crate::error::Fault;
 use crate::format::{Function, STRING};
-use crate::formatter::{Direction, OptionValue};
+use crate::formatter::Direction;
+#[cfg(feature = "load")]
+use crate::formatter::OptionValue;
 use crate::scope::Scope;
 
 /// What a call applies to.
@@ -59,11 +63,13 @@ static STRING_CALL: Call = Call::new(Function::String, Cow::Borrowed(STRING), Ve
 pub(crate) struct Declared(Vec<(Box<str>, Link)>);
 
 impl Declared {
+    #[cfg(feature = "load")]
     /// No call, with room for `calls`.
     pub(crate) fn with_capacity(calls: usize) -> Self {
         Self(Vec::with_capacity(calls))
     }
 
+    #[cfg(feature = "load")]
     /// Declares `link` under `name`.
     pub(crate) fn declare(&mut self, name: &str, link: Link) {
         self.0.push((name.into(), link));
@@ -162,6 +168,7 @@ pub(crate) enum Value {
 }
 
 impl Value {
+    #[cfg(feature = "load")]
     /// The value as the load sees it: a literal, or a variable with the literal a declaration
     /// binds to it.
     pub(crate) fn given(&self) -> OptionValue<'_> {
@@ -292,6 +299,7 @@ impl<'m> Chain<'m> {
         }
     }
 
+    #[cfg(feature = "load")]
     /// The calls, innermost first.
     pub(crate) fn calls(&self) -> impl DoubleEndedIterator<Item = &Call> {
         self.inner.iter().rev().copied().chain([&*self.outer])
@@ -377,6 +385,7 @@ impl Failure {
 }
 
 /// The fault of `refused` of a chain whose outermost call is `call`.
+#[cfg(feature = "load")]
 pub(crate) fn fault(call: &Call, refused: Refused) -> Fault {
     match refused {
         Refused::Refusal(refusal) => Fault::Call(call.name.to_string(), refusal),

@@ -1,18 +1,17 @@
 //! View §3 `template:`: placeholders `{n}` naming the claim at index `n` of the metadata's
 //! `claims`, each `null` of the referenced path resolved to the referencing instance's index. A
-//! template label names each referenced value as an argument of its converted message
-//! ([`crate::view`]). A template value of an inner text kind joins its text and each referenced
+//! template label shows each referenced value as its statement shows it alone. A template value of an inner text kind joins its text and each referenced
 //! value of a typed kind, shown as its statement shows it alone (step 3); an inner kind that
 //! parses its text reads the interpolation as written, as its value type takes precedence over
 //! theirs.
 
-use crate::markdown::spans;
-use crate::value::{BadValue, Breach, FormattedKind, Kinds, Parsed, ValueKind, Written, formatted};
-use siros_openid4vp::claims::Step;
+use siros_openid4vp::claims::{Concrete, ConcretePath, Step};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::text::DisplayText;
 
-use crate::conform::{ClaimIndex, NullIndices, written};
+use crate::conform::{ClaimIndex, Conformed, NullIndices, Read, written};
+use crate::markdown::plain;
+use crate::value::{BadValue, Breach, FormattedKind, Kinds, Parsed, ValueKind, Written, formatted};
 use crate::metadata::{ClaimMeta, RESERVED, ValueType, kind_name};
 use crate::outcome::NotCompatible;
 use crate::path::{at, substitute};
@@ -102,6 +101,16 @@ pub(crate) fn marked(template: &str, claims: &[ClaimMeta<'_>]) -> (String, Vec<C
     (marked, named)
 }
 
+/// What a template reads its references from: the metadata's claims, the payload, the elements
+/// conformance read, and the schemas of the kinds.
+#[derive(Clone, Copy)]
+pub(crate) struct Reads<'a, 'p> {
+    pub(crate) claims: &'a [ClaimMeta<'p>],
+    pub(crate) payload: &'p Node<'p>,
+    pub(crate) conformed: &'a Conformed<'p>,
+    pub(crate) kinds: Kinds<'a>,
+}
+
 /// A placeholder's referenced claim, when its index names one: the referenced value is read
 /// with the referencing instance's `null` indices.
 struct Reference<'c, 'm> {
@@ -126,13 +135,14 @@ impl<'c, 'm> Reference<'c, 'm> {
             .map_or(ValueType::Plain, |display| display.value)
     }
 
-    /// The referenced value, `None` when the payload lacks it; refused for a reference View §3
-    /// forbids.
-    fn read<'n>(
+    /// The referenced element and its path, `None` when the payload lacks it; refused for a
+    /// reference View §3 forbids, and for a value of a claim without a value type that is no
+    /// string.
+    fn locate<'p>(
         &self,
-        payload: &'n Node<'n>,
+        reads: Reads<'_, 'p>,
         nulls: &NullIndices,
-    ) -> Result<Option<&'n Node<'n>>, NotCompatible> {
+    ) -> Result<Option<(ConcretePath<'m>, &'p Node<'p>)>, NotCompatible> {
         let value_type = self.value_type();
         let forbidden = match value_type {
             ValueType::Kind(ValueKind::Image) => Some("image".to_owned()),
@@ -158,7 +168,7 @@ impl<'c, 'm> Reference<'c, 'm> {
         let Some(path) = substitute(steps, nulls) else {
             return Ok(None);
         };
-        let Some(value) = at(payload, &path)? else {
+        let Some(value) = at(reads.payload, &path)? else {
             return Ok(None);
         };
         if value_type == ValueType::Plain && value.as_str().is_none() {
@@ -166,8 +176,52 @@ impl<'c, 'm> Reference<'c, 'm> {
                 placeholder: self.index,
             });
         }
-        Ok(Some(value))
+        Ok(Some((path, value)))
     }
+
+    /// The referenced element read by the claim's value type: a string as written without one,
+    /// else as conformance read it. Conformance reads every element a displayed claim selects
+    /// but a label alone (Generic §3.1 rule 4), which is read here and refused.
+    fn parsed<'p>(
+        &self,
+        reads: Reads<'_, 'p>,
+        path: &[Concrete<'p>],
+        value: &Node<'_>,
+    ) -> Result<Parsed, NotCompatible> {
+        let kind = match self.value_type() {
+            ValueType::Kind(ValueKind::Formatted(kind)) => kind,
+            _ => match value.as_str() {
+                Some(text) => return Ok(Parsed::Text(text.to_owned())),
+                None => FormattedKind::Text,
+            },
+        };
+        if let Some(Read::Formatted(_, parsed)) = reads.conformed.get(self.index, path) {
+            return Ok(parsed.clone());
+        }
+        formatted(kind, written(value), reads.kinds).map_err(|bad| NotCompatible::Value {
+            value_type: kind_name(ValueKind::Formatted(kind)),
+            bad,
+        })
+    }
+
+    /// The referenced value, present: as written and as read.
+    fn read<'p>(
+        &self,
+        reads: Reads<'_, 'p>,
+        nulls: &NullIndices,
+    ) -> Result<(&'p Node<'p>, Parsed), NotCompatible> {
+        let (path, value) = self
+            .locate(reads, nulls)?
+            .ok_or(NotCompatible::TemplatesExhausted)?;
+        Ok((value, self.parsed(reads, &path, value)?))
+    }
+}
+
+/// A template for one instance: its interpolation as written, and each value a placeholder
+/// naming a claim references, in order, as written and read by the claim's value type.
+pub(crate) struct Interpolated<'p> {
+    pub(crate) written: String,
+    pub(crate) values: Vec<(&'p Node<'p>, Parsed)>,
 }
 
 /// A template: a `template:` label's or value's text.
@@ -179,13 +233,12 @@ impl Template<'_> {
     /// indices; refused for a reference View §3 forbids.
     pub(crate) fn complete(
         &self,
-        claims: &[ClaimMeta<'_>],
-        payload: &Node<'_>,
+        reads: Reads<'_, '_>,
         nulls: &NullIndices,
     ) -> Result<bool, NotCompatible> {
         for placeholder in placeholders(self.0) {
-            if let Some(reference) = Reference::of(&placeholder, claims)
-                && reference.read(payload, nulls)?.is_none()
+            if let Some(reference) = Reference::of(&placeholder, reads.claims)
+                && reference.locate(reads, nulls)?.is_none()
             {
                 return Ok(false);
             }
@@ -194,35 +247,33 @@ impl Template<'_> {
     }
 
     /// The template with each placeholder naming a claim replaced by the referenced value as
-    /// written, each checked against its value type; other placeholders and inserted text stay
-    /// literal. The template is complete for these indices; an absent reference makes it not
-    /// compatible.
-    pub(crate) fn interpolate(
+    /// written, each read by its value type; other placeholders and inserted text stay literal
+    /// (View §3, a single pass). The template is complete for these indices; an absent reference
+    /// makes it not compatible.
+    pub(crate) fn interpolate<'p>(
         &self,
-        claims: &[ClaimMeta<'_>],
-        payload: &Node<'_>,
+        reads: Reads<'_, 'p>,
         nulls: &NullIndices,
-        kinds: Kinds<'_>,
-    ) -> Result<String, NotCompatible> {
-        let mut out = String::with_capacity(self.0.len());
+    ) -> Result<Interpolated<'p>, NotCompatible> {
+        let mut written = String::with_capacity(self.0.len());
+        let mut values = Vec::new();
         for piece in pieces(self.0) {
             let placeholder = match piece {
                 Piece::Text(text) => {
-                    out.push_str(text);
+                    written.push_str(text);
                     continue;
                 }
                 Piece::Placeholder(placeholder) => placeholder,
             };
-            let Some(reference) = Reference::of(&placeholder, claims) else {
-                placeholder.write(&mut out);
+            let Some(reference) = Reference::of(&placeholder, reads.claims) else {
+                placeholder.write(&mut written);
                 continue;
             };
-            let value = reference
-                .read(payload, nulls)?
-                .ok_or(NotCompatible::TemplatesExhausted)?;
-            out.push_str(&checked(reference.value_type(), value, kinds)?);
+            let (value, parsed) = reference.read(reads, nulls)?;
+            written.push_str(&value_written(value));
+            values.push((value, parsed));
         }
-        Ok(out)
+        Ok(Interpolated { written, values })
     }
 
     /// A template value of the inner kind `kind`, its interpolation as written held to `kind`
@@ -232,22 +283,21 @@ impl Template<'_> {
     pub(crate) fn value(
         &self,
         kind: FormattedKind,
-        claims: &[ClaimMeta<'_>],
-        payload: &Node<'_>,
+        reads: Reads<'_, '_>,
         nulls: &NullIndices,
-        kinds: Kinds<'_>,
     ) -> Result<Valued, NotCompatible> {
-        let interpolated = self.interpolate(claims, payload, nulls, kinds)?;
-        let read = formatted(kind, Written::Text(&interpolated), kinds).map_err(|bad| {
-            NotCompatible::Value {
+        let interpolated = self.interpolate(reads, nulls)?;
+        let read = formatted(kind, Written::Text(&interpolated.written), reads.kinds).map_err(
+            |bad| NotCompatible::Value {
                 value_type: kind_name(ValueKind::Formatted(kind)),
                 bad,
-            }
-        })?;
+            },
+        )?;
         if !matches!(kind, FormattedKind::Text | FormattedKind::MiniMarkdown) {
             return Ok(Valued::Alone(read));
         }
         let mut parts: Vec<Part> = Vec::new();
+        let mut values = interpolated.values.into_iter();
         for piece in pieces(self.0) {
             let placeholder = match piece {
                 Piece::Text(text) => {
@@ -256,16 +306,14 @@ impl Template<'_> {
                 }
                 Piece::Placeholder(placeholder) => placeholder,
             };
-            let Some(reference) = Reference::of(&placeholder, claims) else {
+            if Reference::of(&placeholder, reads.claims).is_none() {
                 let mut literal = String::new();
                 placeholder.write(&mut literal);
                 parts.push(Part::Written(literal));
                 continue;
-            };
-            let value = reference
-                .read(payload, nulls)?
-                .ok_or(NotCompatible::TemplatesExhausted)?;
-            parts.push(match (text(reference.value_type(), value, kinds)?, kind) {
+            }
+            let (value, parsed) = values.next().ok_or(NotCompatible::TemplatesExhausted)?;
+            parts.push(match (parsed, kind) {
                 (Parsed::Text(_), FormattedKind::MiniMarkdown) => {
                     Part::Written(value_written(value))
                 }
@@ -302,61 +350,30 @@ impl Template<'_> {
             markdown: kind == FormattedKind::MiniMarkdown,
         }))
     }
+}
 
-    /// Whether the label this template writes for these indices shows a visible character
-    /// ([`DisplayText::visible`]): one of its own text outside the markup, one of a referenced
-    /// value shown as text, or a typed value, which the wallet's wording shows. Each referenced
-    /// value shows as its argument of the converted message ([`crate::view`]), its markup as
-    /// written.
-    pub(crate) fn shows_visible(
-        &self,
-        claims: &[ClaimMeta<'_>],
-        payload: &Node<'_>,
-        nulls: &NullIndices,
-        kinds: Kinds<'_>,
-    ) -> Result<bool, NotCompatible> {
-        let (marked, _) = marked(self.0, claims);
-        let own = spans(&marked)
-            .iter()
-            .flat_map(|span| span.text.chars())
-            .any(|c| c != RESERVED && DisplayText::visible(c));
-        if own {
-            return Ok(true);
-        }
-        Ok(self
-            .arguments(claims, payload, nulls, kinds)?
-            .iter()
-            .any(|(_, value)| match value {
-                Parsed::Text(text) => text.chars().any(DisplayText::visible),
-                Parsed::Boolean(_)
-                | Parsed::Frequency(_)
-                | Parsed::Date(_)
-                | Parsed::Time(_)
-                | Parsed::DateTime(_)
-                | Parsed::Currency(_)
-                | Parsed::Amount(_) => true,
-            }))
-    }
-
-    /// Each referenced value the payload holds, under its claim, read by the claim's value type.
-    pub(crate) fn arguments(
-        &self,
-        claims: &[ClaimMeta<'_>],
-        payload: &Node<'_>,
-        nulls: &NullIndices,
-        kinds: Kinds<'_>,
-    ) -> Result<Vec<(ClaimIndex, Parsed)>, NotCompatible> {
-        let mut args = Vec::new();
-        for placeholder in placeholders(self.0) {
-            let Some(reference) = Reference::of(&placeholder, claims) else {
-                continue;
-            };
-            if let Some(value) = reference.read(payload, nulls)? {
-                args.push((reference.index, text(reference.value_type(), value, kinds)?));
-            }
-        }
-        Ok(args)
-    }
+/// Whether a template label shows a visible character ([`DisplayText::visible`]): one of its own
+/// text outside the markup, one of a referenced value shown as text, or a typed value, which the
+/// wallet's wording shows.
+pub(crate) fn shows_visible(
+    template: &str,
+    claims: &[ClaimMeta<'_>],
+    interpolated: &Interpolated<'_>,
+) -> bool {
+    let (marked, _) = marked(template, claims);
+    plain(&marked)
+        .chars()
+        .any(|c| c != RESERVED && DisplayText::visible(c))
+        || interpolated.values.iter().any(|(_, value)| match value {
+            Parsed::Text(text) => text.chars().any(DisplayText::visible),
+            Parsed::Boolean(_)
+            | Parsed::Frequency(_)
+            | Parsed::Date(_)
+            | Parsed::Time(_)
+            | Parsed::DateTime(_)
+            | Parsed::Currency(_)
+            | Parsed::Amount(_) => true,
+        })
 }
 
 /// A template value: one value shown alone, or text joined with typed values.
@@ -387,10 +404,7 @@ impl Joined {
         mut show: impl FnMut(Parsed) -> Result<String, E>,
     ) -> Result<Option<String>, E> {
         let plain: String = if self.markdown {
-            spans(&self.marked)
-                .into_iter()
-                .map(|span| span.text)
-                .collect()
+            plain(&self.marked)
         } else {
             self.marked
         };
@@ -430,29 +444,4 @@ fn slot(parts: &[Part]) -> Option<char> {
 /// A referenced value as written: a string's text, any other JSON value's compact text.
 fn value_written(value: &Node<'_>) -> String {
     value.written_compact()
-}
-
-/// A referenced value read by its value type: a string as written without one.
-fn text(
-    value_type: ValueType,
-    value: &Node<'_>,
-    kinds: Kinds<'_>,
-) -> Result<Parsed, NotCompatible> {
-    let kind = match value_type {
-        ValueType::Kind(ValueKind::Formatted(kind)) => kind,
-        _ => FormattedKind::Text,
-    };
-    formatted(kind, written(value), kinds).map_err(|bad| NotCompatible::Value {
-        value_type: kind_name(ValueKind::Formatted(kind)),
-        bad,
-    })
-}
-
-/// A referenced value as written, once it conforms to its value type.
-fn checked(
-    value_type: ValueType,
-    value: &Node<'_>,
-    kinds: Kinds<'_>,
-) -> Result<String, NotCompatible> {
-    text(value_type, value, kinds).map(|_| value_written(value))
 }

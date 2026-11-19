@@ -156,28 +156,32 @@ mod code;
 mod compile;
 mod context;
 mod error;
-mod escape;
 mod format;
 mod formats;
 mod formatter;
 mod locale;
 mod message;
+#[cfg(feature = "load")]
 mod messages;
+#[cfg(feature = "load")]
 mod mf2;
+#[cfg(feature = "load")]
 mod resource;
 mod scope;
 mod seen;
+#[cfg(feature = "load")]
 mod string;
 mod text;
 #[cfg(feature = "write")]
 mod write;
 
 pub use catalog::{CatalogError, Functions, Part, ReadAt, Table, Window};
-pub use context::{Bidi, Builder, Context, Layering};
+pub use context::{Bidi, Builder, Context};
 #[cfg(feature = "write")]
 pub use error::CompileError;
-pub use error::{CheckError, FormatRule, LoadError, Refusal, ResolveError, SyntaxRule};
-pub use escape::escape;
+pub use error::{CheckError, Refusal, ResolveError};
+#[cfg(feature = "load")]
+pub use error::{FormatRule, LoadError, SyntaxRule};
 #[cfg(feature = "write")]
 pub use formatter::Load;
 pub use formatter::{
@@ -190,7 +194,9 @@ pub use siros_explain::{Arg, scope};
 pub use siros_i18n_derive::Message;
 pub use siros_syntax::code::Undecoded;
 pub use siros_syntax::{Field, Number, Schemas, Value};
-pub use text::{Span, Style, Styles, Text};
+pub use text::{Text, TextWriter};
+#[cfg(feature = "styled")]
+pub use text::{Span, Style, Styles};
 
 /// One row of [`check::rows`]: `#[derive(Message)]`'s expansion registers one per id. It expands
 /// to nothing in a build without `check`, so a deriving crate follows this crate's feature.

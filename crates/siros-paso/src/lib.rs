@@ -85,7 +85,6 @@ pub mod rules;
 pub mod sca;
 mod template;
 pub mod value;
-pub mod view;
 
 pub use conform::{ClaimIndex, Placement};
 
@@ -267,7 +266,7 @@ impl PasoProfile {
     /// verified for alone, and moves past its entries for the others.
     #[cfg(feature = "resolve")]
     #[must_use]
-    pub fn with_verified(mut self, verified: &adhoc::Verified<'_>) -> Self {
+    pub fn with_verified(mut self, verified: &adhoc::Verified) -> Self {
         self.refusals.extend_from_slice(verified.refusals());
         self.relied.extend_from_slice(&verified.relied);
         self
@@ -406,8 +405,8 @@ impl PasoProfile {
         Ok(adhoc::Read::parse(jwt).map_err(NotCompatible::from)?)
     }
 
-    /// The entry rendered with its metadata: View's rules and the risk signals' decide whether
-    /// it renders, then its texts resolve.
+    /// The entry rendered with its metadata: View's rendering, then whether the wallet can send
+    /// the type's risk signals.
     fn rendered(
         &self,
         paso: &PasoEntry<'_>,
@@ -447,14 +446,13 @@ impl PasoProfile {
             limits: LabelLimits::PASO,
             resolve: &|url: &str| self.resolution(url),
         };
-        let plan = match request.plan() {
-            Ok(plan) => plan,
+        let view = match request.render()? {
+            Ok(view) => view,
             Err(outcome) => return Ok(Err(outcome)),
         };
         if let Err(outcome) = self.signals(given, document, placement) {
             return Ok(Err(outcome));
         }
-        let view = plan.resolve(&request)?;
         Ok(Ok(Rendered { view, source }))
     }
 

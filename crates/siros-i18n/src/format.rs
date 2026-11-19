@@ -23,7 +23,9 @@ use crate::code::Decoding;
 #[cfg(feature = "write")]
 use crate::error::LoadError;
 use crate::error::Refusal;
-use crate::formats::{Format, Frame, Written};
+use crate::formats::{Format, Written};
+#[cfg(feature = "load")]
+use crate::formats::Frame;
 use crate::formatter::{Direction, Formatter, FunctionId, Operand, OptionValue, Selection};
 #[cfg(feature = "write")]
 use crate::formatter::{Load, Setting};
@@ -158,6 +160,7 @@ impl<'a> Formatters<'a> {
     }
 
     /// The formatters, in order.
+    #[cfg(feature = "write")]
     pub(crate) fn coded(&self) -> &[Coded] {
         &self.coded
     }
@@ -280,6 +283,7 @@ impl<'a> Formatters<'a> {
         Ok(Some(true))
     }
 
+    #[cfg(feature = "load")]
     /// Whether a formatter reads `section`.
     pub(crate) fn reads_section(&self, section: &str) -> bool {
         self.coded
@@ -287,6 +291,7 @@ impl<'a> Formatters<'a> {
             .any(|coded| coded.formatter.reads(section))
     }
 
+    #[cfg(feature = "load")]
     /// The function `name` calls: `:string`, else a format's, else the first formatter's that
     /// defines it.
     ///
@@ -364,6 +369,7 @@ impl<'a> Formatters<'a> {
         }
     }
 
+    #[cfg(feature = "load")]
     /// Whether the option `name` of `function` takes every text the schema `schema` reads:
     /// `:string` ignores its options, a format's option that takes that schema's texts does,
     /// and a formatter's option is no option a schema's texts are known to feed.
@@ -386,6 +392,7 @@ impl<'a> Formatters<'a> {
         })
     }
 
+    #[cfg(feature = "load")]
     /// Checks a literal operand of a call of `function`: `:string` takes every literal, a
     /// format the literals its schemas read.
     ///
@@ -410,6 +417,7 @@ impl<'a> Formatters<'a> {
         }
     }
 
+    #[cfg(feature = "load")]
     /// Checks a variant key of a selector calling `function`: `:string` matches any key.
     ///
     /// # Errors
@@ -425,6 +433,7 @@ impl<'a> Formatters<'a> {
         }
     }
 
+    #[cfg(feature = "load")]
     /// Whether `function` selects: `:string` selects by the operand's text, and a format's text
     /// selects no variant.
     pub(crate) fn selects(&self, function: Function) -> bool {
@@ -436,6 +445,7 @@ impl<'a> Formatters<'a> {
     }
 }
 
+#[cfg(feature = "load")]
 /// Checks the chain for its use at a placeholder or as an option's value, in a format's message
 /// when `frame` is its frame.
 ///
@@ -471,6 +481,7 @@ pub(crate) fn check(
     }
 }
 
+#[cfg(feature = "load")]
 /// Checks the chain for its use as a selector, and gives its function.
 ///
 /// # Errors

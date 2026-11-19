@@ -9,7 +9,7 @@ use siros_explain::Explain;
 use siros_openid4vp::text::DisplayText;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::markdown::spans;
+use crate::markdown::plain;
 
 /// A string that breaks the directional rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Explain)]
@@ -157,14 +157,14 @@ impl<'t> LabelText<'t> {
 
     /// A `mini_markdown` label's text when it meets the rules: as written, no control character,
     /// the directional rule and at most `limit` extended grapheme clusters; and a visible
-    /// character in the text of its spans ([`spans`]), its markup left out.
+    /// character in its text, its markup left out ([`plain`]).
     ///
     /// # Errors
     ///
     /// [`LabelViolation`]: the first rule the text breaks, in that order.
     pub fn markdown(text: &'t str, limit: NonZeroUsize) -> Result<Self, LabelViolation> {
         as_written(text, limit)?;
-        shows(spans(text).iter().flat_map(|span| span.text.chars()))?;
+        shows(plain(text).chars())?;
         Ok(Self(text))
     }
 

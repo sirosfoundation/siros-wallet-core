@@ -301,7 +301,7 @@ pub fn case(case: &Case, tally: &mut Tally) {
     }
     assert_eq!(bound.attested.pairs(), attested.as_slice(), "P-attested");
     let meta = given(&entry, &types).expect("the metadata that rendered");
-    let matcher = crate::common::request_context(context, &request, &[&card], &env);
+    let matcher = context;
     let answered = Answer {
         context: &matcher,
         request: &request,
