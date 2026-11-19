@@ -1,6 +1,6 @@
 //! Tables: each maps a key to a text. A table is its index, which finds an entry, and its texts,
-//! each entry's text after the one before it. A reader holds an index in memory and reads a text
-//! where the table lies ([`Lookups`]).
+//! each entry's text after the one before it. A reader holds the tables an expression reads in
+//! memory ([`Tables`]), each one's index as its bytes.
 //!
 //! An index's bytes ([`Index::decode`]) are little-endian: the count of entries (4 bytes, at
 //! least 1); the kind (1 byte), `0` for keys searched by bisection and `1` for keys that count up
@@ -9,7 +9,6 @@
 //! end counts from the start of the keys or of the texts, and is past the end before it.
 
 use std::borrow::Cow;
-use std::convert::Infallible;
 use std::ops::Range;
 
 #[cfg(feature = "write")]
@@ -122,6 +121,7 @@ impl Index {
 
     /// The count of bytes of its texts, once its ends ascend strictly from above 0 and its keys
     /// are UTF-8 without a space or a line break, end where their ends do and ascend strictly.
+    #[cfg(feature = "write")]
     fn checked(&self) -> Result<u32, Undecoded> {
         match self.width {
             2 => self.checked_in::<2>(),
@@ -130,6 +130,7 @@ impl Index {
     }
 
     /// [`Index::checked`] for ends of `W` bytes.
+    #[cfg(feature = "write")]
     fn checked_in<const W: usize>(&self) -> Result<u32, Undecoded> {
         let (records, keys) = match self.keys {
             Keys::Counted { .. } => (self.bytes.get(COUNTED..), None),
@@ -210,24 +211,30 @@ impl Index {
     }
 
     /// The key of the entry at `at` of keys searched by bisection.
-    fn key_of(&self, at: usize) -> Option<&str> {
-        let Keys::Keyed { keys } = self.keys else {
-            return None;
-        };
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::End`] for a key past the index's bytes, and [`Undecoded::Text`] for one that
+    /// is no UTF-8.
+    fn key_of(&self, keys: usize, at: usize) -> Result<&str, Undecoded> {
         let start = match at.checked_sub(1) {
-            Some(before) => self.key_end(before)?,
+            Some(before) => self.key_end(before).ok_or(Undecoded::End)?,
             None => 0,
         };
-        let end = self.key_end(at)?;
-        let keys = self.bytes.get(keys..)?;
-        // `checked` found the keys UTF-8 and each end a character's.
-        std::str::from_utf8(keys.get(start..end)?).ok()
+        let end = self.key_end(at).ok_or(Undecoded::End)?;
+        let key = self
+            .bytes
+            .get(keys..)
+            .and_then(|keys| keys.get(start..end))
+            .ok_or(Undecoded::End)?;
+        std::str::from_utf8(key).map_err(|_| Undecoded::Text)
     }
 
     /// The index of `entries`, each its key and the end of its text: keys that count up by one
     /// from `first`, or keys searched by bisection; each end in 2 bytes where every end fits
     /// them. `None` for no entry, more than a `u32` counts, and ends or keys that break the
     /// rules of [`Index::decode`] or [`Index::checked`].
+    #[cfg(feature = "write")]
     fn of(first: Option<i64>, entries: &[(&str, u32)]) -> Option<Self> {
         let keys = entries.iter().try_fold(0_u32, |length, (key, _)| {
             length.checked_add(u32::try_from(key.len()).ok()?)
@@ -289,24 +296,29 @@ impl Index {
     }
 
     /// The place of the entry whose key is `key`'s text.
-    pub(crate) fn find(&self, key: &Field<'_>) -> Option<usize> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Index::key_of`].
+    pub(crate) fn find(&self, key: &Field<'_>) -> Result<Option<usize>, Undecoded> {
         match self.keys {
-            Keys::Counted { first } => {
-                let at = usize::try_from(key.index()?.checked_sub(first)?).ok()?;
-                (at < self.count).then_some(at)
-            }
-            Keys::Keyed { .. } => key.key(|key| {
+            Keys::Counted { first } => Ok(key
+                .index()
+                .and_then(|index| index.checked_sub(first))
+                .and_then(|at| usize::try_from(at).ok())
+                .filter(|at| *at < self.count)),
+            Keys::Keyed { keys } => key.key(|key| {
                 let mut low = 0;
                 let mut high = self.count;
                 while low < high {
                     let middle = low + (high - low) / 2;
-                    match self.key_of(middle)?.cmp(key) {
+                    match self.key_of(keys, middle)?.cmp(key) {
                         std::cmp::Ordering::Less => low = middle + 1,
                         std::cmp::Ordering::Greater => high = middle,
-                        std::cmp::Ordering::Equal => return Some(middle),
+                        std::cmp::Ordering::Equal => return Ok(Some(middle)),
                     }
                 }
-                None
+                Ok(None)
             }),
         }
     }
@@ -323,79 +335,47 @@ impl Index {
     }
 
     /// Each entry's text end, in order.
+    #[cfg(feature = "write")]
     fn ends(&self) -> impl Iterator<Item = Option<usize>> {
         (0..self.count).map(|at| self.text_end(at))
     }
 
     /// The one key that writes `key`'s text in either case of its ASCII letters; `None` for no
     /// such key and for two.
-    pub(crate) fn folded(&self, key: &Field<'_>) -> Option<Cow<'_, str>> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Index::key_of`].
+    pub(crate) fn folded(&self, key: &Field<'_>) -> Result<Option<Cow<'_, str>>, Undecoded> {
         match self.keys {
             Keys::Counted { first } => {
-                let at = i64::try_from(self.find(key)?).ok()?;
-                let counted = Digits::of(first.checked_add(at)?);
-                key.key(|text| text == counted.as_str())
-                    .then(|| Cow::Owned(counted.as_str().to_owned()))
+                let counted = self
+                    .find(key)?
+                    .and_then(|at| i64::try_from(at).ok())
+                    .and_then(|at| first.checked_add(at))
+                    .map(Digits::of);
+                Ok(counted
+                    .filter(|counted| key.key(|text| text == counted.as_str()))
+                    .map(|counted| Cow::Owned(counted.as_str().to_owned())))
             }
-            Keys::Keyed { .. } => key.key(|key| {
-                let mut keys = (0..self.count)
-                    .filter_map(|at| self.key_of(at))
-                    .filter(|held| held.eq_ignore_ascii_case(key));
-                let found = keys.next()?;
-                keys.next().is_none().then_some(Cow::Borrowed(found))
+            Keys::Keyed { keys } => key.key(|key| {
+                let mut found = None;
+                for at in 0..self.count {
+                    let held = self.key_of(keys, at)?;
+                    if held.eq_ignore_ascii_case(key) {
+                        if found.is_some() {
+                            return Ok(None);
+                        }
+                        found = Some(held);
+                    }
+                }
+                Ok(found.map(Cow::Borrowed))
             }),
         }
     }
 }
 
-/// The tables an expression reads, by number: their indexes, and the texts of their entries.
-///
-/// # Implementing
-///
-/// `index` gives the index of a table, `text` the text of an entry its index holds. A text
-/// holds no line break.
-pub trait Lookups {
-    /// What a failed read of a text gives.
-    type Error;
-
-    /// The index of the table `table`; `None` for a number of no table.
-    fn index(&self, table: u16) -> Option<&Index>;
-
-    /// The text of the entry at `entry` of the table `table`; `None` for a number of no table
-    /// and an entry past its index.
-    ///
-    /// # Errors
-    ///
-    /// The failure of the read of the text.
-    fn text(&self, table: u16, entry: usize) -> Result<Option<Cow<'_, str>>, Self::Error>;
-
-    /// The texts of the table `table`, each entry's after the one before it; `None` for a
-    /// number of no table.
-    ///
-    /// # Errors
-    ///
-    /// The failure of the read of the texts.
-    fn texts(&self, table: u16) -> Result<Option<Cow<'_, str>>, Self::Error>;
-}
-
-impl<T: Lookups + ?Sized> Lookups for &T {
-    type Error = T::Error;
-
-    fn index(&self, table: u16) -> Option<&Index> {
-        (**self).index(table)
-    }
-
-    fn text(&self, table: u16, entry: usize) -> Result<Option<Cow<'_, str>>, Self::Error> {
-        (**self).text(table, entry)
-    }
-
-    fn texts(&self, table: u16) -> Result<Option<Cow<'_, str>>, Self::Error> {
-        (**self).texts(table)
-    }
-}
-
-/// A table in memory: its number, its index and its texts, each entry's text a whole line of
-/// UTF-8.
+/// A table in memory: its number, its index and its texts, as long as its index gives them.
 #[derive(Debug, Clone)]
 struct Table {
     number: u16,
@@ -405,13 +385,9 @@ struct Table {
 
 impl Table {
     /// The table `number` of `index` and `texts`; `None` for texts of another length than the
-    /// index gives, and for a text that ends inside a character or holds a line break.
+    /// index gives.
     fn new(number: u16, index: Index, texts: Box<str>) -> Option<Self> {
-        let whole = usize::try_from(index.texts()).ok() == Some(texts.len())
-            && index
-                .ends()
-                .all(|end| end.is_some_and(|end| texts.is_char_boundary(end)))
-            && !texts.contains('\n');
+        let whole = usize::try_from(index.texts()).ok() == Some(texts.len());
         whole.then_some(Self {
             number,
             index,
@@ -419,9 +395,20 @@ impl Table {
         })
     }
 
+    /// Whether each entry's text is a whole line of UTF-8: it ends at a character's end and
+    /// holds no line break (feature `write`).
+    #[cfg(feature = "write")]
+    fn lined(&self) -> bool {
+        self.index
+            .ends()
+            .all(|end| end.is_some_and(|end| self.texts.is_char_boundary(end)))
+            && !self.texts.contains('\n')
+    }
+
     /// The table `number` of `text`'s lines, each `key text`; `None` for a line without a key
     /// and a text, a key given twice, and a text past 4 GiB. Keys that count up by one from an
     /// integer stand in that order, any other keys ascending as bytes.
+    #[cfg(feature = "write")]
     fn of(number: u16, text: &str) -> Option<Self> {
         let mut lines: Vec<(&str, &str)> = Vec::new();
         for line in text.split('\n') {
@@ -456,15 +443,21 @@ impl Table {
             entries.push((*key, u32::try_from(texts.len()).ok()?));
         }
         let index = Index::of(counted, &entries)?;
-        Self::new(number, index, texts.into())
+        let table = Self::new(number, index, texts.into())?;
+        table.lined().then_some(table)
     }
 
     /// The text of the entry at `at`.
-    fn text(&self, at: usize) -> Option<&str> {
-        let span = self.index.span(at)?;
-        let start = usize::try_from(span.start).ok()?;
-        let end = usize::try_from(span.end).ok()?;
-        self.texts.get(start..end)
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::End`] for an entry past the index, and [`Undecoded::Text`] for a text that
+    /// does not start and end at a character's end of the texts.
+    fn text(&self, at: usize) -> Result<&str, Undecoded> {
+        let span = self.index.span(at).ok_or(Undecoded::End)?;
+        let start = usize::try_from(span.start).map_err(|_| Undecoded::End)?;
+        let end = usize::try_from(span.end).map_err(|_| Undecoded::End)?;
+        self.texts.get(start..end).ok_or(Undecoded::Text)
     }
 }
 
@@ -482,6 +475,7 @@ impl Tables {
 
     /// Adds the table of `text`'s lines after the others, under the number after the last's;
     /// `None` for a text that is no table and for more tables than a `u16` numbers.
+    #[cfg(feature = "write")]
     pub(crate) fn define(&mut self, text: &str) -> Option<u16> {
         let at = match self.0.last() {
             Some(last) => last.number.checked_add(1)?,
@@ -491,14 +485,14 @@ impl Tables {
         Some(at)
     }
 
-    /// Adds the table `number` of `index` and `texts` after the others.
+    /// Adds the table `number` of `index` and `texts` after the others; the writer checks that
+    /// each entry's text is a whole line ([`Tables::check`], feature `write`).
     ///
     /// # Errors
     ///
     /// [`Undecoded::Order`] for a number not past the last, and [`Undecoded::Value`] for texts
-    /// of another length than the index gives, or with a text that ends inside a character or
-    /// holds a line break.
-    pub(crate) fn hold(
+    /// of another length than the index gives.
+    pub fn hold(
         &mut self,
         number: u16,
         index: Index,
@@ -512,20 +506,57 @@ impl Tables {
         Ok(())
     }
 
-    fn get(&self, number: u16) -> Option<&Table> {
+    /// The table numbered `number`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Number`] for a number of no table it holds.
+    fn get(&self, number: u16) -> Result<&Table, Undecoded> {
         let found = self
             .0
             .binary_search_by_key(&number, |table| table.number)
-            .ok()?;
-        self.0.get(found)
+            .map_err(|_| Undecoded::Number)?;
+        self.0.get(found).ok_or(Undecoded::Number)
     }
 
-    /// Whether it holds a table of the number `number`.
-    pub(crate) fn holds(&self, number: u16) -> bool {
-        self.get(number).is_some()
+    /// The index of the table numbered `table`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Tables::get`].
+    pub(crate) fn index(&self, table: u16) -> Result<&Index, Undecoded> {
+        self.get(table).map(|table| &table.index)
+    }
+
+    /// The text of the entry at `entry` of the table numbered `table`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Tables::get`] and [`Table::text`].
+    pub(crate) fn text(&self, table: u16, entry: usize) -> Result<&str, Undecoded> {
+        self.get(table)?.text(entry)
+    }
+
+    /// Checks what a reader of the tables trusts (feature `write`): each table's index's keys
+    /// and ends ([`Index::check`]), and each entry's text a whole line.
+    ///
+    /// # Errors
+    ///
+    /// As [`Index::check`], and [`Undecoded::Value`] for a text that ends inside a character or
+    /// holds a line break.
+    #[cfg(feature = "write")]
+    pub fn check(&self) -> Result<(), Undecoded> {
+        for table in &self.0 {
+            table.index.check()?;
+            if !table.lined() {
+                return Err(Undecoded::Value);
+            }
+        }
+        Ok(())
     }
 
     /// The tables of the numbers `read` gives, each once.
+    #[cfg(feature = "write")]
     pub(crate) fn of(&self, read: impl IntoIterator<Item = u16>) -> Self {
         let read: Vec<u16> = read.into_iter().collect();
         Self(
@@ -535,21 +566,6 @@ impl Tables {
                 .cloned()
                 .collect(),
         )
-    }
-
-    /// Refuses tables other than those of the numbers `read` gives.
-    ///
-    /// # Errors
-    ///
-    /// [`Undecoded::Value`] for a table no number names; a number of no table the readers of
-    /// the expressions refused before.
-    pub(crate) fn exactly(&self, read: impl IntoIterator<Item = u16>) -> Result<(), Undecoded> {
-        let read: Vec<u16> = read.into_iter().collect();
-        if self.0.iter().all(|table| read.contains(&table.number)) {
-            Ok(())
-        } else {
-            Err(Undecoded::Value)
-        }
     }
 
     /// Each table's number, index and texts, ascending by number.
@@ -587,7 +603,7 @@ impl Tables {
     /// # Errors
     ///
     /// As [`Index::decode`] and [`Tables::hold`].
-    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
         let mut tables = Self::new();
         let count = input.count()?;
         for _ in 0..count {
@@ -596,24 +612,5 @@ impl Tables {
             tables.hold(number, index, input.boxed()?)?;
         }
         Ok(tables)
-    }
-}
-
-impl Lookups for Tables {
-    type Error = Infallible;
-
-    fn index(&self, table: u16) -> Option<&Index> {
-        self.get(table).map(|table| &table.index)
-    }
-
-    fn text(&self, table: u16, entry: usize) -> Result<Option<Cow<'_, str>>, Infallible> {
-        Ok(self
-            .get(table)
-            .and_then(|table| table.text(entry))
-            .map(Cow::Borrowed))
-    }
-
-    fn texts(&self, table: u16) -> Result<Option<Cow<'_, str>>, Infallible> {
-        Ok(self.get(table).map(|table| Cow::Borrowed(&*table.texts)))
     }
 }

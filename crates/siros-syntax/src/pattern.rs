@@ -7,6 +7,9 @@
 //! chars       = "[" 1*(char ["-" char]) "]" [count]
 //! count       = int ["-" [int]]
 //! ```
+//!
+//! A pattern's bytes are read where they lie, a leaf at a time: the count of its leaves, then
+//! each leaf, a tag (`0` text, `1` number, `2` characters) and its parts.
 
 #[cfg(feature = "write")]
 use crate::code::Writer;
@@ -32,23 +35,29 @@ impl Count {
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Value`] for a most below the least.
+    /// The [`Undecoded`] rule the bytes break.
     fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
-        let least = input.usize()?;
-        let most = input.option(Reader::usize)?;
-        if most.is_some_and(|most| most < least) {
-            return Err(Undecoded::Value);
-        }
-        Ok(Self { least, most })
+        Ok(Self {
+            least: input.usize()?,
+            most: input.option(Reader::usize)?,
+        })
     }
 
     /// Exactly one.
+    #[cfg(feature = "write")]
     const ONE: Self = Self {
         least: 1,
         most: Some(1),
     };
 
+    /// Whether its most is not below its least.
+    #[cfg(feature = "write")]
+    fn ordered(self) -> bool {
+        self.most.is_none_or(|most| self.least <= most)
+    }
+
     /// `count = int ["-" [int]]`.
+    #[cfg(feature = "write")]
     fn parse(text: &str) -> Option<Self> {
         let (least, most) = match text.split_once('-') {
             None => (text, Some(text)),
@@ -57,8 +66,8 @@ impl Count {
         };
         let least = least.parse().ok()?;
         let most = most.map(str::parse).transpose().ok()?;
-        most.is_none_or(|most| least <= most)
-            .then_some(Self { least, most })
+        let count = Self { least, most };
+        count.ordered().then_some(count)
     }
 
     /// How many of the first bytes of `rest` it takes: as many as `admitted` admits, up to its
@@ -83,10 +92,10 @@ pub(crate) enum Integer {
 
 /// A part of a pattern that reads text: a literal, a number or a run of characters. A number and
 /// a run of characters give the field of their slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Leaf {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Leaf<'b> {
     /// The text itself.
-    Text(Box<str>),
+    Text(&'b str),
     /// A number: an optional minus sign, integer digits, and an optional point and fraction.
     Number {
         /// The slot of its field.
@@ -102,24 +111,26 @@ pub(crate) enum Leaf {
     Chars {
         /// The slot of its field.
         slot: u16,
-        /// The set: ranges of bytes.
-        set: Vec<(u8, u8)>,
+        /// The set: ranges of bytes, each its low and its high byte.
+        set: &'b [u8],
         /// How many characters.
         count: Count,
     },
 }
 
-/// A part of a pattern as its source writes it: a leaf, or the schema it includes.
+/// A part of a pattern as its source writes it: a leaf's bytes, or the schema it includes.
+#[cfg(feature = "write")]
 #[derive(Debug)]
 pub(crate) enum Piece<'t> {
-    /// A leaf.
-    Leaf(Leaf),
+    /// A leaf, encoded.
+    Leaf(Vec<u8>),
     /// `{:schema}`.
     Include(&'t str),
 }
 
 /// Whether `name` names a field, a schema or a table: a lowercase letter, then lowercase
 /// letters, digits and `_`.
+#[cfg(feature = "write")]
 pub(crate) fn is_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase())
         && name
@@ -127,7 +138,16 @@ pub(crate) fn is_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// The bytes of `leaf`.
+#[cfg(feature = "write")]
+fn encoded(leaf: &Leaf<'_>) -> Vec<u8> {
+    let mut out = Writer::new();
+    leaf.encode(&mut out);
+    out.into_bytes()
+}
+
 /// The pattern `line` writes, each field's slot given by `slot`.
+#[cfg(feature = "write")]
 pub(crate) fn parse<'t>(
     line: &'t str,
     slot: &mut dyn FnMut(&str) -> Option<u16>,
@@ -149,7 +169,8 @@ pub(crate) fn parse<'t>(
             '{' => {
                 let (body, after) = rest.split_once('}')?;
                 if !text.is_empty() {
-                    pieces.push(Piece::Leaf(Leaf::Text(std::mem::take(&mut text).into())));
+                    pieces.push(Piece::Leaf(encoded(&Leaf::Text(&text))));
+                    text.clear();
                 }
                 pieces.push(placeholder(body, slot)?);
                 rest = after;
@@ -159,12 +180,13 @@ pub(crate) fn parse<'t>(
         }
     }
     if !text.is_empty() {
-        pieces.push(Piece::Leaf(Leaf::Text(text.into())));
+        pieces.push(Piece::Leaf(encoded(&Leaf::Text(&text))));
     }
     Some(pieces)
 }
 
 /// The placeholder `body` writes between its braces.
+#[cfg(feature = "write")]
 fn placeholder<'t>(body: &'t str, slot: &mut dyn FnMut(&str) -> Option<u16>) -> Option<Piece<'t>> {
     let (field, spec) = body.split_once(':')?;
     if field.is_empty() {
@@ -182,7 +204,11 @@ fn placeholder<'t>(body: &'t str, slot: &mut dyn FnMut(&str) -> Option<u16>) -> 
         };
         let set = ranges(set.as_bytes())?;
         let slot = slot(field)?;
-        return Some(Piece::Leaf(Leaf::Chars { slot, set, count }));
+        return Some(Piece::Leaf(encoded(&Leaf::Chars {
+            slot,
+            set: &set,
+            count,
+        })));
     }
     let (signed, digits) = match spec.strip_prefix('-') {
         Some(digits) => (true, digits),
@@ -197,30 +223,32 @@ fn placeholder<'t>(body: &'t str, slot: &mut dyn FnMut(&str) -> Option<u16>) -> 
     } else {
         Integer::Digits(Count::parse(integer).filter(|count| count.least > 0)?)
     };
-    Some(Piece::Leaf(Leaf::Number {
+    Some(Piece::Leaf(encoded(&Leaf::Number {
         slot: slot(field)?,
         signed,
         integer,
         fraction,
-    }))
+    })))
 }
 
-/// The ranges `set` writes: `a-z` is a range, any other byte is itself.
-fn ranges(mut set: &[u8]) -> Option<Vec<(u8, u8)>> {
+/// The ranges `set` writes, each its low and its high byte: `a-z` is a range, any other byte is
+/// itself.
+#[cfg(feature = "write")]
+fn ranges(mut set: &[u8]) -> Option<Vec<u8>> {
     let mut ranges = Vec::new();
     while let [first, rest @ ..] = set {
         match rest {
             [b'-', last, after @ ..] if first <= last => {
-                ranges.push((*first, *last));
+                ranges.extend_from_slice(&[*first, *last]);
                 set = after;
             }
             _ => {
-                ranges.push((*first, *first));
+                ranges.extend_from_slice(&[*first, *first]);
                 set = rest;
             }
         }
     }
-    (!ranges.is_empty() && ranges.iter().all(|(_, last)| last.is_ascii())).then_some(ranges)
+    (!ranges.is_empty() && ranges.iter().all(u8::is_ascii)).then_some(ranges)
 }
 
 /// What a leaf read: its slot and field, when it gives one, and the offset after it.
@@ -229,11 +257,11 @@ pub(crate) struct Taken<'a> {
     pub(crate) end: usize,
 }
 
-impl Leaf {
+impl<'b> Leaf<'b> {
     /// Writes the leaf: a tag, `0` text, `1` number, `2` characters, then its parts.
     #[cfg(feature = "write")]
     pub(crate) fn encode(&self, out: &mut Writer) {
-        match self {
+        match *self {
             Self::Text(text) => {
                 out.byte(0);
                 out.str(text);
@@ -245,8 +273,8 @@ impl Leaf {
                 fraction,
             } => {
                 out.byte(1);
-                out.u16(*slot);
-                out.bool(*signed);
+                out.u16(slot);
+                out.bool(signed);
                 match integer {
                     Integer::Natural => out.byte(0),
                     Integer::Digits(count) => {
@@ -258,64 +286,36 @@ impl Leaf {
             }
             Self::Chars { slot, set, count } => {
                 out.byte(2);
-                out.u16(*slot);
-                out.list(set, |out, (low, high)| {
-                    out.byte(*low);
-                    out.byte(*high);
-                });
+                out.u16(slot);
+                out.usize(set.len() / 2);
+                out.raw(set);
                 count.encode(out);
             }
         }
     }
 
-    /// Reads a leaf [`Leaf::encode`] wrote, whose slot is below `slots`, with the shape
-    /// [`parse`] gives one.
+    /// Reads the leaf whose bytes `input` holds next.
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Tag`] for an unknown tag, [`Undecoded::Value`] for an empty text, a slot
-    /// at or past `slots`, integer digits whose count may be 0, an empty set, a range whose low
-    /// byte passes its high one, and a byte past ASCII.
-    pub(crate) fn decode(input: &mut Reader<'_>, slots: usize) -> Result<Self, Undecoded> {
-        let slot = |input: &mut Reader<'_>| {
-            let slot = input.u16()?;
-            if usize::from(slot) < slots {
-                Ok(slot)
-            } else {
-                Err(Undecoded::Value)
-            }
-        };
+    /// The [`Undecoded`] rule the bytes break: [`Undecoded::Tag`] for an unknown tag.
+    pub(crate) fn decode(input: &mut Reader<'b>) -> Result<Self, Undecoded> {
         Ok(match input.byte()? {
-            0 => {
-                let text = input.boxed()?;
-                if text.is_empty() {
-                    return Err(Undecoded::Value);
-                }
-                Self::Text(text)
-            }
+            0 => Self::Text(input.str()?),
             1 => Self::Number {
-                slot: slot(input)?,
+                slot: input.u16()?,
                 signed: input.bool()?,
                 integer: match input.byte()? {
                     0 => Integer::Natural,
-                    1 => {
-                        let count = Count::decode(input)?;
-                        if count.least == 0 {
-                            return Err(Undecoded::Value);
-                        }
-                        Integer::Digits(count)
-                    }
+                    1 => Integer::Digits(Count::decode(input)?),
                     tag => return Err(Undecoded::Tag { tag }),
                 },
                 fraction: input.option(Count::decode)?,
             },
             2 => {
-                let slot = slot(input)?;
-                let set = input.list(|input| Ok((input.byte()?, input.byte()?)))?;
-                let ranged = |(low, high): &(u8, u8)| low <= high && high.is_ascii();
-                if set.is_empty() || !set.iter().all(ranged) {
-                    return Err(Undecoded::Value);
-                }
+                let slot = input.u16()?;
+                let ranges = input.count()?;
+                let set = input.raw(ranges.checked_mul(2).ok_or(Undecoded::Count)?)?;
                 Self::Chars {
                     slot,
                     set,
@@ -335,12 +335,38 @@ impl Leaf {
     }
 
     /// The leaf with its slot through `to`; `None` for a slot `to` does not move.
-    pub(crate) fn moved(&self, to: &dyn Fn(u16) -> Option<u16>) -> Option<Self> {
-        let mut leaf = self.clone();
-        if let Self::Number { slot, .. } | Self::Chars { slot, .. } = &mut leaf {
+    #[cfg(feature = "write")]
+    pub(crate) fn moved(mut self, to: &dyn Fn(u16) -> Option<u16>) -> Option<Self> {
+        if let Self::Number { slot, .. } | Self::Chars { slot, .. } = &mut self {
             *slot = to(*slot)?;
         }
-        Some(leaf)
+        Some(self)
+    }
+
+    /// Whether it has the shape [`parse`] gives a leaf: a text that is not empty; integer
+    /// digits whose count is above 0; a set of ranges whose low byte is not past its high one,
+    /// within ASCII, and not empty; and counts whose most is not below their least.
+    #[cfg(feature = "write")]
+    pub(crate) fn shaped(&self) -> bool {
+        match *self {
+            Self::Text(text) => !text.is_empty(),
+            Self::Number {
+                integer, fraction, ..
+            } => {
+                let integer = match integer {
+                    Integer::Natural => true,
+                    Integer::Digits(count) => count.least > 0 && count.ordered(),
+                };
+                integer && fraction.is_none_or(Count::ordered)
+            }
+            Self::Chars { set, count, .. } => {
+                let (pairs, rest) = set.as_chunks::<2>();
+                !pairs.is_empty()
+                    && rest.is_empty()
+                    && pairs.iter().all(|[low, high]| low <= high && high.is_ascii())
+                    && count.ordered()
+            }
+        }
     }
 
     /// Reads `text` from `at`.
@@ -350,7 +376,7 @@ impl Leaf {
     /// The offset of the first byte it does not read.
     pub(crate) fn read<'a>(&self, text: &'a str, at: usize) -> Result<Taken<'a>, usize> {
         let rest = text.as_bytes().get(at..).ok_or(at)?;
-        match self {
+        match *self {
             Self::Text(literal) => rest
                 .starts_with(literal.as_bytes())
                 .then(|| Taken {
@@ -363,8 +389,10 @@ impl Leaf {
                 }),
             Self::Chars { slot, set, count } => {
                 let admitted = |byte| {
-                    set.iter()
-                        .any(|(first, last)| (*first..=*last).contains(&byte))
+                    set.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .any(|[first, last]| (*first..=*last).contains(&byte))
                 };
                 let length = count.run(rest, admitted);
                 let end = at + length;
@@ -373,7 +401,7 @@ impl Leaf {
                 }
                 let read = text.get(at..end).ok_or(at)?;
                 Ok(Taken {
-                    field: Some((*slot, Field::Text(read))),
+                    field: Some((slot, Field::Text(read))),
                     end,
                 })
             }
@@ -383,7 +411,7 @@ impl Leaf {
                 integer,
                 fraction,
             } => {
-                let negative = *signed && rest.first() == Some(&b'-');
+                let negative = signed && rest.first() == Some(&b'-');
                 let start = at + usize::from(negative);
                 let digits = |from: usize, count: Count| {
                     let rest = text.as_bytes().get(from..).unwrap_or_default();
@@ -398,7 +426,7 @@ impl Leaf {
                             most: None,
                         },
                     ),
-                    Integer::Digits(count) => digits(start, *count),
+                    Integer::Digits(count) => digits(start, count),
                 };
                 let least = match integer {
                     Integer::Natural => 1,
@@ -410,7 +438,7 @@ impl Leaf {
                 let pointed = text.as_bytes().get(whole) == Some(&b'.');
                 let end = match fraction {
                     Some(count) if pointed => {
-                        let end = digits(whole + 1, *count);
+                        let end = digits(whole + 1, count);
                         if end - whole - 1 < count.least.max(1) {
                             return Err(end);
                         }
@@ -430,7 +458,7 @@ impl Leaf {
                     return Err(at);
                 }
                 Ok(Taken {
-                    field: Some((*slot, Field::Number(number))),
+                    field: Some((slot, Field::Number(number))),
                     end,
                 })
             }
