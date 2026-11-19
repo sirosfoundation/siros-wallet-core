@@ -477,7 +477,9 @@ All notable changes to this workspace. The format follows
   takes the entry RFC 4647 §3.4's Lookup finds over its tagged entries, else its
   first entry without a locale, the entries a template with an absent claim
   discards left out; the first tag whose every array matches is
-  `display_locale`, and none excludes the credential. It renders a type's
+  `display_locale`, and none excludes the credential. Two entries of an array
+  whose tags are equal without ASCII case leave the metadata unsupported
+  (`Unsupported::LocaleRepeated`). It renders a type's
   display rules, stored or ad-hoc, through the wallet's context: each label as
   the metadata writes it, a `mini_markdown` label with its emphasis, strong and
   underline spans under the default feature `styled` and as its text without

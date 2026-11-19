@@ -199,7 +199,7 @@ impl<'m> DisplayArray<'m> {
             .ok_or_else(|| Unsupported::EmptyArray {
                 at: shape.at.clone(),
             })?;
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
         let mut defaults = 0usize;
         let mut raw: Vec<(EntryLocale<'m>, &'m str, RawType)> = Vec::new();
         for item in items {
@@ -220,8 +220,10 @@ impl<'m> DisplayArray<'m> {
                         at: shape.at.clone(),
                     });
                 }
-                Some(Node::String(tag)) if !seen.contains(&tag.to_lowercase()) => {
-                    seen.push(tag.to_lowercase());
+                // Language tags compare without ASCII case (RFC 5646 §2.1.1), as View §4's
+                // selection matches them.
+                Some(Node::String(tag)) if !seen.iter().any(|s| s.eq_ignore_ascii_case(tag)) => {
+                    seen.push(tag);
                     EntryLocale::Tagged(tag)
                 }
                 Some(other) => {
