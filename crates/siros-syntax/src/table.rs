@@ -225,13 +225,12 @@ impl Tables {
 
     /// The tables of the numbers `read` gives, each once.
     pub(crate) fn of(&self, read: impl IntoIterator<Item = u16>) -> Self {
-        let mut numbers: Vec<u16> = read.into_iter().collect();
-        numbers.sort_unstable();
-        numbers.dedup();
+        let read: Vec<u16> = read.into_iter().collect();
         Self(
-            numbers
-                .into_iter()
-                .filter_map(|at| Some((at, self.get(at)?.clone())))
+            self.0
+                .iter()
+                .filter(|(number, _)| read.contains(number))
+                .cloned()
                 .collect(),
         )
     }
@@ -248,10 +247,8 @@ impl Tables {
     /// [`Undecoded::Value`] for a table no number names; a number of no table the readers of
     /// the expressions refused before.
     pub(crate) fn exactly(&self, read: impl IntoIterator<Item = u16>) -> Result<(), Undecoded> {
-        let mut numbers: Vec<u16> = read.into_iter().collect();
-        numbers.sort_unstable();
-        numbers.dedup();
-        if self.numbers().eq(numbers) {
+        let read: Vec<u16> = read.into_iter().collect();
+        if self.numbers().all(|number| read.contains(&number)) {
             Ok(())
         } else {
             Err(Undecoded::Value)

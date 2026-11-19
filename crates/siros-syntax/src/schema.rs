@@ -361,11 +361,9 @@ impl Flow {
         let mut reached = Vec::new();
         let mut outside = false;
         expr.slots(&mut |slot| match self.0.get(usize::from(slot)) {
-            Some(held) => reached.extend(held),
+            Some(held) => held.iter().for_each(|field| joined(&mut reached, *field)),
             None => outside = true,
         });
-        reached.sort_unstable();
-        reached.dedup();
         (!outside).then_some(reached)
     }
 
@@ -387,13 +385,33 @@ impl Flow {
     fn reach(&self, checks: &mut [Ruled]) -> Option<()> {
         for ruled in checks {
             let mut reached = self.of(&ruled.check.expr)?;
-            reached.extend(self.0.get(usize::from(ruled.check.slot))?);
-            reached.sort_unstable();
-            reached.dedup();
+            for field in self.0.get(usize::from(ruled.check.slot))? {
+                joined(&mut reached, *field);
+            }
             ruled.reaches = reached.into();
         }
         Some(())
     }
+}
+
+/// Adds `field` to the ascending fields `reached`, once.
+fn joined(reached: &mut Vec<usize>, field: usize) {
+    if let Err(at) = reached.binary_search(&field) {
+        reached.insert(at, field);
+    }
+}
+
+/// Whether `slots` gives no slot twice.
+fn once(slots: impl IntoIterator<Item = u16>) -> bool {
+    let mut seen: Vec<bool> = Vec::new();
+    slots.into_iter().all(|slot| {
+        let at = usize::from(slot);
+        if seen.len() <= at {
+            seen.resize(at + 1, false);
+        }
+        seen.get_mut(at)
+            .is_some_and(|seen| !std::mem::replace(seen, true))
+    })
 }
 
 /// Named conditions: `name: expression` lines over a list of known fields, and the tables they
@@ -811,14 +829,11 @@ impl Loaded {
     /// the patterns read and the lets before it give; each check is of a field a pattern
     /// reads; and every field is read or given.
     fn shaped(&self) -> bool {
-        let once = |pattern: &Vec<Leaf>| {
-            let mut slots: Vec<u16> = pattern.iter().filter_map(Leaf::slot).collect();
-            let count = slots.len();
-            slots.sort_unstable();
-            slots.dedup();
-            slots.len() == count
-        };
-        if !self.patterns.iter().all(once) {
+        if !self
+            .patterns
+            .iter()
+            .all(|pattern| once(pattern.iter().filter_map(Leaf::slot)))
+        {
             return false;
         }
         for (at, line) in self.lets.iter().enumerate() {
@@ -1174,10 +1189,7 @@ impl Rules {
                 }
                 Ok((slot, Expr::decode(input, over(known))?))
             })?;
-            let mut slots: Vec<u16> = lines.iter().map(|(slot, _)| *slot).collect();
-            slots.sort_unstable();
-            slots.dedup();
-            if lines.is_empty() || slots.len() != lines.len() {
+            if lines.is_empty() || !once(lines.iter().map(|(slot, _)| *slot)) {
                 return Err(Undecoded::Value);
             }
             let given_names = names.get(..given).unwrap_or_default();
