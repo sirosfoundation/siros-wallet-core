@@ -451,6 +451,8 @@ impl PasoProfile {
         env: &Env,
         context: &Context,
     ) -> Result<Result<Rendered, Outcome>, Fault> {
+        let kinds = Kinds::of(context.schemas())
+            .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?;
         let kind = &paso.kind;
         let parsed;
         let (typed, given, source) = match adhoc {
@@ -480,8 +482,6 @@ impl PasoProfile {
                 }
             },
         };
-        let kinds = Kinds::of(context.schemas())
-            .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?;
         let request = render::Request {
             typed,
             payload: paso.payload,
