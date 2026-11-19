@@ -205,7 +205,7 @@ pub use catalog::{CatalogError, Functions, Part, ReadAt, Table, Window};
 pub use context::{Bidi, Builder, Context, Layering};
 #[cfg(feature = "write")]
 pub use error::CompileError;
-pub use error::{CheckError, FormatRule, LoadError, Refusal, ResolveError, SyntaxRule};
+pub use error::{CheckError, FormatRule, LoadError, Refusal, Refused, ResolveError, SyntaxRule};
 pub use escape::escape;
 #[cfg(feature = "write")]
 pub use formatter::Load;
@@ -214,7 +214,7 @@ pub use formatter::{
 };
 pub use locale::{InvalidTag, LocaleTag};
 pub use message::Message;
-pub use schemas::{Kind, Named, Schemas};
+pub use schemas::{Kind, Named, Schemas, Source};
 pub use siros_explain::{Arg, scope};
 #[cfg(feature = "derive")]
 pub use siros_i18n_derive::Message;

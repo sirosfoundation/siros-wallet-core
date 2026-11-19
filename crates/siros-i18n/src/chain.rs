@@ -15,7 +15,7 @@ use siros_syntax::code::{Reader, Undecoded};
 
 use crate::catalog::CatalogError;
 use crate::code::Decoding;
-use crate::error::{Fault, Refusal, ResolveError};
+use crate::error::{Fault, Refusal, Refused, ResolveError};
 use crate::format::{Function, STRING};
 use crate::formatter::{Direction, OptionValue};
 use crate::scope::Scope;
@@ -393,6 +393,14 @@ impl Failure {
             Refusal::Operand | Refusal::Key { .. } => Self::Operand,
         }
     }
+
+    /// The failure of a call `refused`.
+    pub(crate) fn refused(refused: Refused) -> Self {
+        match refused {
+            Refused::Refusal(refusal) => Self::of(refusal),
+            Refused::Catalog(cause) => Self::Catalog(cause),
+        }
+    }
 }
 
 /// The fault of `refused` of a chain whose outermost call is `call`.
@@ -400,26 +408,6 @@ pub(crate) fn fault(call: &Call, refused: Refused) -> Fault {
     match refused {
         Refused::Refusal(refusal) => Fault::Call(call.name.to_string(), refusal),
         Refused::Catalog(cause) => Fault::Catalog(cause),
-    }
-}
-
-/// Why a check of a call fails as a module loads: its function's refusal, or a catalog the
-/// context reads that breaks a rule of its format.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Refused {
-    Refusal(Refusal),
-    Catalog(CatalogError),
-}
-
-impl From<Refusal> for Refused {
-    fn from(refusal: Refusal) -> Self {
-        Self::Refusal(refusal)
-    }
-}
-
-impl From<CatalogError> for Refused {
-    fn from(cause: CatalogError) -> Self {
-        Self::Catalog(cause)
     }
 }
 

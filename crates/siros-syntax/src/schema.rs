@@ -1580,15 +1580,23 @@ impl Conditions {
         self.cases.iter().map(|(name, _)| &**name)
     }
 
-    /// The name of the first condition that gives 1 over `fields`, the known fields by slot.
-    #[must_use]
-    pub fn first<'s>(&'s self, fields: &Fields<'_>) -> Option<&'s str> {
-        self.cases
-            .iter()
-            .find(|(_, expr)| {
-                let Ok(truth) = expr.truth(fields, &self.tables);
-                truth == Some(true)
-            })
-            .map(|(name, _)| &**name)
+    /// The name of the first condition that gives 1 over `fields`, the known fields by slot, its
+    /// expressions reading the conditions' tables through the lookups `over` gives them.
+    ///
+    /// # Errors
+    ///
+    /// The failure of a read of a table's text.
+    pub fn first<'s, L: Lookups>(
+        &'s self,
+        fields: &Fields<'_>,
+        over: impl FnOnce(&'s Tables) -> L,
+    ) -> Result<Option<&'s str>, L::Error> {
+        let tables = over(&self.tables);
+        for (name, expr) in &self.cases {
+            if expr.truth(fields, &tables)? == Some(true) {
+                return Ok(Some(name));
+            }
+        }
+        Ok(None)
     }
 }

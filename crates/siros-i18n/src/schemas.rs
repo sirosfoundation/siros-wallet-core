@@ -8,41 +8,58 @@ use siros_syntax::{Index, Lookups, Malformed, Schema, Tables, Value};
 
 use crate::catalog::{CatalogError, Part, SchemaTable, Store};
 
-/// The tables a context's schemas and formats read: those its builder and modules define, or
-/// those of the base catalog it opened.
+/// The tables an expression reads: tables in memory, or those of the base catalog a context
+/// opened. Every expression a context or a formatter evaluates reads its tables through it, so
+/// one copy of the evaluator serves them all; a read of tables in memory never fails.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Source<'c> {
+pub struct Source<'c>(Origin<'c>);
+
+#[derive(Debug, Clone, Copy)]
+enum Origin<'c> {
     Memory(&'c Tables),
     Catalog(&'c Store<'c>),
+}
+
+impl<'c> Source<'c> {
+    /// The tables of `tables`.
+    #[must_use]
+    pub const fn memory(tables: &'c Tables) -> Self {
+        Self(Origin::Memory(tables))
+    }
+
+    /// The tables of the catalog `store` reads.
+    pub(crate) const fn catalog(store: &'c Store<'c>) -> Self {
+        Self(Origin::Catalog(store))
+    }
 }
 
 impl Lookups for Source<'_> {
     type Error = CatalogError;
 
     fn index(&self, table: u16) -> Option<&Index> {
-        match self {
-            Self::Memory(tables) => tables.index(table),
-            Self::Catalog(store) => store.index(table),
+        match self.0 {
+            Origin::Memory(tables) => tables.index(table),
+            Origin::Catalog(store) => store.index(table),
         }
     }
 
     fn text(&self, table: u16, entry: usize) -> Result<Option<Cow<'_, str>>, CatalogError> {
-        match self {
-            Self::Memory(tables) => match tables.text(table, entry) {
+        match self.0 {
+            Origin::Memory(tables) => match tables.text(table, entry) {
                 Ok(text) => Ok(text),
                 Err(never) => match never {},
             },
-            Self::Catalog(store) => store.text(table, entry),
+            Origin::Catalog(store) => store.text(table, entry),
         }
     }
 
     fn texts(&self, table: u16) -> Result<Option<Cow<'_, str>>, CatalogError> {
-        match self {
-            Self::Memory(tables) => match tables.texts(table) {
+        match self.0 {
+            Origin::Memory(tables) => match tables.texts(table) {
                 Ok(texts) => Ok(texts),
                 Err(never) => match never {},
             },
-            Self::Catalog(store) => store.texts(table),
+            Origin::Catalog(store) => store.texts(table),
         }
     }
 }
@@ -232,8 +249,8 @@ impl<'c> Schemas<'c> {
     /// The tables the schemas read.
     pub(crate) const fn source(self) -> Source<'c> {
         match self.0 {
-            Held::Loaded(schemas) => Source::Memory(schemas.tables()),
-            Held::Compiled(table) => Source::Catalog(table.store()),
+            Held::Loaded(schemas) => Source::memory(schemas.tables()),
+            Held::Compiled(table) => Source::catalog(table.store()),
         }
     }
 

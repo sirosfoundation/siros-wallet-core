@@ -16,10 +16,10 @@ use siros_syntax::code::Writer as Bytes;
 use siros_syntax::code::{Reader, Undecoded};
 
 use crate::args::Args;
-use crate::chain::{self, Call, Declared, Link, Operand, Opt, Refused, Root, Site, Value, fault};
+use crate::chain::{self, Call, Declared, Link, Operand, Opt, Root, Site, Value, fault};
 use crate::code::Decoding;
 use crate::context::Bidi;
-use crate::error::{Fault, Refusal, ResolveError};
+use crate::error::{Fault, Refusal, Refused, ResolveError};
 use crate::format::{Formatters, Function};
 use crate::formats::Frame;
 use crate::formatter::{Direction, OptionValue, Selection};

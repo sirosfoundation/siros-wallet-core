@@ -18,11 +18,11 @@ use siros_syntax::{Field, Value};
 
 use crate::args::Operand as Given;
 use crate::catalog::{CatalogError, FormatTable, IDENTITY};
-use crate::chain::{Call, Chain, Failed, Failure, Refused, Root};
+use crate::chain::{Call, Chain, Failed, Failure, Root};
 use crate::code::Decoding;
 #[cfg(feature = "write")]
 use crate::error::LoadError;
-use crate::error::Refusal;
+use crate::error::{Refusal, Refused};
 use crate::formats::{Bound, Format, Frame, Written};
 use crate::formatter::{Direction, Formatter, FunctionId, Operand, OptionValue, Selection};
 #[cfg(feature = "write")]
@@ -863,7 +863,7 @@ fn selection<'m>(
             let inherited = value.borrowed();
             formatter
                 .select(id, coded(value, &inherited, scope)?, &own)
-                .map_err(Failure::of)
+                .map_err(Failure::refused)
         }
     }
 }

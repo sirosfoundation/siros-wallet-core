@@ -1,7 +1,8 @@
 //! [`Numbers`]: MF2's number functions, configured by a module's `[number]` section.
 
 use siros_i18n::{
-    Direction, Field, Formatter, FunctionId, Operand, OptionValue, Refusal, Resolved, Selection,
+    Direction, Field, Formatter, FunctionId, Operand, OptionValue, Refusal, Refused, Resolved,
+    Selection, Source,
 };
 #[cfg(feature = "write")]
 use siros_i18n::{FormatRule, Load, Setting};
@@ -255,7 +256,12 @@ impl Numbers {
 }
 
 /// The category the `rules` give the number `plain` writes, a rounded number's plain text.
-fn category<'a>(rules: &'a Conditions, plain: &str) -> Result<&'a str, Refusal> {
+///
+/// # Errors
+///
+/// [`Refusal::Operand`] for digits no field holds, and the failure of a read of the rules'
+/// tables.
+fn category<'a>(rules: &'a Conditions, plain: &str) -> Result<&'a str, Refused> {
     let magnitude = plain.strip_prefix('-').unwrap_or(plain);
     let (integer, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
     let significant = fraction.trim_end_matches('0');
@@ -278,7 +284,7 @@ fn category<'a>(rules: &'a Conditions, plain: &str) -> Result<&'a str, Refusal> 
     for operand in operands {
         fields.push(Some(operand.ok_or(Refusal::Operand)?));
     }
-    Ok(rules.first(&fields).unwrap_or("other"))
+    Ok(rules.first(&fields, Source::memory)?.unwrap_or("other"))
 }
 
 /// Whether `rules` read the operands, and each names a category other than `other`, once.
@@ -637,13 +643,13 @@ impl Formatter for Numbers {
         id: FunctionId,
         operand: Operand<'_>,
         options: &[(&str, &str)],
-    ) -> Result<Selection<'_>, Refusal> {
+    ) -> Result<Selection<'_>, Refused> {
         let function = Function::of(id)?;
         let read = read(function, operand, options)?;
         // A value that sets `select` selects nothing (spec/functions/number.md "Number
         // Selection").
         if read.selects {
-            return Err(refused("select"));
+            return Err(refused("select").into());
         }
         let rounded = self.rounded(function, read)?;
         let rules = match rounded.select {

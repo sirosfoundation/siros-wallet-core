@@ -1140,7 +1140,7 @@ impl<'a> SchemaTable<'a> {
             return Ok(None);
         };
         let bytes = self.window.bytes(offset, length)?;
-        let tables = Source::Catalog(&self.store);
+        let tables = Source::catalog(&self.store);
         decoded(&bytes, Part::Schema, |input| {
             Schema::decode(input, name, tables)
         })

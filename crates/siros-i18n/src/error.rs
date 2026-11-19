@@ -391,6 +391,18 @@ pub enum Refusal {
     Selector,
 }
 
+/// Why a call fails a check or a selection: its function's refusal, or a catalog the context
+/// reads that breaks a rule of its format.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+pub enum Refused {
+    /// The function's refusal.
+    #[error(transparent)]
+    Refusal(#[from] Refusal),
+    /// The catalog's failure.
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
+}
+
 /// Why [`Context::resolve`](crate::Context::resolve) refused a message. No fallback text reaches
 /// the End-User.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]

@@ -9,7 +9,7 @@ pub use siros_syntax::source::Setting;
 
 #[cfg(feature = "write")]
 use crate::error::FormatRule;
-use crate::error::Refusal;
+use crate::error::{Refusal, Refused};
 
 /// A text's directionality: a message's, by its module's `@dir`, and a formatted value's, which
 /// MF2's Default Bidi Strategy isolates it by.
@@ -207,13 +207,15 @@ pub trait Formatter: dyn_clone::DynClone + 'static {
     ///
     /// # Errors
     ///
-    /// As [`Formatter::resolve`], and [`Refusal::Selector`] for a value that does not select.
+    /// The refusal of [`Formatter::resolve`], [`Refusal::Selector`] for a value that does not
+    /// select, and the [`CatalogError`](crate::CatalogError) of a read of the tables its
+    /// selection reads, through a [`Source`](crate::Source).
     fn select(
         &self,
         function: FunctionId,
         operand: Operand<'_>,
         options: &[(&str, &str)],
-    ) -> Result<Selection<'_>, Refusal>;
+    ) -> Result<Selection<'_>, Refused>;
 }
 
 dyn_clone::clone_trait_object!(Formatter);

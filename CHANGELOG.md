@@ -195,7 +195,11 @@ All notable changes to this workspace. The format follows
   `write` encodes a schema and rules, which name
   their tables by number (`Schema::encode`), conditions with their tables, and an index; its
   decoders refuse every shape the parser never gives (`Undecoded`, `Undecoded::Depth` past 64
-  levels).
+  levels). siros-i18n's `Source` is the lookups every expression reads, tables in memory
+  (`Source::memory`) or a catalog's, so one copy of the evaluator serves the context and its
+  formatters; `Conditions::first` reads the conditions' tables through the lookups its caller
+  gives, and `Formatter::select` fails with `Refused`, the function's `Refusal` or the
+  `CatalogError` of a read of those tables.
 - `siros-openid4vp`'s `register`: `plugins::Statements`, the statements of a format's card before
   any request, which siros-sdjwt and siros-mdoc give through the claims kit's `statements` under
   their own `register`, and `matching::statements` over a wallet's credentials.

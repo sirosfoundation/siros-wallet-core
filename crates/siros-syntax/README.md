@@ -35,7 +35,8 @@ by number, and [`Schema::decode`] reads them back without the source parser, ove
 one it uses from the registration. A table is an [`Index`], which a reader holds in memory and
 which finds an entry by bisection or by its counted key, and its texts, which [`Lookups`] reads
 where they lie, an entry's text at a time; [`Tables`] holds both in memory. `Rules` name the
-tables they read by number, and `Conditions` hold theirs; both encode and decode alike. Each
+tables they read by number, and `Conditions` hold theirs, which `Conditions::first` reads through
+the lookups its caller gives them; both encode and decode alike. Each
 decoder refuses a shape the parser never gives, naming the rule (`code::Undecoded`): a table
 number past those the lookups hold (`Number`), a slot past its count, a field given twice, a let
 before the fields it reads, an expression that is no tree or nests past 64 levels, an index whose

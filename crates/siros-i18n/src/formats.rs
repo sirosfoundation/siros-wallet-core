@@ -65,13 +65,13 @@ use siros_syntax::{Field, Fields, Held, Lookups, Rules, Schema};
 
 use crate::args::Args;
 use crate::catalog::{CatalogError, Part, Table};
-use crate::chain::{Failure, Refused};
+use crate::chain::Failure;
 use crate::code::Decoding;
 #[cfg(feature = "write")]
 use crate::compile;
 use crate::compile::Compiled;
 use crate::context::Bidi;
-use crate::error::Refusal;
+use crate::error::{Refusal, Refused};
 #[cfg(feature = "write")]
 use crate::error::{Fault, FormatRule, LoadError};
 use crate::format::{Formatters, Function};

@@ -2,8 +2,8 @@
 //! defines for its cases.
 
 use siros_i18n::{
-    Direction, Formatter, FunctionId, Load, Operand, OptionValue, Refusal, Resolved, Selection,
-    Setting, Undecoded,
+    Direction, Formatter, FunctionId, Load, Operand, OptionValue, Refusal, Refused, Resolved,
+    Selection, Setting, Undecoded,
 };
 use siros_syntax::Field;
 
@@ -223,10 +223,10 @@ impl Formatter for TestFunctions {
         function: FunctionId,
         operand: Operand<'_>,
         options: &[(&str, &str)],
-    ) -> Result<Selection<'_>, Refusal> {
+    ) -> Result<Selection<'_>, Refused> {
         let state = Self::state(operand, options)?;
         if function.0 == 2 || state.fails_select {
-            return Err(Refusal::Selector);
+            return Err(Refusal::Selector.into());
         }
         let input = state.number();
         Ok(if input == 1.0 && state.places == 1 {
