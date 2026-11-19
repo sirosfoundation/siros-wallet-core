@@ -4335,7 +4335,8 @@ siros-ts12's view (`siros_ts12::view::convert`, over siros-paso's).
   through `:currency`; `currency` of `paso_currency`, as its code; `frequency` and `boolean` as the
   resolved texts of `Frequency` and `BooleanText`, and `text` and `url`, as `String`. A selection
   over the arguments `e<j>` declares each `.input {$e<j> :string}`. `value::Kinds::of` finds the
-  schemas among the context's, and a context without them is a fault (`MissingKind`); siros-ts12
+  schemas among the context's, each decoded where a value of its kind is read; a context without
+  them is a fault (`MissingKind`), and so is a schema that fails to read; siros-ts12
   reads a currency's minor units from `paso_currency` (`Kinds::minor_units`). A template label
   holding U+FDD0, the converter's placeholder mark, or U+0000 is unsupported
   (`Unsupported::Reserved`). A label shows a visible character. A fixed label without one leaves the

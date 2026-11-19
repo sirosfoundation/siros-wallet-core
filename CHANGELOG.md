@@ -184,15 +184,15 @@ All notable changes to this workspace. The format follows
   every name a format or a schema reads to a number and writes each schema and table once; a
   decoded format or schema refuses a number past its count (`Undecoded::Number`).
   `Context::schemas` gives a `Schemas` handle that decodes the schema asked for, and
-  `Kind::detached` copies it with its tables into memory. A layer is bound to its base by the base's
+  `Schemas::named` a `Named` schema that decodes where it reads a value. A layer is bound to its base by the base's
   identity, a SHA-256 digest of all but its messages, and words no id its base or an earlier layer
   words (`CatalogError::Repeated`). A context resolves alike from its modules and from its
   catalog, and equal contexts compile to equal bytes. `CatalogError` names the rule a catalog
   breaks; a decoded message, format and schema has the shape its source gives it. A formatter
   restores its state from the catalog (`Formatter::restore`); its loading half is `Load`, under
   `write`. siros-syntax's tables are an `Index` read in memory and texts read through `Lookups`
-  (`Tables` in memory); `Schema::decode` reads a schema over the lookups of its tables, and
-  `Schema::detached` copies it with them. Its `write` encodes a schema and rules, which name
+  (`Tables` in memory), and `Schema::decode` reads a schema over the lookups of its tables. Its
+  `write` encodes a schema and rules, which name
   their tables by number (`Schema::encode`), conditions with their tables, and an index; its
   decoders refuse every shape the parser never gives (`Undecoded`, `Undecoded::Depth` past 64
   levels).
@@ -506,8 +506,9 @@ All notable changes to this workspace. The format follows
   statements' resolved texts. PaSO's value types are schemas (`value::SCHEMAS`:
   `paso_date`, `paso_time`, `paso_date_time`, `paso_currency`,
   `paso_currency_amount`) over siros-syntax's `ISO`, which the wallet's context
-  loads; `value::Kinds::of` takes them from the context, and a context without
-  them is a fault. `siros-ts12` reads a currency's minor units from
+  loads; `value::Kinds::of` names them among the context's, each decoded where
+  a value of its kind is read, and a context without them, or a schema that
+  fails to read, is a fault. `siros-ts12` reads a currency's minor units from
   `paso_currency`. Every issuer text goes through `escape`. A
   template value of an inner text or `mini_markdown` kind sets each referenced
   value of a typed kind as its typed text (View §3 step 3). A `mini_markdown`

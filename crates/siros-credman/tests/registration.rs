@@ -1185,6 +1185,7 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
             .all(|read| within(*read, wording) || within(*read, one)),
         "resolutions read the wording and t1's layer: {resolving:?}"
     );
+    let (opened, layered) = (length_of(&opening), length_of(&layering));
     let every: Vec<(u64, u64)> = [opening, layering, resolving.clone()].concat();
     assert!(
         every
@@ -1203,7 +1204,8 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
     let read = length_of(&joined(every));
     println!(
         "read {read} of {} bytes: directory end {directory_end}, priority {}, wording {} \
-         (head {}), t0 {} unread, t1 {} (head {}); three resolutions read {} bytes in {} reads",
+         (head {}), t0 {} unread, t1 {} (head {}); opening read {opened}, the layer {layered}; \
+         three resolutions read {} bytes in {} reads",
         blob.len(),
         priority.1 - priority.0,
         wording.1 - wording.0,

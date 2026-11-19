@@ -325,8 +325,8 @@ fn known<'a, I: Iterator<Item = &'a str>>(
     Ok(known)
 }
 
-/// The schemas a format reads beside its own, `of`, as `at` gives them, each once, ascending by
-/// number.
+/// The schemas a format reads beside its own, `of`, as `at` gives them, each once, in the order
+/// `numbers` first gives them.
 ///
 /// # Errors
 ///
@@ -336,11 +336,11 @@ fn others<'f>(
     of: usize,
     at: impl Fn(usize) -> Result<Option<Over<'f>>, CatalogError>,
 ) -> Result<Vec<(usize, Over<'f>)>, CatalogError> {
-    let mut numbers: Vec<usize> = numbers.filter(|number| *number != of).collect();
-    numbers.sort_unstable();
-    numbers.dedup();
-    let mut others = Vec::with_capacity(numbers.len());
+    let mut others: Vec<(usize, Over<'f>)> = Vec::new();
     for number in numbers {
+        if number == of || others.iter().any(|(known, _)| *known == number) {
+            continue;
+        }
         let schema = at(number)?.ok_or(CatalogError::Number {
             table: Table::Schemas,
             number,
@@ -669,9 +669,8 @@ impl<'f> Bound<'f> {
             return Ok(&self.of);
         }
         self.others
-            .binary_search_by_key(&number, |(held, _)| *held)
-            .ok()
-            .and_then(|at| self.others.get(at))
+            .iter()
+            .find(|(held, _)| *held == number)
             .map(|(_, schema)| schema)
             .ok_or(CatalogError::Number {
                 table: Table::Schemas,
@@ -705,11 +704,11 @@ impl<'f> Bound<'f> {
         let known = known(&fields, &format.options, |number| {
             self.schema(number).ok().map(Schema::fields)
         });
-        let undecoded = CatalogError::Undecoded {
+        let undecoded = || CatalogError::Undecoded {
             part: Part::Format,
             rule: Undecoded::Value,
         };
-        let known = known.map_err(|_| undecoded.clone())?;
+        let known = known.map_err(|_| undecoded())?;
         let constant = format.rules.constant(&self.source)?.is_ok();
         let rules = format.rules.over(&self.of, &known) && constant;
         let mut names = fields.clone();
@@ -727,7 +726,7 @@ impl<'f> Bound<'f> {
         let laid = layout(&fields, &format.needs, &names, &format.message)
             .is_some_and(|layout| layout.read == format.read && layout.slots == format.slots);
         if !(given && options && rules && needed && laid) {
-            return Err(undecoded);
+            return Err(undecoded());
         }
         Ok(self)
     }
