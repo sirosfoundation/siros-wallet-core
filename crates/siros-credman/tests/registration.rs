@@ -773,12 +773,13 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
     let date_format = record_keyed(&wording, 3, b"date");
     let at = usize::try_from(u32_at(&wording, date_format + 8)).expect("a usize");
     let format = records_of(&wording, 2)[at];
+    // The format's defaults, `date`, then its direction, `0`.
     let mut defaulted = wording.clone();
     replaced(
         &mut defaulted,
         span_at(&wording, format),
-        b"\x01\x04date",
-        b"\x01\x04xate",
+        b"\x01\x04date\x00",
+        b"\x01\x04xate\x00",
     );
     let body = |from: &[u8], to: &[u8]| {
         let mut read = wording.clone();
