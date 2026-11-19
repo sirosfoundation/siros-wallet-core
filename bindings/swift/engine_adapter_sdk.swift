@@ -1333,22 +1333,34 @@ public func FfiConverterTypeCredentialSelectionParams_lower(_ value: CredentialS
 
 
 /**
- * The selection answer. Mirrors
- * `engine_ports::CredentialSelectionResult`.
+ * The selection answer: the SET of configurations the user chose
+ * (#28). Mirrors `engine_ports::CredentialSelectionResult`.
  */
 public struct CredentialSelectionResult {
     /**
-     * The chosen configuration's id.
+     * The chosen configuration's id (the pre-#28 single-member answer;
+     * a one-element set).
      */
-    public var credentialConfigurationId: String
+    public var credentialConfigurationId: String?
+    /**
+     * The chosen configurations' ids: a subset of the offer (one,
+     * several, or all), in any order — the engine applies the offer's.
+     */
+    public var credentialConfigurationIds: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(
         /**
-         * The chosen configuration's id.
-         */credentialConfigurationId: String) {
+         * The chosen configuration's id (the pre-#28 single-member answer;
+         * a one-element set).
+         */credentialConfigurationId: String?, 
+        /**
+         * The chosen configurations' ids: a subset of the offer (one,
+         * several, or all), in any order — the engine applies the offer's.
+         */credentialConfigurationIds: [String]) {
         self.credentialConfigurationId = credentialConfigurationId
+        self.credentialConfigurationIds = credentialConfigurationIds
     }
 }
 
@@ -1359,11 +1371,15 @@ extension CredentialSelectionResult: Equatable, Hashable {
         if lhs.credentialConfigurationId != rhs.credentialConfigurationId {
             return false
         }
+        if lhs.credentialConfigurationIds != rhs.credentialConfigurationIds {
+            return false
+        }
         return true
     }
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(credentialConfigurationId)
+        hasher.combine(credentialConfigurationIds)
     }
 }
 
@@ -1375,12 +1391,14 @@ public struct FfiConverterTypeCredentialSelectionResult: FfiConverterRustBuffer 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CredentialSelectionResult {
         return
             try CredentialSelectionResult(
-                credentialConfigurationId: FfiConverterString.read(from: &buf)
+                credentialConfigurationId: FfiConverterOptionString.read(from: &buf), 
+                credentialConfigurationIds: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
     public static func write(_ value: CredentialSelectionResult, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.credentialConfigurationId, into: &buf)
+        FfiConverterOptionString.write(value.credentialConfigurationId, into: &buf)
+        FfiConverterSequenceString.write(value.credentialConfigurationIds, into: &buf)
     }
 }
 
@@ -1397,6 +1415,189 @@ public func FfiConverterTypeCredentialSelectionResult_lift(_ buf: RustBuffer) th
 #endif
 public func FfiConverterTypeCredentialSelectionResult_lower(_ value: CredentialSelectionResult) -> RustBuffer {
     return FfiConverterTypeCredentialSelectionResult.lower(value)
+}
+
+
+/**
+ * The credential-response decrypt ask (issue #59): the host opens the
+ * JWE with the private half of the key it generated. Mirrors
+ * `engine_ports::DecryptCredentialResponseParams`/`Result`.
+ */
+public struct DecryptCredentialResponseParams {
+    /**
+     * The flow the ask belongs to.
+     */
+    public var flowId: String
+    /**
+     * The credential configuration this response is for (#558's
+     * pairing).
+     */
+    public var credentialConfigurationId: String
+    /**
+     * True when the JWE answers a Deferred Credential Request
+     * (OID4VCI 1.0 §9) — the Go engine's shape.
+     */
+    public var deferred: Bool
+    /**
+     * The compact JWE the issuer answered.
+     */
+    public var jwe: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The flow the ask belongs to.
+         */flowId: String, 
+        /**
+         * The credential configuration this response is for (#558's
+         * pairing).
+         */credentialConfigurationId: String, 
+        /**
+         * True when the JWE answers a Deferred Credential Request
+         * (OID4VCI 1.0 §9) — the Go engine's shape.
+         */deferred: Bool, 
+        /**
+         * The compact JWE the issuer answered.
+         */jwe: String) {
+        self.flowId = flowId
+        self.credentialConfigurationId = credentialConfigurationId
+        self.deferred = deferred
+        self.jwe = jwe
+    }
+}
+
+
+
+extension DecryptCredentialResponseParams: Equatable, Hashable {
+    public static func ==(lhs: DecryptCredentialResponseParams, rhs: DecryptCredentialResponseParams) -> Bool {
+        if lhs.flowId != rhs.flowId {
+            return false
+        }
+        if lhs.credentialConfigurationId != rhs.credentialConfigurationId {
+            return false
+        }
+        if lhs.deferred != rhs.deferred {
+            return false
+        }
+        if lhs.jwe != rhs.jwe {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(flowId)
+        hasher.combine(credentialConfigurationId)
+        hasher.combine(deferred)
+        hasher.combine(jwe)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDecryptCredentialResponseParams: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DecryptCredentialResponseParams {
+        return
+            try DecryptCredentialResponseParams(
+                flowId: FfiConverterString.read(from: &buf), 
+                credentialConfigurationId: FfiConverterString.read(from: &buf), 
+                deferred: FfiConverterBool.read(from: &buf), 
+                jwe: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DecryptCredentialResponseParams, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.flowId, into: &buf)
+        FfiConverterString.write(value.credentialConfigurationId, into: &buf)
+        FfiConverterBool.write(value.deferred, into: &buf)
+        FfiConverterString.write(value.jwe, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDecryptCredentialResponseParams_lift(_ buf: RustBuffer) throws -> DecryptCredentialResponseParams {
+    return try FfiConverterTypeDecryptCredentialResponseParams.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDecryptCredentialResponseParams_lower(_ value: DecryptCredentialResponseParams) -> RustBuffer {
+    return FfiConverterTypeDecryptCredentialResponseParams.lower(value)
+}
+
+
+/**
+ * The decrypt answer: the plaintext credential response, as JSON
+ * text.
+ */
+public struct DecryptCredentialResponseResult {
+    /**
+     * The decrypted credential response as JSON text.
+     */
+    public var response: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The decrypted credential response as JSON text.
+         */response: String) {
+        self.response = response
+    }
+}
+
+
+
+extension DecryptCredentialResponseResult: Equatable, Hashable {
+    public static func ==(lhs: DecryptCredentialResponseResult, rhs: DecryptCredentialResponseResult) -> Bool {
+        if lhs.response != rhs.response {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(response)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDecryptCredentialResponseResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DecryptCredentialResponseResult {
+        return
+            try DecryptCredentialResponseResult(
+                response: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DecryptCredentialResponseResult, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.response, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDecryptCredentialResponseResult_lift(_ buf: RustBuffer) throws -> DecryptCredentialResponseResult {
+    return try FfiConverterTypeDecryptCredentialResponseResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDecryptCredentialResponseResult_lower(_ value: DecryptCredentialResponseResult) -> RustBuffer {
+    return FfiConverterTypeDecryptCredentialResponseResult.lower(value)
 }
 
 
@@ -3061,6 +3262,165 @@ public func FfiConverterTypeResolveResponse_lower(_ value: ResolveResponse) -> R
 
 
 /**
+ * The response-encryption key ask (issue #59): the host generates a
+ * fresh P-256 pair for one credential request's encryption offer and
+ * answers with the PUBLIC JWK only — the private half stays on the
+ * host (the Go wallet-frontend's client-held key). Mirrors
+ * `engine_ports::ResponseEncryptionKeyParams`/`Result`.
+ */
+public struct ResponseEncryptionKeyParams {
+    /**
+     * The flow the ask belongs to.
+     */
+    public var flowId: String
+    /**
+     * The credential configuration this key encrypts the response of
+     * (the #558 pairing): the client pairs the key — and the
+     * credential it decrypts — with the completion entry of the same
+     * id.
+     */
+    public var credentialConfigurationId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The flow the ask belongs to.
+         */flowId: String, 
+        /**
+         * The credential configuration this key encrypts the response of
+         * (the #558 pairing): the client pairs the key — and the
+         * credential it decrypts — with the completion entry of the same
+         * id.
+         */credentialConfigurationId: String) {
+        self.flowId = flowId
+        self.credentialConfigurationId = credentialConfigurationId
+    }
+}
+
+
+
+extension ResponseEncryptionKeyParams: Equatable, Hashable {
+    public static func ==(lhs: ResponseEncryptionKeyParams, rhs: ResponseEncryptionKeyParams) -> Bool {
+        if lhs.flowId != rhs.flowId {
+            return false
+        }
+        if lhs.credentialConfigurationId != rhs.credentialConfigurationId {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(flowId)
+        hasher.combine(credentialConfigurationId)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeResponseEncryptionKeyParams: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ResponseEncryptionKeyParams {
+        return
+            try ResponseEncryptionKeyParams(
+                flowId: FfiConverterString.read(from: &buf), 
+                credentialConfigurationId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ResponseEncryptionKeyParams, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.flowId, into: &buf)
+        FfiConverterString.write(value.credentialConfigurationId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeResponseEncryptionKeyParams_lift(_ buf: RustBuffer) throws -> ResponseEncryptionKeyParams {
+    return try FfiConverterTypeResponseEncryptionKeyParams.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeResponseEncryptionKeyParams_lower(_ value: ResponseEncryptionKeyParams) -> RustBuffer {
+    return FfiConverterTypeResponseEncryptionKeyParams.lower(value)
+}
+
+
+/**
+ * The response-encryption key answer: the public JWK of the pair the
+ * host generated and holds.
+ */
+public struct ResponseEncryptionKeyResult {
+    /**
+     * The public JWK as JSON text, public members only.
+     */
+    public var publicJwk: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The public JWK as JSON text, public members only.
+         */publicJwk: String) {
+        self.publicJwk = publicJwk
+    }
+}
+
+
+
+extension ResponseEncryptionKeyResult: Equatable, Hashable {
+    public static func ==(lhs: ResponseEncryptionKeyResult, rhs: ResponseEncryptionKeyResult) -> Bool {
+        if lhs.publicJwk != rhs.publicJwk {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(publicJwk)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeResponseEncryptionKeyResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ResponseEncryptionKeyResult {
+        return
+            try ResponseEncryptionKeyResult(
+                publicJwk: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ResponseEncryptionKeyResult, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.publicJwk, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeResponseEncryptionKeyResult_lift(_ buf: RustBuffer) throws -> ResponseEncryptionKeyResult {
+    return try FfiConverterTypeResponseEncryptionKeyResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeResponseEncryptionKeyResult_lower(_ value: ResponseEncryptionKeyResult) -> RustBuffer {
+    return FfiConverterTypeResponseEncryptionKeyResult.lower(value)
+}
+
+
+/**
  * The sign request. Mirrors `engine_ports::SignParams`.
  */
 public struct SignParams {
@@ -3080,6 +3440,11 @@ public struct SignParams {
      * The signing algorithm.
      */
     public var algorithm: String
+    /**
+     * The credential configuration this ask belongs to (go-wallet-backend#558's
+     * twin): absent on the asks that are not one configuration's.
+     */
+    public var credentialConfigurationId: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -3095,11 +3460,16 @@ public struct SignParams {
          */keyId: String?, 
         /**
          * The signing algorithm.
-         */algorithm: String) {
+         */algorithm: String, 
+        /**
+         * The credential configuration this ask belongs to (go-wallet-backend#558's
+         * twin): absent on the asks that are not one configuration's.
+         */credentialConfigurationId: String?) {
         self.flowId = flowId
         self.toSign = toSign
         self.keyId = keyId
         self.algorithm = algorithm
+        self.credentialConfigurationId = credentialConfigurationId
     }
 }
 
@@ -3119,6 +3489,9 @@ extension SignParams: Equatable, Hashable {
         if lhs.algorithm != rhs.algorithm {
             return false
         }
+        if lhs.credentialConfigurationId != rhs.credentialConfigurationId {
+            return false
+        }
         return true
     }
 
@@ -3127,6 +3500,7 @@ extension SignParams: Equatable, Hashable {
         hasher.combine(toSign)
         hasher.combine(keyId)
         hasher.combine(algorithm)
+        hasher.combine(credentialConfigurationId)
     }
 }
 
@@ -3141,7 +3515,8 @@ public struct FfiConverterTypeSignParams: FfiConverterRustBuffer {
                 flowId: FfiConverterString.read(from: &buf), 
                 toSign: FfiConverterData.read(from: &buf), 
                 keyId: FfiConverterOptionString.read(from: &buf), 
-                algorithm: FfiConverterString.read(from: &buf)
+                algorithm: FfiConverterString.read(from: &buf), 
+                credentialConfigurationId: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -3150,6 +3525,7 @@ public struct FfiConverterTypeSignParams: FfiConverterRustBuffer {
         FfiConverterData.write(value.toSign, into: &buf)
         FfiConverterOptionString.write(value.keyId, into: &buf)
         FfiConverterString.write(value.algorithm, into: &buf)
+        FfiConverterOptionString.write(value.credentialConfigurationId, into: &buf)
     }
 }
 
@@ -3318,6 +3694,12 @@ public struct SigningKeyParams {
      */
     public var flowId: String
     /**
+     * The credential configuration this key is for (go-wallet-backend#558's
+     * twin): the client pairs each key with the completion entry carrying
+     * the same id. Absent when the ask is not one configuration's.
+     */
+    public var credentialConfigurationId: String?
+    /**
      * The key the engine will sign with, named when the flow knows it.
      */
     public var keyId: String?
@@ -3335,6 +3717,11 @@ public struct SigningKeyParams {
          * The flow the ask belongs to.
          */flowId: String, 
         /**
+         * The credential configuration this key is for (go-wallet-backend#558's
+         * twin): the client pairs each key with the completion entry carrying
+         * the same id. Absent when the ask is not one configuration's.
+         */credentialConfigurationId: String?, 
+        /**
          * The key the engine will sign with, named when the flow knows it.
          */keyId: String?, 
         /**
@@ -3343,6 +3730,7 @@ public struct SigningKeyParams {
          * SDJWT-10.1). Default false.
          */fresh: Bool) {
         self.flowId = flowId
+        self.credentialConfigurationId = credentialConfigurationId
         self.keyId = keyId
         self.fresh = fresh
     }
@@ -3353,6 +3741,9 @@ public struct SigningKeyParams {
 extension SigningKeyParams: Equatable, Hashable {
     public static func ==(lhs: SigningKeyParams, rhs: SigningKeyParams) -> Bool {
         if lhs.flowId != rhs.flowId {
+            return false
+        }
+        if lhs.credentialConfigurationId != rhs.credentialConfigurationId {
             return false
         }
         if lhs.keyId != rhs.keyId {
@@ -3366,6 +3757,7 @@ extension SigningKeyParams: Equatable, Hashable {
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(flowId)
+        hasher.combine(credentialConfigurationId)
         hasher.combine(keyId)
         hasher.combine(fresh)
     }
@@ -3380,6 +3772,7 @@ public struct FfiConverterTypeSigningKeyParams: FfiConverterRustBuffer {
         return
             try SigningKeyParams(
                 flowId: FfiConverterString.read(from: &buf), 
+                credentialConfigurationId: FfiConverterOptionString.read(from: &buf), 
                 keyId: FfiConverterOptionString.read(from: &buf), 
                 fresh: FfiConverterBool.read(from: &buf)
         )
@@ -3387,6 +3780,7 @@ public struct FfiConverterTypeSigningKeyParams: FfiConverterRustBuffer {
 
     public static func write(_ value: SigningKeyParams, into buf: inout [UInt8]) {
         FfiConverterString.write(value.flowId, into: &buf)
+        FfiConverterOptionString.write(value.credentialConfigurationId, into: &buf)
         FfiConverterOptionString.write(value.keyId, into: &buf)
         FfiConverterBool.write(value.fresh, into: &buf)
     }
@@ -4846,6 +5240,25 @@ public protocol Host : AnyObject {
     func requestCredentialSelection(params: CredentialSelectionParams) async throws  -> CredentialSelectionResult
     
     /**
+     * Asks the host to generate the response-encryption key pair for
+     * one credential request's offer (issue #59): answer with the
+     * PUBLIC JWK, hold the private half for
+     * [`Host::request_decrypt_credential_response`]. The default
+     * refusal keeps pre-#59 hosts working (the legacy engine-held
+     * ephemeral key).
+     */
+    func requestResponseEncryptionKey(params: ResponseEncryptionKeyParams) async throws  -> ResponseEncryptionKeyResult
+    
+    /**
+     * Asks the host to open a JWE-encrypted credential response with
+     * the private half of the key its
+     * [`Host::request_response_encryption_key`] answer generated
+     * (issue #59). The default refusal keeps pre-#59 hosts working
+     * (the legacy engine-held decrypt).
+     */
+    func requestDecryptCredentialResponse(params: DecryptCredentialResponseParams) async throws  -> DecryptCredentialResponseResult
+    
+    /**
      * Reports progress on a flow.
      */
     func progress(flowId: String, step: String, detail: String?) 
@@ -5275,6 +5688,92 @@ fileprivate struct UniffiCallbackInterfaceHost {
                     uniffiCallbackData,
                     UniffiForeignFutureStructRustBuffer(
                         returnValue: FfiConverterTypeCredentialSelectionResult.lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            let uniffiForeignFuture = uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeSdkError.lower
+            )
+            uniffiOutReturn.pointee = uniffiForeignFuture
+        },
+        requestResponseEncryptionKey: { (
+            uniffiHandle: UInt64,
+            params: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<UniffiForeignFuture>
+        ) in
+            let makeCall = {
+                () async throws -> ResponseEncryptionKeyResult in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.requestResponseEncryptionKey(
+                     params: try FfiConverterTypeResponseEncryptionKeyParams.lift(params)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: ResponseEncryptionKeyResult) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: FfiConverterTypeResponseEncryptionKeyResult.lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            let uniffiForeignFuture = uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeSdkError.lower
+            )
+            uniffiOutReturn.pointee = uniffiForeignFuture
+        },
+        requestDecryptCredentialResponse: { (
+            uniffiHandle: UInt64,
+            params: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<UniffiForeignFuture>
+        ) in
+            let makeCall = {
+                () async throws -> DecryptCredentialResponseResult in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.requestDecryptCredentialResponse(
+                     params: try FfiConverterTypeDecryptCredentialResponseParams.lift(params)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: DecryptCredentialResponseResult) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: FfiConverterTypeDecryptCredentialResponseResult.lower(returnValue),
                         callStatus: RustCallStatus()
                     )
                 )
@@ -6246,7 +6745,13 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_method_host_request_credential_selection() != 63084) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_method_host_progress() != 3981) {
+    if (uniffi_engine_adapter_sdk_checksum_method_host_request_response_encryption_key() != 16057) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_host_request_decrypt_credential_response() != 59020) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_host_progress() != 34788) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_httpclient_send() != 49403) {

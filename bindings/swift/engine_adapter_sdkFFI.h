@@ -313,7 +313,19 @@ typedef void (*UniffiCallbackInterfaceHostMethod9)(uint64_t, RustBuffer, UniffiF
 #endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_METHOD10
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_METHOD10
-typedef void (*UniffiCallbackInterfaceHostMethod10)(uint64_t, RustBuffer, RustBuffer, RustBuffer, void* _Nonnull, 
+typedef void (*UniffiCallbackInterfaceHostMethod10)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_METHOD11
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_METHOD11
+typedef void (*UniffiCallbackInterfaceHostMethod11)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_METHOD12
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_METHOD12
+typedef void (*UniffiCallbackInterfaceHostMethod12)(uint64_t, RustBuffer, RustBuffer, RustBuffer, void* _Nonnull, 
         RustCallStatus *_Nonnull uniffiCallStatus
     );
 
@@ -355,7 +367,9 @@ typedef struct UniffiVTableCallbackInterfaceHost {
     UniffiCallbackInterfaceHostMethod7 _Nonnull requestSigningKey;
     UniffiCallbackInterfaceHostMethod8 _Nonnull requestAttestation;
     UniffiCallbackInterfaceHostMethod9 _Nonnull requestCredentialSelection;
-    UniffiCallbackInterfaceHostMethod10 _Nonnull progress;
+    UniffiCallbackInterfaceHostMethod10 _Nonnull requestResponseEncryptionKey;
+    UniffiCallbackInterfaceHostMethod11 _Nonnull requestDecryptCredentialResponse;
+    UniffiCallbackInterfaceHostMethod12 _Nonnull progress;
     UniffiCallbackInterfaceFree _Nonnull uniffiFree;
 } UniffiVTableCallbackInterfaceHost;
 
@@ -818,6 +832,18 @@ uint16_t uniffi_engine_adapter_sdk_checksum_method_host_request_attestation(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_HOST_REQUEST_CREDENTIAL_SELECTION
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_HOST_REQUEST_CREDENTIAL_SELECTION
 uint16_t uniffi_engine_adapter_sdk_checksum_method_host_request_credential_selection(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_HOST_REQUEST_RESPONSE_ENCRYPTION_KEY
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_HOST_REQUEST_RESPONSE_ENCRYPTION_KEY
+uint16_t uniffi_engine_adapter_sdk_checksum_method_host_request_response_encryption_key(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_HOST_REQUEST_DECRYPT_CREDENTIAL_RESPONSE
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_HOST_REQUEST_DECRYPT_CREDENTIAL_RESPONSE
+uint16_t uniffi_engine_adapter_sdk_checksum_method_host_request_decrypt_credential_response(void
     
 );
 #endif
