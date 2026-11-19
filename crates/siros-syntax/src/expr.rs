@@ -223,9 +223,8 @@ impl Expr {
     /// # Errors
     ///
     /// [`Undecoded::Tag`] for an unknown node or operator; [`Undecoded::Number`] for a table
-    /// `names` lacks; [`Undecoded::Value`] for a slot `names` lacks, and for no node; [`Undecoded::Order`] for nodes that are no tree:
-    /// a node whose operands are not the trees just before it, in its order, and nodes left
-    /// over after the last; and [`Undecoded::Depth`] for a tree deeper than [`DEPTH`].
+    /// `names` lacks; [`Undecoded::Value`] for a slot `names` lacks. The writer checks the tree
+    /// ([`Expr::check`]).
     pub(crate) fn decode(input: &mut Reader<'_>, names: Names<'_>) -> Result<Self, Undecoded> {
         let slot = |input: &mut Reader<'_>| {
             let slot = input.u16()?;
@@ -268,11 +267,22 @@ impl Expr {
                 tag => return Err(Undecoded::Tag { tag }),
             })
         })?;
-        if nodes.is_empty() {
+        Ok(Self(nodes.into()))
+    }
+
+    /// Checks the shape a source gives an expression (feature `write`).
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Value`] for no node; [`Undecoded::Order`] for nodes that are no tree: a node
+    /// whose operands are not the trees just before it, in its order, and nodes left over after
+    /// the last; and [`Undecoded::Depth`] for a tree deeper than [`DEPTH`].
+    #[cfg(feature = "write")]
+    pub(crate) fn check(&self) -> Result<(), Undecoded> {
+        if self.0.is_empty() {
             return Err(Undecoded::Value);
         }
-        shaped(&nodes)?;
-        Ok(Self(nodes.into()))
+        shaped(&self.0)
     }
 
     /// The expression `text` writes: `names` gives each field's slot and each table's number.

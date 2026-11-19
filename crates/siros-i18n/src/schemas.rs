@@ -133,18 +133,6 @@ impl<'a> Kinds<'a> {
         }
     }
 
-    /// The numbers of the schemas a catalog names the format numbered `format` the default of;
-    /// none for loaded schemas, whose defaults the formats hold.
-    pub(crate) fn defaulted(&self, format: usize) -> impl Iterator<Item = usize> {
-        let table = match self {
-            Self::Loaded(_) => None,
-            Self::Compiled(table) => Some(table),
-        };
-        table
-            .into_iter()
-            .flat_map(move |table| table.defaulted(format))
-    }
-
     /// The number of the format a catalog names the default of the schema numbered `number`;
     /// `None` for loaded schemas, whose defaults the formats hold.
     pub(crate) fn default_of(&self, number: usize) -> Option<usize> {

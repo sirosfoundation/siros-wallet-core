@@ -49,11 +49,9 @@ impl Index {
     /// # Errors
     ///
     /// [`Undecoded::End`] for bytes that end inside it, [`Undecoded::Tag`] for an unknown kind,
-    /// [`Undecoded::Text`] for keys that are no UTF-8, [`Undecoded::Order`] for keys that do not
-    /// ascend strictly, [`Undecoded::Trailing`] for bytes after a counted index's ends, and
-    /// [`Undecoded::Value`] for no entry, a width other than 2 and 4, ends that do not ascend
-    /// strictly or do not end at the keys' end, a key that holds a space or a line break or ends
-    /// inside a character, and counted keys past an `i64`.
+    /// [`Undecoded::Trailing`] for bytes after a counted index's ends, and [`Undecoded::Value`]
+    /// for no entry, a width other than 2 and 4, and counted keys past an `i64`. The writer
+    /// checks its keys and ends ([`Index::check`]).
     pub fn decode(bytes: impl Into<Box<[u8]>>) -> Result<Self, Undecoded> {
         let bytes = bytes.into();
         let (&count, rest) = bytes.split_first_chunk::<4>().ok_or(Undecoded::End)?;
@@ -102,8 +100,24 @@ impl Index {
             width,
             texts: 0,
         };
-        index.texts = index.checked()?;
+        // `count` is above 0.
+        let last = index.text_end(count - 1).ok_or(Undecoded::End)?;
+        index.texts = u32::try_from(last).map_err(|_| Undecoded::Value)?;
         Ok(index)
+    }
+
+    /// Checks its keys and ends (feature `write`): what a writer checks of each index it writes,
+    /// and [`Index::decode`] trusts.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Text`] for keys that are no UTF-8, [`Undecoded::Order`] for keys that do not
+    /// ascend strictly, and [`Undecoded::Value`] for ends that do not ascend strictly from above
+    /// 0 or do not end at the keys' end, and a key that holds a space or a line break or ends
+    /// inside a character.
+    #[cfg(feature = "write")]
+    pub fn check(&self) -> Result<(), Undecoded> {
+        self.checked().map(drop)
     }
 
     /// The count of bytes of its texts, once its ends ascend strictly from above 0 and its keys
@@ -213,7 +227,7 @@ impl Index {
     /// The index of `entries`, each its key and the end of its text: keys that count up by one
     /// from `first`, or keys searched by bisection; each end in 2 bytes where every end fits
     /// them. `None` for no entry, more than a `u32` counts, and ends or keys that break the
-    /// rules of [`Index::decode`].
+    /// rules of [`Index::decode`] or [`Index::checked`].
     fn of(first: Option<i64>, entries: &[(&str, u32)]) -> Option<Self> {
         let keys = entries.iter().try_fold(0_u32, |length, (key, _)| {
             length.checked_add(u32::try_from(key.len()).ok()?)
@@ -251,7 +265,8 @@ impl Index {
                 }
             }
         }
-        Self::decode(out).ok()
+        let index = Self::decode(out).ok()?;
+        (index.checked().ok()? == index.texts).then_some(index)
     }
 
     /// Its bytes, as [`Index::decode`] reads them.

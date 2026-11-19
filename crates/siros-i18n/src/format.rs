@@ -248,34 +248,63 @@ impl<'a> Formatters<'a> {
         }
     }
 
-    /// The format numbered `at` with the schemas it reads; `None` past the formats. A
-    /// catalog's format is checked against its schemas, and writes the values of each schema
-    /// whose default it is.
+    /// The format numbered `at` with the schemas it reads; `None` past the formats.
     ///
     /// # Errors
     ///
-    /// As [`Formatters::format`], the [`CatalogError`] of a schema it reads, and
-    /// [`CatalogError::Undecoded`] for a catalog's format that breaks the shape a load gives.
+    /// As [`Formatters::format`], and the [`CatalogError`] of a schema it reads.
     pub(crate) fn bound(&self, at: usize) -> Result<Option<Bound<'_>>, CatalogError> {
         let Some(format) = self.format(at)? else {
             return Ok(None);
         };
-        if let Cow::Borrowed(_) = format {
-            return Bound::new(format, self.schemas.handle()).map(Some);
+        Bound::new(format, self.schemas.handle()).map(Some)
+    }
+
+    /// Checks what a catalog's reader trusts of its formats and schemas (feature `write`):
+    /// [`SchemaTable::check`], [`FormatTable::check`], and each format of the shape a load
+    /// gives it against the schemas it reads, writing the values of each schema whose default
+    /// it is. A context its modules loaded holds what its loads checked.
+    ///
+    /// # Errors
+    ///
+    /// As [`FormatTable::check`], [`SchemaTable::check`] and [`Formatters::bound`], and
+    /// [`CatalogError::Undecoded`] for a format of another shape.
+    #[cfg(feature = "write")]
+    pub(crate) fn check(&self) -> Result<(), CatalogError> {
+        let (Formats::Compiled(formats), Kinds::Compiled(schemas)) = (&self.formats, &self.schemas)
+        else {
+            return Ok(());
+        };
+        schemas.check(formats.count())?;
+        formats.check(|at| self.decoding(at))?;
+        for at in 0..formats.count() {
+            let bound = self.bound(at)?.ok_or(CatalogError::Number {
+                table: crate::catalog::Table::Formats,
+                number: at,
+            })?;
+            if !schemas
+                .defaulted(at)
+                .all(|schema| bound.format().writes(schema))
+            {
+                return Err(CatalogError::Undecoded {
+                    part: crate::catalog::Part::Format,
+                    rule: Undecoded::Value,
+                });
+            }
+            bound.check()?;
         }
-        if !self
-            .schemas
-            .defaulted(at)
-            .all(|schema| format.writes(schema))
-        {
-            return Err(CatalogError::Undecoded {
-                part: crate::catalog::Part::Format,
-                rule: Undecoded::Value,
-            });
-        }
-        Bound::new(format, self.schemas.handle())?
-            .checked()
-            .map(Some)
+        Ok(())
+    }
+
+    /// Its formatters, in order (feature `write`), for [`Context::open`](crate::Context::open).
+    #[cfg(feature = "write")]
+    pub(crate) fn functions(&self) -> crate::catalog::Functions {
+        crate::catalog::Functions::of(
+            self.coded
+                .iter()
+                .map(|coded| coded.formatter.clone())
+                .collect(),
+        )
     }
 
     /// The number of the format that is the default of the schema numbered `schema`.

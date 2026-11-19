@@ -6,7 +6,7 @@ use rustc_hash::FxHashSet;
 use siros_syntax::code::Writer;
 
 use crate::args::Args;
-use crate::catalog::{HEADER, MAGIC, NO_DEFAULT, VERSION};
+use crate::catalog::{CatalogError, Functions, HEADER, MAGIC, NO_DEFAULT, ReadAt, VERSION, Window};
 use crate::compile::Compiled;
 use crate::context::Context;
 use crate::error::CompileError;
@@ -199,8 +199,9 @@ impl Context<'_> {
     ///
     /// # Errors
     ///
-    /// [`CompileError::Opened`] for a context that opened a catalog, and
-    /// [`CompileError::Size`] for a catalog past 4,294,967,295 bytes.
+    /// [`CompileError::Opened`] for a context that opened a catalog,
+    /// [`CompileError::Size`] for a catalog past 4,294,967,295 bytes, and
+    /// [`CompileError::Catalog`] for a catalog that [`Context::verify`] refuses.
     pub fn compile(&self, held: &[&dyn Message]) -> Result<Vec<u8>, CompileError> {
         let formatters = self.compiling().ok_or(CompileError::Opened)?;
         let mut own = self.own();
@@ -283,7 +284,23 @@ impl Context<'_> {
         parts.schema_names.write(&mut out, start)?;
         parts.tables.write(&mut out, start)?;
         out.extend_from_slice(&data.0);
+        Context::verify(&out, formatters.functions())
+            .map_err(|cause| CompileError::Catalog { cause })?;
         Ok(out)
+    }
+
+    /// Checks the catalog `source` holds, opened over `functions`, against every rule of the
+    /// catalog format (feature `write`): those [`Context::open`] and each read check, and those
+    /// they trust: keys that ascend strictly; tables of names that name each part once;
+    /// table numbers that ascend strictly; each table's index; each part within the catalog;
+    /// defaults among the formats; and each message, format, schema and expression of the
+    /// shape its source gives it. [`Context::compile`] refuses a catalog it refuses.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of the first rule the catalog breaks.
+    pub fn verify(source: &dyn ReadAt, functions: Functions) -> Result<(), CatalogError> {
+        Context::open(Window::whole(source)?, functions)?.verified()
     }
 
     /// The texts the catalog holds, each with its message's id, ascending by key, each key once:

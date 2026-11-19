@@ -76,6 +76,7 @@ impl Declared {
     }
 
     /// Each declared call under its variable, in declaration order.
+    #[cfg(feature = "write")]
     pub(crate) fn links(&self) -> impl Iterator<Item = (&str, &Link)> {
         self.0.iter().map(|(name, link)| (&**name, link))
     }
@@ -174,6 +175,7 @@ pub(crate) enum Value {
 
 impl Value {
     /// The variable it names; `None` for a literal.
+    #[cfg(feature = "write")]
     fn variable(&self) -> Option<&str> {
         match self {
             Self::Variable(name) => Some(name),
@@ -267,6 +269,7 @@ impl Call {
     }
 
     /// The variables its options' values name, `u:dir`'s included, in the order written.
+    #[cfg(feature = "write")]
     pub(crate) fn variables(&self) -> impl Iterator<Item = &str> {
         let options = self.options.iter().map(|option| &option.value);
         options.chain(&self.dir).filter_map(Value::variable)
@@ -319,6 +322,7 @@ impl<'m> Chain<'m> {
     }
 
     /// The calls, innermost first.
+    #[cfg(feature = "load")]
     pub(crate) fn calls(&self) -> impl DoubleEndedIterator<Item = &Call> {
         self.inner.iter().rev().copied().chain([&*self.outer])
     }

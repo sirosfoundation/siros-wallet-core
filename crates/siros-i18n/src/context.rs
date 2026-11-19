@@ -437,6 +437,21 @@ impl<'a> Context<'a> {
         self.bidi
     }
 
+    /// Checks every rule a catalog's reader trusts of the catalog the context opened (feature
+    /// `write`); a context its modules loaded holds what its loads checked.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of the first rule the catalog breaks.
+    #[cfg(feature = "write")]
+    pub(crate) fn verified(&self) -> Result<(), CatalogError> {
+        self.formatters.check()?;
+        match &self.below {
+            Below::Catalog(catalog) => catalog.check(&self.formatters),
+            Below::None => Ok(()),
+        }
+    }
+
     /// The kinds of values the context formats: its builder's schemas and those its modules
     /// define, or those of the base catalog it opened. A crate that makes a
     /// [`Value`](siros_syntax::Value) to resolve reads it with these, so its formats take what

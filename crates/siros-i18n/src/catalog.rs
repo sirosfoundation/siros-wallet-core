@@ -367,6 +367,12 @@ impl Functions {
         self
     }
 
+    /// The formatters `formatters` holds, in order.
+    #[cfg(feature = "write")]
+    pub(crate) const fn of(formatters: Vec<Box<dyn Formatter>>) -> Self {
+        Self(formatters)
+    }
+
     /// The formatters, in order.
     pub(crate) fn into_vec(self) -> Vec<Box<dyn Formatter>> {
         self.0
@@ -556,11 +562,6 @@ impl<const N: usize> Records<N> {
         })
     }
 
-    /// The count of records.
-    pub(crate) const fn count(&self) -> u32 {
-        self.count
-    }
-
     /// Whether it holds no record.
     const fn is_empty(&self) -> bool {
         self.count == 0
@@ -579,8 +580,8 @@ impl<const N: usize> Records<N> {
 }
 
 /// A table searched by key, its records and the bytes of its keys read when its catalog opens:
-/// the first two words of a record are its key's offset and length. Its keys ascend strictly,
-/// record by record, so a search finds every key it holds.
+/// the first two words of a record are its key's offset and length. Its writer checks that its
+/// keys ascend strictly, record by record, so a search finds every key it holds.
 #[derive(Debug, Clone)]
 pub(crate) struct Index<const N: usize> {
     records: Box<[[u32; N]]>,
@@ -596,12 +597,8 @@ impl<const N: usize> Index<N> {
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Span`] for a key past the window, [`CatalogError::Order`] for keys that
-    /// do not ascend strictly, and the window's failure.
+    /// [`CatalogError::Span`] for a key past the window, and the window's failure.
     fn read(window: &Window<'_>, records: Records<N>) -> Result<Self, CatalogError> {
-        let order = || CatalogError::Order {
-            table: records.table,
-        };
         let all = if records.is_empty() {
             Vec::new()
         } else {
@@ -609,7 +606,11 @@ impl<const N: usize> Index<N> {
         };
         let (mut from, mut to) = (u32::MAX, 0);
         for record in &all {
-            let &[offset, length] = record.first_chunk().ok_or_else(order)?;
+            let &[offset, length] = record.first_chunk().ok_or(CatalogError::Table {
+                table: records.table,
+                offset: records.offset,
+                count: records.count,
+            })?;
             window.within(offset, length)?;
             from = from.min(offset);
             // `within` checked that the key ends within the window.
@@ -617,19 +618,25 @@ impl<const N: usize> Index<N> {
         }
         let from = from.min(to);
         let keys = window.bytes(from, to - from)?.into_boxed_slice();
-        let index = Self {
+        Ok(Self {
             records: all.into_boxed_slice(),
             keys,
             from,
-        };
-        let ascending = index.records.windows(2).all(|pair| match pair {
-            [a, b] => index.key(a).zip(index.key(b)).is_some_and(|(a, b)| a < b),
+        })
+    }
+
+    /// Checks that its keys ascend strictly (feature `write`).
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Order`] for keys that do not ascend strictly.
+    #[cfg(feature = "write")]
+    fn check(&self, table: Table) -> Result<(), CatalogError> {
+        let ascending = self.records.windows(2).all(|pair| match pair {
+            [a, b] => self.key(a).zip(self.key(b)).is_some_and(|(a, b)| a < b),
             _ => false,
         });
-        if !ascending {
-            return Err(order());
-        }
-        Ok(index)
+        ascending.then_some(()).ok_or(CatalogError::Order { table })
     }
 
     /// The bytes of `record`'s key; `None` for a key outside those `read` read.
@@ -649,65 +656,73 @@ impl<const N: usize> Index<N> {
     }
 
     /// The keys, ascending.
+    #[cfg(feature = "write")]
     fn keys(&self) -> impl Iterator<Item = &[u8]> {
         self.records.iter().filter_map(|record| self.key(record))
     }
 }
 
-/// A table of names, each the name of a numbered part: its index, and the place of each part's
-/// record in it. Each of its `count` parts has one name, which is UTF-8.
+/// A table of names, each the name of a numbered part, a record's third word its part's number.
+/// Its writer checks that each part has one name, which is UTF-8.
 #[derive(Debug, Clone)]
-pub(crate) struct Names {
-    index: Index<3>,
-    numbered: Box<[usize]>,
-}
+pub(crate) struct Names(Index<3>);
 
 impl Names {
-    /// The names of `records`, which name `count` parts.
+    /// The names of `records`.
     ///
     /// # Errors
     ///
-    /// As [`Index::read`], [`CatalogError::Number`] for a number past `count`, and
-    /// [`CatalogError::Named`] for a part named twice or not at all, and a name that is no
-    /// UTF-8.
-    fn read(window: &Window<'_>, records: Records<3>, count: usize) -> Result<Self, CatalogError> {
-        let table = records.table;
-        let index = Index::read(window, records)?;
+    /// As [`Index::read`].
+    fn read(window: &Window<'_>, records: Records<3>) -> Result<Self, CatalogError> {
+        Index::read(window, records).map(Self)
+    }
+
+    /// Checks that it names each of `count` parts once, by UTF-8 names that ascend strictly
+    /// (feature `write`).
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Order`] for names that do not ascend strictly, [`CatalogError::Number`]
+    /// for a number past `count`, and [`CatalogError::Named`] for a part named twice or not at
+    /// all, and a name that is no UTF-8.
+    #[cfg(feature = "write")]
+    fn check(&self, table: Table, count: usize) -> Result<(), CatalogError> {
+        self.0.check(table)?;
         let named = CatalogError::Named { table };
-        if index.records.len() != count || index.keys().any(|key| std::str::from_utf8(key).is_err())
+        if self.0.records.len() != count
+            || self.0.keys().any(|key| std::str::from_utf8(key).is_err())
         {
             return Err(named);
         }
-        let mut numbered: Vec<Option<usize>> = vec![None; count];
-        for (at, &[_, _, number]) in index.records.iter().enumerate() {
+        let mut numbered = vec![false; count];
+        for &[_, _, number] in &self.0.records {
             // A `u32` fits a `usize` on every target the crate builds for.
             let number = number as usize;
             let slot = numbered
                 .get_mut(number)
                 .ok_or(CatalogError::Number { table, number })?;
-            if slot.replace(at).is_some() {
+            if std::mem::replace(slot, true) {
                 return Err(named);
             }
         }
-        let numbered = numbered.into_iter().collect::<Option<Box<[usize]>>>();
-        Ok(Self {
-            index,
-            numbered: numbered.ok_or(named)?,
-        })
+        Ok(())
     }
 
     /// The number of the part named `name`.
     fn number(&self, name: &str) -> Option<usize> {
-        // `read` checked each number against the count.
-        self.index
+        self.0
             .find(name.as_bytes())
             .map(|&[_, _, number]| number as usize)
     }
 
     /// The name of the part numbered `number`.
     fn name(&self, number: usize) -> Option<&str> {
-        let record = self.index.records.get(*self.numbered.get(number)?)?;
-        std::str::from_utf8(self.index.key(record)?).ok()
+        let record = self
+            .0
+            .records
+            .iter()
+            .find(|&&[_, _, held]| held as usize == number)?;
+        std::str::from_utf8(self.0.key(record)?).ok()
     }
 }
 
@@ -884,6 +899,36 @@ impl<'a> Catalog<'a> {
         let bytes = self.window.bytes(offset, length)?;
         decoded(&bytes, Part::Held, Text::decode).map(Some)
     }
+
+    /// Checks what the messages' reader trusts (feature `write`): ids and held keys that ascend
+    /// strictly, each message of the shape a load gives it over `formatters`, and each held
+    /// text decoded.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Order`] for keys that do not ascend strictly, [`CatalogError::Undecoded`]
+    /// for a message of another shape, and as [`Catalog::head`], [`Catalog::body`] and
+    /// [`Catalog::held`].
+    #[cfg(feature = "write")]
+    pub(crate) fn check(&self, formatters: &Formatters<'_>) -> Result<(), CatalogError> {
+        self.messages.check(Table::Messages)?;
+        self.held.check(Table::Held)?;
+        for &[_, _, value, head, body] in &self.messages.records {
+            let entry = Entry { value, head, body };
+            let arguments = self.head(entry)?.arguments;
+            self.body(entry, arguments, formatters)?
+                .check()
+                .map_err(|rule| CatalogError::Undecoded {
+                    part: Part::Message,
+                    rule,
+                })?;
+        }
+        for &[_, _, offset, length] in &self.held.records {
+            let bytes = self.window.bytes(offset, length)?;
+            decoded(&bytes, Part::Held, Text::decode).map(drop)?;
+        }
+        Ok(())
+    }
 }
 
 /// Every record of `records`, read at once; none for an empty table.
@@ -912,20 +957,11 @@ impl<'a> FormatTable<'a> {
     ///
     /// # Errors
     ///
-    /// As [`Names::read`], and [`CatalogError::Span`] for a format past the catalog.
+    /// As [`Names::read`].
     pub(crate) fn new(window: Window<'a>, header: &Header) -> Result<Self, CatalogError> {
-        let formats = all(&window, header.formats)?;
-        for &[offset, needs, body] in &formats {
-            let length = needs.checked_add(body).ok_or(CatalogError::Span {
-                offset,
-                length: needs,
-                size: window.size,
-            })?;
-            window.within(offset, length)?;
-        }
         Ok(Self {
-            names: Names::read(&window, header.names, formats.len())?,
-            formats,
+            formats: all(&window, header.formats)?,
+            names: Names::read(&window, header.names)?,
             window,
         })
     }
@@ -936,13 +972,12 @@ impl<'a> FormatTable<'a> {
     }
 
     /// The format numbered `at`, its calls naming what `decoding` holds; `None` past the
-    /// formats. Each format its message applies to the value it writes needs no field it does
-    /// not need.
+    /// formats.
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Undecoded`] for a format that breaks a rule of its encoding, or that
-    /// needs fewer fields than a format it applies, and the window's failure.
+    /// [`CatalogError::Span`] for a format past the window, [`CatalogError::Undecoded`] for a
+    /// format that breaks a rule of its encoding, and the window's failure.
     pub(crate) fn format(
         &self,
         at: usize,
@@ -953,36 +988,64 @@ impl<'a> FormatTable<'a> {
         else {
             return Ok(None);
         };
-        // `new` checked that the needs and the body lie within the window.
-        let bytes = self.window.bytes(offset, needs + body)?;
-        let (needs, body) =
-            bytes
-                .split_at_checked(needs as usize)
-                .ok_or(CatalogError::Undecoded {
-                    part: Part::Format,
-                    rule: Undecoded::End,
-                })?;
-        let needs = decoded(needs, Part::Format, Format::decode_needs)?;
-        let format = decoded(body, Part::Format, |input| {
-            Format::decode(input, name, needs, decoding)
+        let start = offset.checked_add(needs).ok_or(CatalogError::Span {
+            offset,
+            length: needs,
+            size: self.window.size,
         })?;
-        for applied in format.applied() {
-            // `decode` checked that each format it applies is numbered before its own.
-            let applies = self.needs(applied)?.ok_or(CatalogError::Number {
-                table: Table::Formats,
-                number: applied,
+        let bytes = self.window.bytes(start, body)?;
+        let format = decoded(&bytes, Part::Format, |input| {
+            Format::decode(input, name, decoding)
+        })?;
+        #[cfg(feature = "load")]
+        let format = format.needing(self.decode_needs(offset, needs)?);
+        Ok(Some(format))
+    }
+
+    /// Checks what the formats' reader trusts (feature `write`): names that name each format
+    /// once, and each format, decoded with its calls naming what `decoding(at)` holds, of the
+    /// shape a load gives it, needing each field a format it applies needs.
+    ///
+    /// # Errors
+    ///
+    /// As [`Names::check`] and [`FormatTable::format`], [`CatalogError::Number`] for a format
+    /// it applies past the formats, and [`CatalogError::Undecoded`] for a format of another
+    /// shape, or that needs fewer fields than a format it applies.
+    #[cfg(feature = "write")]
+    pub(crate) fn check<'d>(
+        &self,
+        decoding: impl Fn(usize) -> Decoding<'d>,
+    ) -> Result<(), CatalogError> {
+        self.names.check(Table::Names, self.count())?;
+        let undecoded = || CatalogError::Undecoded {
+            part: Part::Format,
+            rule: Undecoded::Value,
+        };
+        for at in 0..self.count() {
+            let format = self
+                .format(at, &decoding(at))?
+                .ok_or(CatalogError::Number {
+                    table: Table::Formats,
+                    number: at,
+                })?;
+            format.check().map_err(|rule| CatalogError::Undecoded {
+                part: Part::Format,
+                rule,
             })?;
-            if !applies
-                .iter()
-                .all(|need| format.needs().any(|held| held == &**need))
-            {
-                return Err(CatalogError::Undecoded {
-                    part: Part::Format,
-                    rule: Undecoded::Value,
-                });
+            for applied in format.applied() {
+                let applies = self.needs(applied)?.ok_or(CatalogError::Number {
+                    table: Table::Formats,
+                    number: applied,
+                })?;
+                if !applies
+                    .iter()
+                    .all(|need| format.needs().any(|held| held == &**need))
+                {
+                    return Err(undecoded());
+                }
             }
         }
-        Ok(Some(format))
+        Ok(())
     }
 
     /// The fields the format numbered `at` needs; `None` past the formats.
@@ -990,12 +1053,24 @@ impl<'a> FormatTable<'a> {
     /// # Errors
     ///
     /// As [`FormatTable::format`].
+    #[cfg(feature = "write")]
     pub(crate) fn needs(&self, at: usize) -> Result<Option<Vec<Box<str>>>, CatalogError> {
         let Some(&[offset, needs, _]) = self.formats.get(at) else {
             return Ok(None);
         };
-        let bytes = self.window.bytes(offset, needs)?;
-        decoded(&bytes, Part::Format, Format::decode_needs).map(Some)
+        self.decode_needs(offset, needs).map(Some)
+    }
+
+    /// The fields a format needs, which `length` bytes at `offset` hold.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Undecoded`] for bytes that break a rule of their encoding, and the
+    /// window's failure.
+    #[cfg(feature = "load")]
+    fn decode_needs(&self, offset: u32, length: u32) -> Result<Vec<Box<str>>, CatalogError> {
+        let bytes = self.window.bytes(offset, length)?;
+        decoded(&bytes, Part::Format, Format::decode_needs)
     }
 
     /// The name of the format numbered `at`; `None` past the formats.
@@ -1027,27 +1102,46 @@ impl<'a> SchemaTable<'a> {
     ///
     /// # Errors
     ///
-    /// As [`Names::read`] and [`Store::new`], [`CatalogError::Span`] for a schema past the
-    /// catalog, and [`CatalogError::Number`] for a default past the formats.
+    /// As [`Names::read`] and [`Store::new`].
     pub(crate) fn new(window: Window<'a>, header: &Header) -> Result<Self, CatalogError> {
-        let schemas = all(&window, header.schemas)?;
-        let formats = header.formats.count() as usize;
-        for &[offset, length, default] in &schemas {
-            window.within(offset, length)?;
-            let number = default as usize;
-            if default != NO_DEFAULT && number >= formats {
-                return Err(CatalogError::Number {
-                    table: Table::Schemas,
-                    number,
-                });
-            }
-        }
         Ok(Self {
-            names: Names::read(&window, header.schema_names, schemas.len())?,
+            schemas: all(&window, header.schemas)?,
+            names: Names::read(&window, header.schema_names)?,
             store: Store::new(window, header)?,
-            schemas,
             window,
         })
+    }
+
+    /// Checks what the schemas' reader trusts (feature `write`): names that name each schema
+    /// once, each default among the `formats` formats, each schema of the shape a source gives
+    /// it, and the tables.
+    ///
+    /// # Errors
+    ///
+    /// As [`Names::check`], [`SchemaTable::schema`] and [`Store::check`],
+    /// [`CatalogError::Number`] for a default past the formats, and
+    /// [`CatalogError::Undecoded`] for a schema of another shape.
+    #[cfg(feature = "write")]
+    pub(crate) fn check(&self, formats: usize) -> Result<(), CatalogError> {
+        self.names.check(Table::SchemaNames, self.count())?;
+        self.store.check()?;
+        for (number, &[_, _, default]) in self.schemas.iter().enumerate() {
+            if default != NO_DEFAULT && default as usize >= formats {
+                return Err(CatalogError::Number {
+                    table: Table::Schemas,
+                    number: default as usize,
+                });
+            }
+            let schema = self.schema(number)?.ok_or(CatalogError::Number {
+                table: Table::Schemas,
+                number,
+            })?;
+            schema.check().map_err(|rule| CatalogError::Undecoded {
+                part: Part::Schema,
+                rule,
+            })?;
+        }
+        Ok(())
     }
 
     /// The count of schemas.
@@ -1067,6 +1161,7 @@ impl<'a> SchemaTable<'a> {
     }
 
     /// The numbers of the schemas whose default is the format numbered `format`.
+    #[cfg(feature = "write")]
     pub(crate) fn defaulted(&self, format: usize) -> impl Iterator<Item = usize> {
         self.schemas
             .iter()
@@ -1109,8 +1204,8 @@ impl<'a> SchemaTable<'a> {
 
 /// The tables of a base catalog: each one's number and index, read when it opens, and where its
 /// texts lie, read where a lookup asks for one. A table's record is its number, its index's
-/// offset and length, and its texts' offset; the index gives the texts' length. The records
-/// ascend strictly by number.
+/// offset and length, and its texts' offset; the index gives the texts' length. Its writer
+/// checks that the records ascend strictly by number.
 #[derive(Debug, Clone)]
 pub(crate) struct Store<'a> {
     window: Window<'a>,
@@ -1130,21 +1225,11 @@ impl<'a> Store<'a> {
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Order`] for numbers that do not ascend strictly, [`CatalogError::Number`]
-    /// for a number past a `u16`, [`CatalogError::Span`] for an index or texts past the catalog,
-    /// [`CatalogError::Undecoded`] for an index that breaks a rule of its encoding, and the
-    /// window's failure.
+    /// [`CatalogError::Number`] for a number past a `u16`, [`CatalogError::Span`] for an index
+    /// past the catalog, [`CatalogError::Undecoded`] for an index that breaks a rule of its
+    /// encoding, and the window's failure.
     fn new(window: Window<'a>, header: &Header) -> Result<Self, CatalogError> {
         let records = all(&window, header.tables)?;
-        let ascending = records.windows(2).all(|pair| match pair {
-            [[a, ..], [b, ..]] => a < b,
-            _ => false,
-        });
-        if !ascending {
-            return Err(CatalogError::Order {
-                table: Table::Tables,
-            });
-        }
         let mut tables = Vec::with_capacity(records.len());
         for &[number, offset, length, texts] in &records {
             let number = u16::try_from(number).map_err(|_| CatalogError::Number {
@@ -1157,7 +1242,6 @@ impl<'a> Store<'a> {
                     rule,
                 }
             })?;
-            window.within(texts, index.texts())?;
             tables.push(Held {
                 number,
                 index,
@@ -1168,6 +1252,35 @@ impl<'a> Store<'a> {
             window,
             tables: tables.into_boxed_slice(),
         })
+    }
+
+    /// Checks what the tables' reader trusts (feature `write`): numbers that ascend strictly,
+    /// each index's keys and ends, and texts within the catalog.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Order`] for numbers that do not ascend strictly,
+    /// [`CatalogError::Undecoded`] for an index whose keys or ends break a rule, and
+    /// [`CatalogError::Span`] for texts past the catalog.
+    #[cfg(feature = "write")]
+    fn check(&self) -> Result<(), CatalogError> {
+        let ascending = self.tables.windows(2).all(|pair| match pair {
+            [a, b] => a.number < b.number,
+            _ => false,
+        });
+        if !ascending {
+            return Err(CatalogError::Order {
+                table: Table::Tables,
+            });
+        }
+        for held in &self.tables {
+            held.index.check().map_err(|rule| CatalogError::Undecoded {
+                part: Part::Table,
+                rule,
+            })?;
+            self.window.within(held.texts, held.index.texts())?;
+        }
+        Ok(())
     }
 
     /// The table numbered `table`.
@@ -1212,9 +1325,14 @@ impl Lookups for Store<'_> {
         let Some(span) = held.index.span(entry) else {
             return Ok(None);
         };
-        // `new` checked that the texts lie within the window.
-        self.read(held.texts + span.start, span.end - span.start)
-            .map(Some)
+        let outside = CatalogError::Span {
+            offset: held.texts,
+            length: span.end,
+            size: self.window.size,
+        };
+        let offset = held.texts.checked_add(span.start).ok_or(outside.clone())?;
+        let length = span.end.checked_sub(span.start).ok_or(outside)?;
+        self.read(offset, length).map(Some)
     }
 
     fn texts(&self, table: u16) -> Result<Option<Cow<'_, str>>, CatalogError> {

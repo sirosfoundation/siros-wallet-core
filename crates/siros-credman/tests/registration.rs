@@ -113,7 +113,7 @@ fn honest() -> Vec<Record> {
 }
 
 /// The text `context` resolves for the message `id` that names no argument.
-fn resolved(context: &Context<'_>, id: &'static str) -> Result<String, ResolveError> {
+fn resolved(context: &Context<'_>, id: &str) -> Result<String, ResolveError> {
     context.resolve(&Bare(id)).map(|text| text.to_string())
 }
 
@@ -407,9 +407,10 @@ fn replaced(catalog: &mut [u8], range: std::ops::Range<usize>, from: &[u8], to: 
     catalog[at[0]..at[0] + to.len()].copy_from_slice(to);
 }
 
-/// One fixture per rule of the catalog format the reader checks, each a change to a wording of
-/// the test app's English sources and [`READ`], refused with the rule's error: when the
-/// registration opens, and when a message resolves from its body.
+/// One fixture per rule of the catalog format, each a change to a wording of the test app's
+/// English sources and [`READ`], refused with the rule's error: by the reader when the
+/// registration opens or when a message resolves from its body, for a rule that keeps a read
+/// within the bytes; by the writer's check ([`Context::verify`]) for a rule the reader trusts.
 #[test]
 fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
     use siros_i18n::{Part, Table, Undecoded};
@@ -422,6 +423,8 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
         Err(ReadError::Catalog { entry: 1, cause }) => cause,
         other => panic!("the wording opens: {other:?}"),
     };
+    let verified = |wording: &[u8]| Context::verify(&wording, functions()).err();
+    assert_eq!(verified(&wording), None, "the honest wording");
     let messages = records_of(&wording, 0);
     let mut table = wording.clone();
     put_u32(&mut table, 24, u32::MAX);
@@ -487,19 +490,24 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
             "a key past the catalog",
         ),
         (
-            &order,
-            CatalogError::Order {
-                table: Table::Messages,
-            },
-            "keys that do not ascend",
-        ),
-        (
             &head,
             CatalogError::Undecoded {
                 part: Part::Head,
                 rule: Undecoded::Value,
             },
             "a head that breaks a rule of its encoding",
+        ),
+    ] {
+        assert_eq!(opened(broken), want, "{rule}");
+        assert_eq!(verified(broken), Some(want), "the writer: {rule}");
+    }
+    for (broken, want, rule) in [
+        (
+            &order,
+            CatalogError::Order {
+                table: Table::Messages,
+            },
+            "keys that do not ascend",
         ),
         (
             &format_named,
@@ -548,13 +556,14 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
             "a table whose keys do not ascend",
         ),
     ] {
-        assert_eq!(opened(broken), want, "{rule}");
+        assert_eq!(verified(broken), Some(want), "{rule}");
     }
 
-    // Rules of the parts a resolution or a reader of values reads: a schema number, a read
-    // schema's number and a table number past those the catalog holds, a format the default of
-    // a schema it does not read, a format that needs fewer fields than a format it applies, and
-    // a message's variables read without one an option names or out of order.
+    // Rules of the parts a resolution or a reader of values reads: the reader's, a schema
+    // number, a read schema's number and a table number past those the catalog holds; the
+    // writer's, a format the default of a schema it does not read, a format that needs fewer
+    // fields than a format it applies, and a message's variables read without one an option
+    // names or out of order.
     let format_of = |name: &[u8]| {
         let named = record_keyed(&wording, 3, name);
         let at = usize::try_from(u32_at(&wording, named + 8)).expect("a usize");
@@ -621,11 +630,10 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
             _ => None,
         }
     };
-    let resolved_from = resolved_of("gate.read");
     let undecoded = |part, rule| CatalogError::Undecoded { part, rule };
     let literal_date = resolved_of("gate.date");
     let literal_datetime = resolved_of("gate.datetime");
-    let rows: [(&[u8], &Check, CatalogError, &str); 7] = [
+    let rows: [(&[u8], &Check, CatalogError, &str); 3] = [
         (
             &schema_past,
             &literal_date,
@@ -644,30 +652,6 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
             undecoded(Part::Format, Undecoded::Number),
             "a table number the catalog lacks",
         ),
-        (
-            &defaulted,
-            &literal_date,
-            undecoded(Part::Format, Undecoded::Value),
-            "a format the default of a schema it does not read",
-        ),
-        (
-            &needs_less,
-            &literal_datetime,
-            undecoded(Part::Format, Undecoded::Value),
-            "a format that needs fewer fields than a format it applies",
-        ),
-        (
-            &unread,
-            &resolved_from,
-            undecoded(Part::Message, Undecoded::Value),
-            "a variable an option names that the message does not read",
-        ),
-        (
-            &unordered,
-            &resolved_from,
-            undecoded(Part::Message, Undecoded::Order),
-            "a variable read before one its options name",
-        ),
     ];
     for (broken, check, want, rule) in rows {
         assert_eq!(
@@ -675,8 +659,101 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
             None,
             "the honest wording: {rule}"
         );
-        assert_eq!(resolving(broken, check), Some(want), "{rule}");
+        assert_eq!(resolving(broken, check), Some(want.clone()), "{rule}");
+        assert_eq!(verified(broken), Some(want), "the writer: {rule}");
     }
+    for (broken, want, rule) in [
+        (
+            &defaulted,
+            undecoded(Part::Format, Undecoded::Value),
+            "a format the default of a schema it does not read",
+        ),
+        (
+            &needs_less,
+            undecoded(Part::Format, Undecoded::Value),
+            "a format that needs fewer fields than a format it applies",
+        ),
+        (
+            &unread,
+            undecoded(Part::Message, Undecoded::Value),
+            "a variable an option names that the message does not read",
+        ),
+        (
+            &unordered,
+            undecoded(Part::Message, Undecoded::Order),
+            "a variable read before one its options name",
+        ),
+    ] {
+        assert_eq!(verified(broken), Some(want), "{rule}");
+    }
+}
+
+/// The keys of `catalog`'s table `table`, as texts.
+fn keys_of(catalog: &[u8], table: usize) -> Vec<String> {
+    records_of(catalog, table)
+        .into_iter()
+        .map(|record| String::from_utf8(catalog[span_at(catalog, record)].to_vec()).expect("UTF-8"))
+        .collect()
+}
+
+/// Whatever the writer's check accepts, the reader opens and resolves without a catalog error:
+/// of changes of one byte to a wording of the test app's English sources and [`READ`], half
+/// within its header and table records, each that [`Context::verify`] accepts opens, resolves
+/// each of the wording's messages, and reads a value through each of its schemas.
+#[test]
+fn what_the_writer_accepts_the_reader_opens_and_resolves() {
+    let mut sources = Language::English.sources().to_vec();
+    sources.push(READ);
+    let base = base_of("en", &["en", "de-CH"], Bidi::Default, &sources);
+    let wording = base.context().compile(&[]).expect("the wording compiles");
+    let (ids, schemas) = (keys_of(&wording, 0), keys_of(&wording, 5));
+    // The records end where the data starts: after the last table's records.
+    let records = usize::try_from(u32_at(&wording, 20 + 8 * 6)).expect("a usize")
+        + 4 * RECORD_WORDS[6] * usize::try_from(u32_at(&wording, 24 + 8 * 6)).expect("a usize");
+    // xorshift64: a fixed sequence of changes.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let (mut accepted, mut refused) = (0, 0);
+    for change in 0..300 {
+        let within = if change % 2 == 0 {
+            records
+        } else {
+            wording.len()
+        };
+        let at = usize::try_from(next() % u64::try_from(within).expect("a u64")).expect("a usize");
+        let flip = u8::try_from(next() % 255).expect("a byte") + 1;
+        let mut changed = wording.clone();
+        changed[at] ^= flip;
+        if Context::verify(&changed.as_slice(), functions()).is_err() {
+            refused += 1;
+            continue;
+        }
+        accepted += 1;
+        let window = siros_i18n::Window::whole(&changed).expect("a window");
+        let context = Context::open(window, functions())
+            .unwrap_or_else(|cause| panic!("byte {at} ^ {flip}: the wording opens: {cause:?}"));
+        for id in &ids {
+            if let Err(ResolveError::Catalog { cause, .. }) = resolved(&context, id) {
+                panic!("byte {at} ^ {flip}: {id} resolves: {cause:?}");
+            }
+        }
+        for name in &schemas {
+            let schema = context.schemas().named(name).expect("a schema of the name");
+            let read = schema
+                .kind()
+                .and_then(|kind| kind.value("2026-01-02").map(drop));
+            assert_eq!(read, Ok(()), "byte {at} ^ {flip}: {name} reads a value");
+        }
+    }
+    assert!(
+        accepted > 0 && refused > 0,
+        "{accepted} accepted, {refused} refused"
+    );
 }
 
 /// A reader over bytes that sends each range of bytes it reads.
@@ -867,9 +944,9 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
 }
 
 /// A message with an id and no arguments.
-struct Bare(&'static str);
+struct Bare<'a>(&'a str);
 
-impl siros_i18n::Message for Bare {
+impl siros_i18n::Message for Bare<'_> {
     fn id(&self) -> &str {
         self.0
     }

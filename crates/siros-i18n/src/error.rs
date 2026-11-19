@@ -577,6 +577,14 @@ pub enum CompileError {
     #[error("the catalog passes the 4294967295 bytes a catalog holds")]
     #[explain(id = "compile.size")]
     Size,
+    /// A catalog written that breaks a rule its reader trusts ([`Context::verify`](crate::Context::verify)).
+    #[error("the catalog written breaks a rule of the catalog format")]
+    #[explain(id = "compile.catalog")]
+    Catalog {
+        /// The rule.
+        #[source]
+        cause: CatalogError,
+    },
 }
 
 #[cfg(feature = "load")]

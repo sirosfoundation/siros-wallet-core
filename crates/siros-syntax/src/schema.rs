@@ -861,30 +861,18 @@ impl Loaded {
     }
 
     /// Reads a schema [`Loaded::encode`] wrote, whose expressions read the tables whose numbers
-    /// `tables` holds, with the shape
-    /// [`Schemas::source`] gives one.
+    /// `tables` holds. The writer checks its shape ([`Loaded::check`]).
     ///
     /// # Errors
     ///
-    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for a name or a field
-    /// that is no name, a field given twice, a slot past the fields, a pattern that reads a slot
-    /// twice, a let of a field a pattern reads or that an earlier let gives, a let that reads
-    /// a field neither a pattern nor an earlier let gives, a check of a field no pattern reads,
-    /// and a field that neither a pattern reads nor a let gives.
+    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for a slot past the
+    /// fields.
     fn decode(
         input: &mut Reader<'_>,
         name: &str,
         tables: &dyn Fn(u16) -> bool,
     ) -> Result<Self, Undecoded> {
         let fields: Vec<Box<str>> = input.list(Reader::boxed)?;
-        let named = |field: &str| pattern::is_name(field);
-        if !named(name)
-            || !fields.iter().all(|field| named(field))
-            || !distinct(fields.iter().map(|field| &**field))
-            || u16::try_from(fields.len()).is_err()
-        {
-            return Err(Undecoded::Value);
-        }
         let slots = fields.len();
         let patterns: Vec<Vec<Leaf>> =
             input.list(|input| input.list(|input| Leaf::decode(input, slots)))?;
@@ -898,13 +886,40 @@ impl Loaded {
             lets,
             checks,
         };
-        loaded.shaped().then_some(loaded).ok_or(Undecoded::Value)
+        Ok(loaded)
+    }
+
+    /// Checks the shape [`Schemas::source`] gives a schema (feature `write`).
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Value`] for a name or a field that is no name, a field given twice, more
+    /// fields than a `u16` numbers, a pattern that reads a slot twice, a let of a field a pattern
+    /// reads or that an earlier let gives, a let that reads a field neither a pattern nor an
+    /// earlier let gives, a check of a field no pattern reads, and a field that neither a pattern
+    /// reads nor a let gives; and the rule of an expression that is no tree ([`Expr::check`]).
+    #[cfg(feature = "write")]
+    fn check(&self) -> Result<(), Undecoded> {
+        let named = |field: &str| pattern::is_name(field);
+        if !named(&self.name)
+            || !self.fields.iter().all(|field| named(field))
+            || !distinct(self.fields.iter().map(|field| &**field))
+            || u16::try_from(self.fields.len()).is_err()
+            || !self.shaped()
+        {
+            return Err(Undecoded::Value);
+        }
+        self.lets
+            .iter()
+            .chain(&self.checks)
+            .try_for_each(|line| line.expr.check())
     }
 
     /// Whether it has the shape [`Schemas::source`] gives a schema: no pattern reads a slot
     /// twice; each let gives a field no pattern reads and no let before it gives, from fields
     /// the patterns read and the lets before it give; each check is of a field a pattern
     /// reads; and every field is read or given.
+    #[cfg(feature = "write")]
     fn shaped(&self) -> bool {
         if !self
             .patterns
@@ -1107,6 +1122,22 @@ impl<'s, L: Lookups> Schema<'s, L> {
             loaded: Cow::Owned(loaded),
             tables,
         })
+    }
+
+    /// Checks the shape a source gives a schema (feature `write`): what a writer checks of each
+    /// schema it writes, and [`Schema::decode`] trusts.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Value`] for a name or a field that is no name, a field given twice, more
+    /// fields than a `u16` numbers, a pattern that reads a slot twice, a let of a field a pattern
+    /// reads or that an earlier let gives, a let that reads a field neither a pattern nor an
+    /// earlier let gives, a check of a field no pattern reads, and a field that neither a pattern
+    /// reads nor a let gives; [`Undecoded::Order`] and [`Undecoded::Depth`] for an expression
+    /// that is no tree of at most 64 levels.
+    #[cfg(feature = "write")]
+    pub fn check(&self) -> Result<(), Undecoded> {
+        self.loaded.check()
     }
 
     /// Reads `text`: its fields, by slot, or the [`Malformed`] at the first byte that leaves the
@@ -1352,6 +1383,31 @@ impl Rules {
         };
         rules.reach().ok_or(Undecoded::Value)?;
         Ok(rules)
+    }
+
+    /// Checks that each of its expressions is a tree of at most 64 levels (feature `write`):
+    /// what a writer checks of the rules it writes, and [`Rules::decode`] trusts.
+    ///
+    /// # Errors
+    ///
+    /// The rule of the first expression that breaks it: [`Undecoded::Value`] for no node,
+    /// [`Undecoded::Order`] for nodes that are no tree, [`Undecoded::Depth`] for a tree past 64
+    /// levels.
+    #[cfg(feature = "write")]
+    pub fn check(&self) -> Result<(), Undecoded> {
+        let replacing = self.replacing.iter().flat_map(|replacing| {
+            let lines = replacing.lines.iter().map(|(_, expr)| expr);
+            let lets = replacing.lets.iter().map(|line| &line.expr);
+            lines
+                .chain(lets)
+                .chain(replacing.checks.iter().map(|ruled| &ruled.check.expr))
+        });
+        self.before
+            .iter()
+            .chain(replacing)
+            .chain(&self.after)
+            .chain(self.checks.iter().map(|ruled| &ruled.check.expr))
+            .try_for_each(Expr::check)
     }
 
     /// Whether they are rules over a value of `schema` and the known fields `known`, as

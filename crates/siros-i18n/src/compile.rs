@@ -19,8 +19,8 @@ use siros_syntax::code::{Reader, Undecoded};
 
 use crate::args::Args;
 #[cfg(feature = "load")]
-use crate::chain::{self, Link, Opt, Root, Value, fault};
-use crate::chain::{Call, Declared, Operand, Site};
+use crate::chain::{self, Call, Link, Operand, Opt, Root, Value, fault};
+use crate::chain::{Declared, Site};
 use crate::code::Decoding;
 use crate::context::Bidi;
 use crate::error::ResolveError;
@@ -60,6 +60,7 @@ enum Body {
 
 impl Body {
     /// Its patterns: the pattern, or each variant's and the fallback.
+    #[cfg(feature = "write")]
     fn patterns(&self) -> Vec<&Pattern> {
         match self {
             Self::Pattern(pattern) => vec![pattern],
@@ -749,6 +750,7 @@ impl Compiled {
 
     /// The formats a format's message applies to the value it writes, by number, each once:
     /// its calls of a format without an operand.
+    #[cfg(feature = "write")]
     pub(crate) fn applied(&self) -> Vec<usize> {
         let declared = self.declared.links().map(|(_, link)| link);
         let placed = self
@@ -976,11 +978,9 @@ impl Compiled {
     ///
     /// # Errors
     ///
-    /// The [`Undecoded`] rule the bytes break: [`Undecoded::Value`] for a variable read twice or
-    /// that no call declares, a selector of a variable no call declares, a variant with
-    /// another count of keys than selectors, and a declared variable an option names that the
-    /// variables read lack; [`Undecoded::Order`] for a variable read before one its chain's
-    /// options name.
+    /// The [`Undecoded`] rule the bytes break: [`Undecoded::Value`] for a selector of a variable
+    /// no call declares and a variant with another count of keys than selectors. The writer
+    /// checks the variables read ([`Compiled::check`]).
     pub(crate) fn decode_rest(
         input: &mut Reader<'_>,
         decoding: &Decoding<'_>,
@@ -989,11 +989,6 @@ impl Compiled {
         let direction = crate::code::decode_direction(input)?;
         let declared = Declared::decode(input, decoding)?;
         let read: Vec<Box<str>> = input.list(Reader::boxed)?;
-        if read.iter().any(|name| declared.call(name).is_none())
-            || crate::seen::repeated(read.iter().map(|name| &**name)).is_some()
-        {
-            return Err(Undecoded::Value);
-        }
         let body = match input.byte()? {
             0 => Body::Pattern(decode_pattern(input, decoding)?),
             1 => {
@@ -1027,25 +1022,33 @@ impl Compiled {
             }
             tag => return Err(Undecoded::Tag { tag }),
         };
-        let message = Self {
+        Ok(Self {
             direction,
             declared,
             read,
             arguments,
             body,
-        };
-        message.reads_in_order()?;
-        Ok(message)
+        })
     }
 
-    /// Checks the variables read as the compile gives them: each declared variable an option of
-    /// a call of the message names, each after those the options of its own chain name.
+    /// Checks the variables read as the compile gives them (feature `write`), which
+    /// [`Compiled::decode_rest`] trusts: each a variable a call declares, read once, each
+    /// declared variable an option of a call of the message names among them, each after those
+    /// the options of its own chain name.
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Value`] for a variable an option names that `read` lacks, and
-    /// [`Undecoded::Order`] for a variable before one its chain's options name.
-    fn reads_in_order(&self) -> Result<(), Undecoded> {
+    /// [`Undecoded::Value`] for a variable read twice or that no call declares, and for a
+    /// variable an option names that the variables read lack; [`Undecoded::Order`] for a
+    /// variable before one its chain's options name.
+    #[cfg(feature = "write")]
+    pub(crate) fn check(&self) -> Result<(), Undecoded> {
+        let declared = &self.declared;
+        if self.read.iter().any(|name| declared.call(name).is_none())
+            || crate::seen::repeated(self.read.iter().map(|name| &**name)).is_some()
+        {
+            return Err(Undecoded::Value);
+        }
         let declared = &self.declared;
         let position = |name: &str| self.read.iter().position(|held| **held == *name);
         let calls = declared.links().map(|(_, link)| &link.call);
