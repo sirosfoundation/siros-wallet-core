@@ -109,41 +109,65 @@ impl Index {
     /// The count of bytes of its texts, once its ends ascend strictly from above 0 and its keys
     /// are UTF-8 without a space or a line break, end where their ends do and ascend strictly.
     fn checked(&self) -> Result<u32, Undecoded> {
-        let mut text = 0;
-        for at in 0..self.count {
-            let end = self.text_end(at).ok_or(Undecoded::Value)?;
+        match self.width {
+            2 => self.checked_in::<2>(),
+            _ => self.checked_in::<4>(),
+        }
+    }
+
+    /// [`Index::checked`] for ends of `W` bytes.
+    fn checked_in<const W: usize>(&self) -> Result<u32, Undecoded> {
+        let (records, keys) = match self.keys {
+            Keys::Counted { .. } => (self.bytes.get(COUNTED..), None),
+            Keys::Keyed { keys } => (self.bytes.get(KEYED..keys), self.bytes.get(keys..)),
+        };
+        let mut ends = records
+            .ok_or(Undecoded::End)?
+            .as_chunks::<W>()
+            .0
+            .iter()
+            .map(|word| {
+                let mut end = [0; 4];
+                for (to, from) in end.iter_mut().zip(word) {
+                    *to = *from;
+                }
+                u32::from_le_bytes(end)
+            });
+        let keys = keys
+            .map(|keys| {
+                let text = std::str::from_utf8(keys).map_err(|_| Undecoded::Text)?;
+                if keys.iter().any(|byte| *byte == b' ' || *byte == b'\n') {
+                    return Err(Undecoded::Value);
+                }
+                Ok((text, keys))
+            })
+            .transpose()?;
+        let (mut text, mut key) = (0, 0);
+        let mut before: &[u8] = &[];
+        for _ in 0..self.count {
+            if let Some((written, keys)) = keys {
+                let end = ends.next().ok_or(Undecoded::Value)?;
+                let at = usize::try_from(end).map_err(|_| Undecoded::Value)?;
+                let held = (end > key && written.is_char_boundary(at))
+                    .then(|| keys.get(usize::try_from(key).ok()?..at))
+                    .flatten()
+                    .ok_or(Undecoded::Value)?;
+                if !before.is_empty() && before >= held {
+                    return Err(Undecoded::Order);
+                }
+                (before, key) = (held, end);
+            }
+            let end = ends.next().ok_or(Undecoded::Value)?;
             if end <= text {
                 return Err(Undecoded::Value);
             }
             text = end;
         }
-        let text = u32::try_from(text).map_err(|_| Undecoded::Value)?;
-        let Keys::Keyed { keys } = self.keys else {
-            return Ok(text);
-        };
-        let keys = self.bytes.get(keys..).ok_or(Undecoded::End)?;
-        let keys = std::str::from_utf8(keys).map_err(|_| Undecoded::Text)?;
-        if keys.bytes().any(|byte| byte == b' ' || byte == b'\n') {
-            return Err(Undecoded::Value);
-        }
-        let mut before: Option<&str> = None;
-        let mut start = 0;
-        for at in 0..self.count {
-            let end = self.key_end(at).ok_or(Undecoded::Value)?;
-            let key = (end > start)
-                .then(|| keys.get(start..end))
-                .flatten()
-                .ok_or(Undecoded::Value)?;
-            if before.is_some_and(|before| before >= key) {
-                return Err(Undecoded::Order);
+        match keys {
+            Some((_, keys)) if usize::try_from(key).ok() != Some(keys.len()) => {
+                Err(Undecoded::Value)
             }
-            before = Some(key);
-            start = end;
-        }
-        if start == keys.len() {
-            Ok(text)
-        } else {
-            Err(Undecoded::Value)
+            Some(_) | None => Ok(text),
         }
     }
 
