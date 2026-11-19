@@ -39,7 +39,7 @@ use siros_testkit::{Published, PublishedResource, TestPlatform, TestTrust};
 use siros_ts12::{Ts12Document, Ts12Finding};
 use siros_webuild::VerifierError;
 
-use crate::common::{WeBuildHost, own_modules, sri, we_build_app, we_build_registry};
+use crate::common::{WeBuildHost, own_modules, sri, we_build_registry};
 
 use super::flows::{
     NONCE, ORIGIN, RESPONSE_URI, STATE, authentic, built_by, by_uri, config, dc_api_data, leaf,
@@ -203,7 +203,7 @@ fn answered_from(
         registry,
         published,
         host,
-        |wallet, _, env| we_build_app(wallet, env, AMOUNTS),
+        own_modules(&english(), AMOUNTS),
         |built| built.delivery().clone(),
     )
 }
@@ -224,9 +224,9 @@ fn matched_by<T>(
     let wallet = Wallet::new(vec![credential]).expect("a wallet");
     let env = english();
     let request = Request::parse(authenticated.envelope()).expect("the request");
-    let context = we_build_app(&wallet, &env, AMOUNTS);
+    let context = own_modules(&env, AMOUNTS);
     let accepted = Accepted::new(&request, registry).expect("accepted");
-    let matched = Match::run(&accepted, &wallet, &env, &context).expect("phase 1");
+    let matched = Match::run(&accepted, &wallet, &env, context).expect("phase 1");
     read(&matched, &request)
 }
 

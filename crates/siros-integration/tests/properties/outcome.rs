@@ -10,7 +10,7 @@ use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::rows::Env;
 use siros_paso::Rendered;
 use siros_paso::mandate::MandateLabel;
-use siros_paso::markdown::spans;
+use siros_paso::markdown;
 use siros_paso::outcome::Outcome;
 
 use crate::spec::{Spec, TableClaim, at, complete, kind_of, preferred, select};
@@ -34,10 +34,10 @@ pub fn given(entry: &Value, document: &Value) -> Option<Value> {
     }
 }
 
-/// A label's text as written: a mini_markdown label's spans without their styles.
+/// A label's text as written: a mini_markdown label's text without its markers.
 fn written(label: &Value, text: &str, typed_by: &str) -> String {
     match label.get(typed_by).and_then(Value::as_str) {
-        Some("mini_markdown") => spans(text).into_iter().map(|span| span.text).collect(),
+        Some("mini_markdown") => markdown::plain(text),
         _ => text.to_owned(),
     }
 }

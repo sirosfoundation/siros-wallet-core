@@ -254,15 +254,6 @@ impl<'d> Ts12Document<'d> {
             members,
         })
     }
-
-    /// The entry of a built-in type's URN.
-    #[must_use]
-    pub fn listed(&self, kind: Ts12Type) -> Option<TypeEntry<'d>> {
-        self.types.get(kind.urn()).map(|members| TypeEntry {
-            kind: Some(kind),
-            members,
-        })
-    }
 }
 
 /// The type's members with each fetched member replaced by the document it names.

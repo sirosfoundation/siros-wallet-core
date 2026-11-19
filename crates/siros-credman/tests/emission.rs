@@ -14,10 +14,9 @@ use siros_openid4vp::matching::{
     Accepted, Consent, Match, StaticEntry, Views, display, offer, statements,
 };
 use siros_openid4vp::plugins::Registry;
-use siros_openid4vp::request::Request;
 use siros_openid4vp::rows::{ClaimText, Env, Icon, IconReference, ImageMedia, Row, Value};
 use siros_openid4vp::wallet::Wallet;
-use siros_syntax::{AllOf, Keyed};
+use siros_syntax::AllOf;
 use siros_testkit::fixtures::{Held, parameters, request_of, unsigned};
 use siros_testkit::render::{self, ENGLISH_OPENID4VP, Language};
 use siros_testkit::{Binds, TestFormat, TestHost, TestProfile};
@@ -94,26 +93,24 @@ impl Case {
         Wallet::new(credentials).expect("wallet")
     }
 
-    /// The display of the request matched over the wallet under the context `context_of` gives
-    /// for the request, the static entries `statics` resolves opening every set, and its
-    /// emission.
-    fn emitted<'c>(
+    /// The display of the request matched over the wallet in `context`, the static entries
+    /// `statics` resolves opening every set, and its emission.
+    fn emitted(
         &self,
-        context_of: impl FnOnce(&Request<'_>) -> Context<'c>,
+        context: &Context<'_>,
         statics: impl Fn(&Context<'_>) -> Vec<StaticEntry>,
         env: &Env,
     ) -> Emitting {
         let registry = registry();
         let received = unsigned(&self.parameters).expect("received");
         let request = request_of(&received).expect("request");
-        let context = context_of(&request);
         let wallet = self.wallet();
         let accepted = Accepted::new(&request, &registry).expect("accepted");
-        let matched = Match::run(&accepted, &wallet, env, &context).expect("match");
+        let matched = Match::run(&accepted, &wallet, env, context).expect("match");
         let consent = Consent::of(&matched).expect("consent");
-        let views = Views::of(&matched, env, &context).expect("views");
+        let views = Views::of(&matched, env, context).expect("views");
         let sets = offer(&matched, &consent, env.choice());
-        let statics = statics(&context);
+        let statics = statics(context);
         let shown = display(&sets, &views, &statics).expect("display");
         let ids = shown
             .sets()
@@ -126,7 +123,7 @@ impl Case {
             .collect();
         Emitting {
             ids,
-            emission: emit(&shown, &context),
+            emission: emit(&shown, context),
         }
     }
 }
@@ -196,7 +193,7 @@ fn registration(sources: Vec<String>, bidi: Bidi, case: &Case, env: &Env) -> Vec
     let statements = statements(&case.wallet(), &[&format], env, base.context().schemas())
         .expect("the cards' statements");
     let held: Vec<&dyn Message> = statements.iter().map(|statement| &**statement).collect();
-    write(&base, &Keyed::empty(), &held).expect("written")
+    write(&base, &held).expect("written")
 }
 
 /// The matcher's reading of a registration over the test app's formatters.
@@ -238,15 +235,11 @@ fn the_matcher_emits_the_wallets_display() {
             let registration = opened(&blob);
             assert_eq!(registration.priority().items(), env.priority());
             let matcher = case.emitted(
-                |request| {
-                    registration
-                        .context(request)
-                        .expect("the matcher's context")
-                },
+                registration.context(),
                 notice,
                 &env,
             );
-            let wallet = case.emitted(|_| wallet_context.clone(), notice, &env);
+            let wallet = case.emitted(&wallet_context, notice, &env);
             assert_eq!(matcher.emission, wallet.emission, "{}", case.parameters);
             let emission = matcher.emission.expect("every choice emits");
             assert_eq!(emitted_ids(&emission), matcher.ids);
@@ -287,11 +280,7 @@ fn a_choice_that_does_not_emit_fails_the_emission() {
     let blob = registration(without_none, Bidi::None, &optional, &env);
     let registration = opened(&blob);
     let emitting = optional.emitted(
-        |request| {
-            registration
-                .context(request)
-                .expect("the matcher's context")
-        },
+        registration.context(),
         notice,
         &env,
     );

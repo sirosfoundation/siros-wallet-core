@@ -380,6 +380,12 @@ mod verify {
             Ok(Self { relied, refusals })
         }
 
+        /// The number of pairs of a JWT and a credential it verifies for.
+        #[must_use]
+        pub const fn relied(&self) -> usize {
+            self.relied.len()
+        }
+
         /// Each JWT for each credential it fails for, with the step.
         #[must_use]
         pub fn refusals(&self) -> &[AdhocRefusal] {

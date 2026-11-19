@@ -66,7 +66,7 @@ pub struct Parsed<'c> {
     registry: Rc<Registry<HaipHost>>,
     held: &'c [Held],
     env: Env,
-    context: Rc<Context<'static>>,
+    context: &'static Context<'static>,
 }
 
 impl Parsed<'_> {
@@ -85,7 +85,7 @@ impl Parsed<'_> {
             .clone();
         let registry = Rc::clone(&self.registry);
         let env = self.env.clone();
-        let context = Rc::clone(&self.context);
+        let context = self.context;
         read_query(self.request, self.query, move |query, reading| {
             let client = ClientMetadata::parse(reading.request().client_metadata())
                 .expect("accepted metadata");
@@ -95,7 +95,7 @@ impl Parsed<'_> {
                 .map_err(|refusals| format!("{refusals:?}"))
                 .expect("an accepted query parses");
             let credential = held.credential().expect("a credential");
-            read(&*parsed, &credential, &env, &context, client)
+            read(&*parsed, &credential, &env, context, client)
         })
         .expect("the core reads the query")
     }
@@ -262,14 +262,8 @@ pub fn check(dressed: &Dressed, spec: &Spec, tally: &mut Tally) {
         .collect();
     let wallet = Wallet::new(credentials).expect("a wallet");
     let env = &dressed.env;
-    let context = Rc::new(crate::common::wallet_app(
-        &wallet,
-        &request,
-        env,
-        dressed.amounts,
-        &HaipHost::default(),
-    ));
-    let renders = renders(&request, &wallet, env, &context);
+    let context = crate::common::own_modules(env, dressed.amounts);
+    let renders = renders(&request, &wallet, env, context);
     // The PaSO renderer on every entry for every credential whose metadata lists its type, or
     // that brings its own metadata.
     for rendering in &renders {
@@ -290,7 +284,7 @@ pub fn check(dressed: &Dressed, spec: &Spec, tally: &mut Tally) {
                 &document,
                 &rendering.outcome,
                 env,
-                &context,
+                context,
                 spec,
                 tally,
             );
@@ -317,7 +311,7 @@ pub fn check(dressed: &Dressed, spec: &Spec, tally: &mut Tally) {
                 registry: Rc::clone(&registry),
                 held: &dressed.credentials,
                 env: env.clone(),
-                context: Rc::clone(&context),
+                context,
             })
         })
         .collect();
@@ -326,7 +320,7 @@ pub fn check(dressed: &Dressed, spec: &Spec, tally: &mut Tally) {
         registry: &registry,
         wallet: &wallet,
         env,
-        context: &context,
+        context,
         statics: &dressed.statics,
         held: &dressed.credentials,
         unusable: &dressed.unusable,
@@ -334,9 +328,9 @@ pub fn check(dressed: &Dressed, spec: &Spec, tally: &mut Tally) {
         spec,
         renders: &renders,
     };
-    let matched = Match::run(&accepted, &wallet, env, &context).expect("no fault");
+    let matched = Match::run(&accepted, &wallet, env, context).expect("no fault");
     bindings(&case, &matched, tally);
-    let views = Views::of(&matched, env, &context).expect("no fault");
+    let views = Views::of(&matched, env, context).expect("no fault");
     boxes(&case, &accepted, &matched, &views, tally);
     display::check(&case, &matched, &views, tally);
 }

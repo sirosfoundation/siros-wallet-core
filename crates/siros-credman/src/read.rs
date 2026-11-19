@@ -445,7 +445,7 @@ impl<'r> Registration<'r> {
     /// The matcher's context: the wording's catalog, which every request's texts resolve
     /// through.
     #[must_use]
-    pub const fn base(&self) -> &Context<'r> {
+    pub const fn context(&self) -> &Context<'r> {
         &self.context
     }
 }

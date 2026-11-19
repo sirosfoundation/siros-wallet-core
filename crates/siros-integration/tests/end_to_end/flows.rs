@@ -26,7 +26,6 @@ use siros_openid4vp::recourse::{DcApiErrors, ErrorTarget, Reply};
 use siros_openid4vp::request::Request;
 use siros_openid4vp::resolve::{Built, Delivery, Outcome, Prepared, Route};
 use siros_openid4vp::routing::{ChannelKind, ModeName};
-use siros_openid4vp::rows::Env;
 use siros_openid4vp::uri::{Fetch, FetchAnswer, RequestObjectFetch, ResponseUriAnswer};
 use siros_openid4vp::wallet::Wallet;
 use siros_syntax::AllOf;
@@ -189,20 +188,20 @@ fn built<T>(
         registry,
         published,
         host,
-        |wallet, request, env| crate::common::wallet_app(wallet, request, env, AMOUNTS, host),
+        own(),
         read,
     )
 }
 
-/// What `read` takes from phase 2's outcome of phase 1's first selection in the context `app`
-/// gives, phase 2's fetches answered from `published`.
+/// What `read` takes from phase 2's outcome of phase 1's first selection in `context`, phase 2's
+/// fetches answered from `published`.
 pub(super) fn built_by<H: CoreHost + Build, T>(
     authenticated: &Authenticated<'_>,
     held: &[Held],
     registry: &Registry<H>,
     published: &Published,
     host: &H,
-    app: impl FnOnce(&Wallet<'_>, &Request<'_>, &Env) -> Context<'static>,
+    context: &Context<'_>,
     read: impl FnOnce(&Built<'_>) -> T,
 ) -> Result<T, Outcome> {
     let env = english();
@@ -213,10 +212,9 @@ pub(super) fn built_by<H: CoreHost + Build, T>(
     )
     .expect("a wallet");
     let request = Request::parse(authenticated.envelope()).expect("the request");
-    let context = app(&wallet, &request, &env);
-    let ids = first_selection(&request, &wallet, registry, &env, &context).expect("a selection");
+    let ids = first_selection(&request, &wallet, registry, &env, context).expect("a selection");
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    Prepared::prepare(authenticated, &ids, &wallet, registry, &env, &context, host)
+    Prepared::prepare(authenticated, &ids, &wallet, registry, &env, context, host)
         .and_then(|prepared| prepared.respond(|resource| published.answer(resource), host))
         .map(|built| read(&built))
 }
@@ -387,8 +385,8 @@ fn a_credential_with_a_refused_metadata_text_is_excluded_and_its_peer_answers() 
     let wallet = Wallet::new(vec![held.credential().expect("a credential")]).expect("a wallet");
     let accepted = Accepted::new(&request, &registry).expect("the request keeps every rule");
     let env = english();
-    let context = crate::common::wallet_app(&wallet, &request, &env, AMOUNTS, &host);
-    let matched = Match::run(&accepted, &wallet, &env, &context).expect("no fault");
+    let context = own();
+    let matched = Match::run(&accepted, &wallet, &env, context).expect("no fault");
     assert_eq!(matched.excluded()[0].by, ExcludedBy::Display);
     assert_eq!(matched.unmet(), UnmetCode::AccessDenied);
 }

@@ -1,16 +1,14 @@
 //! The matcher shares the wallet's code path (spec section 5): the wallet writes its registration
-//! with siros-credman's writer, the matcher reads it back, builds its context from it and converts
-//! the ad-hoc metadata JWT (PaSO Proof Metadata §5) an entry carries for a type the registration
-//! lacks. The two conversions are one source text, and every entry the matcher shows and emits
-//! equals the wallet's. A claim label with no visible character refuses its entry before
-//! Credential Manager reads it.
+//! with siros-credman's writer, and the matcher reads it back and renders the ad-hoc metadata JWT
+//! (PaSO Proof Metadata §5) an entry carries through the registration's wording. Every entry the
+//! matcher shows and emits equals the wallet's. A claim label with no visible character refuses
+//! its entry before Credential Manager reads it.
 
 use serde_json::{Value, json};
 use siros_credman::register::write;
 use siros_credman::{Base, Emission, Emitted, Registration, Shown, emit};
 use siros_i18n::{Bidi, Context, LocaleTag, Message, ReadAt};
 use siros_openid4vp::consent::ConsentEntry;
-use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::matching::{
     Accepted, Consent, Display, Match, Views, display, offer, statements,
 };
@@ -18,15 +16,14 @@ use siros_openid4vp::request::Request;
 use siros_openid4vp::rows::{Choice, Env};
 use siros_openid4vp::wallet::Wallet;
 use siros_paso::PasoProfile;
-use siros_paso::adhoc::{Carried, Verified};
 use siros_paso::labels::LabelViolation;
 use siros_paso::outcome::{Outcome, Unsupported};
-use siros_syntax::{AllOf, Keyed};
+use siros_syntax::AllOf;
 use siros_testkit::fixtures::{Held, ORIGIN, parameters};
 use siros_testkit::render::{self, Language};
 use siros_testkit::verifier::{self, ISSUER, secret_key};
 
-use crate::common::{HaipHost, loaded, placement, registry};
+use crate::common::{placement, registry};
 use crate::{NOW, PAY, annex, english, member, payment_metadata};
 
 /// The request matched in `context`, its views and display handed to `then`.
@@ -48,8 +45,7 @@ pub fn shown<T>(
 }
 
 /// The registration the test app writes for its matcher in `language`, for `env`'s priority
-/// list: its sources in load order, holding the texts of the statements of `wallet`'s cards, and
-/// no transaction type.
+/// list: its sources in load order, holding the texts of the statements of `wallet`'s cards.
 pub fn registration(language: Language, env: &Env, wallet: &Wallet<'_>) -> Vec<u8> {
     let sources = language.sources().map(str::to_owned).to_vec();
     let base = Base::load(
@@ -65,7 +61,7 @@ pub fn registration(language: Language, env: &Env, wallet: &Wallet<'_>) -> Vec<u
     let statements = statements(wallet, &[&sd_jwt, &mdoc], env, base.context().schemas())
         .expect("the cards' statements");
     let held: Vec<&dyn Message> = statements.iter().map(|statement| &**statement).collect();
-    let blob = write(&base, &Keyed::empty(), &held).expect("the registration");
+    let blob = write(&base, &held).expect("the registration");
     let registration = opened(&blob);
     assert_eq!(registration.priority(), base.priority());
     blob
@@ -176,29 +172,12 @@ fn the_matcher_reads_the_wallets_registration_and_shows_an_ad_hoc_entry_as_the_w
     let wallet = Wallet::new(vec![credential.clone()]).expect("a wallet");
     let env = english();
     let own = Language::English.shared().expect("the test app's context");
-
-    // The wallet verifies the JWT (Proof Metadata §5.3) before it converts it.
-    let host = HaipHost::at(Timestamp(NOW));
-    let verified = Verified::of(&request, &[&credential], &host).expect("verified");
-    assert!(verified.refusals().is_empty(), "{:?}", verified.refusals());
-    let converted = siros_paso::view::verified(&verified, own, env.priority()).expect("converted");
-    assert_eq!(converted.len(), 1, "the JWT's source");
-    let wallet_context = loaded(Context::over(own), converted.clone());
-
-    // The matcher reads the JWT unverified and converts it in the registration's context.
     let blob = registration(Language::English, &env, &wallet);
     let registration = opened(&blob);
-    let matcher_context = registration
-        .context(&request)
-        .expect("the matcher's context");
-    let read = Carried::read(&request).expect("a DC API request");
-    let carried =
-        siros_paso::view::carried(&read, &matcher_context, env.priority()).expect("converted");
-    assert_eq!(carried, converted, "one conversion for both");
 
-    let matcher = seen(&request, &wallet, &env, &matcher_context);
+    let matcher = seen(&request, &wallet, &env, registration.context());
     assert_eq!(payments(&matcher.1), 1, "the matcher offers the entry");
-    assert_eq!(matcher, seen(&request, &wallet, &env, &wallet_context));
+    assert_eq!(matcher, seen(&request, &wallet, &env, own));
 }
 
 /// The ad-hoc metadata JWT of the request's first entry names `payee.id` `" "`, which shows no
@@ -227,12 +206,7 @@ fn a_label_with_no_visible_character_refuses_its_entry_and_the_display_emits() {
     let env = english();
     let blob = registration(Language::English, &env, &wallet);
     let registration = opened(&blob);
-    let base = registration
-        .context(&request)
-        .expect("the matcher's context");
-    let read = Carried::read(&request).expect("a DC API request");
-    let carried = siros_paso::view::carried(&read, &base, env.priority()).expect("converted");
-    let context = loaded(Context::over(&base), carried);
+    let context = registration.context();
 
     let blank = request.entries().first().expect("the first entry");
     let refused = PasoProfile::default()
@@ -242,7 +216,7 @@ fn a_label_with_no_visible_character_refuses_its_entry_and_the_display_emits() {
             &credential,
             placement(&credential.format),
             &env,
-            &context,
+            context,
         )
         .expect("no fault");
     assert!(
@@ -255,6 +229,6 @@ fn a_label_with_no_visible_character_refuses_its_entry_and_the_display_emits() {
         ),
         "{refused:?}"
     );
-    let (_, emission) = seen(&request, &wallet, &env, &context);
+    let (_, emission) = seen(&request, &wallet, &env, context);
     assert_eq!(payments(&emission), 1, "the second entry emits");
 }

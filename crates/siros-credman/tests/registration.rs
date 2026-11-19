@@ -145,7 +145,7 @@ fn the_reader_gives_back_what_the_writer_writes() {
     );
     let registration = Registration::open(&blob, functions()).expect("opened");
     assert_eq!(registration.priority(), base.priority());
-    let context = registration.base();
+    let context = registration.context();
     assert_eq!(resolved(context, "first.label"), Ok("first".to_owned()));
     assert_eq!(
         resolved(context, "third.label"),
@@ -445,7 +445,7 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
         "each byte once"
     );
 
-    let context = registration.base();
+    let context = registration.context();
     assert_eq!(
         context
             .resolve(&siros_openid4vp::rows::WalletText::None)

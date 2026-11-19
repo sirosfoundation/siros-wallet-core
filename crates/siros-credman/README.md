@@ -54,7 +54,7 @@ assert_eq!(registration.priority(), base.priority());
 
 The wallet gives `write` the statements of `siros_openid4vp::matching::statements` over its
 credentials and its formats (feature `register` of siros-openid4vp and of each format). For a
-request, the matcher passes `registration.base()` to `Match::run` and `Views::of`, with an `Env`
+request, the matcher passes `registration.context()` to `Match::run` and `Views::of`, with an `Env`
 of the registration's priority tags, and hands the display and the same context to [`emit`]. A
 transaction type's labels come from its metadata, which siros-paso renders through this context.
 A text resolves alike from the registration and from the wallet's own context.

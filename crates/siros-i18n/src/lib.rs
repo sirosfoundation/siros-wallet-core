@@ -2,8 +2,8 @@
 //! siros-explain error, and every statement that derives `Message`. A [`Context`] holds the
 //! wallet's wording in one locale: modules of Unicode MessageFormat 2 messages, each a W3C message
 //! resource whose sections prefix its ids or configure its formatters. [`Context::resolve`]
-//! resolves a message into a [`Text`], its spans styled by the wording's markup (`{#strong}`,
-//! `{#emphasis}`, `{#underline}`).
+//! resolves a message into a [`Text`]; with the feature `styled`, the wording's markup
+//! (`{#strong}`, `{#emphasis}`, `{#underline}`) styles its spans.
 //!
 //! Every function beyond `:string`, which writes a value's `Display`, comes from a [`Formatter`]
 //! the context's [`Builder`] is given: it reads the sections of the modules it claims, defines
@@ -21,9 +21,6 @@
 //! `rtl`, `auto`, `inherit`) sets a placeholder's direction and isolates it, a call drops
 //! `u:id`, and the load refuses every other `u:` option as a Bad Option. Markup takes `u:id`
 //! alone.
-//!
-//! [`escape`] writes a text as a resource value that resolves to it: a converter writes each
-//! issuer text through it.
 //!
 //! ```
 //! use siros_i18n::{Context, Message};
@@ -51,16 +48,14 @@
 //!
 //! `Context::compile` (feature `write`) writes a context's wording as a catalog, which
 //! [`Context::open`] reads in place through a [`ReadAt`], each part when a resolution needs it. A
-//! base catalog holds a context its modules loaded: its locale, its bidi strategy, each
-//! formatter's state, its schemas, its formats and its messages. A layer holds the messages of a
-//! context over a base ([`Context::over`]); [`Context::layering`] opens it over the context the
-//! base catalog opened to. Each catalog holds the text of every message that names no argument,
-//! and of each message given to `compile` that the context's own modules word, under the message's
-//! id and arguments, so a resolution of that message reads the text. Every other resolution reads
-//! the message's compiled form and the formats it calls. A context resolves alike from its modules
-//! and from its catalog. A context that opened a catalog or lies over another loads messages
-//! alone ([`LoadError::Configured`] for a section that configures it). Equal contexts and messages
-//! compile to equal bytes.
+//! catalog holds a context its modules loaded: its locale, its bidi strategy, each formatter's
+//! state, its schemas, its formats and its messages. It holds the text of every message that
+//! names no argument, and of each message given to `compile` that the context's modules word,
+//! under the message's id and arguments, so a resolution of that message reads the text. Every
+//! other resolution reads the message's compiled form and the formats it calls. A context
+//! resolves alike from its modules and from its catalog. A context that opened a catalog loads
+//! messages alone (feature `load`; [`LoadError::Configured`] for a section that configures it).
+//! Equal contexts and messages compile to equal bytes.
 //!
 //! The layout takes from three formats. gettext's `.mo` files: sorted tables of fixed-size records,
 //! each the offset and length of a key and of its value, searched by bisection where they lie, so
@@ -93,25 +88,22 @@
 //! | defaults | the schema's name's offset and length, the number of the format that is its default | ascending by name |
 //!
 //! Keys order by their bytes. The head, a message's value, a format and a held text are in
-//! `siros_syntax::code`'s encoding. A base catalog's head is the byte `0`, the locale (an option
-//! of a tag), the bidi strategy (`0` the default, `1` none), each formatter's state (a list, each
-//! the sections it read and its state's bytes) and the schemas (`Schemas::encode`). A layer's head
-//! is the byte `1`, its base's locale, its base's count of formatters and of formats; its formats,
-//! names and defaults tables hold no record. A message's value is its head, whether texts of it
+//! `siros_syntax::code`'s encoding. The head is the locale (an option of a tag), the bidi
+//! strategy (`0` the default, `1` none), each formatter's state (a list, each the sections it
+//! read and its state's bytes) and the schemas (`Schemas::encode`). A message's value is its head, whether texts of it
 //! are held and the keys of the arguments it names, then its body, the compiled message. A held
 //! text's key is the message's id, then per argument key a tag: `0` for an argument the message
 //! lacks, `1` before its text, `2` before the schema and the text of a value a schema read.
 //!
 //! ## Reading
 //!
-//! [`Window::new`] refuses a window past its source (`Window`). [`Context::open`] and
-//! [`Layering::layer`] refuse a catalog at the first rule it breaks, in this order; the
-//! [`CatalogError`] variant names the rule. `Header` for fewer than 60 bytes; `Magic`; `Version` for another than 1; `Span` for a head past
-//! the catalog; `Table` for a table whose records end past it; `Kind` for a layer where a base
-//! catalog stands, or a base catalog where a layer does; `Undecoded` for a head that breaks its
-//! encoding; `Locale` for a locale that is no tag; `Formatters` for another count of formatters
-//! than the opener gives; `Section` for a state from a section its formatter does not read; and
-//! `Layer` for a layer compiled over another base. A lookup then refuses a key a bisection reads
+//! [`Window::new`] refuses a window past its source (`Window`). [`Context::open`] refuses a
+//! catalog at the first rule it breaks, in this order; the [`CatalogError`] variant names the
+//! rule. `Header` for fewer than 60 bytes; `Magic`; `Version` for another than 1; `Span` for a
+//! head past the catalog; `Table` for a table whose records end past it; `Undecoded` for a head
+//! that breaks its encoding; `Locale` for a locale that is no tag; `Formatters` for another count
+//! of formatters than the opener gives; and `Section` for a state from a section its formatter
+//! does not read. A lookup then refuses a key a bisection reads
 //! outside the keys it read on either side (`Order`), bytes past the catalog (`Span`), a number
 //! past the formats (`Number`) and a part that breaks its encoding (`Undecoded`). Every offset and
 //! length is checked before it is read.
@@ -119,13 +111,17 @@
 //! # Features
 //!
 //! - `derive` (default): `#[derive(Message)]`.
-//! - `write`: `Context::compile`, and `Load`, the loading half of a formatter: the wallet's side
-//!   of a catalog. A matcher build leaves it out.
-//! - `check`: `Context::check`, over one row per derived error and statement of every crate the
-//!   binary links, and over the variable names, identifiers, variant keys and literals of every
-//!   wording, which it refuses outside Unicode NFC. Test builds turn it on; a build without it
-//!   holds no row and links no normalizer. A context compares names, identifiers and keys code
-//!   point by code point.
+//! - `load`: MessageFormat 2 sources: `Context::module`, its resource reader, the MF2 parser and
+//!   the compiler. A matcher build leaves it out and opens catalogs alone.
+//! - `write` (with `load`): `Context::compile`, `Builder::formatter` and `Load`, the loading half
+//!   of a formatter: the wallet's side of a catalog. A matcher build leaves it out.
+//! - `styled`: `Style`, `Styles`, `Span` and `Text::spans`; markup styles a text's spans. Without
+//!   it a [`Text`] is its characters and markup styles nothing. A matcher build leaves it out.
+//! - `check` (with `load`): `Context::check`, over one row per derived error and statement of
+//!   every crate the binary links, and over the variable names, identifiers, variant keys and
+//!   literals of every wording, which it refuses outside Unicode NFC. Test builds turn it on; a
+//!   build without it holds no row and links no normalizer. A context compares names,
+//!   identifiers and keys code point by code point.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs, unused_must_use, unused_results)]

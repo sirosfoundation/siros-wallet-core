@@ -19,7 +19,20 @@
 )]
 //!
 //! A credential's registration holds its PaSO document under [`document::DOCUMENT`]: the
-//! signed credential metadata the wallet verified at issuance.
+//! signed credential metadata the wallet verified at issuance. The renderer reads each label from
+//! the metadata, registered or ad-hoc, and words each value through the context's statements
+//! ([`render`]). The wallet renders through its own context and the matcher through its
+//! registration's catalog, by one code path.
+//!
+//! # Features
+//!
+//! - `resolve` (default): phase 2's revalidation, its findings and the SCA response members.
+//! - `styled` (default): a `mini_markdown` label's emphasis, strong and underline spans, as
+//!   siros-i18n's `styled` texts carry them. Without it a label shows its text with its markup
+//!   left out, as Credential Manager draws plain fields (View §3 lets mini_markdown render as
+//!   plain text). A matcher build leaves it out.
+//! - `sealed-signals`: Risk Signals §7.6's `COSE_Encrypt` sealing of an mdoc's signals.
+//! - `test-util`: the host module doubles for the tests of crates that register siros-paso.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs, unused_must_use, unused_results)]

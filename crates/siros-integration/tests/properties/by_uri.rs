@@ -19,7 +19,7 @@ use siros_testkit::TestTrust;
 use siros_testkit::fixtures::{self, REQUEST_OBJECT_HEADER, first_selection};
 use siros_testkit::jose::{VERIFIER_SECRET, Zip, compact_jws, encrypt_to};
 
-use crate::common::{HaipHost, own_modules, registry, registry_with, wallet_app};
+use crate::common::{HaipHost, own_modules, registry, registry_with};
 use crate::generate::{Dressed, ENC_KEY};
 use crate::tally::Tally;
 
@@ -117,15 +117,14 @@ pub fn check(dressed: &Dressed, k: usize, tally: &mut Tally) {
             .collect(),
     )
     .expect("a wallet");
-    // The wallet verifies each ad-hoc metadata JWT before it converts it and relies on it.
+    // The wallet verifies each ad-hoc metadata JWT before it relies on it.
     let held: Vec<_> = wallet.credentials().iter().collect();
     let verified = Verified::of(&request, &held, &host).expect("the PaSO documents read");
-    tally.add_many("URI ad-hoc JWTs verified", verified.jwts().count());
+    tally.add_many("URI ad-hoc JWTs verified", verified.relied());
     tally.add_many("URI ad-hoc JWTs refused", verified.refusals().len());
     let verifying =
         registry_with(PasoProfile::default().with_verified(&verified)).expect("the registry");
-    let context = wallet_app(&wallet, &request, &dressed.env, dressed.amounts, &host);
-    let Ok(ids) = first_selection(&request, &wallet, &verifying, &dressed.env, &context) else {
+    let Ok(ids) = first_selection(&request, &wallet, &verifying, &dressed.env, own) else {
         tally.add("URI requests refused or unmet");
         return;
     };
@@ -136,7 +135,7 @@ pub fn check(dressed: &Dressed, k: usize, tally: &mut Tally) {
         &wallet,
         &verifying,
         &dressed.env,
-        &context,
+        own,
         &host,
     ) {
         Ok(prepared) => {
@@ -158,8 +157,7 @@ pub fn check(dressed: &Dressed, k: usize, tally: &mut Tally) {
     // The same selection as the DC API request derived it: records of another request.
     let dc_api = dressed.received();
     let dc_api = fixtures::request_of(&dc_api).expect("the DC API request");
-    let dc_api_context = wallet_app(&wallet, &dc_api, &dressed.env, dressed.amounts, &host);
-    let Ok(foreign) = first_selection(&dc_api, &wallet, &registry, &dressed.env, &dc_api_context)
+    let Ok(foreign) = first_selection(&dc_api, &wallet, &registry, &dressed.env, own)
     else {
         return;
     };
@@ -174,7 +172,7 @@ pub fn check(dressed: &Dressed, k: usize, tally: &mut Tally) {
         &wallet,
         &verifying,
         &dressed.env,
-        &context,
+        own,
         &host,
     ) {
         Err(Outcome::Fallback(findings)) => {

@@ -43,6 +43,13 @@
 //! Ts12Profile::new(AllOf::one(IBAN)).register(&mut builder);
 //! assert!(builder.build().is_ok());
 //! ```
+//!
+//! # Features
+//!
+//! - `resolve` (default): phase 2: the https logo's revalidation, the authentication need and the
+//!   Key Binding JWT's claims.
+//! - `styled` (default): siros-paso's `styled`, a `mini_markdown` label's emphasis, strong and
+//!   underline spans. A matcher build leaves it out.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs, unused_must_use, unused_results)]
