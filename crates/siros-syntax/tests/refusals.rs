@@ -188,17 +188,12 @@ fn line(field: &str, slot: u16, nodes: &[Vec<u8>]) -> Vec<u8> {
     })
 }
 
-/// The table `t` of the text `k 1`, under `number`, its entries `entries`.
-fn table(number: u16, entries: &[[u32; 3]]) -> Vec<u8> {
+/// The table of the lines `text`, under `number`, its keys counted when `counted`.
+fn table(number: u16, text: &str, counted: bool) -> Vec<u8> {
     bytes(|out| {
         out.u16(number);
-        out.str("k 1");
-        out.list(entries, |out, [key, space, end]| {
-            out.u32(*key);
-            out.u32(*space);
-            out.u32(*end);
-        });
-        out.bool(false);
+        out.str(text);
+        out.bool(counted);
     })
 }
 
@@ -268,7 +263,7 @@ fn each_shape_refuses_its_encoding() {
         .into_iter()
         .chain(std::iter::repeat_n(negate(), 64))
         .collect();
-    let schemas: [(&str, Vec<u8>, Option<Undecoded>); 21] = [
+    let schemas: [(&str, Vec<u8>, Option<Undecoded>); 23] = [
         ("honest", schema(&|_| {}), None),
         (
             "a name that is no name",
@@ -347,13 +342,29 @@ fn each_shape_refuses_its_encoding() {
         ),
         (
             "a table no expression reads",
-            schema(&|e| e.tables = list(&[table(0, &[[0, 1, 3]])])),
+            schema(&|e| e.tables = list(&[table(0, "k 1", false)])),
             Some(Value),
         ),
         (
-            "entries that do not tile the table's text",
+            "a table line without a text",
             schema(&|e| {
-                e.tables = list(&[table(0, &[[0, 1, 2]])]);
+                e.tables = list(&[table(0, "k 1\nj", false)]);
+                e.lets = lets(&[line("m", 1, &[field(0), lookup(0)])]);
+            }),
+            Some(Value),
+        ),
+        (
+            "table keys that do not ascend",
+            schema(&|e| {
+                e.tables = list(&[table(0, "k 1\nj 2", false)]);
+                e.lets = lets(&[line("m", 1, &[field(0), lookup(0)])]);
+            }),
+            Some(Order),
+        ),
+        (
+            "counted keys that do not count up by one",
+            schema(&|e| {
+                e.tables = list(&[table(0, "1 a\n3 b", true)]);
                 e.lets = lets(&[line("m", 1, &[field(0), lookup(0)])]);
             }),
             Some(Value),
@@ -361,7 +372,7 @@ fn each_shape_refuses_its_encoding() {
         (
             "tables whose numbers do not ascend",
             schema(&|e| {
-                e.tables = list(&[table(1, &[[0, 1, 3]]), table(0, &[[0, 1, 3]])]);
+                e.tables = list(&[table(1, "k 1", false), table(0, "k 1", false)]);
                 let read = [field(0), lookup(0), field(0), lookup(1), binary(1)];
                 e.lets = lets(&[line("m", 1, &read)]);
             }),

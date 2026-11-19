@@ -105,93 +105,73 @@ impl Table {
 }
 
 impl Table {
-    /// Writes the table: its text, its entries in order, and its first key.
+    /// Writes the table: its lines in its entries' order, and whether their keys count up by
+    /// one.
     #[cfg(feature = "write")]
     fn encode(&self, out: &mut Writer) {
-        out.str(&self.text);
-        out.list(&self.entries, |out, entry| {
-            out.u32(entry.key);
-            out.u32(entry.space);
-            out.u32(entry.end);
-        });
-        out.option(self.first.as_ref(), |out, first| out.i64(*first));
+        let lines: Vec<&str> = self
+            .entries
+            .iter()
+            .map(|entry| Self::part(&self.text, entry.key, entry.end))
+            .collect();
+        out.str(&lines.join("\n"));
+        out.bool(self.first.is_some());
     }
 
-    /// Reads a table [`Table::encode`] wrote.
+    /// Reads a table [`Table::encode`] wrote: its entries are its lines, in their order.
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Value`] for an entry outside the text or one whose key and text do not stand
-    /// apart by a space, [`Undecoded::Order`] for entries out of their order: keys that count up
-    /// by one from the first, else keys ascending as texts.
+    /// [`Undecoded::Value`] for a line without a key and a text and for counted keys that do
+    /// not count up by one from an integer, [`Undecoded::Order`] for other keys that do not
+    /// ascend as texts.
     fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
         let text: String = input.str()?.to_owned();
-        let entries = input.list(|input| {
-            Ok(Entry {
-                key: input.u32()?,
-                space: input.u32()?,
-                end: input.u32()?,
-            })
-        })?;
-        let first = input.option(Reader::i64)?;
-        let size = u32::try_from(text.len()).map_err(|_| Undecoded::Value)?;
-        Self::tiled(&text, &entries, size)?;
-        let mut last: Option<&str> = None;
-        for (at, entry) in entries.iter().enumerate() {
-            let apart = entry.key < entry.space
-                && entry.space < entry.end
-                && entry.end <= size
-                && Self::part(&text, entry.space, entry.space + 1) == " ";
-            let key = Self::part(&text, entry.key, entry.space);
-            if !apart || key.is_empty() || Self::part(&text, entry.space + 1, entry.end).is_empty()
-            {
-                return Err(Undecoded::Value);
-            }
-            let ordered = match first {
-                Some(first) => i64::try_from(at)
-                    .ok()
-                    .and_then(|at| first.checked_add(at))
-                    .is_some_and(|counted| Digits::of(counted).as_str() == key),
-                None => last.is_none_or(|last| last < key),
-            };
-            if !ordered {
+        let counted = input.bool()?;
+        let lines = text.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let mut entries = Vec::with_capacity(lines);
+        let mut first = None;
+        let mut last: &[u8] = &[];
+        let mut start = 0;
+        for line in text.as_bytes().split(|byte| *byte == b'\n') {
+            let space = line
+                .iter()
+                .position(|byte| *byte == b' ')
+                .filter(|space| *space > 0 && space + 1 < line.len())
+                .ok_or(Undecoded::Value)?;
+            let (key, _) = line.split_at_checked(space).ok_or(Undecoded::Value)?;
+            if counted {
+                let first = match first {
+                    Some(first) => first,
+                    None => *first.insert(
+                        std::str::from_utf8(key)
+                            .ok()
+                            .and_then(|key| key.parse::<i64>().ok())
+                            .ok_or(Undecoded::Value)?,
+                    ),
+                };
+                let at = i64::try_from(entries.len()).map_err(|_| Undecoded::Value)?;
+                let counting = first.checked_add(at).ok_or(Undecoded::Value)?;
+                if Digits::of(counting).as_str().as_bytes() != key {
+                    return Err(Undecoded::Value);
+                }
+            } else if !entries.is_empty() && last >= key {
                 return Err(Undecoded::Order);
             }
-            last = Some(key);
+            last = key;
+            let at = |offset: usize| u32::try_from(offset).map_err(|_| Undecoded::Value);
+            entries.push(Entry {
+                key: at(start)?,
+                space: at(start + space)?,
+                end: at(start + line.len())?,
+            });
+            start += line.len() + 1;
         }
         Ok(Self {
             text,
             entries,
             first,
         })
-    }
-
-    /// Refuses entries that do not tile `text`, of `size` bytes, line by line as [`Table::of`]
-    /// reads it: by where their keys start, the first at 0, each after the line before, the
-    /// last ending the text, a key without a space and no part across a line.
-    ///
-    /// # Errors
-    ///
-    /// [`Undecoded::Value`] for no entry and for entries that do not tile the text.
-    fn tiled(text: &str, entries: &[Entry], size: u32) -> Result<(), Undecoded> {
-        let mut starts: Vec<(u32, u32, u32)> = entries
-            .iter()
-            .map(|entry| (entry.key, entry.space, entry.end))
-            .collect();
-        starts.sort_unstable();
-        let mut next = 0;
-        for (key, space, end) in &starts {
-            let line = Self::part(text, *key, *end);
-            let held = Self::part(text, *key, *space);
-            if *key != next || held.contains(' ') || line.contains('\n') {
-                return Err(Undecoded::Value);
-            }
-            next = end.checked_add(1).ok_or(Undecoded::Value)?;
-        }
-        if starts.is_empty() || size.checked_add(1) != Some(next) {
-            return Err(Undecoded::Value);
-        }
-        Ok(())
     }
 
     /// The one key that writes `key`'s text in either case of its ASCII letters; `None` for no
