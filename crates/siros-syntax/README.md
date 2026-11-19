@@ -29,20 +29,25 @@ a value of a type whose rule a `const fn` holds when the crate builds.
 
 ## Compiled schemas
 
-`Schema::encode` (feature `write`) writes a schema and the tables it reads as bytes, and
-[`Schema::decode`] reads them back without the source parser: a wallet compiles its schemas once,
-and its matcher reads each one it uses from the registration. `Rules` and `Conditions` hold the
-tables they read, and encode and decode alike. Each decoder refuses a shape the parser never
-gives, naming the rule (`code::Undecoded`): a slot or a table past its count, a field given
-twice, a let before the fields it reads, an expression that is no tree or nests past 64 levels.
-The [`code`] module gives the encoding: LEB128 varints, length-prefixed texts and lists, and
-option and tag bytes.
+`Schema::encode` (feature `write`) writes a schema as bytes, its name apart and its tables named
+by number, and [`Schema::decode`] reads them back without the source parser, over the
+[`Lookups`] that hold its tables: a wallet compiles its schemas once, and its matcher reads each
+one it uses from the registration. A table is an [`Index`], which a reader holds in memory and
+which finds an entry by bisection or by its counted key, and its texts, which [`Lookups`] reads
+where they lie, an entry's text at a time; [`Tables`] holds both in memory.
+[`Schema::detached`] copies a schema and the tables it reads into memory. `Rules` name the
+tables they read by number, and `Conditions` hold theirs; both encode and decode alike. Each
+decoder refuses a shape the parser never gives, naming the rule (`code::Undecoded`): a table
+number past those the lookups hold (`Number`), a slot past its count, a field given twice, a let
+before the fields it reads, an expression that is no tree or nests past 64 levels, an index whose
+keys do not ascend. The [`code`] module gives the encoding: LEB128 varints, length-prefixed texts
+and lists, and option and tag bytes.
 
 ## Features
 
 | Feature | Default | Enables |
 |---|---|---|
-| `write` | off | The `encode` methods of `Schema`, `Rules` and `Conditions`: the wallet's side |
+| `write` | off | The `encode` methods of `Schema`, `Index`, `Rules` and `Conditions`: the wallet's side |
 
 ## Sources
 
@@ -118,8 +123,9 @@ number's count of fraction digits, and `key(table, text)` is the one key of the 
 [`Schemas::conditions`] `name: expression` lines: siros-i18n's formats and plural rules are such
 lines. A `let` line that names a field the schema reads replaces it; such lines stand in one
 block, and the schema's own `let` fields are computed again after it, then its checks apply.
-[`Rules::checked`] adds `check` lines, and [`Rules::derive`] computes the fields, a failed check
-giving [`Refused`] with the slots of the given fields the check reads through the rules.
+[`Rules::checked`] adds `check` lines, and [`Rules::derive`] computes the fields over the
+[`Lookups`] that hold the tables they read, a failed check giving [`Refused`] with the slots of
+the given fields the check reads through the rules.
 [`Rules::constant`] refuses a check that reads no given field and refuses every value.
 
 ## The ISO schemas

@@ -933,15 +933,6 @@ impl Loaded {
                 .all(|slot| self.reads(slot) || given(slot))
     }
 
-    /// The numbers of the tables its expressions read.
-    fn table_numbers(&self) -> Vec<u16> {
-        let mut read = Vec::new();
-        for line in self.lets.iter().chain(&self.checks) {
-            line.expr.tables(&mut |table| read.push(table));
-        }
-        read
-    }
-
     /// Whether a pattern reads the field in `slot`.
     fn reads(&self, slot: u16) -> bool {
         self.patterns
@@ -1181,36 +1172,6 @@ impl<'s, L: Lookups> Schema<'s, L> {
         Ok(self.try_read(text)?.map(|_| Value {
             schema: self.loaded.name.clone(),
             text: text.into(),
-        }))
-    }
-}
-
-impl<L: Lookups> Schema<'_, L> {
-    /// The schema, owned, with the tables it reads in memory: a schema whose reads of values
-    /// cannot fail.
-    ///
-    /// # Errors
-    ///
-    /// The failure of a read of a table's texts; inside it, [`Undecoded::Number`] for a table
-    /// the lookups lack, and [`Undecoded::Value`] for texts that break their index.
-    pub fn detached(&self) -> Result<Result<Schema<'static, Tables>, Undecoded>, L::Error> {
-        let mut read = self.loaded.table_numbers();
-        read.sort_unstable();
-        read.dedup();
-        let mut tables = Tables::new();
-        for number in read {
-            let (Some(index), Some(texts)) =
-                (self.tables.index(number), self.tables.texts(number)?)
-            else {
-                return Ok(Err(Undecoded::Number));
-            };
-            if let Err(rule) = tables.hold(number, index.clone(), texts.into()) {
-                return Ok(Err(rule));
-            }
-        }
-        Ok(Ok(Schema {
-            loaded: Cow::Owned(self.loaded.clone().into_owned()),
-            tables,
         }))
     }
 }

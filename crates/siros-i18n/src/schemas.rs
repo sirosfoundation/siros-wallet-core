@@ -157,6 +157,32 @@ impl<'c> From<&'c siros_syntax::Schemas> for Schemas<'c> {
     }
 }
 
+/// A schema of a context's [`Schemas`], by its number: [`Named::kind`] decodes it.
+#[derive(Debug, Clone, Copy)]
+pub struct Named<'c> {
+    schemas: Schemas<'c>,
+    number: usize,
+}
+
+impl<'c> Named<'c> {
+    /// The schema, decoded.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a catalog's schema that breaks a rule of its format, or of a
+    /// read that fails.
+    pub fn kind(self) -> Result<Kind<'c>, CatalogError> {
+        let schema = self
+            .schemas
+            .at(self.number)?
+            .ok_or(CatalogError::Undecoded {
+                part: Part::Schema,
+                rule: Undecoded::Number,
+            })?;
+        Ok(Kind(schema))
+    }
+}
+
 /// A schema of a context's [`Schemas`], which reads its tables where they lie.
 #[derive(Debug, Clone)]
 pub struct Kind<'c>(Schema<'c, Source<'c>>);
@@ -178,20 +204,27 @@ impl Kind<'_> {
         self.0.try_value(text)
     }
 
-    /// The schema, owned, with the tables it reads in memory: a schema whose reads of values
-    /// cannot fail.
+    /// The text of the field `field` of `text` read as a value of the schema: `None` for a
+    /// field the schema lacks or the value does not have; the [`Malformed`] at the first byte
+    /// that leaves the form.
     ///
     /// # Errors
     ///
-    /// The [`CatalogError`] of a table that breaks a rule of its format, or of a read that
-    /// fails.
-    pub fn detached(&self) -> Result<Schema<'static, Tables>, CatalogError> {
-        self.0
-            .detached()?
-            .map_err(|rule: Undecoded| CatalogError::Undecoded {
-                part: Part::Table,
-                rule,
-            })
+    /// The [`CatalogError`] of a read of a table that fails.
+    pub fn field(
+        &self,
+        text: &str,
+        field: &str,
+    ) -> Result<Result<Option<String>, Malformed>, CatalogError> {
+        let fields = match self.0.try_read(text)? {
+            Ok(fields) => fields,
+            Err(malformed) => return Ok(Err(malformed)),
+        };
+        Ok(Ok(self
+            .0
+            .slot(field)
+            .and_then(|slot| fields.get(slot))
+            .map(|value| value.to_string())))
     }
 }
 
@@ -234,10 +267,16 @@ impl<'c> Schemas<'c> {
     /// The [`CatalogError`] of a catalog's schema that breaks a rule of its format, or of a
     /// read that fails.
     pub fn schema(&self, name: &str) -> Result<Option<Kind<'c>>, CatalogError> {
-        let Some(number) = self.number(name) else {
-            return Ok(None);
-        };
-        Ok(self.at(number)?.map(Kind))
+        self.named(name).map(Named::kind).transpose()
+    }
+
+    /// The schema `name`, undecoded; `None` for a name no schema has.
+    #[must_use]
+    pub fn named(&self, name: &str) -> Option<Named<'c>> {
+        self.number(name).map(|number| Named {
+            schemas: *self,
+            number,
+        })
     }
 
     /// Whether a schema is named `name`.

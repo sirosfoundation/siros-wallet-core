@@ -536,6 +536,6 @@ fn each_shape_refuses_its_encoding() {
         ),
     ];
     for (shape, encoded, want) in indexes {
-        assert_eq!(Index::decode(&encoded).err(), want, "{shape}");
+        assert_eq!(Index::decode(encoded.as_slice()).err(), want, "{shape}");
     }
 }

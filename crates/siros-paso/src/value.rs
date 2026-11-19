@@ -8,11 +8,11 @@ use std::borrow::Cow;
 use std::fmt;
 
 use siros_explain::Explain;
-use siros_i18n::{CatalogError, Message, Schemas};
+use siros_i18n::{CatalogError, Message, Named, Schemas};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::refusal::ReprItem;
 use siros_openid4vp::rows::{BooleanText, ClaimText, HttpsUrl};
-use siros_syntax::{Schema, Tables, Value};
+use siros_syntax::Value;
 
 use crate::frequency::Frequency;
 
@@ -183,27 +183,15 @@ pub enum Breach {
 /// `paso_currency_amount`. The wallet's context loads them, and its formats write their values.
 pub const SCHEMAS: &str = include_str!("paso.schemas");
 
-/// The schemas of [`SCHEMAS`], read from a context's schemas: what [`Kinds`] borrows.
-#[derive(Debug, Clone)]
-pub struct KindSchemas {
-    date: Kind,
-    time: Kind,
-    date_time: Kind,
-    currency: Kind,
-    amount: Kind,
-}
-
-/// A schema of [`SCHEMAS`], with the tables it reads.
-type Kind = Schema<'static, Tables>;
-
-/// The schemas of [`SCHEMAS`] in a context's schemas, which read the values of their kinds.
+/// The schemas of [`SCHEMAS`] in a context's schemas, which read the values of their kinds:
+/// each decodes where it reads a value.
 #[derive(Debug, Clone, Copy)]
 pub struct Kinds<'k> {
-    date: &'k Kind,
-    time: &'k Kind,
-    date_time: &'k Kind,
-    currency: &'k Kind,
-    amount: &'k Kind,
+    date: Named<'k>,
+    time: Named<'k>,
+    date_time: Named<'k>,
+    currency: Named<'k>,
+    amount: Named<'k>,
 }
 
 /// Schemas without a schema of [`SCHEMAS`].
@@ -215,32 +203,17 @@ pub struct MissingKind {
     pub schema: String,
 }
 
-/// Why a context's schemas give no [`KindSchemas`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
-pub enum KindsError {
-    /// The schemas lack one of [`SCHEMAS`].
-    #[error(transparent)]
-    Missing(#[from] MissingKind),
-    /// The catalog that holds the schemas breaks a rule of its format.
-    #[error(transparent)]
-    Catalog(#[from] CatalogError),
-}
-
-impl KindSchemas {
-    /// The schemas of [`SCHEMAS`] in `schemas`, each read once with the tables it reads.
+impl<'k> Kinds<'k> {
+    /// The schemas of [`SCHEMAS`] in `schemas`.
     ///
     /// # Errors
     ///
-    /// [`KindsError::Missing`] for the first schema `schemas` lack, and
-    /// [`KindsError::Catalog`] for a schema its catalog holds malformed.
-    pub fn of(schemas: Schemas<'_>) -> Result<Self, KindsError> {
+    /// [`MissingKind`] for the first schema `schemas` lack.
+    pub fn of(schemas: Schemas<'k>) -> Result<Self, MissingKind> {
         let schema = |name: &str| {
-            let kind = schemas.schema(name)?.ok_or_else(|| {
-                KindsError::from(MissingKind {
-                    schema: name.to_owned(),
-                })
-            })?;
-            Ok::<_, KindsError>(kind.detached()?)
+            schemas.named(name).ok_or_else(|| MissingKind {
+                schema: name.to_owned(),
+            })
         };
         Ok(Self {
             date: schema("paso_date")?,
@@ -251,26 +224,14 @@ impl KindSchemas {
         })
     }
 
-    /// The kinds, borrowed.
-    #[must_use]
-    pub const fn kinds(&self) -> Kinds<'_> {
-        Kinds {
-            date: &self.date,
-            time: &self.time,
-            date_time: &self.date_time,
-            currency: &self.currency,
-            amount: &self.amount,
-        }
-    }
-}
-
-impl Kinds<'_> {
     /// The minor units of the ISO 4217 code `code`; `None` for a text `paso_currency` refuses.
-    #[must_use]
-    pub fn minor_units(self, code: &str) -> Option<u8> {
-        let fields = self.currency.read(code).ok()?;
-        let units = fields.get(self.currency.slot("units")?)?;
-        units.to_string().parse().ok()
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a schema its catalog holds malformed, or of a read that fails.
+    pub fn minor_units(self, code: &str) -> Result<Option<u8>, CatalogError> {
+        let units = self.currency.kind()?.field(code, "units")?;
+        Ok(units.ok().flatten().and_then(|units| units.parse().ok()))
     }
 }
 
@@ -342,16 +303,17 @@ pub enum ValueText {
     },
 }
 
-/// A written value of a kind other than an image, parsed by the schemas of `kinds`.
+/// A written value of a kind other than an image, parsed by the schemas of `kinds`; the inner
+/// [`BadValue`] for a written value that does not conform to the kind.
 ///
 /// # Errors
 ///
-/// [`BadValue`]: the written value does not conform to the kind.
+/// The [`CatalogError`] of a schema its catalog holds malformed, or of a read that fails.
 pub fn formatted(
     kind: FormattedKind,
     written: Written<'_>,
     kinds: Kinds<'_>,
-) -> Result<Parsed, BadValue> {
+) -> Result<Result<Parsed, BadValue>, CatalogError> {
     let bad = |why: Breach| BadValue {
         kind,
         written: written.named(),
@@ -360,44 +322,50 @@ pub fn formatted(
     let text = match written {
         Written::Text(text) => text,
         Written::Boolean(value) if kind == FormattedKind::Boolean => {
-            return Ok(Parsed::Boolean(value));
+            return Ok(Ok(Parsed::Boolean(value)));
         }
-        _ if kind == FormattedKind::Boolean => return Err(bad(Breach::NotBoolean)),
-        _ => return Err(bad(Breach::NotString)),
+        _ if kind == FormattedKind::Boolean => return Ok(Err(bad(Breach::NotBoolean))),
+        _ => return Ok(Err(bad(Breach::NotString))),
     };
-    let read = |schema: &Kind, why: Breach| schema.value(text).map_err(|_| bad(why));
-    Ok(match kind {
-        FormattedKind::Boolean => return Err(bad(Breach::NotBoolean)),
-        FormattedKind::Text => Parsed::Text(text.to_owned()),
-        FormattedKind::MiniMarkdown => {
-            Parsed::Text(spans(text).into_iter().map(|span| span.text).collect())
-        }
-        FormattedKind::Frequency => {
-            Parsed::Frequency(Frequency::parse(text).ok_or_else(|| bad(Breach::NotFrequency))?)
-        }
-        FormattedKind::Date => Parsed::Date(read(kinds.date, Breach::NotDate)?),
-        FormattedKind::Time => Parsed::Time(read(kinds.time, Breach::NotTime)?),
-        FormattedKind::DateTime => Parsed::DateTime(read(kinds.date_time, Breach::NotDateTime)?),
-        FormattedKind::Currency => Parsed::Currency(read(kinds.currency, Breach::NotCurrency)?),
-        FormattedKind::CurrencyAmount => match kinds.amount.value(text) {
-            Ok(amount) => Parsed::Amount(amount),
-            Err(_) => return Err(bad(amount_breach(text, kinds))),
+    let read = |schema: Named<'_>, parsed: fn(Value) -> Parsed, why: Breach| {
+        Ok(schema
+            .kind()?
+            .value(text)?
+            .map(parsed)
+            .map_err(|_| bad(why)))
+    };
+    match kind {
+        FormattedKind::Boolean => Ok(Err(bad(Breach::NotBoolean))),
+        FormattedKind::Text => Ok(Ok(Parsed::Text(text.to_owned()))),
+        FormattedKind::MiniMarkdown => Ok(Ok(Parsed::Text(
+            spans(text).into_iter().map(|span| span.text).collect(),
+        ))),
+        FormattedKind::Frequency => Ok(Frequency::parse(text)
+            .map(Parsed::Frequency)
+            .ok_or_else(|| bad(Breach::NotFrequency))),
+        FormattedKind::Date => read(kinds.date, Parsed::Date, Breach::NotDate),
+        FormattedKind::Time => read(kinds.time, Parsed::Time, Breach::NotTime),
+        FormattedKind::DateTime => read(kinds.date_time, Parsed::DateTime, Breach::NotDateTime),
+        FormattedKind::Currency => read(kinds.currency, Parsed::Currency, Breach::NotCurrency),
+        FormattedKind::CurrencyAmount => match kinds.amount.kind()?.value(text)? {
+            Ok(amount) => Ok(Ok(Parsed::Amount(amount))),
+            Err(_) => Ok(Err(bad(amount_breach(text, kinds)?))),
         },
-        FormattedKind::Url => {
-            let url = HttpsUrl::parse(text).map_err(|_| bad(Breach::NotUrl))?;
-            Parsed::Text(url.ascii().to_owned())
-        }
-    })
+        FormattedKind::Url => Ok(HttpsUrl::parse(text)
+            .map(|url| Parsed::Text(url.ascii().to_owned()))
+            .map_err(|_| bad(Breach::NotUrl))),
+    }
 }
 
 /// The rule an amount `paso_currency_amount` refuses breaks: [`Breach::NumberForm`] for a
 /// `number CODE` whose code has minor units, [`Breach::NotAmount`] for any other text.
-fn amount_breach(text: &str, kinds: Kinds<'_>) -> Breach {
-    match text
-        .split_once(' ')
-        .and_then(|(_, code)| kinds.minor_units(code))
-    {
+fn amount_breach(text: &str, kinds: Kinds<'_>) -> Result<Breach, CatalogError> {
+    let digits = match text.split_once(' ') {
+        Some((_, code)) => kinds.minor_units(code)?,
+        None => None,
+    };
+    Ok(match digits {
         Some(digits) => Breach::NumberForm { digits },
         None => Breach::NotAmount,
-    }
+    })
 }

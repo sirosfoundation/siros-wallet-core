@@ -75,7 +75,7 @@ pub mod view;
 use std::error::Error;
 
 use siros_explain::Explain;
-use siros_i18n::Context;
+use siros_i18n::{CatalogError, Context};
 use siros_openid4vp::detail;
 use siros_openid4vp::ids::TypePrefix;
 use siros_openid4vp::json::Node;
@@ -95,7 +95,7 @@ use siros_paso::label_limit;
 use siros_paso::labels::LabelLimits;
 use siros_paso::outcome::Outcome;
 use siros_paso::render::{self, ItemBound, Registered};
-use siros_paso::value::{KindSchemas, Kinds};
+use siros_paso::value::Kinds;
 use siros_syntax::{AllOf, Keyed};
 
 #[cfg(feature = "resolve")]
@@ -285,10 +285,11 @@ impl Ts12Profile {
         let document = read_registered(&node)?;
         self.supported(&document, binding.additions)
             .map_err(Excluding::from)?;
-        let schemas = KindSchemas::of(context.schemas())
+        let kinds = Kinds::of(context.schemas())
             .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?;
-        let kinds = schemas.kinds();
-        let translated = translate(&document, entry, kinds).map_err(Excluding::Rule)?;
+        let translated = translate(&document, entry, kinds)
+            .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?
+            .map_err(Excluding::Rule)?;
         let payload = Payload::of(&translated.payload)
             .ok_or_else(|| fault(detail!("a payload that is no object")))?;
         let view = render::Request {
@@ -354,25 +355,38 @@ pub(crate) fn read_registered<'d>(node: &'d Node<'d>) -> Result<Ts12Document<'d>
 }
 
 /// Phase 1's steps 3 to 6: the entry's type under the document's rules, its typed payload and its
-/// translation into PaSO's model.
+/// translation into PaSO's model; the inner [`Ts12Excluded`] for a rule the entry breaks, and the
+/// outer [`CatalogError`] for a read of the PaSO schemas that fails.
 pub(crate) fn translate(
     document: &Ts12Document<'_>,
     entry: &Entry<'_>,
     kinds: Kinds<'_>,
-) -> Result<Translated, Ts12Excluded> {
+) -> Result<Result<Translated, Ts12Excluded>, CatalogError> {
     let kind = entry.kind();
-    let listed = document
-        .entry(kind)
-        .ok_or_else(|| Ts12Unsupported::NotListed { kind: kind.clone() })?;
-    let built_in = listed.built_in()?;
+    let listed = || {
+        let listed = document
+            .entry(kind)
+            .ok_or_else(|| Ts12Unsupported::NotListed { kind: kind.clone() })?;
+        let built_in = listed.built_in()?;
+        let members = entry.members();
+        let payload = members.get("payload").ok_or(PayloadRefusal::Required {
+            path: field::PAYLOAD,
+        })?;
+        Ok::<_, Ts12Excluded>((built_in, payload))
+    };
+    let (built_in, payload) = match listed() {
+        Ok(listed) => listed,
+        Err(rule) => return Ok(Err(rule)),
+    };
+    let typed = match Ts12Payload::parse(built_in.kind(), payload, kinds)? {
+        Ok(typed) => typed,
+        Err(rule) => return Ok(Err(rule.into())),
+    };
+    if let Err(rule) = labels_for(&built_in, payload) {
+        return Ok(Err(rule.into()));
+    }
     let metadata = Node::Object(paso_metadata(&built_in));
-    let members = entry.members();
-    let payload = members.get("payload").ok_or(PayloadRefusal::Required {
-        path: field::PAYLOAD,
-    })?;
-    let typed = Ts12Payload::parse(built_in.kind(), payload, kinds)?;
-    labels_for(&built_in, payload)?;
-    Ok(Translated {
+    Ok(Ok(Translated {
         kind: built_in.kind(),
         payload: Node::Object(typed.paso_payload()),
         #[cfg(feature = "resolve")]
@@ -380,7 +394,7 @@ pub(crate) fn translate(
         metadata,
         #[cfg(feature = "resolve")]
         logo_displayed: built_in.metadata().displays(field::PAYEE_LOGO),
-    })
+    }))
 }
 
 /// What keeps a credential from a TS12 entry: the rule the matcher reports, or View §4's.

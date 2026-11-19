@@ -12,7 +12,7 @@ use siros_openid4vp::refusal::ReprItem;
 use crate::entry::Payload;
 use crate::labels::Directional;
 use crate::metadata::{ClaimMeta, Displayed, Mandatory, Metadata, ValueType, kind_name};
-use crate::outcome::NotCompatible;
+use crate::outcome::{NotCompatible, Stop};
 use crate::path::{Mismatch, at, claim_text, concrete_text, select, selects};
 use crate::rulebook::Rulebook;
 
@@ -104,24 +104,24 @@ pub fn written<'n>(node: &'n Node<'n>) -> Written<'n> {
 
 /// Whether a payload value conforms to a value type other than `label_only` and a template:
 /// an image is a string, every other kind parses (View §3).
-pub(crate) fn conforms(
-    kind: ValueKind,
-    value: &Node<'_>,
-    kinds: Kinds<'_>,
-) -> Result<(), NotCompatible> {
+pub(crate) fn conforms(kind: ValueKind, value: &Node<'_>, kinds: Kinds<'_>) -> Result<(), Stop> {
     match kind {
         ValueKind::Image => match value {
             Node::String(_) => Ok(()),
             _ => Err(NotCompatible::ImageNotString {
                 path: ReprItem::repr(value),
-            }),
+            }
+            .into()),
         },
         ValueKind::Formatted(kind) => {
-            formatted(kind, written(value), kinds)
+            formatted(kind, written(value), kinds)?
                 .map(drop)
-                .map_err(|bad| NotCompatible::Value {
-                    value_type: kind_name(ValueKind::Formatted(kind)),
-                    bad,
+                .map_err(|bad| {
+                    NotCompatible::Value {
+                        value_type: kind_name(ValueKind::Formatted(kind)),
+                        bad,
+                    }
+                    .into()
                 })
         }
     }
@@ -135,17 +135,18 @@ pub(crate) fn conform(
     metadata: &Metadata<'_>,
     rulebook: &Rulebook<'_>,
     kinds: Kinds<'_>,
-) -> Result<(), NotCompatible> {
+) -> Result<(), Stop> {
     Coverage {
         paths: metadata.claims.iter().map(|claim| &claim.path).collect(),
     }
     .walk(payload.node(), &mut Vec::new())?;
     for claim in &metadata.claims {
-        let found = select(payload.node(), &claim.path)?;
+        let found = select(payload.node(), &claim.path).map_err(NotCompatible::from)?;
         if claim.mandatory == Mandatory::Yes && found.is_empty() {
             return Err(NotCompatible::MandatoryAbsent {
                 claim: claim_text(claim.path.steps()),
-            });
+            }
+            .into());
         }
         let Some(display) = &claim.display else {
             continue;
@@ -159,7 +160,8 @@ pub(crate) fn conform(
                     if value.as_str().is_none() {
                         return Err(NotCompatible::TemplateNotString {
                             claim: claim_text(claim.path.steps()),
-                        });
+                        }
+                        .into());
                     }
                 }
                 other => {

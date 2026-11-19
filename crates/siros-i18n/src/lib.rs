@@ -52,7 +52,7 @@
 //! `Context::compile` (feature `write`) writes a context's wording as a catalog, which
 //! [`Context::open`] reads in place through a [`ReadAt`], each part when a resolution needs it. A
 //! base catalog holds a context its modules loaded: its locale, its bidi strategy, each
-//! formatter's state, its schemas, its formats and its messages. A layer holds the messages of a
+//! formatter's state, its schemas and the tables they read, its formats and its messages. A layer holds the messages of a
 //! context over a base ([`Context::over`]); [`Context::layering`] opens it over the context the
 //! base catalog opened to. Each catalog holds the text of every message that names no argument,
 //! and of each message given to `compile` that the context's own modules word, under the message's
@@ -64,11 +64,15 @@
 //!
 //! The layout takes from three formats. gettext's `.mo` files: sorted tables of fixed-size records,
 //! each the offset and length of a key and of its value, searched by bisection where they lie, so
-//! the writer orders and no hash function is shared. Android's `resources.arsc`: a table indexed
-//! by number, which a compiled call names its format by. ICU4X's zerovec: data read in place, so a
-//! resolution reads the parts its lookups find and decodes nothing else. A catalog reads each
-//! keyed table's records and keys when it opens, which proves their order once; each message,
-//! held text, format and schema decodes where it is asked for.
+//! the writer orders and no hash function is shared. Android's `resources.arsc`: tables indexed by
+//! number, which a compiled call names its format by, and a format and a schema its schemas and
+//! tables. ICU4X's zerovec: data read in place, so a resolution reads the parts its lookups find
+//! and decodes nothing else. A catalog reads each table's records, the keys of the tables searched
+//! by key and the index of each table its schemas and formats read when it opens, which proves
+//! their order and each number of a record against its count once; each message, held text,
+//! format and schema decodes where it is asked for, and each table entry's text is read where a
+//! lookup finds it. The writer resolves each name a format or a schema reads to a number, and
+//! writes each schema and table once.
 //!
 //! ## Layout
 //!
@@ -84,49 +88,61 @@
 //! | 28 | 8 | The held table's |
 //! | 36 | 8 | The formats table's |
 //! | 44 | 8 | The names table's |
-//! | 52 | 8 | The defaults table's |
-//! | 60 | 8 | The schemas table's |
+//! | 52 | 8 | The schemas table's |
+//! | 60 | 8 | The schema names table's |
+//! | 68 | 8 | The tables table's |
 //!
 //! | Table | A record | Order |
 //! |---|---|---|
 //! | messages | the id's offset and length, the value's offset, the lengths of its head and of its body | ascending by id |
 //! | held | the key's offset and length, the text's offset and length | ascending by key |
-//! | formats | the format's offset and length, its name's offset and length | by number, from 0 |
-//! | names | the name's offset and length, the format's number | ascending by name |
-//! | defaults | the schema's name's offset and length, the number of the format that is its default | ascending by name |
-//! | schemas | the name's offset and length, the schema's offset and length | ascending by name |
+//! | formats | the offset and length of the fields the format needs, and the length of its body, which follows them | by number, from 0 |
+//! | names | the name's offset and length, the format's number | ascending by name; each format named once |
+//! | schemas | the schema's offset and length, the number of the format that is its default, or `FF FF FF FF` | by number, from 0 |
+//! | schema names | the name's offset and length, the schema's number | ascending by name; each schema named once |
+//! | tables | the table's number, its index's offset and length, its texts' offset | ascending by number |
 //!
-//! Keys order by their bytes, strictly; a table's keys stand together. The head, a message's
-//! value, a format, a schema and a held text are in `siros_syntax::code`'s encoding. A base
-//! catalog's head is the byte `0`, the locale (an option of a tag), the bidi strategy (`0` the
-//! default, `1` none), each formatter's state (a list, each the sections it read and its state's
-//! bytes), then the base's identity: 32 bytes, the SHA-256 digest of the head before it, of each
-//! format with its name and the schemas it is the default of, and of each schema with its name.
-//! A layer's head is the byte `1`, its base's locale and its base's identity; its formats, names,
-//! defaults and schemas tables hold no record. A schema is the tables it reads, then its
-//! compiled form (`siros_syntax::Schema::encode`); a format holds each schema it reads the same
-//! way. A message's value is its head, whether texts of it
-//! are held and the keys of the arguments it names, then its body, the compiled message. A held
-//! text's key is the message's id, then per argument key a tag: `0` for an argument the message
-//! lacks, `1` before its text, `2` before the schema and the text of a value a schema read.
+//! Keys order by their bytes, strictly; a table's keys stand together, and so do the tables'
+//! indexes. The head, a message's value, a format, a schema and a held text are in
+//! `siros_syntax::code`'s encoding; a table's index is a `siros_syntax::Index`, and its texts the
+//! UTF-8 of its entries' texts, each after the one before it. A base catalog's head is the byte
+//! `0`, the locale (an option of a tag), the bidi strategy (`0` the default, `1` none), each
+//! formatter's state (a list, each the sections it read and its state's bytes), then the base's
+//! identity: 32 bytes, the SHA-256 digest of the head before it, of each format with its name, the
+//! fields it needs and its body, of each schema with its name, its bytes and its default, and of
+//! each table with its number, its index and its texts. A layer's head is the byte `1`, its base's
+//! locale and its base's identity; its formats, names, schemas, schema names and tables tables
+//! hold no record. A schema is its compiled form (`siros_syntax::Schema::encode`), which names its
+//! tables by number. The fields a format needs are a list of names; its body names its schema,
+//! the further schemas it reads, the schema each option reads and each table its rules read by
+//! number. A message's value is its head, whether texts of it are held and the keys of the
+//! arguments it names, then its body, the compiled message. A held text's key is the message's
+//! id, then per argument key a tag: `0` for an argument the message lacks, `1` before its text,
+//! `2` before the schema and the text of a value a schema read.
 //!
 //! ## Reading
 //!
 //! [`Window::new`] refuses a window past its source (`Window`). [`Context::open`] and
 //! [`Layering::layer`] refuse a catalog at the first rule it breaks, in this order; the
-//! [`CatalogError`] variant names the rule. `Header` for fewer than 68 bytes; `Magic`; `Version`
+//! [`CatalogError`] variant names the rule. `Header` for fewer than 76 bytes; `Magic`; `Version`
 //! for another than 1; `Span` for a head past the catalog; `Table` for a table whose records end
 //! past it; `Kind` for a layer where a base catalog stands, or a base catalog where a layer does;
 //! `Undecoded` for a head that breaks its encoding; `Locale` for a locale that is no tag;
 //! `Formatters` for another count of formatters than the opener gives; `Section` for a state from
-//! a section its formatter does not read; `Span` for a key past the catalog and `Order` for keys
-//! that do not ascend strictly, table by table; `Layer` for a layer compiled over another base,
-//! by locale or identity, or over a base no catalog holds; and `Repeated` for a layer that words
-//! an id its base or an earlier layer words. A lookup then refuses bytes past the catalog
-//! (`Span`), a number past the formats (`Number`), and a part that breaks its encoding or that
-//! no compile gives (`Undecoded`): a decoded message, format and schema has the shape its source
-//! gives it, each index checked against its count, each expression a tree of at most 64 levels.
-//! Every offset and length is checked before it is read.
+//! a section its formatter does not read; then, table by table, `Span` for a format, a schema, a
+//! key, an index or texts past the catalog, `Order` for keys or table numbers that do not ascend
+//! strictly, `Named` for a names table that names a part twice or not at all, `Number` for a
+//! name's number past its parts or a default past the formats, and `Undecoded` for a table's
+//! index that breaks its encoding; `Layer` for a layer compiled over another base, by locale or
+//! identity, or over a base no catalog holds; and `Repeated` for a layer that words an id its
+//! base or an earlier layer words. A lookup then refuses bytes past the catalog (`Span`), a table
+//! entry's text that is no UTF-8 or holds a line break, and a part that breaks its encoding or
+//! that no compile gives (`Undecoded`): `Undecoded::Number` for a schema, a table or a format a
+//! format, a schema or a message names past those the catalog holds; and a decoded message,
+//! format and schema has the shape its source gives it, each index checked against its count,
+//! each expression a tree of at most 64 levels, each format needing the fields of each format it
+//! applies, and writing the values of each schema whose default it is. Every offset and length is
+//! checked before it is read.
 //!
 //! # Features
 //!
@@ -198,7 +214,7 @@ pub use formatter::{
 };
 pub use locale::{InvalidTag, LocaleTag};
 pub use message::Message;
-pub use schemas::Schemas;
+pub use schemas::{Kind, Named, Schemas};
 pub use siros_explain::{Arg, scope};
 #[cfg(feature = "derive")]
 pub use siros_i18n_derive::Message;

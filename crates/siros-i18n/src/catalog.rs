@@ -933,17 +933,6 @@ fn all<const N: usize>(
     records.all(window).map(Vec::into_boxed_slice)
 }
 
-/// The end of `length` bytes at `offset` in `window`, which they lie within.
-///
-/// # Errors
-///
-/// [`CatalogError::Span`] for bytes past the window.
-fn end(window: &Window<'_>, offset: u32, length: u32) -> Result<u32, CatalogError> {
-    window.within(offset, length)?;
-    // `within` checked that the bytes end within the window.
-    Ok(offset + length)
-}
-
 /// The formats of a base catalog, read in place: their records and their names read when it
 /// opens, each format decoded where a resolution asks for it. A format's record is the offset of
 /// the fields it needs, their length and the length of its body, which follows them.
@@ -1191,31 +1180,17 @@ impl<'a> Store<'a> {
                 table: Table::Tables,
             });
         }
-        let (mut from, mut to) = (u32::MAX, 0);
-        for &[_, offset, length, _] in &records {
-            to = to.max(end(&window, offset, length)?);
-            from = from.min(offset);
-        }
-        let from = from.min(to);
-        let indexes = window.bytes(from, to - from)?;
         let mut tables = Vec::with_capacity(records.len());
         for &[number, offset, length, texts] in &records {
             let number = u16::try_from(number).map_err(|_| CatalogError::Number {
                 table: Table::Tables,
                 number: number as usize,
             })?;
-            // Each index lies within the bytes from the first's start to the last's end.
-            let start = (offset - from) as usize;
-            let bytes = indexes
-                .get(start..start + length as usize)
-                .ok_or(CatalogError::Span {
-                    offset,
-                    length,
-                    size: window.size,
-                })?;
-            let index = TableIndex::decode(bytes).map_err(|rule| CatalogError::Undecoded {
-                part: Part::Table,
-                rule,
+            let index = TableIndex::decode(window.bytes(offset, length)?).map_err(|rule| {
+                CatalogError::Undecoded {
+                    part: Part::Table,
+                    rule,
+                }
             })?;
             window.within(texts, index.texts())?;
             tables.push(Held {

@@ -3,12 +3,14 @@
 //! [`Unsupported`] and [`NotCompatible`]; [`Excluded`] excludes the credential.
 
 use siros_explain::Explain;
-use siros_i18n::Message;
+use siros_i18n::{CatalogError, Message};
+use siros_openid4vp::detail;
 use siros_openid4vp::ids::LocaleTag;
-use siros_openid4vp::plugins::Clause;
+use siros_openid4vp::plugins::{Clause, Fault};
 use siros_openid4vp::refusal::{QuotedList, ReprItem, ReprOption};
 
 use crate::adhoc::AdhocFailure;
+use crate::caused;
 use crate::conform::ClaimIndex;
 use crate::image::ImageFailure;
 use crate::labels::{Directional, LabelViolation};
@@ -543,5 +545,39 @@ impl Excluded {
     #[must_use]
     pub const fn clause(&self) -> Clause {
         Clause::cited("View §4")
+    }
+}
+
+/// Why planning an entry's rendering stops: what keeps the entry from rendering, or a fault.
+#[derive(Debug)]
+pub(crate) enum Stop {
+    /// What keeps the entry from rendering.
+    Outcome(Outcome),
+    /// The profile failed.
+    Fault(Fault),
+}
+
+impl From<Outcome> for Stop {
+    fn from(outcome: Outcome) -> Self {
+        Self::Outcome(outcome)
+    }
+}
+
+impl From<NotCompatible> for Stop {
+    fn from(rule: NotCompatible) -> Self {
+        Self::Outcome(rule.into())
+    }
+}
+
+impl From<Fault> for Stop {
+    fn from(fault: Fault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+/// A read of the context's PaSO schemas that fails.
+impl From<CatalogError> for Stop {
+    fn from(cause: CatalogError) -> Self {
+        Self::Fault(caused(detail!("the context's PaSO schemas"), cause))
     }
 }

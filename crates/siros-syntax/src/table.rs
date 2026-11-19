@@ -18,156 +18,186 @@ use crate::code::{Reader, Undecoded};
 use crate::number::{Digits, Field};
 
 /// How a table finds an entry: by its key's place among keys that count up by one from
-/// `first`, or by bisection over keys that ascend strictly as bytes, each ending at its end.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `first`, or by bisection over keys that ascend strictly as bytes, which stand from `keys` in
+/// the index's bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Keys {
     Counted { first: i64 },
-    Keyed { keys: Box<str>, ends: Box<[u32]> },
+    Keyed { keys: usize },
 }
 
-/// A table's index: how it finds an entry, and where each entry's text ends among the table's
-/// texts. Only [`Index::decode`] and a source's table make one: it holds at least one entry, its
-/// keys are UTF-8 without a space or a line break, its keys ascend strictly, and its ends ascend
-/// strictly.
+/// A table's index, its bytes as [`Index::decode`] reads them: how it finds an entry, and where
+/// each entry's text ends among the table's texts. Only [`Index::decode`] and a source's table
+/// make one: it holds at least one entry, its keys are UTF-8 without a space or a line break,
+/// its keys ascend strictly, and its ends ascend strictly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Index {
+    bytes: Box<[u8]>,
     keys: Keys,
-    texts: Box<[u32]>,
+    count: usize,
+    width: usize,
+    texts: u32,
 }
 
-/// The ends `bytes` hold, each `width` bytes; `None` for bytes no whole count of ends fills.
-fn ends(bytes: &[u8], width: usize) -> Option<Vec<u32>> {
-    if width == 0 || !bytes.len().is_multiple_of(width) {
-        return None;
-    }
-    bytes
-        .chunks_exact(width)
-        .map(|word| match *word {
-            [a, b] => Some(u32::from(u16::from_le_bytes([a, b]))),
-            [a, b, c, d] => Some(u32::from_le_bytes([a, b, c, d])),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Whether `ends` ascend strictly from above 0 and the last is `last`.
-fn ascending(ends: &[u32], last: usize) -> bool {
-    let mut before = 0;
-    ends.iter().all(|end| {
-        let up = *end > before;
-        before = *end;
-        up
-    }) && usize::try_from(before).ok() == Some(last)
-}
+/// The bytes before a keyed index's records, and before a counted index's ends.
+const KEYED: usize = 6;
+const COUNTED: usize = 14;
 
 impl Index {
-    /// The index `bytes` hold whole.
+    /// The index `bytes` hold whole, held as they are.
     ///
     /// # Errors
     ///
     /// [`Undecoded::End`] for bytes that end inside it, [`Undecoded::Tag`] for an unknown kind,
     /// [`Undecoded::Text`] for keys that are no UTF-8, [`Undecoded::Order`] for keys that do not
-    /// ascend strictly, and [`Undecoded::Value`] for no entry, a width other than 2 and 4, ends
-    /// that do not ascend strictly or do not end at the keys' end, a key that holds a space or a
-    /// line break or ends inside a character, and counted keys past an `i64`.
-    pub fn decode(bytes: &[u8]) -> Result<Self, Undecoded> {
+    /// ascend strictly, [`Undecoded::Trailing`] for bytes after a counted index's ends, and
+    /// [`Undecoded::Value`] for no entry, a width other than 2 and 4, ends that do not ascend
+    /// strictly or do not end at the keys' end, a key that holds a space or a line break or ends
+    /// inside a character, and counted keys past an `i64`.
+    pub fn decode(bytes: impl Into<Box<[u8]>>) -> Result<Self, Undecoded> {
+        let bytes = bytes.into();
         let (&count, rest) = bytes.split_first_chunk::<4>().ok_or(Undecoded::End)?;
         let count = usize::try_from(u32::from_le_bytes(count)).map_err(|_| Undecoded::Value)?;
-        let (&[kind, width], rest) = rest.split_first_chunk::<2>().ok_or(Undecoded::End)?;
+        let &[kind, width] = rest.first_chunk::<2>().ok_or(Undecoded::End)?;
         let width = usize::from(width);
         if count == 0 || !matches!(width, 2 | 4) {
             return Err(Undecoded::Value);
         }
         let words = count.checked_mul(width).ok_or(Undecoded::Value)?;
-        let (keys, texts) = match kind {
+        let keys = match kind {
             0 => {
-                let records = words.checked_mul(2).ok_or(Undecoded::Value)?;
-                let (records, keys) = rest.split_at_checked(records).ok_or(Undecoded::End)?;
-                let records = ends(records, width).ok_or(Undecoded::Value)?;
-                let (ends, texts): (Vec<u32>, Vec<u32>) = records
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|[key, text]| (*key, *text))
-                    .unzip();
-                let keys = std::str::from_utf8(keys).map_err(|_| Undecoded::Text)?;
-                (Self::keyed(keys, ends)?, texts)
+                let keys = words
+                    .checked_mul(2)
+                    .and_then(|records| records.checked_add(KEYED))
+                    .ok_or(Undecoded::Value)?;
+                if keys > bytes.len() {
+                    return Err(Undecoded::End);
+                }
+                Keys::Keyed { keys }
             }
             1 => {
-                let (&first, rest) = rest.split_first_chunk::<8>().ok_or(Undecoded::End)?;
+                let (&first, _) = bytes
+                    .get(KEYED..)
+                    .and_then(<[u8]>::split_first_chunk::<8>)
+                    .ok_or(Undecoded::End)?;
                 let first = i64::from_le_bytes(first);
                 let last = i64::try_from(count - 1).map_err(|_| Undecoded::Value)?;
                 if first.checked_add(last).is_none() {
                     return Err(Undecoded::Value);
                 }
-                let (texts, trailing) = rest.split_at_checked(words).ok_or(Undecoded::End)?;
-                if !trailing.is_empty() {
-                    return Err(Undecoded::Trailing);
+                let end = words.checked_add(COUNTED).ok_or(Undecoded::Value)?;
+                match bytes.len().cmp(&end) {
+                    std::cmp::Ordering::Less => return Err(Undecoded::End),
+                    std::cmp::Ordering::Greater => return Err(Undecoded::Trailing),
+                    std::cmp::Ordering::Equal => {}
                 }
-                (
-                    Keys::Counted { first },
-                    ends(texts, width).ok_or(Undecoded::Value)?,
-                )
+                Keys::Counted { first }
             }
             tag => return Err(Undecoded::Tag { tag }),
         };
-        let total = texts.last().map_or(0, |end| *end);
-        let total = usize::try_from(total).map_err(|_| Undecoded::Value)?;
-        if texts.len() != count || !ascending(&texts, total) {
-            return Err(Undecoded::Value);
-        }
-        Ok(Self {
+        let mut index = Self {
+            bytes,
             keys,
-            texts: texts.into(),
-        })
+            count,
+            width,
+            texts: 0,
+        };
+        index.texts = index.checked()?;
+        Ok(index)
     }
 
-    /// The keys of `keys` that end at `ends`, checked.
-    fn keyed(keys: &str, ends: Vec<u32>) -> Result<Keys, Undecoded> {
-        let bounded = ascending(&ends, keys.len())
-            && ends
-                .iter()
-                .all(|end| usize::try_from(*end).is_ok_and(|end| keys.is_char_boundary(end)))
-            && !keys.bytes().any(|byte| byte == b' ' || byte == b'\n');
-        if !bounded {
+    /// The count of bytes of its texts, once its ends ascend strictly from above 0 and its keys
+    /// are UTF-8 without a space or a line break, end where their ends do and ascend strictly.
+    fn checked(&self) -> Result<u32, Undecoded> {
+        let mut text = 0;
+        for at in 0..self.count {
+            let end = self.text_end(at).ok_or(Undecoded::Value)?;
+            if end <= text {
+                return Err(Undecoded::Value);
+            }
+            text = end;
+        }
+        let text = u32::try_from(text).map_err(|_| Undecoded::Value)?;
+        let Keys::Keyed { keys } = self.keys else {
+            return Ok(text);
+        };
+        let keys = self.bytes.get(keys..).ok_or(Undecoded::End)?;
+        let keys = std::str::from_utf8(keys).map_err(|_| Undecoded::Text)?;
+        if keys.bytes().any(|byte| byte == b' ' || byte == b'\n') {
             return Err(Undecoded::Value);
         }
-        let count = ends.len();
-        let held = Keys::Keyed {
-            keys: keys.into(),
-            ends: ends.into(),
-        };
-        for at in 1..count {
-            let before = Self::key_of(&held, at - 1).ok_or(Undecoded::Value)?;
-            let key = Self::key_of(&held, at).ok_or(Undecoded::Value)?;
-            if before >= key {
+        let mut before: Option<&str> = None;
+        let mut start = 0;
+        for at in 0..self.count {
+            let end = self.key_end(at).ok_or(Undecoded::Value)?;
+            let key = (end > start)
+                .then(|| keys.get(start..end))
+                .flatten()
+                .ok_or(Undecoded::Value)?;
+            if before.is_some_and(|before| before >= key) {
                 return Err(Undecoded::Order);
             }
+            before = Some(key);
+            start = end;
         }
-        Ok(held)
+        if start == keys.len() {
+            Ok(text)
+        } else {
+            Err(Undecoded::Value)
+        }
+    }
+
+    /// The end `word` holds among its records.
+    fn word(&self, from: usize, word: usize) -> Option<usize> {
+        let at = word.checked_mul(self.width)?.checked_add(from)?;
+        let end = match *self.bytes.get(at..at.checked_add(self.width)?)? {
+            [a, b] => u32::from(u16::from_le_bytes([a, b])),
+            [a, b, c, d] => u32::from_le_bytes([a, b, c, d]),
+            _ => return None,
+        };
+        usize::try_from(end).ok()
+    }
+
+    /// Where the text of the entry at `at` ends among the texts.
+    fn text_end(&self, at: usize) -> Option<usize> {
+        match self.keys {
+            Keys::Counted { .. } => self.word(COUNTED, at),
+            Keys::Keyed { .. } => self.word(KEYED, at.checked_mul(2)?.checked_add(1)?),
+        }
+    }
+
+    /// Where the key of the entry at `at` ends among keys searched by bisection.
+    fn key_end(&self, at: usize) -> Option<usize> {
+        self.word(KEYED, at.checked_mul(2)?)
     }
 
     /// The key of the entry at `at` of keys searched by bisection.
-    fn key_of(keys: &Keys, at: usize) -> Option<&str> {
-        let Keys::Keyed { keys, ends } = keys else {
+    fn key_of(&self, at: usize) -> Option<&str> {
+        let Keys::Keyed { keys } = self.keys else {
             return None;
         };
         let start = match at.checked_sub(1) {
-            Some(before) => usize::try_from(*ends.get(before)?).ok()?,
+            Some(before) => self.key_end(before)?,
             None => 0,
         };
-        let end = usize::try_from(*ends.get(at)?).ok()?;
-        keys.get(start..end)
+        let end = self.key_end(at)?;
+        let keys = self.bytes.get(keys..)?;
+        // `checked` found the keys UTF-8 and each end a character's.
+        std::str::from_utf8(keys.get(start..end)?).ok()
     }
 
-    /// Writes the index, each end in 2 bytes where every end fits them.
-    #[cfg(feature = "write")]
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        let last = |ends: &[u32]| ends.last().map_or(0, |end| *end);
-        let widest = match &self.keys {
-            Keys::Counted { .. } => last(&self.texts),
-            Keys::Keyed { ends, .. } => last(ends).max(last(&self.texts)),
+    /// The index of `entries`, each its key and the end of its text: keys that count up by one
+    /// from `first`, or keys searched by bisection; each end in 2 bytes where every end fits
+    /// them. `None` for no entry, more than a `u32` counts, and ends or keys that break the
+    /// rules of [`Index::decode`].
+    fn of(first: Option<i64>, entries: &[(&str, u32)]) -> Option<Self> {
+        let keys = entries.iter().try_fold(0_u32, |length, (key, _)| {
+            length.checked_add(u32::try_from(key.len()).ok()?)
+        })?;
+        let texts = entries.last().map_or(0, |(_, end)| *end);
+        let widest = match first {
+            Some(_) => texts,
+            None => keys.max(texts),
         };
         let wide = u16::try_from(widest).is_err();
         let put = |out: &mut Vec<u8>, end: u32| match u16::try_from(end) {
@@ -175,54 +205,63 @@ impl Index {
             Ok(_) | Err(_) => out.extend_from_slice(&end.to_le_bytes()),
         };
         let mut out = Vec::new();
-        // Its ends ascend strictly within a `u32`, so a `u32` counts its entries.
-        let count = self.texts.len() as u32;
-        out.extend_from_slice(&count.to_le_bytes());
-        match &self.keys {
-            Keys::Counted { first } => {
+        out.extend_from_slice(&u32::try_from(entries.len()).ok()?.to_le_bytes());
+        match first {
+            Some(first) => {
                 out.extend_from_slice(&[1, if wide { 4 } else { 2 }]);
                 out.extend_from_slice(&first.to_le_bytes());
-                for end in &self.texts {
+                for (_, end) in entries {
                     put(&mut out, *end);
                 }
             }
-            Keys::Keyed { keys, ends } => {
+            None => {
                 out.extend_from_slice(&[0, if wide { 4 } else { 2 }]);
-                for (key, text) in ends.iter().zip(&self.texts) {
-                    put(&mut out, *key);
-                    put(&mut out, *text);
+                let mut key = 0_u32;
+                for (written, end) in entries {
+                    key = key.checked_add(u32::try_from(written.len()).ok()?)?;
+                    put(&mut out, key);
+                    put(&mut out, *end);
                 }
-                out.extend_from_slice(keys.as_bytes());
+                for (written, _) in entries {
+                    out.extend_from_slice(written.as_bytes());
+                }
             }
         }
-        out
+        Self::decode(out).ok()
+    }
+
+    /// Its bytes, as [`Index::decode`] reads them.
+    #[cfg(feature = "write")]
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        self.bytes.to_vec()
     }
 
     /// The count of bytes of its texts.
     #[must_use]
-    pub fn texts(&self) -> u32 {
-        self.texts.last().map_or(0, |end| *end)
+    pub const fn texts(&self) -> u32 {
+        self.texts
     }
 
     /// The count of entries.
     #[must_use]
-    pub fn count(&self) -> usize {
-        self.texts.len()
+    pub const fn count(&self) -> usize {
+        self.count
     }
 
     /// The place of the entry whose key is `key`'s text.
     pub(crate) fn find(&self, key: &Field<'_>) -> Option<usize> {
-        match &self.keys {
+        match self.keys {
             Keys::Counted { first } => {
-                let at = usize::try_from(key.index()?.checked_sub(*first)?).ok()?;
-                (at < self.count()).then_some(at)
+                let at = usize::try_from(key.index()?.checked_sub(first)?).ok()?;
+                (at < self.count).then_some(at)
             }
-            Keys::Keyed { ends, .. } => key.key(|key| {
+            Keys::Keyed { .. } => key.key(|key| {
                 let mut low = 0;
-                let mut high = ends.len();
+                let mut high = self.count;
                 while low < high {
                     let middle = low + (high - low) / 2;
-                    match Self::key_of(&self.keys, middle)?.cmp(key) {
+                    match self.key_of(middle)?.cmp(key) {
                         std::cmp::Ordering::Less => low = middle + 1,
                         std::cmp::Ordering::Greater => high = middle,
                         std::cmp::Ordering::Equal => return Some(middle),
@@ -237,16 +276,22 @@ impl Index {
     #[must_use]
     pub fn span(&self, at: usize) -> Option<Range<u32>> {
         let start = match at.checked_sub(1) {
-            Some(before) => *self.texts.get(before)?,
+            Some(before) => self.text_end(before)?,
             None => 0,
         };
-        Some(start..*self.texts.get(at)?)
+        let end = self.text_end(at)?;
+        Some(u32::try_from(start).ok()?..u32::try_from(end).ok()?)
+    }
+
+    /// Each entry's text end, in order.
+    fn ends(&self) -> impl Iterator<Item = Option<usize>> {
+        (0..self.count).map(|at| self.text_end(at))
     }
 
     /// The one key that writes `key`'s text in either case of its ASCII letters; `None` for no
     /// such key and for two.
     pub(crate) fn folded(&self, key: &Field<'_>) -> Option<Cow<'_, str>> {
-        match &self.keys {
+        match self.keys {
             Keys::Counted { first } => {
                 let at = i64::try_from(self.find(key)?).ok()?;
                 let counted = Digits::of(first.checked_add(at)?);
@@ -254,8 +299,8 @@ impl Index {
                     .then(|| Cow::Owned(counted.as_str().to_owned()))
             }
             Keys::Keyed { .. } => key.key(|key| {
-                let mut keys = (0..self.count())
-                    .filter_map(|at| Self::key_of(&self.keys, at))
+                let mut keys = (0..self.count)
+                    .filter_map(|at| self.key_of(at))
                     .filter(|held| held.eq_ignore_ascii_case(key));
                 let found = keys.next()?;
                 keys.next().is_none().then_some(Cow::Borrowed(found))
@@ -325,9 +370,8 @@ impl Table {
     fn new(number: u16, index: Index, texts: Box<str>) -> Option<Self> {
         let whole = usize::try_from(index.texts()).ok() == Some(texts.len())
             && index
-                .texts
-                .iter()
-                .all(|end| usize::try_from(*end).is_ok_and(|end| texts.is_char_boundary(end)))
+                .ends()
+                .all(|end| end.is_some_and(|end| texts.is_char_boundary(end)))
             && !texts.contains('\n');
         whole.then_some(Self {
             number,
@@ -366,32 +410,13 @@ impl Table {
                 return None;
             }
         }
-        let at = |offset: usize| u32::try_from(offset).ok();
         let mut texts = String::new();
-        let mut ends = Vec::with_capacity(lines.len());
-        for (_, text) in &lines {
+        let mut entries = Vec::with_capacity(lines.len());
+        for (key, text) in &lines {
             texts.push_str(text);
-            ends.push(at(texts.len())?);
+            entries.push((*key, u32::try_from(texts.len()).ok()?));
         }
-        let keys = match counted {
-            Some(first) => Keys::Counted { first },
-            None => {
-                let mut keys = String::new();
-                let mut key_ends = Vec::with_capacity(lines.len());
-                for (key, _) in &lines {
-                    keys.push_str(key);
-                    key_ends.push(at(keys.len())?);
-                }
-                Keys::Keyed {
-                    keys: keys.into(),
-                    ends: key_ends.into(),
-                }
-            }
-        };
-        let index = Index {
-            keys,
-            texts: ends.into(),
-        };
+        let index = Index::of(counted, &entries)?;
         Self::new(number, index, texts.into())
     }
 

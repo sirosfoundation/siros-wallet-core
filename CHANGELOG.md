@@ -175,20 +175,27 @@ All notable changes to this workspace. The format follows
 - siros-i18n's catalogs: `Context::compile` (feature `write`) writes a context as bytes that
   `Context::open` reads in place through `ReadAt`, a base catalog of a context its modules loaded
   or a layer of a context over one (`Context::over`, `Context::layering`). A catalog holds the
-  text of every message that names no argument and of each given message. Opening reads the head
-  and each keyed table's records and keys, whose strict order it checks; a resolution reads the
-  text or the compiled message and the formats it calls, each with the schemas it reads: sorted
-  tables searched by bisection (gettext `.mo`), formats by number (`resources.arsc`), read in place
-  (ICU4X zerovec). A schemas table holds each schema apart, and `Context::schemas` gives a
-  `Schemas` handle that decodes the one asked for. A layer is bound to its base by the base's
+  text of every message that names no argument and of each given message. Opening reads the head,
+  each table's records, the keys of the tables searched by key and each table's index, and checks
+  their order and each record's number against its count; a resolution reads the text or the
+  compiled message and the formats it calls, each with the schemas it reads and the text of each
+  table entry it looks up: sorted tables searched by bisection (gettext `.mo`), formats, schemas
+  and tables by number (`resources.arsc`), read in place (ICU4X zerovec). The writer resolves
+  every name a format or a schema reads to a number and writes each schema and table once; a
+  decoded format or schema refuses a number past its count (`Undecoded::Number`).
+  `Context::schemas` gives a `Schemas` handle that decodes the schema asked for, and
+  `Kind::detached` copies it with its tables into memory. A layer is bound to its base by the base's
   identity, a SHA-256 digest of all but its messages, and words no id its base or an earlier layer
   words (`CatalogError::Repeated`). A context resolves alike from its modules and from its
   catalog, and equal contexts compile to equal bytes. `CatalogError` names the rule a catalog
   breaks; a decoded message, format and schema has the shape its source gives it. A formatter
   restores its state from the catalog (`Formatter::restore`); its loading half is `Load`, under
-  `write`. siros-syntax's `write` encodes a schema with the tables it reads (`Schema::encode`),
-  and rules and conditions with theirs; its decoders refuse every shape the parser never gives
-  (`Undecoded`, `Undecoded::Depth` past 64 levels).
+  `write`. siros-syntax's tables are an `Index` read in memory and texts read through `Lookups`
+  (`Tables` in memory); `Schema::decode` reads a schema over the lookups of its tables, and
+  `Schema::detached` copies it with them. Its `write` encodes a schema and rules, which name
+  their tables by number (`Schema::encode`), conditions with their tables, and an index; its
+  decoders refuse every shape the parser never gives (`Undecoded`, `Undecoded::Depth` past 64
+  levels).
 - `siros-openid4vp`'s `register`: `plugins::Statements`, the statements of a format's card before
   any request, which siros-sdjwt and siros-mdoc give through the claims kit's `statements` under
   their own `register`, and `matching::statements` over a wallet's credentials.

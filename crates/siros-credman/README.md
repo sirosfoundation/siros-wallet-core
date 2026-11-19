@@ -156,13 +156,15 @@ A reader refuses a registration at the first rule it breaks, checked in this ord
 
 [`Registration::open`] reads the header, the directory and the priority list, checks every rule
 of the directory, and opens the wording over the matcher's formatters, the wallet's builder's in
-its order (`siros_i18n::Functions`): it reads the catalog's header and head, and each keyed
-table's records and keys, and each formatter restores its state from the head.
-[`Registration::context`] opens the layer of each registered type a request's `transaction_data`
-names, ascending by type, a layer two types share once, and reads each one's header, head,
-records and keys. A resolution then reads the bytes its records point to, in the layers before
-the wording: a held text, or a message and the formats it calls, each with the schemas it reads.
-A reader of values reads the schema it asks for. The matcher reads no other byte.
+its order (`siros_i18n::Functions`): it reads the catalog's header and head, each table's
+records, the keys of the tables searched by key and the index of each table the schemas and
+formats read, and each formatter restores its state from the head. [`Registration::context`]
+opens the layer of each registered type a request's `transaction_data` names, ascending by type,
+a layer two types share once, and reads each one's header, head, records and keys. A resolution
+then reads the bytes its records point to, in the layers before the wording: a held text, or a
+message and the formats it calls, each with the schemas it reads and the text of each table
+entry they look up. A reader of values reads the schema it asks for. The matcher reads no other
+byte.
 
 ### Writing
 

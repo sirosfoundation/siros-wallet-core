@@ -8,6 +8,7 @@ use std::fmt;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use siros_explain::Explain;
+use siros_i18n::CatalogError;
 use siros_openid4vp::json::{Node, Number, Object};
 use siros_openid4vp::known_object;
 use siros_openid4vp::rows::HttpsUrl;
@@ -589,6 +590,24 @@ pub enum Ts12Payload {
     LoginRisk(LoginRisk),
 }
 
+/// Why a payload does not parse: the rule it breaks, or a read of the PaSO schemas that fails.
+enum Unparsed {
+    Refused(PayloadRefusal),
+    Schemas(CatalogError),
+}
+
+impl From<PayloadRefusal> for Unparsed {
+    fn from(rule: PayloadRefusal) -> Self {
+        Self::Refused(rule)
+    }
+}
+
+impl From<CatalogError> for Unparsed {
+    fn from(cause: CatalogError) -> Self {
+        Self::Schemas(cause)
+    }
+}
+
 /// An object's members, each read once, closed to a list of fields.
 struct Closed<'n> {
     object: &'n Object<'n>,
@@ -700,30 +719,30 @@ impl<'n> Closed<'n> {
             .transpose()
     }
 
-    fn date(&self, field: FieldPath) -> Result<Option<CalendarDate>, PayloadRefusal> {
-        self.text(field)?
-            .map(|text| {
-                formatted(FormattedKind::Date, Written::Text(text), self.kinds)
-                    .map(|_| CalendarDate(text.to_owned()))
-                    .map_err(|_| PayloadRefusal::Date {
-                        path: field,
-                        form: DateForm::Calendar,
-                    })
-            })
-            .transpose()
+    /// The text of `field` once `kind` reads it, refused as a date of `form`.
+    fn dated(
+        &self,
+        field: FieldPath,
+        kind: FormattedKind,
+        form: DateForm,
+    ) -> Result<Option<&'n str>, Unparsed> {
+        let Some(text) = self.text(field)? else {
+            return Ok(None);
+        };
+        match formatted(kind, Written::Text(text), self.kinds)? {
+            Ok(_) => Ok(Some(text)),
+            Err(_) => Err(PayloadRefusal::Date { path: field, form }.into()),
+        }
     }
 
-    fn date_time(&self, field: FieldPath) -> Result<Option<DateTime>, PayloadRefusal> {
-        self.text(field)?
-            .map(|text| {
-                formatted(FormattedKind::DateTime, Written::Text(text), self.kinds)
-                    .map(|_| DateTime(text.to_owned()))
-                    .map_err(|_| PayloadRefusal::Date {
-                        path: field,
-                        form: DateForm::DateTime,
-                    })
-            })
-            .transpose()
+    fn date(&self, field: FieldPath) -> Result<Option<CalendarDate>, Unparsed> {
+        let date = self.dated(field, FormattedKind::Date, DateForm::Calendar)?;
+        Ok(date.map(|text| CalendarDate(text.to_owned())))
+    }
+
+    fn date_time(&self, field: FieldPath) -> Result<Option<DateTime>, Unparsed> {
+        let date_time = self.dated(field, FormattedKind::DateTime, DateForm::DateTime)?;
+        Ok(date_time.map(|text| DateTime(text.to_owned())))
     }
 }
 
@@ -746,19 +765,26 @@ fn integer(value: u64) -> Node<'static> {
 }
 
 impl Ts12Payload {
-    /// The payload of a type, parsed per its field table.
+    /// The payload of a type, parsed per its field table; the inner [`PayloadRefusal`] for the
+    /// rule the payload breaks.
     ///
     /// # Errors
     ///
-    /// [`PayloadRefusal`]: the rule the payload breaks.
+    /// The [`CatalogError`] of a PaSO schema its catalog holds malformed, or of a read that
+    /// fails.
     pub fn parse(
         kind: Ts12Type,
         payload: &Node<'_>,
         kinds: Kinds<'_>,
-    ) -> Result<Self, PayloadRefusal> {
-        match kind {
+    ) -> Result<Result<Self, PayloadRefusal>, CatalogError> {
+        let parsed = match kind {
             Ts12Type::Payment => Payment::parse(payload, kinds).map(|p| Self::Payment(Box::new(p))),
             Ts12Type::LoginRisk => LoginRisk::parse(payload, kinds).map(Self::LoginRisk),
+        };
+        match parsed {
+            Ok(parsed) => Ok(Ok(parsed)),
+            Err(Unparsed::Refused(rule)) => Ok(Err(rule)),
+            Err(Unparsed::Schemas(cause)) => Err(cause),
         }
     }
 
@@ -783,7 +809,7 @@ impl Ts12Payload {
 }
 
 impl LoginRisk {
-    fn parse(node: &Node<'_>, kinds: Kinds<'_>) -> Result<Self, PayloadRefusal> {
+    fn parse(node: &Node<'_>, kinds: Kinds<'_>) -> Result<Self, Unparsed> {
         let at = Closed::of(
             kinds,
             node,
@@ -813,7 +839,7 @@ impl LoginRisk {
 }
 
 impl Payment {
-    fn parse(node: &Node<'_>, kinds: Kinds<'_>) -> Result<Self, PayloadRefusal> {
+    fn parse(node: &Node<'_>, kinds: Kinds<'_>) -> Result<Self, Unparsed> {
         let at = Closed::of(
             kinds,
             node,
@@ -837,7 +863,7 @@ impl Payment {
             .amount(AMOUNT, &currency)?
             .ok_or(PayloadRefusal::Required { path: AMOUNT })?;
         let execution = match (at.date(EXECUTION_DATE)?, at.get(RECURRENCE)) {
-            (Some(_), Some(_)) => return Err(PayloadRefusal::ExecutionAndRecurrence),
+            (Some(_), Some(_)) => return Err(PayloadRefusal::ExecutionAndRecurrence.into()),
             (Some(date), None) => Execution::On(date),
             (None, Some(recurrence)) => {
                 Execution::Recurring(Box::new(Recurrence::parse(recurrence, &currency, kinds)?))
@@ -891,9 +917,9 @@ fn with_code(amount: &Amount, currency: &CurrencyCode) -> Node<'static> {
 }
 
 /// The code as `paso_currency` reads it, which holds `^[A-Z]{3}$` (TS12's schema).
-fn currency(code: &str, kinds: Kinds<'_>) -> Result<CurrencyCode, PayloadRefusal> {
+fn currency(code: &str, kinds: Kinds<'_>) -> Result<CurrencyCode, Unparsed> {
     let minor = kinds
-        .minor_units(code)
+        .minor_units(code)?
         .ok_or_else(|| PayloadRefusal::Currency {
             value: code.to_owned(),
         })?;
@@ -1011,11 +1037,7 @@ impl Pisp {
 }
 
 impl Recurrence {
-    fn parse(
-        node: &Node<'_>,
-        currency: &CurrencyCode,
-        kinds: Kinds<'_>,
-    ) -> Result<Self, PayloadRefusal> {
+    fn parse(node: &Node<'_>, currency: &CurrencyCode, kinds: Kinds<'_>) -> Result<Self, Unparsed> {
         let at = Closed::of(
             kinds,
             node,

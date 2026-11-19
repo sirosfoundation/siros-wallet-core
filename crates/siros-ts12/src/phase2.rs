@@ -16,7 +16,7 @@ use siros_openid4vp::rows::HttpsUrl;
 use siros_paso::RandomIds;
 use siros_paso::image::{self, Resolution};
 use siros_paso::outcome::NotCompatible;
-use siros_paso::value::{KindSchemas, SCHEMAS};
+use siros_paso::value::{Kinds, SCHEMAS};
 use siros_syntax::{ISO, Keyed, Schemas};
 
 use crate::payload::{Integrity, Logo};
@@ -46,9 +46,10 @@ fn translated_of(record: &Answered<'_>) -> Result<Translated, Fault> {
         .source(ISO)
         .and_then(|schemas| schemas.source(SCHEMAS))
         .map_err(|e| caused(detail!("the PaSO schemas"), e))?;
-    let kinds = KindSchemas::of(siros_i18n::Schemas::from(&schemas))
+    let kinds = Kinds::of(siros_i18n::Schemas::from(&schemas))
         .map_err(|e| caused(detail!("the PaSO schemas"), e))?;
-    translate(&document, the_entry(record)?, kinds.kinds())
+    translate(&document, the_entry(record)?, kinds)
+        .map_err(|e| caused(detail!("the PaSO schemas"), e))?
         .map_err(|e| caused(detail!("a bound entry that no longer translates"), e))
 }
 

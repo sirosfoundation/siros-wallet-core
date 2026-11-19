@@ -26,7 +26,7 @@ use crate::labels::{self, LabelLimits, LabelSlot, LabelViolation};
 use crate::locale::{ArrayKey, Discarded, matched, select};
 use crate::mandate;
 use crate::metadata::{DisplayArray, Displayed, LabelForm, Metadata, UiKey, ValueType, kind_name};
-use crate::outcome::{Excluded, NotCompatible, Outcome, RenderedAt, Unsupported};
+use crate::outcome::{Excluded, NotCompatible, Outcome, RenderedAt, Stop, Unsupported};
 use crate::path::{at, concrete_text};
 use crate::rulebook::{Family, PasoType, Rulebook, Section, Subtype};
 use crate::template::{Template, Valued};
@@ -280,12 +280,13 @@ impl<'r> Request<'r> {
     pub fn render(&self) -> Result<Result<TransactionView, Outcome>, Fault> {
         match self.plan() {
             Ok(plan) => plan.resolve(self).map(Ok),
-            Err(outcome) => Ok(Err(outcome)),
+            Err(Stop::Outcome(outcome)) => Ok(Err(outcome)),
+            Err(Stop::Fault(fault)) => Err(fault),
         }
     }
 
     /// Every rule of the rendering, its texts not yet resolved.
-    pub(crate) fn plan(&self) -> Result<Plan, Outcome> {
+    pub(crate) fn plan(&self) -> Result<Plan, Stop> {
         let (metadata, rulebook) = rulebook_metadata(&self.registered, self.limits)?;
         rulebook.check_payload(self.payload)?;
         conform(self.payload, &metadata, &rulebook, self.kinds)?;
@@ -311,7 +312,7 @@ impl<'r> Request<'r> {
                 self.row(&names, &metadata, &rulebook, position, shown)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let ui = |key: UiKey| -> Result<Option<Planned>, NotCompatible> {
+        let ui = |key: UiKey| -> Result<Option<Planned>, Stop> {
             let Some(label) = metadata.ui.iter().find(|label| label.key == key) else {
                 return Ok(None);
             };
@@ -484,7 +485,7 @@ impl<'r> Request<'r> {
         metadata: &Metadata<'_>,
         nulls: &NullIndices,
         placed: Placed<'_, '_>,
-    ) -> Result<Planned, NotCompatible> {
+    ) -> Result<Planned, Stop> {
         let claims = &metadata.claims;
         let payload = self.payload.node();
         let entries = placed.entries.entries();
@@ -505,7 +506,8 @@ impl<'r> Request<'r> {
                     return Err(NotCompatible::RenderedLabel {
                         at: placed.at,
                         violation,
-                    });
+                    }
+                    .into());
                 }
             }
             LabelForm::Plain(_) | LabelForm::Markdown(_) => {}
@@ -539,7 +541,7 @@ impl<'r> Request<'r> {
         rulebook: &Rulebook<'_>,
         position: usize,
         shown: Shown<'_>,
-    ) -> Result<PlannedRow, NotCompatible> {
+    ) -> Result<PlannedRow, Stop> {
         let Shown { instance, content } = shown;
         let placed = Placed {
             array: ArrayKey::Claim(instance.claim),
@@ -805,15 +807,13 @@ struct Placed<'a, 'm> {
 }
 
 /// A value of a kind other than an image, parsed.
-fn formatted(
-    kind: FormattedKind,
-    value: &Node<'_>,
-    kinds: Kinds<'_>,
-) -> Result<Parsed, NotCompatible> {
-    values::formatted(kind, written(value), kinds).map_err(|bad| NotCompatible::Value {
-        value_type: kind_name(ValueKind::Formatted(kind)),
-        bad,
-    })
+fn formatted(kind: FormattedKind, value: &Node<'_>, kinds: Kinds<'_>) -> Result<Parsed, Stop> {
+    Ok(
+        values::formatted(kind, written(value), kinds)?.map_err(|bad| NotCompatible::Value {
+            value_type: kind_name(ValueKind::Formatted(kind)),
+            bad,
+        })?,
+    )
 }
 
 /// The metadata a type renders with and its rulebook: the Mandate rulebook's own metadata with

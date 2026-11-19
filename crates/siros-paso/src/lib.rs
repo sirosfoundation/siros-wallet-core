@@ -121,12 +121,12 @@ use crate::document::{DOCUMENT, PasoDocument};
 use crate::entry::PasoEntry;
 use crate::image::Resolution;
 use crate::labels::LabelLimits;
-use crate::outcome::{NotCompatible, Outcome, Unsupported};
+use crate::outcome::{NotCompatible, Outcome, Stop, Unsupported};
 use crate::render::{ItemBound, Registered, RowPosition, TransactionView};
 use crate::risk::{Catalogue, Effective, Sealing};
 use crate::rulebook::{PASO, PasoType};
 use crate::rules::BindExcluded;
-use crate::value::KindSchemas;
+use crate::value::Kinds;
 use siros_openid4vp::wallet_metadata;
 
 siros_explain::scope!("paso");
@@ -435,9 +435,8 @@ impl PasoProfile {
                 }
             },
         };
-        let schemas = KindSchemas::of(context.schemas())
+        let kinds = Kinds::of(context.schemas())
             .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?;
-        let kinds = schemas.kinds();
         let request = render::Request {
             registered: Registered::of(kind.clone(), given),
             payload: paso.payload,
@@ -450,7 +449,8 @@ impl PasoProfile {
         };
         let plan = match request.plan() {
             Ok(plan) => plan,
-            Err(outcome) => return Ok(Err(outcome)),
+            Err(Stop::Outcome(outcome)) => return Ok(Err(outcome)),
+            Err(Stop::Fault(fault)) => return Err(fault),
         };
         if let Err(outcome) = self.signals(given, document, placement) {
             return Ok(Err(outcome));
