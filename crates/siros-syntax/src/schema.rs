@@ -947,7 +947,7 @@ impl<'s> Schema<'s> {
         self.loaded.encode(out);
     }
 
-    /// Reads a schema [`Schema::encode`] wrote, with the shape a source gives one.
+    /// Reads a schema `Schema::encode` wrote, with the shape a source gives one.
     ///
     /// # Errors
     ///
