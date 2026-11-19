@@ -175,13 +175,20 @@ All notable changes to this workspace. The format follows
 - siros-i18n's catalogs: `Context::compile` (feature `write`) writes a context as bytes that
   `Context::open` reads in place through `ReadAt`, a base catalog of a context its modules loaded
   or a layer of a context over one (`Context::over`, `Context::layering`). A catalog holds the
-  text of every message that names no argument and of each given message, and a resolution reads
-  only the records it looks up, the text or the compiled message and the formats it calls: sorted
+  text of every message that names no argument and of each given message. Opening reads the head
+  and each keyed table's records and keys, whose strict order it checks; a resolution reads the
+  text or the compiled message and the formats it calls, each with the schemas it reads: sorted
   tables searched by bisection (gettext `.mo`), formats by number (`resources.arsc`), read in place
-  (ICU4X zerovec). A context resolves alike from its modules and from its catalog, and equal
-  contexts compile to equal bytes. `CatalogError` names the rule a catalog breaks. A formatter
+  (ICU4X zerovec). A schemas table holds each schema apart, and `Context::schemas` gives a
+  `Schemas` handle that decodes the one asked for. A layer is bound to its base by the base's
+  identity, a SHA-256 digest of all but its messages, and words no id its base or an earlier layer
+  words (`CatalogError::Repeated`). A context resolves alike from its modules and from its
+  catalog, and equal contexts compile to equal bytes. `CatalogError` names the rule a catalog
+  breaks; a decoded message, format and schema has the shape its source gives it. A formatter
   restores its state from the catalog (`Formatter::restore`); its loading half is `Load`, under
-  `write`. siros-syntax's `write` encodes schemas, rules and conditions (`Schemas::encode`).
+  `write`. siros-syntax's `write` encodes a schema with the tables it reads (`Schema::encode`),
+  and rules and conditions with theirs; its decoders refuse every shape the parser never gives
+  (`Undecoded`, `Undecoded::Depth` past 64 levels).
 - `siros-openid4vp`'s `register`: `plugins::Statements`, the statements of a format's card before
   any request, which siros-sdjwt and siros-mdoc give through the claims kit's `statements` under
   their own `register`, and `matching::statements` over a wallet's credentials.
@@ -264,8 +271,9 @@ All notable changes to this workspace. The format follows
   layer over the wording, alone and after the sources of the types before it, and refuses a
   source that does not load (`RegisterError::Transaction`); types whose metadata is one object
   share one layer's bytes. `Registration::open(&dyn ReadAt, Functions)` reads the header, the
-  directory and the priority list and opens the wording over the matcher's formatters;
-  `Registration::context` opens the layers of the types a request names and reads no other entry.
+  directory and the priority list and opens the wording over the matcher's formatters, reading its
+  head and its tables' records and keys; `Registration::context` opens the layers of the types a
+  request names and reads no other entry.
   The matcher compiles no base source and parses no schema source. The wallet registers again when
   its language changes.
 - `siros-credman::emit` is the matcher's entry emission: every choice of a display as Credential

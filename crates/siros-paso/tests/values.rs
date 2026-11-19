@@ -485,7 +485,9 @@ fn a_value_shown_alone_is_a_statement_of_its_literal() {
     let schemas = schemas();
     let kinds = KindSchemas::of((&schemas).into()).expect("siros-paso's kinds");
     for (kind, written, id, want) in table {
-        let statement = formatted(kind, written, kinds.kinds()).expect("conforms").shown();
+        let statement = formatted(kind, written, kinds.kinds())
+            .expect("conforms")
+            .shown();
         let args: Vec<(&str, Option<String>)> = want
             .iter()
             .map(|(key, _)| (*key, statement.arg(key).map(ToString::to_string)))

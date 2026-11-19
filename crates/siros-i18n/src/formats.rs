@@ -435,7 +435,11 @@ impl Format {
             let reads = schema(&pending.schema)?
                 .filter(|schema| schema.slot(&pending.field).is_some())
                 .ok_or_else(|| unknown(&key, &pending.schema))?;
-            if read.options.iter().any(|choice| choice.name == pending.field) {
+            if read
+                .options
+                .iter()
+                .any(|choice| choice.name == pending.field)
+            {
                 return Err(repeated(&key));
             }
             given.push(Given {
@@ -463,9 +467,12 @@ impl Format {
         let known = known(&fields, &read.options).map_err(|choice| repeated(&choice.key()))?;
         let lets = read.lets.map_or("", |entry| &*entry.text);
         let checks = read.checks.map_or("", |entry| &*entry.text);
-        let schemas = formatters.schemas.held().ok_or_else(|| LoadError::Configured {
-            section: section.clone(),
-        })?;
+        let schemas = formatters
+            .schemas
+            .held()
+            .ok_or_else(|| LoadError::Configured {
+                section: section.clone(),
+            })?;
         let rules = schemas
             .rules(&section, of, &known, lets)
             .map_err(|error| refused(rule("let", error)))?
@@ -501,8 +508,10 @@ impl Format {
                 needs.push(need.into());
             }
         }
-        let Layout { read: read_slots, slots } =
-            layout(&of_schema, &needs, &names, &compiled).ok_or_else(|| text("message"))?;
+        let Layout {
+            read: read_slots,
+            slots,
+        } = layout(&of_schema, &needs, &names, &compiled).ok_or_else(|| text("message"))?;
         Ok(Self {
             name: name.into(),
             of: of_schema,

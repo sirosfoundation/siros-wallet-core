@@ -973,13 +973,18 @@ impl Compiled {
         let declared = &self.declared;
         let position = |name: &str| self.read.iter().position(|held| **held == *name);
         let calls = declared.links().map(|(_, link)| &link.call);
-        let placed = self.body.patterns().into_iter().flatten().filter_map(|part| match part {
-            Part::Placeholder(Site::Call(link)) => Some(&link.call),
-            Part::Placeholder(Site::Literal(_) | Site::Variable(_))
-            | Part::Text(_)
-            | Part::Open(_)
-            | Part::Close(_) => None,
-        });
+        let placed = self
+            .body
+            .patterns()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| match part {
+                Part::Placeholder(Site::Call(link)) => Some(&link.call),
+                Part::Placeholder(Site::Literal(_) | Site::Variable(_))
+                | Part::Text(_)
+                | Part::Open(_)
+                | Part::Close(_) => None,
+            });
         let mut named = calls
             .chain(placed)
             .flat_map(Call::variables)

@@ -151,16 +151,18 @@ A reader refuses a registration at the first rule it breaks, checked in this ord
 10. The catalogs, each opened when it is needed ([`ReadError::Catalog`] naming the entry and the
     `siros_i18n::CatalogError`): the wording, a base catalog over the matcher's formatters, when
     the registration opens; a transaction's layer, compiled over the wording, when a request
-    names its type.
+    names its type. A layer's head holds the wording's identity, and a layer words no id the
+    wording or an earlier layer words (`CatalogError::Layer`, `CatalogError::Repeated`).
 
 [`Registration::open`] reads the header, the directory and the priority list, checks every rule
 of the directory, and opens the wording over the matcher's formatters, the wallet's builder's in
-its order (`siros_i18n::Functions`): it reads the catalog's header and head, and each formatter
-restores its state from the head. [`Registration::context`] opens the layer of each registered
-type a request's `transaction_data` names, ascending by type, a layer two types share once, and
-reads each one's header and head. A resolution then reads the records it looks up and the bytes
-they point to, in the layers before the wording: a held text, or a message and the formats it
-calls. The matcher reads no other byte.
+its order (`siros_i18n::Functions`): it reads the catalog's header and head, and each keyed
+table's records and keys, and each formatter restores its state from the head.
+[`Registration::context`] opens the layer of each registered type a request's `transaction_data`
+names, ascending by type, a layer two types share once, and reads each one's header, head,
+records and keys. A resolution then reads the bytes its records point to, in the layers before
+the wording: a held text, or a message and the formats it calls, each with the schemas it reads.
+A reader of values reads the schema it asks for. The matcher reads no other byte.
 
 ### Writing
 

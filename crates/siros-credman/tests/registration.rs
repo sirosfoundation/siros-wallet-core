@@ -572,6 +572,293 @@ fn sources_that_do_not_load_and_catalogs_that_do_not_open_are_refused() {
     );
 }
 
+/// The source of the catalog fixtures' message `gate.read`, whose declared calls read the
+/// variables `a` and `b`, in that order.
+const READ: &str = "@locale en\n---\n[gate]\nread = .local $a = {1 :number} .local $b = {2 \
+     :number minimumFractionDigits=$a} .local $c = {3 :number minimumFractionDigits=$b} {{{$c}}}\n";
+
+/// What a fixture reads of a context: the catalog rule its reads break, if any.
+type Check = dyn Fn(&Context<'_>) -> Option<CatalogError>;
+
+/// Writes `value` at `offset` of `bytes`.
+fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+/// The start of each record of the catalog `catalog`'s table `table`, in record order.
+fn records_of(catalog: &[u8], table: usize) -> Vec<usize> {
+    let offset = usize::try_from(u32_at(catalog, 20 + 8 * table)).expect("a usize");
+    let count = usize::try_from(u32_at(catalog, 24 + 8 * table)).expect("a usize");
+    (0..count)
+        .map(|at| offset + at * 4 * RECORD_WORDS[table])
+        .collect()
+}
+
+/// The bytes at the offset and length of the two words at `record` of `catalog`.
+fn span_at(catalog: &[u8], record: usize) -> std::ops::Range<usize> {
+    let offset = usize::try_from(u32_at(catalog, record)).expect("a usize");
+    offset..offset + usize::try_from(u32_at(catalog, record + 4)).expect("a usize")
+}
+
+/// The record of `catalog`'s table `table` whose key is `key`.
+fn record_keyed(catalog: &[u8], table: usize, key: &[u8]) -> usize {
+    records_of(catalog, table)
+        .into_iter()
+        .find(|record| &catalog[span_at(catalog, *record)] == key)
+        .expect("a record of the key")
+}
+
+/// Replaces the one occurrence of `from` within `range` of `catalog` by `to`, of its length.
+fn replaced(catalog: &mut [u8], range: std::ops::Range<usize>, from: &[u8], to: &[u8]) {
+    let at: Vec<usize> = catalog[range.clone()]
+        .windows(from.len())
+        .enumerate()
+        .filter(|(_, window)| *window == from)
+        .map(|(at, _)| range.start + at)
+        .collect();
+    assert_eq!(at.len(), 1, "one occurrence of {from:?}");
+    catalog[at[0]..at[0] + to.len()].copy_from_slice(to);
+}
+
+/// One fixture per rule of the catalog format the reader checks, each a change to a wording of
+/// the test app's English sources and [`READ`] or to its layers, refused with the rule's error:
+/// when the registration opens, when a request's layers open, when a schema is asked for, when
+/// a module over the context loads, and when a message resolves from its body.
+#[test]
+fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
+    use siros_i18n::{Part, Table, Undecoded};
+    let mut sources = Language::English.sources().to_vec();
+    sources.push(READ);
+    let base = base_of("en", &["en", "de-CH"], Bidi::Default, &sources);
+    let wording = base.context().compile(&[]).expect("the wording compiles");
+    let blob = |wording: &[u8], layers: &[(&[u8], Vec<u8>)]| {
+        let mut records = vec![record(1, b"en,de-CH"), record(2, wording)];
+        records.extend(layers.iter().map(|(name, layer)| named(3, name, layer)));
+        laid_out(&records, &[])
+    };
+    let opened = |wording: &[u8]| match Registration::open(&blob(wording, &[]), functions()) {
+        Err(ReadError::Catalog { entry: 1, cause }) => cause,
+        other => panic!("the wording opens: {other:?}"),
+    };
+    let messages = records_of(&wording, 0);
+    let mut table = wording.clone();
+    put_u32(&mut table, 24, u32::MAX);
+    let mut span = wording.clone();
+    put_u32(&mut span, messages[0] + 4, u32::MAX - 1);
+    let mut order = wording.clone();
+    let (first, second) = (messages[0], messages[1]);
+    let swapped: Vec<u8> = [&wording[second..second + 20], &wording[first..first + 20]].concat();
+    order[first..first + 40].copy_from_slice(&swapped);
+    let mut head = wording.clone();
+    let head_start = usize::try_from(u32_at(&wording, 12)).expect("a usize");
+    // The head: the kind byte, the locale `en` as an option of a text, then the bidi byte.
+    head[head_start + 5] = 7;
+    for (broken, want, rule) in [
+        (
+            &table,
+            CatalogError::Table {
+                table: Table::Messages,
+                offset: u32_at(&wording, 20),
+                count: u32::MAX,
+            },
+            "a table past the catalog",
+        ),
+        (
+            &span,
+            CatalogError::Span {
+                offset: u32_at(&wording, messages[0]),
+                length: u32::MAX - 1,
+                size: u32::try_from(wording.len()).expect("a u32"),
+            },
+            "a key past the catalog",
+        ),
+        (
+            &order,
+            CatalogError::Order {
+                table: Table::Messages,
+            },
+            "keys that do not ascend",
+        ),
+        (
+            &head,
+            CatalogError::Undecoded {
+                part: Part::Head,
+                rule: Undecoded::Value,
+            },
+            "a head that breaks a rule of its encoding",
+        ),
+    ] {
+        assert_eq!(opened(broken), want, "{rule}");
+    }
+
+    // Rules a request's layers break: a layer that words an id its base words, two layers
+    // that word one id, and a layer over a base of other formats and schemas.
+    let plain = base_of(
+        "en",
+        &["en", "de-CH"],
+        Bidi::Default,
+        &Language::English.sources(),
+    );
+    let read_again = layer(&plain, "@locale en\n---\n[gate]\nread = Again\n");
+    let label = "@locale en\n---\n[gate]\nlabel = Label\n";
+    let schema = "@locale en\n---\n[schemas.extra]\nread = {n:2}\n";
+    let mut extra = sources.clone();
+    extra.push(schema);
+    let other = base_of("en", &["en", "de-CH"], Bidi::Default, &extra);
+    let layered = |layers: &[(&[u8], Vec<u8>)], kinds: &[&str]| {
+        let blob = blob(&wording, layers);
+        let registration = Registration::open(&blob, functions()).expect("the wording opens");
+        let text = request_naming(kinds);
+        let received = unsigned(&text).expect("received");
+        let request = request_of(&received).expect("request");
+        registration.context(&request).map(drop)
+    };
+    let repeated = |id: &str, entry| ReadError::Catalog {
+        entry,
+        cause: CatalogError::Repeated { id: id.to_owned() },
+    };
+    for (layers, kinds, want, rule) in [
+        (
+            vec![(&b"t1"[..], read_again)],
+            &["t1"][..],
+            repeated("gate.read", 2),
+            "a layer that words an id of its base",
+        ),
+        (
+            vec![
+                (&b"t0"[..], layer(&base, label)),
+                (&b"t1"[..], layer(&base, label)),
+            ],
+            &["t0", "t1"][..],
+            repeated("gate.label", 3),
+            "two layers that word one id",
+        ),
+        (
+            vec![(&b"t1"[..], layer(&other, T1))],
+            &["t1"][..],
+            ReadError::Catalog {
+                entry: 2,
+                cause: CatalogError::Layer,
+            },
+            "a layer over a base of other schemas",
+        ),
+    ] {
+        assert!(
+            matches!(
+                (layered(&layers, kinds), &want),
+                (
+                    Err(ReadError::Catalog { entry, cause }),
+                    ReadError::Catalog { entry: wanted, cause: rule }
+                ) if entry == *wanted && cause == *rule
+            ),
+            "{rule}"
+        );
+    }
+
+    // Rules of the parts a resolution or a reader of values reads: a schema's value under
+    // another name, a format number past the formats, a format whose default is of no schema
+    // it reads, and a message's variables read without one an option names or out of order.
+    let date = record_keyed(&wording, 5, b"date");
+    let mut renamed = wording.clone();
+    replaced(
+        &mut renamed,
+        span_at(&wording, date + 8),
+        b"\x04date",
+        b"\x04eate",
+    );
+    let mut numbered = wording.clone();
+    for record in records_of(&wording, 3) {
+        put_u32(&mut numbered, record + 8, u32::from(u16::MAX));
+    }
+    let date_format = record_keyed(&wording, 3, b"date");
+    let at = usize::try_from(u32_at(&wording, date_format + 8)).expect("a usize");
+    let format = records_of(&wording, 2)[at];
+    let mut defaulted = wording.clone();
+    replaced(
+        &mut defaulted,
+        span_at(&wording, format),
+        b"\x01\x04date",
+        b"\x01\x04xate",
+    );
+    let body = |from: &[u8], to: &[u8]| {
+        let mut read = wording.clone();
+        put_u32(&mut read, 32, 0);
+        let record = record_keyed(&wording, 0, b"gate.read");
+        let start = usize::try_from(u32_at(&wording, record + 8)).expect("a usize");
+        let length = u32_at(&wording, record + 12) + u32_at(&wording, record + 16);
+        let end = start + usize::try_from(length).expect("a usize");
+        replaced(&mut read, start..end, from, to);
+        read
+    };
+    let unread = body(b"\x02\x01a\x01b", b"\x02\x01c\x01b");
+    let unordered = body(b"\x02\x01a\x01b", b"\x02\x01b\x01a");
+    let resolving = |wording: &[u8], check: &Check| {
+        let blob = blob(wording, &[]);
+        let registration = Registration::open(&blob, functions()).expect("the wording opens");
+        let text = request_naming(&["t1"]);
+        let received = unsigned(&text).expect("received");
+        let request = request_of(&received).expect("request");
+        let context = registration.context(&request).expect("the context");
+        check(&context)
+    };
+    let schema_of = |context: &Context<'_>| context.schemas().schema("date").err();
+    let loaded = |module: &'static str| {
+        move |context: &Context<'_>| match Context::over(context).module(module) {
+            Err(LoadError::Catalog { cause }) => Some(cause),
+            _ => None,
+        }
+    };
+    let resolved_from = |context: &Context<'_>| match resolved(context, "gate.read") {
+        Err(ResolveError::Catalog { cause, .. }) => Some(cause),
+        _ => None,
+    };
+    let undecoded = |part, rule| CatalogError::Undecoded { part, rule };
+    let named_date = loaded("@locale en\n---\n[x]\nm = {$d :date}\n");
+    let literal_date = loaded("@locale en\n---\n[x]\nm = {|2026-01-02| :date}\n");
+    let rows: [(&[u8], &Check, CatalogError, &str); 5] = [
+        (
+            &renamed,
+            &schema_of,
+            undecoded(Part::Schema, Undecoded::Value),
+            "a schema under another name",
+        ),
+        (
+            &numbered,
+            &named_date,
+            CatalogError::Number {
+                number: usize::from(u16::MAX),
+            },
+            "a format number past the formats",
+        ),
+        (
+            &defaulted,
+            &literal_date,
+            undecoded(Part::Format, Undecoded::Value),
+            "a format the default of a schema it does not read",
+        ),
+        (
+            &unread,
+            &resolved_from,
+            undecoded(Part::Message, Undecoded::Value),
+            "a variable an option names that the message does not read",
+        ),
+        (
+            &unordered,
+            &resolved_from,
+            undecoded(Part::Message, Undecoded::Order),
+            "a variable read before one its options name",
+        ),
+    ];
+    for (broken, check, want, rule) in rows {
+        assert_eq!(
+            resolving(&wording, check),
+            None,
+            "the honest wording: {rule}"
+        );
+        assert_eq!(resolving(broken, check), Some(want), "{rule}");
+    }
+}
+
 /// Two types whose metadata is one object convert to one source: the writer writes its layer
 /// once, under both types, and a request naming both types opens it.
 #[test]
@@ -641,18 +928,67 @@ fn length_of(ranges: &[(u64, u64)]) -> u64 {
     ranges.iter().map(|(start, end)| end - start).sum()
 }
 
-/// The bytes of the catalog header and head at `offset` of `blob`: the catalog format's 60
+/// The bytes of the catalog header and head at `offset` of `blob`: the catalog format's 68
 /// header bytes, then the head, whose length the header's u32 at 16 gives.
 fn head_of(blob: &[u8], offset: u32) -> (u64, u64) {
     let start = usize::try_from(offset).expect("a usize");
     let head = u32_at(blob, start + 16);
-    (u64::from(offset), u64::from(offset) + 60 + u64::from(head))
+    (u64::from(offset), u64::from(offset) + 68 + u64::from(head))
+}
+
+/// The words of a record of each of a catalog's tables, in the header's order: messages, held
+/// texts, formats, format names, defaults and schemas.
+const RECORD_WORDS: [usize; 6] = [5, 4, 4, 3, 3, 4];
+
+/// Whether a table of the header's order is searched by key: all but the formats.
+const KEYED: [bool; 6] = [true, true, false, true, true, true];
+
+/// The bytes a catalog at `offset` of `blob` reads when it opens beside its header and head:
+/// each keyed table's records, and the span from its first key's start to its last key's end.
+fn indexes_of(blob: &[u8], offset: u32) -> Vec<(u64, u64)> {
+    let start = usize::try_from(offset).expect("a usize");
+    let mut ranges = Vec::new();
+    for (table, (words, keyed)) in RECORD_WORDS.iter().zip(KEYED).enumerate() {
+        let at = start + 20 + 8 * table;
+        let (records, count) = (u32_at(blob, at), u32_at(blob, at + 4));
+        if !keyed || count == 0 {
+            continue;
+        }
+        let size = 4 * u32::try_from(*words).expect("a u32");
+        ranges.push((
+            u64::from(offset + records),
+            u64::from(offset + records + count * size),
+        ));
+        let keys = (0..count).map(|record| {
+            let at = start + usize::try_from(records + record * size).expect("a usize");
+            let key = u32_at(blob, at);
+            (key, key + u32_at(blob, at + 4))
+        });
+        let from = keys.clone().map(|(key, _)| key).min().expect("a record");
+        let to = keys.map(|(_, end)| end).max().expect("a record");
+        ranges.push((u64::from(offset + from), u64::from(offset + to)));
+    }
+    ranges
+}
+
+/// The span of each schema's value in the catalog at `offset` of `blob`.
+fn schema_values_of(blob: &[u8], offset: u32) -> Vec<(u64, u64)> {
+    let start = usize::try_from(offset).expect("a usize");
+    let (records, count) = (u32_at(blob, start + 60), u32_at(blob, start + 64));
+    (0..count)
+        .map(|record| {
+            let at = start + usize::try_from(records + record * 16).expect("a usize");
+            let value = offset + u32_at(blob, at + 8);
+            (u64::from(value), u64::from(value + u32_at(blob, at + 12)))
+        })
+        .collect()
 }
 
 /// The bytes-read gate (I37): over a registration of the test app's English sources and the
 /// types `t0` and `t1`, opening reads the header, the directory, the priority list and the
-/// wording's header and head, each once; a request that names `t1` reads `t1`'s layer's header
-/// and head; resolving reads records of the two catalogs, and no byte of `t0`'s layer is read.
+/// wording's header, head and indexes, each once; a request that names `t1` reads `t1`'s
+/// layer's header, head and indexes; resolving reads records of the two catalogs, and no byte
+/// of `t0`'s layer nor of a schema the resolutions do not read.
 #[test]
 fn a_request_reads_the_heads_and_the_records_its_texts_need() {
     let t0 = "@locale en\n---\n[gate]\nt0 = Type zero\n";
@@ -685,10 +1021,12 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
     let registration = Registration::open(&counting, functions()).expect("opened");
     let opening: Vec<(u64, u64)> = reads.try_iter().collect();
     let wording_head = head_of(&blob, wording.0);
+    let mut opened = vec![(0, u64::from(priority.1)), wording_head];
+    opened.extend(indexes_of(&blob, wording.0));
     assert_eq!(
         joined(opening.clone()),
-        joined(vec![(0, u64::from(priority.1)), wording_head]),
-        "the header, the directory, the priority list and the wording's head"
+        joined(opened),
+        "the header, the directory, the priority list and the wording's head and indexes"
     );
     assert_eq!(
         length_of(&opening),
@@ -701,10 +1039,12 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
     let request: Request<'_> = request_of(&received).expect("request");
     let context = registration.context(&request).expect("the context");
     let layering: Vec<(u64, u64)> = reads.try_iter().collect();
+    let mut layered = vec![head_of(&blob, one.0)];
+    layered.extend(indexes_of(&blob, one.0));
     assert_eq!(
         joined(layering.clone()),
-        [head_of(&blob, one.0)],
-        "t1's layer's head"
+        joined(layered),
+        "t1's layer's head and indexes"
     );
     assert_eq!(
         length_of(&layering),
@@ -739,6 +1079,14 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
             .iter()
             .all(|(start, end)| *end <= u64::from(zero.0) || *start >= u64::from(zero.1)),
         "no byte of t0's layer"
+    );
+    let schemas = schema_values_of(&blob, wording.0);
+    assert!(!schemas.is_empty(), "the wording holds schemas");
+    assert!(
+        every
+            .iter()
+            .all(|(start, end)| schemas.iter().all(|(from, to)| end <= from || start >= to)),
+        "no byte of a schema"
     );
     let read = length_of(&joined(every));
     println!(

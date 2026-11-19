@@ -6,10 +6,10 @@ use siros_i18n::{
 #[cfg(feature = "write")]
 use siros_i18n::{FormatRule, Load, Setting};
 #[cfg(feature = "write")]
+use siros_syntax::Schemas;
+#[cfg(feature = "write")]
 use siros_syntax::code::Writer;
 use siros_syntax::code::{Reader, Undecoded};
-#[cfg(feature = "write")]
-use siros_syntax::Schemas;
 use siros_syntax::{Conditions, Digits, Fields, Number};
 
 use crate::digit::Numerals;

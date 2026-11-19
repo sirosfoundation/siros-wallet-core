@@ -1,7 +1,9 @@
-//! One source per rule a schema source breaks.
+//! One source per rule a schema source breaks, and one encoding per shape the decoders of
+//! compiled schemas, rules and conditions refuse.
 
+use siros_syntax::code::{Reader, Undecoded, Writer};
 use siros_syntax::source::SourceRule;
-use siros_syntax::{SchemaError, Schemas};
+use siros_syntax::{Conditions, Rules, Schema, SchemaError, Schemas};
 
 #[test]
 fn each_rule_refuses_its_source() {
@@ -85,4 +87,403 @@ fn each_rule_refuses_its_source() {
     for (source, rule) in sources {
         assert_eq!(Schemas::new().source(source).err(), Some(rule), "{source}");
     }
+}
+
+/// The bytes `write` writes.
+fn bytes(write: impl FnOnce(&mut Writer)) -> Vec<u8> {
+    let mut out = Writer::new();
+    write(&mut out);
+    out.into_bytes()
+}
+
+/// A list of the encoded items `items`.
+fn list(items: &[Vec<u8>]) -> Vec<u8> {
+    bytes(|out| {
+        out.usize(items.len());
+        items.iter().for_each(|item| out.raw(item));
+    })
+}
+
+/// A number leaf of the slot `slot`: unsigned, natural, without a fraction.
+fn number(slot: u16) -> Vec<u8> {
+    bytes(|out| {
+        out.byte(1);
+        out.u16(slot);
+        out.bool(false);
+        out.byte(0);
+        out.bool(false);
+    })
+}
+
+/// A number leaf of the slot `slot` of at least `least` integer digits and at most 2.
+fn digits(slot: u16, least: usize) -> Vec<u8> {
+    bytes(|out| {
+        out.byte(1);
+        out.u16(slot);
+        out.bool(false);
+        out.byte(1);
+        out.usize(least);
+        out.option(Some(&2), |out, most| out.usize(*most));
+        out.bool(false);
+    })
+}
+
+/// A leaf of one byte of the slot `slot` among the ranges `set`.
+fn chars(slot: u16, set: &[(u8, u8)]) -> Vec<u8> {
+    bytes(|out| {
+        out.byte(2);
+        out.u16(slot);
+        out.list(set, |out, (low, high)| {
+            out.byte(*low);
+            out.byte(*high);
+        });
+        out.usize(1);
+        out.option(Some(&1), |out, most| out.usize(*most));
+    })
+}
+
+/// A text leaf.
+fn text(text: &str) -> Vec<u8> {
+    bytes(|out| {
+        out.byte(0);
+        out.str(text);
+    })
+}
+
+/// An expression node: the field of a slot, its negation, and a binary operator of code 0
+/// whose left operand is the node at `left`.
+fn field(slot: u16) -> Vec<u8> {
+    bytes(|out| {
+        out.byte(2);
+        out.u16(slot);
+    })
+}
+
+fn negate() -> Vec<u8> {
+    vec![9]
+}
+
+fn binary(left: usize) -> Vec<u8> {
+    bytes(|out| {
+        out.byte(10);
+        out.byte(0);
+        out.usize(left);
+    })
+}
+
+/// A lookup in the table numbered `table`.
+fn lookup(table: u16) -> Vec<u8> {
+    bytes(|out| {
+        out.byte(5);
+        out.u16(table);
+    })
+}
+
+/// A `field = expression` line of the slot `slot`.
+fn line(field: &str, slot: u16, nodes: &[Vec<u8>]) -> Vec<u8> {
+    bytes(|out| {
+        out.str(field);
+        out.u16(slot);
+        out.raw(&list(nodes));
+    })
+}
+
+/// The table `t` of the text `k 1`, under `number`, its entries `entries`.
+fn table(number: u16, entries: &[[u32; 3]]) -> Vec<u8> {
+    bytes(|out| {
+        out.u16(number);
+        out.str("k 1");
+        out.list(entries, |out, [key, space, end]| {
+            out.u32(*key);
+            out.u32(*space);
+            out.u32(*end);
+        });
+        out.bool(false);
+    })
+}
+
+/// A schema's encoding, part by part, each part's list written whole.
+struct Encoded {
+    tables: Vec<u8>,
+    name: &'static str,
+    fields: Vec<u8>,
+    patterns: Vec<u8>,
+    lets: Vec<u8>,
+    checks: Vec<u8>,
+}
+
+impl Encoded {
+    /// The schema `a` of the fields `n` and `m`: a pattern of `n`, and `m = -n`.
+    fn honest() -> Self {
+        Self {
+            tables: list(&[]),
+            name: "a",
+            fields: names(&["n", "m"]),
+            patterns: list(&[list(&[number(0)])]),
+            lets: list(&[line("m", 1, &[field(0), negate()])]),
+            checks: list(&[]),
+        }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        bytes(|out| {
+            out.raw(&self.tables);
+            out.str(self.name);
+            out.raw(&self.fields);
+            out.raw(&self.patterns);
+            out.raw(&self.lets);
+            out.raw(&self.checks);
+        })
+    }
+}
+
+/// A list of texts.
+fn names(names: &[&str]) -> Vec<u8> {
+    bytes(|out| out.list(names, |out, name| out.str(name)))
+}
+
+/// `bytes` decoded whole by `decode`.
+fn decoded<T>(
+    bytes: &[u8],
+    decode: fn(&mut Reader<'_>) -> Result<T, Undecoded>,
+) -> Result<(), Undecoded> {
+    let mut input = Reader::new(bytes);
+    decode(&mut input)?;
+    input.finish()
+}
+
+/// Each shape the parser never gives refuses its encoding with its rule, and the honest
+/// encoding each row changes decodes.
+#[test]
+fn each_shape_refuses_its_encoding() {
+    use Undecoded::{Depth, Order, Value};
+    let schema = |change: &dyn Fn(&mut Encoded)| {
+        let mut encoded = Encoded::honest();
+        change(&mut encoded);
+        encoded.bytes()
+    };
+    let pattern = |leaves: &[Vec<u8>]| list(&[list(leaves)]);
+    let lets = |lines: &[Vec<u8>]| list(lines);
+    let deep: Vec<Vec<u8>> = [field(0)]
+        .into_iter()
+        .chain(std::iter::repeat_n(negate(), 64))
+        .collect();
+    let schemas: [(&str, Vec<u8>, Option<Undecoded>); 21] = [
+        ("honest", schema(&|_| {}), None),
+        (
+            "a name that is no name",
+            schema(&|e| e.name = "1a"),
+            Some(Value),
+        ),
+        (
+            "a field given twice",
+            schema(&|e| e.fields = names(&["n", "n"])),
+            Some(Value),
+        ),
+        (
+            "a leaf past the fields",
+            schema(&|e| e.patterns = pattern(&[number(2)])),
+            Some(Value),
+        ),
+        (
+            "a pattern that reads a slot twice",
+            schema(&|e| e.patterns = pattern(&[number(0), text("-"), number(0)])),
+            Some(Value),
+        ),
+        (
+            "integer digits of 0 or more",
+            schema(&|e| e.patterns = pattern(&[digits(0, 0)])),
+            Some(Value),
+        ),
+        (
+            "an empty text",
+            schema(&|e| e.patterns = pattern(&[number(0), text("")])),
+            Some(Value),
+        ),
+        (
+            "a byte past ASCII",
+            schema(&|e| e.patterns = pattern(&[chars(0, &[(0x41, 0xc0)])])),
+            Some(Value),
+        ),
+        (
+            "an empty set",
+            schema(&|e| e.patterns = pattern(&[chars(0, &[])])),
+            Some(Value),
+        ),
+        (
+            "a let of a field a pattern reads",
+            schema(&|e| e.lets = lets(&[line("n", 0, &[field(0)])])),
+            Some(Value),
+        ),
+        (
+            "a let that reads a field no pattern or earlier let gives",
+            schema(&|e| e.lets = lets(&[line("m", 1, &[field(1), negate()])])),
+            Some(Value),
+        ),
+        (
+            "a check of a field no pattern reads",
+            schema(&|e| e.checks = list(&[line("m", 1, &[field(0)])])),
+            Some(Value),
+        ),
+        (
+            "a field neither read nor given",
+            schema(&|e| e.lets = list(&[])),
+            Some(Value),
+        ),
+        (
+            "a line of another field than its slot's",
+            schema(&|e| e.lets = lets(&[line("k", 1, &[field(0)])])),
+            Some(Value),
+        ),
+        (
+            "an expression of a slot past the fields",
+            schema(&|e| e.lets = lets(&[line("m", 1, &[field(7)])])),
+            Some(Value),
+        ),
+        (
+            "a lookup in a table the schema does not hold",
+            schema(&|e| e.lets = lets(&[line("m", 1, &[field(0), lookup(0)])])),
+            Some(Value),
+        ),
+        (
+            "a table no expression reads",
+            schema(&|e| e.tables = list(&[table(0, &[[0, 1, 3]])])),
+            Some(Value),
+        ),
+        (
+            "entries that do not tile the table's text",
+            schema(&|e| {
+                e.tables = list(&[table(0, &[[0, 1, 2]])]);
+                e.lets = lets(&[line("m", 1, &[field(0), lookup(0)])]);
+            }),
+            Some(Value),
+        ),
+        (
+            "tables whose numbers do not ascend",
+            schema(&|e| {
+                e.tables = list(&[table(1, &[[0, 1, 3]]), table(0, &[[0, 1, 3]])]);
+                let read = [field(0), lookup(0), field(0), lookup(1), binary(1)];
+                e.lets = lets(&[line("m", 1, &read)]);
+            }),
+            Some(Order),
+        ),
+        (
+            "an operand two nodes share",
+            schema(&|e| e.lets = lets(&[line("m", 1, &[field(0), binary(0)])])),
+            Some(Order),
+        ),
+        (
+            "an expression past 64 levels",
+            schema(&|e| e.lets = lets(&[line("m", 1, &deep)])),
+            Some(Depth),
+        ),
+    ];
+    for (shape, encoded, want) in schemas {
+        assert_eq!(
+            decoded(&encoded, |input| Schema::decode(input).map(drop)).err(),
+            want,
+            "{shape}"
+        );
+    }
+    let shallow: Vec<Vec<u8>> = deep.into_iter().take(64).collect();
+    let fits = schema(&|e| e.lets = lets(&[line("m", 1, &shallow)]));
+    assert_eq!(
+        decoded(&fits, |input| Schema::decode(input).map(drop)),
+        Ok(()),
+        "64 levels"
+    );
+
+    // Rules over the given fields `n` and `m`, adding `x = -n`.
+    let rules = |names: &[&str], given: usize, replacing: Option<Vec<u8>>, after: &[Vec<u8>]| {
+        bytes(|out| {
+            out.raw(&list(&[]));
+            out.raw(&self::names(names));
+            out.usize(given);
+            out.raw(&list(&[]));
+            out.option(replacing.as_ref(), |out, replacing| out.raw(replacing));
+            out.raw(&list(after));
+            out.raw(&list(&[]));
+        })
+    };
+    let negated = |slot| list(&[field(slot), negate()]);
+    let replacing = |lines: &[(u16, Vec<u8>)]| {
+        bytes(|out| {
+            out.usize(lines.len());
+            for (slot, expr) in lines {
+                out.u16(*slot);
+                out.raw(expr);
+            }
+            out.raw(&list(&[]));
+            out.raw(&list(&[]));
+        })
+    };
+    let ruled: [(&str, Vec<u8>, Option<Undecoded>); 7] = [
+        (
+            "honest",
+            rules(&["n", "m", "x"], 2, None, &[negated(0)]),
+            None,
+        ),
+        (
+            "a name given twice",
+            rules(&["n", "n", "x"], 2, None, &[negated(0)]),
+            Some(Value),
+        ),
+        (
+            "more given fields than names",
+            rules(&["n", "m", "x"], 4, None, &[negated(0)]),
+            Some(Value),
+        ),
+        (
+            "a line that reads its own field",
+            rules(&["n", "m", "x"], 2, None, &[negated(2)]),
+            Some(Value),
+        ),
+        (
+            "a replacing line of a slot past the given fields",
+            rules(
+                &["n", "m", "x"],
+                2,
+                Some(replacing(&[(2, negated(0))])),
+                &[negated(0)],
+            ),
+            Some(Value),
+        ),
+        (
+            "no replacing line where they stand",
+            rules(&["n", "m", "x"], 2, Some(replacing(&[])), &[negated(0)]),
+            Some(Value),
+        ),
+        (
+            "another count of names than of given fields and lines",
+            rules(&["n", "m", "x", "y"], 2, None, &[negated(0)]),
+            Some(Value),
+        ),
+    ];
+    for (shape, encoded, want) in ruled {
+        assert_eq!(
+            decoded(&encoded, |input| Rules::decode(input).map(drop)).err(),
+            want,
+            "{shape}"
+        );
+    }
+
+    // Conditions over one known field.
+    let conditions = |slot| {
+        bytes(|out| {
+            out.raw(&list(&[]));
+            out.usize(1);
+            out.usize(1);
+            out.str("one");
+            out.raw(&list(&[field(slot)]));
+        })
+    };
+    assert_eq!(
+        decoded(&conditions(0), |input| Conditions::decode(input).map(drop)),
+        Ok(())
+    );
+    assert_eq!(
+        decoded(&conditions(1), |input| Conditions::decode(input).map(drop)),
+        Err(Value),
+        "a slot past the known fields"
+    );
 }

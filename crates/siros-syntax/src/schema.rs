@@ -1029,7 +1029,11 @@ impl<'s> Schema<'s> {
     /// # Errors
     ///
     /// [`Malformed`] at the first byte that leaves the form.
-    pub fn read_into<'a>(&'a self, text: &'a str, fields: &mut Fields<'a>) -> Result<(), Malformed> {
+    pub fn read_into<'a>(
+        &'a self,
+        text: &'a str,
+        fields: &mut Fields<'a>,
+    ) -> Result<(), Malformed> {
         let loaded: &'a Loaded = &self.loaded;
         let tables: &'a Tables = &self.tables;
         let refused = |at: usize| Malformed {
@@ -1180,9 +1184,8 @@ impl Rules {
             Ok(Replacing {
                 lines,
                 lets: input.list(|input| Line::decode(input, given_names, over(given)))?,
-                checks: input.list(|input| {
-                    Line::decode(input, given_names, over(given)).map(Ruled::new)
-                })?,
+                checks: input
+                    .list(|input| Line::decode(input, given_names, over(given)).map(Ruled::new))?,
             })
         })?;
         let mut after = Vec::new();
@@ -1190,9 +1193,8 @@ impl Rules {
         for at in 0..count {
             after.push(Expr::decode(input, over(known + at))?);
         }
-        let checks = input.list(|input| {
-            Line::decode(input, &names, over(names.len())).map(Ruled::new)
-        })?;
+        let checks =
+            input.list(|input| Line::decode(input, &names, over(names.len())).map(Ruled::new))?;
         if names.len() != known + after.len() {
             return Err(Undecoded::Value);
         }

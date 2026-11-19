@@ -66,7 +66,9 @@
 //! each the offset and length of a key and of its value, searched by bisection where they lie, so
 //! the writer orders and no hash function is shared. Android's `resources.arsc`: a table indexed
 //! by number, which a compiled call names its format by. ICU4X's zerovec: data read in place, so a
-//! lookup reads its records and the bytes they point to and decodes nothing else.
+//! resolution reads the parts its lookups find and decodes nothing else. A catalog reads each
+//! keyed table's records and keys when it opens, which proves their order once; each message,
+//! held text, format and schema decodes where it is asked for.
 //!
 //! ## Layout
 //!
@@ -83,6 +85,7 @@
 //! | 36 | 8 | The formats table's |
 //! | 44 | 8 | The names table's |
 //! | 52 | 8 | The defaults table's |
+//! | 60 | 8 | The schemas table's |
 //!
 //! | Table | A record | Order |
 //! |---|---|---|
@@ -91,13 +94,18 @@
 //! | formats | the format's offset and length, its name's offset and length | by number, from 0 |
 //! | names | the name's offset and length, the format's number | ascending by name |
 //! | defaults | the schema's name's offset and length, the number of the format that is its default | ascending by name |
+//! | schemas | the name's offset and length, the schema's offset and length | ascending by name |
 //!
-//! Keys order by their bytes. The head, a message's value, a format and a held text are in
-//! `siros_syntax::code`'s encoding. A base catalog's head is the byte `0`, the locale (an option
-//! of a tag), the bidi strategy (`0` the default, `1` none), each formatter's state (a list, each
-//! the sections it read and its state's bytes) and the schemas (`Schemas::encode`). A layer's head
-//! is the byte `1`, its base's locale, its base's count of formatters and of formats; its formats,
-//! names and defaults tables hold no record. A message's value is its head, whether texts of it
+//! Keys order by their bytes, strictly; a table's keys stand together. The head, a message's
+//! value, a format, a schema and a held text are in `siros_syntax::code`'s encoding. A base
+//! catalog's head is the byte `0`, the locale (an option of a tag), the bidi strategy (`0` the
+//! default, `1` none), each formatter's state (a list, each the sections it read and its state's
+//! bytes), then the base's identity: 32 bytes, the SHA-256 digest of the head before it, of each
+//! format with its name and the schemas it is the default of, and of each schema with its name.
+//! A layer's head is the byte `1`, its base's locale and its base's identity; its formats, names,
+//! defaults and schemas tables hold no record. A schema is the tables it reads, then its
+//! compiled form (`siros_syntax::Schema::encode`); a format holds each schema it reads the same
+//! way. A message's value is its head, whether texts of it
 //! are held and the keys of the arguments it names, then its body, the compiled message. A held
 //! text's key is the message's id, then per argument key a tag: `0` for an argument the message
 //! lacks, `1` before its text, `2` before the schema and the text of a value a schema read.
@@ -106,15 +114,19 @@
 //!
 //! [`Window::new`] refuses a window past its source (`Window`). [`Context::open`] and
 //! [`Layering::layer`] refuse a catalog at the first rule it breaks, in this order; the
-//! [`CatalogError`] variant names the rule. `Header` for fewer than 60 bytes; `Magic`; `Version` for another than 1; `Span` for a head past
-//! the catalog; `Table` for a table whose records end past it; `Kind` for a layer where a base
-//! catalog stands, or a base catalog where a layer does; `Undecoded` for a head that breaks its
-//! encoding; `Locale` for a locale that is no tag; `Formatters` for another count of formatters
-//! than the opener gives; `Section` for a state from a section its formatter does not read; and
-//! `Layer` for a layer compiled over another base. A lookup then refuses a key a bisection reads
-//! outside the keys it read on either side (`Order`), bytes past the catalog (`Span`), a number
-//! past the formats (`Number`) and a part that breaks its encoding (`Undecoded`). Every offset and
-//! length is checked before it is read.
+//! [`CatalogError`] variant names the rule. `Header` for fewer than 68 bytes; `Magic`; `Version`
+//! for another than 1; `Span` for a head past the catalog; `Table` for a table whose records end
+//! past it; `Kind` for a layer where a base catalog stands, or a base catalog where a layer does;
+//! `Undecoded` for a head that breaks its encoding; `Locale` for a locale that is no tag;
+//! `Formatters` for another count of formatters than the opener gives; `Section` for a state from
+//! a section its formatter does not read; `Span` for a key past the catalog and `Order` for keys
+//! that do not ascend strictly, table by table; `Layer` for a layer compiled over another base,
+//! by locale or identity, or over a base no catalog holds; and `Repeated` for a layer that words
+//! an id its base or an earlier layer words. A lookup then refuses bytes past the catalog
+//! (`Span`), a number past the formats (`Number`), and a part that breaks its encoding or that
+//! no compile gives (`Undecoded`): a decoded message, format and schema has the shape its source
+//! gives it, each index checked against its count, each expression a tree of at most 64 levels.
+//! Every offset and length is checked before it is read.
 //!
 //! # Features
 //!
@@ -186,11 +198,11 @@ pub use formatter::{
 };
 pub use locale::{InvalidTag, LocaleTag};
 pub use message::Message;
+pub use schemas::Schemas;
 pub use siros_explain::{Arg, scope};
 #[cfg(feature = "derive")]
 pub use siros_i18n_derive::Message;
 pub use siros_syntax::code::Undecoded;
-pub use schemas::Schemas;
 pub use siros_syntax::{Field, Number, Value};
 pub use text::{Span, Style, Styles, Text};
 

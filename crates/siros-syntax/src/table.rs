@@ -188,7 +188,7 @@ impl Table {
             }
             next = end.checked_add(1).ok_or(Undecoded::Value)?;
         }
-        if starts.is_empty() || next != size + 1 {
+        if starts.is_empty() || size.checked_add(1) != Some(next) {
             return Err(Undecoded::Value);
         }
         Ok(())
@@ -231,7 +231,10 @@ impl Tables {
 
     /// The table of the number `at`.
     pub(crate) fn get(&self, at: u16) -> Option<&Table> {
-        let found = self.0.binary_search_by_key(&at, |(number, _)| *number).ok()?;
+        let found = self
+            .0
+            .binary_search_by_key(&at, |(number, _)| *number)
+            .ok()?;
         self.0.get(found).map(|(_, table)| table)
     }
 

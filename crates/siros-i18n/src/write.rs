@@ -40,6 +40,15 @@ impl Data {
         self.0.extend_from_slice(bytes);
         Ok([offset, length])
     }
+
+    /// Appends each of `keys` after the others, and gives each one's offset and length: a
+    /// table's keys stand together, which a reader reads in one span.
+    fn keys<'k>(
+        &mut self,
+        keys: impl Iterator<Item = &'k [u8]>,
+    ) -> Result<Vec<[u32; 2]>, CompileError> {
+        keys.map(|key| self.put(key)).collect()
+    }
 }
 
 impl<const N: usize> Out<N> {
@@ -187,13 +196,13 @@ impl Context<'_> {
         let holding: FxHashSet<&str> = texts.iter().map(|(id, _)| *id).collect();
         let mut data = Data::default();
         let mut messages = Out::new([true, false, true, false, false]);
-        for (id, compiled) in &own {
+        let ids = data.keys(own.iter().map(|(id, _)| id.as_bytes()))?;
+        for ((id, compiled), [key, key_length]) in own.iter().zip(ids) {
             let mut head = Writer::new();
             head.bool(holding.contains(id.as_str()));
             compiled.encode_arguments(&mut head);
             let mut body = Writer::new();
             compiled.encode_rest(&mut body);
-            let [key, key_length] = data.put(id.as_bytes())?;
             let [value, head_length] = data.put(&head.into_bytes())?;
             let [_, body_length] = data.put(&body.into_bytes())?;
             messages
@@ -201,8 +210,8 @@ impl Context<'_> {
                 .push([key, key_length, value, head_length, body_length]);
         }
         let mut held_out = Out::new([true, false, true, false]);
-        for (_, keyed) in &texts {
-            let [key, key_length] = data.put(&keyed.key)?;
+        let keys = data.keys(texts.iter().map(|(_, keyed)| keyed.key.as_slice()))?;
+        for ((_, keyed), [key, key_length]) in texts.iter().zip(keys) {
             let [value, length] = data.put(&keyed.value)?;
             held_out.records.push([key, key_length, value, length]);
         }
@@ -355,8 +364,8 @@ impl Configuration<'_> {
                 table.records.push([offset, length, number]);
             }
         }
-        for (name, bytes) in &self.schemas {
-            let [key, key_length] = data.put(name.as_bytes())?;
+        let keys = data.keys(self.schemas.iter().map(|(name, _)| name.as_bytes()))?;
+        for ((_, bytes), [key, key_length]) in self.schemas.iter().zip(keys) {
             let [value, length] = data.put(bytes)?;
             schemas.records.push([key, key_length, value, length]);
         }

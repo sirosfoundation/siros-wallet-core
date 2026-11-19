@@ -8,10 +8,10 @@ use std::borrow::Cow;
 use std::fmt;
 
 use siros_explain::Explain;
+use siros_i18n::{CatalogError, Message, Schemas};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::refusal::ReprItem;
 use siros_openid4vp::rows::{BooleanText, ClaimText, HttpsUrl};
-use siros_i18n::{CatalogError, Message, Schemas};
 use siros_syntax::{Schema, Value};
 
 use crate::frequency::Frequency;
