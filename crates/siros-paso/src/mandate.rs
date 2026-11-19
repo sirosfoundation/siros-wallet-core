@@ -13,7 +13,7 @@ use crate::metadata::{
     ClaimMeta, DisplayArray, Displayed, EntryLocale, LabelForm, Localized, Mandatory, Metadata,
     UiKey, UiLabel, ValueType,
 };
-use crate::outcome::Unsupported;
+use crate::outcome::{Outcome, Unsupported};
 use crate::value::{FormattedKind, ValueKind};
 
 /// A label of the Mandate claims, by the screens of the rulebook's examples: a message of the
@@ -200,7 +200,7 @@ fn own(text: MandateLabel) -> DisplayArray<'static> {
 pub(crate) fn metadata<'m>(
     given: &'m Node<'m>,
     limits: LabelLimits,
-) -> Result<Metadata<'m>, Unsupported> {
+) -> Result<Metadata<'m>, Outcome> {
     let claims = TABLE
         .iter()
         .map(|row| ClaimMeta {
@@ -217,7 +217,8 @@ pub(crate) fn metadata<'m>(
         .collect();
     let mut ui = Vec::new();
     if let Some(hint) = hint(given)? {
-        ui.push(UiLabel::parse(UiKey::SecurityHint, hint, limits)?);
+        // The hint is plain text: no template names a claim.
+        ui.push(UiLabel::parse(UiKey::SecurityHint, hint, limits, &[])?);
     }
     Ok(Metadata { claims, ui })
 }

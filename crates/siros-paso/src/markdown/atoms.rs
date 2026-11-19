@@ -4,6 +4,7 @@
 
 use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
+use rustc_hash::FxHashMap;
 use siros_openid4vp::text::python_space;
 
 /// A Unicode whitespace character, or no character (CommonMark §2.1).
@@ -26,12 +27,22 @@ fn category(c: char) -> GeneralCategory {
     CodePointMapData::<GeneralCategory>::new().get(c)
 }
 
+/// What a line's scan learnt of its backtick runs: once a code span's closer was sought to the
+/// line's end, the start of the last run of each length after the place sought from. A later
+/// opener whose length has no run after it is unclosed without a search, so a line's code spans
+/// take time linear in its length.
+#[derive(Default)]
+pub(super) struct Backticks {
+    last: Option<FxHashMap<usize, usize>>,
+}
+
 /// The end of the construct at `i` that takes precedence over emphasis and renders literally
 /// (a backslash escape, a code span, raw HTML other than `<u>` and `</u>`, an autolink), or `i`.
-pub(super) fn atom(chars: &[char], i: usize) -> usize {
+/// The line's openers come in order of `i`.
+pub(super) fn atom(chars: &[char], i: usize, backticks: &mut Backticks) -> usize {
     match chars.get(i) {
         Some('\\') if chars.get(i + 1).is_some_and(char::is_ascii_punctuation) => i + 2,
-        Some('`') => code_span(chars, i),
+        Some('`') => code_span(chars, i, backticks),
         Some('<') => match raw_html(chars, i).or_else(|| autolink(chars, i)) {
             Some(end)
                 if !matches!(
@@ -48,9 +59,15 @@ pub(super) fn atom(chars: &[char], i: usize) -> usize {
 }
 
 /// A backtick run closes only on a run of its length; unclosed, the run is literal text.
-fn code_span(chars: &[char], i: usize) -> usize {
+fn code_span(chars: &[char], i: usize, backticks: &mut Backticks) -> usize {
     let run_at = |k: usize| chars.iter().skip(k).take_while(|&&c| c == '`').count();
     let run = run_at(i);
+    if let Some(last) = &backticks.last
+        && last.get(&run).is_none_or(|&start| start <= i)
+    {
+        return i + run;
+    }
+    let mut seen = FxHashMap::default();
     let mut k = i + run;
     while let Some(&c) = chars.get(k) {
         if c == '`' {
@@ -58,10 +75,14 @@ fn code_span(chars: &[char], i: usize) -> usize {
             if closing == run {
                 return k + closing;
             }
+            *seen.entry(closing).or_default() = k;
             k += closing;
         } else {
             k += 1;
         }
+    }
+    if backticks.last.is_none() {
+        backticks.last = Some(seen);
     }
     i + run
 }

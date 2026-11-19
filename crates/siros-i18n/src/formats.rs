@@ -71,9 +71,9 @@ use crate::code::Decoding;
 use crate::compile;
 use crate::compile::Compiled;
 use crate::context::Bidi;
-use crate::error::{Refusal, Refused};
 #[cfg(feature = "write")]
 use crate::error::{Fault, FormatRule, LoadError};
+use crate::error::{Refusal, Refused};
 use crate::format::{Formatters, Function};
 use crate::formatter::{Direction, OptionValue};
 #[cfg(feature = "write")]
@@ -156,6 +156,7 @@ struct Pending {
     schema: Box<str>,
 }
 
+#[cfg(feature = "load")]
 /// What a format's message may name.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Frame<'a> {
@@ -583,6 +584,7 @@ impl Format {
             || self.given.iter().any(|given| *given.field == *name)
     }
 
+    #[cfg(feature = "load")]
     /// The number of the schema whose texts its option `name` takes: an option's
     /// `{:<schema>}`, or the schema of a `field.` option.
     pub(crate) fn schema_of(&self, name: &str) -> Option<usize> {
@@ -883,6 +885,7 @@ impl<'f> Bound<'f> {
         }
     }
 
+    #[cfg(feature = "load")]
     /// Whether one of its schemas reads `text`.
     ///
     /// # Errors

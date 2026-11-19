@@ -2,8 +2,7 @@
 //! 16372a6a, in `suite/` under its license) over a context of the CLDR tool's formats,
 //! [`Numbers`] and the suite's test functions. Every case passes except those [`LISTED`]
 //! names; each listed case fails as its class says. Each case that loads resolves the same
-//! from the catalogs its context compiles: a base that holds the case's text, and a layer over
-//! the locale's base.
+//! from the catalog its context compiles, which holds the case's text.
 
 #[path = "../support/cldr.rs"]
 mod cldr;
@@ -112,9 +111,9 @@ fn resolved(context: &Context<'_>, case: &dyn Message) -> Outcome {
     }
 }
 
-/// The context the base catalog `window` holds.
+/// The context the catalog `window` holds.
 fn opened(window: Window<'_>) -> Context<'_> {
-    Context::open(window, functions()).expect("the base opens")
+    Context::open(window, functions()).expect("the catalog opens")
 }
 
 /// `catalog` with its held table emptied: each resolution decodes its message's body. The
@@ -127,17 +126,9 @@ fn bodies(mut catalog: Vec<u8>) -> Vec<u8> {
     catalog
 }
 
-/// How the catalogs resolve a case its context loaded as `loaded`: from the base `loaded`
-/// compiles holding the case's text, from that base with no text held, and from the layer of
-/// the case's module, with no text held, over the base of the locale, `base` compiled from
-/// `context`. `None` where each resolves as the context.
-fn differs(
-    context: &Context<'static>,
-    base: &[u8],
-    module: &str,
-    loaded: &Context<'static>,
-    case: &dyn Message,
-) -> Option<String> {
+/// How the catalog `loaded` compiles holding the case's text resolves the case, and how it
+/// resolves with no text held; `None` where each resolves as the context.
+fn differs(loaded: &Context<'static>, case: &dyn Message) -> Option<String> {
     let expected = format!("{:?}", resolved(loaded, case));
     let whole = loaded.compile(&[case]).expect("the context compiles");
     let window = Window::whole(&whole).expect("a window");
@@ -145,26 +136,9 @@ fn differs(
     let whole = bodies(whole);
     let window = Window::whole(&whole).expect("a window");
     let from_body = format!("{:?}", resolved(&opened(window), case));
-    let over = Context::over(context)
-        .module(module)
-        .expect("the case loads over the base");
-    let layer = bodies(over.compile(&[]).expect("the layer compiles"));
-    let layers = [Window::whole(&layer).expect("a window")];
-    let base = opened(Window::whole(&base).expect("a window"));
-    let layered = layers
-        .into_iter()
-        .try_fold(Context::layering(&base), siros_i18n::Layering::layer)
-        .expect("the layer opens")
-        .context();
-    let from_layer = format!("{:?}", resolved(&layered, case));
-    let same = [&from_held, &from_body, &from_layer]
-        .iter()
-        .all(|from| **from == expected);
-    (!same).then(|| {
-        format!(
-            "loaded {expected}, the base held {from_held}, its bodies {from_body}, the layer {from_layer}"
-        )
-    })
+    let same = from_held == expected && from_body == expected;
+    (!same)
+        .then(|| format!("loaded {expected}, the catalog held {from_held}, its bodies {from_body}"))
 }
 
 /// What the context does with a case.
@@ -358,9 +332,9 @@ fn listed_fails(test: &Test<'_>, outcome: &Outcome, listed: Listed) -> Result<()
     }
 }
 
-/// A locale and strategy's context: its CLDR fixture loaded, the frontmatter of its cases'
-/// modules, and its base catalog.
-type Loaded = (Context<'static>, String, Vec<u8>);
+/// A locale and strategy's context: its CLDR fixture loaded, and the frontmatter of its cases'
+/// modules.
+type Loaded = (Context<'static>, String);
 
 #[test]
 fn the_unicode_suite() {
@@ -388,19 +362,17 @@ fn the_unicode_suite() {
             let at = match contexts.iter().position(|(held, _)| *held == key) {
                 Some(at) => at,
                 None => {
-                    let (context, head) = context(test.locale(), test.bidi(), &schemas);
-                    let base = context.compile(&[]).expect("the locale's context compiles");
-                    contexts.push((key, (context, head, base)));
+                    contexts.push((key, context(test.locale(), test.bidi(), &schemas)));
                     contexts.len() - 1
                 }
             };
-            let (context, head, base) = &contexts[at].1;
+            let (context, head) = &contexts[at].1;
             let module = format!("{head}---\n[t]\nm = {}\n", resource_value(test.src()));
             let case = test.case(&schemas);
             let outcome = match context.clone().module(&module) {
                 Err(error) => Outcome::Load(error),
                 Ok(loaded) => {
-                    if let Some(why) = differs(context, base, &module, &loaded, &case) {
+                    if let Some(why) = differs(&loaded, &case) {
                         writeln!(wrong, "{file}#{index}: {why}").expect("a string takes the text");
                     }
                     resolved(&loaded, &case)

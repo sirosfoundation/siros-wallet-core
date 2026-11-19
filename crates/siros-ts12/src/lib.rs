@@ -7,7 +7,8 @@
 //!
 //! - TS12 §4.1: the registration document, composed at issuance ([`document`]).
 //! - TS12 §4.3: the typed payloads ([`payload`]).
-//! - TS12 §3.3: the display rules, translated into PaSO's metadata ([`translate`], [`view`]).
+//! - TS12 §3.3: the display rules, translated into PaSO's metadata ([`translate`]), which
+//!   siros-paso's renderer shows.
 #![cfg_attr(
     feature = "resolve",
     doc = "- TS12 §3.6: the `amr` claim ([`mod@amr`])."
@@ -17,7 +18,11 @@
     doc = "- TS12 §3.6: the `amr` claim (`amr`, with the feature `resolve`)."
 )]
 //!
+//! The profile registered in a build with `resolve`, whose host holds a platform and siros-paso's
+//! `RandomIds`:
+//!
 //! ```
+//! # #[cfg(feature = "resolve")] {
 //! use siros_syntax::{AllOf, checked};
 //! use siros_openid4vp::hash::Sha2;
 //! use siros_openid4vp::host::Platform;
@@ -41,7 +46,15 @@
 //! builder.hash(Sha2::Sha256);
 //! Ts12Profile::new(AllOf::one(IBAN)).register(&mut builder);
 //! assert!(builder.build().is_ok());
+//! # }
 //! ```
+//!
+//! # Features
+//!
+//! - `resolve` (default): phase 2: the https logo's revalidation, the authentication need and the
+//!   Key Binding JWT's claims.
+//! - `styled` (default): siros-paso's `styled`, a `mini_markdown` label's emphasis, strong and
+//!   underline spans. A matcher build leaves it out.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs, unused_must_use, unused_results)]
@@ -70,7 +83,6 @@ pub mod payload;
 mod phase2;
 mod rules;
 pub mod translate;
-pub mod view;
 
 use std::error::Error;
 
@@ -94,7 +106,7 @@ use siros_paso::image::{ImageFailure, Resolution};
 use siros_paso::label_limit;
 use siros_paso::labels::LabelLimits;
 use siros_paso::outcome::Outcome;
-use siros_paso::render::{self, ItemBound, Registered};
+use siros_paso::render::{self, ItemBound, Typed};
 use siros_paso::value::Kinds;
 use siros_syntax::{AllOf, Keyed};
 
@@ -292,14 +304,15 @@ impl Ts12Profile {
             .map_err(Excluding::Rule)?;
         let payload = Payload::of(&translated.payload)
             .ok_or_else(|| fault(detail!("a payload that is no object")))?;
+        let typed = Typed::parse(&translated.kind.paso_type(), &translated.metadata, LIMITS)
+            .map_err(Excluding::from)?;
         let view = render::Request {
-            registered: Registered::of(translated.kind.paso_type(), &translated.metadata),
+            typed: &typed,
             payload,
             env,
             context,
             kinds,
             bound: self.bound,
-            limits: LIMITS,
             resolve: &|url: &str| self.resolution(url),
         }
         .render()?

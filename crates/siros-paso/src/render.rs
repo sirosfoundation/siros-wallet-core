@@ -1,37 +1,42 @@
 //! One `transaction_data` entry rendered with one type's metadata, in PaSO Core §7.4.2's order:
-//! the metadata (Proof Metadata §3), payload conformance (step 2), images (step 3), templates,
-//! the locale (View §4 over the End-User's priority list), then the rows and UI labels (View
-//! §2-3) within the wallet's item bound. Every text then resolves through the wallet's context:
-//! a statement of its wording, or a display array's message of the type's converted source
-//! ([`crate::view`]), which a context over the context loads when the context does not word it.
+//! the metadata (Proof Metadata §3), payload conformance (step 2), which reads each displayed
+//! value by its value type, images (step 3), templates, the locale (View §4 over the End-User's
+//! priority list), then the rows and UI labels (View §2-3) within the wallet's item bound.
+//!
+//! A label is the metadata's text: a plain label as written, a `mini_markdown` label its text
+//! ([`crate::markdown::text`]), a template label its text with each referenced value as it shows
+//! alone. A value, and a label of the wallet's own, resolves through the wallet's context: a
+//! statement of its wording, its format writing a typed value; a `mini_markdown` value is its
+//! text, a `template:mini_markdown` value its text with each referenced value as it shows alone.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroUsize;
 
 use siros_explain::Explain;
-use siros_i18n::{Arg, Context, Message, Text};
+use siros_i18n::{Context, Message, Text, TextWriter};
 use siros_openid4vp::claims::{Concrete, ConcretePath};
 use siros_openid4vp::detail;
 use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Fault;
-use siros_openid4vp::refusal::ReprItem;
-use siros_openid4vp::rows::{ClaimText, Env, Image, Row, Value, WalletText};
+use siros_openid4vp::rows::{Env, Image, Row, Value, WalletText};
 
-use crate::conform::{ClaimIndex, Instance, NullIndices, Placement, conform, instances, written};
+use crate::conform::{
+    ClaimIndex, Conformed, Instance, Marked, NullIndices, Placement, Read, conform, instances,
+};
 use crate::entry::Payload;
 use crate::image::{self, Resolution};
-use crate::labels::{self, LabelLimits, LabelSlot, LabelViolation};
+use crate::labels::{self, Directional, LabelLimits, LabelSlot};
 use crate::locale::{ArrayKey, Discarded, matched, select};
 use crate::mandate;
-use crate::metadata::{DisplayArray, Displayed, LabelForm, Metadata, UiKey, ValueType, kind_name};
+use crate::markdown;
+use crate::metadata::{DisplayArray, Displayed, LabelForm, Localized, Metadata, RESERVED, UiKey};
 use crate::outcome::{Excluded, NotCompatible, Outcome, RenderedAt, Stop, Unsupported};
 use crate::path::{at, concrete_text};
-use crate::rulebook::{Family, PasoType, Rulebook, Section, Subtype};
-use crate::template::{Template, Valued};
-use crate::value::{self as values, FormattedKind, Kinds, Parsed, ValueKind};
-use crate::view::{self, ViewId};
+use crate::rulebook::{Family, GenericSubtype, MandateSubtype, PasoType, Rulebook};
+use crate::template::{Reads, Template};
+use crate::value::{FormattedKind, Kinds, Parsed, Shown as ValueShown, ValueKind};
 use crate::{caused, fault};
 
 /// The wallet's bound on a rendering's items: its rows and UI elements (View §2), at least 200.
@@ -163,33 +168,68 @@ impl TransactionView {
     }
 }
 
-/// A transaction type a profile registered: its identifier, the rulebook that renders it, and its
-/// metadata in PaSO's form (Proof Metadata §3), read together by each profile's registry lookup.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Registered<'r> {
-    kind: PasoType<'r>,
-    given: &'r Node<'r>,
+/// A transaction type's metadata parsed for rendering (Proof Metadata §3), with the rulebook that
+/// renders the type and the labels' maximum lengths, which every label it renders meets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Typed<'m> {
+    metadata: Metadata<'m>,
+    rulebook: Rulebook,
+    limits: LabelLimits,
 }
 
-impl<'r> Registered<'r> {
-    /// The type and its metadata.
-    #[must_use]
-    pub const fn of(kind: PasoType<'r>, given: &'r Node<'r>) -> Self {
-        Self { kind, given }
+impl<'m> Typed<'m> {
+    /// `given`, a type's metadata in PaSO's form, parsed for `kind`: the Mandate rulebook's own
+    /// metadata with the given metadata's `security_hint`, else the given metadata; the Generic
+    /// subtype read once the metadata parsed (Generic §1). Each label meets `limits`.
+    ///
+    /// # Errors
+    ///
+    /// [`Outcome`]: the rule of Proof Metadata §3, View §3 or the rulebook the metadata breaks.
+    pub fn parse(
+        kind: &PasoType<'m>,
+        given: &'m Node<'m>,
+        limits: LabelLimits,
+    ) -> Result<Self, Outcome> {
+        if *given == Node::Null {
+            return Err(Unsupported::NoEntry {
+                kind: kind.to_owned_type(),
+            }
+            .into());
+        }
+        let (metadata, rulebook) = match kind.family() {
+            Family::Mandate => {
+                let subtype = MandateSubtype::of(kind)?;
+                (
+                    mandate::metadata(given, limits)?,
+                    Rulebook::Mandate(subtype),
+                )
+            }
+            Family::View => (Metadata::parse(given, limits)?, Rulebook::View),
+            Family::Payment => (Metadata::parse(given, limits)?, Rulebook::Payment),
+            Family::Generic => {
+                let metadata = Metadata::parse(given, limits)?;
+                (metadata, Rulebook::Generic(GenericSubtype::of(kind)?))
+            }
+        };
+        Ok(Self {
+            metadata,
+            rulebook,
+            limits,
+        })
     }
 
-    /// The type's metadata.
+    /// The metadata.
     #[must_use]
-    pub const fn given(&self) -> &'r Node<'r> {
-        self.given
+    pub const fn metadata(&self) -> &Metadata<'m> {
+        &self.metadata
     }
 }
 
 /// What a rendering reads.
 #[derive(Clone)]
 pub struct Request<'r> {
-    /// The type, its rulebook and its metadata.
-    pub registered: Registered<'r>,
+    /// The type's metadata, its rulebook and its labels' limits.
+    pub typed: &'r Typed<'r>,
     /// The payload, in PaSO's value forms.
     pub payload: Payload<'r>,
     /// The wallet's configuration: its priority list selects the locale (View §4).
@@ -200,74 +240,27 @@ pub struct Request<'r> {
     pub kinds: Kinds<'r>,
     /// View §2's item bound.
     pub bound: ItemBound,
-    /// The labels' maximum lengths.
-    pub limits: LabelLimits,
     /// What the wallet knows of an https image.
     pub resolve: &'r dyn Fn(&str) -> Resolution<'r>,
 }
 
 /// What an instance's row shows beside its label.
-enum Content {
+enum Content<'p> {
     /// Nothing: `label_only`, or a label alone by its rulebook.
     Alone,
     /// The resolved image.
     Image(Image),
-    /// The value formatted by a kind.
-    Formatted(FormattedKind),
-    /// The value interpolated, then formatted by the inner kind.
-    Template(FormattedKind),
+    /// The value read by a kind.
+    Formatted(FormattedKind, Parsed),
+    /// A `template:mini_markdown` value; `None` when the payload lacks a referenced value, which
+    /// discards every label of the claim.
+    Template(Option<Marked<'p>>),
 }
 
 /// A claim instance shown, with what its row shows.
 struct Shown<'p> {
     instance: Instance<'p>,
-    content: Content,
-}
-
-/// A rendering whose every rule held, its texts not yet resolved.
-pub(crate) struct Plan {
-    view: ViewId,
-    locale: LocaleTag,
-    title: Planned,
-    rows: Vec<PlannedRow>,
-    confirm: Planned,
-    deny: Planned,
-    hint: Option<Planned>,
-    payment: Option<PaymentRows>,
-}
-
-/// A text a plan resolves.
-enum Planned {
-    /// A statement of the wallet's wording.
-    Statement(Box<dyn Message>),
-    /// A display array's message of the type's converted source.
-    Label(Label),
-}
-
-/// A display array's message in the selected locale: its id, whether each of the array's
-/// template entries is live, and each value its templates reference, one per claim.
-struct Label {
-    id: String,
-    liveness: Vec<(usize, bool)>,
-    values: Vec<(ClaimIndex, Parsed)>,
-}
-
-/// A row of a plan.
-struct PlannedRow {
-    label: Planned,
-    value: Option<PlannedValue>,
-    section: Option<Section>,
-    kind: Option<ValueKind>,
-    claim: ClaimIndex,
-    path: ConcretePath<'static>,
-}
-
-/// A row's value in a plan.
-enum PlannedValue {
-    /// The resolved image.
-    Image(Image),
-    /// A value shown as a text.
-    Text(Valued),
+    content: Content<'p>,
 }
 
 impl<'r> Request<'r> {
@@ -275,65 +268,59 @@ impl<'r> Request<'r> {
     ///
     /// # Errors
     ///
-    /// The outer [`Fault`]: the context does not word a text, or the type's converted source
-    /// does not load into it. The inner [`Outcome`]: what keeps the entry from rendering.
+    /// The outer [`Fault`]: the context does not word a text. The inner [`Outcome`]: what keeps
+    /// the entry from rendering.
     pub fn render(&self) -> Result<Result<TransactionView, Outcome>, Fault> {
-        match self.plan() {
-            Ok(plan) => plan.resolve(self).map(Ok),
+        match self.rendering() {
+            Ok(view) => Ok(Ok(view)),
             Err(Stop::Outcome(outcome)) => Ok(Err(outcome)),
             Err(Stop::Fault(fault)) => Err(fault),
         }
     }
 
-    /// Every rule of the rendering, its texts not yet resolved.
-    pub(crate) fn plan(&self) -> Result<Plan, Stop> {
-        let (metadata, rulebook) = rulebook_metadata(&self.registered, self.limits)?;
+    /// The rendering, every rule in View's order.
+    fn rendering(&self) -> Result<TransactionView, Stop> {
+        let Typed {
+            metadata, rulebook, ..
+        } = self.typed;
         rulebook.check_payload(self.payload)?;
-        conform(self.payload, &metadata, &rulebook, self.kinds)?;
-        let shown = self.images(&metadata, &rulebook)?;
-        let discarded = self.discarded(&metadata, &shown)?;
-        let arrays = arrays(&metadata);
+        let conformed = conform(self.payload, metadata, rulebook, self.kinds)?;
+        let reads = Reads {
+            payload: self.payload.node(),
+            conformed: &conformed,
+            kinds: self.kinds,
+        };
+        let shown = self.images(metadata, rulebook, &conformed)?;
+        let discarded = discarded(metadata, reads, &shown)?;
+        let arrays = arrays(metadata);
         let locale = self.locale(&arrays, &discarded)?;
-        let view = ViewId::of(self.registered.given());
-        let names = Names {
-            view: &view,
-            locale: &locale,
-            discarded: &discarded,
+        let taken = |key: ArrayKey, array: &DisplayArray<'_>| {
+            matched(key, array, &locale, &discarded)
+                .map(|(position, _)| position)
+                .ok_or_else(|| fault(detail!("an array the selected locale does not match")))
         };
-        let taken = |key: ArrayKey, array: &DisplayArray<'_>| -> Option<usize> {
-            matched(key, array, &locale, &discarded).map(|(position, _)| position)
-        };
-        let rows = shown
-            .into_iter()
-            .map(|shown| {
-                let key = ArrayKey::Claim(shown.instance.claim);
-                let position = taken(key, &shown.instance.display.names)
-                    .ok_or(NotCompatible::TemplatesExhausted)?;
-                self.row(&names, &metadata, &rulebook, position, shown)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let ui = |key: UiKey| -> Result<Option<Planned>, Stop> {
+        let mut rows = Vec::with_capacity(shown.len());
+        for shown in shown {
+            let key = ArrayKey::Claim(shown.instance.claim);
+            let position = taken(key, &shown.instance.display.names)?;
+            rows.push(self.row(reads, rulebook, position, shown)?);
+        }
+        let ui = |key: UiKey| -> Result<Option<Text>, Stop> {
             let Some(label) = metadata.ui.iter().find(|label| label.key == key) else {
                 return Ok(None);
             };
-            let array = ArrayKey::Ui(key);
-            let position = taken(array, &label.entries).ok_or(NotCompatible::TemplatesExhausted)?;
+            let position = taken(ArrayKey::Ui(key), &label.entries)?;
             let placed = Placed {
-                array,
                 entries: &label.entries,
                 position,
-                limit: self.limits.of(key.slot()),
+                limit: self.typed.limits.of(key.slot()),
                 at: RenderedAt::Ui { key },
             };
-            self.label(&names, &metadata, &NullIndices::default(), placed)
-                .map(Some)
+            self.label(reads, &NullIndices::default(), placed).map(Some)
         };
-        let title = ui(UiKey::TransactionTitle)?
-            .unwrap_or_else(|| Planned::Statement(Box::new(rulebook.title())));
-        let confirm = ui(UiKey::AffirmativeActionLabel)?
-            .unwrap_or_else(|| Planned::Statement(Box::new(rulebook.confirm())));
-        let deny = ui(UiKey::DenialActionLabel)?
-            .unwrap_or_else(|| Planned::Statement(Box::new(WalletText::Deny)));
+        let title = ui(UiKey::TransactionTitle)?;
+        let confirm = ui(UiKey::AffirmativeActionLabel)?;
+        let deny = ui(UiKey::DenialActionLabel)?;
         let hint = ui(UiKey::SecurityHint)?;
         let items = rows.len() + 3 + usize::from(hint.is_some());
         if items > self.bound.get() {
@@ -343,18 +330,23 @@ impl<'r> Request<'r> {
             }
             .into());
         }
+        let or_own = |label: Option<Text>, own: &dyn Message| match label {
+            Some(label) => Ok(label),
+            None => resolved(self.context, own),
+        };
         let payment = match rulebook {
             Rulebook::Payment => payment_rows(&rows),
             _ => None,
         };
-        Ok(Plan {
-            view,
+        Ok(TransactionView {
             locale,
-            title,
+            title: or_own(title, &rulebook.title())?,
             rows,
-            confirm,
-            deny,
-            hint,
+            actions: Actions {
+                confirm: or_own(confirm, &rulebook.confirm())?,
+                deny: or_own(deny, &WalletText::Deny)?,
+                hint,
+            },
             payment,
         })
     }
@@ -377,219 +369,179 @@ impl<'r> Request<'r> {
         select(arrays, priority, discarded).ok_or_else(|| NotCompatible::TemplatesExhausted.into())
     }
 
-    /// Core §7.4.2 step 3: the instances in order, each image resolved; one that fails makes
-    /// the entry not compatible.
+    /// Core §7.4.2 step 3: the instances in order, each with what conformance read of it, each
+    /// image resolved; one that fails makes the entry not compatible.
     fn images<'p>(
         &self,
         metadata: &'p Metadata<'p>,
-        rulebook: &Rulebook<'_>,
-    ) -> Result<Vec<Shown<'p>>, NotCompatible>
+        rulebook: &Rulebook,
+        conformed: &Conformed<'p>,
+    ) -> Result<Vec<Shown<'p>>, Stop>
     where
         'r: 'p,
     {
         let mut out = Vec::new();
         for instance in instances(rulebook, metadata, self.payload)? {
-            let content =
-                match instance.display.value {
-                    _ if rulebook.label_alone(&instance.path, instance.value) => Content::Alone,
-                    ValueType::LabelOnly => Content::Alone,
-                    ValueType::Plain => Content::Formatted(FormattedKind::Text),
-                    ValueType::Kind(ValueKind::Formatted(kind)) => Content::Formatted(kind),
-                    ValueType::Template(kind) => Content::Template(kind),
-                    ValueType::Kind(ValueKind::Image) => {
-                        let url = instance.value.as_str().ok_or_else(|| {
-                            NotCompatible::ImageNotString {
-                                path: ReprItem::repr(instance.value),
-                            }
-                        })?;
-                        let sibling = match integrity_sibling(&instance.path) {
-                            Some(path) => at(self.payload.node(), &path)?,
-                            None => None,
-                        };
-                        Content::Image(image::resolve(url, sibling, self.resolve)?)
-                    }
-                };
+            let read = conformed
+                .get(instance.claim, &instance.path)
+                .ok_or_else(|| fault(detail!("an instance conformance did not read")))?;
+            let content = match read {
+                Read::Alone => Content::Alone,
+                Read::Formatted(kind, parsed) => Content::Formatted(*kind, parsed.clone()),
+                Read::Template(marked) => Content::Template(marked.clone()),
+                Read::Image(url) => {
+                    let sibling = match integrity_sibling(&instance.path) {
+                        Some(path) => at(self.payload.node(), &path)?,
+                        None => None,
+                    };
+                    Content::Image(image::resolve(url, sibling, self.resolve)?)
+                }
+            };
             out.push(Shown { instance, content });
         }
         Ok(out)
     }
 
-    /// The display entries templates whose claim is absent discard: a claim's template label
-    /// incomplete for one of its instances, every label of a claim whose template value is
-    /// incomplete for one, a template UI label incomplete.
-    fn discarded(
-        &self,
-        metadata: &Metadata<'_>,
-        shown: &[Shown<'_>],
-    ) -> Result<Discarded, NotCompatible> {
-        let payload = self.payload.node();
-        let mut uses: Vec<(ClaimIndex, &Displayed<'_>, Vec<&Instance<'_>>)> = Vec::new();
-        for shown in shown {
-            let instance = &shown.instance;
-            match uses.iter_mut().find(|(claim, ..)| *claim == instance.claim) {
-                Some((.., instances)) => instances.push(instance),
-                None => uses.push((instance.claim, instance.display, vec![instance])),
-            }
-        }
-        let mut discarded = Discarded::default();
-        for (claim, display, instances) in &uses {
-            let key = ArrayKey::Claim(*claim);
-            for (position, entry) in display.names.entries().iter().enumerate() {
-                let LabelForm::Template(text) = entry.label else {
-                    continue;
-                };
-                for instance in instances {
-                    if !Template(text).complete(&metadata.claims, payload, &instance.nulls)? {
-                        discarded.discard(key, position);
-                        break;
-                    }
-                }
-            }
-            if let ValueType::Template(_) = display.value {
-                for instance in instances {
-                    // A label alone's `null` has no template to complete.
-                    let Some(text) = instance.value.as_str() else {
-                        continue;
-                    };
-                    if !Template(text).complete(&metadata.claims, payload, &instance.nulls)? {
-                        for position in 0..display.names.entries().len() {
-                            discarded.discard(key, position);
-                        }
-                    }
-                }
-            }
-        }
-        for label in &metadata.ui {
-            for (position, entry) in label.entries.entries().iter().enumerate() {
-                if let LabelForm::Template(text) = entry.label
-                    && !Template(text).complete(
-                        &metadata.claims,
-                        payload,
-                        &NullIndices::default(),
-                    )?
-                {
-                    discarded.discard(ArrayKey::Ui(label.key), position);
-                }
-            }
-        }
-        Ok(discarded)
-    }
-
-    /// A label's text: the wallet's own, or the converted source's message for its array, with
-    /// each template entry's liveness and its referenced values; the template the language takes
-    /// held to §3.3 for its slot (View §2), interpolated as written, and to the visible character
-    /// over what it shows.
+    /// A label's text: the wallet's own, the metadata's as written, a `mini_markdown` label's
+    /// text, or a template label's, which is held to §3.3 for its slot and to the visible
+    /// character over what it shows (View §2).
     fn label(
         &self,
-        names: &Names<'_>,
-        metadata: &Metadata<'_>,
+        reads: Reads<'_, '_>,
         nulls: &NullIndices,
         placed: Placed<'_, '_>,
-    ) -> Result<Planned, Stop> {
-        let claims = &metadata.claims;
-        let payload = self.payload.node();
-        let entries = placed.entries.entries();
-        let entry = entries
+    ) -> Result<Text, Stop> {
+        let entry: &Localized<'_> = placed
+            .entries
+            .entries()
             .get(placed.position)
-            .ok_or(NotCompatible::TemplatesExhausted)?;
-        match entry.label {
-            LabelForm::Own(label) => return Ok(Planned::Statement(Box::new(label))),
+            .ok_or_else(|| fault(detail!("a matched position its array lacks")))?;
+        match &entry.label {
+            LabelForm::Own(label) => Ok(resolved(self.context, label)?),
+            LabelForm::Plain(text) => {
+                let mut out = TextWriter::new();
+                out.push_str(text.as_str());
+                Ok(out.finish())
+            }
+            LabelForm::Markdown(text) => Ok(markdown::text(text.as_str())),
             LabelForm::Template(template) => {
-                let template = Template(template);
-                let text = template.interpolate(claims, payload, nulls, self.kinds)?;
-                let violation = match labels::as_written(&text, placed.limit) {
-                    Err(violation) => Some(violation),
-                    Ok(()) => (!template.shows_visible(claims, payload, nulls, self.kinds)?)
-                        .then_some(LabelViolation::Invisible),
-                };
-                if let Some(violation) = violation {
+                let interpolation = template.resolve(reads, nulls)?.ok_or_else(|| {
+                    fault(detail!("a template label the locale took lacks a value"))
+                })?;
+                let text = self.interpolated(template, RESERVED, interpolation.values)?;
+                if let Err(violation) = labels::rendered(&text.to_string(), placed.limit) {
                     return Err(NotCompatible::RenderedLabel {
                         at: placed.at,
                         violation,
                     }
                     .into());
                 }
+                Ok(text)
             }
-            LabelForm::Plain(_) | LabelForm::Markdown(_) => {}
         }
-        let mut liveness = Vec::new();
-        let mut values: Vec<(ClaimIndex, Parsed)> = Vec::new();
-        for (position, entry) in entries.iter().enumerate() {
-            if let LabelForm::Template(template) = entry.label {
-                liveness.push((position, !names.discarded.holds(placed.array, position)));
-                for (claim, value) in
-                    Template(template).arguments(claims, payload, nulls, self.kinds)?
-                {
-                    if values.iter().all(|(known, _)| *known != claim) {
-                        values.push((claim, value));
-                    }
+    }
+
+    /// A template's `mini_markdown` text with each reference, standing as `slot` while the markup
+    /// is read, the referenced value as it shows alone, under the styles around it.
+    fn interpolated(
+        &self,
+        template: &Template<'_>,
+        slot: char,
+        values: Vec<Parsed>,
+    ) -> Result<Text, Fault> {
+        let mut texts = Vec::with_capacity(values.len());
+        for value in values {
+            texts.push(self.value_text(value)?);
+        }
+        let mut texts = texts.into_iter();
+        let lost = || fault(detail!("a template's mini_markdown lost a reference"));
+        let mut out = TextWriter::new();
+        markdown::write(&template.marked(slot), &mut out, |out, piece| {
+            for (k, part) in piece.split(slot).enumerate() {
+                if k > 0 {
+                    out.push(&texts.next().ok_or_else(lost)?);
                 }
+                out.push_str(part);
             }
+            Ok::<(), Fault>(())
+        })?;
+        if texts.next().is_some() {
+            return Err(lost());
         }
-        Ok(Planned::Label(Label {
-            id: names.view.message(names.locale, placed.array),
-            liveness,
-            values,
-        }))
+        Ok(out.finish())
+    }
+
+    /// A value's text as it shows alone: its statement's in the wallet's context, or a
+    /// `mini_markdown` text's.
+    fn value_text(&self, value: Parsed) -> Result<Text, Fault> {
+        match value.shown() {
+            ValueShown::Statement(statement) => resolved(self.context, statement.as_ref()),
+            ValueShown::Text(text) => Ok(text),
+        }
     }
 
     /// One instance's row: its label in the presentation's language, its value, its section.
     fn row(
         &self,
-        names: &Names<'_>,
-        metadata: &Metadata<'_>,
-        rulebook: &Rulebook<'_>,
+        reads: Reads<'_, '_>,
+        rulebook: &Rulebook,
         position: usize,
         shown: Shown<'_>,
-    ) -> Result<PlannedRow, Stop> {
+    ) -> Result<ViewRow, Stop> {
         let Shown { instance, content } = shown;
+        let claim = || concrete_text(&instance.path);
         let placed = Placed {
-            array: ArrayKey::Claim(instance.claim),
             entries: &instance.display.names,
             position,
-            limit: self.limits.of(LabelSlot::ClaimName),
-            at: RenderedAt::Claim {
-                claim: concrete_text(&instance.path),
-            },
+            limit: self.typed.limits.of(LabelSlot::ClaimName),
+            at: RenderedAt::Claim { claim: claim() },
         };
-        let label = self.label(names, metadata, &instance.nulls, placed)?;
-        let kind = match content {
-            Content::Alone => None,
-            Content::Image(_) => Some(ValueKind::Image),
-            Content::Formatted(kind) | Content::Template(kind) => Some(ValueKind::Formatted(kind)),
+        let label = self.label(reads, &instance.nulls, placed)?;
+        let (kind, value) = match content {
+            Content::Alone => (None, None),
+            Content::Image(image) => (Some(ValueKind::Image), Some(Value::Image(image))),
+            Content::Formatted(kind, parsed) => (
+                Some(ValueKind::Formatted(kind)),
+                Some(Value::Text(self.value_text(parsed)?)),
+            ),
+            Content::Template(Some(marked)) => (
+                Some(ValueKind::Formatted(FormattedKind::MiniMarkdown)),
+                Some(Value::Text(self.interpolated(
+                    &marked.template,
+                    marked.slot,
+                    marked.values,
+                )?)),
+            ),
+            Content::Template(None) => {
+                return Err(
+                    fault(detail!("a template value the locale took lacks a value")).into(),
+                );
+            }
         };
-        let value =
-            match content {
-                Content::Alone => None,
-                Content::Image(image) => Some(PlannedValue::Image(image)),
-                Content::Formatted(kind) => Some(PlannedValue::Text(Valued::Alone(formatted(
-                    kind,
-                    instance.value,
-                    self.kinds,
-                )?))),
-                Content::Template(kind) => {
-                    let template = instance.value.as_str().ok_or_else(|| {
-                        NotCompatible::TemplateNotString {
-                            claim: concrete_text(&instance.path),
-                        }
-                    })?;
-                    Some(PlannedValue::Text(Template(template).value(
-                        kind,
-                        &metadata.claims,
-                        self.payload.node(),
-                        &instance.nulls,
-                        self.kinds,
-                    )?))
-                }
-            };
+        if let Some(violation) = value
+            .as_ref()
+            .and_then(Value::text)
+            .and_then(|text| Directional::find(&text.to_string()))
+        {
+            return Err(NotCompatible::FormattedDirectional {
+                claim: claim(),
+                violation,
+            }
+            .into());
+        }
         let section = match instance.placement {
             Placement::Main => None,
-            Placement::Embedded => rulebook.section(),
+            Placement::Embedded => rulebook
+                .section()
+                .map(|section| resolved(self.context, &section))
+                .transpose()?,
         };
-        Ok(PlannedRow {
-            label,
-            value,
-            section,
+        Ok(ViewRow {
+            row: Row {
+                label,
+                value,
+                section,
+            },
             kind,
             claim: instance.claim,
             path: owned(&instance.path),
@@ -597,195 +549,54 @@ impl<'r> Request<'r> {
     }
 }
 
-/// What names a plan's converted labels: the type's id prefix, the selected locale, and the
-/// entries absent claims discard.
-struct Names<'a> {
-    view: &'a ViewId,
-    locale: &'a LocaleTag,
-    discarded: &'a Discarded,
-}
-
-impl Plan {
-    /// The rendering, each text resolved through the request's context, or through a context
-    /// over it that loads the type's converted source when the context does not word the plan's
-    /// labels.
-    pub(crate) fn resolve(self, request: &Request<'_>) -> Result<TransactionView, Fault> {
-        let context = self.context(request)?;
-        let rows = self
-            .rows
-            .into_iter()
-            .map(|row| row.resolve(&context))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(TransactionView {
-            locale: self.locale,
-            title: self.title.resolve(&context)?,
-            rows,
-            actions: Actions {
-                confirm: self.confirm.resolve(&context)?,
-                deny: self.deny.resolve(&context)?,
-                hint: self.hint.map(|hint| hint.resolve(&context)).transpose()?,
-            },
-            payment: self.payment,
-        })
-    }
-
-    /// The context that words the plan: the request's when it words the plan's first converted
-    /// label or the plan has none; else a context over it with the type's converted source
-    /// loaded.
-    fn context<'c>(&self, request: &Request<'c>) -> Result<Cow<'c, Context<'c>>, Fault> {
-        let first = self
-            .rows
-            .iter()
-            .map(|row| &row.label)
-            .chain([&self.title, &self.confirm, &self.deny])
-            .chain(&self.hint)
-            .find_map(|planned| match planned {
-                Planned::Label(label) => Some(label.id.as_str()),
-                Planned::Statement(_) => None,
-            });
-        match first {
-            Some(id) if !view::words(request.context, id) => view::load(
-                &request.registered,
-                request.limits,
-                request.context,
-                request.env.priority(),
-            )
-            .map(Cow::Owned)
-            .map_err(|e| {
-                caused(
-                    detail!(
-                        "the converted view {view}",
-                        view = self.view.as_str().to_owned()
-                    ),
-                    e,
-                )
-            }),
-            Some(_) | None => Ok(Cow::Borrowed(request.context)),
+/// The display entries templates whose claim is absent discard: a claim's template label
+/// incomplete for one of its instances, every label of a claim whose template value is
+/// incomplete for one, a template UI label incomplete.
+fn discarded(
+    metadata: &Metadata<'_>,
+    reads: Reads<'_, '_>,
+    shown: &[Shown<'_>],
+) -> Result<Discarded, Stop> {
+    let mut uses: Vec<(ClaimIndex, &Displayed<'_>, Vec<&Shown<'_>>)> = Vec::new();
+    for shown in shown {
+        let claim = shown.instance.claim;
+        match uses.iter_mut().find(|(known, ..)| *known == claim) {
+            Some((.., instances)) => instances.push(shown),
+            None => uses.push((claim, shown.instance.display, vec![shown])),
         }
     }
-}
-
-impl Planned {
-    /// The text.
-    fn resolve(self, context: &Context) -> Result<Text, Fault> {
-        match self {
-            Self::Statement(statement) => resolved(context, statement.as_ref()),
-            Self::Label(label) => {
-                let worded = label.worded(context)?;
-                resolved(context, &worded)
-            }
-        }
-    }
-}
-
-impl Label {
-    /// The message with its arguments: each liveness as `live` or `dead`; each referenced value
-    /// as its value, a boolean and a frequency as the context words them, a text as shown.
-    fn worded(self, context: &Context) -> Result<Worded, Fault> {
-        let mut args: Vec<(String, Given)> = self
-            .liveness
-            .into_iter()
-            .map(|(position, live)| (view::liveness(position), Given::Liveness(Liveness(live))))
-            .collect();
-        for (claim, value) in self.values {
-            let name = view::argument(claim);
-            match value {
-                Parsed::Text(text) => args.push((name, Given::Text(text))),
-                Parsed::Date(value)
-                | Parsed::Time(value)
-                | Parsed::DateTime(value)
-                | Parsed::Currency(value)
-                | Parsed::Amount(value) => args.push((name, Given::Value(value))),
-                stated @ (Parsed::Boolean(_) | Parsed::Frequency(_)) => {
-                    let text = resolved(context, stated.shown().as_ref())?;
-                    args.push((name, Given::Text(text.to_string())));
+    let mut discarded = Discarded::default();
+    for (claim, display, instances) in &uses {
+        let key = ArrayKey::Claim(*claim);
+        for (position, entry) in display.names.entries().iter().enumerate() {
+            let LabelForm::Template(template) = &entry.label else {
+                continue;
+            };
+            for shown in instances {
+                if template.resolve(reads, &shown.instance.nulls)?.is_none() {
+                    discarded.discard(key, position);
                 }
             }
         }
-        Ok(Worded { id: self.id, args })
-    }
-}
-
-/// A converted label's message with its arguments.
-struct Worded {
-    id: String,
-    args: Vec<(String, Given)>,
-}
-
-/// A converted label's argument: a liveness, a text, or a value its message's format writes.
-enum Given {
-    Liveness(Liveness),
-    Text(String),
-    Value(siros_syntax::Value),
-}
-
-/// Whether no absent claim discards an entry, `live` or `dead`: a type no wallet names, so the
-/// converted selection over it takes `:string`.
-struct Liveness(bool);
-
-impl fmt::Display for Liveness {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.0 { view::LIVE } else { view::DEAD })
-    }
-}
-
-impl Message for Worded {
-    fn id(&self) -> &str {
-        &self.id
-    }
-
-    fn arg(&self, key: &str) -> Option<&dyn Arg> {
-        self.args
+        if instances
             .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, given)| match given {
-                Given::Liveness(live) => live as &dyn Arg,
-                Given::Text(text) => text,
-                Given::Value(value) => value,
-            })
-    }
-}
-
-impl PlannedRow {
-    /// The row with its texts.
-    fn resolve(self, context: &Context) -> Result<ViewRow, Fault> {
-        let label = self.label.resolve(context)?;
-        let value = match self.value {
-            None => None,
-            Some(PlannedValue::Image(image)) => Some(Value::Image(image)),
-            Some(PlannedValue::Text(valued)) => Some(Value::Text(shown(context, valued)?)),
-        };
-        let section = self
-            .section
-            .map(|section| resolved(context, &section))
-            .transpose()?;
-        Ok(ViewRow {
-            row: Row {
-                label,
-                value,
-                section,
-            },
-            kind: self.kind,
-            claim: self.claim,
-            path: self.path,
-        })
-    }
-}
-
-/// A value's text: a value alone as its statement shows it; a template value's text joined with
-/// each typed value as its statement shows it, shown as a text.
-fn shown(context: &Context, valued: Valued) -> Result<Text, Fault> {
-    match valued {
-        Valued::Alone(value) => resolved(context, value.shown().as_ref()),
-        Valued::Joined(joined) => {
-            let value = joined
-                .text(|typed| {
-                    resolved(context, typed.shown().as_ref()).map(|text| text.to_string())
-                })?
-                .ok_or_else(|| fault(detail!("a template value's mini_markdown lost a value")))?;
-            resolved(context, &ClaimText::Text { value })
+            .any(|shown| matches!(shown.content, Content::Template(None)))
+        {
+            for position in 0..display.names.entries().len() {
+                discarded.discard(key, position);
+            }
         }
     }
+    for label in &metadata.ui {
+        for (position, entry) in label.entries.entries().iter().enumerate() {
+            if let LabelForm::Template(template) = &entry.label
+                && template.resolve(reads, &NullIndices::default())?.is_none()
+            {
+                discarded.discard(ArrayKey::Ui(label.key), position);
+            }
+        }
+    }
+    Ok(discarded)
 }
 
 /// The text the context words for a message.
@@ -799,53 +610,10 @@ fn resolved(context: &Context, message: &dyn Message) -> Result<Text, Fault> {
 /// how a refusal names it.
 #[derive(Debug, Clone)]
 struct Placed<'a, 'm> {
-    array: ArrayKey,
     entries: &'a DisplayArray<'m>,
     position: usize,
     limit: NonZeroUsize,
     at: RenderedAt,
-}
-
-/// A value of a kind other than an image, parsed.
-fn formatted(kind: FormattedKind, value: &Node<'_>, kinds: Kinds<'_>) -> Result<Parsed, Stop> {
-    Ok(
-        values::formatted(kind, written(value), kinds)?.map_err(|bad| NotCompatible::Value {
-            value_type: kind_name(ValueKind::Formatted(kind)),
-            bad,
-        })?,
-    )
-}
-
-/// The metadata a type renders with and its rulebook: the Mandate rulebook's own metadata with
-/// the given metadata's `security_hint`, else the given metadata; the Generic subtype read once
-/// the metadata parsed (Generic §1).
-pub(crate) fn rulebook_metadata<'m>(
-    registered: &'m Registered<'m>,
-    limits: LabelLimits,
-) -> Result<(Metadata<'m>, Rulebook<'m>), Outcome> {
-    let kind = &registered.kind;
-    let given = registered.given;
-    if *given == Node::Null {
-        return Err(Unsupported::NoEntry {
-            kind: kind.to_owned_type(),
-        }
-        .into());
-    }
-    Ok(match kind.family() {
-        Family::Mandate => {
-            let subtype = Subtype::mandate(kind)?;
-            (
-                mandate::metadata(given, limits)?,
-                Rulebook::Mandate(subtype),
-            )
-        }
-        Family::View => (Metadata::parse(given, limits)?, Rulebook::View),
-        Family::Payment => (Metadata::parse(given, limits)?, Rulebook::Payment),
-        Family::Generic => {
-            let metadata = Metadata::parse(given, limits)?;
-            (metadata, Rulebook::Generic(Subtype::generic(kind)?))
-        }
-    })
 }
 
 /// The path of an element's `#integrity` sibling: its member name suffixed.
@@ -891,7 +659,7 @@ pub(crate) fn arrays<'a, 'm>(metadata: &'a Metadata<'m>) -> Vec<(ArrayKey, &'a D
 
 /// The Payment rulebook's header rows: the last rows at `payee.name` and `amount`, when both
 /// show a text.
-fn payment_rows(rows: &[PlannedRow]) -> Option<PaymentRows> {
+fn payment_rows(rows: &[ViewRow]) -> Option<PaymentRows> {
     let at_path = |keys: &[&str]| {
         rows.iter().rposition(|row| {
             row.path.len() == keys.len()
@@ -904,7 +672,7 @@ fn payment_rows(rows: &[PlannedRow]) -> Option<PaymentRows> {
     };
     let texted = |position: usize| {
         rows.get(position)
-            .is_some_and(|row| matches!(row.value, Some(PlannedValue::Text(_))))
+            .is_some_and(|row| matches!(row.row.value, Some(Value::Text(_))))
     };
     let merchant = at_path(&["payee", "name"])?;
     let amount = at_path(&["amount"])?;

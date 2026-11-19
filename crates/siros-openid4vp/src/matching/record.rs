@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 use siros_explain::Explain;
-use siros_i18n::{Style, Text};
+use siros_i18n::Text;
 
 use crate::consent::{Card, Header, Overlay};
 use crate::ids::{CredentialId, QueryId};
@@ -27,7 +27,8 @@ impl RecordId {
     }
 }
 
-/// The SHA-256 of the texts an entry shows, so a record commits to what the End-User read.
+/// The SHA-256 of the texts an entry shows, so a record commits to what the End-User read. A
+/// matcher that shows plain text and a wallet that shows styled text derive the same digest.
 ///
 /// The hashed bytes encode, in this order, the card (its title, its subtitle, its rows), the
 /// transaction's header when there is one (its title, its confirm and cancel actions) and the
@@ -35,8 +36,7 @@ impl RecordId {
 /// counterparty, its amount and its rows, then its hint). Each part is written as follows; every
 /// count and length is 8 bytes big-endian, so the encoding is injective:
 /// - a part that may be absent: `0` when absent, else `1` and the part;
-/// - a text: its span count, then per span its styles (bit 0 strong, bit 1 emphasis, bit 2
-///   underline), its UTF-8 length and its UTF-8 bytes;
+/// - a text: its UTF-8 length and its UTF-8 bytes, its styles left out;
 /// - rows: their count, then per row its label, its value (`0` for none, `1` for an image, `2`
 ///   and the text for a text) and its section as a part that may be absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -93,19 +93,9 @@ impl Shown {
     }
 
     fn text(&mut self, text: &Text) {
-        self.count(text.spans().len());
-        for span in text.spans() {
-            let styles = span.styles.iter().fold(0u8, |bits, style| {
-                bits | match style {
-                    Style::Strong => 1,
-                    Style::Emphasis => 2,
-                    Style::Underline => 4,
-                }
-            });
-            self.0.update([styles]);
-            self.count(span.text.len());
-            self.0.update(span.text.as_bytes());
-        }
+        let text = text.to_string();
+        self.count(text.len());
+        self.0.update(text.as_bytes());
     }
 
     fn rows(&mut self, rows: &[Row]) {

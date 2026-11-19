@@ -4,28 +4,45 @@
 //! the fields ISO 8601 and ISO 4217 give them, and the statement that shows each value alone with
 //! its literal.
 
+#[cfg(feature = "styled")]
 use serde_json::Value as Json;
+#[cfg(feature = "styled")]
+use siros_i18n::{Span, Style, Styles};
 use siros_paso::frequency::Frequency;
-use siros_paso::markdown::{Span, Style, commonmark_html, spans};
-use siros_paso::value::{Breach, FormattedKind, Kinds, Parsed, SCHEMAS, Written, formatted};
+use siros_paso::markdown;
+#[cfg(feature = "styled")]
+use siros_paso::markdown::commonmark_html;
+use siros_paso::value::{Breach, FormattedKind, Kinds, Parsed, SCHEMAS, Shown, Written, formatted};
 use siros_syntax::{ISO, Schemas, Value};
 
-fn styled(parts: &[(&str, Style)]) -> Vec<Span> {
+/// The spans of a `mini_markdown` text.
+#[cfg(feature = "styled")]
+fn spans(markdown: &str) -> Vec<Span> {
+    markdown::text(markdown).spans().to_vec()
+}
+
+#[cfg(feature = "styled")]
+fn styled(parts: &[(&str, Styles)]) -> Vec<Span> {
     parts
         .iter()
-        .map(|(text, style)| Span {
+        .map(|(text, styles)| Span {
             text: (*text).to_owned(),
-            style: *style,
+            styles: *styles,
         })
         .collect()
 }
 
-const EM: Style = Style::EM;
-const STRONG: Style = Style::STRONG;
-const PLAIN: Style = Style::PLAIN;
-const UNDERLINE: Style = Style::UNDERLINE;
+#[cfg(feature = "styled")]
+const EM: Styles = Styles::empty().with(Style::Emphasis);
+#[cfg(feature = "styled")]
+const STRONG: Styles = Styles::empty().with(Style::Strong);
+#[cfg(feature = "styled")]
+const PLAIN: Styles = Styles::empty();
+#[cfg(feature = "styled")]
+const UNDERLINE: Styles = Styles::empty().with(Style::Underline);
 
 #[test]
+#[cfg(feature = "styled")]
 fn commonmark_emphasis_examples_render_as_the_specification_states() {
     let spec: Json =
         serde_json::from_str(include_str!("data/commonmark-0.31.2-spec.json")).expect("spec");
@@ -54,9 +71,9 @@ fn commonmark_emphasis_examples_render_as_the_specification_states() {
     // The section's examples where emphasis nests, which a span carries as one style, and where
     // an escape, raw HTML, a code span or an autolink takes precedence over emphasis, which
     // mini_markdown keeps as written.
-    let flattened: [(u64, &[(&str, Style)]); 13] = [
+    let flattened: [(u64, &[(&str, Styles)]); 13] = [
         (408, &[("foo bar", EM)]),
-        (467, &[("foo", Style::EM.with(Style::STRONG))]),
+        (467, &[("foo", EM.with(Style::Strong))]),
         (437, &[("foo ", PLAIN), ("\\*", EM)]),
         (440, &[("foo ", PLAIN), ("\\*", STRONG)]),
         (449, &[("foo ", PLAIN), ("\\_", EM)]),
@@ -83,11 +100,12 @@ fn commonmark_emphasis_examples_render_as_the_specification_states() {
         );
     }
     let [strong_em] = spans("***foo***").try_into().expect("one span");
-    assert!(strong_em.style.has(EM) && strong_em.style.has(STRONG));
-    assert!(!strong_em.style.has(UNDERLINE));
+    assert!(strong_em.styles.contains(Style::Emphasis) && strong_em.styles.contains(Style::Strong));
+    assert!(!strong_em.styles.contains(Style::Underline));
 }
 
 #[test]
+#[cfg(feature = "styled")]
 fn mini_markdown_keeps_every_other_construct_literal() {
     // <u> underlines; escapes, code spans and raw HTML take precedence and stay literal;
     // emphasis does not pair across lines.
@@ -108,7 +126,7 @@ fn mini_markdown_keeps_every_other_construct_literal() {
     // literal, as an unpaired <u> or </u> does. §6.5-6.6: a delimiter inside an autolink or a
     // tag is text. A `<` that starts neither, such as one before a digit, leaves its delimiters
     // free to pair.
-    let cases: [(&str, &[(&str, Style)]); 14] = [
+    let cases: [(&str, &[(&str, Styles)]); 14] = [
         ("a `b *c*", &[("a `b ", PLAIN), ("c", EM)]),
         ("`a``b *c*", &[("`a``b ", PLAIN), ("c", EM)]),
         ("``a`b *c*`", &[("``a`b *c*`", PLAIN)]),
@@ -132,6 +150,14 @@ fn mini_markdown_keeps_every_other_construct_literal() {
         commonmark_html("*a <u>b</u>*"),
         "<p><em>a <u>b</u></em></p>\n"
     );
+}
+
+/// A `mini_markdown` value is a payload's: a line of emphasis nested 5,000 deep renders, its
+/// markup left out.
+#[test]
+fn a_line_nested_five_thousand_deep_renders() {
+    let line = format!("{}{}", "*a ".repeat(5_000), "a* ".repeat(5_000));
+    assert_eq!(markdown::plain(&line), "a ".repeat(10_000));
 }
 
 /// siros-syntax's ISO schemas and siros-paso's, as a wallet's context holds them.
@@ -162,7 +188,7 @@ fn value(parsed: &Parsed) -> Option<&Value> {
         | Parsed::DateTime(value)
         | Parsed::Currency(value)
         | Parsed::Amount(value) => Some(value),
-        Parsed::Text(_) | Parsed::Boolean(_) | Parsed::Frequency(_) => None,
+        Parsed::Text(_) | Parsed::Markdown(_) | Parsed::Boolean(_) | Parsed::Frequency(_) => None,
     }
 }
 
@@ -326,7 +352,11 @@ fn value_kinds_parse_as_paso_view_section_3_states() {
             T("100. JPY"),
             Refused(Breach::NumberForm { digits: 0 }),
         ),
-        (K::MiniMarkdown, T("*a*"), raw("a")),
+        (
+            K::MiniMarkdown,
+            T("*a*"),
+            Is(Parsed::Markdown("*a*".to_owned())),
+        ),
         (
             K::MiniMarkdown,
             Written::Other(&other),
@@ -438,7 +468,7 @@ fn a_value_shown_alone_is_a_statement_of_its_literal() {
     use Written::{Boolean as B, Text as T};
     /// A value, the statement's id and its arguments.
     type Case<'a> = (K, Written<'a>, &'a str, &'a [(&'a str, &'a str)]);
-    let table: [Case<'_>; 9] = [
+    let table: [Case<'_>; 8] = [
         (K::Boolean, B(false), "openid4vp.wallet.no", &[]),
         (K::Frequency, T("QUTR"), "paso.frequency.qutr", &[]),
         (
@@ -472,12 +502,6 @@ fn a_value_shown_alone_is_a_statement_of_its_literal() {
             &[("value", "42.50 EUR")],
         ),
         (
-            K::MiniMarkdown,
-            T("**a**"),
-            "openid4vp.wallet.text",
-            &[("value", "a")],
-        ),
-        (
             K::Text,
             T("{0}"),
             "openid4vp.wallet.text",
@@ -487,10 +511,13 @@ fn a_value_shown_alone_is_a_statement_of_its_literal() {
     let schemas = schemas();
     let kinds = Kinds::of((&schemas).into()).expect("siros-paso's kinds");
     for (kind, written, id, want) in table {
-        let statement = formatted(kind, written, kinds)
+        let Shown::Statement(statement) = formatted(kind, written, kinds)
             .expect("the schemas read")
             .expect("conforms")
-            .shown();
+            .shown()
+        else {
+            panic!("{kind:?} {written:?} shows as a statement");
+        };
         let args: Vec<(&str, Option<String>)> = want
             .iter()
             .map(|(key, _)| (*key, statement.arg(key).map(ToString::to_string)))

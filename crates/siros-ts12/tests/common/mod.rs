@@ -13,12 +13,11 @@ use siros_openid4vp::request::Request;
 use siros_openid4vp::rows::{Choice, Env};
 use siros_openid4vp::wallet::{Credential, Document, Facts, Holder};
 use siros_openid4vp::wallet_metadata::Placement;
-use siros_paso::view::ConvertError;
 use siros_syntax::{AllOf, Keyed, checked};
 use siros_testkit::fixtures::{request_of, signed, signed_data, unsigned};
 use siros_testkit::render::Language;
 use siros_testkit::verifier;
-use siros_ts12::{AttestationType, Ts12Document, Ts12Profile, Ts12Type, view};
+use siros_ts12::{AttestationType, Ts12Document, Ts12Profile};
 
 /// CS-12 §7.2's `sca-iban` type metadata.
 pub const CS12_IBAN: &str = include_str!("../data/cs12-sca-iban.json");
@@ -214,34 +213,4 @@ pub fn bound_entry_in(
             Carriage::Carried,
         )
     })
-}
-
-/// The source a listed built-in type of a metadata text converts to in a context for a priority
-/// list.
-pub fn converted(
-    own: &str,
-    kind: Ts12Type,
-    context: &Context,
-    priority: &[LocaleTag],
-) -> Result<String, ConvertError> {
-    let document = document(own);
-    let node = Node::parse(std::str::from_utf8(&document).expect("UTF-8")).expect("the document");
-    let read = Ts12Document::read(&node).expect("the document");
-    let built_in = read
-        .listed(kind)
-        .expect("a listed type")
-        .built_in()
-        .expect("a built-in type");
-    view::convert(&built_in, context, priority)
-}
-
-/// The test app's [`context`] with the source the type converts to loaded, as a registration
-/// carries it to the matcher.
-pub fn registered(own: &str, kind: Ts12Type, env: &Env) -> Context<'static> {
-    let context = context(env);
-    let source = converted(own, kind, context, env.priority()).expect("the type converts");
-    context
-        .clone()
-        .module(&source)
-        .expect("the converted source loads")
 }

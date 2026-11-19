@@ -7,11 +7,12 @@
 mod common;
 
 use common::{CUSTOM, Card, en, entry};
+use siros_i18n::Context;
 use siros_openid4vp::ids::{CredentialId, FormatId};
 use siros_openid4vp::rows::Env;
 use siros_openid4vp::wallet::{Credential, Facts, Holder};
 use siros_paso::document::{DocumentError, PasoDocument};
-use siros_paso::labels::LabelViolation;
+use siros_paso::labels::{Directional, LabelViolation};
 use siros_paso::outcome::{Outcome, Unsupported};
 use siros_paso::{PasoProfile, Rendered};
 
@@ -21,6 +22,25 @@ fn render_with(
     meta: &str,
     payload: &str,
     env: &Env,
+    profile: &PasoProfile,
+) -> Result<Rendered, Outcome> {
+    render_in(
+        kind,
+        meta,
+        payload,
+        env,
+        crate::common::context(env),
+        profile,
+    )
+}
+
+/// An entry of a type for a credential whose metadata gives `meta` for it, rendered in `context`.
+fn render_in(
+    kind: &str,
+    meta: &str,
+    payload: &str,
+    env: &Env,
+    context: &Context,
     profile: &PasoProfile,
 ) -> Result<Rendered, Outcome> {
     let card = Card::sd_jwt(&format!(r#"{{"{kind}": {meta}}}"#));
@@ -33,7 +53,7 @@ fn render_with(
             &card.credential(),
             crate::common::placement(&card.credential().format),
             env,
-            crate::common::context(env),
+            context,
         )
         .expect("no fault")
 }
@@ -130,6 +150,17 @@ fn metadata_that_breaks_proof_metadata_section_3_makes_the_type_unsupported() {
         ),
         Outcome::Unsupported(Unsupported::NullLocale { .. })
     );
+    for locale in [r#""en_US""#, r#""""#, r#""dé""#, r#""en-""#, "5"] {
+        decided!(
+            render(
+                &claims(&format!(
+                    r#"{{"path": ["n"], "display": [{{"locale": {locale}, "name": "N"}}]}}"#
+                )),
+                payload
+            ),
+            Outcome::Unsupported(Unsupported::InvalidLocale { .. })
+        );
+    }
     decided!(
         render(
             &claims(
@@ -172,6 +203,25 @@ fn metadata_that_breaks_proof_metadata_section_3_makes_the_type_unsupported() {
             ..
         })
     );
+    // §3.3 holds for a template label's own text in every locale, whichever the End-User's.
+    let template = |name: &str| {
+        claims(&format!(
+            r#"{{"path": ["n"], "display": [{{"locale": "fr", "name": "{name}", "display_type": "template:mini_markdown"}}, {{"locale": "en", "name": "N"}}]}}"#
+        ))
+    };
+    let violations = [
+        ("a\\u0007{0}".to_owned(), LabelViolation::Control('\u{7}')),
+        (
+            "\\u202E{0}".to_owned(),
+            LabelViolation::Directional(Directional::Embedding('\u{202E}')),
+        ),
+    ];
+    for (name, violation) in violations {
+        decided!(
+            render(&template(&name), payload),
+            Outcome::Unsupported(Unsupported::ClaimLabel { violation: found, .. }) if *found == violation
+        );
+    }
     decided!(
         render(
             &claims(&n(r#", "value_type": "label_only", "mandatory": true"#)),

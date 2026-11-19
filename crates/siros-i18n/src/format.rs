@@ -17,13 +17,15 @@ use siros_syntax::code::Undecoded;
 use siros_syntax::{Field, Value};
 
 use crate::args::Operand as Given;
-use crate::catalog::{CatalogError, FormatTable, IDENTITY};
+use crate::catalog::{CatalogError, FormatTable};
 use crate::chain::{Call, Chain, Failed, Failure, Root};
 use crate::code::Decoding;
 #[cfg(feature = "write")]
 use crate::error::LoadError;
 use crate::error::{Refusal, Refused};
-use crate::formats::{Bound, Format, Frame, Written};
+#[cfg(feature = "load")]
+use crate::formats::Frame;
+use crate::formats::{Bound, Format, Written};
 use crate::formatter::{Direction, Formatter, FunctionId, Operand, OptionValue, Selection};
 #[cfg(feature = "write")]
 use crate::formatter::{Load, Setting};
@@ -123,8 +125,6 @@ pub(crate) struct Formatters<'a> {
     coded: Vec<Coded>,
     pub(crate) schemas: Kinds<'a>,
     formats: Formats<'a>,
-    /// The identity of the base catalog it was restored from.
-    identity: Option<[u8; IDENTITY]>,
 }
 
 impl Default for Formatters<'_> {
@@ -136,7 +136,6 @@ impl Default for Formatters<'_> {
                 formats: Vec::new(),
                 defaults: Vec::new(),
             },
-            identity: None,
         }
     }
 }
@@ -153,26 +152,13 @@ impl fmt::Debug for Formatters<'_> {
 }
 
 impl<'a> Formatters<'a> {
-    /// The formatters `coded`, the schemas `schemas` and the formats `formats` of the base
-    /// catalog of identity `identity`.
-    pub(crate) const fn restored(
-        coded: Vec<Coded>,
-        schemas: Kinds<'a>,
-        formats: Formats<'a>,
-        identity: [u8; IDENTITY],
-    ) -> Self {
+    /// The formatters `coded`, the schemas `schemas` and the formats `formats` of a catalog.
+    pub(crate) const fn new(coded: Vec<Coded>, schemas: Kinds<'a>, formats: Formats<'a>) -> Self {
         Self {
             coded,
             schemas,
             formats,
-            identity: Some(identity),
         }
-    }
-
-    /// The identity of the base catalog they were restored from; `None` for formatters a
-    /// builder gave.
-    pub(crate) const fn identity(&self) -> Option<&[u8; IDENTITY]> {
-        self.identity.as_ref()
     }
 
     /// Adds `coded` after the others.
@@ -311,9 +297,9 @@ impl<'a> Formatters<'a> {
         }
     }
 
-    /// Loads `settings` into the formatter that reads `section`, and restores the formatter's
-    /// state from what the load gave; `Ok(None)` for a section no formatter reads, `Ok(Some(false))`
-    /// for one a formatter restored from a catalog reads.
+    /// Loads `settings` into the formatter that reads `section`, and restores the formatter's state
+    /// from what the load gave; `Ok(None)` for a section no formatter reads, `Ok(Some(false))` for
+    /// one a formatter restored from a catalog reads.
     ///
     /// # Errors
     ///
@@ -354,6 +340,7 @@ impl<'a> Formatters<'a> {
         Ok(Some(true))
     }
 
+    #[cfg(feature = "load")]
     /// Whether a formatter reads `section`.
     pub(crate) fn reads_section(&self, section: &str) -> bool {
         self.coded
@@ -361,6 +348,7 @@ impl<'a> Formatters<'a> {
             .any(|coded| coded.formatter.reads(section))
     }
 
+    #[cfg(feature = "load")]
     /// The function `name` calls: `:string`, else a format's, else the first formatter's that
     /// defines it.
     pub(crate) fn named(&self, name: &str) -> Option<Function> {
@@ -441,6 +429,7 @@ impl<'a> Formatters<'a> {
         }
     }
 
+    #[cfg(feature = "load")]
     /// Whether the option `name` of `function` takes every text the schema numbered `schema`
     /// reads:
     /// `:string` ignores its options, a format's option that takes that schema's texts does,
@@ -464,6 +453,7 @@ impl<'a> Formatters<'a> {
         })
     }
 
+    #[cfg(feature = "load")]
     /// Checks a literal operand of a call of `function`: `:string` takes every literal, a
     /// format the literals its schemas read.
     ///
@@ -488,6 +478,7 @@ impl<'a> Formatters<'a> {
         }
     }
 
+    #[cfg(feature = "load")]
     /// Checks a variant key of a selector calling `function`: `:string` matches any key.
     ///
     /// # Errors
@@ -503,6 +494,7 @@ impl<'a> Formatters<'a> {
         }
     }
 
+    #[cfg(feature = "load")]
     /// Whether `function` selects: `:string` selects by the operand's text, and a format's text
     /// selects no variant.
     pub(crate) fn selects(&self, function: Function) -> bool {
@@ -514,6 +506,7 @@ impl<'a> Formatters<'a> {
     }
 }
 
+#[cfg(feature = "load")]
 /// Checks the chain for its use at a placeholder or as an option's value, in a format's message
 /// when `frame` is its frame.
 ///
@@ -549,6 +542,7 @@ pub(crate) fn check(
     }
 }
 
+#[cfg(feature = "load")]
 /// Checks the chain for its use as a selector, and gives its function.
 ///
 /// # Errors

@@ -1,14 +1,11 @@
 //! The matcher's reader of a registration (the crate README's "Format"). Opening one reads the
 //! header, the directory, every span checked against the blob's size, the priority list, and
-//! the head of the wording's catalog; the rest of the wording, and the layer of a transaction
-//! type a request names, are read as resolutions need them.
+//! the head of the wording's catalog; the rest of the wording is read as resolutions need it.
 
 use std::io;
 
 use siros_explain::Explain;
 use siros_i18n::{CatalogError, Context, Functions, LocaleTag, ReadAt, Window};
-use siros_openid4vp::ids::TransactionType;
-use siros_openid4vp::request::{Entry, Request};
 use siros_syntax::AllOf;
 
 use crate::registration::{COMMA, HEADER, Kind, MAGIC, VERSION, canonical_tag};
@@ -67,22 +64,6 @@ pub enum Malformed {
         /// Its kind code.
         code: u8,
     },
-    /// A name that is no UTF-8 text.
-    #[error("the name of entry {entry} is no UTF-8 text")]
-    #[explain(id = "malformed.name")]
-    Name {
-        /// The entry.
-        entry: usize,
-    },
-    /// A name on an entry of a kind that takes none.
-    #[error("entry {entry}, of kind {kind}, has a name")]
-    #[explain(id = "malformed.named")]
-    Named {
-        /// The entry.
-        entry: usize,
-        /// Its kind.
-        kind: Kind,
-    },
     /// An entry that ends past the blob.
     #[error("entry {entry}, {length} bytes at {offset}, ends past the registration's {size}")]
     #[explain(id = "malformed.span")]
@@ -97,8 +78,7 @@ pub enum Malformed {
         size: u32,
     },
     /// An entry that starts elsewhere than where the bytes before it end, the previous entry's
-    /// or the directory's for the first entry, and that is no transaction entry whose bytes are
-    /// an earlier transaction entry's.
+    /// or the directory's for the first entry.
     #[error("entry {entry} starts at {offset}, where the bytes before it end at {end}")]
     #[explain(id = "malformed.tiling")]
     Tiling {
@@ -125,7 +105,7 @@ pub enum Malformed {
         /// The entry.
         entry: usize,
     },
-    /// A second entry of a kind the directory lists once, or of a transaction type.
+    /// A second entry of a kind.
     #[error("entry {entry} repeats an entry of kind {kind}")]
     #[explain(id = "malformed.repeated")]
     Repeated {
@@ -134,7 +114,7 @@ pub enum Malformed {
         /// Its kind.
         kind: Kind,
     },
-    /// No entry of a kind the directory lists at least once.
+    /// No entry of a kind.
     #[error("the directory lists no entry of kind {kind}")]
     #[explain(id = "malformed.missing")]
     Missing {
@@ -172,8 +152,7 @@ pub enum ReadError {
     /// The registration breaks a rule of its format.
     #[error(transparent)]
     Malformed(#[from] Malformed),
-    /// The wording's catalog, or a transaction entry's layer, breaks a rule of the catalog
-    /// format, or a read of its bytes fails.
+    /// The wording's catalog breaks a rule of the catalog format, or a read of its bytes fails.
     #[error("entry {entry}'s catalog does not read")]
     #[explain(id = "read.catalog")]
     Catalog {
@@ -230,41 +209,24 @@ impl<'b> Cursor<'b> {
         Some(*head)
     }
 
-    /// The next `length` bytes.
-    fn bytes(&mut self, length: usize) -> Option<&'b [u8]> {
-        let (head, rest) = self.0.split_at_checked(length)?;
-        self.0 = rest;
-        Some(head)
-    }
-
-    /// The next directory entry, as written.
-    fn entry(&mut self) -> Option<Written<'b>> {
+    /// The next directory record, as written.
+    fn entry(&mut self) -> Option<Written> {
         let [code] = self.array::<1>()?;
         let offset = u32::from_le_bytes(self.array::<4>()?);
         let length = u32::from_le_bytes(self.array::<4>()?);
-        let name = usize::from(u16::from_le_bytes(self.array::<2>()?));
         Some(Written {
             code,
             offset,
             length,
-            name: self.bytes(name)?,
         })
     }
 }
 
-/// A directory entry as written, before its rules are checked.
-struct Written<'b> {
+/// A directory record as written, before its rules are checked.
+struct Written {
     code: u8,
     offset: u32,
     length: u32,
-    name: &'b [u8],
-}
-
-/// A registered transaction type and its layer.
-#[derive(Debug)]
-struct Registered {
-    kind: TransactionType<'static>,
-    bounds: Bounds,
 }
 
 /// The entries the directory lists so far.
@@ -272,76 +234,39 @@ struct Registered {
 struct Found {
     priority: Option<Bounds>,
     wording: Option<Bounds>,
-    transactions: Vec<Registered>,
 }
 
-/// The directory: the priority list's and the wording's bounds, and the registered transaction
-/// types, ascending.
+/// The directory: the priority list's and the wording's bounds.
 #[derive(Debug)]
 struct Directory {
     priority: Bounds,
     wording: Bounds,
-    transactions: Vec<Registered>,
-}
-
-/// The bounds in their slot, which holds none yet.
-fn once(slot: &mut Option<Bounds>, bounds: Bounds, kind: Kind) -> Result<(), Malformed> {
-    match slot {
-        Some(_) => Err(Malformed::Repeated {
-            entry: bounds.entry,
-            kind,
-        }),
-        None => {
-            *slot = Some(bounds);
-            Ok(())
-        }
-    }
 }
 
 impl Found {
-    /// The entry of `kind` named `name` at `bounds`, listed after the entries found.
+    /// The entry of `kind` at `bounds`, listed after the entries found.
     ///
     /// # Errors
     ///
-    /// [`Malformed::Repeated`] for a second entry of a kind listed once or of a transaction type,
-    /// [`Malformed::Order`] for a transaction type before the previous one, and
-    /// [`Malformed::Name`] for a name that is no transaction type.
-    fn add(&mut self, kind: Kind, name: &str, bounds: Bounds) -> Result<(), Malformed> {
-        let entry = bounds.entry;
-        match kind {
-            Kind::Priority => once(&mut self.priority, bounds, kind),
-            Kind::Wording => once(&mut self.wording, bounds, kind),
-            Kind::Transaction => {
-                if let Some(last) = self.transactions.last() {
-                    match name.cmp(last.kind.as_str()) {
-                        std::cmp::Ordering::Less => return Err(Malformed::Order { entry }),
-                        std::cmp::Ordering::Equal => {
-                            return Err(Malformed::Repeated { entry, kind });
-                        }
-                        std::cmp::Ordering::Greater => {}
-                    }
-                }
-                let registered = TransactionType::parse(name.to_owned())
-                    .map_err(|_| Malformed::Name { entry })?;
-                self.transactions.push(Registered {
-                    kind: registered,
-                    bounds,
-                });
+    /// [`Malformed::Repeated`] for a second entry of a kind.
+    fn add(&mut self, kind: Kind, bounds: Bounds) -> Result<(), Malformed> {
+        let slot = match kind {
+            Kind::Priority => &mut self.priority,
+            Kind::Wording => &mut self.wording,
+        };
+        match slot {
+            Some(_) => Err(Malformed::Repeated {
+                entry: bounds.entry,
+                kind,
+            }),
+            None => {
+                *slot = Some(bounds);
                 Ok(())
             }
         }
     }
 
-    /// Whether `bounds`, of an entry of `kind`, are those of an earlier transaction entry.
-    fn shares(&self, kind: Kind, bounds: Bounds) -> bool {
-        kind == Kind::Transaction
-            && self.transactions.iter().any(|registered| {
-                registered.bounds.offset == bounds.offset
-                    && registered.bounds.length == bounds.length
-            })
-    }
-
-    /// The directory, once every kind it lists once is found.
+    /// The directory, once every kind is found.
     ///
     /// # Errors
     ///
@@ -354,7 +279,6 @@ impl Found {
             wording: self.wording.ok_or(Malformed::Missing {
                 kind: Kind::Wording,
             })?,
-            transactions: self.transactions,
         })
     }
 }
@@ -381,13 +305,8 @@ impl Directory {
                 entry,
                 code: written.code,
             })?;
-            let name = std::str::from_utf8(written.name).map_err(|_| Malformed::Name { entry })?;
-            if kind != Kind::Transaction && !name.is_empty() {
-                return Err(Malformed::Named { entry, kind });
-            }
             let bounds = Bounds::within(entry, written.offset, written.length, size)?;
-            let shared = found.shares(kind, bounds);
-            if bounds.offset != end && !shared {
+            if bounds.offset != end {
                 return Err(Malformed::Tiling {
                     entry,
                     offset: bounds.offset,
@@ -397,10 +316,8 @@ impl Directory {
             if previous.is_some_and(|previous| kind < previous) {
                 return Err(Malformed::Order { entry });
             }
-            found.add(kind, name, bounds)?;
-            if !shared {
-                end = bounds.end;
-            }
+            found.add(kind, bounds)?;
+            end = bounds.end;
             previous = Some(kind);
         }
         if end != size {
@@ -463,10 +380,8 @@ fn window(reader: &dyn ReadAt, bounds: Bounds) -> Result<Window<'_>, ReadError> 
 /// A registration in a reader: its header, directory and priority list read, and its wording's
 /// catalog opened.
 pub struct Registration<'r> {
-    reader: &'r dyn ReadAt,
     priority: AllOf<LocaleTag>,
     context: Context<'r>,
-    transactions: Vec<Registered>,
 }
 
 impl std::fmt::Debug for Registration<'_> {
@@ -474,8 +389,7 @@ impl std::fmt::Debug for Registration<'_> {
         f.debug_struct("Registration")
             .field("priority", &self.priority)
             .field("context", &self.context)
-            .field("transactions", &self.transactions)
-            .finish_non_exhaustive()
+            .finish()
     }
 }
 
@@ -518,12 +432,7 @@ impl<'r> Registration<'r> {
             entry: directory.wording.entry,
             cause,
         })?;
-        Ok(Self {
-            reader,
-            priority,
-            context,
-            transactions: directory.transactions,
-        })
+        Ok(Self { priority, context })
     }
 
     /// The End-User's ranked language tags: the matcher's `Env::priority`, over which the claims
@@ -533,62 +442,10 @@ impl<'r> Registration<'r> {
         &self.priority
     }
 
-    /// The matcher's context before a request: the wording's catalog.
+    /// The matcher's context: the wording's catalog, which every request's texts resolve
+    /// through.
     #[must_use]
-    pub const fn base(&self) -> &Context<'r> {
+    pub const fn context(&self) -> &Context<'r> {
         &self.context
-    }
-
-    /// The registered transaction types, ascending by their UTF-8 bytes.
-    pub fn transactions(&self) -> impl ExactSizeIterator<Item = &TransactionType<'static>> {
-        self.transactions.iter().map(|registered| &registered.kind)
-    }
-
-    /// The bounds of `kind`'s layer; `None` for a type the registration does not register.
-    fn find(&self, kind: &TransactionType<'_>) -> Option<Bounds> {
-        let at = self
-            .transactions
-            .partition_point(|registered| registered.kind.as_str() < kind.as_str());
-        self.transactions
-            .get(at)
-            .filter(|registered| registered.kind.as_str() == kind.as_str())
-            .map(|registered| registered.bounds)
-    }
-
-    /// The matcher's context for `request`: [`Registration::base`] with the layer of each
-    /// registered type the request's `transaction_data` names, ascending by type, a layer two
-    /// types share once. It reads the header of each layer it opens and no other entry. A type
-    /// the registration does not register opens nothing: its profile converts the metadata the
-    /// request carries.
-    ///
-    /// # Errors
-    ///
-    /// [`ReadError::Catalog`] for a layer that does not open over the wording.
-    pub fn context(&self, request: &Request<'_>) -> Result<Context<'_>, ReadError> {
-        let mut kinds: Vec<&TransactionType<'static>> =
-            request.entries().iter().map(Entry::kind).collect();
-        kinds.sort_unstable();
-        kinds.dedup();
-        let mut opened: Vec<Bounds> = Vec::with_capacity(kinds.len());
-        for kind in kinds {
-            let Some(bounds) = self.find(kind) else {
-                continue;
-            };
-            // Types whose metadata is one object convert to one source, which one layer words.
-            let shared = opened.iter().any(|held| held.offset == bounds.offset);
-            if !shared {
-                opened.push(bounds);
-            }
-        }
-        let mut layering = Context::layering(&self.context);
-        for bounds in opened {
-            layering = layering
-                .layer(window(self.reader, bounds)?)
-                .map_err(|cause| ReadError::Catalog {
-                    entry: bounds.entry,
-                    cause,
-                })?;
-        }
-        Ok(layering.context())
     }
 }

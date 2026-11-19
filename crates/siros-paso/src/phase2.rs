@@ -153,7 +153,7 @@ use crate::outcome::NotCompatible;
 #[cfg(feature = "resolve")]
 use crate::path::{at, select};
 #[cfg(feature = "resolve")]
-use crate::render::{Registered, integrity_sibling, rulebook_metadata};
+use crate::render::{Typed, integrity_sibling};
 #[cfg(feature = "resolve")]
 use crate::respond::{Answer, Modules};
 #[cfg(feature = "resolve")]
@@ -164,12 +164,14 @@ use crate::{PasoProfile, caused, fault};
 
 #[cfg(feature = "resolve")]
 /// What a record's entry reads: the entry as received and as read, the credential's document, and
-/// the metadata that rendered it: the stored metadata, or the ad-hoc metadata JWT's once verified.
+/// the metadata that rendered it, as written and parsed: the stored metadata, or the ad-hoc
+/// metadata JWT's once verified.
 struct Read<'r> {
     received: &'r Entry<'r>,
     entry: PasoEntry<'r>,
     document: &'r PasoDocument<'r>,
     given: &'r Node<'r>,
+    typed: &'r Typed<'r>,
 }
 
 #[cfg(feature = "resolve")]
@@ -227,16 +229,30 @@ fn read<T>(
             }));
         }
     }
-    let given = match &read {
-        Some(read) => Some(read.metadata()),
-        None => document.metadata(&entry.kind),
-    }
-    .ok_or_else(|| fault(detail!("a bound entry's metadata is gone")))?;
+    let parsed;
+    let (given, typed) = match &read {
+        Some(read) => {
+            parsed = Typed::parse(&entry.kind, read.metadata(), LabelLimits::PASO)
+                .map_err(|e| caused(detail!("a bound entry's metadata"), e))?;
+            (read.metadata(), &parsed)
+        }
+        None => {
+            let listed = document
+                .metadata(&entry.kind)
+                .ok_or_else(|| fault(detail!("a bound entry's metadata is gone")))?;
+            let typed = listed
+                .typed
+                .as_ref()
+                .map_err(|e| caused(detail!("a bound entry's metadata"), e.clone()))?;
+            (listed.given, typed)
+        }
+    };
     then(Read {
         received,
         entry,
         document: &document,
         given,
+        typed,
     })
     .map(Ok)
 }
@@ -253,9 +269,7 @@ struct Pending<'r> {
 #[cfg(feature = "resolve")]
 /// The images phase 2 resolves for the entry, in the metadata's claim order.
 fn pending<'r>(profile: &PasoProfile, read: &Read<'r>) -> Result<Vec<Pending<'r>>, Fault> {
-    let registered = Registered::of(read.entry.kind.clone(), read.given);
-    let (metadata, _) = rulebook_metadata(&registered, LabelLimits::PASO)
-        .map_err(|e| caused(detail!("a bound entry's metadata"), e))?;
+    let metadata = read.typed.metadata();
     let payload = read.entry.payload.node();
     let mut pending = Vec::new();
     for claim in &metadata.claims {

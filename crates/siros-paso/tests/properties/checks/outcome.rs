@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use siros_i18n::{Context, Text};
 use siros_paso::Rendered;
 use siros_paso::mandate::MandateLabel;
-use siros_paso::markdown::spans;
+use siros_paso::markdown::plain as unmarked;
 use siros_paso::outcome::Outcome;
 
 use crate::common::plain;
@@ -55,14 +55,12 @@ pub(super) fn outcome(
     if !["en", "de"].contains(&locale) {
         tally.add("display_locale a regional tag");
     }
-    // A label's text as written: a mini_markdown label's spans without their styles.
+    // A label's text as written: a mini_markdown label's text without its markup.
     let written = |label: &Value, text: &str, typed_by: &str| match label
         .get(typed_by)
         .and_then(Value::as_str)
     {
-        Some("mini_markdown" | "template:mini_markdown") => {
-            spans(text).into_iter().map(|span| span.text).collect()
-        }
+        Some("mini_markdown" | "template:mini_markdown") => unmarked(text),
         _ => text.to_owned(),
     };
     let claim_count = meta["claims"].as_array().map_or(0, Vec::len);

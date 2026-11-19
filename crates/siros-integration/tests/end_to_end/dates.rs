@@ -181,10 +181,7 @@ fn an_mdocs_dates_show_formatted_in_the_wallet_and_in_the_matcher() {
         let own = language.shared().expect("the test app's context");
         let blob = registration(language, &env, &wallet);
         let registration = opened(&blob);
-        let matcher = registration
-            .context(&request)
-            .expect("the matcher's context");
-        for context in [own, &matcher] {
+        for context in [own, registration.context()] {
             let rows = card_rows(&request, &wallet, &env, context);
             assert_eq!(
                 ["birth_date", "signed_at", "issue_date"].map(|label| value_of(&rows, label)),

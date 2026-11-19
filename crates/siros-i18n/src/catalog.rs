@@ -32,15 +32,6 @@ pub(crate) const HEADER: u32 = 76;
 /// The word of a schema's record that marks no default format.
 pub(crate) const NO_DEFAULT: u32 = u32::MAX;
 
-/// The bytes of a base catalog's identity, which its head and each layer's head hold.
-pub(crate) const IDENTITY: usize = 32;
-
-/// The head's first byte in a base catalog.
-pub(crate) const BASE: u8 = 0;
-
-/// The head's first byte in a layer.
-pub(crate) const LAYER: u8 = 1;
-
 /// Bytes a reader reads at an offset. A catalog reads its bytes through one, a part at a time.
 ///
 /// # Implementing
@@ -330,25 +321,6 @@ pub enum CatalogError {
         /// The rule.
         #[source]
         rule: Undecoded,
-    },
-    /// A layer where the base catalog stands, or a base catalog where a layer stands.
-    #[error("a catalog of another kind stands where a {expected} catalog does")]
-    #[explain(id = "catalog.kind")]
-    Kind {
-        /// The kind that stands there: `base` or `layer`.
-        expected: &'static str,
-    },
-    /// A layer compiled over another base: another locale or another base's identity, or
-    /// formats or schemas of its own.
-    #[error("a layer of the catalog was compiled over another base")]
-    #[explain(id = "catalog.layer")]
-    Layer,
-    /// A layer that words an id its base or an earlier layer words.
-    #[error("a layer words {id}, which its base or an earlier layer words")]
-    #[explain(id = "catalog.repeated")]
-    Repeated {
-        /// The id.
-        id: String,
     },
     /// A locale that is no language tag.
     #[error("the catalog's locale is no language tag")]
@@ -792,15 +764,6 @@ impl Header {
         let [offset, length] = self.head;
         window.bytes(offset, length)
     }
-
-    /// Whether the catalog holds formats, schemas or tables of its own.
-    pub(crate) const fn formats(&self) -> bool {
-        !(self.formats.is_empty()
-            && self.names.is_empty()
-            && self.schemas.is_empty()
-            && self.schema_names.is_empty()
-            && self.tables.is_empty())
-    }
 }
 
 /// `bytes` decoded whole by `decode`, a part of the catalog.
@@ -865,11 +828,6 @@ impl<'a> Catalog<'a> {
         self.messages
             .find(id.as_bytes())
             .map(|&[_, _, value, head, body]| Entry { value, head, body })
-    }
-
-    /// The ids it words, ascending by their bytes.
-    pub(crate) fn ids(&self) -> impl Iterator<Item = &[u8]> {
-        self.messages.keys()
     }
 
     /// The head of `entry`.
@@ -1045,6 +1003,7 @@ impl<'a> FormatTable<'a> {
         self.names.name(at)
     }
 
+    #[cfg(feature = "load")]
     /// The number of the format named `name`.
     pub(crate) fn named(&self, name: &str) -> Option<usize> {
         self.names.number(name)

@@ -24,7 +24,9 @@ All notable changes to this workspace. The format follows
 - `siros-integration` holds the WE BUILD build beside HAIP's: `x509_hash` alone,
   `DcApiProtocols::SIGNED`, siros-paso and siros-ts12, CS-02's rules, a host without `CoseEncrypt`
   or `DeviceMac`, over F11 and F12.
-- `siros-paso` opens `render::Request`, `Registered`, `LabelLimits` and `bound` to a second profile.
+- `siros-paso` opens `render::Request`, `render::Typed`, `LabelLimits` and `bound` to a second
+  profile. `Typed::parse(kind, given, limits)` parses a type's metadata with its rulebook and
+  limits, which `render::Request::typed` carries.
   `render::Request` and `image::resolve` take the image resolver as `&dyn Fn(&str) -> Resolution`,
   so every profile shares one render engine.
 - `Profile::reserves`: a credential a profile reserves answers only a query its own entries name.
@@ -126,8 +128,9 @@ All notable changes to this workspace. The format follows
   every configuration text uses.
 - `siros-i18n` resolves the wallet's texts. A `Context` holds the
   MessageFormat 2 sources of one locale, each loaded whole and checked
-  (`LoadError`); `Context::resolve` makes a `Text`, styled spans, from an error
-  or a statement (`ResolveError`), and no other code makes one. A statement
+  (`LoadError`); `Context::resolve` makes a `Text` from an error or a statement
+  (`ResolveError`), styled spans under `styled` and its characters otherwise,
+  and `TextWriter` composes one of resolved texts and given text. A statement
   derives `Message` (`siros-i18n-derive`). The core defines `:string`, which
   writes its operand's `Display` as given; every other function comes from a
   `Formatter`, which `Context::builder()` takes with the app's bidi strategy. A
@@ -164,31 +167,29 @@ All notable changes to this workspace. The format follows
   variant keys and selector literals compare code point by code point. A load takes memory in proportion to its source,
   and time in proportion to its source and, for each use of a call, to the
   calls its operand's value applies. `derive`, the default, gives
-  `#[derive(Message)]`; `check` holds `Context::check`. `escape` writes a
-  resource value that resolves to a given text.
+  `#[derive(Message)]`; `load` holds `Context::module`, the resource reader,
+  the MF2 parser and the compiler; `styled` holds `Style`, `Styles`, `Span` and
+  `Text::spans`; `check` holds `Context::check`.
 - siros-i18n's `check` feature is the wallet's one completeness test: each
   derive registers its id and argument names, and `Context::check` refuses an
   id two crates share, an id no source words, a message that names an
   argument its row lacks, and a wording that writes a variable name, an
   identifier of a function, an option, a markup or an attribute, a variant key
   or a literal outside Unicode NFC (icu_normalizer, under `check` alone).
-- siros-i18n's catalogs: `Context::compile` (feature `write`) writes a context as bytes that
-  `Context::open` reads in place through `ReadAt`, a base catalog of a context its modules loaded
-  or a layer of a context over one (`Context::over`, `Context::layering`). A catalog holds the
-  text of every message that names no argument and of each given message. Opening reads the head,
-  each table's records, the keys of the tables searched by key and each table's index, and checks
-  their order and each record's number against its count; a resolution reads the text or the
-  compiled message and the formats it calls, each with the schemas it reads and the text of each
-  table entry it looks up: sorted tables searched by bisection (gettext `.mo`), formats, schemas
-  and tables by number (`resources.arsc`), read in place (ICU4X zerovec). The writer resolves
-  every name a format or a schema reads to a number and writes each schema and table once; a
-  decoded format or schema refuses a number past its count (`Undecoded::Number`).
-  `Context::schemas` gives a `Schemas` handle that decodes the schema asked for, and
-  `Schemas::named` a `Named` schema that decodes where it reads a value. A layer is bound to its base by the base's
-  identity, a SHA-256 digest of all but its messages, and words no id its base or an earlier layer
-  words (`CatalogError::Repeated`). A context resolves alike from its modules and from its
-  catalog, and equal contexts compile to equal bytes. `CatalogError` names the rule a catalog
-  breaks; a decoded message, format and schema has the shape its source gives it. A formatter
+- siros-i18n's catalogs: `Context::compile` (feature `write`) writes a context its modules loaded
+  as bytes that `Context::open` reads in place through `ReadAt`. A catalog holds the text of every
+  message that names no argument and of each given message. Opening reads the head, each table's
+  records, the keys of the tables searched by key and each table's index, and checks their order
+  and each record's number against its count; a resolution reads the text or the compiled message
+  and the formats it calls, each with the schemas it reads and the text of each table entry it
+  looks up: sorted tables searched by bisection (gettext `.mo`), formats, schemas and tables by
+  number (`resources.arsc`), read in place (ICU4X zerovec). The writer resolves every name a
+  format or a schema reads to a number and writes each schema and table once; a decoded format or
+  schema refuses a number past its count (`Undecoded::Number`). `Context::schemas` gives a
+  `Schemas` handle that decodes the schema asked for, and `Schemas::named` a `Named` schema that
+  decodes where it reads a value. A context resolves alike from its modules and from its catalog,
+  and equal contexts compile to equal bytes. `CatalogError` names the rule a catalog breaks; a
+  decoded message, format and schema has the shape its source gives it. A formatter
   restores its state from the catalog (`Formatter::restore`); its loading half is `Load`, under
   `write`. siros-syntax's tables are an `Index` read in memory and texts read through `Lookups`
   (`Tables` in memory), and `Schema::decode` reads a schema over the lookups of its tables. Its
@@ -274,19 +275,17 @@ All notable changes to this workspace. The format follows
   transaction header filled by the profile.
 - `siros-credman` holds the registration, versioned and read in place: a header, a directory of
   entries each checked against the blob's size, then the entries: the End-User's ranked locale
-  tags, the wording, and each registered transaction type's layer. The writer precomputes
-  everything but the request. Under `register`, `Base::load` loads the wallet's sources into one
-  context built by the wallet's `Builder`, and `register::write` compiles it into the wording, a
-  siros-i18n base catalog holding the texts of the statements the wallet's cards show before any
-  request (`siros_openid4vp::matching::statements`). It compiles each transaction source into a
-  layer over the wording, alone and after the sources of the types before it, and refuses a
-  source that does not load (`RegisterError::Transaction`); types whose metadata is one object
-  share one layer's bytes. `Registration::open(&dyn ReadAt, Functions)` reads the header, the
-  directory and the priority list and opens the wording over the matcher's formatters, reading its
-  head and its tables' records and keys; `Registration::context` opens the layers of the types a
-  request names and reads no other entry.
-  The matcher compiles no base source and parses no schema source. The wallet registers again when
-  its language changes.
+  tags and the wording. The writer precomputes everything but the request. Under `register`,
+  `Base::load` loads the wallet's sources into one context built by the wallet's `Builder`, and
+  `register::write` compiles it into the wording, a siros-i18n catalog holding the texts of the
+  statements the wallet's cards show before any request
+  (`siros_openid4vp::matching::statements`). `Registration::open(&dyn ReadAt, Functions)` reads
+  the header, the directory and the priority list and opens the wording over the matcher's
+  formatters, reading its head and its tables' records and keys; `Registration::context` gives
+  that context for every request. The matcher links siros-i18n without `load`, `write` and
+  `styled`, and siros-paso and siros-ts12 without `styled`: `cargo xtask builds` forbids those
+  features in every matcher row. The matcher compiles no source and parses no schema source. The
+  wallet registers again when its language changes.
 - `siros-credman::emit` is the matcher's entry emission: every choice of a display as Credential
   Manager draws it, each text resolved through the registration's context. It fails as a whole on
   the first choice that does not emit (`NotEmitted`, naming the entry and holding the cause). A
@@ -362,11 +361,11 @@ All notable changes to this workspace. The format follows
 - `siros-mdoc`'s and `siros-sdjwt`'s registration take typed input (`Resolved`) and refuse only what can happen: `RegistrationError::Metadata` holds the merge's rules. `merge_metadata`'s format document and `IssuedMetadata::{configuration, response}` are `json::Object`.
 - `siros-mdoc` and `siros-sdjwt` type what their public signatures name: `Registered::{view, document}` return `ViewBytes` and `DocumentBytes`; `CertificateChain` and `SdJwt::x5c` give `DerCertificate`; `IssuerAuth::signature` an `IssuerSignature`; `Resolved::issuer` is an `IssuerName`; `Handover::Redirect::response_uri` a `HandoverUri`; `SdJwt::{issuer_jwt, typ}` return `IssuerJwt` and `JwtType`; `KeyBinding` takes a `KbSignature` from a `KbSigningInput` and assembles an `SdJwtKb`; `RegistrationError::IssuerCurve` names a `ResolvedCurve`.
 - `siros-paso`'s label limits are a parameter: `LabelText::parse` takes the limit, and
-  `view::convert` takes a `Registered` and `LabelLimits`.
+  `render::Request` holds `LabelLimits`.
 - `siros-paso` refuses a label with no visible character (`LabelViolation::Invisible`), which
   Credential Manager's field name needs. A fixed label without one, a `mini_markdown` label judged by
-  its spans' text (`LabelText::markdown`), leaves the metadata unsupported; a template label whose
-  rendered spans and values show none leaves the entry not compatible
+  its text (`LabelText::markdown`), leaves the metadata unsupported; a template label whose
+  rendered text shows none leaves the entry not compatible
   (`NotCompatible::RenderedLabel`). `siros-ts12` renders through the same rules.
 - `siros-mdoc::stored`'s `Mso::device_key` returns a `DeviceKey` on any curve
   of ISO/IEC 18013-5 Table 22, and `KeyAuthorizations` keeps the issuer's
@@ -497,32 +496,51 @@ All notable changes to this workspace. The format follows
   takes the entry RFC 4647 §3.4's Lookup finds over its tagged entries, else its
   first entry without a locale, the entries a template with an absent claim
   discards left out; the first tag whose every array matches is
-  `display_locale`, and none excludes the credential. It converts a type's
-  display rules to MF2 source for the wallet's context (`view::convert`): the
-  source declares the context's locale, its ids carry the metadata's SHA-256,
-  and each display array is one message (`claim_<k>`, a UI label's name) of the
-  entries View §4 tries for the selected tag, a template entry an absent claim
-  discards selected by its argument `e<j>`. A `mini_markdown` label is its MF2
-  markup, and a template label's `{n}` the argument `c<n>`, `""` when the claim
-  is absent. A claim's value enters as a schema's value: a date, a time, a date
-  and time and an amount through the context's `:date`, `:time`, `:datetime`
-  and `:currency`, a currency as its code, a frequency and a boolean as their
-  statements' resolved texts. PaSO's value types are schemas (`value::SCHEMAS`:
+  `display_locale`, and none excludes the credential. Two entries of an array
+  whose tags are equal without ASCII case leave the metadata unsupported
+  (`Unsupported::LocaleRepeated`), and so does a locale outside RFC 4647 §2.1's grammar or of
+  another kind (`Unsupported::InvalidLocale`). It renders a type's
+  display rules, stored or ad-hoc, through the wallet's context: each label as
+  the metadata writes it, a `mini_markdown` label with its emphasis, strong and
+  underline spans under the default feature `styled` and as its text without
+  the markers otherwise (View §3 lets mini_markdown render as plain text), a
+  template label's `{n}` the referenced value as it shows alone, a referenced string as text.
+  The payload's conformance reads each displayed value by its value type once
+  (`conform`), and rendering looks up labels and shows the values it read: a
+  date, a time, a date and time and an amount through the context's `:date`,
+  `:time`, `:datetime` and `:currency`, a currency as its code, a frequency and
+  a boolean as their statements' resolved texts. A formatted value holding a
+  directional embedding, an override or an unterminated isolate leaves the
+  entry not compatible (`NotCompatible::FormattedDirectional`, View §2).
+  `siros-ts12`'s `styled`, also default, turns on siros-paso's. PaSO's value
+  types are schemas (`value::SCHEMAS`:
   `paso_date`, `paso_time`, `paso_date_time`, `paso_currency`,
   `paso_currency_amount`) over siros-syntax's `ISO`, which the wallet's context
   loads; `value::Kinds::of` names them among the context's, each decoded where
   a value of its kind is read, and a context without them, or a schema that
   fails to read, is a fault. `siros-ts12` reads a currency's minor units from
-  `paso_currency`. Every issuer text goes through `escape`. A
-  template value of an inner text or `mini_markdown` kind sets each referenced
-  value of a typed kind as its typed text (View §3 step 3). A `mini_markdown`
-  value shows its text without its styles. A time of day holds seconds 00 to
+  `paso_currency`. A `mini_markdown` value and a `template:mini_markdown` value render as labels
+  do. A time of day holds seconds 00 to
   59; a date-time's second 60 is RFC 3339's leap second. A value's refusal names the rule it breaks
   (`value::Breach`).
+- `siros-paso` reads a credential's PaSO document once per binding and parses each listed type's
+  metadata as it reads it (`document::Listed`): a type whose stored metadata breaks a rule keeps
+  that outcome for every entry of the type. `adhoc::Verified::of` reads each credential's document
+  once. `Rulebook::Generic` and `Rulebook::Mandate` hold `GenericSubtype` and `MandateSubtype`.
+- `siros-paso` parses a template against the claims it names (`template::Template`): a template
+  label with the metadata, a template value with the payload's conformance, which reads it by its
+  inner value type before View §4 picks a locale. A placeholder naming an `image`, a `label_only`
+  or a template claim, or one with more `null`s than the referencing claim, is refused whatever
+  the payload holds (`NotCompatible::ForbiddenReference`, `NotCompatible::MoreNulls`).
+  `template:boolean` is unsupported (`NotCompatible::ValueType`). A template label's own text
+  meets Proof Metadata §3.3's character rules in every locale (`Unsupported::ClaimLabel`,
+  `Unsupported::UiLabel`), and the text it shows meets the limit and the visible character
+  (`NotCompatible::RenderedLabel`).
 - PaSO View's vocabulary is `siros-paso`'s: its value types (`value`:
   `ValueKind`, `FormattedKind`, `Parsed`, `Written`, `BadValue`,
   `formatted`), the ISO 20022 frequencies (`frequency`) and the
-  `mini_markdown` parser (`markdown`). The core keeps RFC 4647 matching and
+  `mini_markdown` parser (`markdown`), which pairs a line's emphasis in time linear in its
+  length (CommonMark's openers bottom) and without recursion. The core keeps RFC 4647 matching and
   Python's whitespace in `text`. A PaSO rendering's row states its value's
   kind (`ViewRow::kind`).
 - A library's diagnostic stays out of its error's message arguments
@@ -530,16 +548,15 @@ All notable changes to this workspace. The format follows
   form's cause, a certificate's DER reason, an mdoc's CBOR shape, an image
   fetch's and an ad-hoc JWT's encoding failure.
 - The matcher offers an entry with ad-hoc PaSO metadata (Proof Metadata §5):
-  `siros-paso::adhoc::Carried::read` reads each `metadata` JWT of a DC API
-  request as a signed request is read, unverified; `view::carried` converts its
-  display rules to MF2 source, which the matcher loads into a context over its
-  context. The wallet verifies the JWT as §5.3 states before it
+  `siros-paso::adhoc::Read::parse` reads an entry's `metadata` JWT as a signed
+  request is read, unverified, and the renderer reads its display rules as it
+  reads stored metadata, through the registration's context. The wallet verifies the JWT as §5.3 states before it
   relies on it: the `typ`, the key (the `x5c` chain anchored in the trust
   store through the required `IssuerTrust` module, or the `kid` in the
   issuer's key set), the ES256 signature through `Haip::verify`, `iss`, `exp`,
   the credential binding of §7 step 6 and the type. In the URI flow
-  `adhoc::Verified::of` verifies each JWT for each credential, `view::verified`
-  converts what it verified, and first match relies on a JWT for a credential
+  `adhoc::Verified::of` verifies each JWT for each credential, and first match
+  relies on a JWT for a credential
   once `PasoProfile::with_verified` holds it verified for it
   (`AdhocFailure::Unverified` otherwise); `PasoProfile::render` takes the
   request's channel. In phase 2 `ProfileHost::wanted` and `Prepared::prepare`
@@ -551,7 +568,9 @@ All notable changes to this workspace. The format follows
   JWKs, or the credential's chain root and leaf subject as DER.
 - A record commits to the texts its entry showed: its id's last item is
   `shown`, the hexadecimal SHA-256 of every `Text` of the entry's card, header
-  and overlay under an injective encoding. Phase 2 derives its records with its
+  and overlay under an injective encoding of their characters, the styles left
+  out, so a matcher drawing plain text and a wallet drawing styled text derive
+  one record. Phase 2 derives its records with its
   own context, answers only byte-equal records, and refuses a pick whose
   `shown` differs (`Finding::Rendered`).
 
@@ -559,7 +578,6 @@ All notable changes to this workspace. The format follows
 
 - `siros-wallet-state` refuses a repeated member name in every object it reads, a `presentations` entry included. `CredentialEntry::format` is optional: the empty string reads as unknown. `PresentationRecord::new` takes `PresentationData` and `Audience`.
 - `siros-trust`: `Certificate::p256_key` and `p384_key` return `P256Point` and `P384Point`.
-- `siros-paso` annotates each liveness selector of a converted view: `.input {$e0 :string}`.
 - `siros-zkp-catalogues` refuses a device key off P-256 for the nym_auth form
   (`FormError::DeviceKey`).
 - A malformed `aki` value of a Trusted Authorities Query equals no held value

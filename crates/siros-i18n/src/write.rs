@@ -3,11 +3,10 @@
 //! resolved.
 
 use rustc_hash::FxHashSet;
-use sha2::{Digest, Sha256};
 use siros_syntax::code::Writer;
 
 use crate::args::Args;
-use crate::catalog::{BASE, HEADER, IDENTITY, LAYER, MAGIC, NO_DEFAULT, VERSION};
+use crate::catalog::{HEADER, MAGIC, NO_DEFAULT, VERSION};
 use crate::compile::Compiled;
 use crate::context::Context;
 use crate::error::CompileError;
@@ -189,46 +188,21 @@ impl<'f> Configuration<'f> {
             tables,
         })
     }
-
-    /// The base's identity: the SHA-256 digest of the configuration.
-    fn identity(&self) -> [u8; IDENTITY] {
-        let mut all = Writer::new();
-        all.bytes(&self.head);
-        all.list(&self.formats, |out, format| {
-            out.str(format.name);
-            out.bytes(&format.needs);
-            out.bytes(&format.body);
-        });
-        all.list(&self.schemas, |out, schema| {
-            out.str(&schema.name);
-            out.bytes(&schema.bytes);
-            out.bytes(&schema.default.to_le_bytes());
-        });
-        all.list(&self.tables, |out, (number, index, texts)| {
-            out.u16(*number);
-            out.bytes(index);
-            out.str(texts);
-        });
-        Sha256::digest(all.into_bytes()).into()
-    }
 }
 
 impl Context<'_> {
-    /// The catalog of the context's wording, for [`Context::open`] (feature `write`): a base
-    /// catalog of a context its modules loaded, its formatters' states, its schemas, its formats
-    /// and its messages; or a layer of a context that lies over one, its own messages alone,
-    /// bound to the base by the base's identity, a digest of all but its messages. It
-    /// holds the text of each message that names no argument, and of each message of `held`
-    /// its own modules word, under its id and arguments; a message that fails to resolve holds
-    /// none, and resolves as the context would where it opens. Equal contexts and messages give
-    /// equal bytes.
+    /// The catalog of the context's wording, for [`Context::open`] (feature `write`): of a context
+    /// its modules loaded, its formatters' states, its schemas, its formats and its messages. It
+    /// holds the text of each message that names no argument, and of each message of `held` its own
+    /// modules word, under its id and arguments; a message that fails to resolve holds none, and
+    /// resolves as the context would where it opens. Equal contexts and messages give equal bytes.
     ///
     /// # Errors
     ///
-    /// [`CompileError::Opened`] for a context that opened a catalog or lies over one, and
+    /// [`CompileError::Opened`] for a context that opened a catalog, and
     /// [`CompileError::Size`] for a catalog past 4,294,967,295 bytes.
     pub fn compile(&self, held: &[&dyn Message]) -> Result<Vec<u8>, CompileError> {
-        let (formatters, layer) = self.compiling().ok_or(CompileError::Opened)?;
+        let formatters = self.compiling().ok_or(CompileError::Opened)?;
         let mut own = self.own();
         own.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         let texts = self.texts(&own, held, formatters);
@@ -264,15 +238,8 @@ impl Context<'_> {
         let locale = self.locale().map(crate::LocaleTag::as_str);
         let configuration = Configuration::of(locale, self.bidi(), formatters)?;
         let mut head = Writer::new();
-        if layer {
-            head.byte(LAYER);
-            head.option(locale, |out, tag| out.str(tag));
-        } else {
-            head.byte(BASE);
-            head.raw(&configuration.head);
-            configuration.write(&mut data, &mut parts)?;
-        }
-        head.raw(&configuration.identity());
+        head.raw(&configuration.head);
+        configuration.write(&mut data, &mut parts)?;
         let head = head.into_bytes();
         let tables = [
             (messages.length()?, messages.count()?),

@@ -1,14 +1,18 @@
 //! Why a module does not load, why a message does not resolve, and why a context fails its
 //! check.
 
+#[cfg(feature = "load")]
 use std::fmt;
 
 use siros_explain::Explain;
+#[cfg(feature = "load")]
 use siros_syntax::code::Undecoded;
 
 use crate::catalog::CatalogError;
+#[cfg(feature = "load")]
 use crate::locale::LocaleTag;
 
+#[cfg(feature = "load")]
 /// Why [`Context::module`](crate::Context::module) refused a module: the first rule it breaks.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum LoadError {
@@ -110,6 +114,7 @@ pub enum LoadError {
     },
 }
 
+#[cfg(feature = "load")]
 /// Why a message does not load, before its id and its line join it: [`Fault::at`] makes the
 /// [`LoadError`].
 #[derive(Debug)]
@@ -144,6 +149,7 @@ pub(crate) enum Fault {
     Catalog(CatalogError),
 }
 
+#[cfg(feature = "load")]
 impl Fault {
     /// The error of the fault in the message `id`, which starts at `line`.
     pub(crate) fn at(self, id: &str, line: usize) -> LoadError {
@@ -178,6 +184,7 @@ impl Fault {
     }
 }
 
+#[cfg(feature = "load")]
 /// The rules of syntax a module follows: the resource format's (the W3C i18n-discuss message
 /// resource syntax), MessageFormat 2's syntax and data model (spec/errors.md "Syntax Errors",
 /// "Data Model Errors"), and the markup the engine styles.
@@ -309,6 +316,7 @@ pub enum SyntaxRule {
     },
 }
 
+#[cfg(feature = "load")]
 impl From<siros_syntax::source::SourceRule> for SyntaxRule {
     fn from(rule: siros_syntax::source::SourceRule) -> Self {
         use siros_syntax::source::SourceRule;
@@ -321,6 +329,7 @@ impl From<siros_syntax::source::SourceRule> for SyntaxRule {
     }
 }
 
+#[cfg(feature = "load")]
 /// Why a formatter refuses the settings of a section it reads.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum FormatRule {
@@ -570,9 +579,11 @@ pub enum CompileError {
     Size,
 }
 
+#[cfg(feature = "load")]
 /// A locale an error names, or `none`.
 struct Shown<'a>(Option<&'a LocaleTag>);
 
+#[cfg(feature = "load")]
 impl fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {

@@ -19,7 +19,20 @@
 )]
 //!
 //! A credential's registration holds its PaSO document under [`document::DOCUMENT`]: the
-//! signed credential metadata the wallet verified at issuance.
+//! signed credential metadata the wallet verified at issuance. The renderer reads each label from
+//! the metadata, registered or ad-hoc, and words each value through the context's statements
+//! ([`render`]). The wallet renders through its own context and the matcher through its
+//! registration's catalog, by one code path.
+//!
+//! # Features
+//!
+//! - `resolve` (default): phase 2's revalidation, its findings and the SCA response members.
+//! - `styled` (default): a `mini_markdown` label's emphasis, strong and underline spans, as
+//!   siros-i18n's `styled` texts carry them. Without it a label shows its text with its markup
+//!   left out, as Credential Manager draws plain fields (View §3 lets mini_markdown render as
+//!   plain text). A matcher build leaves it out.
+//! - `sealed-signals`: Risk Signals §7.6's `COSE_Encrypt` sealing of an mdoc's signals.
+//! - `test-util`: the host module doubles for the tests of crates that register siros-paso.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs, unused_must_use, unused_results)]
@@ -83,9 +96,8 @@ pub mod risk;
 pub mod rulebook;
 pub mod rules;
 pub mod sca;
-mod template;
+pub mod template;
 pub mod value;
-pub mod view;
 
 pub use conform::{ClaimIndex, Placement};
 
@@ -121,8 +133,8 @@ use crate::document::{DOCUMENT, PasoDocument};
 use crate::entry::PasoEntry;
 use crate::image::Resolution;
 use crate::labels::LabelLimits;
-use crate::outcome::{NotCompatible, Outcome, Stop, Unsupported};
-use crate::render::{ItemBound, Registered, RowPosition, TransactionView};
+use crate::outcome::{NotCompatible, Outcome, Unsupported};
+use crate::render::{ItemBound, RowPosition, TransactionView, Typed};
 use crate::risk::{Catalogue, Effective, Sealing};
 use crate::rulebook::{PASO, PasoType};
 use crate::rules::BindExcluded;
@@ -267,7 +279,7 @@ impl PasoProfile {
     /// verified for alone, and moves past its entries for the others.
     #[cfg(feature = "resolve")]
     #[must_use]
-    pub fn with_verified(mut self, verified: &adhoc::Verified<'_>) -> Self {
+    pub fn with_verified(mut self, verified: &adhoc::Verified) -> Self {
         self.refusals.extend_from_slice(verified.refusals());
         self.relied.extend_from_slice(&verified.relied);
         self
@@ -349,27 +361,49 @@ impl PasoProfile {
         env: &Env,
         context: &Context,
     ) -> Result<Result<Rendered, Outcome>, Fault> {
+        let node = document_json(credential)?;
+        let document = node.as_ref().map(read_document).transpose()?;
+        let held = Held {
+            credential,
+            document: document.as_ref(),
+            placement,
+        };
+        self.render_for(entry, channel, &held, env, context)
+    }
+
+    /// [`PasoProfile::render`] for a credential whose document is read.
+    fn render_for(
+        &self,
+        entry: &Entry<'_>,
+        channel: ChannelKind,
+        held: &Held<'_, '_>,
+        env: &Env,
+        context: &Context,
+    ) -> Result<Result<Rendered, Outcome>, Fault> {
         let kind = paso_type(entry)?;
-        let Some(bytes) = credential.document(DOCUMENT) else {
+        let Some(document) = held.document else {
             return Ok(Err(Unsupported::NoPasoMetadata.into()));
         };
-        let node =
-            PasoDocument::json(bytes).map_err(|e| caused(detail!("the PaSO document"), e))?;
-        let document =
-            PasoDocument::read(&node).map_err(|e| caused(detail!("the PaSO document"), e))?;
         let paso = match PasoEntry::read(entry, kind) {
             Ok(paso) => paso,
             Err(refused) => return Ok(Err(refused.into())),
         };
         let adhoc = match paso
             .metadata
-            .map(|jwt| self.relied_on(jwt, channel, credential))
+            .map(|jwt| self.relied_on(jwt, channel, held.credential))
             .transpose()
         {
             Ok(adhoc) => adhoc,
             Err(refused) => return Ok(Err(refused)),
         };
-        self.rendered(&paso, adhoc.as_ref(), &document, placement, env, context)
+        self.rendered(
+            &paso,
+            adhoc.as_ref(),
+            document,
+            held.placement,
+            env,
+            context,
+        )
     }
 
     /// The ad-hoc metadata JWT the profile relies on for the credential: refused when the profile
@@ -406,8 +440,8 @@ impl PasoProfile {
         Ok(adhoc::Read::parse(jwt).map_err(NotCompatible::from)?)
     }
 
-    /// The entry rendered with its metadata: View's rules and the risk signals' decide whether
-    /// it renders, then its texts resolve.
+    /// The entry rendered with its metadata: View's rendering, then whether the wallet can send
+    /// the type's risk signals.
     fn rendered(
         &self,
         paso: &PasoEntry<'_>,
@@ -417,16 +451,29 @@ impl PasoProfile {
         env: &Env,
         context: &Context,
     ) -> Result<Result<Rendered, Outcome>, Fault> {
+        let kinds = Kinds::of(context.schemas())
+            .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?;
         let kind = &paso.kind;
-        let (given, source) = match adhoc {
-            Some(read) => (read.metadata(), Source::Adhoc),
+        let parsed;
+        let (typed, given, source) = match adhoc {
+            Some(read) => {
+                parsed = match Typed::parse(kind, read.metadata(), LabelLimits::PASO) {
+                    Ok(typed) => typed,
+                    Err(outcome) => return Ok(Err(outcome)),
+                };
+                (&parsed, read.metadata(), Source::Adhoc)
+            }
             None => match document.metadata(kind) {
-                Some(given) => (
-                    given,
-                    Source::Stored {
-                        integrity: document.integrity.clone(),
-                    },
-                ),
+                Some(listed) => match &listed.typed {
+                    Ok(typed) => (
+                        typed,
+                        listed.given,
+                        Source::Stored {
+                            integrity: document.integrity.clone(),
+                        },
+                    ),
+                    Err(outcome) => return Ok(Err(outcome.clone())),
+                },
                 None => {
                     return Ok(Err(Unsupported::NotListed {
                         kind: kind.to_owned_type(),
@@ -435,27 +482,22 @@ impl PasoProfile {
                 }
             },
         };
-        let kinds = Kinds::of(context.schemas())
-            .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?;
         let request = render::Request {
-            registered: Registered::of(kind.clone(), given),
+            typed,
             payload: paso.payload,
             env,
             context,
             kinds,
             bound: self.bound,
-            limits: LabelLimits::PASO,
             resolve: &|url: &str| self.resolution(url),
         };
-        let plan = match request.plan() {
-            Ok(plan) => plan,
-            Err(Stop::Outcome(outcome)) => return Ok(Err(outcome)),
-            Err(Stop::Fault(fault)) => return Err(fault),
+        let view = match request.render()? {
+            Ok(view) => view,
+            Err(outcome) => return Ok(Err(outcome)),
         };
         if let Err(outcome) = self.signals(given, document, placement) {
             return Ok(Err(outcome));
         }
-        let view = plan.resolve(&request)?;
         Ok(Ok(Rendered { view, source }))
     }
 
@@ -482,6 +524,27 @@ impl PasoProfile {
         }
         Ok(())
     }
+}
+
+/// A credential an entry renders for: the credential, its PaSO document read, and where its proof
+/// places members.
+struct Held<'h, 'd> {
+    credential: &'h Credential<'h>,
+    document: Option<&'h PasoDocument<'d>>,
+    placement: Option<wallet_metadata::Placement>,
+}
+
+/// The JSON of a credential's PaSO document, `None` for a credential without one.
+fn document_json<'c>(credential: &'c Credential<'_>) -> Result<Option<Node<'c>>, Fault> {
+    credential
+        .document(DOCUMENT)
+        .map(|bytes| PasoDocument::json(bytes).map_err(|e| caused(detail!("the PaSO document"), e)))
+        .transpose()
+}
+
+/// A PaSO document read, each listed type's metadata parsed.
+fn read_document<'d>(node: &'d Node<'d>) -> Result<PasoDocument<'d>, Fault> {
+    PasoDocument::read(node).map_err(|e| caused(detail!("the PaSO document"), e))
 }
 
 /// An entry's type identifier, which the profile's registration keeps under `urn:paso:sca:`.
@@ -599,20 +662,20 @@ impl Profile for PasoProfile {
         if binding.carriage == Carriage::Uncarried {
             return Err(Exclude::new(BindExcluded::Carriage).into());
         }
+        let node = document_json(binding.credential)?;
+        let document = node.as_ref().map(read_document).transpose()?;
+        let held = Held {
+            credential: binding.credential,
+            document: document.as_ref(),
+            placement: binding.placement,
+        };
         for index in binding.entries {
             let entry = binding
                 .request
                 .entry(*index)
                 .ok_or_else(|| fault(detail!("an offered entry the request lacks")))?;
             let channel = binding.request.envelope().channel().kind();
-            match self.render(
-                entry,
-                channel,
-                binding.credential,
-                binding.placement,
-                env,
-                context,
-            )? {
+            match self.render_for(entry, channel, &held, env, context)? {
                 Ok(Rendered { view, source }) => {
                     let attested = attested(&view.locale, source)?;
                     let entries = BoundEntries::select(binding.entries, vec![*index])

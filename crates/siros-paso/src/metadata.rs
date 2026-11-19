@@ -9,14 +9,16 @@ use std::num::NonZeroUsize;
 
 use siros_i18n::Message;
 use siros_openid4vp::claims::ClaimPath;
+use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::refusal::{ReprItem, ReprOption};
 
 use crate::conform::ClaimIndex;
-use crate::labels::{LabelLimits, LabelSlot, LabelText, LabelViolation};
+use crate::labels::{self, LabelLimits, LabelSlot, LabelText, LabelViolation};
 use crate::mandate::MandateLabel;
 use crate::outcome::{NotCompatible, Outcome, Unsupported};
 use crate::path::claim_text;
+use crate::template::{Referent, Referents, Template, nulls};
 use crate::value::{FormattedKind, ValueKind};
 
 /// A UI element identifier the wallet recognises (Proof Metadata §3.2).
@@ -118,36 +120,37 @@ impl ArrayAt {
     }
 }
 
-/// The character a template label's conversion reads its placeholders as ([`crate::view`]): a
+/// The character a template label's references stand as while its `mini_markdown` is read: a
 /// template label that holds it is unsupported.
 pub(crate) const RESERVED: char = '\u{FDD0}';
 
 /// A display entry's locale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryLocale<'m> {
-    /// A language tag as written.
+    /// A language tag ([`LocaleTag::parse`]) as written.
     Tagged(&'m str),
     /// No locale: the array's default entry.
     Default,
 }
 
 /// A label as its entry types it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LabelForm<'m> {
     /// Plain text, meeting §3.3 and showing a visible character ([`LabelText::parse`]).
     Plain(LabelText<'m>),
     /// `mini_markdown`, meeting §3.3 as written, its spans showing a visible character
     /// ([`LabelText::markdown`]).
     Markdown(LabelText<'m>),
-    /// `template:mini_markdown`: §3.3 applies once interpolated, and the visible character to
-    /// what it shows once rendered.
-    Template(&'m str),
+    /// `template:mini_markdown`: its references checked against the claims they name, its own
+    /// text meeting §3.3's character rules; §3.3's limit and the visible character apply to the
+    /// text it shows once rendered.
+    Template(Template<'m>),
     /// A Mandate claim's label: a text of the wallet's own, which the rulebook names.
     Own(MandateLabel),
 }
 
 /// One entry of a display array.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Localized<'m> {
     /// Its locale.
     pub locale: EntryLocale<'m>,
@@ -191,15 +194,20 @@ impl<'m> DisplayArray<'m> {
     }
 
     /// Parses an array: every entry's structure first, then each fixed label against §3.3 and
-    /// the visible character.
-    fn parse(node: &'m Node<'m>, shape: &ArrayShape) -> Result<Self, Unsupported> {
+    /// the visible character, each template label against §3.3 and the claims `referents`
+    /// names.
+    fn parse(
+        node: &'m Node<'m>,
+        shape: &ArrayShape,
+        referents: Referents<'_, 'm>,
+    ) -> Result<Self, Outcome> {
         let items = node
             .as_array()
             .filter(|items| !items.is_empty())
             .ok_or_else(|| Unsupported::EmptyArray {
                 at: shape.at.clone(),
             })?;
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
         let mut defaults = 0usize;
         let mut raw: Vec<(EntryLocale<'m>, &'m str, RawType)> = Vec::new();
         for item in items {
@@ -218,17 +226,28 @@ impl<'m> DisplayArray<'m> {
                 Some(Node::Null) => {
                     return Err(Unsupported::NullLocale {
                         at: shape.at.clone(),
-                    });
+                    }
+                    .into());
                 }
-                Some(Node::String(tag)) if !seen.contains(&tag.to_lowercase()) => {
-                    seen.push(tag.to_lowercase());
+                Some(written @ Node::String(tag)) if LocaleTag::parse(tag).is_ok() => {
+                    // Language tags compare without ASCII case (RFC 5646 §2.1.1), as View §4's
+                    // selection matches them.
+                    if seen.iter().any(|s| s.eq_ignore_ascii_case(tag)) {
+                        return Err(Unsupported::LocaleRepeated {
+                            at: shape.at.clone(),
+                            locale: ReprItem::repr(written),
+                        }
+                        .into());
+                    }
+                    seen.push(tag);
                     EntryLocale::Tagged(tag)
                 }
                 Some(other) => {
-                    return Err(Unsupported::LocaleRepeated {
+                    return Err(Unsupported::InvalidLocale {
                         at: shape.at.clone(),
                         locale: ReprItem::repr(other),
-                    });
+                    }
+                    .into());
                 }
             };
             raw.push((locale, text, typed));
@@ -236,30 +255,33 @@ impl<'m> DisplayArray<'m> {
         if defaults > 1 {
             return Err(Unsupported::DefaultTwice {
                 at: shape.at.clone(),
-            });
+            }
+            .into());
         }
         raw.into_iter()
             .map(|(locale, text, typed)| {
-                let checked = |parsed: Result<LabelText<'m>, LabelViolation>| {
-                    parsed.map_err(|v| shape.at.label(v))
-                };
                 let label = match typed {
-                    RawType::Plain => {
-                        LabelForm::Plain(checked(LabelText::parse(text, shape.limit))?)
-                    }
-                    RawType::Markdown => {
-                        LabelForm::Markdown(checked(LabelText::markdown(text, shape.limit))?)
-                    }
-                    RawType::Template if text.contains([RESERVED, '\0']) => {
+                    RawType::Plain => LabelForm::Plain(
+                        LabelText::parse(text, shape.limit).map_err(|v| shape.at.label(v))?,
+                    ),
+                    RawType::Markdown => LabelForm::Markdown(
+                        LabelText::markdown(text, shape.limit).map_err(|v| shape.at.label(v))?,
+                    ),
+                    RawType::Template if text.contains(RESERVED) => {
                         return Err(Unsupported::Reserved {
                             at: shape.at.clone(),
-                        });
+                        }
+                        .into());
                     }
-                    RawType::Template => LabelForm::Template(text),
+                    RawType::Template => {
+                        let template = Template::parse(text, referents)?;
+                        labels::characters(text).map_err(|v| shape.at.label(v))?;
+                        LabelForm::Template(template)
+                    }
                 };
                 Ok(Localized { locale, label })
             })
-            .collect::<Result<Vec<_>, _>>()
+            .collect::<Result<Vec<_>, Outcome>>()
             .map(Self)
     }
 }
@@ -332,8 +354,8 @@ const KINDS: [(&str, ValueKind); 10] = [
 
 impl ValueType {
     /// The value type a claim's `value_type` names; `None` for one the wallet does not support.
-    /// A template's inner type produces text: an image is resolved before the locale its
-    /// interpolation needs is known.
+    /// A template's inner type reads a string: an image is resolved before the locale its
+    /// interpolation needs is known, and no string is a boolean.
     #[must_use]
     pub fn parse(written: Option<&Node<'_>>) -> Option<Self> {
         let kind = |name: &str| {
@@ -347,23 +369,12 @@ impl ValueType {
             Some(Node::String(name)) if name == "label_only" => Some(Self::LabelOnly),
             Some(Node::String(name)) => match name.strip_prefix("template:") {
                 Some(inner) => match kind(inner)? {
+                    ValueKind::Formatted(FormattedKind::Boolean) | ValueKind::Image => None,
                     ValueKind::Formatted(inner) => Some(Self::Template(inner)),
-                    ValueKind::Image => None,
                 },
                 None => kind(name).map(Self::Kind),
             },
             Some(_) => None,
-        }
-    }
-
-    /// The kind its rendered value has; `None` for `label_only`.
-    #[must_use]
-    pub const fn rendered(self) -> Option<ValueKind> {
-        match self {
-            Self::Plain => Some(ValueKind::Formatted(FormattedKind::Text)),
-            Self::Kind(kind) => Some(kind),
-            Self::LabelOnly => None,
-            Self::Template(inner) => Some(ValueKind::Formatted(inner)),
         }
     }
 }
@@ -425,10 +436,19 @@ pub struct Metadata<'m> {
     pub ui: Vec<UiLabel<'m>>,
 }
 
+/// A claim's metadata before its display array is read: its path, whether it is mandatory, and
+/// its `display` with its value type.
+struct Typed<'m> {
+    path: ClaimPath<'m>,
+    mandatory: Mandatory,
+    display: Option<(&'m Node<'m>, ValueType)>,
+}
+
 impl<'m> Metadata<'m> {
-    /// Parses a type's metadata in the order of Proof Metadata §3.1-3.3: the claims, each
-    /// claim's path, display array, labels, `label_only` rule and value type; then the UI
-    /// labels, unrecognised identifiers ignored (§3.2). Each label meets `limits`.
+    /// Parses a type's metadata by Proof Metadata §3.1-3.3 in two passes: every claim's path,
+    /// `label_only` rule and value type, then every display array, each template label against
+    /// the claims; then the UI labels, unrecognised identifiers ignored (§3.2). Each label meets
+    /// `limits`.
     pub fn parse(node: &'m Node<'m>, limits: LabelLimits) -> Result<Self, Outcome> {
         let claims = node
             .get("claims")
@@ -440,7 +460,7 @@ impl<'m> Metadata<'m> {
             }
             .into());
         }
-        let mut parsed: Vec<ClaimMeta<'m>> = Vec::with_capacity(claims.len());
+        let mut typed: Vec<Typed<'m>> = Vec::with_capacity(claims.len());
         for (k, claim) in claims.iter().enumerate() {
             let path =
                 claim
@@ -449,7 +469,7 @@ impl<'m> Metadata<'m> {
                     .ok_or(Unsupported::InvalidPath {
                         claim: ClaimIndex(k),
                     })?;
-            if parsed.iter().any(|earlier| earlier.path == path) {
+            if typed.iter().any(|earlier| earlier.path == path) {
                 return Err(Unsupported::PathTwice {
                     path: claim_text(path.steps()),
                 }
@@ -468,79 +488,108 @@ impl<'m> Metadata<'m> {
                     .into());
                 }
                 None => None,
-                Some(display) => Some(Displayed::parse(claim, display, &path, mandatory, limits)?),
+                Some(display) => Some((display, value_type(claim, &path, mandatory)?)),
             };
-            parsed.push(ClaimMeta {
+            typed.push(Typed {
                 path,
                 mandatory,
                 display,
             });
         }
+        let referents: Vec<Referent<'_, 'm>> = typed
+            .iter()
+            .map(|claim| Referent {
+                path: &claim.path,
+                value: claim.display.map_or(ValueType::Plain, |(_, value)| value),
+            })
+            .collect();
+        let mut names = Vec::with_capacity(typed.len());
+        for claim in &typed {
+            names.push(match claim.display {
+                None => None,
+                Some((display, _)) => Some(DisplayArray::parse(
+                    display,
+                    &ArrayShape {
+                        text: "name",
+                        typed_by: "display_type",
+                        typing: Typing::Text,
+                        limit: limits.of(LabelSlot::ClaimName),
+                        at: ArrayAt::Claim {
+                            path: claim_text(claim.path.steps()),
+                        },
+                    },
+                    Referents {
+                        claims: &referents,
+                        nulls: nulls(claim.path.steps()),
+                    },
+                )?),
+            });
+        }
         let ui = match node.get("ui_labels") {
             None => Vec::new(),
-            Some(labels) => UiLabel::parse_all(labels, limits)?,
+            Some(labels) => UiLabel::parse_all(labels, limits, &referents)?,
         };
-        Ok(Self { claims: parsed, ui })
+        let claims = typed
+            .into_iter()
+            .zip(names)
+            .map(|(claim, names)| ClaimMeta {
+                path: claim.path,
+                mandatory: claim.mandatory,
+                display: claim
+                    .display
+                    .zip(names)
+                    .map(|((_, value), names)| Displayed { names, value }),
+            })
+            .collect();
+        Ok(Self { claims, ui })
     }
 }
 
-impl<'m> Displayed<'m> {
-    fn parse(
-        claim: &'m Node<'m>,
-        display: &'m Node<'m>,
-        path: &ClaimPath<'m>,
-        mandatory: Mandatory,
-        limits: LabelLimits,
-    ) -> Result<Self, Outcome> {
-        let names = DisplayArray::parse(
-            display,
-            &ArrayShape {
-                text: "name",
-                typed_by: "display_type",
-                typing: Typing::Text,
-                limit: limits.of(LabelSlot::ClaimName),
-                at: ArrayAt::Claim {
-                    path: claim_text(path.steps()),
-                },
-            },
-        )?;
-        let written = claim.get("value_type");
-        let value = ValueType::parse(written);
-        if value == Some(ValueType::LabelOnly) && mandatory == Mandatory::Yes {
-            return Err(Unsupported::MandatoryLabelOnly {
-                claim: claim_text(path.steps()),
-            }
-            .into());
+/// A displayed claim's value type: refused for a `label_only` claim that is `mandatory` (View §3
+/// `label_only`) and for one the wallet does not support.
+fn value_type(
+    claim: &Node<'_>,
+    path: &ClaimPath<'_>,
+    mandatory: Mandatory,
+) -> Result<ValueType, Outcome> {
+    let written = claim.get("value_type");
+    let value = ValueType::parse(written);
+    if value == Some(ValueType::LabelOnly) && mandatory == Mandatory::Yes {
+        return Err(Unsupported::MandatoryLabelOnly {
+            claim: claim_text(path.steps()),
         }
-        let value = value.ok_or_else(|| NotCompatible::ValueType {
-            path: claim_text(path.steps()),
-            written: ReprOption::of(written),
-        })?;
-        Ok(Self { names, value })
+        .into());
     }
+    Ok(value.ok_or_else(|| NotCompatible::ValueType {
+        path: claim_text(path.steps()),
+        written: ReprOption::of(written),
+    })?)
 }
 
 impl<'m> UiLabel<'m> {
-    /// The recognised UI labels of a `ui_labels` object, in the order written.
-    pub(crate) fn parse_all(
+    /// The recognised UI labels of a `ui_labels` object, in the order written, each template
+    /// against the claims of `referents`.
+    fn parse_all(
         node: &'m Node<'m>,
         limits: LabelLimits,
-    ) -> Result<Vec<Self>, Unsupported> {
+        referents: &[Referent<'_, 'm>],
+    ) -> Result<Vec<Self>, Outcome> {
         let object = node.as_object().ok_or(Unsupported::UiLabelsNotObject)?;
         object
             .members()
             .iter()
             .filter_map(|member| UiKey::of(&member.name).map(|key| (key, &member.value)))
-            .map(|(key, value)| Self::parse(key, value, limits))
+            .map(|(key, value)| Self::parse(key, value, limits, referents))
             .collect()
     }
 
-    /// One UI element's labels.
+    /// One UI element's labels, each template against the claims of `referents`.
     pub(crate) fn parse(
         key: UiKey,
         node: &'m Node<'m>,
         limits: LabelLimits,
-    ) -> Result<Self, Unsupported> {
+        referents: &[Referent<'_, 'm>],
+    ) -> Result<Self, Outcome> {
         let typing = if key == UiKey::SecurityHint {
             Typing::Plain
         } else {
@@ -554,6 +603,10 @@ impl<'m> UiLabel<'m> {
                 typing,
                 limit: limits.of(key.slot()),
                 at: ArrayAt::Ui { key },
+            },
+            Referents {
+                claims: referents,
+                nulls: 0,
             },
         )?;
         Ok(Self { key, entries })

@@ -10,7 +10,7 @@ use siros_paso::risk::DEFAULT_PROFILE;
 use siros_testkit::Published;
 use siros_testkit::verifier::ISSUER;
 
-use crate::common::{Card, ExcludedBy, PAY, annex, en, member, parameters, plain, request_context};
+use crate::common::{Card, ExcludedBy, PAY, annex, en, member, parameters, plain};
 
 use super::{
     AMR, MODE, answer, card, host_with, ok, payment, payment_meta, proof, registry, registry_of,
@@ -468,12 +468,12 @@ pub(super) fn a_build_without_cose_encrypt_falls_back_before_authentication_on_a
         // format's proof carries no mdoc members, so the control stops at the profile.
         let held = PasoHost::at(at);
         let env = en();
-        let matcher = request_context(crate::common::context(&env), &request, &[&card], &env);
+        let matcher = crate::common::context(&env);
         let (revalidated, members) = crate::common::read_card_record(
             &request,
             &card,
             &env,
-            &matcher,
+            matcher,
             |_: &Resource| Fetch::Unfetched,
             &held,
             move |record, host| {
@@ -500,7 +500,7 @@ pub(super) fn a_build_without_cose_encrypt_falls_back_before_authentication_on_a
         let wallet = Wallet::new(vec![card.credential()]).expect("wallet");
         let informed = registry.informed(&[finding]).expect("informed");
         let accepted = Accepted::new(&request, &informed).expect("accepted");
-        let again = Match::run(&accepted, &wallet, &en(), &matcher).expect("match");
+        let again = Match::run(&accepted, &wallet, &en(), matcher).expect("match");
         let query = request.indexed_queries().next().expect("query").0;
         assert_eq!(again.candidates(query).len(), 0);
         let entry = request.entries().first().expect("an entry");

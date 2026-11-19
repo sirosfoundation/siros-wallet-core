@@ -1,17 +1,18 @@
 //! Proof Metadata §5: the ad-hoc metadata JWT a PaSO entry may carry. The matcher reads it as it
-//! reads a signed request, its payload parsed and unverified ([`Carried`]; section 4.14 of the
+//! reads a signed request, its payload parsed and unverified ([`Read`]; section 4.14 of the
 //! design). The wallet verifies it as §5.3 states before it relies on it: in phase 2, and in the
-//! URI flow before it converts it (`Verified`). A JWT that fails a step makes the entry
-//! incompatible for the credential, the stored metadata never standing in; the profile knows each
-//! failure ([`AdhocRefusal`]).
+//! URI flow before first match renders with it (`Verified`). A JWT that fails a step makes the
+//! entry incompatible for the credential, the stored metadata never standing in; the profile
+//! knows each failure ([`AdhocRefusal`]).
 
 use siros_explain::Explain;
-use siros_openid4vp::envelope::Channel;
 use siros_openid4vp::ids::CredentialId;
 use siros_openid4vp::jose::{CompactJws, JwsError};
 use siros_openid4vp::json::Node;
+#[cfg(feature = "resolve")]
 use siros_openid4vp::request::Request;
 
+#[cfg(feature = "resolve")]
 use crate::rulebook::PasoType;
 
 /// The `typ` of an ad-hoc metadata JWT (§5.2).
@@ -165,11 +166,9 @@ impl<'j> Read<'j> {
     }
 }
 
-/// The ad-hoc metadata JWT of each entry of a request that carries one, with the entry's type.
-type Jwts<'r> = Vec<(PasoType<'r>, Read<'r>)>;
-
-/// Each entry's JWT read as a signed request is read.
-fn jwts<'r>(request: &'r Request<'r>) -> Jwts<'r> {
+/// Each entry's ad-hoc metadata JWT read as a signed request is read, with the entry's type.
+#[cfg(feature = "resolve")]
+fn jwts<'r>(request: &'r Request<'r>) -> Vec<(PasoType<'r>, Read<'r>)> {
     request
         .entries()
         .iter()
@@ -180,42 +179,6 @@ fn jwts<'r>(request: &'r Request<'r>) -> Jwts<'r> {
         })
         .collect()
 }
-
-/// The matcher's ad-hoc metadata JWTs of a DC API request: each entry's JWT read as a signed
-/// request is read, unverified (section 4.14 of the design). A JWT that does not read is left
-/// out, and the profile's binding refuses its entry.
-#[derive(Debug, Clone)]
-pub struct Carried<'r> {
-    read: Jwts<'r>,
-}
-
-impl<'r> Carried<'r> {
-    /// The JWTs of a DC API request.
-    ///
-    /// # Errors
-    ///
-    /// [`UriFlow`]: a request of the URI flow, whose JWTs the wallet verifies before it converts
-    /// them (`Verified`).
-    pub fn read(request: &'r Request<'r>) -> Result<Self, UriFlow> {
-        match request.envelope().channel() {
-            Channel::DcApi(_) => Ok(Self {
-                read: jwts(request),
-            }),
-            Channel::Uri => Err(UriFlow),
-        }
-    }
-
-    /// Each JWT read, with its entry's type.
-    pub fn jwts(&self) -> impl Iterator<Item = (&PasoType<'r>, &Read<'r>)> {
-        self.read.iter().map(|(kind, read)| (kind, read))
-    }
-}
-
-/// A request of the URI flow given to the matcher's reading.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Explain)]
-#[error("a request of the URI flow: its ad-hoc metadata is verified before it converts")]
-#[explain(id = "adhoc_channel.uri_flow")]
-pub struct UriFlow;
 
 /// An ad-hoc metadata JWT the wallet verified for a credential (§5.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,7 +201,7 @@ mod verify {
     use siros_openid4vp::wallet::Credential;
     use siros_x509::X5c;
 
-    use super::{AdhocFailure, AdhocJwt, AdhocRefusal, Jwts, Read, Relied, TYP, jwts};
+    use super::{AdhocFailure, AdhocJwt, AdhocRefusal, Read, Relied, TYP, jwts};
     use crate::caused;
     use crate::document::{DOCUMENT, Issuer, PasoDocument};
     use crate::modules::IssuerTrust;
@@ -355,27 +318,26 @@ mod verify {
     }
 
     /// The wallet's ad-hoc metadata JWTs of a request, each verified for each credential holding
-    /// a PaSO document (§5.3): the JWTs some credential verifies, which convert in the URI flow
-    /// (`view::verified`), the credentials each verifies for, and the refusals, each JWT for each
-    /// credential it fails for. A profile given them ([`PasoProfile::with_verified`]) relies in
-    /// the URI flow on a JWT for the credentials it verified for alone.
+    /// a PaSO document (§5.3): the credentials each verifies for, and the refusals, each JWT for
+    /// each credential it fails for. A profile given them ([`PasoProfile::with_verified`]) relies
+    /// in the URI flow on a JWT for the credentials it verified for alone.
     ///
     /// [`PasoProfile::with_verified`]: crate::PasoProfile::with_verified
     #[derive(Debug, Clone)]
-    pub struct Verified<'r> {
-        read: Jwts<'r>,
+    pub struct Verified {
         pub(crate) relied: Vec<Relied>,
         refusals: Vec<AdhocRefusal>,
     }
 
-    impl<'r> Verified<'r> {
+    impl Verified {
         /// Each JWT of the request verified for each credential through the host's modules.
         ///
         /// # Errors
         ///
-        /// A [`Fault`]: a credential's PaSO document does not read.
+        /// A [`Fault`]: a credential's PaSO document does not read, for a request carrying an
+        /// ad-hoc metadata JWT.
         pub fn of<H>(
-            request: &'r Request<'r>,
+            request: &Request<'_>,
             credentials: &[&Credential<'_>],
             host: &H,
         ) -> Result<Self, Fault>
@@ -385,27 +347,43 @@ mod verify {
                 + siros_openid4vp::host::Has<dyn IssuerTrust>,
         {
             let modules = Modules::of(host);
-            let mut kept = Vec::new();
+            let jwts = jwts(request);
+            if jwts.is_empty() {
+                return Ok(Self {
+                    relied: Vec::new(),
+                    refusals: Vec::new(),
+                });
+            }
+            let nodes = credentials
+                .iter()
+                .filter_map(|credential| {
+                    let bytes = credential.document(DOCUMENT)?;
+                    Some(
+                        PasoDocument::json(bytes)
+                            .map(|node| (*credential, node))
+                            .map_err(|e| caused(detail!("the PaSO document"), e)),
+                    )
+                })
+                .collect::<Result<Vec<_>, Fault>>()?;
+            let documents = nodes
+                .iter()
+                .map(|(credential, node)| {
+                    PasoDocument::read(node)
+                        .map(|document| (*credential, document))
+                        .map_err(|e| caused(detail!("the PaSO document"), e))
+                })
+                .collect::<Result<Vec<_>, Fault>>()?;
             let mut relied = Vec::new();
             let mut refusals = Vec::new();
-            for (kind, jwt) in jwts(request) {
-                let mut verified = false;
-                for credential in credentials {
-                    let Some(bytes) = credential.document(DOCUMENT) else {
-                        continue;
-                    };
-                    let node = PasoDocument::json(bytes)
-                        .map_err(|e| caused(detail!("the PaSO document"), e))?;
-                    let document = PasoDocument::read(&node)
-                        .map_err(|e| caused(detail!("the PaSO document"), e))?;
+            for (kind, jwt) in jwts {
+                for (credential, document) in &documents {
                     let binding = Binding {
-                        document: &document,
+                        document,
                         format: &credential.format,
                         kind: &kind,
                     };
                     match jwt.verify(&binding, modules) {
                         Ok(()) => {
-                            verified = true;
                             relied.push(Relied {
                                 jwt: AdhocJwt::new(jwt.text()),
                                 credential: credential.id.clone().into_owned(),
@@ -418,20 +396,8 @@ mod verify {
                         }),
                     }
                 }
-                if verified {
-                    kept.push((kind, jwt));
-                }
             }
-            Ok(Self {
-                read: kept,
-                relied,
-                refusals,
-            })
-        }
-
-        /// Each JWT some credential verifies, with its entry's type.
-        pub fn jwts(&self) -> impl Iterator<Item = (&PasoType<'r>, &Read<'r>)> {
-            self.read.iter().map(|(kind, read)| (kind, read))
+            Ok(Self { relied, refusals })
         }
 
         /// Each JWT for each credential it fails for, with the step.

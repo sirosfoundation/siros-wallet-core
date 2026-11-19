@@ -86,17 +86,17 @@ siros-openid4vp       the core: a request in, a response built   match | resolve
 ├── siros-x509        x509_hash, x509_san_dns                     signed
 ├── siros-mdoc        mso_mdoc; B.2.6's handover; module DeviceMac; the stored mdoc's reading and registration   claims; resolve: resolve, cbor; register: register
 ├── siros-sdjwt       dc+sd-jwt; the issued SD-JWT's registration and presentation   claims; resolve: resolve; register: register
-├── siros-paso        PaSO's transaction data; modules Paso, RandomIds, IssuerTrust, CoseEncrypt; resolve: siros-x509's x5c   transaction-data, sri; resolve: resolve; sealed-signals: cbor
+├── siros-paso        PaSO's transaction data; modules Paso, RandomIds, IssuerTrust, CoseEncrypt; resolve: siros-x509's x5c   transaction-data, sri; resolve: resolve; sealed-signals: cbor; styled: siros-i18n's styled
 ├── siros-qes         CSC's QES transaction data                  sri; resolve: resolve; sha3: its SHA-3 approval hashes
 ├── siros-credman     Credential Manager's entries for the matcher; the entry emission; the registration; register: its writer   match
-├── siros-ts12        TS12 on PaSO's engine                                 transaction-data; resolve: resolve
+├── siros-ts12        TS12 on PaSO's engine                                 transaction-data; resolve: resolve; styled: siros-paso's styled
 ├── siros-webuild     WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer   signed, uri
 ├── siros-trust       issuer trust at registration                match, resolve
 ├── siros-zkp-req     zkp_req's protocol layer                    resolve, cbor
 ├── siros-zkp-catalogues   the zkp_req rulebooks: nym_auth         resolve, cbor, dc-api, uri
 ├── siros-testkit     the core's test doubles                     resolve, register, dc-api, request-decryption, cbor, sha3, blake2, k12, sri, claims
 └── siros-integration the HAIP and WE BUILD builds end to end     resolve
-siros-i18n            Message, Context, Text; catalogs            derive | check | write
+siros-i18n            Message, Context, Text; catalogs            derive | load | write | styled | check
 siros-i18n-derive     #[derive(Message)]
 siros-syntax          checked!, Keyed, AllOf; values in their literal forms; ISO 4217 List One   write
 siros-cldr            CLDR format options as MF2 source
@@ -131,6 +131,7 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo clippy --locked --workspace --lib --no-default-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --all-features
 cargo test --locked --workspace --all-features
+cargo test --locked -p siros-paso -p siros-ts12 --no-default-features   # the matcher's unstyled texts
 python3 scripts/check_panic_sites.py Cargo.toml proving/Cargo.toml
 cargo xtask builds   # each build of xtask/builds.json against the crates it excludes and its count
 cargo xtask alone    # each crate alone, built and documented, with and without its default features

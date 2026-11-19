@@ -132,10 +132,10 @@ fn answer(
     )
     .expect("a wallet");
     let accepted = Accepted::new(request, &registry).expect("the request keeps every rule");
-    let context = common::wallet_app(&wallet, request, &env, AMOUNTS, host);
-    let matched = Match::run(&accepted, &wallet, &env, &context).expect("no fault");
+    let context = common::own_modules(&env, AMOUNTS);
+    let matched = Match::run(&accepted, &wallet, &env, context).expect("no fault");
     let consent = Consent::of(&matched).expect("the wallet meets the request");
-    let views = Views::of(&matched, &env, &context).expect("no fault");
+    let views = Views::of(&matched, &env, context).expect("no fault");
     let sets = offer(&matched, &consent, Choice::First);
     let shown = display(&sets, &views, &[]).expect("no fault");
     let ids: Vec<&str> = shown.sets()[0]
@@ -146,7 +146,7 @@ fn answer(
         .set(0)
         .and_then(|set| set.select(&ids))
         .expect("the defaults are a selection");
-    let header = selection.header(&context).expect("the header resolves");
+    let header = selection.header(context).expect("the header resolves");
     let chosen = selection.ids();
     let entry = views
         .by_id(chosen[0])
@@ -154,7 +154,7 @@ fn answer(
         .entry
         .clone();
     let authenticated =
-        siros_testkit::fixtures::authenticate(request.envelope(), &registry, &context, host)
+        siros_testkit::fixtures::authenticate(request.envelope(), &registry, context, host)
             .expect("authentic");
     let built = Prepared::prepare(
         &authenticated,
@@ -162,7 +162,7 @@ fn answer(
         &wallet,
         &registry,
         &env,
-        &context,
+        context,
         host,
     )
     .and_then(|prepared| prepared.respond(|resource| published.answer(resource), host))

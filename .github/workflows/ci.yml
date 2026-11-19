@@ -38,6 +38,8 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked --workspace --all-features
+      - name: PaSO and TS12 as the matcher renders them, without styled texts
+        run: cargo test --locked -p siros-paso -p siros-ts12 --no-default-features
 
   fmt:
     name: Format

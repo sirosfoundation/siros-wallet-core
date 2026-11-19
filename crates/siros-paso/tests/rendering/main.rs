@@ -7,6 +7,7 @@
 mod common;
 
 use common::{CUSTOM, Card, PAY, Seen, en, entry, env, plain, png, shown, sri};
+#[cfg(feature = "styled")]
 use siros_i18n::{Style, Styles};
 use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::media::MediaType;
@@ -127,9 +128,26 @@ fn templates_interpolate_in_one_pass_and_discard_a_locale_entry_whose_claim_is_a
         )),
         ["Name", "Quantity", "Quantity"]
     );
+    // A referenced string without a value type is text in a label and in a value (View §3,
+    // §5.1): its markup shows as written.
+    let both = claims(&format!(
+        r#"{{"path": ["s"]}}, {{"path": ["v"], "value_type": "template:mini_markdown", "display": [{{"locale": "en", "name": "_{{1}}_", {TEMPLATE}}}]}}"#
+    ));
+    let rendered = render(
+        &both,
+        r#"{"transaction_id": "t", "s": "*1*2", "v": "_{1}_"}"#,
+    )
+    .expect("renders");
+    assert_eq!(
+        rendered.rows(),
+        [(
+            "*1*2".to_owned(),
+            Some(("mini_markdown", "*1*2".to_owned())),
+            None
+        )]
+    );
     // A template value: each referenced value formatted by its value type (View §3 template step
-    // 3: CLDR's en amount), the result read by its inner type; a mini_markdown value shows its
-    // text without its styles.
+    // 3: CLDR's en amount), the result read by its inner type, under its styles.
     let note = claims(&format!(
         r#"{amount}, {{"path": ["note"], "value_type": "template:mini_markdown", "display": [{{"locale": "en", "name": "Note"}}]}}"#
     ));
@@ -142,6 +160,21 @@ fn templates_interpolate_in_one_pass_and_discard_a_locale_entry_whose_claim_is_a
         rendered.rows()[1].1,
         Some(("mini_markdown", "Pay €49.99 now".to_owned()))
     );
+    #[cfg(feature = "styled")]
+    {
+        let strong = rendered.view.rows[1]
+            .row
+            .value
+            .as_ref()
+            .and_then(Value::text)
+            .and_then(|text| {
+                text.spans()
+                    .iter()
+                    .find(|span| span.styles == Styles::empty().with(Style::Strong))
+            })
+            .map(|span| span.text.as_str());
+        assert_eq!(strong, Some("€49.99"));
+    }
     // A template label names the referenced value as its message's argument, formatted by its
     // type, inside the label's styles.
     let title = claims(&format!(
@@ -152,14 +185,18 @@ fn templates_interpolate_in_one_pass_and_discard_a_locale_entry_whose_claim_is_a
         r#"{"transaction_id": "t", "amount": "49.99 EUR", "n": "x"}"#,
     )
     .expect("renders");
-    let strong = rendered.view.rows[1]
-        .row
-        .label
-        .spans()
-        .iter()
-        .find(|span| span.styles == Styles::empty().with(Style::Strong))
-        .map(|span| span.text.as_str());
-    assert_eq!(strong, Some("€49.99"));
+    assert_eq!(rendered.rows()[1].0, "Pay €49.99 now");
+    #[cfg(feature = "styled")]
+    {
+        let strong = rendered.view.rows[1]
+            .row
+            .label
+            .spans()
+            .iter()
+            .find(|span| span.styles == Styles::empty().with(Style::Strong))
+            .map(|span| span.text.as_str());
+        assert_eq!(strong, Some("€49.99"));
+    }
 }
 
 /// Each `value_type` of View §3 reaches its value's kind through the metadata.
@@ -382,76 +419,35 @@ fn a_labels_kind_is_its_display_type() {
         r#"{"transaction_id": "t", "a": "x", "b": "y", "c": "z"}"#,
     )
     .expect("renders");
-    let spans: Vec<Vec<(String, Vec<Style>)>> = rendered
-        .view
-        .rows
-        .iter()
-        .map(|row| {
-            row.row
-                .label
-                .spans()
-                .iter()
-                .map(|span| (span.text.clone(), span.styles.iter().collect()))
-                .collect()
-        })
+    let labels: Vec<String> = rendered
+        .rows()
+        .into_iter()
+        .map(|(label, ..)| label)
         .collect();
-    let span = |text: &str, styles: &[Style]| (text.to_owned(), styles.to_vec());
-    assert_eq!(
-        spans,
-        [
-            vec![span("*A*", &[])],
-            vec![span("B", &[Style::Emphasis]), span(" {1}", &[])],
-            vec![span("C", &[Style::Emphasis]), span(" x", &[])],
-        ]
-    );
-}
-
-/// An issuer's label holding MessageFormat 2's syntax and text outside Unicode Normalization Form
-/// C (U+1E0A U+0323, which NFC writes U+1E0C U+0307) shows as its characters in each form of Proof
-/// Metadata §3.3, through the source the registration carries: `view::convert` escapes every text
-/// it takes from the metadata.
-#[test]
-fn an_issuers_label_shows_as_its_characters() {
-    const LABEL: &str = ".match {$x} {#strong} | \\ end \u{1E0A}\u{323}";
-    let json = LABEL.replace('\\', r"\\");
-    let meta = claims(&format!(
-        r#"{{"path": ["a"], "display": [{{"locale": "en", "name": "{json}"}}]}}, {{"path": ["b"], "display": [{{"locale": "en", "name": "**{json}**", "display_type": "mini_markdown"}}]}}, {{"path": ["c"], "display": [{{"locale": "en", "name": "{json} {{0}}", {TEMPLATE}}}]}}"#
-    ));
-    let card = Card::sd_jwt(&format!(r#"{{"{CUSTOM}": {meta}}}"#));
-    let env = en();
-    let context = common::registered(common::context(&env), &[&card], &env);
-    let rendered = PasoProfile::default()
-        .render(
-            &entry(&format!(
-                r#"{{"type": "{CUSTOM}", "credential_ids": ["q"], "payload": {{"transaction_id": "t", "a": "x", "b": "y", "c": "z"}}}}"#
-            )),
-            siros_openid4vp::routing::ChannelKind::DcApi,
-            &card.credential(),
-            common::placement(&card.credential().format),
-            &env,
-            &context,
-        )
-        .expect("no fault")
-        .expect("renders");
-    let spans: Vec<Vec<(String, Vec<Style>)>> = rendered
-        .view
-        .rows
-        .iter()
-        .map(|row| {
-            row.row
-                .label
-                .spans()
-                .iter()
-                .map(|span| (span.text.clone(), span.styles.iter().collect()))
-                .collect()
-        })
-        .collect();
-    assert_eq!(
-        spans,
-        [
-            vec![(LABEL.to_owned(), vec![])],
-            vec![(LABEL.to_owned(), vec![Style::Strong])],
-            vec![(format!("{LABEL} t"), vec![])],
-        ]
-    );
+    assert_eq!(labels, ["*A*", "B {1}", "C x"]);
+    #[cfg(feature = "styled")]
+    {
+        let spans: Vec<Vec<(String, Vec<Style>)>> = rendered
+            .view
+            .rows
+            .iter()
+            .map(|row| {
+                row.row
+                    .label
+                    .spans()
+                    .iter()
+                    .map(|span| (span.text.clone(), span.styles.iter().collect()))
+                    .collect()
+            })
+            .collect();
+        let span = |text: &str, styles: &[Style]| (text.to_owned(), styles.to_vec());
+        assert_eq!(
+            spans,
+            [
+                vec![span("*A*", &[])],
+                vec![span("B", &[Style::Emphasis]), span(" {1}", &[])],
+                vec![span("C", &[Style::Emphasis]), span(" x", &[])],
+            ]
+        );
+    }
 }

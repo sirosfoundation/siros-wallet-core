@@ -140,8 +140,19 @@ pub enum Unsupported {
         #[explain(skip)]
         at: ArrayAt,
     },
-    /// A locale that is no string, or one given twice.
-    #[error("{}: locale {} repeated or not a tag", .at.logged(), .locale.repr_text())]
+    /// A locale that is no language tag (RFC 5646; [`LocaleTag::parse`]): a string outside the
+    /// grammar, or a value of another kind.
+    #[error("{}: locale {} is no language tag", .at.logged(), .locale.repr_text())]
+    #[explain(id = "unsupported.invalid_locale")]
+    InvalidLocale {
+        /// The array; a wallet words it through its statement.
+        #[explain(skip)]
+        at: ArrayAt,
+        /// The locale as written.
+        locale: ReprItem,
+    },
+    /// A locale given twice, compared without ASCII case.
+    #[error("{}: locale {} repeated", .at.logged(), .locale.repr_text())]
     #[explain(id = "unsupported.locale_repeated")]
     LocaleRepeated {
         /// The array; a wallet words it through its statement.
@@ -203,9 +214,9 @@ pub enum Unsupported {
         /// The transaction type.
         kind: PasoType<'static>,
     },
-    /// A template label holding U+FDD0, the character its conversion reads its placeholders as,
-    /// or U+0000, which no MessageFormat 2 text holds.
-    #[error("{}: a template holds U+FDD0 or U+0000", .at.logged())]
+    /// A template label holding U+FDD0, the character its references stand as while its
+    /// `mini_markdown` is read.
+    #[error("{}: a template label holds U+FDD0", .at.logged())]
     #[explain(id = "unsupported.reserved")]
     Reserved {
         /// The array; a wallet words it through its statement.
@@ -232,7 +243,9 @@ impl Unsupported {
             Self::EmptyArray { .. } => "Proof Metadata §3.1",
             Self::EntryWithoutText { .. } => "Proof Metadata §3.1-3.2",
             Self::LabelType { .. } => "Proof Metadata §3.3; View §3",
-            Self::NullLocale { .. } | Self::UiLabelsNotObject => "Proof Metadata §3.2",
+            Self::NullLocale { .. } | Self::InvalidLocale { .. } | Self::UiLabelsNotObject => {
+                "Proof Metadata §3.2"
+            }
             Self::MandatoryLabelOnly { .. } => "View §3 label_only",
             Self::Reserved { .. } => "View §3 template",
             Self::NotGeneric { .. } => "Generic §1",
@@ -350,8 +363,7 @@ pub enum NotCompatible {
     #[error("every locale lost an entry to a template's absent claim")]
     #[explain(id = "not_compatible.templates_exhausted")]
     TemplatesExhausted,
-    /// A template label that breaks §3.3 once interpolated (View §2), or shows no visible
-    /// character once rendered.
+    /// A template label whose shown text breaks §3.3 (View §2) or holds no visible character.
     #[error("{}: {violation}", .at.logged())]
     #[explain(id = "not_compatible.rendered_label")]
     RenderedLabel {
@@ -361,6 +373,17 @@ pub enum NotCompatible {
         /// The violation.
         #[source]
         violation: LabelViolation,
+    },
+    /// A claim's formatted value with a directional embedding, override or open isolate
+    /// (View §2).
+    #[error("claim {}: formatted value {violation}", .claim.repr_text())]
+    #[explain(id = "not_compatible.formatted_directional")]
+    FormattedDirectional {
+        /// The claim's path.
+        claim: ReprItem,
+        /// The violation.
+        #[source]
+        violation: Directional,
     },
     /// More rendered items than the wallet's bound (View §2).
     #[error("{items} rendered items, over the bound {bound}")]
@@ -478,7 +501,7 @@ impl NotCompatible {
             | Self::ReferenceNotString { .. }
             | Self::TemplatesExhausted => "View §3 template",
             Self::RenderedLabel { .. } => "View §2; Proof Metadata §3.3",
-            Self::TooManyItems { .. } => "View §2",
+            Self::FormattedDirectional { .. } | Self::TooManyItems { .. } => "View §2",
             Self::PaymentRequired { .. } => "Payment §1; Core §7.4.2 step 2",
             Self::GenericProperties | Self::GenericTransactionId => "Generic §3",
             Self::GenericCustom { .. } => "Generic §3.1",
@@ -548,12 +571,10 @@ impl Excluded {
     }
 }
 
-/// Why planning an entry's rendering stops: what keeps the entry from rendering, or a fault.
+/// Why a rendering stops: a rule keeps the entry from rendering, or the wallet fails.
 #[derive(Debug)]
 pub(crate) enum Stop {
-    /// What keeps the entry from rendering.
     Outcome(Outcome),
-    /// The profile failed.
     Fault(Fault),
 }
 
@@ -564,8 +585,14 @@ impl From<Outcome> for Stop {
 }
 
 impl From<NotCompatible> for Stop {
-    fn from(rule: NotCompatible) -> Self {
-        Self::Outcome(rule.into())
+    fn from(not: NotCompatible) -> Self {
+        Self::Outcome(not.into())
+    }
+}
+
+impl From<Mismatch> for Stop {
+    fn from(mismatch: Mismatch) -> Self {
+        Self::Outcome(NotCompatible::from(mismatch).into())
     }
 }
 

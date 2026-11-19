@@ -18,7 +18,9 @@
         },
         {
           "name": "siros-i18n",
-          "features": []
+          "features": [
+            "styled"
+          ]
         },
         {
           "name": "siros-i18n-formats",
@@ -61,7 +63,8 @@
         {
           "name": "siros-i18n",
           "features": [
-            "derive"
+            "derive",
+            "styled"
           ]
         }
       ],
@@ -98,7 +101,11 @@
           "siros-i18n/write",
           "siros-i18n-formats/write",
           "siros-syntax/write",
-          "siros-sdjwt/register"
+          "siros-sdjwt/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-ts12/styled"
         ],
         "exact": [
           {
@@ -128,7 +135,9 @@
         },
         {
           "name": "siros-i18n",
-          "features": []
+          "features": [
+            "styled"
+          ]
         },
         {
           "name": "siros-i18n-formats",
@@ -164,7 +173,8 @@
         {
           "name": "siros-i18n",
           "features": [
-            "derive"
+            "derive",
+            "styled"
           ]
         }
       ],
@@ -202,7 +212,11 @@
           "siros-i18n/write",
           "siros-i18n-formats/write",
           "siros-syntax/write",
-          "siros-mdoc/register"
+          "siros-mdoc/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-ts12/styled"
         ],
         "exact": [
           {
@@ -235,7 +249,9 @@
         },
         {
           "name": "siros-i18n",
-          "features": []
+          "features": [
+            "styled"
+          ]
         },
         {
           "name": "siros-i18n-formats",
@@ -268,7 +284,8 @@
         {
           "name": "siros-i18n",
           "features": [
-            "derive"
+            "derive",
+            "styled"
           ]
         }
       ],
@@ -304,7 +321,11 @@
           "siros-i18n/write",
           "siros-i18n-formats/write",
           "siros-syntax/write",
-          "siros-sdjwt/register"
+          "siros-sdjwt/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-ts12/styled"
         ],
         "exact": [
           {
@@ -336,12 +357,15 @@
         {
           "name": "siros-paso",
           "features": [
-            "resolve"
+            "resolve",
+            "styled"
           ]
         },
         {
           "name": "siros-i18n",
-          "features": []
+          "features": [
+            "styled"
+          ]
         },
         {
           "name": "siros-i18n-formats",
@@ -378,7 +402,8 @@
         {
           "name": "siros-i18n",
           "features": [
-            "derive"
+            "derive",
+            "styled"
           ]
         }
       ],
@@ -419,7 +444,11 @@
           "siros-i18n/write",
           "siros-i18n-formats/write",
           "siros-syntax/write",
-          "siros-sdjwt/register"
+          "siros-sdjwt/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-ts12/styled"
         ],
         "exact": [
           {
@@ -460,7 +489,9 @@
         },
         {
           "name": "siros-i18n",
-          "features": []
+          "features": [
+            "styled"
+          ]
         },
         {
           "name": "siros-i18n-formats",
@@ -486,7 +517,8 @@
         {
           "name": "siros-i18n",
           "features": [
-            "derive"
+            "derive",
+            "styled"
           ]
         }
       ],
@@ -528,7 +560,11 @@
           "siros-i18n-formats/write",
           "siros-syntax/write",
           "siros-sdjwt/register",
-          "siros-mdoc/register"
+          "siros-mdoc/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-ts12/styled"
         ],
         "exact": [
           {
@@ -565,13 +601,15 @@
         {
           "name": "siros-paso",
           "features": [
-            "resolve"
+            "resolve",
+            "styled"
           ]
         },
         {
           "name": "siros-ts12",
           "features": [
-            "resolve"
+            "resolve",
+            "styled"
           ]
         },
         {
@@ -580,7 +618,9 @@
         },
         {
           "name": "siros-i18n",
-          "features": []
+          "features": [
+            "styled"
+          ]
         },
         {
           "name": "siros-i18n-formats",
@@ -612,7 +652,8 @@
         {
           "name": "siros-i18n",
           "features": [
-            "derive"
+            "derive",
+            "styled"
           ]
         }
       ],
@@ -657,7 +698,11 @@
           "siros-i18n/write",
           "siros-i18n-formats/write",
           "siros-syntax/write",
-          "siros-sdjwt/register"
+          "siros-sdjwt/register",
+          "siros-i18n/load",
+          "siros-i18n/styled",
+          "siros-paso/styled",
+          "siros-ts12/styled"
         ],
         "exact": [
           {

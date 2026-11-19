@@ -19,6 +19,10 @@ pub(crate) const VERSION: u32 = 1;
 /// The header's bytes: the magic, the version and the directory's length.
 pub(crate) const HEADER: u32 = 16;
 
+/// A directory record's bytes: the kind, the offset and the length.
+#[cfg(feature = "register")]
+pub(crate) const ENTRY: u32 = 9;
+
 /// The separator between two tags of the priority list.
 pub(crate) const COMMA: char = ',';
 
@@ -27,16 +31,13 @@ pub(crate) const COMMA: char = ',';
 pub enum Kind {
     /// The End-User's ranked language tags. Code 1, one entry.
     Priority,
-    /// The matcher's wording: the base catalog. Code 2, one entry.
+    /// The matcher's wording: a catalog of siros-i18n's format. Code 2, one entry.
     Wording,
-    /// A registered transaction type's converted View source, a layer over the wording. Code 3,
-    /// any number of entries.
-    Transaction,
 }
 
 impl Kind {
     /// Every kind, in the directory's order.
-    const ALL: [Self; 3] = [Self::Priority, Self::Wording, Self::Transaction];
+    const ALL: [Self; 2] = [Self::Priority, Self::Wording];
 
     /// The code the directory writes.
     #[must_use]
@@ -44,7 +45,6 @@ impl Kind {
         match self {
             Self::Priority => 1,
             Self::Wording => 2,
-            Self::Transaction => 3,
         }
     }
 
@@ -59,7 +59,6 @@ impl fmt::Display for Kind {
         f.write_str(match self {
             Self::Priority => "priority",
             Self::Wording => "wording",
-            Self::Transaction => "transaction",
         })
     }
 }

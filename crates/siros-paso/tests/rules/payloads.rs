@@ -1,31 +1,36 @@
 //! Core §7.1 and §7.4.2, View §2-4 and the rulebooks on a payload: conformance, templates,
 //! images, the rulebooks' rules, the wallet's bound on items, and the locales.
 
+use siros_i18n::Bidi;
 use siros_openid4vp::media::MediaType;
 use siros_openid4vp::rows::HttpsUrl;
 use siros_paso::image::ImageFailure;
-use siros_paso::labels::LabelViolation;
+use siros_paso::labels::{Directional, LabelViolation};
 use siros_paso::outcome::{NotCompatible, Outcome};
 use siros_paso::render::ItemBound;
 use siros_paso::{Fetch, PasoProfile};
+use siros_testkit::render::{Language, loaded};
 
 use crate::common::{CUSTOM, PAY, data_png, en, env, plain, png, sri};
 
-use super::{claims, render, render_with, shown};
+use super::{claims, render, render_in, render_with, shown};
 
 #[test]
 pub(super) fn a_payload_that_does_not_conform_makes_the_entry_not_compatible() {
     let n = format!(r#"{{"path": ["n"], "display": {}}}"#, shown("N"));
-    decided!(
-        render(
-            &claims(&format!(
-                r#"{n}, {{"path": ["v"], "value_type": "color", "display": {}}}"#,
-                shown("V")
-            )),
-            r#"{"transaction_id": "t", "n": "a"}"#
-        ),
-        Outcome::NotCompatible(NotCompatible::ValueType { .. })
-    );
+    // A template reads a string: no template value is a boolean.
+    for value_type in ["color", "template:boolean"] {
+        decided!(
+            render(
+                &claims(&format!(
+                    r#"{n}, {{"path": ["v"], "value_type": "{value_type}", "display": {}}}"#,
+                    shown("V")
+                )),
+                r#"{"transaction_id": "t", "n": "a"}"#
+            ),
+            Outcome::NotCompatible(NotCompatible::ValueType { .. })
+        );
+    }
     decided!(
         render(&claims(&n), r#"[]"#),
         Outcome::NotCompatible(NotCompatible::PayloadNotObject)
@@ -44,6 +49,17 @@ pub(super) fn a_payload_that_does_not_conform_makes_the_entry_not_compatible() {
                 shown("D")
             )),
             r#"{"transaction_id": "t", "d": "2026-02-30"}"#
+        ),
+        Outcome::NotCompatible(NotCompatible::Value { .. })
+    );
+    // A template value conforms to its inner value type with the payload, whichever locale
+    // would show it.
+    decided!(
+        render(
+            &claims(
+                r#"{"path": ["d"], "value_type": "template:iso_date", "display": [{"locale": "fr", "name": "D"}]}"#
+            ),
+            r#"{"transaction_id": "t", "d": "not a date"}"#
         ),
         Outcome::NotCompatible(NotCompatible::Value { .. })
     );
@@ -168,18 +184,26 @@ pub(super) fn each_template_rule_makes_the_entry_not_compatible() {
             "\"y\"".to_owned(),
         ),
     ];
+    // A forbidden reference is the metadata's, or the payload's template value's: refused
+    // after a reference the payload lacks.
     for (reference, value) in forbidden {
-        decided!(
-            render(
-                &claims(&format!(
-                    r#"{reference}, {{"path": ["n"], "display": {}}}"#,
-                    label("See {1}")
-                )),
-                &format!(r#"{{"transaction_id": "t", "i": {value}, "n": "a"}}"#)
+        let referencing = [
+            (format!(r#""display": {}"#, label("{3} See {1}")), r#""a""#),
+            (
+                r#""value_type": "template:mini_markdown", "display": [{"locale": "en", "name": "N"}]"#.to_owned(),
+                r#""{3} See {1}""#,
             ),
-            Outcome::NotCompatible(NotCompatible::ForbiddenReference { placeholder, .. })
-                if placeholder.get() == 1
-        );
+        ];
+        for (n, text) in referencing {
+            decided!(
+                render(
+                    &claims(&format!(r#"{reference}, {{"path": ["n"], {n}}}, {{"path": ["absent"]}}"#)),
+                    &format!(r#"{{"transaction_id": "t", "i": {value}, "n": {text}}}"#)
+                ),
+                Outcome::NotCompatible(NotCompatible::ForbiddenReference { placeholder, .. })
+                    if placeholder.get() == 1
+            );
+        }
     }
     decided!(
         render(
@@ -214,16 +238,24 @@ pub(super) fn each_template_rule_makes_the_entry_not_compatible() {
         ),
         Outcome::NotCompatible(NotCompatible::TemplatesExhausted)
     );
-    // §3.3's limits apply to the interpolated label (View §2).
+    // §3.3's limits apply to the label as shown (View §2): 40 characters and a date and time
+    // written in 17, shown in 21.
     decided!(
         render(
             &claims(&format!(
-                r#"{{"path": ["n"], "display": {}}}"#,
-                label("Name {0}")
+                r#"{{"path": ["d"], "value_type": "iso_date_time", "display": {}}}, {{"path": ["n"], "display": {}}}"#,
+                shown("D"),
+                label(&format!("{}{{1}}", "x".repeat(40)))
             )),
-            &format!(r#"{{"transaction_id": "{}", "n": "a"}}"#, "t".repeat(60))
+            r#"{"transaction_id": "t", "d": "2026-06-02T10:15Z", "n": "a"}"#
         ),
-        Outcome::NotCompatible(NotCompatible::RenderedLabel { .. })
+        Outcome::NotCompatible(NotCompatible::RenderedLabel {
+            violation: LabelViolation::TooLong {
+                clusters: 61,
+                max: 60
+            },
+            ..
+        })
     );
     // The rendered label shows the value inside the emphasis: U+3000 alone.
     decided!(
@@ -427,6 +459,47 @@ pub(super) fn each_rulebook_payload_rule_makes_the_entry_not_compatible() {
             &PasoProfile::default()
         ),
         Outcome::NotCompatible(NotCompatible::PaymentRequired { .. })
+    );
+}
+
+/// View §2: a formatted value holds no directional embedding, override or open isolate. The
+/// wallet's wording of a boolean opens an override.
+#[test]
+pub(super) fn a_formatted_value_with_a_directional_override_makes_the_entry_not_compatible() {
+    let overriding: Vec<String> = Language::English
+        .sources()
+        .iter()
+        .map(|source| source.replacen("\nyes = Yes\n", "\nyes = \u{202e}Yes\n", 1))
+        .collect();
+    assert_ne!(
+        overriding,
+        Language::English.sources().map(str::to_owned),
+        "the test app words a boolean's yes"
+    );
+    let context = loaded(Bidi::None, &overriding).expect("the wording loads");
+    let meta = claims(&format!(
+        r#"{{"path": ["flag"], "value_type": "boolean", "display": {}}}"#,
+        shown("Flag")
+    ));
+    let payload = r#"{"transaction_id": "t", "flag": true}"#;
+    let profile = PasoProfile::default();
+    assert!(
+        render_in(
+            CUSTOM,
+            &meta,
+            payload,
+            &en(),
+            crate::common::context(&en()),
+            &profile
+        )
+        .is_ok()
+    );
+    decided!(
+        render_in(CUSTOM, &meta, payload, &en(), &context, &profile),
+        Outcome::NotCompatible(NotCompatible::FormattedDirectional {
+            violation: Directional::Embedding('\u{202e}'),
+            ..
+        })
     );
 }
 

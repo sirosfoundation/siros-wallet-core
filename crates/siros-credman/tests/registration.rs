@@ -1,26 +1,19 @@
 //! The registration's format, as the crate README's "Format" lays it out: the writer writes that
 //! layout and the reader gives back what was written; a registration that breaks a rule is
-//! refused with that rule's error; sources that do not load are refused by the base and the
-//! writer, catalogs that do not open by the reader; one source under two types is written once
-//! and opens; a request reads the header, the directory, the priority list, the head of the
-//! wording and of the layer of the type it names, and the records its texts need.
+//! refused with that rule's error; sources that do not load are refused by the base, a wording
+//! that is no catalog by the reader; opening reads the header, the directory, the priority list
+//! and the head of the wording, and resolving reads the records its texts need.
 
 use std::io;
 use std::sync::mpsc;
 
-use siros_credman::register::{RegisterError, write};
+use siros_credman::register::write;
 use siros_credman::{Base, ContextError, Kind, Malformed, ReadError, Registration};
 use siros_i18n::{
     Bidi, Builder, CatalogError, Context, Functions, LoadError, LocaleTag, ReadAt, ResolveError,
 };
-use siros_openid4vp::ids::TransactionType;
-use siros_openid4vp::request::Request;
-use siros_syntax::{AllOf, Entry, Keyed};
-use siros_testkit::fixtures::{parameters, request_of, unsigned};
+use siros_syntax::AllOf;
 use siros_testkit::render::Language;
-use siros_testkit::verifier::encode;
-
-const QUERY: &str = r#"{"credentials":[{"id":"q","format":"test"}]}"#;
 
 /// The test app's builder: `Numbers` and the ISO schemas.
 fn builder() -> Builder {
@@ -35,32 +28,26 @@ fn functions() -> Functions {
 /// A source that loads into an English context and words nothing.
 const SOURCE: &str = "@locale en\n---\n";
 
-/// The source of the honest registration's type `t1`.
-const T1: &str = "@locale en\n---\n[gate]\nt1 = Type one\n";
-
 /// A record of the directory and its entry's bytes.
 struct Record {
     code: u8,
-    name: Vec<u8>,
     bytes: Vec<u8>,
 }
 
 fn record(code: u8, bytes: &[u8]) -> Record {
-    named(code, b"", bytes)
-}
-
-fn named(code: u8, name: &[u8], bytes: &[u8]) -> Record {
     Record {
         code,
-        name: name.to_vec(),
         bytes: bytes.to_vec(),
     }
 }
 
+/// A directory record's bytes.
+const RECORD: usize = 9;
+
 /// The README's layout of `records`, with `tail` after the last record inside the directory: the
 /// header, the directory, then the entries back to back.
 fn laid_out(records: &[Record], tail: &[u8]) -> Vec<u8> {
-    let directory = records.iter().map(|r| 11 + r.name.len()).sum::<usize>() + tail.len();
+    let directory = records.len() * RECORD + tail.len();
     let mut blob = vec![0x89, 0x53, 0x43, 0x4D, 0x0D, 0x0A, 0x1A, 0x0A];
     blob.extend(1_u32.to_le_bytes());
     blob.extend(u32::try_from(directory).expect("a u32").to_le_bytes());
@@ -69,8 +56,6 @@ fn laid_out(records: &[Record], tail: &[u8]) -> Vec<u8> {
         blob.push(r.code);
         blob.extend(u32::try_from(offset).expect("a u32").to_le_bytes());
         blob.extend(u32::try_from(r.bytes.len()).expect("a u32").to_le_bytes());
-        blob.extend(u16::try_from(r.name.len()).expect("a u16").to_le_bytes());
-        blob.extend(&r.name);
         offset += r.bytes.len();
     }
     blob.extend(tail);
@@ -80,13 +65,9 @@ fn laid_out(records: &[Record], tail: &[u8]) -> Vec<u8> {
     blob
 }
 
-/// Where the directory entry at position `entry` starts in `blob`, whose names are those of
-/// `names`, in order.
-fn start_of(names: &[&[u8]], entry: usize) -> usize {
-    16 + names[..entry]
-        .iter()
-        .map(|name| 11 + name.len())
-        .sum::<usize>()
+/// Where the directory record at position `entry` starts.
+const fn start_of(entry: usize) -> usize {
+    16 + entry * RECORD
 }
 
 /// The u32 at `offset` of `blob`.
@@ -96,10 +77,6 @@ fn u32_at(blob: &[u8], offset: usize) -> u32 {
 
 fn tag(text: &str) -> LocaleTag {
     LocaleTag::parse(text).expect("a tag")
-}
-
-fn kind(text: &str) -> TransactionType<'static> {
-    TransactionType::parse(text.to_owned()).expect("a type")
 }
 
 /// The base of `sources` in `locale` under `bidi`, the priority list `priority`.
@@ -120,52 +97,19 @@ fn honest_base() -> Base {
     base_of("en", &["en", "de-CH"], Bidi::Default, &[SOURCE])
 }
 
-/// The layer `source` compiles to over `base`'s context.
-fn layer(base: &Base, source: &str) -> Vec<u8> {
-    Context::over(base.context())
-        .module(source)
-        .expect("the source loads")
-        .compile(&[])
-        .expect("the layer compiles")
-}
-
 /// The records of a registration that keeps every rule: the honest base's priority list and
-/// wording, and the type `t1`.
+/// wording.
 fn honest() -> Vec<Record> {
-    let base = honest_base();
     vec![
         record(1, b"en,de-CH"),
         record(
             2,
-            &base.context().compile(&[]).expect("the wording compiles"),
+            &honest_base()
+                .context()
+                .compile(&[])
+                .expect("the wording compiles"),
         ),
-        named(3, b"t1", &layer(&base, T1)),
     ]
-}
-
-fn types(given: &[(&str, &str)]) -> Keyed<TransactionType<'static>, String> {
-    Keyed::new(
-        given
-            .iter()
-            .map(|(name, source)| Entry::new(kind(name), (*source).to_owned()))
-            .collect(),
-    )
-    .expect("distinct types")
-}
-
-/// The request whose `transaction_data` names `kinds`.
-fn request_naming(kinds: &[&str]) -> String {
-    let entries: Vec<String> = kinds
-        .iter()
-        .map(|kind| {
-            let entry = format!(r#"{{"type":"{kind}","credential_ids":["q"]}}"#);
-            format!("\"{}\"", encode(&entry).expect("an entry"))
-        })
-        .collect();
-    parameters(
-        QUERY,
-        &format!(r#""transaction_data":[{}]"#, entries.join(",")),
-    )
 }
 
 /// The text `context` resolves for the message `id` that names no argument.
@@ -174,11 +118,10 @@ fn resolved(context: &Context<'_>, id: &'static str) -> Result<String, ResolveEr
 }
 
 /// The writer writes the README's layout, equal inputs equal bytes, and the reader gives back
-/// what was written: the priority list, and the types ascending; a request naming every type
-/// opens each type's layer.
+/// what was written: the priority list, and the wording of every source.
 #[test]
 fn the_reader_gives_back_what_the_writer_writes() {
-    let written = write(&honest_base(), &types(&[("t1", T1)]), &[]).expect("written");
+    let written = write(&honest_base(), &[]).expect("written");
     assert_eq!(
         written,
         laid_out(&honest(), &[]),
@@ -194,75 +137,19 @@ fn the_reader_gives_back_what_the_writer_writes() {
             "@locale zh-Hant-TW\n---\n[third]\nlabel = third, بالعربية\n",
         ],
     );
-    // Given out of order: the directory lists them ascending by their UTF-8 bytes.
-    let given = [
-        ("urn:example:payment", "a payment"),
-        ("", "the empty type"),
-        ("Ünicode", "a type past ASCII"),
-        ("t1", "t1's source"),
-    ];
-    let mut ascending: Vec<&str> = given.iter().map(|(name, _)| *name).collect();
-    ascending.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-    let sources: Vec<(&str, String)> = given
-        .iter()
-        .enumerate()
-        .map(|(at, (name, label))| {
-            (
-                *name,
-                format!("@locale zh-Hant-TW\n---\n[type{at}]\nlabel = {label}\n"),
-            )
-        })
-        .collect();
-    let keyed: Vec<(&str, &str)> = sources
-        .iter()
-        .map(|(name, source)| (*name, source.as_str()))
-        .collect();
-    let blob = write(&base, &types(&keyed), &[]).expect("written");
+    let blob = write(&base, &[]).expect("written");
     assert_eq!(
-        write(&base, &types(&keyed), &[]).expect("written"),
+        write(&base, &[]).expect("written"),
         blob,
         "equal inputs write equal bytes"
     );
     let registration = Registration::open(&blob, functions()).expect("opened");
     assert_eq!(registration.priority(), base.priority());
-    let listed: Vec<&str> = registration
-        .transactions()
-        .map(TransactionType::as_str)
-        .collect();
-    assert_eq!(listed, ascending);
-    let text = request_naming(&ascending);
-    let received = unsigned(&text).expect("received");
-    let request = request_of(&received).expect("request");
-    let context = registration
-        .context(&request)
-        .expect("a written registration opens");
-    for (at, (_, label)) in given.iter().enumerate() {
-        let id: &'static str = ["type0.label", "type1.label", "type2.label", "type3.label"][at];
-        assert_eq!(resolved(&context, id), Ok((*label).to_owned()), "{id}");
-    }
+    let context = registration.context();
+    assert_eq!(resolved(context, "first.label"), Ok("first".to_owned()));
     assert_eq!(
-        resolved(&context, "third.label"),
+        resolved(context, "third.label"),
         Ok("third, بالعربية".to_owned())
-    );
-}
-
-/// The README's name limit: the writer writes a type of 65,535 bytes, which reads back, and
-/// refuses a type of 65,536.
-#[test]
-fn a_type_longer_than_a_name_holds_is_not_written() {
-    let written = |name: &str| write(&honest_base(), &types(&[(name, SOURCE)]), &[]);
-    let longest = "t".repeat(65_535);
-    let blob = written(&longest).expect("written");
-    let registration = Registration::open(&blob, functions()).expect("opened");
-    assert!(
-        registration
-            .transactions()
-            .map(TransactionType::as_str)
-            .eq([longest.as_str()])
-    );
-    assert_eq!(
-        written(&"t".repeat(65_536)).map(drop),
-        Err(RegisterError::Name { length: 65_536 })
     );
 }
 
@@ -290,8 +177,7 @@ fn broken(blob: &[u8]) -> Malformed {
 }
 
 /// One fixture per rule of the README's "Reading", each a change to the honest registration,
-/// refused with the rule's error; and a transaction entry that shares an earlier transaction
-/// entry's bytes opens.
+/// refused with the rule's error.
 #[test]
 fn a_registration_that_breaks_a_rule_is_refused_with_the_rule() {
     let honest_blob = laid_out(&honest(), &[]);
@@ -300,9 +186,8 @@ fn a_registration_that_breaks_a_rule_is_refused_with_the_rule() {
         Registration::open(&honest_blob, functions()).is_ok(),
         "the honest registration opens"
     );
-    let names: [&[u8]; 3] = [b"", b"", b"t1"];
-    let offset = |entry: usize| u32_at(&honest_blob, start_of(&names, entry) + 1);
-    let length = |entry: usize| u32_at(&honest_blob, start_of(&names, entry) + 5);
+    let offset = |entry: usize| u32_at(&honest_blob, start_of(entry) + 1);
+    let length = |entry: usize| u32_at(&honest_blob, start_of(entry) + 5);
     let changed = |position: usize, bytes: &[u8]| {
         let mut blob = honest_blob.clone();
         blob[position..position + bytes.len()].copy_from_slice(bytes);
@@ -313,30 +198,10 @@ fn a_registration_that_breaks_a_rule_is_refused_with_the_rule() {
         change(&mut records);
         laid_out(&records, &[])
     };
-    // A second type whose entry points at `entry`'s bytes; `t2` lists after `t1`.
-    let sharing = |entry: usize| {
-        let mut records = honest();
-        records.push(named(3, b"t2", b""));
-        let mut blob = laid_out(&records, &[]);
-        let names: [&[u8]; 4] = [b"", b"", b"t1", b"t2"];
-        let field = start_of(&names, 3) + 1;
-        let start = start_of(&names, entry) + 1;
-        let span: Vec<u8> = blob[start..start + 8].to_vec();
-        blob[field..field + 8].copy_from_slice(&span);
-        blob
-    };
-    let shared = sharing(2);
-    let opened = Registration::open(&shared, functions()).expect("a shared layer opens");
-    assert!(
-        opened
-            .transactions()
-            .map(TransactionType::as_str)
-            .eq(["t1", "t2"])
-    );
-    let span = changed(start_of(&names, 2) + 5, &(length(2) + 1).to_le_bytes());
+    let span = changed(start_of(1) + 5, &(length(1) + 1).to_le_bytes());
     let tiling = {
         let mut blob = honest_blob.clone();
-        let (priority, wording) = (start_of(&names, 0) + 1, start_of(&names, 1) + 1);
+        let (priority, wording) = (start_of(0) + 1, start_of(1) + 1);
         blob[priority..priority + 4].copy_from_slice(&offset(1).to_le_bytes());
         blob[wording..wording + 4].copy_from_slice(&offset(0).to_le_bytes());
         blob
@@ -366,33 +231,20 @@ fn a_registration_that_breaks_a_rule_is_refused_with_the_rule() {
         (
             "a directory that ends inside a record",
             laid_out(&honest(), &[3]),
-            Malformed::Entry { entry: 3 },
+            Malformed::Entry { entry: 2 },
         ),
         (
             "an unknown kind",
-            with(&|records| records[2].code = 4),
-            Malformed::Kind { entry: 2, code: 4 },
-        ),
-        (
-            "a name that is no UTF-8",
-            with(&|records| records[2].name = vec![0xFF]),
-            Malformed::Name { entry: 2 },
-        ),
-        (
-            "a named wording",
-            with(&|records| records[1].name = b"x".to_vec()),
-            Malformed::Named {
-                entry: 1,
-                kind: Kind::Wording,
-            },
+            with(&|records| records.push(record(3, SOURCE.as_bytes()))),
+            Malformed::Kind { entry: 2, code: 3 },
         ),
         (
             "a span past the blob's end",
             span,
             Malformed::Span {
-                entry: 2,
-                offset: offset(2),
-                length: length(2) + 1,
+                entry: 1,
+                offset: offset(1),
+                length: length(1) + 1,
                 size,
             },
         ),
@@ -403,15 +255,6 @@ fn a_registration_that_breaks_a_rule_is_refused_with_the_rule() {
                 entry: 0,
                 offset: offset(1),
                 end: offset(0),
-            },
-        ),
-        (
-            "a transaction entry over the wording's bytes",
-            sharing(1),
-            Malformed::Tiling {
-                entry: 3,
-                offset: u32_at(&shared, start_of(&[b"", b""], 1) + 1),
-                end: u32::try_from(shared.len()).expect("a u32"),
             },
         ),
         (
@@ -428,24 +271,11 @@ fn a_registration_that_breaks_a_rule_is_refused_with_the_rule() {
             Malformed::Order { entry: 1 },
         ),
         (
-            "a transaction type before the previous one",
-            with(&|records| records.insert(2, named(3, b"t2", SOURCE.as_bytes()))),
-            Malformed::Order { entry: 3 },
-        ),
-        (
             "a second priority list",
             with(&|records| records.insert(1, record(1, b"de"))),
             Malformed::Repeated {
                 entry: 1,
                 kind: Kind::Priority,
-            },
-        ),
-        (
-            "a transaction type twice",
-            with(&|records| records.push(named(3, b"t1", SOURCE.as_bytes()))),
-            Malformed::Repeated {
-                entry: 3,
-                kind: Kind::Transaction,
             },
         ),
         (
@@ -480,9 +310,8 @@ fn a_registration_that_breaks_a_rule_is_refused_with_the_rule() {
 }
 
 /// Sources that do not load and catalogs that do not open: [`Base::load`] refuses a base source
-/// that does not load and sources of another locale; the writer refuses a type's source that
-/// configures a formatter, and two types' sources that word one id; the reader refuses a
-/// wording that is no base catalog, and the layer of a named type compiled over another base.
+/// that does not load and sources of another locale; the reader refuses a wording that is no
+/// catalog.
 #[test]
 fn sources_that_do_not_load_and_catalogs_that_do_not_open_are_refused() {
     let base = |locale: &str, sources: &[&str]| {
@@ -514,68 +343,26 @@ fn sources_that_do_not_load_and_catalogs_that_do_not_open_are_refused() {
         }),
         "sources of another locale"
     );
-
-    // The test app's CLDR source configures `Numbers`, which a layer over the base cannot.
-    let [cldr, ..] = Language::English.sources();
-    assert!(
-        matches!(
-            write(&honest_base(), &types(&[("t0", cldr)]), &[]),
-            Err(RegisterError::Transaction {
-                ref kind,
-                cause: LoadError::Configured { .. },
-            }) if kind.as_str() == "t0"
-        ),
-        "a source that configures a formatter"
-    );
-    let zero = "@locale en\n---\n[gate]\nlabel = Zero\n";
-    let one = "@locale en\n---\n[gate]\nlabel = One\n";
-    assert_eq!(
-        write(&honest_base(), &types(&[("t0", zero), ("t1", one)]), &[]).map(drop),
-        Err(RegisterError::Transaction {
-            kind: kind("t1"),
-            cause: LoadError::Repeated {
-                id: "gate.label".to_owned(),
-            },
-        }),
-        "two sources that word one id"
-    );
-
     let mut records = honest();
-    records[1].bytes = layer(&honest_base(), SOURCE);
+    records[1].bytes = b"en,de-CH".to_vec();
     assert!(
         matches!(
             Registration::open(&laid_out(&records, &[]), functions()),
             Err(ReadError::Catalog {
                 entry: 1,
-                cause: CatalogError::Kind { expected: "base" }
+                cause: CatalogError::Header { size: 8 }
             })
         ),
-        "a wording that is a layer"
-    );
-    let german = base_of("de", &["de"], Bidi::Default, &["@locale de\n---\n"]);
-    let mut records = honest();
-    records[2].bytes = layer(&german, "@locale de\n---\n[gate]\nt1 = Typ eins\n");
-    let blob = laid_out(&records, &[]);
-    let text = request_naming(&["t1"]);
-    let received = unsigned(&text).expect("received");
-    let request = request_of(&received).expect("request");
-    let registration = Registration::open(&blob, functions()).expect("the wording opens");
-    assert!(
-        matches!(
-            registration.context(&request),
-            Err(ReadError::Catalog {
-                entry: 2,
-                cause: CatalogError::Layer
-            })
-        ),
-        "the layer of a named type compiled over another base"
+        "a wording that is no catalog"
     );
 }
 
-/// The source of the catalog fixtures' message `gate.read`, whose declared calls read the
-/// variables `a` and `b`, in that order.
+/// The source of the catalog fixtures' messages: `gate.read`, whose declared calls read the
+/// variables `a` and `b`, in that order, and `gate.date` and `gate.datetime`, which format a
+/// literal.
 const READ: &str = "@locale en\n---\n[gate]\nread = .local $a = {1 :number} .local $b = {2 \
-     :number minimumFractionDigits=$a} .local $c = {3 :number minimumFractionDigits=$b} {{{$c}}}\n";
+     :number minimumFractionDigits=$a} .local $c = {3 :number minimumFractionDigits=$b} {{{$c}}}\n\
+     date = {|2026-01-02| :date}\ndatetime = {|2026-01-02T10:15:30Z| :datetime}\n";
 
 /// What a fixture reads of a context: the catalog rule its reads break, if any.
 type Check = dyn Fn(&Context<'_>) -> Option<CatalogError>;
@@ -621,9 +408,8 @@ fn replaced(catalog: &mut [u8], range: std::ops::Range<usize>, from: &[u8], to: 
 }
 
 /// One fixture per rule of the catalog format the reader checks, each a change to a wording of
-/// the test app's English sources and [`READ`] or to its layers, refused with the rule's error:
-/// when the registration opens, when a request's layers open, when a schema is asked for, when
-/// a module over the context loads, and when a message resolves from its body.
+/// the test app's English sources and [`READ`], refused with the rule's error: when the
+/// registration opens, and when a message resolves from its body.
 #[test]
 fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
     use siros_i18n::{Part, Table, Undecoded};
@@ -631,12 +417,8 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
     sources.push(READ);
     let base = base_of("en", &["en", "de-CH"], Bidi::Default, &sources);
     let wording = base.context().compile(&[]).expect("the wording compiles");
-    let blob = |wording: &[u8], layers: &[(&[u8], Vec<u8>)]| {
-        let mut records = vec![record(1, b"en,de-CH"), record(2, wording)];
-        records.extend(layers.iter().map(|(name, layer)| named(3, name, layer)));
-        laid_out(&records, &[])
-    };
-    let opened = |wording: &[u8]| match Registration::open(&blob(wording, &[]), functions()) {
+    let blob = |wording: &[u8]| laid_out(&[record(1, b"en,de-CH"), record(2, wording)], &[]);
+    let opened = |wording: &[u8]| match Registration::open(&blob(wording), functions()) {
         Err(ReadError::Catalog { entry: 1, cause }) => cause,
         other => panic!("the wording opens: {other:?}"),
     };
@@ -651,8 +433,8 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
     order[first..first + 40].copy_from_slice(&swapped);
     let mut head = wording.clone();
     let head_start = usize::try_from(u32_at(&wording, 12)).expect("a usize");
-    // The head: the kind byte, the locale `en` as an option of a text, then the bidi byte.
-    head[head_start + 5] = 7;
+    // The head: the locale `en` as an option of a text, then the bidi byte.
+    head[head_start + 4] = 7;
     let past = u32::from(u16::MAX);
     let first_word = |table: usize, word: usize, value: u32| {
         let mut broken = wording.clone();
@@ -769,70 +551,6 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
         assert_eq!(opened(broken), want, "{rule}");
     }
 
-    // Rules a request's layers break: a layer that words an id its base words, two layers
-    // that word one id, and a layer over a base of other formats and schemas.
-    let plain = base_of(
-        "en",
-        &["en", "de-CH"],
-        Bidi::Default,
-        &Language::English.sources(),
-    );
-    let read_again = layer(&plain, "@locale en\n---\n[gate]\nread = Again\n");
-    let label = "@locale en\n---\n[gate]\nlabel = Label\n";
-    let schema = "@locale en\n---\n[schemas.extra]\nread = {n:2}\n";
-    let mut extra = sources.clone();
-    extra.push(schema);
-    let other = base_of("en", &["en", "de-CH"], Bidi::Default, &extra);
-    let layered = |layers: &[(&[u8], Vec<u8>)], kinds: &[&str]| {
-        let blob = blob(&wording, layers);
-        let registration = Registration::open(&blob, functions()).expect("the wording opens");
-        let text = request_naming(kinds);
-        let received = unsigned(&text).expect("received");
-        let request = request_of(&received).expect("request");
-        registration.context(&request).map(drop)
-    };
-    let repeated = |id: &str, entry| ReadError::Catalog {
-        entry,
-        cause: CatalogError::Repeated { id: id.to_owned() },
-    };
-    for (layers, kinds, want, rule) in [
-        (
-            vec![(&b"t1"[..], read_again)],
-            &["t1"][..],
-            repeated("gate.read", 2),
-            "a layer that words an id of its base",
-        ),
-        (
-            vec![
-                (&b"t0"[..], layer(&base, label)),
-                (&b"t1"[..], layer(&base, label)),
-            ],
-            &["t0", "t1"][..],
-            repeated("gate.label", 3),
-            "two layers that word one id",
-        ),
-        (
-            vec![(&b"t1"[..], layer(&other, T1))],
-            &["t1"][..],
-            ReadError::Catalog {
-                entry: 2,
-                cause: CatalogError::Layer,
-            },
-            "a layer over a base of other schemas",
-        ),
-    ] {
-        assert!(
-            matches!(
-                (layered(&layers, kinds), &want),
-                (
-                    Err(ReadError::Catalog { entry, cause }),
-                    ReadError::Catalog { entry: wanted, cause: rule }
-                ) if entry == *wanted && cause == *rule
-            ),
-            "{rule}"
-        );
-    }
-
     // Rules of the parts a resolution or a reader of values reads: a schema number, a read
     // schema's number and a table number past those the catalog holds, a format the default of
     // a schema it does not read, a format that needs fewer fields than a format it applies, and
@@ -889,28 +607,24 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
     };
     let unread = body(b"\x02\x01a\x01b", b"\x02\x01c\x01b");
     let unordered = body(b"\x02\x01a\x01b", b"\x02\x01b\x01a");
+    // Each resolution reads its message's body: the held table counts no text.
     let resolving = |wording: &[u8], check: &Check| {
-        let blob = blob(wording, &[]);
+        let mut bodies = wording.to_vec();
+        put_u32(&mut bodies, 32, 0);
+        let blob = blob(&bodies);
         let registration = Registration::open(&blob, functions()).expect("the wording opens");
-        let text = request_naming(&["t1"]);
-        let received = unsigned(&text).expect("received");
-        let request = request_of(&received).expect("request");
-        let context = registration.context(&request).expect("the context");
-        check(&context)
+        check(registration.context())
     };
-    let loaded = |module: &'static str| {
-        move |context: &Context<'_>| match Context::over(context).module(module) {
-            Err(LoadError::Catalog { cause }) => Some(cause),
+    let resolved_of = |id: &'static str| {
+        move |context: &Context<'_>| match resolved(context, id) {
+            Err(ResolveError::Catalog { cause, .. }) => Some(cause),
             _ => None,
         }
     };
-    let resolved_from = |context: &Context<'_>| match resolved(context, "gate.read") {
-        Err(ResolveError::Catalog { cause, .. }) => Some(cause),
-        _ => None,
-    };
+    let resolved_from = resolved_of("gate.read");
     let undecoded = |part, rule| CatalogError::Undecoded { part, rule };
-    let literal_date = loaded("@locale en\n---\n[x]\nm = {|2026-01-02| :date}\n");
-    let literal_datetime = loaded("@locale en\n---\n[x]\nm = {|2026-01-02T10:15:30Z| :datetime}\n");
+    let literal_date = resolved_of("gate.date");
+    let literal_datetime = resolved_of("gate.datetime");
     let rows: [(&[u8], &Check, CatalogError, &str); 7] = [
         (
             &schema_past,
@@ -963,39 +677,6 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
         );
         assert_eq!(resolving(broken, check), Some(want), "{rule}");
     }
-}
-
-/// Two types whose metadata is one object convert to one source: the writer writes its layer
-/// once, under both types, and a request naming both types opens it.
-#[test]
-fn one_source_under_two_types_is_written_once_and_opens() {
-    let one = "@locale en\n---\n[gate]\nlabel = One\n";
-    let base = honest_base();
-    let blob = write(&base, &types(&[("t0", one), ("t1", one)]), &[]).expect("written");
-    let names: [&[u8]; 4] = [b"", b"", b"t0", b"t1"];
-    let span = |entry: usize| {
-        let start = start_of(&names, entry) + 1;
-        (u32_at(&blob, start), u32_at(&blob, start + 4))
-    };
-    assert_eq!(span(2), span(3), "one layer's bytes");
-    let (offset, length) = span(3);
-    assert_eq!(
-        usize::try_from(offset + length).expect("a usize"),
-        blob.len(),
-        "the layer ends the blob"
-    );
-    assert_eq!(
-        &blob[usize::try_from(offset).expect("a usize")..],
-        layer(&base, one).as_slice()
-    );
-    let registration = Registration::open(&blob, functions()).expect("opened");
-    let text = request_naming(&["t0", "t1"]);
-    let received = unsigned(&text).expect("received");
-    let request = request_of(&received).expect("request");
-    let context = registration
-        .context(&request)
-        .expect("a request naming both types opens");
-    assert_eq!(resolved(&context, "gate.label"), Ok("One".to_owned()));
 }
 
 /// A reader over bytes that sends each range of bytes it reads.
@@ -1096,29 +777,26 @@ fn schema_values_of(blob: &[u8], offset: u32) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// The bytes-read gate (I37): over a registration of the test app's English sources and the
-/// types `t0` and `t1`, opening reads the header, the directory, the priority list and the
-/// wording's header, head and indexes, each once; a request that names `t1` reads `t1`'s
-/// layer's header, head and indexes; resolving reads records of the two catalogs, and no byte
-/// of `t0`'s layer nor of a schema the resolutions do not read.
+/// The bytes-read gate (I37): over a registration of the test app's English sources, opening
+/// reads the header, the directory, the priority list and the wording's header, head and
+/// indexes, each once; resolving reads records of the wording alone, and no byte of a schema
+/// the resolutions do not read.
 #[test]
 fn a_request_reads_the_heads_and_the_records_its_texts_need() {
-    let t0 = "@locale en\n---\n[gate]\nt0 = Type zero\n";
     let base = base_of(
         "en",
         &["en", "de"],
         Bidi::None,
         &Language::English.sources(),
     );
-    let blob = write(&base, &types(&[("t1", T1), ("t0", t0)]), &[]).expect("written");
-    let names: [&[u8]; 4] = [b"", b"", b"t0", b"t1"];
+    let blob = write(&base, &[]).expect("written");
     let span = |entry: usize| {
-        let start = start_of(&names, entry) + 1;
+        let start = start_of(entry) + 1;
         let offset = u32_at(&blob, start);
         (offset, offset + u32_at(&blob, start + 4))
     };
-    let directory_end = u64::try_from(start_of(&names, 4)).expect("a u64");
-    let (priority, wording, zero, one) = (span(0), span(1), span(2), span(3));
+    let directory_end = u64::try_from(start_of(2)).expect("a u64");
+    let (priority, wording) = (span(0), span(1));
     assert_eq!(
         u64::from(priority.0),
         directory_end,
@@ -1146,53 +824,27 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
         "each byte once"
     );
 
-    let text = request_naming(&["t1"]);
-    let received = unsigned(&text).expect("received");
-    let request: Request<'_> = request_of(&received).expect("request");
-    let context = registration.context(&request).expect("the context");
-    let layering: Vec<(u64, u64)> = reads.try_iter().collect();
-    let mut layered = vec![head_of(&blob, one.0)];
-    layered.extend(indexes_of(&blob, one.0));
-    assert_eq!(
-        joined(layering.clone()),
-        joined(layered),
-        "t1's layer's head and indexes"
-    );
-    assert_eq!(
-        length_of(&layering),
-        length_of(&joined(layering.clone())),
-        "each byte once"
-    );
-
-    assert_eq!(resolved(&context, "gate.t1"), Ok("Type one".to_owned()));
-    assert!(matches!(
-        resolved(&context, "gate.t0"),
-        Err(ResolveError::Unknown { .. })
-    ));
+    let context = registration.context();
     assert_eq!(
         context
             .resolve(&siros_openid4vp::rows::WalletText::None)
             .map(|text| text.to_string()),
         Ok("None".to_owned())
     );
+    assert!(matches!(
+        resolved(context, "gate.t0"),
+        Err(ResolveError::Unknown { .. })
+    ));
     let resolving: Vec<(u64, u64)> = reads.try_iter().collect();
     let within = |(start, end): (u64, u64), (from, to): (u32, u32)| {
         start >= u64::from(from) && end <= u64::from(to)
     };
     assert!(
-        resolving
-            .iter()
-            .all(|read| within(*read, wording) || within(*read, one)),
-        "resolutions read the wording and t1's layer: {resolving:?}"
+        resolving.iter().all(|read| within(*read, wording)),
+        "resolutions read the wording: {resolving:?}"
     );
-    let (opened, layered) = (length_of(&opening), length_of(&layering));
-    let every: Vec<(u64, u64)> = [opening, layering, resolving.clone()].concat();
-    assert!(
-        every
-            .iter()
-            .all(|(start, end)| *end <= u64::from(zero.0) || *start >= u64::from(zero.1)),
-        "no byte of t0's layer"
-    );
+    let opened = length_of(&opening);
+    let every: Vec<(u64, u64)> = [opening, resolving.clone()].concat();
     let schemas = schema_values_of(&blob, wording.0);
     assert!(!schemas.is_empty(), "the wording holds schemas");
     assert!(
@@ -1204,15 +856,11 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
     let read = length_of(&joined(every));
     println!(
         "read {read} of {} bytes: directory end {directory_end}, priority {}, wording {} \
-         (head {}), t0 {} unread, t1 {} (head {}); opening read {opened}, the layer {layered}; \
-         three resolutions read {} bytes in {} reads",
+         (head {}); opening read {opened}; two resolutions read {} bytes in {} reads",
         blob.len(),
         priority.1 - priority.0,
         wording.1 - wording.0,
         wording_head.1 - wording_head.0,
-        zero.1 - zero.0,
-        one.1 - one.0,
-        head_of(&blob, one.0).1 - u64::from(one.0),
         length_of(&resolving),
         resolving.len(),
     );
