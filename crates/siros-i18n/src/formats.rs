@@ -283,6 +283,11 @@ struct Gives<'b> {
 #[derive(Debug, Clone)]
 pub(crate) struct Format<'b> {
     name: &'b str,
+    /// The number of the schema whose values it writes.
+    of: usize,
+    /// The numbers of the other schemas it reads, each once, ascending, each a little-endian
+    /// `u16`.
+    reads: &'b [[u8; 2]],
     /// The numbers of the further schemas whose values and texts it takes, each a
     /// little-endian `u16`.
     also: &'b [[u8; 2]],
@@ -298,20 +303,6 @@ pub(crate) struct Format<'b> {
     slots: &'b [[u8; 2]],
     /// The message's bytes.
     message: &'b [u8],
-}
-
-/// The bind a format's body begins with, which the writer computes: the number of its schema,
-/// the numbers of the other schemas it reads, each once, and its rules' bytes.
-///
-/// # Errors
-///
-/// The [`Undecoded`] rule the bytes break: [`Undecoded::Number`] for a schema past those
-/// `decoding` holds.
-fn bind<'b>(
-    input: &mut Reader<'b>,
-    decoding: &Decoding<'_>,
-) -> Result<(usize, &'b [[u8; 2]], &'b [u8]), Undecoded> {
-    Ok((decoding.schema(input)?, numbers(input)?, input.bytes()?))
 }
 
 /// The schema numbers a byte string `input` holds next, each a little-endian `u16`.
@@ -332,10 +323,8 @@ const fn number(number: [u8; 2]) -> usize {
 /// and the tables its rules read.
 #[derive(Clone)]
 pub(crate) struct Bound<'f> {
-    body: Body<'f>,
+    format: Format<'f>,
     decoding: Decoding<'f>,
-    /// The number of the schema whose values it writes.
-    number: usize,
     /// The tables its rules read.
     tables: Cow<'f, Tables>,
     of: Over<'f>,
@@ -754,7 +743,9 @@ impl<'b> Format<'b> {
     /// past those `decoding` holds.
     pub(crate) fn new(body: &'b Body<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
         let mut input = Reader::new(&body.body);
-        let (_, _, rules) = bind(&mut input, decoding)?;
+        let of = decoding.schema(&mut input)?;
+        let reads = numbers(&mut input)?;
+        let rules = input.bytes()?;
         let also = numbers(&mut input)?;
         let direction = crate::code::decode_direction(&mut input)?;
         let options = input.list(|input| Opt::read(input, decoding))?;
@@ -770,6 +761,8 @@ impl<'b> Format<'b> {
         let message = input.raw(input.remaining())?;
         Ok(Self {
             name: &body.name,
+            of,
+            reads,
             also,
             direction,
             options,
@@ -829,15 +822,15 @@ impl<'b> Format<'b> {
 }
 
 impl<'f> Bound<'f> {
-    /// The format of `body`, whose calls name what `decoding` holds, with the schemas it reads,
-    /// from `schemas`, whose tables `schemas` reads.
+    /// The format of `body`, read where it lies, whose calls name what `decoding` holds, with
+    /// the schemas it reads, from `schemas`, whose tables `schemas` reads.
     ///
     /// # Errors
     ///
     /// [`CatalogError::Number`] for a schema `schemas` lacks, and the [`CatalogError`] of a
     /// format or a schema that breaks a rule of its encoding.
     pub(crate) fn new(
-        body: Body<'f>,
+        body: &'f Body<'_>,
         decoding: Decoding<'f>,
         schemas: Schemas<'f>,
     ) -> Result<Self, CatalogError> {
@@ -845,37 +838,26 @@ impl<'f> Bound<'f> {
             table: Table::Schemas,
             number,
         };
-        let (number, numbers, rules) =
-            bind(&mut Reader::new(&body.body), &decoding).map_err(ruled)?;
-        let of = schemas.at(number)?.ok_or(missing(number))?;
-        let mut others = Vec::with_capacity(numbers.len());
-        for &held in numbers {
+        let format = Format::new(body, &decoding).map_err(ruled)?;
+        let of = schemas.at(format.of)?.ok_or(missing(format.of))?;
+        let mut others = Vec::with_capacity(format.reads.len());
+        for &held in format.reads {
             let held = self::number(held);
             others.push((held, schemas.at(held)?.ok_or(missing(held))?));
         }
-        let tables = schemas.tables(Rules::tables(rules).map_err(ruled)?)?;
+        let tables = schemas.tables(Rules::tables(format.rules).map_err(ruled)?)?;
         Ok(Self {
-            body,
+            format,
             decoding,
-            number,
             tables,
             of,
             others,
         })
     }
 
-    /// The format, read where its body lies.
-    ///
-    /// # Errors
-    ///
-    /// [`CatalogError::Undecoded`] for a body that breaks a rule of its encoding.
-    fn format(&self) -> Result<Format<'_>, CatalogError> {
-        Format::new(&self.body, &self.decoding).map_err(ruled)
-    }
-
     /// The number of the schema whose values it writes.
     pub(crate) const fn number(&self) -> usize {
-        self.number
+        self.format.of
     }
 
     /// The options a call applies: its own `own`, then those of `inherited`, the options its
@@ -889,7 +871,7 @@ impl<'f> Bound<'f> {
         inherited: &[(&'o str, &'o str)],
         own: &[(&'o str, &'o str)],
     ) -> Result<Vec<(&'o str, &'o str)>, CatalogError> {
-        Ok(self.format()?.options(inherited, own))
+        Ok(self.format.options(inherited, own))
     }
 
     /// The schema numbered `number` among those it reads.
@@ -898,7 +880,7 @@ impl<'f> Bound<'f> {
     ///
     /// [`CatalogError::Number`] for a schema it does not read.
     fn schema(&self, number: usize) -> Result<&Over<'f>, CatalogError> {
-        if number == self.number {
+        if number == self.format.of {
             return Ok(&self.of);
         }
         self.others
@@ -991,7 +973,7 @@ impl<'f> Bound<'f> {
     ///
     /// As [`Bound::format`] and [`Bound::schema`].
     pub(crate) fn reading(&self, number: usize) -> Result<Option<&Over<'f>>, CatalogError> {
-        let format = self.format()?;
+        let format = &self.format;
         if format.also.iter().any(|held| self::number(*held) == number) {
             self.schema(number).map(Some)
         } else {
@@ -1123,7 +1105,7 @@ impl<'f> Bound<'f> {
         value: OptionValue<'_>,
         formatters: &Formatters<'_>,
     ) -> Result<(), Refused> {
-        let format = self.format()?;
+        let format = &self.format;
         let refused = || -> Refused {
             Refusal::Option {
                 option: name.to_owned(),
@@ -1165,7 +1147,7 @@ impl<'f> Bound<'f> {
         if reads(&self.of)? {
             return Ok(true);
         }
-        for &held in self.format()?.also {
+        for &held in self.format.also {
             if reads(self.schema(number(held))?)? {
                 return Ok(true);
             }
@@ -1285,7 +1267,9 @@ impl<'f> Bound<'f> {
             mapped
         };
         match value {
-            Written::Fields(number, _, fields) if *number == self.number => Ok((*fields).clone()),
+            Written::Fields(number, _, fields) if *number == self.format.of => {
+                Ok((*fields).clone())
+            }
             Written::Fields(_, from, fields) => {
                 let from = from.schema().map_err(Failure::Catalog)?;
                 Ok(mapped(&from, fields))
@@ -1326,9 +1310,9 @@ impl<'f> Bound<'f> {
         own: &[(&'a str, &'a str)],
         formatters: &'a Formatters<'a>,
     ) -> Result<(), Failure> {
-        let format = self.format().map_err(Failure::Catalog)?;
+        let format = &self.format;
         let of = self.of.schema().map_err(Failure::Catalog)?;
-        self.frame(&format, &of, value, inherited, own, formatters)
+        self.frame(format, &of, value, inherited, own, formatters)
             .map(drop)
     }
 
@@ -1346,9 +1330,9 @@ impl<'f> Bound<'f> {
         own: &[(&'a str, &'a str)],
         formatters: &'a Formatters<'a>,
     ) -> Result<(String, Direction), Failure> {
-        let format = self.format().map_err(Failure::Catalog)?;
+        let format = &self.format;
         let of = self.of.schema().map_err(Failure::Catalog)?;
-        let frame = self.frame(&format, &of, value, inherited, own, formatters)?;
+        let frame = self.frame(format, &of, value, inherited, own, formatters)?;
         let (keys, message) = decoded(format.message, crate::catalog::Part::Format, |input| {
             Ok((
                 compile::arguments(input)?,
@@ -1369,7 +1353,7 @@ impl<'f> Bound<'f> {
         let keys = keys.into_iter().zip(slots);
         let args = Args::fields(&frame, keys, omitted);
         let object = Object {
-            number: self.number,
+            number: self.format.of,
             schema: &self.of,
             fields: &frame,
         };
@@ -1645,8 +1629,9 @@ impl Loaded {
         let mut input = Reader::new(&body.body);
         let schema = |input: &mut Reader<'_>| decoding.schema(input);
         let boxed = |input: &mut Reader<'_>| input.boxed();
-        let (of, others, rules) = bind(&mut input, decoding)?;
-        let rules = rules.to_vec();
+        let of = decoding.schema(&mut input)?;
+        let others = numbers(&mut input)?;
+        let rules = input.bytes()?.to_vec();
         let held = |numbers: &[[u8; 2]]| -> Result<Vec<usize>, Undecoded> {
             let numbers: Vec<usize> = numbers.iter().map(|held| number(*held)).collect();
             match numbers.iter().all(|number| *number < decoding.schemas) {

@@ -174,7 +174,7 @@ fn numbered(tables: &[u16]) -> Vec<u8> {
 ///
 /// [`Undecoded::Value`] for an odd count of bytes.
 fn unnumbered(bytes: &[u8]) -> Result<(), Undecoded> {
-    if bytes.len() % 2 == 0 {
+    if bytes.len().is_multiple_of(2) {
         Ok(())
     } else {
         Err(Undecoded::Value)
@@ -866,7 +866,7 @@ impl Schema<'_> {
     pub fn check(name: &str, bytes: &[u8], tables: &Tables) -> Result<(), Undecoded> {
         let loaded = Loaded::decode(name, bytes)?;
         loaded.check()?;
-        held(&Self::tables(bytes)?, tables)?;
+        held(Self::tables(bytes)?, tables)?;
         if loaded.encode()? == bytes {
             Ok(())
         } else {
@@ -1114,7 +1114,7 @@ impl RuleSet {
                 .collect::<Vec<_>>()
         };
         value(reaches(&reached) == reaches(self))?;
-        held(&Rules::tables(bytes)?, tables)?;
+        held(Rules::tables(bytes)?, tables)?;
         value(self.encode()? == bytes)
     }
 

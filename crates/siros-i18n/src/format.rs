@@ -249,17 +249,28 @@ impl<'a> Formatters<'a> {
         }
     }
 
-    /// The format numbered `at` with the schemas it reads; `None` past the formats.
+    /// The body of the format numbered `at`, for a call.
     ///
     /// # Errors
     ///
-    /// As [`Formatters::format`], and the [`CatalogError`] of a format or a schema that breaks
-    /// a rule of its encoding.
-    pub(crate) fn bound(&self, at: usize) -> Result<Option<Bound<'_>>, CatalogError> {
-        let Some(body) = self.format(at)? else {
-            return Ok(None);
-        };
-        Bound::new(body, self.decoding(at), self.schemas.handle()).map(Some)
+    /// [`Failure::Operand`] past the formats, and [`Failure::Catalog`] for a read that fails.
+    fn body(&self, at: usize) -> Result<Body<'_>, Failure> {
+        self.format(at)
+            .map_err(Failure::Catalog)?
+            .ok_or(Failure::Operand)
+    }
+
+    /// The format numbered `at`, whose body is `body`, with the schemas it reads.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a format or a schema that breaks a rule of its encoding.
+    pub(crate) fn bound<'b>(
+        &'b self,
+        at: usize,
+        body: &'b Body<'_>,
+    ) -> Result<Bound<'b>, CatalogError> {
+        Bound::new(body, self.decoding(at), self.schemas.handle())
     }
 
     /// Checks what a catalog's reader trusts of its formats and schemas (feature `write`):
@@ -305,7 +316,7 @@ impl<'a> Formatters<'a> {
             if !schemas.defaulted(at).all(|schema| loaded.writes(schema)) {
                 return Err(undecoded(Undecoded::Value));
             }
-            Bound::new(body, decoding, self.schemas.handle())?.check(&loaded)?;
+            Bound::new(&body, decoding, self.schemas.handle())?.check(&loaded)?;
         }
         Ok(())
     }
@@ -461,10 +472,10 @@ impl<'a> Formatters<'a> {
     ) -> Result<(), Refused> {
         match function {
             Function::String => Ok(()),
-            Function::Format(at) => self
-                .bound(at)?
-                .ok_or(Refusal::Operand)?
-                .option(name, value, self),
+            Function::Format(at) => {
+                let body = self.format(at)?.ok_or(Refusal::Operand)?;
+                self.bound(at, &body)?.option(name, value, self)
+            }
             Function::Formatted { by, id } => Ok(self
                 .formatter(by)
                 .ok_or(Refusal::Operand)?
@@ -516,8 +527,8 @@ impl<'a> Formatters<'a> {
         match function {
             Function::String => Ok(()),
             Function::Format(at) => {
-                let format = self.bound(at)?.ok_or(Refusal::Operand)?;
-                if format.reads_text(text)? {
+                let body = self.format(at)?.ok_or(Refusal::Operand)?;
+                if self.bound(at, &body)?.reads_text(text)? {
                     Ok(())
                 } else {
                     Err(Refusal::Operand.into())
@@ -784,11 +795,11 @@ fn resolve<'m>(
             })
         }
         Function::Format(at) => {
+            let body = scope.formatters.body(at)?;
             let format = scope
                 .formatters
-                .bound(at)
-                .map_err(Failure::Catalog)?
-                .ok_or(Failure::Operand)?;
+                .bound(at, &body)
+                .map_err(Failure::Catalog)?;
             let inherited = value.borrowed();
             let written = value.written(&format, scope)?;
             format.resolve(&written, &inherited, &own, scope.formatters)?;
@@ -864,11 +875,11 @@ fn formatted(
             .text(scope)
             .map(|text| (text.to_owned(), Direction::Unknown)),
         Function::Format(at) => {
+            let body = scope.formatters.body(at)?;
             let format = scope
                 .formatters
-                .bound(at)
-                .map_err(Failure::Catalog)?
-                .ok_or(Failure::Operand)?;
+                .bound(at, &body)
+                .map_err(Failure::Catalog)?;
             let inherited = value.borrowed();
             let written = value.written(&format, scope)?;
             format.apply(&written, &inherited, &own, scope.formatters)
