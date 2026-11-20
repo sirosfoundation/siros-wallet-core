@@ -6,7 +6,9 @@ use rustc_hash::FxHashSet;
 use siros_syntax::code::Writer;
 
 use crate::args::Args;
-use crate::catalog::{CatalogError, Functions, HEADER, MAGIC, NO_DEFAULT, ReadAt, VERSION, Window};
+use crate::catalog::{
+    CatalogError, Functions, HEADER, MAGIC, NO_DEFAULT, ReadAt, Table, VERSION, Window,
+};
 use crate::compile::Compiled;
 use crate::context::Context;
 use crate::error::CompileError;
@@ -117,7 +119,7 @@ struct Parts {
     names: Out<3>,
     schemas: Out<3>,
     schema_names: Out<3>,
-    tables: Out<4>,
+    tables: Out<3>,
 }
 
 impl<'f> Configuration<'f> {
@@ -224,7 +226,7 @@ impl Context<'_> {
             names: Out::new([true, false, false]),
             schemas: Out::new([true, false, false]),
             schema_names: Out::new([true, false, false]),
-            tables: Out::new([false, true, false, true]),
+            tables: Out::new([true, false, true]),
         };
         let locale = self.locale().map(crate::LocaleTag::as_str);
         let configuration = Configuration::of(locale, self.bidi(), formatters)?;
@@ -379,12 +381,19 @@ impl Configuration<'_> {
             }
         }
         let indexes = data.keys(self.tables.iter().map(|(_, index, _)| index.as_slice()))?;
-        for ((number, _, texts), [index, length]) in self.tables.iter().zip(indexes) {
+        for (at, ((number, _, texts), [index, length])) in
+            self.tables.iter().zip(indexes).enumerate()
+        {
+            // A table's number is its record's place.
+            if usize::from(*number) != at {
+                return Err(CompileError::Catalog {
+                    cause: CatalogError::Order {
+                        table: Table::Tables,
+                    },
+                });
+            }
             let [texts, _] = data.put(texts.as_bytes())?;
-            parts
-                .tables
-                .records
-                .push([u32::from(*number), index, length, texts]);
+            parts.tables.records.push([index, length, texts]);
         }
         Ok(())
     }

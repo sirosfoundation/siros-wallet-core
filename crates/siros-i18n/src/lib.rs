@@ -95,7 +95,7 @@
 //! | names | the name's offset and length, the format's number | ascending by name; each format named once |
 //! | schemas | the schema's offset and length, the number of the format that is its default, or `FF FF FF FF` | by number, from 0 |
 //! | schema names | the name's offset and length, the schema's number | ascending by name; each schema named once |
-//! | tables | the table's number, its index's offset and length, its texts' offset | ascending by number |
+//! | tables | the index's offset and length, the texts' offset | by number, from 0 |
 //!
 //! Keys order by their bytes, strictly; a table's keys stand together, and so do the tables'
 //! indexes. The head, a message's value, a format, a schema and a held text are in

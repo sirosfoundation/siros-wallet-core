@@ -865,7 +865,7 @@ pub(crate) struct Header {
     names: Records<3>,
     schemas: Records<3>,
     schema_names: Records<3>,
-    tables: Records<4>,
+    tables: Records<3>,
 }
 
 impl Header {
@@ -1260,13 +1260,13 @@ impl<'a> SchemaTable<'a> {
 }
 
 /// The tables of a base catalog: each one's record, read when it opens, and its index and
-/// texts, read where a part that names the table is read. A table's record is its number, its
-/// index's offset and length, and its texts' offset; the index gives the texts' length. Its
-/// writer checks that the records ascend strictly by number.
+/// texts, read where a part that names the table is read. A table's number is its record's
+/// place; its record is its index's offset and length, and its texts' offset; the index gives
+/// the texts' length.
 #[derive(Debug, Clone)]
 pub(crate) struct Store<'a> {
     window: Window<'a>,
-    records: Rows<4>,
+    records: Rows<3>,
 }
 
 impl<'a> Store<'a> {
@@ -1298,12 +1298,10 @@ impl<'a> Store<'a> {
         let mut tables = Tables::new();
         for number in numbers {
             let number = u16::from_le_bytes(*number);
-            let found = self
+            let &[offset, length, texts] = self
                 .records
-                .binary_search_by_key(&u32::from(number), |&[held, ..]| held)
-                .map_err(|_| refused(Undecoded::Number))?;
-            let &[_, offset, length, texts] =
-                self.records.get(found).ok_or(refused(Undecoded::Number))?;
+                .get(usize::from(number))
+                .ok_or(refused(Undecoded::Number))?;
             let index =
                 TableIndex::decode(self.window.bytes(offset, length)?.into()).map_err(refused)?;
             let texts = String::from_utf8(self.window.bytes(texts, index.texts())?)
@@ -1326,20 +1324,11 @@ impl<'a> Store<'a> {
     /// [`Tables::check`].
     #[cfg(feature = "write")]
     fn check(&self) -> Result<(), CatalogError> {
-        let ascending = self.records.windows(2).all(|pair| match pair {
-            [[a, ..], [b, ..]] => a < b,
-            _ => false,
-        });
-        if !ascending {
-            return Err(CatalogError::Order {
-                table: Table::Tables,
-            });
-        }
         let mut numbers = Vec::with_capacity(self.records.len());
-        for &[number, ..] in &self.records {
+        for number in 0..self.records.len() {
             let number = u16::try_from(number).map_err(|_| CatalogError::Number {
                 table: Table::Tables,
-                number: number as usize,
+                number,
             })?;
             numbers.push(number.to_le_bytes());
         }

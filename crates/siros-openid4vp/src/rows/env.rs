@@ -152,15 +152,15 @@ pub enum ValueError {
     Catalog(#[from] CatalogError),
 }
 
-// A derived `Debug` writes the same text, but its `fmt` is `#[inline]`: each caller that formats
-// the error would hold a copy.
+// A derived `Debug` writes the same compact text, but its `fmt` is `#[inline]`: each caller
+// that formats the error would hold a copy.
 impl std::fmt::Debug for ValueError {
     #[inline(never)]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Kind { schema } => f.debug_struct("Kind").field("schema", schema).finish(),
-            Self::Malformed(malformed) => f.debug_tuple("Malformed").field(malformed).finish(),
-            Self::Catalog(cause) => f.debug_tuple("Catalog").field(cause).finish(),
+            Self::Malformed(malformed) => write!(f, "Malformed({malformed:?})"),
+            Self::Catalog(cause) => write!(f, "Catalog({cause:?})"),
         }
     }
 }

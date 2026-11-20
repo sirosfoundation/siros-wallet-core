@@ -453,17 +453,10 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
     let defaulted_past = first_word(4, 2, past);
     let named_twice = first_word(5, 2, u32_at(&wording, records_of(&wording, 5)[1] + 8));
     let tables = records_of(&wording, 6);
-    let mut tables_swapped = wording.clone();
-    let swapped: Vec<u8> = [
-        &wording[tables[1]..tables[1] + 16],
-        &wording[tables[0]..tables[0] + 16],
-    ]
-    .concat();
-    tables_swapped[tables[0]..tables[0] + 32].copy_from_slice(&swapped);
     // The first table searched by key: its first key moved past the second.
     let keyed = tables
         .iter()
-        .map(|record| usize::try_from(u32_at(&wording, record + 4)).expect("a usize"))
+        .map(|record| usize::try_from(u32_at(&wording, *record)).expect("a usize"))
         .find(|index| wording[index + 4] == 0)
         .expect("a keyed table");
     let entries = usize::try_from(u32_at(&wording, keyed)).expect("a usize");
@@ -541,13 +534,6 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
             "a part named twice",
         ),
         (
-            &tables_swapped,
-            CatalogError::Order {
-                table: Table::Tables,
-            },
-            "tables whose numbers do not ascend",
-        ),
-        (
             &unordered_keys,
             CatalogError::Undecoded {
                 part: Part::Table,
@@ -590,8 +576,9 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
         &[b"\x08timeZone\x00\x00\x01".as_slice(), &[zone]].concat(),
         b"\x08timeZone\x00\x00\x01\x7f",
     );
+    // No table record: each table a schema names is past them.
     let mut table_past = wording.clone();
-    put_u32(&mut table_past, *tables.last().expect("a table"), past);
+    put_u32(&mut table_past, 24 + 8 * 6, 0);
     let offset_time =
         records_of(&wording, 4)[usize::try_from(schema_number(b"offset_time")).expect("a usize")];
     let date_number = u32_at(&wording, record_keyed(&wording, 3, b"date") + 8);
@@ -801,7 +788,7 @@ fn head_of(blob: &[u8], offset: u32) -> (u64, u64) {
 
 /// The words of a record of each of a catalog's tables, in the header's order: messages, held
 /// texts, formats, format names, schemas, schema names and tables.
-const RECORD_WORDS: [usize; 7] = [5, 4, 3, 3, 3, 3, 4];
+const RECORD_WORDS: [usize; 7] = [5, 4, 3, 3, 3, 3, 3];
 
 /// The word of a record of each table of the header's order where the span of bytes a catalog
 /// reads when it opens starts, the offset and the length of a key; `None` for a table whose
