@@ -117,6 +117,39 @@ fn resolved(context: &Context<'_>, id: &str) -> Result<String, ResolveError> {
     context.resolve(&Bare(id)).map(|text| text.to_string())
 }
 
+/// The text `context` resolves for the message `id`, each argument of `keys` given as `1`.
+fn given(context: &Context<'_>, id: &str, keys: &[String]) -> Result<String, ResolveError> {
+    context
+        .resolve(&Arguments { id, keys })
+        .map(|text| text.to_string())
+}
+
+/// The argument keys each message of `catalog` names, in record order: its head's keys, after
+/// the byte that says whether a text is held, a text of a varint length, each key and a space.
+fn arguments_of(catalog: &[u8]) -> Vec<Vec<String>> {
+    records_of(catalog, 0)
+        .into_iter()
+        .map(|record| {
+            let mut at = usize::try_from(u32_at(catalog, record + 8)).expect("a usize") + 1;
+            let (mut length, mut shift) = (0, 0);
+            loop {
+                let byte = catalog[at];
+                at += 1;
+                length |= usize::from(byte & 0x7f) << shift;
+                shift += 7;
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+            std::str::from_utf8(&catalog[at..at + length])
+                .expect("UTF-8 keys")
+                .split_terminator(' ')
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect()
+}
+
 /// The writer writes the README's layout, equal inputs equal bytes, and the reader gives back
 /// what was written: the priority list, and the wording of every source.
 #[test]
@@ -435,6 +468,9 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
     let (first, second) = (messages[0], messages[1]);
     let swapped: Vec<u8> = [&wording[second..second + 20], &wording[first..first + 20]].concat();
     order[first..first + 40].copy_from_slice(&swapped);
+    let mut unwritten = wording.clone();
+    let last_id = span_at(&wording, *messages.last().expect("a message"));
+    unwritten[last_id.end - 1] = 0xff;
     let mut head = wording.clone();
     let head_start = usize::try_from(u32_at(&wording, 12)).expect("a usize");
     // The head: the locale `en` as an option of a text, then the bidi byte.
@@ -502,6 +538,14 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
                 table: Table::Messages,
             },
             "keys that do not ascend",
+        ),
+        (
+            &unwritten,
+            CatalogError::Undecoded {
+                part: Part::Message,
+                rule: Undecoded::Text,
+            },
+            "an id that is no UTF-8",
         ),
         (
             &format_named,
@@ -694,17 +738,26 @@ fn keys_of(catalog: &[u8], table: usize) -> Vec<String> {
         .collect()
 }
 
-/// Whatever the writer's check accepts, the reader opens and resolves without a catalog error:
-/// of changes of one byte to a wording of the test app's English sources and [`READ`], half
-/// within its header and table records, each that [`Context::verify`] accepts opens, resolves
-/// each of the wording's messages, and reads a value through each of its schemas.
+/// Whatever the writer's check accepts, the reader resolves as the model does. Of 300 changes
+/// of one byte to a wording of the test app's English sources and [`READ`], half within its
+/// header and table records, and the change of `gate.chained`'s argument key `x` to `y`, each
+/// that [`Context::verify`] accepts opens and resolves each message, each argument the
+/// wording's message names given, as the context its sources loaded does: the same text or
+/// error where the resolution reads no changed byte, and a text where the model's is a text
+/// where it reads one. Each schema reads a value.
 #[test]
-fn what_the_writer_accepts_the_reader_opens_and_resolves() {
+fn what_the_writer_accepts_the_reader_resolves_as_the_model() {
     let mut sources = Language::English.sources().to_vec();
     sources.push(READ);
     let base = base_of("en", &["en", "de-CH"], Bidi::Default, &sources);
     let wording = base.context().compile(&[]).expect("the wording compiles");
     let ids = keys_of(&wording, 0);
+    let keys = arguments_of(&wording);
+    let model: Vec<Result<String, ResolveError>> = ids
+        .iter()
+        .zip(&keys)
+        .map(|(id, keys)| given(base.context(), id, keys))
+        .collect();
     // The records end where the data starts: after the last table's records.
     let records = usize::try_from(u32_at(&wording, 20 + 8 * 6)).expect("a usize")
         + 4 * RECORD_WORDS[6] * usize::try_from(u32_at(&wording, 24 + 8 * 6)).expect("a usize");
@@ -716,15 +769,25 @@ fn what_the_writer_accepts_the_reader_opens_and_resolves() {
         state ^= state << 17;
         state
     };
-    let (mut accepted, mut refused) = (0, 0);
-    for change in 0..300 {
-        let within = if change % 2 == 0 {
-            records
-        } else {
-            wording.len()
-        };
-        let at = usize::try_from(next() % u64::try_from(within).expect("a u64")).expect("a usize");
-        let flip = u8::try_from(next() % 255).expect("a byte") + 1;
+    let mut changes: Vec<(usize, u8)> = (0..300)
+        .map(|change| {
+            let within = if change % 2 == 0 {
+                records
+            } else {
+                wording.len()
+            };
+            let at = next() % u64::try_from(within).expect("a u64");
+            let flip = u8::try_from(next() % 255).expect("a byte") + 1;
+            (usize::try_from(at).expect("a usize"), flip)
+        })
+        .collect();
+    // The head of `gate.chained`: whether a text is held, the keys' length, then the key `x`.
+    let chained = record_keyed(&wording, 0, b"gate.chained");
+    let key = usize::try_from(u32_at(&wording, chained + 8)).expect("a usize") + 2;
+    assert_eq!(&wording[key..key + 2], b"x ", "the key of gate.chained");
+    changes.push((key, b'x' ^ b'y'));
+    let (mut accepted, mut refused, mut compared) = (0, 0, 0);
+    for (at, flip) in changes {
         let mut changed = wording.clone();
         changed[at] ^= flip;
         if Context::verify(&changed.as_slice(), functions()).is_err() {
@@ -732,12 +795,35 @@ fn what_the_writer_accepts_the_reader_opens_and_resolves() {
             continue;
         }
         accepted += 1;
-        let window = siros_i18n::Window::whole(&changed).expect("a window");
+        let (sender, reads) = mpsc::channel();
+        let counting = Counting {
+            bytes: changed.clone(),
+            reads: sender,
+        };
+        let changed_at = u64::try_from(at).expect("a u64");
+        let read = |reads: &mpsc::Receiver<(u64, u64)>| {
+            reads
+                .try_iter()
+                .any(|(start, end)| (start..end).contains(&changed_at))
+        };
+        let window = siros_i18n::Window::whole(&counting).expect("a window");
         let context = Context::open(window, functions())
             .unwrap_or_else(|cause| panic!("byte {at} ^ {flip}: the wording opens: {cause:?}"));
-        for id in &ids {
-            if let Err(ResolveError::Catalog { cause, .. }) = resolved(&context, id) {
-                panic!("byte {at} ^ {flip}: {id} resolves: {cause:?}");
+        let opening = read(&reads);
+        // A change the check accepts may rename a message: its ids are the changed catalog's,
+        // each in its record's place.
+        let renamed = keys_of(&changed, 0);
+        assert_eq!(renamed.len(), ids.len(), "byte {at} ^ {flip}: the messages");
+        for (((id, wanted), held), keys) in renamed.iter().zip(&model).zip(&ids).zip(&keys) {
+            let got = given(&context, id, keys);
+            if opening || read(&reads) {
+                assert!(
+                    got.is_ok() || wanted.is_err(),
+                    "byte {at} ^ {flip}: {held} as {id} resolves: {got:?}, the model {wanted:?}"
+                );
+            } else {
+                compared += 1;
+                assert_eq!(&got, wanted, "byte {at} ^ {flip}: {held} as {id}");
             }
         }
         // A change the check accepts may rename a schema: its names are the changed catalog's.
@@ -748,8 +834,8 @@ fn what_the_writer_accepts_the_reader_opens_and_resolves() {
         }
     }
     assert!(
-        accepted > 0 && refused > 0,
-        "{accepted} accepted, {refused} refused"
+        accepted > 0 && refused > 0 && compared > 0,
+        "{accepted} accepted, {refused} refused, {compared} compared"
     );
 }
 
@@ -942,6 +1028,25 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
 
 /// A message with an id and no arguments.
 struct Bare<'a>(&'a str);
+
+/// A message that gives each argument of `keys` as `1`.
+struct Arguments<'a> {
+    id: &'a str,
+    keys: &'a [String],
+}
+
+impl siros_i18n::Message for Arguments<'_> {
+    fn id(&self) -> &str {
+        self.id
+    }
+
+    fn arg(&self, key: &str) -> Option<&dyn siros_i18n::Arg> {
+        self.keys
+            .iter()
+            .any(|held| held == key)
+            .then_some(&1_u64 as &dyn siros_i18n::Arg)
+    }
+}
 
 impl siros_i18n::Message for Bare<'_> {
     fn id(&self) -> &str {

@@ -1046,17 +1046,27 @@ impl<'a> Catalog<'a> {
     }
 
     /// Checks what the messages' reader trusts (feature `write`): ids and held keys that ascend
-    /// strictly, each message of the shape a load gives it over `formatters`, and each held
-    /// text decoded.
+    /// strictly, ids of UTF-8, each message of the shape a load gives it over `formatters`, and
+    /// each held text decoded.
     ///
     /// # Errors
     ///
     /// [`CatalogError::Order`] for keys that do not ascend strictly, [`CatalogError::Undecoded`]
-    /// for a message of another shape, and as [`Catalog::head`], [`Catalog::body`] and
+    /// for an id that is no UTF-8 and a message of another shape, and as [`Catalog::head`], [`Catalog::body`] and
     /// [`Catalog::held`].
     #[cfg(feature = "write")]
     pub(crate) fn check(&self, formatters: &Formatters<'_>) -> Result<(), CatalogError> {
         self.messages.check(Table::Messages)?;
+        if self
+            .messages
+            .keys()
+            .any(|id| std::str::from_utf8(id).is_err())
+        {
+            return Err(CatalogError::Undecoded {
+                part: Part::Message,
+                rule: Undecoded::Text,
+            });
+        }
         self.held.check(Table::Held)?;
         let decoding = formatters.decoding(formatters.count());
         for &[_, _, value, head, body] in &self.messages.records {
