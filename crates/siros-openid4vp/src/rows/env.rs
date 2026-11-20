@@ -128,7 +128,7 @@ impl ClaimText {
 
 /// The value the schema `schema` of `schemas` reads from `literal`.
 fn value(schemas: Schemas<'_>, schema: &str, literal: &str) -> Result<Value, ValueError> {
-    let read = schemas.schema(schema)?.ok_or_else(|| ValueError::Kind {
+    let read = schemas.named(schema).ok_or_else(|| ValueError::Kind {
         schema: schema.to_owned(),
     })?;
     Ok(read.value(literal)??)

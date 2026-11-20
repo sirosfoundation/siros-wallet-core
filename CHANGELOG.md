@@ -188,8 +188,8 @@ All notable changes to this workspace. The format follows
   patterns, lets and checks, and each expression's nodes. The writer resolves every name a format
   or a schema reads to a number and writes each schema and table once. `Context::schemas` gives a
   `Schemas` handle that reads the schema asked for, `Schemas::from` (feature `schemas`) one over
-  a `siros_syntax::Schemas` its sources loaded, and `Schemas::named` a `Named` schema that reads
-  it where it reads a value. A context resolves alike from its modules and from its
+  a `siros_syntax::Schemas` its sources loaded, and `Schemas::named` a `Named` schema, whose
+  `value` and `field` read it where they read a value. A context resolves alike from its modules and from its
   catalog, and equal contexts compile to equal bytes. `CatalogError` names the rule a catalog
   breaks. The writer checks each part's shape, and the reader trusts it: `Context::verify`
   (feature `write`) checks every rule of the catalog format, among them a message's argument keys,

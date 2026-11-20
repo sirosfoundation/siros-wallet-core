@@ -154,7 +154,7 @@ enum TestValue {
 /// `text` as `schemas`' schema `schema` reads it.
 fn value(schemas: Schemas<'_>, schema: &'static str, text: &str) -> Result<Value, TestValue> {
     Ok(schemas
-        .schema(schema)?
+        .named(schema)
         .ok_or(TestValue::Schema { schema })?
         .value(text)??)
 }

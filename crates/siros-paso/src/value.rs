@@ -231,7 +231,7 @@ impl<'k> Kinds<'k> {
     ///
     /// The [`CatalogError`] of a schema its catalog holds malformed, or of a read that fails.
     pub fn minor_units(self, code: &str) -> Result<Option<u8>, CatalogError> {
-        let units = self.currency.kind()?.field(code, "units")?;
+        let units = self.currency.field(code, "units")?;
         Ok(units.ok().flatten().and_then(|units| units.parse().ok()))
     }
 }
@@ -340,11 +340,7 @@ pub fn formatted(
         _ => return Ok(Err(bad(Breach::NotString))),
     };
     let read = |schema: Named<'_>, parsed: fn(Value) -> Parsed, why: Breach| {
-        Ok(schema
-            .kind()?
-            .value(text)?
-            .map(parsed)
-            .map_err(|_| bad(why)))
+        Ok(schema.value(text)?.map(parsed).map_err(|_| bad(why)))
     };
     match kind {
         FormattedKind::Boolean => Ok(Err(bad(Breach::NotBoolean))),
@@ -357,7 +353,7 @@ pub fn formatted(
         FormattedKind::Time => read(kinds.time, Parsed::Time, Breach::NotTime),
         FormattedKind::DateTime => read(kinds.date_time, Parsed::DateTime, Breach::NotDateTime),
         FormattedKind::Currency => read(kinds.currency, Parsed::Currency, Breach::NotCurrency),
-        FormattedKind::CurrencyAmount => match kinds.amount.kind()?.value(text)? {
+        FormattedKind::CurrencyAmount => match kinds.amount.value(text)? {
             Ok(amount) => Ok(Ok(Parsed::Amount(amount))),
             Err(_) => Ok(Err(bad(amount_breach(text, kinds)?))),
         },

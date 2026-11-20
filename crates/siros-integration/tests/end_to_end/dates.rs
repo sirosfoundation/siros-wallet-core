@@ -193,8 +193,7 @@ fn an_mdocs_dates_show_formatted_in_the_wallet_and_in_the_matcher() {
         }
         let value = |schema, text| {
             own.schemas()
-                .schema(schema)
-                .expect("the catalog reads")
+                .named(schema)
                 .expect("the schema")
                 .value(text)
                 .expect("the tables read")

@@ -127,7 +127,8 @@ impl<'c> From<&'c siros_syntax::Schemas> for Schemas<'c> {
     }
 }
 
-/// A schema of a context's [`Schemas`], by its number: [`Named::kind`] reads it.
+/// A schema of a context's [`Schemas`], by its number. Each read reads the schema and the
+/// tables it reads where they lie.
 #[derive(Debug, Clone, Copy)]
 pub struct Named<'c> {
     schemas: Schemas<'c>,
@@ -140,17 +141,44 @@ impl<'c> Named<'c> {
     /// # Errors
     ///
     /// The [`CatalogError`] of a read of a catalog's schema or tables that fails.
-    pub fn kind(self) -> Result<Kind<'c>, CatalogError> {
+    fn kind(self) -> Result<Kind<'c>, CatalogError> {
         self.schemas
             .at(self.number)?
             .ok_or(undecoded(Undecoded::Number))
+    }
+
+    /// `text` as a value of the schema, or the [`Malformed`] at the first byte that leaves the
+    /// form.
+    ///
+    /// # Errors
+    ///
+    /// The [`CatalogError`] of a read of a catalog's schema or tables that fails.
+    #[inline(never)]
+    pub fn value(self, text: &str) -> Result<Result<Value, Malformed>, CatalogError> {
+        self.kind()?.value(text)
+    }
+
+    /// The text of the field `field` of `text` read as a value of the schema: `None` for a
+    /// field the schema lacks or the value does not have; the [`Malformed`] at the first byte
+    /// that leaves the form.
+    ///
+    /// # Errors
+    ///
+    /// As [`Named::value`].
+    #[inline(never)]
+    pub fn field(
+        self,
+        text: &str,
+        field: &str,
+    ) -> Result<Result<Option<String>, Malformed>, CatalogError> {
+        self.kind()?.field(text, field)
     }
 }
 
 /// A schema of a context's [`Schemas`]: its name, its bytes and the tables it reads, which a
 /// read walks where they lie.
 #[derive(Debug, Clone)]
-pub struct Kind<'c> {
+pub(crate) struct Kind<'c> {
     name: Cow<'c, str>,
     bytes: Cow<'c, [u8]>,
     tables: Cow<'c, Tables>,
@@ -189,19 +217,13 @@ impl<'c> Kind<'c> {
         Schema::new(&self.name, &self.bytes, &self.tables).map_err(undecoded)
     }
 
-    /// Its name.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
     /// `text` as a value of the schema, or the [`Malformed`] at the first byte that leaves the
     /// form.
     ///
     /// # Errors
     ///
     /// [`CatalogError::Undecoded`] for a schema or a table that breaks a rule of its encoding.
-    pub fn value(&self, text: &str) -> Result<Result<Value, Malformed>, CatalogError> {
+    fn value(&self, text: &str) -> Result<Result<Value, Malformed>, CatalogError> {
         self.schema()?.try_value(text).map_err(undecoded)
     }
 
@@ -212,7 +234,7 @@ impl<'c> Kind<'c> {
     /// # Errors
     ///
     /// As [`Kind::value`].
-    pub fn field(
+    fn field(
         &self,
         text: &str,
         field: &str,
@@ -280,15 +302,6 @@ impl<'c> Schemas<'c> {
             #[cfg(not(feature = "write"))]
             Held::None => None,
         }
-    }
-
-    /// The schema `name`; `None` for a name no schema has.
-    ///
-    /// # Errors
-    ///
-    /// The [`CatalogError`] of a read of a catalog's schema or tables that fails.
-    pub fn schema(&self, name: &str) -> Result<Option<Kind<'c>>, CatalogError> {
-        self.named(name).map(Named::kind).transpose()
     }
 
     /// The schema `name`, unread; `None` for a name no schema has.

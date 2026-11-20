@@ -706,7 +706,7 @@ fn what_the_writer_accepts_the_reader_opens_and_resolves() {
     sources.push(READ);
     let base = base_of("en", &["en", "de-CH"], Bidi::Default, &sources);
     let wording = base.context().compile(&[]).expect("the wording compiles");
-    let (ids, schemas) = (keys_of(&wording, 0), keys_of(&wording, 5));
+    let ids = keys_of(&wording, 0);
     // The records end where the data starts: after the last table's records.
     let records = usize::try_from(u32_at(&wording, 20 + 8 * 6)).expect("a usize")
         + 4 * RECORD_WORDS[6] * usize::try_from(u32_at(&wording, 24 + 8 * 6)).expect("a usize");
@@ -742,11 +742,10 @@ fn what_the_writer_accepts_the_reader_opens_and_resolves() {
                 panic!("byte {at} ^ {flip}: {id} resolves: {cause:?}");
             }
         }
-        for name in &schemas {
+        // A change the check accepts may rename a schema: its names are the changed catalog's.
+        for name in &keys_of(&changed, 5) {
             let schema = context.schemas().named(name).expect("a schema of the name");
-            let read = schema
-                .kind()
-                .and_then(|kind| kind.value("2026-01-02").map(drop));
+            let read = schema.value("2026-01-02").map(drop);
             assert_eq!(read, Ok(()), "byte {at} ^ {flip}: {name} reads a value");
         }
     }
