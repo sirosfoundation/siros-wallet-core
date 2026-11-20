@@ -7052,7 +7052,7 @@ siros-integration     the HAIP and WE BUILD builds end to end
 xtask                 the repository's build gates
 siros-zkp-req         the colleague's: the zkp_req protocol
 └── siros-zkp-catalogues   the colleague's: the nym_auth rulebook
-wmp-core, engine-ports, engine-core, engine-adapter-sdk, engine-adapter-server,
+wmp-core, wmp-mls, engine-ports, engine-core, engine-adapter-sdk, engine-adapter-server,
 engine-adapter-wasm, engine-conformance     the colleague's: the WMP engine
 proving/              the colleague's: the proof backends and the browser presenter
 ```
@@ -7094,6 +7094,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | siros-zkp-req | `vp-token` | siros-openid4vp (`resolve`, `cbor`), siros-mdoc (no feature) |
 | siros-zkp-catalogues | `credential`, `request`, `test-fixtures` | siros-openid4vp (`resolve`, `cbor`, `dc-api`, `uri`), siros-zkp-req, siros-mdoc, siros-trust |
 | wmp-core, engine-ports | their own | none |
+| wmp-mls | its own | wmp-core |
 | engine-core | its own | engine-ports, wmp-core; from milestone 9, siros-openid4vp and the plug-ins its builds register: siros-x509, siros-did, siros-attestation, siros-federation, siros-sdjwt, siros-mdoc |
 | engine-adapter-sdk, engine-adapter-server, engine-adapter-wasm, engine-conformance | their own | the engine crates |
 | `proving/`: siros-zkp-backend-longfellow, siros-zkp-backend-vega, siros-zkp-req-wasm, e2e | their own | siros-openid4vp, siros-zkp-req, siros-zkp-catalogues, siros-trust |
@@ -7588,9 +7589,9 @@ takes the union of both lists:
 - the disallowed methods: the repository's, with wallet-rs's `Vec::split_off`,
   `String::split_off`, `slice::split_at` and `str::split_at`.
 
-wmp-core and engine-conformance keep their ordered maps under `#[expect(clippy::disallowed_types,
-reason = …)]` at each use. They stay outside `matcher.wasm`, the case clippy.toml's own comment
-names.
+wmp-core, wmp-mls and engine-conformance keep their ordered maps under
+`#[expect(clippy::disallowed_types, reason = …)]` at each use. They stay outside `matcher.wasm`, the
+case clippy.toml's own comment names.
 
 **The panic sites.** `scripts/check_panic_sites.py`, run read-only over `a307cca`'s tree, finds 7
 sites and 2 target roots without the lints. Counting `test-util` among `TEST_FEATURES` leaves both

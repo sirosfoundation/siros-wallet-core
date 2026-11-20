@@ -31,6 +31,7 @@ members = [
     "crates/siros-zkp-catalogues",
     # The WMP engine core.
     "crates/wmp-core",
+    "crates/wmp-mls",
     "crates/engine-ports",
     "crates/engine-core",
     "crates/engine-adapter-sdk",
