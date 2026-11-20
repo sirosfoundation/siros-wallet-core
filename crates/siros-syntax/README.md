@@ -34,8 +34,9 @@ data structure. [`Schema::new`], [`Rules::new`] and [`Conditions::new`] split th
 their parts, and a read walks the part it needs. An expression is a node table: its nodes in 5
 bytes each, a tag and two little-endian words, so the evaluator reaches an operand by its place.
 A pattern is its leaves, read one at a time. A schema's and rules' expressions name tables by
-number, and a schema's and rules' bytes list the numbers they read ([`Schema::tables`],
-[`Rules::tables`]): a reader holds those tables in [`Tables`], each an [`Index`], which finds an
+number, and a schema's and rules' bytes list the numbers they read as little-endian `u16`s
+([`Schema::tables`], [`Rules::tables`]), and their field names as one text, each name followed
+by a space: a reader holds those tables in [`Tables`], each an [`Index`], which finds an
 entry by bisection or by its counted key, and its texts. Conditions hold their tables.
 
 The writer (feature `write`) encodes what a source defines and checks every shape rule of each

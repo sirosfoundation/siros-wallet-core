@@ -186,7 +186,11 @@ All notable changes to this workspace. The format follows
   Each part is read into one buffer and walked where its bytes lie: a message's declared calls,
   variables read and variants, a held text's spans, a format's options and rules, a schema's
   patterns, lets and checks, and each expression's nodes. The writer resolves every name a format
-  or a schema reads to a number and writes each schema and table once. `Context::schemas` gives a
+  or a schema reads to a number and writes each schema and table once. It stores what a reader
+  would derive from the catalog alone: a format's body begins with its bind (its schema's number,
+  the numbers of the other schemas it reads, its rules), schema and table numbers are
+  little-endian `u16`s, a table's number is its record's place, and a part's names and a
+  message's argument keys are one text, each name followed by a space. `Context::schemas` gives a
   `Schemas` handle that reads the schema asked for, `Schemas::from` (feature `schemas`) one over
   a `siros_syntax::Schemas` its sources loaded, and `Schemas::named` a `Named` schema, whose
   `value` and `field` read it where they read a value. A context resolves alike from its modules and from its

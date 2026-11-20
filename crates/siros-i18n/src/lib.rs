@@ -104,8 +104,14 @@
 //! a tag), the bidi strategy (`0` the default, `1` none) and each formatter's state (a list, each
 //! the sections it read and its state's bytes). A schema is its compiled form
 //! (`siros_syntax::Schema::encode`), which names its tables by number. The fields a format needs
-//! are a list of names; its body names its schema, the further schemas it reads, the schema each
-//! option reads and each table its rules read by number. A message's value is its head, whether
+//! are a list of names. A format's body begins with its bind, which the writer computes: its
+//! schema's number, the numbers of the other schemas it reads (a byte string of little-endian
+//! `u16`s, each once, ascending) and its rules' bytes; then the numbers of the further schemas whose
+//! values it writes, its direction, its options, each naming the schema that reads it by number,
+//! its field options, which fields of its schema it reads (a byte each), the frame slot of each
+//! argument of its message (little-endian `u16`s) and its message. A schema and rules list the
+//! tables they read as little-endian `u16`s, and their field names as one text, each name
+//! followed by a space. A message's value is its head, whether
 //! texts of it are held and the keys of the arguments it names, then its body, the compiled
 //! message. A held text's key is the message's id, then per argument key a tag: `0` for an
 //! argument the message lacks, `1` before its text, `2` before the schema and the text of a value

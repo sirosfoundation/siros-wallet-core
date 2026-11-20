@@ -4400,8 +4400,10 @@ siros-credman's README (`## Format`) states the layout and the reader's rules in
 
 - **Catalogs.** A catalog is a context compiled to bytes (siros-i18n's crate documentation,
   "Catalogs"), read in place: gettext `.mo`'s sorted tables of fixed-size records searched by
-  bisection where they lie, `resources.arsc`'s formats by number, and ICU4X zerovec's reads of the
-  bytes a lookup needs. `Context::compile(&[&dyn Message])` (feature `write`) writes a context its
+  bisection where they lie, `resources.arsc`'s formats, schemas and tables by number, each number
+  its record's place, and ICU4X zerovec's reads of the bytes a lookup needs. The writer stores
+  what a reader would derive from the catalog alone: a format's body begins with its bind, the
+  numbers of the schemas it reads and its rules, and names and argument keys are one text each. `Context::compile(&[&dyn Message])` (feature `write`) writes a context its
   modules loaded as a catalog: its locale, bidi strategy, each formatter's state (`Load::state`),
   schemas (`Schemas::encode`), formats and messages. It holds the text of every message that
   names no argument, and of each given message its modules word, under the message's id and
