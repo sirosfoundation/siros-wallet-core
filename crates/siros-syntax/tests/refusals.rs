@@ -255,6 +255,11 @@ impl Encoded {
     }
 }
 
+/// The index of the keys `a` and `b`, whose texts end at 1 and 3.
+fn keyed_index() -> Vec<u8> {
+    index(2, 0, 2, &ends(&[1, 1, 2, 3], b"ab"))
+}
+
 /// An index of `count` entries of the kind `kind` and the width `width`, then `rest`.
 fn index(count: u32, kind: u8, width: u8, rest: &[u8]) -> Vec<u8> {
     let mut out = count.to_le_bytes().to_vec();
@@ -558,6 +563,26 @@ fn each_shape_refuses_its_encoding() {
         (Some(Value), Some(Value)),
         "a slot past the known fields"
     );
+    let held = keyed_index();
+    let unordered = bytes(|out| {
+        out.usize(2);
+        for number in [1, 0] {
+            out.u16(number);
+            out.bytes(&held);
+            out.str("xyy");
+        }
+        out.usize(1);
+        out.bytes(&bytes(|out| {
+            out.usize(1);
+            out.str("one");
+            out.raw(&expr(&[field(0)]));
+        }));
+    });
+    assert_eq!(
+        (Conditions::check(&unordered).err(), first(&unordered)),
+        (Some(Order), None),
+        "table numbers that do not ascend"
+    );
 
     // Indexes: keys `a` and `b` with the texts `x` and `yy`, and counted keys from 5.
     let keyed = |ends_of: &[u16], keys: &[u8]| index(2, 0, 2, &ends(ends_of, keys));
@@ -634,7 +659,7 @@ fn each_shape_refuses_its_encoding() {
                 2,
                 &[&5_i64.to_le_bytes()[..], &ends(&[1, 3], b"!")].concat(),
             ),
-            Some((By::Reader, Trailing)),
+            Some((By::Writer, Trailing)),
         ),
     ];
     for (shape, encoded, want) in indexes {

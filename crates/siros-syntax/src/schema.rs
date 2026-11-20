@@ -267,7 +267,7 @@ impl<'s> Schema<'s> {
     /// # Errors
     ///
     /// The [`Undecoded`] rule the bytes break: a part that ends past them or a field's name
-    /// that is no UTF-8. A read refuses the rest of what it reads.
+    /// that is no UTF-8. A read refuses a part that ends past its bytes; the writer checks their shape.
     pub fn new(name: &'s str, bytes: &'s [u8], tables: &'s Tables) -> Result<Self, Undecoded> {
         let mut input = Reader::new(bytes);
         let _tables: &[u8] = input.bytes()?;
@@ -280,7 +280,6 @@ impl<'s> Schema<'s> {
             checks: input.bytes()?,
             tables,
         };
-        input.finish()?;
         Ok(schema)
     }
 
@@ -399,7 +398,6 @@ impl<'s> Schema<'s> {
                 }
             }
         }
-        patterns.finish()?;
         let Some((stopped, pattern)) = furthest else {
             return Ok(Err(refused(0)));
         };
@@ -443,7 +441,6 @@ impl<'s> Schema<'s> {
                 Err(stopped) => return Ok(Some(stopped)),
             }
         }
-        leaves.finish()?;
         Ok((at != text.len()).then_some(at))
     }
 
@@ -460,7 +457,6 @@ impl<'s> Schema<'s> {
             let value = Expr::read(&mut lets)?.eval(fields, self.tables)?;
             fields.set(slot, value, 0)?;
         }
-        lets.finish()?;
         let mut failed: Option<usize> = None;
         let mut checks = Reader::new(self.checks);
         for _ in 0..checks.count()? {
@@ -481,7 +477,6 @@ impl<'s> Schema<'s> {
                 failed = Some(failed.map_or(at, |first| first.min(at)));
             }
         }
-        checks.finish()?;
         Ok(failed)
     }
 }
@@ -537,7 +532,7 @@ impl<'r> Rules<'r> {
     /// # Errors
     ///
     /// The [`Undecoded`] rule the bytes break: a part that ends past them or a slot's name that
-    /// is no UTF-8. A computation refuses the rest of what it reads.
+    /// is no UTF-8. A computation refuses a part that ends past its bytes; the writer checks their shape.
     pub fn new(bytes: &'r [u8]) -> Result<Self, Undecoded> {
         let mut input = Reader::new(bytes);
         let _tables: &[u8] = input.bytes()?;
@@ -555,7 +550,6 @@ impl<'r> Rules<'r> {
             after: input.bytes()?,
             checks: input.bytes()?,
         };
-        input.finish()?;
         Ok(rules)
     }
 
@@ -628,7 +622,7 @@ impl<'r> Rules<'r> {
                 None => fields.push_held(value),
             }
         }
-        input.finish()
+        Ok(())
     }
 
     /// The first of the checks `bytes` holds that `judged` takes and that refuses `fields`.
@@ -653,7 +647,6 @@ impl<'r> Rules<'r> {
                 }));
             }
         }
-        input.finish()?;
         Ok(Ok(()))
     }
 
@@ -698,8 +691,8 @@ impl<'c> Conditions<'c> {
     ///
     /// # Errors
     ///
-    /// The [`Undecoded`] rule the bytes break, the tables' among them. A read refuses the rest
-    /// of what it reads.
+    /// The [`Undecoded`] rule the bytes break, the tables' among them. A read refuses a part
+    /// that ends past its bytes; the writer checks their shape.
     pub fn new(bytes: &'c [u8]) -> Result<Self, Undecoded> {
         let mut input = Reader::new(bytes);
         let conditions = Self {
@@ -707,7 +700,6 @@ impl<'c> Conditions<'c> {
             known: input.usize()?,
             cases: input.bytes()?,
         };
-        input.finish()?;
         Ok(conditions)
     }
 
@@ -729,7 +721,6 @@ impl<'c> Conditions<'c> {
             names.push(input.str()?);
             let _: Expr<'_> = Expr::read(&mut input)?;
         }
-        input.finish()?;
         Ok(names)
     }
 
@@ -746,7 +737,6 @@ impl<'c> Conditions<'c> {
                 return Ok(Some(name));
             }
         }
-        input.finish()?;
         Ok(None)
     }
 }

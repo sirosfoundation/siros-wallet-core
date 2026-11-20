@@ -48,9 +48,9 @@ impl Index {
     /// # Errors
     ///
     /// [`Undecoded::End`] for bytes that end inside it, [`Undecoded::Tag`] for an unknown kind,
-    /// [`Undecoded::Trailing`] for bytes after a counted index's ends, and [`Undecoded::Value`]
-    /// for no entry, a width other than 2 and 4, and counted keys past an `i64`. The writer
-    /// checks its keys and ends (`Index::check`, feature `write`).
+    /// and [`Undecoded::Value`] for no entry, a width other than 2 and 4, and counted keys past
+    /// an `i64`. The writer checks its keys, its ends and what follows them (`Index::check`,
+    /// feature `write`).
     #[inline(never)]
     pub fn decode(bytes: Box<[u8]>) -> Result<Self, Undecoded> {
         let (&count, rest) = bytes.split_first_chunk::<4>().ok_or(Undecoded::End)?;
@@ -83,10 +83,8 @@ impl Index {
                     return Err(Undecoded::Value);
                 }
                 let end = words.checked_add(COUNTED).ok_or(Undecoded::Value)?;
-                match bytes.len().cmp(&end) {
-                    std::cmp::Ordering::Less => return Err(Undecoded::End),
-                    std::cmp::Ordering::Greater => return Err(Undecoded::Trailing),
-                    std::cmp::Ordering::Equal => {}
+                if end > bytes.len() {
+                    return Err(Undecoded::End);
                 }
                 Keys::Counted { first }
             }
@@ -111,7 +109,8 @@ impl Index {
     /// # Errors
     ///
     /// [`Undecoded::Text`] for keys that are no UTF-8, [`Undecoded::Order`] for keys that do not
-    /// ascend strictly, and [`Undecoded::Value`] for ends that do not ascend strictly from above
+    /// ascend strictly, [`Undecoded::Trailing`] for bytes after a counted index's ends, and
+    /// [`Undecoded::Value`] for ends that do not ascend strictly from above
     /// 0 or do not end at the keys' end, and a key that holds a space or a line break or ends
     /// inside a character.
     #[cfg(feature = "write")]
@@ -133,7 +132,12 @@ impl Index {
     #[cfg(feature = "write")]
     fn checked_in<const W: usize>(&self) -> Result<u32, Undecoded> {
         let (records, keys) = match self.keys {
-            Keys::Counted { .. } => (self.bytes.get(COUNTED..), None),
+            Keys::Counted { .. } => {
+                if self.bytes.len() != COUNTED + self.count * W {
+                    return Err(Undecoded::Trailing);
+                }
+                (self.bytes.get(COUNTED..), None)
+            }
             Keys::Keyed { keys } => (self.bytes.get(KEYED..keys), self.bytes.get(keys..)),
         };
         let mut ends = records
@@ -485,17 +489,14 @@ impl Tables {
         Some(at)
     }
 
-    /// Adds the table `number` of `index` and `texts` after the others; the writer checks that
-    /// each entry's text is a whole line (`Tables::check`, feature `write`).
+    /// Adds the table `number` of `index` and `texts` after the others, whose numbers are below
+    /// `number`; the writer checks the numbers' order and that each entry's text is a whole line
+    /// (`Tables::check`, feature `write`).
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Order`] for a number not past the last, and [`Undecoded::Value`] for texts
-    /// of another length than the index gives.
+    /// [`Undecoded::Value`] for texts of another length than the index gives.
     pub fn hold(&mut self, number: u16, index: Index, texts: Box<str>) -> Result<(), Undecoded> {
-        if self.0.last().is_some_and(|last| last.number >= number) {
-            return Err(Undecoded::Order);
-        }
         self.0
             .push(Table::new(number, index, texts).ok_or(Undecoded::Value)?);
         Ok(())
@@ -532,15 +533,22 @@ impl Tables {
         self.get(table)?.text(entry)
     }
 
-    /// Checks what a reader of the tables trusts (feature `write`): each table's index's keys
-    /// and ends ([`Index::check`]), and each entry's text a whole line.
+    /// Checks what a reader of the tables trusts (feature `write`): numbers that ascend
+    /// strictly, each table's index's keys and ends ([`Index::check`]), and each entry's text a
+    /// whole line.
     ///
     /// # Errors
     ///
-    /// As [`Index::check`], and [`Undecoded::Value`] for a text that ends inside a character or
-    /// holds a line break.
+    /// [`Undecoded::Order`] for numbers that do not ascend strictly, as [`Index::check`], and
+    /// [`Undecoded::Value`] for a text that ends inside a character or holds a line break.
     #[cfg(feature = "write")]
     pub fn check(&self) -> Result<(), Undecoded> {
+        if self.0.windows(2).any(|pair| match pair {
+            [before, after] => before.number >= after.number,
+            _ => false,
+        }) {
+            return Err(Undecoded::Order);
+        }
         for table in &self.0 {
             table.index.check()?;
             if !table.lined() {

@@ -200,6 +200,7 @@ impl<'b> Expr<'b> {
     /// [`Undecoded::End`] past its nodes or for a literal past its literals,
     /// [`Undecoded::Tag`] for an unknown node or operator, [`Undecoded::Text`] for a text that
     /// is no UTF-8, and [`Undecoded::Order`] for an operand at or after the node.
+    #[inline(never)]
     pub(crate) fn node(&self, at: usize) -> Result<Node<'b>, Undecoded> {
         let &[tag, a0, a1, b0, b1] = self.nodes.get(at).ok_or(Undecoded::End)?;
         let (a, b) = (u16::from_le_bytes([a0, a1]), u16::from_le_bytes([b0, b1]));
