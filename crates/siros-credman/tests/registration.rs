@@ -362,7 +362,8 @@ fn sources_that_do_not_load_and_catalogs_that_do_not_open_are_refused() {
 /// literal.
 const READ: &str = "@locale en\n---\n[gate]\nread = .local $a = {1 :number} .local $b = {2 \
      :number minimumFractionDigits=$a} .local $c = {3 :number minimumFractionDigits=$b} {{{$c}}}\n\
-     date = {|2026-01-02| :date}\ndatetime = {|2026-01-02T10:15:30Z| :datetime}\n";
+     date = {|2026-01-02| :date}\ndatetime = {|2026-01-02T10:15:30Z| :datetime}\n\
+     chained = .local $a = {$x :string} .local $b = {$a :string} {{{$b}}}\n";
 
 /// What a fixture reads of a context: the catalog rule its reads break, if any.
 type Check = dyn Fn(&Context<'_>) -> Option<CatalogError>;
@@ -591,18 +592,21 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
         b"\x04year",
         b"\x04yeaz",
     );
-    let body = |from: &[u8], to: &[u8]| {
+    let body_of_message = |id: &[u8], from: &[u8], to: &[u8]| {
         let mut read = wording.clone();
         put_u32(&mut read, 32, 0);
-        let record = record_keyed(&wording, 0, b"gate.read");
+        let record = record_keyed(&wording, 0, id);
         let start = usize::try_from(u32_at(&wording, record + 8)).expect("a usize");
         let length = u32_at(&wording, record + 12) + u32_at(&wording, record + 16);
         let end = start + usize::try_from(length).expect("a usize");
         replaced(&mut read, start..end, from, to);
         read
     };
+    let body = |from: &[u8], to: &[u8]| body_of_message(b"gate.read", from, to);
     let unread = body(b"\x02\x01a\x01b", b"\x02\x01c\x01b");
     let unordered = body(b"\x02\x01a\x01b", b"\x02\x01b\x01a");
+    // `$b`'s operand, the call declared at 0, made its own place.
+    let cycle = body_of_message(b"gate.chained", b"\x01b\x03\x00", b"\x01b\x03\x01");
     // Each resolution reads its message's body: the held table counts no text.
     let resolving = |wording: &[u8], check: &Check| {
         let mut bodies = wording.to_vec();
@@ -620,7 +624,8 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
     let undecoded = |part, rule| CatalogError::Undecoded { part, rule };
     let literal_date = resolved_of("gate.date");
     let literal_datetime = resolved_of("gate.datetime");
-    let rows: [(&[u8], &Check, CatalogError, &str); 3] = [
+    let chained = resolved_of("gate.chained");
+    let rows: [(&[u8], &Check, CatalogError, &str); 4] = [
         (
             &schema_past,
             &literal_date,
@@ -638,6 +643,12 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
             &literal_date,
             undecoded(Part::Table, Undecoded::Number),
             "a table number the catalog lacks",
+        ),
+        (
+            &cycle,
+            &chained,
+            undecoded(Part::Message, Undecoded::Order),
+            "a declaration's operand at or after its own place",
         ),
     ];
     for (broken, check, want, rule) in rows {

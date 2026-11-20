@@ -9,7 +9,7 @@ use siros_i18n::{CatalogError, Context, Functions, Part, Undecoded};
 const MODULE: &str = "@locale en\n---\n\
     keys = {$alpha} {$bravo}\n\
     twice = .local $d = {1 :string} .local $e = {2 :string} {{{$d}{$e}{$x}}}\n\
-    order = .local $f = {1 :string} .local $g = {2 :string} {{{$f}{$g}{$x}}}\n\
+    order = .local $f = {1 :string} .local $g = {$f :string} {{{$f}{$g}{$x}}}\n\
     option = .local $h = {1 :string p=1 q=2} {{{$h}{$x}}}\n\
     read = .local $i = {1 :string} .local $j = {2 :string o=$i} .local $k = {3 :string o=$j} \
     {{{$k}{$x}}}\n\
@@ -67,10 +67,10 @@ fn each_message_shape_rule_refuses_its_fixture() {
             "a variable declared twice",
         ),
         (
-            b"\x01f\x01\x011",
-            b"\x01f\x03\x01g",
+            b"\x01g\x03\x00",
+            b"\x01g\x03\x01",
             message(Undecoded::Order),
-            "an operand that names a call declared after its own",
+            "an operand that names its own call or one declared after it",
         ),
         (
             b"\x01q\x00\x012",

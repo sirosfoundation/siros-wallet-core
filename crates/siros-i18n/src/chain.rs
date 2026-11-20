@@ -40,20 +40,24 @@ pub(crate) enum Operand<'m> {
     Literal(&'m str),
     /// The argument of this key, which an `.input` declaration's call applies to.
     Argument(&'m str),
-    /// A variable: the value of the call declared under this name, else the argument of this
-    /// key.
-    Variable(&'m str),
+    /// The value of the declared call at this place among the declarations, which comes before
+    /// the declaration whose operand it is.
+    Declared(usize),
 }
 
 impl<'m> Operand<'m> {
-    /// Writes a tag, `0` none, `1` literal, `2` argument, `3` variable, then its text.
+    /// Writes a tag, `0` none, `1` literal, `2` argument, `3` declared call, then its text or
+    /// the call's place.
     #[cfg(feature = "load")]
     pub(crate) fn encode(self, out: &mut Writer) {
         let (tag, text) = match self {
             Self::None => return out.byte(0),
             Self::Literal(text) => (1, text),
             Self::Argument(key) => (2, key),
-            Self::Variable(name) => (3, name),
+            Self::Declared(place) => {
+                out.byte(3);
+                return out.usize(place);
+            }
         };
         out.byte(tag);
         out.str(text);
@@ -65,7 +69,7 @@ impl<'m> Operand<'m> {
             0 => Self::None,
             1 => Self::Literal(input.str()?),
             2 => Self::Argument(input.str()?),
-            3 => Self::Variable(input.str()?),
+            3 => Self::Declared(input.usize()?),
             tag => return Err(Undecoded::Tag { tag }),
         })
     }
@@ -114,8 +118,8 @@ impl<'m> Site<'m> {
 const STRING_CALL: Call<'static> = Call::bare(Function::String, STRING);
 
 /// A message's declared calls, each under its variable, in declaration order, read where their
-/// bytes lie. The writer checks that a call's operand names no call declared after it, and that
-/// a variable is declared once.
+/// bytes lie. A call's operand names a declared call by its place, which the reader checks is
+/// before its own, so every chain ends; the writer checks that a variable is declared once.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Declared<'m> {
     count: usize,
@@ -157,28 +161,39 @@ impl<'m> Declared<'m> {
         (0..self.count).map(move |_| Ok((input.str()?, Link::read(&mut input, &self.decoding)?)))
     }
 
-    /// The call declared under `name`.
+    /// The place and the call of the declaration under `name`.
     ///
     /// # Errors
     ///
     /// The [`Undecoded`] rule the bytes break.
-    pub(crate) fn call(self, name: &str) -> Result<Option<Link<'m>>, Undecoded> {
-        for declared in self.each() {
+    pub(crate) fn call(self, name: &str) -> Result<Option<(usize, Link<'m>)>, Undecoded> {
+        for (place, declared) in self.each().enumerate() {
             let (variable, link) = declared?;
             if variable == name {
-                return Ok(Some(link));
+                return Ok(Some((place, link)));
             }
         }
         Ok(None)
     }
 
-    /// The chain of `link`: its call, and the calls of its operand's value through the
-    /// declarations.
+    /// The call of the declaration at `place`.
     ///
     /// # Errors
     ///
-    /// As [`Declared::call`].
-    pub(crate) fn chain(self, link: Link<'m>) -> Result<Chain<'m>, Undecoded> {
+    /// [`Undecoded::Number`] past the declarations, and the rule the bytes break.
+    fn at(self, place: usize) -> Result<Link<'m>, Undecoded> {
+        let declared = self.each().nth(place).ok_or(Undecoded::Number)?;
+        Ok(declared?.1)
+    }
+
+    /// The chain of `link`: its call, and the calls of its operand's value through the
+    /// declarations, each before the one it gives its value to and the first before `below`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Order`] for an operand that names a declaration at or after `below` or its
+    /// own, and as [`Declared::call`].
+    fn chain(self, link: Link<'m>, mut below: usize) -> Result<Chain<'m>, Undecoded> {
         let mut inner = Vec::new();
         let mut operand = link.operand;
         let root = loop {
@@ -186,13 +201,13 @@ impl<'m> Declared<'m> {
                 Operand::None => break Root::None,
                 Operand::Literal(text) => break Root::Literal(text),
                 Operand::Argument(key) => break Root::Argument(key),
-                Operand::Variable(name) => match self.call(name)? {
-                    Some(declared) => {
-                        inner.push(declared.call);
-                        operand = declared.operand;
-                    }
-                    None => break Root::Argument(name),
-                },
+                Operand::Declared(place) if place < below => {
+                    let declared = self.at(place)?;
+                    inner.push(declared.call);
+                    operand = declared.operand;
+                    below = place;
+                }
+                Operand::Declared(_) => return Err(Undecoded::Order),
             }
         };
         Ok(Chain {
@@ -203,16 +218,44 @@ impl<'m> Declared<'m> {
         })
     }
 
+    /// The count of the declarations.
+    #[cfg(feature = "write")]
+    pub(crate) const fn len(self) -> usize {
+        self.count
+    }
+
+    /// The chain of the call declared at `place`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Declared::chain`].
+    #[cfg(feature = "write")]
+    pub(crate) fn chain_at(self, place: usize) -> Result<Chain<'m>, Undecoded> {
+        self.chain(self.at(place)?, place)
+    }
+
+    /// The chain of the call declared under `name`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Declared::chain`].
+    pub(crate) fn declaration(self, name: &str) -> Result<Option<Chain<'m>>, Undecoded> {
+        match self.call(name)? {
+            Some((place, link)) => self.chain(link, place).map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// The chain of the variable `name`: its declared call's, else the argument's, whose call
     /// the wording leaves unwritten: `:string` at the load, the argument type's default
     /// formatter at resolution.
     ///
     /// # Errors
     ///
-    /// As [`Declared::call`].
+    /// As [`Declared::chain`].
     pub(crate) fn variable(self, name: &'m str) -> Result<Chain<'m>, Undecoded> {
-        match self.call(name)? {
-            Some(link) => self.chain(link),
+        match self.declaration(name)? {
+            Some(chain) => Ok(chain),
             None => Ok(Chain {
                 root: Root::Argument(name),
                 inner: Vec::new(),
@@ -226,10 +269,10 @@ impl<'m> Declared<'m> {
     ///
     /// # Errors
     ///
-    /// As [`Declared::call`].
+    /// As [`Declared::chain`].
     pub(crate) fn site(self, site: Site<'m>) -> Result<Chain<'m>, Undecoded> {
         match site {
-            Site::Call(link) => self.chain(link),
+            Site::Call(link) => self.chain(link, self.count),
             Site::Variable(name) => self.variable(name),
             Site::Literal(text) => Ok(Chain {
                 root: Root::Literal(text),

@@ -191,6 +191,7 @@ struct Compiler<'c, 'a> {
     #[cfg(feature = "write")]
     applied: Vec<usize>,
     bound: FxHashMap<&'a str, Bound<'a>>,
+    places: FxHashMap<&'a str, usize>,
     declared: Writer,
     calls: usize,
     reading: FxHashSet<&'a str>,
@@ -257,6 +258,7 @@ fn compiled<'a>(
         #[cfg(feature = "write")]
         applied: Vec::new(),
         bound: FxHashMap::with_capacity_and_hasher(declarations.len(), FxBuildHasher),
+        places: FxHashMap::with_capacity_and_hasher(declarations.len(), FxBuildHasher),
         declared: Writer::new(),
         calls: 0,
         reading: FxHashSet::default(),
@@ -322,11 +324,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
         }
     }
 
-    /// Declares the call `call`, encoded, on `operand` under `name`.
-    fn push(&mut self, name: &str, operand: Operand<'_>, call: &[u8]) {
+    /// Declares the call `call`, encoded, on `operand` under `name`, at the next place.
+    fn push(&mut self, name: &'a str, operand: Operand<'_>, call: &[u8]) {
         self.declared.str(name);
         operand.encode(&mut self.declared);
         self.declared.raw(call);
+        self.places.extend([(name, self.calls)]);
         self.calls += 1;
     }
 
@@ -405,7 +408,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
             ast::Expression::Function(_) => Operand::None,
             ast::Expression::Operand { operand, .. } => match self.bound(operand) {
                 Bound::Literal(text) => Operand::Literal(text),
-                Bound::Variable(name) => Operand::Variable(name),
+                Bound::Variable(name) => match self.places.get(name) {
+                    Some(&place) => Operand::Declared(place),
+                    None => Operand::Argument(name),
+                },
             },
         }
     }
@@ -527,10 +533,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
             Some(Bound::Literal(_)) => return Ok(None),
             Some(Bound::Variable(bound)) => *bound,
         };
-        let declared = self.declared();
-        Ok(match declared.call(bound)? {
+        Ok(match self.declared().declaration(bound)? {
             None => Some(bound.to_owned()),
-            Some(link) => match declared.chain(link)?.root {
+            Some(chain) => match chain.root {
                 Root::Argument(key) => Some(key.to_owned()),
                 Root::None | Root::Literal(_) => None,
             },
@@ -544,10 +549,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
             (ast::Operand::Literal(_), Bound::Literal(text)) => Value::Literal(text),
             (_, Bound::Literal(text)) => Value::Bound(text),
             (_, Bound::Variable(name)) => {
-                let declared = self.declared();
-                let called = match declared.call(name).map_err(broken)? {
-                    Some(link) => {
-                        let chain = declared.chain(link).map_err(broken)?;
+                let called = match self.declared().declaration(name).map_err(broken)? {
+                    Some(chain) => {
                         crate::format::check(&chain, self.formatters, self.frame)
                             .map_err(|refusal| fault(&chain.outer, refusal))?;
                         true
@@ -608,12 +611,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let Some(Bound::Variable(variable)) = self.bound.get(name).copied() else {
             return Err(missing());
         };
-        let declared = self.declared();
-        let link = declared
-            .call(variable)
+        let chain = self
+            .declared()
+            .declaration(variable)
             .map_err(broken)?
             .ok_or_else(missing)?;
-        let chain = declared.chain(link).map_err(broken)?;
         let selecting = crate::format::selecting(&chain, self.formatters, self.frame)
             .map_err(|refusal| fault(&chain.outer, refusal))?;
         Ok((variable, selecting))
@@ -1119,27 +1121,31 @@ impl<'m> Message<'m> {
         let value = |holds: bool| if holds { Ok(()) } else { Err(Undecoded::Value) };
         value(crate::seen::repeated(arguments.iter().copied()).is_none())?;
         let declared = self.declared;
-        let mut names: Vec<&str> = Vec::new();
-        for entry in declared.each() {
+        let mut places: FxHashMap<&str, usize> = FxHashMap::default();
+        for (place, entry) in declared.each().enumerate() {
             let (name, link) = entry?;
-            value(!names.contains(&name))?;
-            if let Operand::Variable(operand) = link.operand
-                && declared.call(operand)?.is_some()
-                && !names.contains(&operand)
+            value(places.insert(name, place).is_none())?;
+            if let Operand::Declared(operand) = link.operand
+                && operand >= place
             {
                 return Err(Undecoded::Order);
             }
-            names.push(name);
         }
-        let mut read: Vec<&str> = Vec::new();
+        let mut read: FxHashMap<&str, usize> = FxHashMap::default();
+        let mut order: Vec<usize> = Vec::new();
         for name in self.read.each() {
             let name = name?;
-            value(declared.call(name)?.is_some() && !read.contains(&name))?;
-            read.push(name);
+            let place = places.get(name).copied().ok_or(Undecoded::Value)?;
+            value(read.insert(name, order.len()).is_none())?;
+            order.push(place);
         }
-        let position = |name: &str| read.iter().position(|held| *held == name);
         let mut calls: Vec<Call<'m>> = Vec::new();
         for link in self.links()? {
+            if let Operand::Declared(operand) = link.operand
+                && operand >= declared.len()
+            {
+                return Err(Undecoded::Order);
+            }
             let options: Vec<&str> = link
                 .call
                 .options
@@ -1151,17 +1157,15 @@ impl<'m> Message<'m> {
         }
         for call in &calls {
             for name in call.variables()? {
-                if declared.call(name)?.is_some() {
-                    value(position(name).is_some())?;
+                if places.contains_key(name) {
+                    value(read.contains_key(name))?;
                 }
             }
         }
-        for (at, name) in read.iter().enumerate() {
-            let link = declared.call(name)?.ok_or(Undecoded::Value)?;
-            for call in declared.chain(link)?.calls() {
+        for (at, place) in order.into_iter().enumerate() {
+            for call in declared.chain_at(place)?.calls() {
                 for named in call.variables()? {
-                    if declared.call(named)?.is_some()
-                        && position(named).is_none_or(|read| read >= at)
+                    if places.contains_key(named) && read.get(named).is_none_or(|read| *read >= at)
                     {
                         return Err(Undecoded::Order);
                     }
@@ -1191,7 +1195,7 @@ impl<'m> Message<'m> {
             },
         )?;
         for selector in selectors {
-            value(declared.call(selector)?.is_some())?;
+            value(places.contains_key(selector))?;
         }
         Ok(())
     }

@@ -712,7 +712,9 @@ fn an_evaluation_is_bounded_on_any_nodes() {
             "(".repeat(59),
             " = 'a')".repeat(59) + " = 'a'"
         );
-        let schemas = Schemas::new().source(&chain).expect("the writer accepts the chain");
+        let schemas = Schemas::new()
+            .source(&chain)
+            .expect("the writer accepts the chain");
         let schema = schemas.schema("a").expect("read").expect("held");
         let fields = schema.try_read("12").expect("read").expect("a value");
         // 12 = 'a' compares a number with a text that writes none: absent, as each comparison
