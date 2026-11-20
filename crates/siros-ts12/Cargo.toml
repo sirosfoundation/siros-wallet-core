@@ -17,7 +17,7 @@ resolve = ["siros-openid4vp/resolve", "siros-paso/resolve", "dep:siros-i18n"]
 
 [dependencies]
 siros-openid4vp = { workspace = true, features = ["transaction-data"] }
-siros-paso = { path = "../siros-paso", default-features = false }
+siros-paso = { path = "../siros-paso", default-features = false, features = ["scheme"] }
 siros-explain = { workspace = true }
 # The context `Profile::bind` renders through.
 siros-i18n = { workspace = true, optional = true }
@@ -26,7 +26,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
-siros-paso = { path = "../siros-paso", default-features = false, features = ["test-util"] }
+siros-paso = { path = "../siros-paso", default-features = false, features = ["scheme", "test-util"] }
 siros-openid4vp = { workspace = true, features = ["resolve"] }
 siros-testkit = { workspace = true, features = ["paso"] }
 siros-i18n = { workspace = true }

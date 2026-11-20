@@ -1,6 +1,6 @@
 //! The registration document `ts12`: for a credential that is an SCA attestation of a configured
 //! attestation type, each served type's display definitions as PaSO metadata, the form
-//! siros-paso's [`Equivalent`](siros_paso::scheme::Equivalent) reads: `{"transaction_data_types":
+//! siros-paso's [`PasoProfile::scheme`](siros_paso::PasoProfile::scheme) reads: `{"transaction_data_types":
 //! {type: metadata}}` (TS12 §3, §4.1, §4.1.1).
 
 use std::borrow::Cow;

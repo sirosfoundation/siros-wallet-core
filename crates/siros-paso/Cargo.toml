@@ -24,6 +24,11 @@ test-util = ["resolve"]
 # siros-i18n's `styled` texts carry them. Without it a text shows its characters, its markup left
 # out, as Credential Manager draws plain fields. A matcher leaves it out.
 styled = ["siros-i18n/styled"]
+# Schemes: another prefix's transaction data rendered by PaSO's engine, its types declared by a
+# registration document as PaSO metadata, with the scheme's label limits, response members,
+# request rules and payment types (`scheme`, `PasoProfile::scheme`). A build serving PaSO's types
+# alone leaves it out.
+scheme = []
 
 [dependencies]
 siros-openid4vp = { workspace = true, features = ["transaction-data", "sri"] }

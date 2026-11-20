@@ -1,6 +1,5 @@
-//! The wallet's profile: siros-paso's [`Equivalent`] of [`SCHEME`] with phase 2: the https images
-//! the matcher had not fetched, the authentication need and TS12's Key Binding JWT claims (TS12
-//! §3.6).
+//! The wallet's profile: siros-paso's profile of [`SCHEME`] with its phase 2, the https images the
+//! matcher had not fetched, and TS12's authentication need and Key Binding JWT claims (TS12 §3.6).
 
 use std::borrow::Cow;
 
@@ -20,8 +19,7 @@ use siros_openid4vp::rows::{Env, HttpsUrl};
 use siros_openid4vp::wallet::Credential;
 use siros_openid4vp::wallet_metadata::Placement;
 use siros_paso::render::ItemBound;
-use siros_paso::scheme::Equivalent;
-use siros_paso::{Fetch, PasoFinding, RandomIds};
+use siros_paso::{Fetch, PasoFinding, PasoProfile, RandomIds};
 
 use crate::{SCHEME, amr};
 
@@ -65,15 +63,15 @@ fn the_entry<'r>(record: &Answered<'r>) -> Result<&'r Entry<'r>, Fault> {
         .ok_or_else(|| fault(detail!("a bound entry the request lacks")))
 }
 
-/// The wallet's TS12 profile: siros-paso's [`Equivalent`] of [`SCHEME`], whose phase 2 writes TS12's
-/// Key Binding JWT claims.
+/// The wallet's TS12 profile: siros-paso's [`PasoProfile::scheme`] of [`SCHEME`], whose phase 2
+/// writes TS12's Key Binding JWT claims.
 #[derive(Debug, Clone)]
-pub struct Ts12Profile(Equivalent);
+pub struct Ts12Profile(PasoProfile);
 
 impl Default for Ts12Profile {
     /// No resource fetched, the bound 200.
     fn default() -> Self {
-        Self(Equivalent::new(SCHEME))
+        Self(PasoProfile::scheme(SCHEME))
     }
 }
 
@@ -136,20 +134,21 @@ impl Profile for Ts12Profile {
     }
 }
 
-/// Needs `RandomIds` for `jti`.
+/// Needs the modules of siros-paso's profile, and `RandomIds` for `jti`.
 impl<H> ProfileHost<H> for Ts12Profile
 where
     H: Has<dyn RandomIds>,
+    PasoProfile: ProfileHost<H>,
 {
     /// View §3: the https images the payload displays that the matcher had not fetched.
-    fn wanted(&self, record: Answered<'_>, _host: &H) -> Result<Vec<HttpsUrl>, Fault> {
-        self.0.wanted(&record)
+    fn wanted(&self, record: Answered<'_>, host: &H) -> Result<Vec<HttpsUrl>, Fault> {
+        ProfileHost::<H>::wanted(&self.0, record, host)
     }
 
     /// The profile knowing the failed images as failed fetches: first match then moves past the
     /// entries they rendered.
     fn informed(&self, findings: &[&PasoFinding]) -> Self {
-        Self(self.0.informed(findings))
+        Self(ProfileHost::<H>::informed(&self.0, findings))
     }
 
     /// `amr` always holds two categories.
@@ -161,9 +160,9 @@ where
     fn revalidate(
         &self,
         record: FetchedRecord<'_>,
-        _host: &H,
+        host: &H,
     ) -> Result<Option<PasoFinding>, Fault> {
-        self.0.revalidate(&record)
+        ProfileHost::<H>::revalidate(&self.0, record, host)
     }
 
     /// The Key Binding JWT's TS12 claims (TS12 §3.6, CS-12 §7.3 item 8, §8.2).

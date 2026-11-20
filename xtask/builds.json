@@ -602,6 +602,7 @@
           "name": "siros-paso",
           "features": [
             "resolve",
+            "scheme",
             "styled"
           ]
         },
@@ -671,7 +672,9 @@
           },
           {
             "name": "siros-paso",
-            "features": []
+            "features": [
+              "scheme"
+            ]
           },
           {
             "name": "siros-credman",

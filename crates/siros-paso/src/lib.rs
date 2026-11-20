@@ -96,6 +96,7 @@ pub mod risk;
 pub mod rulebook;
 pub mod rules;
 pub mod sca;
+#[cfg(feature = "scheme")]
 pub mod scheme;
 pub mod template;
 pub mod value;
@@ -113,6 +114,8 @@ use siros_openid4vp::host::Slot;
 use siros_openid4vp::ids::{InvalidId, LocaleTag, TypePrefix};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::media::MediaType;
+#[cfg(feature = "scheme")]
+use siros_openid4vp::plugins::ViewAdditions;
 use siros_openid4vp::plugins::{
     Attested, AttestedName, AttestedText, Binding, Bound, BoundEntries, Build, Carriage, Detail,
     Exclude, Fault, HostedProfile, Member, NoCandidate, Profile, ProfileHandle, RegistryBuilder,
@@ -139,6 +142,8 @@ use crate::render::{ItemBound, RowPosition, TransactionView, Typed};
 use crate::risk::{Catalogue, Effective, Sealing};
 use crate::rulebook::{PASO, PasoType};
 use crate::rules::BindExcluded;
+#[cfg(feature = "scheme")]
+use crate::scheme::Scheme;
 use crate::value::Kinds;
 use siros_openid4vp::wallet_metadata;
 
@@ -247,13 +252,25 @@ pub struct Rendered {
     pub source: Source,
 }
 
-/// The PaSO profile, with the wallet data its registration carries: the https resources the
-/// wallet fetched, its View §2 item bound, the risk signal profiles it transcribed, the ad-hoc
-/// metadata JWTs the wallet does not rely on for a credential (Proof Metadata §5.3), the modules
-/// phase 2 found the build lacks, and the statement of the module that seals a JWE when phase 2
-/// found it admits none of an issuer's keys.
+/// The types a profile serves: PaSO's, under `urn:paso:sca:`, or a scheme's, under its prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Served {
+    /// PaSO's types.
+    Paso,
+    /// A scheme's types.
+    #[cfg(feature = "scheme")]
+    Scheme(Scheme),
+}
+
+/// The profile of PaSO's types or, with the feature `scheme`, of a scheme's, with the wallet data
+/// its registration carries: the https resources the wallet fetched, its View §2 item bound, and
+/// for PaSO's types the risk signal profiles it transcribed, the ad-hoc metadata JWTs the wallet
+/// does not rely on for a credential (Proof Metadata §5.3), the modules phase 2 found the build
+/// lacks, and the statement of the module that seals a JWE when phase 2 found it admits none of an
+/// issuer's keys.
 #[derive(Debug, Clone)]
 pub struct PasoProfile {
+    served: Served,
     resources: KnownResources,
     bound: ItemBound,
     catalogue: Catalogue,
@@ -269,6 +286,7 @@ impl Default for PasoProfile {
     /// without the feature `sealed-signals`).
     fn default() -> Self {
         Self {
+            served: Served::Paso,
             resources: KnownResources::NONE,
             bound: ItemBound::LEAST,
             catalogue: Catalogue::paso(),
@@ -281,6 +299,25 @@ impl Default for PasoProfile {
 }
 
 impl PasoProfile {
+    /// The profile of a scheme's types: no resource fetched, the bound 200, no risk signal
+    /// profile and no module lacking, since a scheme's types declare no risk signals. A wallet
+    /// registers it through the profile that writes the scheme's response members, siros-ts12's
+    /// for TS12: its phase 2 alone has no authentication need or response members for the scheme.
+    #[cfg(feature = "scheme")]
+    #[must_use]
+    pub const fn scheme(scheme: Scheme) -> Self {
+        Self {
+            served: Served::Scheme(scheme),
+            resources: KnownResources::NONE,
+            bound: ItemBound::LEAST,
+            catalogue: Catalogue::NONE,
+            refusals: Vec::new(),
+            relied: Vec::new(),
+            lacking: Vec::new(),
+            sealer: None,
+        }
+    }
+
     /// The profile with what the wallet knows of a resource; the first said of a URL holds.
     #[must_use]
     pub fn with_resource(mut self, url: HttpsUrl, fetch: Fetch) -> Self {
@@ -322,8 +359,8 @@ impl PasoProfile {
         self
     }
 
-    /// Registers the profile for every type under `urn:paso:sca:`, in a registry whose host
-    /// holds the modules the profile needs:
+    /// Registers the profile for every type under `urn:paso:sca:`, or a scheme's profile under
+    /// its prefix, in a registry whose host holds the modules the profile needs:
     ///
     /// ```
     /// use siros_openid4vp::host::{Haip, Platform};
@@ -356,7 +393,11 @@ impl PasoProfile {
         H: Build,
         Self: HostedProfile<H>,
     {
-        let prefix = TypePrefix::parse(PASO)?;
+        let prefix = TypePrefix::parse(match &self.served {
+            Served::Paso => PASO,
+            #[cfg(feature = "scheme")]
+            Served::Scheme(scheme) => scheme.prefix,
+        })?;
         let handle = builder.profile(self);
         builder.prefix(prefix, handle);
         Ok(handle)
@@ -389,6 +430,10 @@ impl PasoProfile {
         env: &Env,
         context: &Context,
     ) -> Result<Result<Rendered, Outcome>, Fault> {
+        #[cfg(feature = "scheme")]
+        if let Served::Scheme(_) = &self.served {
+            return Err(fault(detail!("a scheme's profile renders through bind")));
+        }
         let node = document_json(credential)?;
         let document = node.as_ref().map(read_document).transpose()?;
         let held = Held {
@@ -713,19 +758,28 @@ fn bound(view: TransactionView, attested: Attested, entries: BoundEntries) -> Re
 impl Profile for PasoProfile {
     type Finding = PasoFinding;
 
+    /// PaSO's rules over the profile's entries (Core §3, §7.1, §7.4.1), then a scheme's.
     fn refusals(&self, request: &Request<'_>, entries: &[EntryIndex]) -> Vec<Refusal> {
-        entry::refusals(request, entries)
+        match &self.served {
+            Served::Paso => entry::refusals(request, entries),
+            #[cfg(feature = "scheme")]
+            Served::Scheme(scheme) => scheme.refusals(request, entries),
+        }
     }
 
     /// Core §6.2-6.3: the SCA response claims as Key Binding JWT claims, or as device-signed
-    /// elements of `urn:paso:sca:1`.
+    /// elements of `urn:paso:sca:1`; a scheme's own.
     fn members(&self, placement: wallet_metadata::Placement) -> Option<&[Member]> {
-        Some(sca::members(placement))
+        match &self.served {
+            Served::Paso => Some(sca::members(placement)),
+            #[cfg(feature = "scheme")]
+            Served::Scheme(scheme) => scheme.members(placement),
+        }
     }
 
     /// Core §7.4.2 steps 2-3: the first entry in array order that renders for the credential;
     /// a locale failure excludes the credential (View §4). A presentation that cannot carry the
-    /// SCA response claims supports no PaSO type (OpenID4VP B.2).
+    /// SCA response claims supports no type of the profile (OpenID4VP B.2).
     /// Every text resolves through `context`.
     fn bind(
         &self,
@@ -735,6 +789,10 @@ impl Profile for PasoProfile {
     ) -> Result<Bound, NoCandidate> {
         if binding.carriage == Carriage::Uncarried {
             return Err(Exclude::new(BindExcluded::Carriage).into());
+        }
+        #[cfg(feature = "scheme")]
+        if let Served::Scheme(scheme) = &self.served {
+            return scheme.bind(&binding, env, context, self);
         }
         let node = document_json(binding.credential)?;
         let document = node.as_ref().map(read_document).transpose()?;
@@ -752,6 +810,20 @@ impl Profile for PasoProfile {
                 Ok(Ok((view, attested)))
             }
             Err(outcome) => Ok(Err(outcome)),
+        })
+    }
+
+    /// A scheme's [`Rule::Reserves`](scheme::Rule::Reserves): a credential whose registration
+    /// holds the scheme's document.
+    #[cfg(feature = "scheme")]
+    fn reserves(
+        &self,
+        credential: &Credential<'_>,
+        _additions: &dyn ViewAdditions,
+    ) -> Result<bool, Fault> {
+        Ok(match &self.served {
+            Served::Paso => false,
+            Served::Scheme(scheme) => scheme.reserves(credential),
         })
     }
 }
@@ -773,7 +845,11 @@ where
     /// from metadata the wallet relies on: none from an ad-hoc metadata JWT that fails a step of
     /// Proof Metadata §5.3.
     fn wanted(&self, record: Answered<'_>, host: &H) -> Result<Vec<HttpsUrl>, Fault> {
-        phase2::wanted(self, &record, adhoc::Modules::of(host))
+        match &self.served {
+            Served::Paso => phase2::wanted(self, &record, adhoc::Modules::of(host)),
+            #[cfg(feature = "scheme")]
+            Served::Scheme(scheme) => scheme.wanted(&record, &self.resources),
+        }
     }
 
     /// The profile knowing the failed images as failed fetches, the refused ad-hoc metadata JWTs
@@ -795,7 +871,13 @@ where
     /// Strong when the type's effective risk signals require `amr` (Risk Signal Registry
     /// §2.8), else presence.
     fn authentication(&self, record: Answered<'_>) -> Result<AuthenticationNeed, Fault> {
-        phase2::authentication(self, &record)
+        match &self.served {
+            Served::Paso => phase2::authentication(self, &record),
+            #[cfg(feature = "scheme")]
+            Served::Scheme(_) => Err(fault(detail!(
+                "a scheme's authentication need is its wallet profile's"
+            ))),
+        }
     }
 
     /// Risk Signals §7.6, Proof Metadata §5.3 and View §3: the `COSE_Encrypt` module an mdoc's
@@ -806,6 +888,10 @@ where
         record: FetchedRecord<'_>,
         host: &H,
     ) -> Result<Option<PasoFinding>, Fault> {
+        #[cfg(feature = "scheme")]
+        if let Served::Scheme(scheme) = &self.served {
+            return scheme.revalidate(&record, &self.resources);
+        }
         #[cfg(feature = "sealed-signals")]
         let cose_held = MayHave::<dyn CoseEncrypt>::slot(host)
             .filled()
@@ -829,6 +915,12 @@ where
         host: &H,
         authentication: &Authentication,
     ) -> Result<Members, Fault> {
+        #[cfg(feature = "scheme")]
+        if let Served::Scheme(_) = &self.served {
+            return Err(fault(detail!(
+                "a scheme's response members are its wallet profile's"
+            )));
+        }
         phase2::respond(
             self,
             &record,
