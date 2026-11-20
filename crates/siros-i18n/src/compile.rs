@@ -1157,8 +1157,8 @@ impl<'m> Message<'m> {
     }
 
     /// Checks the shape a load gives a message naming the arguments `arguments`, which
-    /// [`Message::read`] and [`Message::resolve`] trust: argument keys given once; declared
-    /// variables declared once, each operand naming a call declared before its own; options
+    /// [`Message::read`] and [`Message::resolve`] trust: argument keys given once, among them
+    /// each argument the message reads; declared variables declared once; options
     /// named once in each call; variables read each declared, read once, each declared
     /// variable an option of a call names among them, each after those the options of its own
     /// chain name; selectors of declared variables; variants with one key per selector; and
@@ -1166,11 +1166,12 @@ impl<'m> Message<'m> {
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Value`] for a key, a variable or an option given twice, a variable read
-    /// that no call declares, a variable an option names that the variables read lack, and a
-    /// selector of a variable no call declares; [`Undecoded::Order`] for an operand that names
-    /// a call declared after its own, a variable read before one its chain's options name, and
-    /// markup out of order; and the rule the bytes break.
+    /// [`Undecoded::Value`] for a key, a variable or an option given twice, an argument the
+    /// message reads that its keys lack, a variable read that no call declares, a variable an
+    /// option names that the variables read lack, and a selector of a variable no call
+    /// declares; [`Undecoded::Order`] for an operand that names its own declared call or one
+    /// after it, a variable read before one its chain's options name, and markup out of order;
+    /// and the rule the bytes break.
     pub(crate) fn check(&self, arguments: &[&str]) -> Result<(), Undecoded> {
         let value = |holds: bool| if holds { Ok(()) } else { Err(Undecoded::Value) };
         value(crate::seen::repeated(arguments.iter().copied()).is_none())?;
@@ -1195,10 +1196,12 @@ impl<'m> Message<'m> {
         }
         let mut calls: Vec<Call<'m>> = Vec::new();
         for link in self.links()? {
-            if let Operand::Declared(operand) = link.operand
-                && operand >= declared.len()
-            {
-                return Err(Undecoded::Order);
+            match link.operand {
+                Operand::Declared(operand) if operand >= declared.len() => {
+                    return Err(Undecoded::Order);
+                }
+                Operand::Argument(key) => value(arguments.contains(&key))?,
+                Operand::None | Operand::Literal(_) | Operand::Declared(_) => {}
             }
             let options: Vec<&str> = link
                 .call
@@ -1209,10 +1212,13 @@ impl<'m> Message<'m> {
             value(crate::seen::repeated(options).is_none())?;
             calls.push(link.call);
         }
+        let given = |key: &str| value(arguments.contains(&key));
         for call in &calls {
             for name in call.variables()? {
                 if places.contains_key(name) {
                     value(read.contains_key(name))?;
+                } else {
+                    given(name)?;
                 }
             }
         }
@@ -1227,6 +1233,7 @@ impl<'m> Message<'m> {
             }
         }
         let mut selectors: Vec<&str> = Vec::new();
+        let mut variables: Vec<&str> = Vec::new();
         self.patterns(
             |variable| {
                 selectors.push(variable);
@@ -1238,6 +1245,7 @@ impl<'m> Message<'m> {
                     match Part::read(input, &self.decoding)? {
                         Part::Open(style) => open.open(style)?,
                         Part::Close(style) => open.close(style)?,
+                        Part::Placeholder(Site::Variable(name)) => variables.push(name),
                         Part::Text(_) | Part::Placeholder(_) => {}
                     }
                 }
@@ -1250,6 +1258,11 @@ impl<'m> Message<'m> {
         )?;
         for selector in selectors {
             value(places.contains_key(selector))?;
+        }
+        for name in variables {
+            if !places.contains_key(name) {
+                given(name)?;
+            }
         }
         Ok(())
     }

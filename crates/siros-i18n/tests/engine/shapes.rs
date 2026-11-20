@@ -49,7 +49,7 @@ fn each_message_shape_rule_refuses_its_fixture() {
         part: Part::Held,
         rule,
     };
-    let rows: [(&[u8], &[u8], CatalogError, &str); 12] = [
+    let rows: [(&[u8], &[u8], CatalogError, &str); 13] = [
         (
             b"\x0calpha bravo ",
             b"\x0calpha alpha ",
@@ -61,6 +61,12 @@ fn each_message_shape_rule_refuses_its_fixture() {
             b"\x0calpha  ravo ",
             message(Undecoded::Value),
             "an empty argument key",
+        ),
+        (
+            b"\x0calpha bravo ",
+            b"\x0calphz bravo ",
+            message(Undecoded::Value),
+            "an argument the message reads that its keys lack",
         ),
         (
             b"\x01e\x01\x012",
