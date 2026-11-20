@@ -193,15 +193,17 @@ impl<'b> Expr<'b> {
         self.nodes.len()
     }
 
-    /// The node at `at`.
+    /// The node at `at`, and the place of its last operand, the node before it: `at` itself
+    /// for a node that takes no operand.
     ///
     /// # Errors
     ///
     /// [`Undecoded::End`] past its nodes or for a literal past its literals,
     /// [`Undecoded::Tag`] for an unknown node or operator, [`Undecoded::Text`] for a text that
-    /// is no UTF-8, and [`Undecoded::Order`] for an operand at or after the node.
+    /// is no UTF-8, and [`Undecoded::Order`] for an operand at or after the node, or for a
+    /// first node that takes one.
     #[inline(never)]
-    pub(crate) fn node(&self, at: usize) -> Result<Node<'b>, Undecoded> {
+    pub(crate) fn node(&self, at: usize) -> Result<(Node<'b>, usize), Undecoded> {
         let &[tag, a0, a1, b0, b1] = self.nodes.get(at).ok_or(Undecoded::End)?;
         let (a, b) = (u16::from_le_bytes([a0, a1]), u16::from_le_bytes([b0, b1]));
         let before = |place: u16| {
@@ -216,7 +218,7 @@ impl<'b> Expr<'b> {
             let from = usize::from(a);
             self.literals.get(from..from + length).ok_or(Undecoded::End)
         };
-        Ok(match tag {
+        let node = match tag {
             0 => {
                 let &bytes = literal(8)?.first_chunk::<8>().ok_or(Undecoded::End)?;
                 Node::Int(i64::from_le_bytes(bytes))
@@ -239,7 +241,12 @@ impl<'b> Expr<'b> {
             11 => Node::If(before(a)?, before(b)?),
             12 => Node::Else(before(a)?),
             tag => return Err(Undecoded::Tag { tag }),
-        })
+        };
+        let operand = match node {
+            Node::Int(_) | Node::Text(_) | Node::Field(_) | Node::Present(_) | Node::Scale(_) => at,
+            _ => at.checked_sub(1).ok_or(Undecoded::Order)?,
+        };
+        Ok((node, operand))
     }
 
     /// Calls `visit` on each node, in order.
@@ -250,7 +257,7 @@ impl<'b> Expr<'b> {
     #[cfg(feature = "write")]
     pub(crate) fn each(&self, mut visit: impl FnMut(Node<'b>)) -> Result<(), Undecoded> {
         for at in 0..self.len() {
-            visit(self.node(at)?);
+            visit(self.node(at)?.0);
         }
         Ok(())
     }
@@ -309,23 +316,23 @@ impl<'b> Expr<'b> {
     where
         'b: 'a,
     {
-        let operand = || at.checked_sub(1).ok_or(Undecoded::Order);
-        Ok(Some(match self.node(at)? {
+        let (node, operand) = self.node(at)?;
+        Ok(Some(match node {
             Node::Text(text) => Field::Text(text),
             Node::Field(slot) => present!(fields.slot(slot)?),
             Node::Lookup(table) => {
-                let key = present!(self.value(operand()?, fields, tables)?);
+                let key = present!(self.value(operand, fields, tables)?);
                 let index = tables.index(table)?;
                 let entry = present!(index.find(&key)?);
                 Field::Text(tables.text(table, entry)?)
             }
             Node::Key(table) => {
-                let key = present!(self.value(operand()?, fields, tables)?);
+                let key = present!(self.value(operand, fields, tables)?);
                 present!(tables.index(table)?.folded(key)?)
             }
             Node::If(test, then) => {
                 let chosen = if present!(self.int(test, fields, tables)?) == 0 {
-                    operand()?
+                    operand
                 } else {
                     then
                 };
@@ -333,7 +340,7 @@ impl<'b> Expr<'b> {
             }
             Node::Else(left) => match self.value(left, fields, tables)? {
                 Some(value) => value,
-                None => present!(self.value(operand()?, fields, tables)?),
+                None => present!(self.value(operand, fields, tables)?),
             },
             _ => Field::Int(present!(self.int(at, fields, tables)?)),
         }))
@@ -350,16 +357,16 @@ impl<'b> Expr<'b> {
     where
         'b: 'a,
     {
-        let operand = || at.checked_sub(1).ok_or(Undecoded::Order);
-        Ok(match self.node(at)? {
+        let (node, operand) = self.node(at)?;
+        Ok(match node {
             Node::Int(value) => Some(value),
             Node::Field(slot) => fields.int(slot)?,
             Node::Not => {
-                let value = present!(self.int(operand()?, fields, tables)?);
+                let value = present!(self.int(operand, fields, tables)?);
                 Some(i64::from(value == 0))
             }
             Node::Binary(op, left) => {
-                let right = operand()?;
+                let right = operand;
                 let held = self.int(left, fields, tables)?;
                 match (op, held) {
                     (Op::And, Some(0)) => return Ok(Some(0)),
@@ -396,7 +403,7 @@ impl<'b> Expr<'b> {
     /// orders them.
     fn counts(&self, at: usize) -> Result<bool, Undecoded> {
         Ok(!matches!(
-            self.node(at)?,
+            self.node(at)?.0,
             Node::Text(_)
                 | Node::Field(_)
                 | Node::Lookup(_)
@@ -418,11 +425,11 @@ impl<'b> Expr<'b> {
     where
         'b: 'a,
     {
-        let operand = || at.checked_sub(1).ok_or(Undecoded::Order);
-        Ok(Some(match self.node(at)? {
+        let (node, operand) = self.node(at)?;
+        Ok(Some(match node {
             Node::Present(slot) => i64::from(fields.slot(slot)?.is_some()),
             Node::Listed(table) => {
-                let key = present!(self.value(operand()?, fields, tables)?);
+                let key = present!(self.value(operand, fields, tables)?);
                 i64::from(tables.index(table)?.find(&key)?.is_some())
             }
             Node::Scale(slot) => match present!(fields.slot(slot)?) {
@@ -431,17 +438,17 @@ impl<'b> Expr<'b> {
                 Field::Text(_) => return Ok(None),
             },
             Node::Negate => {
-                let value = present!(self.int(operand()?, fields, tables)?);
+                let value = present!(self.int(operand, fields, tables)?);
                 present!(value.checked_neg())
             }
             Node::Binary(Op::Remainder, left) => {
-                let divisor = present!(self.int(operand()?, fields, tables)?);
+                let divisor = present!(self.int(operand, fields, tables)?);
                 let held = present!(self.value(left, fields, tables)?);
                 present!(held.remainder(divisor))
             }
             Node::Binary(op, left) if op.orders() => {
                 let held = present!(self.value(left, fields, tables)?);
-                let given = present!(self.value(operand()?, fields, tables)?);
+                let given = present!(self.value(operand, fields, tables)?);
                 let order = present!(held.compare(&given));
                 i64::from(match op {
                     Op::Equal => order.is_eq(),
