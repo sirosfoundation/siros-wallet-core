@@ -81,7 +81,8 @@ pub mod translate;
 use siros_openid4vp::plugins::Member;
 use siros_paso::label_limit;
 use siros_paso::labels::LabelLimits;
-use siros_paso::scheme::{Rule, Scheme};
+use siros_paso::rulebook::PaymentClaims;
+use siros_paso::scheme::{Rule, Scheme, SchemePayment};
 
 #[cfg(feature = "resolve")]
 pub use amr::{AmrCategory, AmrMethod, amr};
@@ -118,7 +119,9 @@ pub static KEY_BINDING: [Member; 5] = [
 /// `ts12` that [`compose`] writes, TS12 §3.3.3's label limits, TS12 §3.6's Key Binding JWT claims
 /// and none for a name space (TS12 §1.2), and CS-12 §8.1's request rules: an entry holds
 /// `transaction_data_hashes_alg` (TS12 §4.2), a request one entry, an entry one credential id,
-/// its query one presentation; one SCA attestation per request (CS-12 §7.3 item 7).
+/// its query one presentation; one SCA attestation per request (CS-12 §7.3 item 7). A payment
+/// (TS12 §4.3.1) presents as PaSO's Payment rulebook presents one: `payee.name` and `amount` in
+/// its header, `amount`, `payee.name` and `payee.id` required.
 pub const SCHEME: Scheme = Scheme {
     prefix: "urn:eudi:sca:",
     document: "ts12",
@@ -132,6 +135,14 @@ pub const SCHEME: Scheme = Scheme {
         Rule::OnePresentation,
         Rule::Reserves,
     ],
+    payments: &[SchemePayment {
+        kind: "urn:eudi:sca:payment:1",
+        claims: PaymentClaims {
+            counterparty: &["payee", "name"],
+            amount: &["amount"],
+            required: &[&["amount"], &["payee", "name"], &["payee", "id"]],
+        },
+    }],
 };
 
 /// An attestation type a credential's `types` may name (a `vct` value): non-empty, fixed by the

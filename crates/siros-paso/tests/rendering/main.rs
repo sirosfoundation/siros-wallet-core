@@ -13,7 +13,7 @@ use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::media::MediaType;
 use siros_openid4vp::rows::{Image, RemoteImage, Value};
 use siros_paso::outcome::Outcome;
-use siros_paso::rulebook::{Family, PasoType};
+use siros_paso::rulebook::{Family, PAYMENT_CLAIMS, PasoType};
 use siros_paso::value::{FormattedKind, ValueKind};
 use siros_paso::{Fetch, PasoProfile};
 
@@ -352,7 +352,10 @@ fn claims_order_rules_the_view_and_payload_order_the_generic_rulebook() {
 #[test]
 fn a_type_takes_its_exact_rulebook_else_its_longest_prefix() {
     for (kind, family) in [
-        ("urn:paso:sca:global:payment:1", Family::Payment),
+        (
+            "urn:paso:sca:global:payment:1",
+            Family::Payment(PAYMENT_CLAIMS),
+        ),
         ("urn:paso:sca:global:payment:2", Family::View),
         ("urn:paso:sca:global:generic:x:1", Family::Generic),
         ("urn:paso:sca:global:mandate:1", Family::Mandate),

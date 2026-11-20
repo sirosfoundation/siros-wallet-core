@@ -34,7 +34,7 @@ use crate::markdown;
 use crate::metadata::{DisplayArray, Displayed, LabelForm, Localized, Metadata, RESERVED, UiKey};
 use crate::outcome::{Excluded, NotCompatible, Outcome, RenderedAt, Stop, Unsupported};
 use crate::path::{at, concrete_text};
-use crate::rulebook::{Family, GenericSubtype, MandateSubtype, PasoType, Rulebook};
+use crate::rulebook::{Family, GenericSubtype, MandateSubtype, PasoType, PaymentClaims, Rulebook};
 use crate::template::{Reads, Template};
 use crate::value::{FormattedKind, Kinds, Parsed, Shown as ValueShown, ValueKind};
 use crate::{caused, fault};
@@ -102,8 +102,8 @@ pub struct Actions {
     pub hint: Option<Text>,
 }
 
-/// The rows a payment presentation's header shows: the Payment rulebook's `payee.name` and
-/// `amount`, both with a text.
+/// The rows a payment presentation's header shows: its counterparty's and its amount's, both with
+/// a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaymentRows {
     merchant: RowPosition,
@@ -205,7 +205,7 @@ impl<'m> Typed<'m> {
                 )
             }
             Family::View => (Metadata::parse(given, limits)?, Rulebook::View),
-            Family::Payment => (Metadata::parse(given, limits)?, Rulebook::Payment),
+            Family::Payment(claims) => (Metadata::parse(given, limits)?, Rulebook::Payment(claims)),
             Family::Generic => {
                 let metadata = Metadata::parse(given, limits)?;
                 (metadata, Rulebook::Generic(GenericSubtype::of(kind)?))
@@ -335,7 +335,7 @@ impl<'r> Request<'r> {
             None => resolved(self.context, own),
         };
         let payment = match rulebook {
-            Rulebook::Payment => payment_rows(&rows),
+            Rulebook::Payment(claims) => payment_rows(&rows, *claims),
             _ => None,
         };
         Ok(TransactionView {
@@ -657,9 +657,9 @@ pub(crate) fn arrays<'a, 'm>(metadata: &'a Metadata<'m>) -> Vec<(ArrayKey, &'a D
         .collect()
 }
 
-/// The Payment rulebook's header rows: the last rows at `payee.name` and `amount`, when both
-/// show a text.
-fn payment_rows(rows: &[ViewRow]) -> Option<PaymentRows> {
+/// A payment's header rows: the last rows at its counterparty and amount claims, when both show a
+/// text.
+fn payment_rows(rows: &[ViewRow], claims: PaymentClaims) -> Option<PaymentRows> {
     let at_path = |keys: &[&str]| {
         rows.iter().rposition(|row| {
             row.path.len() == keys.len()
@@ -674,8 +674,8 @@ fn payment_rows(rows: &[ViewRow]) -> Option<PaymentRows> {
         rows.get(position)
             .is_some_and(|row| matches!(row.row.value, Some(Value::Text(_))))
     };
-    let merchant = at_path(&["payee", "name"])?;
-    let amount = at_path(&["amount"])?;
+    let merchant = at_path(claims.counterparty)?;
+    let amount = at_path(claims.amount)?;
     (texted(merchant) && texted(amount)).then_some(PaymentRows {
         merchant: RowPosition(merchant),
         amount: RowPosition(amount),

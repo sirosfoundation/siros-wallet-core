@@ -3,7 +3,8 @@
 //! credential declares its `transaction_data_types` (Proof Metadata §3), and rendered by View's
 //! generic renderer (View §2-4). [`Equivalent`] is its profile. The [`Scheme`] a wallet registers
 //! it with states what the scheme sets beyond PaSO's own rules: its prefix, its document key, its
-//! label limits, its response members and its request rules ([`Rule`]).
+//! label limits, its response members, its request rules ([`Rule`]) and the types it presents as
+//! payments ([`SchemePayment`]).
 //!
 //! The document a credential's registration holds under [`Scheme::document`]:
 //! `{"transaction_data_types": {type: metadata}}`, each metadata in PaSO's form. The wallet writes
@@ -39,7 +40,7 @@ use crate::fault;
 use crate::labels::LabelLimits;
 use crate::outcome::{Outcome, Unsupported};
 use crate::render::{ItemBound, TransactionView, Typed};
-use crate::rulebook::{Family, PasoType};
+use crate::rulebook::{Family, PasoType, PaymentClaims};
 use crate::rules::{BindExcluded, EntryPosition};
 use crate::{Fetch, KnownResources, PasoFinding, caused, first_match, view};
 
@@ -85,12 +86,35 @@ pub struct Scheme {
     pub elements: Option<&'static [Member]>,
     /// The rules beyond PaSO's.
     pub rules: &'static [Rule],
+    /// The types that present as a payment, rendered by PaSO's Payment rulebook; every other type
+    /// by View's generic renderer.
+    pub payments: &'static [SchemePayment],
+}
+
+/// A scheme's type that presents as a payment, with its claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemePayment {
+    /// The type identifier.
+    pub kind: &'static str,
+    /// Its counterparty, its amount, and the claims its payload holds.
+    pub claims: PaymentClaims,
 }
 
 impl Scheme {
     /// Whether the scheme sets a rule.
     fn sets(&self, rule: Rule) -> bool {
         self.rules.contains(&rule)
+    }
+
+    /// The type identifier with the rulebook that renders it: Payment for a type of
+    /// [`Scheme::payments`], else View.
+    fn rendered<'k>(&self, kind: &'k str) -> PasoType<'k> {
+        let family = self
+            .payments
+            .iter()
+            .find(|payment| payment.kind == kind)
+            .map_or(Family::View, |payment| Family::Payment(payment.claims));
+        PasoType::rendered_by(kind, family)
     }
 
     /// The scheme's rules a request breaks over its entries, in entry order: for each entry its
@@ -295,7 +319,7 @@ impl Equivalent {
             .get(kind)
             .filter(|_| kind.starts_with(self.scheme.prefix))?;
         Some(Typed::parse(
-            &PasoType::rendered_by(kind, Family::View),
+            &self.scheme.rendered(kind),
             given,
             self.scheme.limits,
         ))
@@ -322,7 +346,7 @@ impl Equivalent {
             }),
             Some(Err(outcome)) => Ok(Err(outcome)),
             None => Ok(Err(Unsupported::NotListed {
-                kind: PasoType::rendered_by(kind, Family::View).to_owned_type(),
+                kind: self.scheme.rendered(kind).to_owned_type(),
             }
             .into())),
         }

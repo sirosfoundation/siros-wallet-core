@@ -22,17 +22,36 @@ const MANDATE: &str = "urn:paso:sca:global:mandate";
 /// The prefix of every PaSO type identifier.
 pub const PASO: &str = "urn:paso:sca:";
 
-/// The fields the Payment rulebook requires (Payment §1).
-pub(crate) const PAYMENT_REQUIRED: [&[&str]; 3] =
-    [&["amount"], &["payee", "name"], &["payee", "id"]];
+/// A claim path of member names.
+pub type ClaimKeys = &'static [&'static str];
+
+/// The claims of a type that presents as a payment: those its header shows as the counterparty
+/// and the amount, and those its payload holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PaymentClaims {
+    /// The claim the header shows as the counterparty.
+    pub counterparty: ClaimKeys,
+    /// The claim the header shows as the amount.
+    pub amount: ClaimKeys,
+    /// The claims a payload holds.
+    pub required: &'static [ClaimKeys],
+}
+
+/// The Payment rulebook's claims (Payment §1): `payee.name` and `amount` in the header, `amount`,
+/// `payee.name` and `payee.id` required.
+pub const PAYMENT_CLAIMS: PaymentClaims = PaymentClaims {
+    counterparty: &["payee", "name"],
+    amount: &["amount"],
+    required: &[&["amount"], &["payee", "name"], &["payee", "id"]],
+};
 
 /// Which rulebook renders a type: the exact identifier first, then the longest prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Family {
     /// PaSO View §2-4: the generic renderer.
     View,
-    /// The Payment rulebook: View's rendering; the type presents as a payment.
-    Payment,
+    /// The Payment rulebook with its claims: View's rendering; the type presents as a payment.
+    Payment(PaymentClaims),
     /// The Generic rulebook: payload member order, `payment_payload` as a delimited section.
     Generic,
     /// The Mandate rulebook: its own claims, labels and order.
@@ -43,7 +62,7 @@ impl Family {
     /// The rulebook of a type identifier; `None` outside `urn:paso:sca:`.
     fn of(kind: &str) -> Option<Self> {
         if kind == PAYMENT {
-            return Some(Self::Payment);
+            return Some(Self::Payment(PAYMENT_CLAIMS));
         }
         let generic = kind
             .strip_prefix(GENERIC)
@@ -201,8 +220,8 @@ impl MandateSubtype {
 pub enum Rulebook {
     /// PaSO View's generic renderer.
     View,
-    /// The Payment rulebook.
-    Payment,
+    /// The Payment rulebook with its claims.
+    Payment(PaymentClaims),
     /// The Generic rulebook and the type's subtype.
     Generic(GenericSubtype),
     /// The Mandate rulebook and the type's subtype.
@@ -215,7 +234,7 @@ impl Rulebook {
     pub fn title(&self) -> Title {
         match self {
             Self::View => Title::Transaction,
-            Self::Payment => Title::Payment,
+            Self::Payment(_) => Title::Payment,
             Self::Generic(GenericSubtype::Aisp) => Title::DataSharing,
             Self::Generic(GenericSubtype::None | GenericSubtype::Other) => Title::GenericPayment,
             Self::Mandate(MandateSubtype::None) => Title::AccountDelegate,
@@ -231,7 +250,7 @@ impl Rulebook {
         match self {
             Self::View => Confirm::Confirm,
             Self::Generic(GenericSubtype::Aisp) => Confirm::AllowSharing,
-            Self::Payment | Self::Generic(GenericSubtype::None | GenericSubtype::Other) => {
+            Self::Payment(_) | Self::Generic(GenericSubtype::None | GenericSubtype::Other) => {
                 Confirm::Pay
             }
             Self::Mandate(MandateSubtype::None) => Confirm::Delegate,
@@ -246,7 +265,7 @@ impl Rulebook {
     #[must_use]
     pub fn section(&self) -> Option<Section> {
         match self {
-            Self::View | Self::Payment => None,
+            Self::View | Self::Payment(_) => None,
             Self::Generic(_) => Some(Section::PaymentDetails),
             Self::Mandate(MandateSubtype::Emandate) => Some(Section::FirstCollection),
             Self::Mandate(
@@ -269,8 +288,8 @@ impl Rulebook {
         let object = payload.object();
         match self {
             Self::View => Ok(()),
-            Self::Payment => required(payload.node(), |member| NotCompatible::PaymentRequired {
-                member,
+            Self::Payment(claims) => required(payload.node(), claims.required, |member| {
+                NotCompatible::PaymentRequired { member }
             }),
             Self::Generic(_) => {
                 if object.members().len() > 11 {
@@ -301,10 +320,13 @@ impl Rulebook {
     }
 }
 
-/// Each field the Payment rulebook requires present in a payment payload: a field of a
-/// non-object is absent.
-fn required(payment: &Node<'_>, absent: fn(ReprItem) -> NotCompatible) -> Result<(), Outcome> {
-    for path in PAYMENT_REQUIRED {
+/// Each claim of `paths` present in a payment payload: a claim of a non-object is absent.
+fn required(
+    payment: &Node<'_>,
+    paths: &[ClaimKeys],
+    absent: fn(ReprItem) -> NotCompatible,
+) -> Result<(), Outcome> {
+    for path in paths {
         let concrete: Vec<Concrete<'_>> = path
             .iter()
             .map(|key| Concrete::Key((*key).into()))
@@ -323,9 +345,9 @@ fn required(payment: &Node<'_>, absent: fn(ReprItem) -> NotCompatible) -> Result
 /// An embedded `payment_payload`, when present, holds the fields the Payment rulebook requires
 /// (Generic §3.2, Mandate §2.2).
 fn embedded(payload: &Object<'_>, absent: fn(ReprItem) -> NotCompatible) -> Result<(), Outcome> {
-    payload
-        .get("payment_payload")
-        .map_or(Ok(()), |embedded| required(embedded, absent))
+    payload.get("payment_payload").map_or(Ok(()), |embedded| {
+        required(embedded, PAYMENT_CLAIMS.required, absent)
+    })
 }
 
 /// A transaction title of the wallet's own, by rulebook: a message of the crate's module.
