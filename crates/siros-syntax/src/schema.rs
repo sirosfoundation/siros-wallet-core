@@ -451,12 +451,7 @@ impl<'s> Schema<'s> {
     where
         's: 'a,
     {
-        let mut lets = Reader::new(self.lets);
-        for _ in 0..lets.count()? {
-            let slot = lets.u16()?;
-            let value = Expr::read(&mut lets)?.eval(fields, self.tables)?;
-            fields.set(slot, value, 0)?;
-        }
+        compute(self.lets, true, fields, self.tables)?;
         let mut failed: Option<usize> = None;
         let mut checks = Reader::new(self.checks);
         for _ in 0..checks.count()? {
@@ -479,6 +474,26 @@ impl<'s> Schema<'s> {
         }
         Ok(failed)
     }
+}
+
+/// Computes the lines `bytes` holds into `fields`: each line's field after the others, or in
+/// its slot where the lines name one.
+fn compute<'a>(
+    bytes: &'a [u8],
+    slotted: bool,
+    fields: &mut Fields<'a>,
+    tables: &'a Tables,
+) -> Result<(), Undecoded> {
+    let mut input = Reader::new(bytes);
+    for _ in 0..input.count()? {
+        let slot = slotted.then(|| input.u16()).transpose()?;
+        let value = Expr::read(&mut input)?.eval(fields, tables)?;
+        match slot {
+            Some(slot) => fields.set(slot, value, 0)?,
+            None => fields.push_held(value),
+        }
+    }
+    Ok(())
 }
 
 /// A check of rules: its field's slot, its expression, and the slots of the given fields it
@@ -605,26 +620,6 @@ impl<'r> Rules<'r> {
         self.run(&mut fields, tables, &|reaches| reaches.is_empty())
     }
 
-    /// Computes the lines `bytes` holds into `fields`: each line's field after the others, or in
-    /// its slot where the lines name one.
-    fn compute<'a>(
-        bytes: &'a [u8],
-        slotted: bool,
-        fields: &mut Fields<'a>,
-        tables: &'a Tables,
-    ) -> Result<(), Undecoded> {
-        let mut input = Reader::new(bytes);
-        for _ in 0..input.count()? {
-            let slot = slotted.then(|| input.u16()).transpose()?;
-            let value = Expr::read(&mut input)?.eval(fields, tables)?;
-            match slot {
-                Some(slot) => fields.set(slot, value, 0)?,
-                None => fields.push_held(value),
-            }
-        }
-        Ok(())
-    }
-
     /// The first of the checks `bytes` holds that `judged` takes and that refuses `fields`.
     fn judge<'a>(
         &self,
@@ -660,15 +655,15 @@ impl<'r> Rules<'r> {
     where
         'r: 'a,
     {
-        Self::compute(self.before, false, fields, tables)?;
+        compute(self.before, false, fields, tables)?;
         if let Some([lines, lets, checks]) = self.replacing {
-            Self::compute(lines, true, fields, tables)?;
-            Self::compute(lets, true, fields, tables)?;
+            compute(lines, true, fields, tables)?;
+            compute(lets, true, fields, tables)?;
             if let Err(refused) = self.judge(checks, fields, tables, judged)? {
                 return Ok(Err(refused));
             }
         }
-        Self::compute(self.after, false, fields, tables)?;
+        compute(self.after, false, fields, tables)?;
         self.judge(self.checks, fields, tables, judged)
     }
 }
