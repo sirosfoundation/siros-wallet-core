@@ -8,6 +8,7 @@
 //! each entry's text end; for other keys, each entry's key end and text end, then the keys. An
 //! end counts from the start of the keys or of the texts, and is past the end before it.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 #[cfg(feature = "write")]
@@ -344,8 +345,9 @@ impl Index {
         (0..self.count).map(|at| self.text_end(at))
     }
 
-    /// The one key that writes `key`'s text in either case of its ASCII letters; `None` for no
-    /// such key and for two. A key of keys that count up is `key` itself, which writes it.
+    /// The one key that writes `key`'s text in either case of its ASCII letters, as the table
+    /// writes it; `None` for no such key and for two. Of keys that count up, the key of a text
+    /// or a number is the text of the key, and of an integer the integer.
     ///
     /// # Errors
     ///
@@ -356,11 +358,16 @@ impl Index {
                 let counted = self
                     .find(&key)?
                     .and_then(|at| i64::try_from(at).ok())
-                    .and_then(|at| first.checked_add(at))
-                    .map(Digits::of);
-                Ok(counted
-                    .filter(|counted| *key.key() == *counted.as_str())
-                    .map(|_| key))
+                    .and_then(|at| first.checked_add(at));
+                let Some(counted) = counted else {
+                    return Ok(None);
+                };
+                let spelled = Digits::of(counted);
+                Ok(match key.key() {
+                    Cow::Borrowed(text) if text == spelled.as_str() => Some(Field::Text(text)),
+                    Cow::Owned(text) if text == spelled.as_str() => Some(Field::Int(counted)),
+                    Cow::Borrowed(_) | Cow::Owned(_) => None,
+                })
             }
             Keys::Keyed { keys } => {
                 let key = key.key();

@@ -377,14 +377,20 @@ fn keyed_refuses_a_repeated_key() {
     );
 }
 
-/// `key(table, text)` over keys that count up gives the key `text` writes, whether a text or an
-/// integer gives it, and nothing for a text that writes no key, such as one with a leading zero.
+/// `key(table, value)` over keys that count up gives the key as the table writes it: of a text
+/// that writes a key, of a number read with a leading zero, and nothing for a text with a
+/// leading zero.
 #[test]
 fn key_of_counted_keys_is_the_key_written() {
-    let source = "---\n[tables]\ncounted =\n  1 one\n  2 two\n\n[schemas.k]\nread = {t:[0-9]1-}\nlet =\n  text = key(counted, t)\n  int = key(counted, t + 0)\n";
+    let source = "---\n[tables]\ncounted =\n  1 one\n  2 two\n\n[schemas.k]\nread = {t:[0-9]1-}\nlet = key = key(counted, t)\n\n[schemas.n]\nread = {n:2}\nlet = key = key(counted, n)\n";
     let schemas = Schemas::new().source(source).expect("the schemas load");
-    for (text, want) in [("2", ["2", "2"]), ("02", ["-", "2"]), ("3", ["-", "-"])] {
-        let read = read(&schemas, "k", text, &["text", "int"]);
-        assert_eq!(read, Ok(want.map(str::to_owned).to_vec()), "{text}");
+    for (of, text, want) in [
+        ("k", "2", "2"),
+        ("k", "02", "-"),
+        ("n", "01", "1"),
+        ("n", "02", "2"),
+    ] {
+        let read = read(&schemas, of, text, &["key"]);
+        assert_eq!(read, Ok(vec![want.to_owned()]), "{of} {text}");
     }
 }
