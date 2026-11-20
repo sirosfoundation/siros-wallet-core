@@ -71,23 +71,18 @@ impl fmt::Display for Value {
     }
 }
 
-/// A field in its slot: the field, when the value has it, its value when it is an integer, and
-/// where a read field starts in the text.
+/// A field in its slot: the field, when the value has it, and where a read field starts in the
+/// text.
 #[derive(Debug, Clone)]
 struct Cell<'a> {
     field: Option<Field<'a>>,
-    int: Option<i64>,
     at: usize,
 }
 
 impl<'a> Cell<'a> {
     /// The cell of `field`, which the text holds from `at`.
     fn of(field: Option<Field<'a>>, at: usize) -> Self {
-        Self {
-            int: field.and_then(|field| field.int()),
-            field,
-            at,
-        }
+        Self { field, at }
     }
 }
 
@@ -141,16 +136,6 @@ impl<'a> Fields<'a> {
     /// As [`Fields::cell`].
     pub(crate) fn slot(&self, slot: u16) -> Result<Option<Field<'a>>, Undecoded> {
         Ok(self.cell(slot)?.field)
-    }
-
-    /// The field in `slot` as an integer; `None` for a field the value lacks and for one that
-    /// is no integer an `i64` holds.
-    ///
-    /// # Errors
-    ///
-    /// As [`Fields::cell`].
-    pub(crate) fn int(&self, slot: u16) -> Result<Option<i64>, Undecoded> {
-        Ok(self.cell(slot)?.int)
     }
 
     /// Adds a slot after the others.

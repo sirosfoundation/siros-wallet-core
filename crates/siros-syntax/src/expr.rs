@@ -14,9 +14,9 @@
 //!          / "key" "(" table "," expr ")"
 //! ```
 //!
-//! An operation on an absent operand is absent. `and` and `or` read their right side only when
-//! the left leaves the result open; `if` reads one branch; `a else b` is `b` where `a` is
-//! absent. A comparison gives 1 or 0 and compares numbers of any length exactly; two texts
+//! An operation on an absent operand is absent. `and` is 0 where its left side is 0 and `or` is 1
+//! where its left side is another integer, whatever their right side; `if` takes the value of
+//! one branch; `a else b` is `b` where `a` is absent. A comparison gives 1 or 0 and compares numbers of any length exactly; two texts
 //! compare as texts. Arithmetic is on integers; `/` and `%` are the floored quotient and its
 //! remainder, and `%` takes an integer of any length. `field?` is 1 for a field the value
 //! has, `key @ table` is 1 for a key of the table, `table[key]` is the entry's text,
@@ -24,7 +24,8 @@
 //! of the table that writes `text` in either case of its ASCII letters.
 //!
 //! An expression nests at most [`DEPTH`] operations deep: `a + b + c` nests two, `not not a`
-//! two. Each of its operations takes its own operands, so its evaluation reads each node once.
+//! two. Its evaluation computes each node once, in order, from the values of the nodes before
+//! it: time and memory linear in its nodes on any bytes, and no recursion.
 //!
 //! An expression's bytes are read where they lie: the count of its nodes and the length of its
 //! literals (2 bytes each, little-endian), then each node in 5 bytes, then the literals. A node
@@ -156,17 +157,6 @@ pub(crate) struct Expr<'b> {
     literals: &'b [u8],
 }
 
-/// The value of an option, else `Ok(None)` from the function: an absent operand makes its
-/// operation absent.
-macro_rules! present {
-    ($option:expr) => {
-        match $option {
-            Some(value) => value,
-            None => return Ok(None),
-        }
-    };
-}
-
 /// The word of `bytes` at `at`, little-endian.
 fn word(bytes: &[u8], at: usize) -> Option<u16> {
     let &pair = bytes.get(at..)?.first_chunk::<2>()?;
@@ -262,21 +252,14 @@ impl<'b> Expr<'b> {
         Ok(())
     }
 
-    /// The place of its value, the last node.
+    /// Its value over `fields` and `tables`; `None` when it is absent. Each node is computed
+    /// once, in order, from the values of the nodes before it, so an evaluation takes time and
+    /// memory linear in its nodes and no recursion.
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Value`] for no node.
-    fn root(&self) -> Result<usize, Undecoded> {
-        self.len().checked_sub(1).ok_or(Undecoded::Value)
-    }
-
-    /// Its value over `fields` and `tables`; `None` when it is absent.
-    ///
-    /// # Errors
-    ///
-    /// The rule of its encoding a node breaks, and [`Undecoded::Value`] for a slot past
-    /// `fields` and [`Undecoded::Number`] for a table `tables` lacks.
+    /// The rule of its encoding a node breaks, and [`Undecoded::Value`] for no node or a slot
+    /// past `fields` and [`Undecoded::Number`] for a table `tables` lacks.
     pub(crate) fn eval<'a>(
         &self,
         fields: &Fields<'a>,
@@ -285,8 +268,12 @@ impl<'b> Expr<'b> {
     where
         'b: 'a,
     {
-        let root = self.root()?;
-        self.value(root, fields, tables)
+        let mut values: Vec<Option<Field<'a>>> = Vec::with_capacity(self.len());
+        for at in 0..self.len() {
+            let value = self.compute(at, &values, fields, tables)?;
+            values.push(value);
+        }
+        values.pop().ok_or(Undecoded::Value)
     }
 
     /// Whether its value is an integer other than 0; `None` when it is absent or no integer.
@@ -302,14 +289,16 @@ impl<'b> Expr<'b> {
     where
         'b: 'a,
     {
-        let root = self.root()?;
-        Ok(self.int(root, fields, tables)?.map(|value| value != 0))
+        let value = self.eval(fields, tables)?;
+        Ok(value.and_then(|value| value.int()).map(|value| value != 0))
     }
 
-    /// The value of the node at `at`.
-    fn value<'a>(
+    /// The value of the node at `at` over `values`, those of the nodes before it.
+    #[inline(never)]
+    fn compute<'a>(
         &self,
         at: usize,
+        values: &[Option<Field<'a>>],
         fields: &Fields<'a>,
         tables: &'a Tables,
     ) -> Result<Option<Field<'a>>, Undecoded>
@@ -317,84 +306,113 @@ impl<'b> Expr<'b> {
         'b: 'a,
     {
         let (node, operand) = self.node(at)?;
-        Ok(Some(match node {
-            Node::Text(text) => Field::Text(text),
-            Node::Field(slot) => present!(fields.slot(slot)?),
-            Node::Lookup(table) => {
-                let key = present!(self.value(operand, fields, tables)?);
-                let index = tables.index(table)?;
-                let entry = present!(index.find(&key)?);
-                Field::Text(tables.text(table, entry)?)
-            }
-            Node::Key(table) => {
-                let key = present!(self.value(operand, fields, tables)?);
-                present!(tables.index(table)?.folded(key)?)
-            }
-            Node::If(test, then) => {
-                let chosen = if present!(self.int(test, fields, tables)?) == 0 {
-                    operand
-                } else {
-                    then
-                };
-                present!(self.value(chosen, fields, tables)?)
-            }
-            Node::Else(left) => match self.value(left, fields, tables)? {
-                Some(value) => value,
-                None => present!(self.value(operand, fields, tables)?),
+        // `node` gives operands before `at` alone, so `values` holds each one it reads.
+        let value = |place: usize| values.get(place).copied().flatten();
+        let int = |place: usize| value(place).and_then(|value| value.int());
+        let found = |table: u16| match value(operand) {
+            Some(key) => tables.index(table)?.find(&key),
+            None => Ok(None),
+        };
+        Ok(match node {
+            Node::Int(value) => Some(Field::Int(value)),
+            Node::Text(text) => Some(Field::Text(text)),
+            Node::Field(slot) => fields.slot(slot)?,
+            Node::Present(slot) => Some(Field::Int(i64::from(fields.slot(slot)?.is_some()))),
+            Node::Scale(slot) => match fields.slot(slot)? {
+                Some(Field::Number(number)) => {
+                    i64::try_from(number.fraction().len()).ok().map(Field::Int)
+                }
+                Some(Field::Int(_)) => Some(Field::Int(0)),
+                Some(Field::Text(_)) | None => None,
             },
-            _ => Field::Int(present!(self.int(at, fields, tables)?)),
-        }))
+            Node::Lookup(table) => match found(table)? {
+                Some(entry) => Some(Field::Text(tables.text(table, entry)?)),
+                None => None,
+            },
+            Node::Listed(table) => match value(operand) {
+                Some(_) => Some(Field::Int(i64::from(found(table)?.is_some()))),
+                None => None,
+            },
+            Node::Key(table) => match value(operand) {
+                Some(key) => tables.index(table)?.folded(key)?,
+                None => None,
+            },
+            Node::Not => int(operand).map(|value| Field::Int(i64::from(value == 0))),
+            Node::Negate => int(operand).and_then(i64::checked_neg).map(Field::Int),
+            Node::Binary(op, left) => {
+                let counts = |place| self.counts(place);
+                self.binary(op, [left, operand], &value, counts)?
+                    .map(Field::Int)
+            }
+            Node::If(test, then) => match int(test) {
+                Some(0) => value(operand),
+                Some(_) => value(then),
+                None => None,
+            },
+            Node::Else(left) => value(left).or_else(|| value(operand)),
+        })
     }
 
-    /// The value of the node at `at` as an integer; `None` when it is absent or no integer an
-    /// `i64` holds.
-    fn int<'a>(
+    /// The operator `op` on the values of the nodes at `places`, its left side first, which
+    /// `value` gives: `and` is 0 where its left side is 0 and `or` 1 where its left side is
+    /// another integer, whatever the right side; a comparison with a side that is an integer by
+    /// its form orders integers, else orders as [`Field::compare`] orders; `%` takes a left
+    /// side of any length.
+    fn binary<'a>(
         &self,
-        at: usize,
-        fields: &Fields<'a>,
-        tables: &'a Tables,
-    ) -> Result<Option<i64>, Undecoded>
-    where
-        'b: 'a,
-    {
-        let (node, operand) = self.node(at)?;
-        Ok(match node {
-            Node::Int(value) => Some(value),
-            Node::Field(slot) => fields.int(slot)?,
-            Node::Not => {
-                let value = present!(self.int(operand, fields, tables)?);
-                Some(i64::from(value == 0))
+        op: Op,
+        places: [usize; 2],
+        value: &dyn Fn(usize) -> Option<Field<'a>>,
+        counts: impl Fn(usize) -> Result<bool, Undecoded>,
+    ) -> Result<Option<i64>, Undecoded> {
+        let [left, right] = places;
+        let int = |place: usize| value(place).and_then(|value| value.int());
+        let held = int(left);
+        match (op, held) {
+            (Op::And, Some(0)) => return Ok(Some(0)),
+            (Op::Or, Some(held)) if held != 0 => return Ok(Some(1)),
+            _ => {}
+        }
+        if let (Some(held), Some(given)) = (held, int(right))
+            && (!op.orders() || counts(left)? || counts(right)?)
+        {
+            return Ok(match op {
+                Op::And | Op::Or => Some(i64::from(given != 0)),
+                Op::Equal => Some(i64::from(held == given)),
+                Op::Unequal => Some(i64::from(held != given)),
+                Op::Less => Some(i64::from(held < given)),
+                Op::LessEqual => Some(i64::from(held <= given)),
+                Op::Greater => Some(i64::from(held > given)),
+                Op::GreaterEqual => Some(i64::from(held >= given)),
+                Op::Add => held.checked_add(given),
+                Op::Subtract => held.checked_sub(given),
+                Op::Multiply => held.checked_mul(given),
+                Op::Divide => held.checked_div_euclid(given),
+                Op::Remainder => held.checked_rem_euclid(given),
+            });
+        }
+        // A number past an `i64`, two sides that may be texts, or an absent side.
+        Ok(match op {
+            Op::Remainder => int(right)
+                .zip(value(left))
+                .and_then(|(divisor, held)| held.remainder(divisor)),
+            op if op.orders() => {
+                let order = value(left)
+                    .zip(value(right))
+                    .and_then(|(held, given)| held.compare(&given));
+                order.map(|order| {
+                    i64::from(match op {
+                        Op::Equal => order.is_eq(),
+                        Op::Unequal => order.is_ne(),
+                        Op::Less => order.is_lt(),
+                        Op::LessEqual => order.is_le(),
+                        Op::Greater => order.is_gt(),
+                        _ => order.is_ge(),
+                    })
+                })
             }
-            Node::Binary(op, left) => {
-                let right = operand;
-                let held = self.int(left, fields, tables)?;
-                match (op, held) {
-                    (Op::And, Some(0)) => return Ok(Some(0)),
-                    (Op::Or, Some(held)) if held != 0 => return Ok(Some(1)),
-                    _ => {}
-                }
-                let (Some(held), Some(given)) = (held, self.int(right, fields, tables)?) else {
-                    return self.wide(at, fields, tables);
-                };
-                if op.orders() && !(self.counts(left)? || self.counts(right)?) {
-                    return self.wide(at, fields, tables);
-                }
-                match op {
-                    Op::And | Op::Or => Some(i64::from(given != 0)),
-                    Op::Equal => Some(i64::from(held == given)),
-                    Op::Unequal => Some(i64::from(held != given)),
-                    Op::Less => Some(i64::from(held < given)),
-                    Op::LessEqual => Some(i64::from(held <= given)),
-                    Op::Greater => Some(i64::from(held > given)),
-                    Op::GreaterEqual => Some(i64::from(held >= given)),
-                    Op::Add => held.checked_add(given),
-                    Op::Subtract => held.checked_sub(given),
-                    Op::Multiply => held.checked_mul(given),
-                    Op::Divide => held.checked_div_euclid(given),
-                    Op::Remainder => held.checked_rem_euclid(given),
-                }
-            }
-            _ => return self.wide(at, fields, tables),
+            // An operand of `and`, `or` or of arithmetic is absent or no integer.
+            _ => None,
         })
     }
 
@@ -411,61 +429,6 @@ impl<'b> Expr<'b> {
                 | Node::If(..)
                 | Node::Else(_)
         ))
-    }
-
-    /// [`Self::int`] of the forms and the operands it leaves: a number past an `i64`, two
-    /// sides that may be texts, a table, a field's presence or scale, a negation.
-    #[inline(never)]
-    fn wide<'a>(
-        &self,
-        at: usize,
-        fields: &Fields<'a>,
-        tables: &'a Tables,
-    ) -> Result<Option<i64>, Undecoded>
-    where
-        'b: 'a,
-    {
-        let (node, operand) = self.node(at)?;
-        Ok(Some(match node {
-            Node::Present(slot) => i64::from(fields.slot(slot)?.is_some()),
-            Node::Listed(table) => {
-                let key = present!(self.value(operand, fields, tables)?);
-                i64::from(tables.index(table)?.find(&key)?.is_some())
-            }
-            Node::Scale(slot) => match present!(fields.slot(slot)?) {
-                Field::Number(number) => present!(i64::try_from(number.fraction().len()).ok()),
-                Field::Int(_) => 0,
-                Field::Text(_) => return Ok(None),
-            },
-            Node::Negate => {
-                let value = present!(self.int(operand, fields, tables)?);
-                present!(value.checked_neg())
-            }
-            Node::Binary(Op::Remainder, left) => {
-                let divisor = present!(self.int(operand, fields, tables)?);
-                let held = present!(self.value(left, fields, tables)?);
-                present!(held.remainder(divisor))
-            }
-            Node::Binary(op, left) if op.orders() => {
-                let held = present!(self.value(left, fields, tables)?);
-                let given = present!(self.value(operand, fields, tables)?);
-                let order = present!(held.compare(&given));
-                i64::from(match op {
-                    Op::Equal => order.is_eq(),
-                    Op::Unequal => order.is_ne(),
-                    Op::Less => order.is_lt(),
-                    Op::LessEqual => order.is_le(),
-                    Op::Greater => order.is_gt(),
-                    _ => order.is_ge(),
-                })
-            }
-            // An operand of `and`, `or`, `not` or of arithmetic is absent or no integer.
-            Node::Int(_) | Node::Field(_) | Node::Not | Node::Binary(..) => return Ok(None),
-            Node::Text(_) | Node::Lookup(_) | Node::Key(_) | Node::If(..) | Node::Else(_) => {
-                let value = present!(self.value(at, fields, tables)?);
-                present!(value.int())
-            }
-        }))
     }
 }
 

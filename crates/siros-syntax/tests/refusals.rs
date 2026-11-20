@@ -680,3 +680,49 @@ enum By {
     Reader,
     Writer,
 }
+
+/// An evaluation reads any node list in time and stack bounded by its nodes, on a 1 MiB stack:
+/// 64 nodes that each read the node before them twice, 65,535 nodes nested one in the next,
+/// and a writer-accepted chain of 60 comparisons of a comparison with a text.
+#[test]
+fn an_evaluation_is_bounded_on_any_nodes() {
+    let read = || {
+        let held = Tables::new();
+        let schema = |nodes: &[Node]| {
+            let mut encoded = Encoded::honest();
+            encoded.lets = part(&[line(1, nodes)]);
+            encoded.bytes()
+        };
+        // `+` of the node before, twice.
+        let shared: Vec<Node> = [field(0)]
+            .into_iter()
+            .chain((0..63).map(|left| (10, 8, left)))
+            .collect();
+        let nested: Vec<Node> = [field(0)]
+            .into_iter()
+            .chain(std::iter::repeat_n(negate(), 65_534))
+            .collect();
+        for nodes in [shared, nested] {
+            let bytes = schema(&nodes);
+            let read = Schema::new("a", &bytes, &held).and_then(|schema| schema.try_read("12"));
+            assert!(matches!(read, Ok(Ok(_))), "{} nodes", nodes.len());
+        }
+        let chain = format!(
+            "---\n[schemas.a]\nread = {{n:2}}\nlet = m = {}n{}\n",
+            "(".repeat(59),
+            " = 'a')".repeat(59) + " = 'a'"
+        );
+        let schemas = Schemas::new().source(&chain).expect("the writer accepts the chain");
+        let schema = schemas.schema("a").expect("read").expect("held");
+        let fields = schema.try_read("12").expect("read").expect("a value");
+        // 12 = 'a' compares a number with a text that writes none: absent, as each comparison
+        // of an absent side is.
+        assert_eq!(fields.get(1), None);
+    };
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(read)
+        .expect("a thread")
+        .join()
+        .expect("bounded stack");
+}
