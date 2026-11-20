@@ -653,6 +653,7 @@
           "name": "siros-i18n",
           "features": [
             "derive",
+            "schemas",
             "styled"
           ]
         }

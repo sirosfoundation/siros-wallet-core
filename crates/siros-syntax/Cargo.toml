@@ -11,7 +11,8 @@ publish = false
 readme = "README.md"
 
 [features]
-# The writers of compiled schemas, rules and conditions (`code::Writer`), which the wallet links.
+# The wallet's side: the source parser (`Schemas`), the writers of compiled schemas, rules and
+# conditions (`code::Writer`), and the checks of each part's shape.
 write = []
 
 [dependencies]

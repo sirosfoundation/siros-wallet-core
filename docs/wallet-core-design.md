@@ -3330,7 +3330,7 @@ siros-openid4vp     the core: a request in, a response built               match
 ├── siros-credman   Credential Manager's entries; the entry emission; the registration; register: its writer   match
 ├── siros-webuild   WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer     signed, uri
 └── siros-zkp-req   zkp_req's existing format, until the zkp_req proposal   resolve, cbor
-siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats; catalogs   derive | check | load | write | styled
+siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats; catalogs   derive | check | load | write | schemas | styled
 siros-i18n-formats  Numbers: :number and :integer, configured by a module's [number] section   write
 siros-syntax        checked!, Keyed, AllOf; the value kinds as schemas; ISO with the ISO 4217 table   write
 siros-explain       the error contract: Explain, its derive and scope!          derive | check
@@ -3442,7 +3442,9 @@ whether or not another crate turns `sealed-signals` on.
 - siros-i18n's features: `derive`, the default, `#[derive(Message)]` from siros-i18n-derive;
   `load`, MessageFormat 2 sources (`Context::module`, the resource reader, the MF2 parser and the
   compiler); `write`, the catalog writer (`Context::compile`, `Builder::formatter`, `Load`), which
-  turns on `load` and siros-syntax's `write` and which siros-credman's `register` turns on;
+  turns on `load` and `schemas` and which siros-credman's `register` turns on; `schemas`,
+  `Schemas::from` a `siros_syntax::Schemas` its sources loaded, which turns on siros-syntax's
+  `write` and which siros-ts12's `resolve` turns on for its phase 2;
   `styled`, a text's styled spans (`Style`, `Styles`, `Span`, `Text::spans`); `check`, the
   wallet's completeness test (section 4.14), which turns on `load` and siros-explain's. A matcher
   build turns on none of `load`, `write`, `styled` and `check`: it opens its wording as a catalog,
@@ -3530,11 +3532,12 @@ differ:
 | SD-JWT by URI with siros-x509 | siros-sdjwt, siros-x509; `vp_token`; `direct_post.jwt`, `direct_post`; `RequestPost` | ciborium, ciborium-io, ciborium-ll, half, zerocopy, zerocopy-derive, coset; p256, elliptic-curve, primeorder, crypto-bigint, ff, group; sha3, keccak, blake2, k12, sponge-cursor; uuid; inventory | `derive`, `styled` |
 | siros-paso with SD-JWT | siros-sdjwt, siros-paso without `sealed-signals`; `vp_token`; `dc_api.jwt`; `Sha2` | ciborium, ciborium-io, ciborium-ll, half, zerocopy, zerocopy-derive, coset; p256, elliptic-curve, primeorder, crypto-bigint, ff, group; serde_urlencoded, form_urlencoded, percent-encoding, ryu, fluent-uri `net`; sha3, keccak, blake2, k12, sponge-cursor; inventory | `derive`, `styled` |
 | HAIP | siros-sdjwt, siros-mdoc, siros-x509; `vp_token`; the four core modes; `RequestPost`; `Sha2` | p256, elliptic-curve, primeorder, crypto-bigint, ff, group; sha3, keccak, blake2, k12, sponge-cursor; uuid; inventory | `derive`, `styled` |
-| WE BUILD | siros-sdjwt, siros-x509, siros-paso, siros-ts12, siros-webuild; `vp_token`; `direct_post.jwt`, `direct_post`, `dc_api.jwt`; `RequestPost`, `EncryptedRequests`; `Sha2` | ciborium, ciborium-io, ciborium-ll, half, zerocopy, zerocopy-derive, coset; p256, elliptic-curve, primeorder, crypto-bigint, ff, group; sha3, keccak, blake2, k12, sponge-cursor; inventory | `derive`, `styled` |
+| WE BUILD | siros-sdjwt, siros-x509, siros-paso, siros-ts12, siros-webuild; `vp_token`; `direct_post.jwt`, `direct_post`, `dc_api.jwt`; `RequestPost`, `EncryptedRequests`; `Sha2` | ciborium, ciborium-io, ciborium-ll, half, zerocopy, zerocopy-derive, coset; p256, elliptic-curve, primeorder, crypto-bigint, ff, group; sha3, keccak, blake2, k12, sponge-cursor; inventory | `derive`, `schemas`, `styled` |
 
 Each row's wallet and its matcher compile siros-i18n with `derive`, which the core turns on, and
 siros-i18n-formats, whose `Numbers` defines `:number` and `:integer`. The wallet adds `styled`,
-and siros-paso's and siros-ts12's `styled` where the row holds them. Each row's matcher compiles
+and siros-paso's and siros-ts12's `styled` where the row holds them; siros-ts12's `resolve` adds
+`schemas`. Each row's matcher compiles
 siros-i18n with `derive` alone and none of the writer's features: siros-credman's,
 siros-openid4vp's and the row's formats' `register`, and siros-i18n's, siros-i18n-formats' and
 siros-syntax's `write`; nor siros-i18n's `load` and `styled`, siros-paso's and siros-ts12's
