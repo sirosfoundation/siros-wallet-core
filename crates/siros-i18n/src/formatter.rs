@@ -149,13 +149,14 @@ pub trait Formatter: dyn_clone::DynClone + 'static {
     /// # Errors
     ///
     /// [`Refusal::Option`] for an option the function does not take, a literal it refuses, or
-    /// a variable where it takes a literal alone.
+    /// a variable where it takes a literal alone; and the
+    /// [`CatalogError`](crate::CatalogError) of a state that breaks a rule of its encoding.
     fn option(
         &self,
         function: FunctionId,
         name: &str,
         value: OptionValue<'_>,
-    ) -> Result<(), Refusal>;
+    ) -> Result<(), Refused>;
 
     /// Checks `text`, a literal operand of a call of `function`, when a module loads.
     ///
@@ -194,22 +195,23 @@ pub trait Formatter: dyn_clone::DynClone + 'static {
     ///
     /// # Errors
     ///
-    /// As [`Formatter::resolve`].
+    /// The refusal of [`Formatter::resolve`], and the [`CatalogError`](crate::CatalogError) of
+    /// a state that breaks a rule of its encoding.
     fn format(
         &self,
         function: FunctionId,
         operand: Operand<'_>,
         options: &[(&str, &str)],
         out: &mut String,
-    ) -> Result<Direction, Refusal>;
+    ) -> Result<Direction, Refused>;
 
     /// What `operand` selects with under `function` and the call's `options`.
     ///
     /// # Errors
     ///
     /// The refusal of [`Formatter::resolve`], [`Refusal::Selector`] for a value that does not
-    /// select, and the [`CatalogError`](crate::CatalogError) of a state whose selection rules
-    /// break a rule of their encoding.
+    /// select, and the [`CatalogError`](crate::CatalogError) of a state that breaks a rule of
+    /// its encoding.
     fn select(
         &self,
         function: FunctionId,

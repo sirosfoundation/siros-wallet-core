@@ -27,13 +27,16 @@ const CATEGORIES: [&str; 5] = ["zero", "one", "two", "few", "many"];
 const OPERANDS: [&str; OPERAND_COUNT] = ["i", "v", "w", "f", "t", "e"];
 
 /// The count of operands a plural rule reads.
+#[cfg(feature = "write")]
 const OPERAND_COUNT: usize = 6;
 
 /// What the plural rules name beside the operands: no schema and no table.
 #[cfg(feature = "write")]
 static NONE: Schemas = Schemas::new();
 
-/// A `[number]` section.
+/// A `[number]` section a load reads (feature `write`), which [`Locale::encode`] writes as the
+/// bytes [`Section::read`] reads.
+#[cfg(feature = "write")]
 #[derive(Debug, Clone)]
 struct Locale {
     direction: Direction,
@@ -52,6 +55,22 @@ struct Locale {
     ordinal: Option<Box<[u8]>>,
 }
 
+/// A `[number]` section, read where its bytes lie: the settings [`Locale`] holds, each text and
+/// each rule's bytes borrowed.
+#[derive(Debug, Clone, Copy)]
+struct Section<'s> {
+    direction: Direction,
+    numerals: Numerals,
+    decimal: &'s str,
+    minus: &'s str,
+    plus: &'s str,
+    percent: (&'s str, &'s str),
+    grouping: u8,
+    groups: Option<(Groups, &'s str)>,
+    cardinal: Option<&'s [u8]>,
+    ordinal: Option<&'s [u8]>,
+}
+
 /// `1` to `9`.
 #[cfg(feature = "write")]
 fn size(text: &str) -> Option<u8> {
@@ -63,7 +82,8 @@ fn size(text: &str) -> Option<u8> {
 /// The crate's documentation gives the `[number]` section it reads and the options a call takes.
 #[derive(Debug, Clone, Default)]
 pub struct Numbers {
-    locale: Option<Locale>,
+    /// The bytes of its `[number]` section, which [`Section::read`] reads.
+    locale: Option<Box<[u8]>>,
 }
 
 /// A number function.
@@ -133,7 +153,7 @@ struct Read<'o> {
 
 /// A number rounded by a call's options.
 struct Rounded<'a> {
-    locale: &'a Locale,
+    locale: Section<'a>,
     part: Option<Part>,
     fixed: Fixed,
     shown: Shown,
@@ -229,8 +249,8 @@ impl Numbers {
 
     /// The number a call writes: its operand's number, times 100 for `:percent`, rounded by
     /// the function's options under the options the call applies, with the part the call names.
-    fn rounded(&self, function: Function, read: Read<'_>) -> Result<Rounded<'_>, Refusal> {
-        let locale = self.locale.as_ref().ok_or(Refusal::Operand)?;
+    fn rounded(&self, function: Function, read: Read<'_>) -> Result<Rounded<'_>, Refused> {
+        let locale = self.section()?.ok_or(Refusal::Operand)?;
         let given = parsed(&read)?;
         let digits = given.digits(function.default_max()).map_err(refused)?;
         let number = match function {
@@ -238,6 +258,7 @@ impl Numbers {
             Function::Number | Function::Integer | Function::Offset => read.number,
         };
         let fixed = digits.round(number);
+        let grouping = given.grouping(locale.grouping);
         let select = match function {
             Function::Percent => Select::Plural,
             Function::Number | Function::Integer | Function::Offset => {
@@ -248,11 +269,28 @@ impl Numbers {
             locale,
             part: given.part,
             shown: given.sign.shown(&fixed),
-            grouping: given.grouping(locale.grouping),
+            grouping,
             select,
             integer_keys: given.integer_keys(),
             fixed,
         })
+    }
+
+    /// Its `[number]` section, read where its bytes lie; `None` before one loads.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Undecoded`] for bytes that break a rule of their encoding.
+    fn section(&self) -> Result<Option<Section<'_>>, CatalogError> {
+        self.locale
+            .as_deref()
+            .map(|bytes| {
+                let mut input = Reader::new(bytes);
+                let section = Section::read(&mut input)?;
+                input.finish().map(|()| section)
+            })
+            .transpose()
+            .map_err(state)
     }
 }
 
@@ -334,13 +372,13 @@ const fn direction_code(direction: Direction) -> u8 {
     }
 }
 
+#[cfg(feature = "write")]
 impl Locale {
-    /// Writes the section's settings as [`Locale::decode`] reads them: the direction, the ten
-    /// numerals, the decimal separator, the minus and plus signs, the texts around a
-    /// percentage's digits, the grouping minimum, the group sizes and separator, and the
-    /// cardinal and ordinal rules.
-    #[cfg(feature = "write")]
-    fn encode(&self, out: &mut Writer) {
+    /// The section's settings as [`Section::read`] reads them: the direction, the ten numerals, the
+    /// decimal separator, the minus and plus signs, the texts around a percentage's digits, the
+    /// grouping minimum, the group sizes and separator, and the cardinal and ordinal rules.
+    fn encode(&self) -> Box<[u8]> {
+        let mut out = Writer::new();
         out.byte(direction_code(self.direction));
         let numerals: String = self.numerals.chars().iter().collect();
         out.str(&numerals);
@@ -357,16 +395,19 @@ impl Locale {
         });
         out.option(self.cardinal.as_ref(), |out, rules| out.bytes(rules));
         out.option(self.ordinal.as_ref(), |out, rules| out.bytes(rules));
+        out.into_bytes().into()
     }
+}
 
-    /// Reads the settings [`Locale::encode`] wrote.
+impl<'s> Section<'s> {
+    /// The settings whose bytes `input` holds next, which [`Locale::encode`] wrote. The writer
+    /// checks the rules' shape ([`categorized`]).
     ///
     /// # Errors
     ///
     /// [`Undecoded::Tag`] for a direction past `2`, and [`Undecoded::Value`] for numerals other
-    /// than ten and a size outside `1` to `9`; with the `write` feature, the rule of rules that
-    /// [`categorized`] refuses.
-    fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+    /// than ten and a size outside `1` to `9`.
+    fn read(input: &mut Reader<'s>) -> Result<Self, Undecoded> {
         let direction = match input.byte()? {
             0 => Direction::Ltr,
             1 => Direction::Rtl,
@@ -374,10 +415,6 @@ impl Locale {
             tag => return Err(Undecoded::Tag { tag }),
         };
         let numerals = Numerals::parse(input.str()?).ok_or(Undecoded::Value)?;
-        let decimal = input.boxed()?;
-        let minus = input.boxed()?;
-        let plus = input.boxed()?;
-        let percent = (input.boxed()?, input.boxed()?);
         let sized = |input: &mut Reader<'_>| {
             let size = input.byte()?;
             (1..=9)
@@ -385,33 +422,23 @@ impl Locale {
                 .then_some(size)
                 .ok_or(Undecoded::Value)
         };
-        let grouping = sized(input)?;
-        let groups = input.option(|input| {
-            let groups = Groups {
-                primary: sized(input)?,
-                secondary: sized(input)?,
-            };
-            Ok((groups, input.boxed()?))
-        })?;
-        let rules = |input: &mut Reader<'_>| {
-            input.option(|input| {
-                let rules = input.bytes()?;
-                #[cfg(feature = "write")]
-                categorized(rules)?;
-                Ok(Box::from(rules))
-            })
-        };
         Ok(Self {
             direction,
             numerals,
-            decimal,
-            minus,
-            plus,
-            percent,
-            grouping,
-            groups,
-            cardinal: rules(input)?,
-            ordinal: rules(input)?,
+            decimal: input.str()?,
+            minus: input.str()?,
+            plus: input.str()?,
+            percent: (input.str()?, input.str()?),
+            grouping: sized(input)?,
+            groups: input.option(|input| {
+                let groups = Groups {
+                    primary: sized(input)?,
+                    secondary: sized(input)?,
+                };
+                Ok((groups, input.str()?))
+            })?,
+            cardinal: input.option(Reader::bytes)?,
+            ordinal: input.option(Reader::bytes)?,
         })
     }
 }
@@ -489,7 +516,7 @@ impl Load for Numbers {
             categorized(&rules).map_err(|_| text(key))?;
             Ok(Some(rules.into_boxed_slice()))
         };
-        self.locale = Some(Locale {
+        let locale = Locale {
             direction,
             numerals: Numerals::parse(required(digits, "digits")?).ok_or_else(|| text("digits"))?,
             decimal: required(decimal, "decimal")?.into(),
@@ -507,13 +534,14 @@ impl Load for Numbers {
             groups,
             cardinal: rules(cardinal, "plural.cardinal")?,
             ordinal: rules(ordinal, "plural.ordinal")?,
-        });
+        };
+        self.locale = Some(locale.encode());
         Ok(())
     }
 
     fn state(&self) -> Vec<u8> {
         let mut out = Writer::new();
-        out.option(self.locale.as_ref(), |out, locale| locale.encode(out));
+        out.option(self.locale.as_deref(), |out, locale| out.raw(locale));
         out.into_bytes()
     }
 }
@@ -525,9 +553,15 @@ impl Formatter for Numbers {
 
     fn restore(&mut self, state: &[u8]) -> Result<(), Undecoded> {
         let mut input = Reader::new(state);
-        let locale = input.option(Locale::decode)?;
+        let locale = input.option(|input| input.span(Section::read))?;
         input.finish()?;
-        self.locale = locale;
+        #[cfg(feature = "write")]
+        if let Some((section, _)) = locale {
+            for rules in [section.cardinal, section.ordinal].into_iter().flatten() {
+                categorized(rules)?;
+            }
+        }
+        self.locale = locale.map(|(_, bytes)| bytes.into());
         Ok(())
     }
 
@@ -542,19 +576,18 @@ impl Formatter for Numbers {
         function: FunctionId,
         name: &str,
         value: OptionValue<'_>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), Refused> {
         let function = Function::of(function)?;
-        let locale = self.locale.as_ref().ok_or_else(|| refused(name))?;
+        let locale = self.section()?.ok_or_else(|| refused(name))?;
         if !function.takes().contains(&name) {
-            return Err(refused(name));
+            return Err(refused(name).into());
         }
-        let rules =
-            |rules: &Option<Box<[u8]>>| rules.as_ref().map(drop).ok_or_else(|| refused(name));
-        match (name, value) {
+        let rules = |rules: Option<&[u8]>| rules.map(drop).ok_or_else(|| refused(name));
+        let checked = match (name, value) {
             // MF2 sets `select` by a literal alone (spec/functions/number.md "Number Selection").
             ("select", OptionValue::Variable(_)) => Err(refused(name)),
-            ("select", OptionValue::Literal("plural")) => rules(&locale.cardinal),
-            ("select", OptionValue::Literal("ordinal")) => rules(&locale.ordinal),
+            ("select", OptionValue::Literal("plural")) => rules(locale.cardinal),
+            ("select", OptionValue::Literal("ordinal")) => rules(locale.ordinal),
             (_, OptionValue::Variable(None)) => Ok(()),
             (
                 "add" | "subtract",
@@ -565,7 +598,8 @@ impl Formatter for Numbers {
             (_, OptionValue::Literal(text) | OptionValue::Variable(Some(text))) => {
                 Options::new().set(name, text).ok_or_else(|| refused(name))
             }
-        }
+        };
+        Ok(checked?)
     }
 
     fn literal(&self, _: FunctionId, text: &str) -> Result<(), Refusal> {
@@ -620,7 +654,7 @@ impl Formatter for Numbers {
         operand: Operand<'_>,
         options: &[(&str, &str)],
         out: &mut String,
-    ) -> Result<Direction, Refusal> {
+    ) -> Result<Direction, Refused> {
         let function = Function::of(id)?;
         let mut read = read(function, operand, options)?;
         // `select` changes no text (spec/functions/number.md "Number Selection").
@@ -629,32 +663,28 @@ impl Formatter for Numbers {
         let locale = rounded.locale;
         let writes = |part: Part| rounded.part.is_none_or(|only| only == part);
         let (before, after) = match function {
-            Function::Percent if rounded.part.is_none() => (&*locale.percent.0, &*locale.percent.1),
+            Function::Percent if rounded.part.is_none() => locale.percent,
             Function::Percent | Function::Number | Function::Integer | Function::Offset => ("", ""),
         };
         if writes(Part::Sign) {
             match rounded.shown {
                 Shown::None => {}
-                Shown::Minus => out.push_str(&locale.minus),
-                Shown::Plus => out.push_str(&locale.plus),
+                Shown::Minus => out.push_str(locale.minus),
+                Shown::Plus => out.push_str(locale.plus),
             }
         }
         out.push_str(before);
         if writes(Part::Integer) {
-            let groups = locale
-                .groups
-                .as_ref()
-                .map(|(groups, separator)| (*groups, &**separator));
             options::write_int(
                 &rounded.fixed,
                 locale.numerals,
-                groups,
+                locale.groups,
                 rounded.grouping,
                 out,
             );
         }
         if writes(Part::Fraction) {
-            options::write_frac(&rounded.fixed, locale.numerals, &locale.decimal, out);
+            options::write_frac(&rounded.fixed, locale.numerals, locale.decimal, out);
         }
         out.push_str(after);
         Ok(locale.direction)
@@ -676,8 +706,8 @@ impl Formatter for Numbers {
         let rounded = self.rounded(function, read)?;
         let rules = match rounded.select {
             Select::Exact => None,
-            Select::Plural => Some(rounded.locale.cardinal.as_ref().ok_or(Refusal::Selector)?),
-            Select::Ordinal => Some(rounded.locale.ordinal.as_ref().ok_or(Refusal::Selector)?),
+            Select::Plural => Some(rounded.locale.cardinal.ok_or(Refusal::Selector)?),
+            Select::Ordinal => Some(rounded.locale.ordinal.ok_or(Refusal::Selector)?),
         };
         let plain = rounded.fixed.plain();
         let category = rules.map(|rules| category(rules, &plain)).transpose()?;

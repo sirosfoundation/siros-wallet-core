@@ -152,9 +152,12 @@ impl Formatter for TestFunctions {
         Some(FunctionId(u32::try_from(at).ok()?))
     }
 
-    fn option(&self, _: FunctionId, name: &str, value: OptionValue<'_>) -> Result<(), Refusal> {
-        let bad = || Refusal::Option {
-            option: name.to_owned(),
+    fn option(&self, _: FunctionId, name: &str, value: OptionValue<'_>) -> Result<(), Refused> {
+        let bad = || -> Refused {
+            Refusal::Option {
+                option: name.to_owned(),
+            }
+            .into()
         };
         match (name, value.text()) {
             ("decimalPlaces", Some("0" | "1") | None) => Ok(()),
@@ -197,12 +200,13 @@ impl Formatter for TestFunctions {
         operand: Operand<'_>,
         options: &[(&str, &str)],
         out: &mut String,
-    ) -> Result<Direction, Refusal> {
+    ) -> Result<Direction, Refused> {
         let state = Self::state(operand, options)?;
         if function.0 == 1 || state.fails_format {
             return Err(Refusal::Option {
                 option: "fails".to_owned(),
-            });
+            }
+            .into());
         }
         let input = state.number();
         if input < 0.0 {

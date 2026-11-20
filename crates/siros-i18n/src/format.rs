@@ -879,7 +879,7 @@ fn formatted(
             let mut out = String::new();
             let direction = formatter
                 .format(id, coded(value, &inherited, scope)?, &own, &mut out)
-                .map_err(Failure::of)?;
+                .map_err(Failure::refused)?;
             Ok((out, direction))
         }
     }
