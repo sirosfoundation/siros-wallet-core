@@ -26,7 +26,9 @@ use siros_openid4vp::plugins::{Answered, FetchedRecord};
 use siros_openid4vp::plugins::{Attested, Binding, Bound, Fault, Member, NoCandidate};
 use siros_openid4vp::refusal::{ErrorCode, Refusal, RequestRule};
 use siros_openid4vp::request::{Entry, EntryIndex, Multiplicity, Request};
-use siros_openid4vp::rows::{Env, HttpsUrl};
+use siros_openid4vp::rows::Env;
+#[cfg(feature = "resolve")]
+use siros_openid4vp::rows::HttpsUrl;
 use siros_openid4vp::wallet::Credential;
 use siros_openid4vp::wallet_metadata::Placement;
 
