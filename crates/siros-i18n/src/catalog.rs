@@ -697,7 +697,7 @@ impl<const N: usize> Index<N> {
     /// [`CatalogError::Span`] for a key past the window, and the window's failure.
     fn read(window: &Window<'_>, records: Records<N>) -> Result<Self, CatalogError> {
         let all = records.all(window)?;
-        let (keys, from) = keys_of(window, &all.0, N)?;
+        let (keys, from) = keys_of(window, &all.0, N, all.len())?;
         Ok(Self {
             records: all,
             keys,
@@ -726,7 +726,13 @@ impl<const N: usize> Index<N> {
 
     /// The record whose key is `key`; `None` for a key the table lacks.
     fn find(&self, key: &[u8]) -> Option<&[u32; N]> {
-        let at = find_in(&self.records.0, N, &self.keys, self.from, key)?;
+        let at = find_in(
+            &self.records.0,
+            (N, self.records.len()),
+            &self.keys,
+            self.from,
+            key,
+        )?;
         self.records.get(at)
     }
 
@@ -737,8 +743,9 @@ impl<const N: usize> Index<N> {
     }
 }
 
-/// The bytes from the first key's start to the last key's end of `words`, records of `width`
-/// words each, whose first two are a key's offset and length; and the offset they start at.
+/// The bytes from the first key's start to the last key's end of `words`, `count` records of
+/// `width` words each, whose first two are a key's offset and length; and the offset they start
+/// at.
 ///
 /// # Errors
 ///
@@ -748,10 +755,11 @@ fn keys_of(
     window: &Window<'_>,
     words: &[u32],
     width: usize,
+    count: usize,
 ) -> Result<(Box<[u8]>, u32), CatalogError> {
     let (mut from, mut to) = (u32::MAX, 0);
-    for record in words.chunks_exact(width) {
-        if let &[offset, length, ..] = record {
+    for at in 0..count {
+        if let Some(&[offset, length, ..]) = words.get(at * width..) {
             window.within(offset, length)?;
             from = from.min(offset);
             // `within` checked that the key ends within the window.
@@ -773,12 +781,19 @@ fn key_in<'k>(keys: &'k [u8], from: u32, record: &[u32]) -> Option<&'k [u8]> {
     keys.get(start..end)
 }
 
-/// The place of the record of `words`, records of `width` words each whose keys ascend among
-/// `keys` from the offset `from`, whose key is `key`; `None` for a key they lack.
+/// The place of the record whose key is `key` among `words`, records whose `shape` is the count
+/// of words of a record and the count of records, whose keys ascend among `keys` from the offset
+/// `from`; `None` for a key they lack.
 #[inline(never)]
-fn find_in(words: &[u32], width: usize, keys: &[u8], from: u32, key: &[u8]) -> Option<usize> {
-    let records = words.chunks_exact(width);
-    let (mut low, mut high) = (0, records.len());
+fn find_in(
+    words: &[u32],
+    shape: (usize, usize),
+    keys: &[u8],
+    from: u32,
+    key: &[u8],
+) -> Option<usize> {
+    let (width, count) = shape;
+    let (mut low, mut high) = (0, count);
     while low < high {
         let middle = low + (high - low) / 2;
         let record = words.get(middle * width..)?;
