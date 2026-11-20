@@ -51,8 +51,8 @@ impl Index {
     /// [`Undecoded::Trailing`] for bytes after a counted index's ends, and [`Undecoded::Value`]
     /// for no entry, a width other than 2 and 4, and counted keys past an `i64`. The writer
     /// checks its keys and ends (`Index::check`, feature `write`).
-    pub fn decode(bytes: impl Into<Box<[u8]>>) -> Result<Self, Undecoded> {
-        let bytes = bytes.into();
+    #[inline(never)]
+    pub fn decode(bytes: Box<[u8]>) -> Result<Self, Undecoded> {
         let (&count, rest) = bytes.split_first_chunk::<4>().ok_or(Undecoded::End)?;
         let count = usize::try_from(u32::from_le_bytes(count)).map_err(|_| Undecoded::Value)?;
         let &[kind, width] = rest.first_chunk::<2>().ok_or(Undecoded::End)?;
@@ -272,7 +272,7 @@ impl Index {
                 }
             }
         }
-        let index = Self::decode(out).ok()?;
+        let index = Self::decode(out.into()).ok()?;
         (index.checked().ok()? == index.texts).then_some(index)
     }
 
@@ -603,7 +603,7 @@ impl Tables {
         let count = input.count()?;
         for _ in 0..count {
             let number = input.u16()?;
-            let index = Index::decode(input.bytes()?)?;
+            let index = Index::decode(input.bytes()?.into())?;
             tables.hold(number, index, input.boxed()?)?;
         }
         Ok(tables)

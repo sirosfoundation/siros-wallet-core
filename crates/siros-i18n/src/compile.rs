@@ -820,6 +820,24 @@ impl Compiled {
     }
 }
 
+/// What stops a resolution: bytes that break a rule of their encoding, or a refusal.
+enum Stop {
+    Broken(Undecoded),
+    Refused(ResolveError),
+}
+
+impl From<Undecoded> for Stop {
+    fn from(rule: Undecoded) -> Self {
+        Self::Broken(rule)
+    }
+}
+
+impl From<ResolveError> for Stop {
+    fn from(error: ResolveError) -> Self {
+        Self::Refused(error)
+    }
+}
+
 impl<'m> Message<'m> {
     /// The message whose bytes `input` holds to their end, its calls naming what `decoding`
     /// holds: its direction, its declared calls, the variables read, and its body.
@@ -852,23 +870,33 @@ impl<'m> Message<'m> {
         bidi: Bidi,
         object: Option<Object<'_>>,
     ) -> Result<Text, ResolveError> {
-        let broken = |rule| ResolveError::Catalog {
-            id: id.to_owned(),
-            cause: undecoded(rule),
-        };
-        let mut scope = Scope::new(args, formatters, self.declared, object);
+        let scope = Scope::new(args, formatters, self.declared, object);
+        self.written(scope, id, bidi).map_err(|stop| match stop {
+            Stop::Broken(rule) => ResolveError::Catalog {
+                id: id.to_owned(),
+                cause: undecoded(rule),
+            },
+            Stop::Refused(error) => error,
+        })
+    }
+
+    /// The text [`Message::resolve`] gives, over `scope`.
+    fn written<'s>(&self, mut scope: Scope<'s>, id: &str, bidi: Bidi) -> Result<Text, Stop>
+    where
+        'm: 's,
+    {
         for variable in self.read.each() {
-            scope.hold(variable.map_err(broken)?);
+            scope.hold(variable?);
         }
         let mut input = Reader::new(self.body);
-        match input.byte().map_err(broken)? {
+        match input.byte()? {
             0 => {}
             1 => input = self.select(input, &scope, id)?,
-            tag => return Err(broken(Undecoded::Tag { tag })),
+            tag => return Err(Undecoded::Tag { tag }.into()),
         }
         let mut writer = TextWriter::default();
-        for _ in 0..input.count().map_err(broken)? {
-            match Part::read(&mut input, &self.decoding).map_err(broken)? {
+        for _ in 0..input.count()? {
+            match Part::read(&mut input, &self.decoding)? {
                 Part::Text(text) => writer.push_str(text),
                 #[cfg(feature = "styled")]
                 Part::Open(style) => writer.open(style),
@@ -905,29 +933,25 @@ impl<'m> Message<'m> {
         mut input: Reader<'m>,
         scope: &Scope<'_>,
         id: &str,
-    ) -> Result<Reader<'m>, ResolveError> {
-        let broken = |rule| ResolveError::Catalog {
-            id: id.to_owned(),
-            cause: undecoded(rule),
-        };
+    ) -> Result<Reader<'m>, Stop> {
         let mut selected: Vec<Selection<'_>> = Vec::new();
-        for _ in 0..input.count().map_err(broken)? {
-            let variable = input.str().map_err(broken)?;
-            let chain = self.declared.variable(variable).map_err(broken)?;
+        for _ in 0..input.count()? {
+            let variable = input.str()?;
+            let chain = self.declared.variable(variable)?;
             selected
                 .push(crate::format::selected(&chain, scope).map_err(|failed| failed.error(id))?);
         }
         let mut best: Option<(Vec<Rank>, Reader<'m>)> = None;
-        for _ in 0..input.count().map_err(broken)? {
-            if input.count().map_err(broken)? != selected.len() {
-                return Err(broken(Undecoded::Value));
+        for _ in 0..input.count()? {
+            if input.count()? != selected.len() {
+                return Err(Undecoded::Value.into());
             }
             let mut ranks = Some(Vec::with_capacity(selected.len()));
             for selection in &selected {
-                let rank = match input.byte().map_err(broken)? {
-                    0 => selection.rank(input.str().map_err(broken)?).map(Rank::Key),
+                let rank = match input.byte()? {
+                    0 => selection.rank(input.str()?).map(Rank::Key),
                     1 => Some(Rank::CatchAll),
-                    tag => return Err(broken(Undecoded::Tag { tag })),
+                    tag => return Err(Undecoded::Tag { tag }.into()),
                 };
                 ranks = ranks.zip(rank).map(|(mut ranks, rank)| {
                     ranks.push(rank);
@@ -935,7 +959,7 @@ impl<'m> Message<'m> {
                 });
             }
             let pattern = input.clone();
-            skip(&mut input, &self.decoding).map_err(broken)?;
+            skip(&mut input, &self.decoding)?;
             if let Some(ranks) = ranks
                 && best.as_ref().is_none_or(|(held, _)| ranks < *held)
             {
@@ -956,14 +980,8 @@ impl<'m> Message<'m> {
         site: Site<'m>,
         scope: &Scope<'_>,
         id: &str,
-    ) -> Result<(String, Direction, Option<Direction>), ResolveError> {
-        let unwritten = self
-            .declared
-            .site(site)
-            .map_err(|rule| ResolveError::Catalog {
-                id: id.to_owned(),
-                cause: undecoded(rule),
-            })?;
+    ) -> Result<(String, Direction, Option<Direction>), Stop> {
+        let unwritten = self.declared.site(site)?;
         let outer = unwritten.outer;
         let chain = scope
             .typed(unwritten)

@@ -163,6 +163,86 @@ pub enum Table {
     Tables,
 }
 
+// A derived `Debug` writes the same text, but its `fmt` is `#[inline]`: each crate that formats
+// the error would hold a copy.
+impl fmt::Debug for CatalogError {
+    #[inline(never)]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unread {
+                offset,
+                length,
+                kind,
+            } => f
+                .debug_struct("Unread")
+                .field("offset", offset)
+                .field("length", length)
+                .field("kind", kind)
+                .finish(),
+            Self::Size { kind } => f.debug_struct("Size").field("kind", kind).finish(),
+            Self::Window {
+                start,
+                length,
+                size,
+            } => f
+                .debug_struct("Window")
+                .field("start", start)
+                .field("length", length)
+                .field("size", size)
+                .finish(),
+            Self::Memory { length } => f.debug_struct("Memory").field("length", length).finish(),
+            Self::Header { size } => f.debug_struct("Header").field("size", size).finish(),
+            Self::Magic => f.write_str("Magic"),
+            Self::Version { version } => {
+                f.debug_struct("Version").field("version", version).finish()
+            }
+            Self::Table {
+                table,
+                offset,
+                count,
+            } => f
+                .debug_struct("Table")
+                .field("table", table)
+                .field("offset", offset)
+                .field("count", count)
+                .finish(),
+            Self::Span {
+                offset,
+                length,
+                size,
+            } => f
+                .debug_struct("Span")
+                .field("offset", offset)
+                .field("length", length)
+                .field("size", size)
+                .finish(),
+            Self::Order { table } => f.debug_struct("Order").field("table", table).finish(),
+            Self::Number { table, number } => f
+                .debug_struct("Number")
+                .field("table", table)
+                .field("number", number)
+                .finish(),
+            Self::Named { table } => f.debug_struct("Named").field("table", table).finish(),
+            Self::Undecoded { part, rule } => f
+                .debug_struct("Undecoded")
+                .field("part", part)
+                .field("rule", rule)
+                .finish(),
+            Self::Locale => f.write_str("Locale"),
+            Self::Formatters { catalog, given } => f
+                .debug_struct("Formatters")
+                .field("catalog", catalog)
+                .field("given", given)
+                .finish(),
+            Self::Section { formatter, section } => f
+                .debug_struct("Section")
+                .field("formatter", formatter)
+                .field("section", section)
+                .finish(),
+        }
+    }
+}
+
 impl fmt::Display for Table {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -209,7 +289,7 @@ impl fmt::Display for Part {
 
 /// A rule of the catalog format a catalog breaks, or a read of its bytes that fails (the crate
 /// documentation's "Catalogs"). Offsets count from the catalog's start.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+#[derive(Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum CatalogError {
     /// The source fails to give bytes it holds.
     #[error("the catalog's source fails to read {length} bytes at {offset}: {kind}")]
@@ -1191,7 +1271,8 @@ impl<'a> Store<'a> {
                 .map_err(|_| refused(Undecoded::Number))?;
             let &[_, offset, length, texts] =
                 self.records.get(found).ok_or(refused(Undecoded::Number))?;
-            let index = TableIndex::decode(self.window.bytes(offset, length)?).map_err(refused)?;
+            let index =
+                TableIndex::decode(self.window.bytes(offset, length)?.into()).map_err(refused)?;
             let texts = String::from_utf8(self.window.bytes(texts, index.texts())?)
                 .map_err(|_| refused(Undecoded::Text))?;
             tables

@@ -477,37 +477,40 @@ impl<'a> Context<'a> {
     /// text a function refuses, and a catalog that breaks a rule of its format.
     pub fn resolve(&self, message: &dyn Message) -> Result<Text, ResolveError> {
         let id = message.id();
-        let catalog = |cause| ResolveError::Catalog {
-            id: id.to_owned(),
-            cause,
-        };
-        let unknown = || ResolveError::Unknown { id: id.to_owned() };
-        let argument = |key: &str| ResolveError::Argument {
-            id: id.to_owned(),
-            key: key.to_owned(),
-        };
-        match self.find(id).map_err(catalog)?.ok_or_else(unknown)? {
+        self.resolved(message, id).map_err(|stop| match stop {
+            Stop::Catalog(cause) => ResolveError::Catalog {
+                id: id.to_owned(),
+                cause,
+            },
+            Stop::Unknown => ResolveError::Unknown { id: id.to_owned() },
+            Stop::Argument(key) => ResolveError::Argument {
+                id: id.to_owned(),
+                key,
+            },
+            Stop::Refused(error) => error,
+        })
+    }
+
+    /// The text [`Context::resolve`] gives `message`, whose id is `id`.
+    fn resolved(&self, message: &dyn Message, id: &str) -> Result<Text, Stop> {
+        match self.find(id)?.ok_or(Stop::Unknown)? {
             #[cfg(feature = "load")]
             Found::Loaded(worded) => {
-                let args = Args::of(message, worded.arguments()).map_err(argument)?;
-                worded.resolve(id, &args, &self.formatters, self.bidi)
+                let args = Args::of(message, worded.arguments()).map_err(Stop::argument)?;
+                Ok(worded.resolve(id, &args, &self.formatters, self.bidi)?)
             }
             Found::Catalog(found, entry) => {
-                let head = found.head(entry).map_err(catalog)?;
-                let (held, keys) = crate::catalog::head(&head).map_err(catalog)?;
-                let args = Args::of(message, keys.iter().copied()).map_err(argument)?;
-                if held
-                    && let Some(text) = found
-                        .held(&args.key(id, keys.iter().copied()))
-                        .map_err(catalog)?
-                {
+                let head = found.head(entry)?;
+                let (held, keys) = crate::catalog::head(&head)?;
+                let args = Args::of(message, keys.iter().copied()).map_err(Stop::argument)?;
+                if held && let Some(text) = found.held(&args.key(id, keys.iter().copied()))? {
                     return Ok(text);
                 }
-                let body = found.body(entry).map_err(catalog)?;
+                let body = found.body(entry)?;
                 let decoding = self.formatters.decoding(self.formatters.count());
                 let worded = Worded::read(&mut Reader::new(&body), decoding)
-                    .map_err(|rule| catalog(crate::chain::undecoded(rule)))?;
-                worded.resolve(id, &args, &self.formatters, self.bidi, None)
+                    .map_err(crate::chain::undecoded)?;
+                Ok(worded.resolve(id, &args, &self.formatters, self.bidi, None)?)
             }
         }
     }
@@ -609,5 +612,33 @@ impl<'a> Context<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// What stops [`Context::resolve`]: a catalog that breaks a rule of its format, an id no
+/// module words, an argument the wording reads and the message lacks, or a refusal.
+enum Stop {
+    Catalog(CatalogError),
+    Unknown,
+    Argument(String),
+    Refused(ResolveError),
+}
+
+impl Stop {
+    /// The stop at the argument `key`.
+    fn argument(key: &str) -> Self {
+        Self::Argument(key.to_owned())
+    }
+}
+
+impl From<CatalogError> for Stop {
+    fn from(cause: CatalogError) -> Self {
+        Self::Catalog(cause)
+    }
+}
+
+impl From<ResolveError> for Stop {
+    fn from(error: ResolveError) -> Self {
+        Self::Refused(error)
     }
 }

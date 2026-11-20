@@ -3553,6 +3553,7 @@ name = "siros-syntax"
 version = "0.1.0"
 dependencies = [
  "siros-explain",
+ "siros-syntax",
  "thiserror 2.0.21",
 ]
 

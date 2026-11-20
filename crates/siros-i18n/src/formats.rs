@@ -879,6 +879,16 @@ impl<'f> Bound<'f> {
             })
     }
 
+    /// The schema numbered `number` among those it reads, read where its bytes lie.
+    ///
+    /// # Errors
+    ///
+    /// As [`Bound::schema`], and the [`CatalogError`] of a schema that breaks a rule of its
+    /// encoding.
+    fn view(&self, number: usize) -> Result<Schema<'_>, CatalogError> {
+        self.schema(number)?.schema()
+    }
+
     /// Checks the shape a load gives `format`, its own, against the schemas it reads: each field option
     /// of a field of its schema, which the option's schema gives; options named apart from
     /// its fields, whose schemas give names the frame does not hold; rules over its frame,
@@ -976,7 +986,7 @@ impl<'f> Bound<'f> {
         }
         match choice.read {
             Some(number) => {
-                let schema = self.schema(number)?.schema()?;
+                let schema = self.view(number)?;
                 Ok(schema.try_read(text).map_err(schemas::undecoded)?.is_ok())
             }
             None => Ok(false),
@@ -994,7 +1004,7 @@ impl<'f> Bound<'f> {
         given: &Gives<'_>,
         text: &'a str,
     ) -> Result<Option<Held<'a>>, CatalogError> {
-        let schema = self.schema(given.schema)?.schema()?;
+        let schema = self.view(given.schema)?;
         let Ok(fields) = schema.try_read(text).map_err(schemas::undecoded)? else {
             return Ok(None);
         };
@@ -1032,18 +1042,20 @@ impl<'f> Bound<'f> {
     /// a field of the operand reaches them, and when nothing does. An option reaches its own
     /// slot and the fields of its schema; `called` names the fields of the operand the call's
     /// own options alone give.
-    fn blame(&self, format: &Format<'_>, reaches: &[usize], called: &[&str]) -> Failure {
-        let of = match self.of.schema() {
-            Ok(of) => of,
-            Err(cause) => return Failure::Catalog(cause),
-        };
+    fn blame(
+        &self,
+        format: &Format<'_>,
+        of: &Schema<'_>,
+        reaches: &[usize],
+        called: &[&str],
+    ) -> Failure {
         let operand = of
             .fields()
             .map(|field| called.iter().find(|name| **name == field).copied());
         let own = format.options.iter().map(|choice| Some(choice.name));
         let mut read = Vec::new();
         for choice in &format.options {
-            let size = match choice.read.map(|number| self.schema(number)?.schema()) {
+            let size = match choice.read.map(|number| self.view(number)) {
                 None => 0,
                 Some(Ok(schema)) => schema.size(),
                 Some(Err(cause)) => return Failure::Catalog(cause),
@@ -1139,6 +1151,7 @@ impl<'f> Bound<'f> {
     fn frame<'a>(
         &'a self,
         format: &Format<'a>,
+        of: &Schema<'a>,
         value: &'a Written<'a>,
         inherited: &[(&'a str, &'a str)],
         own: &[(&'a str, &'a str)],
@@ -1151,11 +1164,10 @@ impl<'f> Bound<'f> {
             }
         }
         let options = format.options(inherited, own);
-        let operand = self.operand(format, value)?;
+        let operand = self.operand(format, of, value)?;
         let rules = Rules::new(format.rules).map_err(|rule| Failure::Catalog(ruled(rule)))?;
         let mut frame = Fields::with_capacity(rules.size());
         let mut called = Vec::new();
-        let of = self.of.schema().map_err(Failure::Catalog)?;
         for (slot, field) in of.fields().enumerate() {
             let mut held = operand.held(slot);
             if let Some(given) = format.given.iter().find(|given| given.field == field) {
@@ -1196,10 +1208,7 @@ impl<'f> Bound<'f> {
             let Some(number) = choice.read else {
                 continue;
             };
-            let read = self
-                .schema(number)
-                .and_then(Kind::schema)
-                .map_err(Failure::Catalog)?;
+            let read = self.view(number).map_err(Failure::Catalog)?;
             let fields = match text {
                 Some(text) => read
                     .try_read(text)
@@ -1214,7 +1223,7 @@ impl<'f> Bound<'f> {
         rules
             .derive(&mut frame, &self.tables)
             .map_err(|rule| Failure::Catalog(ruled(rule)))?
-            .map_err(|refused| self.blame(format, &refused.reaches, &called))?;
+            .map_err(|refused| self.blame(format, of, &refused.reaches, &called))?;
         Ok(frame)
     }
 
@@ -1227,10 +1236,10 @@ impl<'f> Bound<'f> {
     fn operand<'a>(
         &'a self,
         format: &Format<'_>,
+        of: &Schema<'a>,
         value: &'a Written<'a>,
     ) -> Result<Fields<'a>, Failure> {
         let catalog = |rule| Failure::Catalog(schemas::undecoded(rule));
-        let of = self.of.schema().map_err(Failure::Catalog)?;
         let mapped = |from: &Schema<'_>, fields: &Fields<'a>| {
             let mut mapped = Fields::with_capacity(format.read.len());
             for (name, read) in of.fields().zip(&format.read) {
@@ -1258,10 +1267,7 @@ impl<'f> Bound<'f> {
                     return Ok(fields);
                 }
                 for number in &format.also {
-                    let from = self
-                        .schema(*number)
-                        .and_then(Kind::schema)
-                        .map_err(Failure::Catalog)?;
+                    let from = self.view(*number).map_err(Failure::Catalog)?;
                     if let Ok(fields) = from.try_read(text).map_err(catalog)? {
                         return Ok(mapped(&from, &fields));
                     }
@@ -1285,7 +1291,8 @@ impl<'f> Bound<'f> {
         formatters: &'a Formatters<'a>,
     ) -> Result<(), Failure> {
         let format = self.format().map_err(Failure::Catalog)?;
-        self.frame(&format, value, inherited, own, formatters)
+        let of = self.of.schema().map_err(Failure::Catalog)?;
+        self.frame(&format, &of, value, inherited, own, formatters)
             .map(drop)
     }
 
@@ -1304,7 +1311,8 @@ impl<'f> Bound<'f> {
         formatters: &'a Formatters<'a>,
     ) -> Result<(String, Direction), Failure> {
         let format = self.format().map_err(Failure::Catalog)?;
-        let frame = self.frame(&format, value, inherited, own, formatters)?;
+        let of = self.of.schema().map_err(Failure::Catalog)?;
+        let frame = self.frame(&format, &of, value, inherited, own, formatters)?;
         let (keys, message) = decoded(format.message, crate::catalog::Part::Format, |input| {
             Ok((
                 compile::arguments(input)?,
@@ -1312,7 +1320,7 @@ impl<'f> Bound<'f> {
             ))
         })
         .map_err(Failure::Catalog)?;
-        let first = self.of.schema().map_err(Failure::Catalog)?.size();
+        let first = of.size();
         let omitted = |slot: usize| {
             slot.checked_sub(first)
                 .and_then(|at| format.options.get(at))

@@ -621,7 +621,7 @@ fn each_shape_refuses_its_encoding() {
         ),
     ];
     for (shape, encoded, want) in indexes {
-        let refused = match Index::decode(encoded.as_slice()) {
+        let refused = match Index::decode(encoded.as_slice().into()) {
             Err(rule) => Some((By::Reader, rule)),
             Ok(index) => index.check().err().map(|rule| (By::Writer, rule)),
         };

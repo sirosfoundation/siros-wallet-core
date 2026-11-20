@@ -27,6 +27,7 @@ const CATEGORIES: [&str; 5] = ["zero", "one", "two", "few", "many"];
 const OPERANDS: [&str; OPERAND_COUNT] = ["i", "v", "w", "f", "t", "e"];
 
 /// The count of operands a plural rule reads.
+#[cfg(feature = "write")]
 const OPERAND_COUNT: usize = 6;
 
 /// What the plural rules name beside the operands: no schema and no table.
