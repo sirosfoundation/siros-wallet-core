@@ -1,31 +1,29 @@
-//! The registration document `ts12`: the credential's own type metadata's `category` and
-//! `transaction_data_types`, each `claims_uri` and `ui_labels_uri` replaced by the document fetched
-//! (TS12 §4.1, §4.1.1).
+//! The registration document `ts12`: for a credential that is an SCA attestation of a configured
+//! attestation type, each served type's display definitions as PaSO metadata, the form
+//! siros-paso's [`Equivalent`](siros_paso::scheme::Equivalent) reads: `{"transaction_data_types":
+//! {type: metadata}}` (TS12 §3, §4.1, §4.1.1).
 
 use std::borrow::Cow;
 use std::fmt;
 
 use siros_explain::Explain;
-use siros_openid4vp::ids::{DocumentKey, TransactionType};
-use siros_openid4vp::json::{JsonError, Node, Object};
+use siros_openid4vp::json::{JsonError, Node};
 use siros_openid4vp::known_object;
 use siros_openid4vp::plugins::JsonText;
 use siros_openid4vp::rows::HttpsUrl;
 use siros_openid4vp::wallet::DocumentBytes;
-use siros_paso::rulebook::{Family, PasoType};
-use siros_syntax::{Keyed, checked};
+use siros_syntax::{AllOf, Keyed};
 
-use crate::translate::{Ts12Unsupported, TypeMetadata};
+use crate::AttestationType;
+use crate::translate::{MetadataError, TypeMetadata, paso_metadata};
 
-/// The key of the TS12 document in a credential's registration.
-pub const DOCUMENT: DocumentKey<'static> = checked!(DocumentKey, "ts12");
 /// TS12 §3: the category of an SCA attestation.
 const SCA_CATEGORY: &str = "urn:eu:europa:ec:eudi:sua:sca";
 
 const PAYMENT: &str = "urn:eudi:sca:payment:1";
 const LOGIN_RISK: &str = "urn:eudi:sca:login_risk_transaction:1";
 
-/// The built-in types served (CS-12 §7.1 item 1).
+/// The types served (CS-12 §7.1 item 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ts12Type {
     /// `urn:eudi:sca:payment:1` (TS12 §4.3.1).
@@ -35,43 +33,35 @@ pub enum Ts12Type {
 }
 
 impl Ts12Type {
-    /// The type a URN names.
+    /// The type a type identifier names; `None` for a type the wallet does not serve.
     #[must_use]
-    pub fn of(kind: &TransactionType<'_>) -> Option<Self> {
-        match kind.as_str() {
+    pub fn of(kind: &str) -> Option<Self> {
+        match kind {
             PAYMENT => Some(Self::Payment),
             LOGIN_RISK => Some(Self::LoginRisk),
             _ => None,
         }
     }
 
-    /// Its URN.
-    pub(crate) const fn urn(self) -> &'static str {
+    /// Its type identifier.
+    #[must_use]
+    pub const fn urn(self) -> &'static str {
         match self {
             Self::Payment => PAYMENT,
             Self::LoginRisk => LOGIN_RISK,
         }
     }
+}
 
-    /// The type as siros-paso's engine renders it: a payment by its payment rulebook, an action by
-    /// its view.
-    #[must_use]
-    pub const fn paso_type(self) -> PasoType<'static> {
-        PasoType::rendered_by(
-            self.urn(),
-            match self {
-                Self::Payment => Family::Payment,
-                Self::LoginRisk => Family::View,
-            },
-        )
+impl fmt::Display for Ts12Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.urn())
     }
 }
 
-/// A member TS12 §4.1 lets a type write inline or by a `_uri` twin.
+/// A member TS12 §4.1 lets a type write inline or by a `_uri` twin, which the document reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TwinnedMember {
-    /// `schema`, beside `schema_uri`.
-    Schema,
     /// `claims`, beside `claims_uri`.
     Claims,
     /// `ui_labels`, beside `ui_labels_uri`.
@@ -83,7 +73,6 @@ impl TwinnedMember {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Schema => "schema",
             Self::Claims => "claims",
             Self::UiLabels => "ui_labels",
         }
@@ -91,7 +80,6 @@ impl TwinnedMember {
 
     const fn uri(self) -> &'static str {
         match self {
-            Self::Schema => "schema_uri",
             Self::Claims => "claims_uri",
             Self::UiLabels => "ui_labels_uri",
         }
@@ -104,11 +92,11 @@ impl fmt::Display for TwinnedMember {
     }
 }
 
-/// Type metadata the registration cannot compose, or a document it cannot read.
+/// Type metadata the registration cannot write as PaSO metadata.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum ComposeError {
-    /// `transaction_data_types` absent, or no object of objects.
-    #[error("transaction_data_types is absent or no object of objects")]
+    /// `transaction_data_types` absent, or a served type's entry no object.
+    #[error("transaction_data_types is absent or a served type's entry is no object")]
     #[explain(id = "compose.types")]
     Types,
     /// A member and its `_uri` twin both present (TS12 §4.1).
@@ -132,6 +120,16 @@ pub enum ComposeError {
         /// The URL.
         url: Box<HttpsUrl>,
     },
+    /// A served type's display definitions break TS12 §3.3.
+    #[error("{kind}: {error}")]
+    #[explain(id = "compose.metadata")]
+    Metadata {
+        /// The type.
+        kind: Ts12Type,
+        /// The rule.
+        #[source]
+        error: MetadataError,
+    },
 }
 
 /// A document the caller fetched at registration for a `claims_uri` or `ui_labels_uri`: a JSON
@@ -151,109 +149,73 @@ impl FetchedDocument {
     }
 }
 
-/// What [`Ts12Document::compose`] writes: a credential registration's `ts12` document.
+/// What [`compose`] writes: a credential registration's `ts12` document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposedDocument(Vec<u8>);
 
 impl ComposedDocument {
-    /// The content under the key [`DOCUMENT`].
+    /// The content under the key [`crate::SCHEME`]'s document.
     #[must_use]
     pub fn content(&self) -> DocumentBytes<'_> {
         DocumentBytes::new(&self.0)
     }
 }
 
-/// A document's `category`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Category {
-    /// TS12 §3's category of an SCA attestation.
-    Sca,
-    /// Absent, or any other.
-    Other,
-}
-
-/// A credential's registration document.
-#[derive(Debug, Clone)]
-pub struct Ts12Document<'d> {
-    category: Category,
-    types: &'d Object<'d>,
-}
-
-impl<'d> Ts12Document<'d> {
-    /// The document from the credential's own type metadata and the documents fetched, one per
-    /// URL. A type that `extends` another contributes its own members alone: TS12 defines no
-    /// inheritance for either.
-    ///
-    /// # Errors
-    ///
-    /// [`ComposeError`]: `transaction_data_types` breaks its shape, a member stands beside its
-    /// `_uri` twin, a `_uri` member is no https URL, or a fetched document is missing.
-    pub fn compose(
-        own: &Node<'_>,
-        fetched: &Keyed<HttpsUrl, FetchedDocument>,
-    ) -> Result<ComposedDocument, ComposeError> {
-        let types = own
-            .get("transaction_data_types")
-            .and_then(Node::as_object)
-            .ok_or(ComposeError::Types)?;
-        let mut composed = types.clone().into_owned();
-        for member in types.members() {
-            composed.set(
-                Cow::Owned(member.name.to_string()),
-                composed_type(&member.value, fetched)?,
-            );
-        }
-        let document = known_object! {
-            "category" => own.get("category").map(|category| category.clone().into_owned()),
-            "transaction_data_types" => Some(Node::Object(composed)),
+/// The document of a credential from its own type metadata `own`, its types (its `vct` and each
+/// type it extends), the attestation types the wallet serves (CS-12 §7.1 item 2: the three base
+/// types), and the documents fetched, one per URL; `None` for a credential that is no SCA
+/// attestation (TS12 §3) or whose types name no configured attestation type. The document lists
+/// each served type of `transaction_data_types`; a type that `extends` another contributes its
+/// own members alone: TS12 defines no inheritance for either.
+///
+/// # Errors
+///
+/// [`ComposeError`]: `transaction_data_types` breaks its shape, a member stands beside its `_uri`
+/// twin, a `_uri` member is no https URL, a fetched document is missing, or a served type's display
+/// definitions break TS12 §3.3.
+pub fn compose(
+    own: &Node<'_>,
+    types: &[&str],
+    configured: &AllOf<AttestationType>,
+    fetched: &Keyed<HttpsUrl, FetchedDocument>,
+) -> Result<Option<ComposedDocument>, ComposeError> {
+    let sca = own.get("category").and_then(Node::as_str) == Some(SCA_CATEGORY);
+    let attested = types.iter().any(|kind| {
+        configured
+            .items()
+            .iter()
+            .any(|configured| configured.as_str() == *kind)
+    });
+    if !sca || !attested {
+        return Ok(None);
+    }
+    let entries = own
+        .get("transaction_data_types")
+        .and_then(Node::as_object)
+        .ok_or(ComposeError::Types)?;
+    let mut written = entries.clone().into_owned();
+    written.retain(|member| Ts12Type::of(&member.name).is_some());
+    for member in entries.members() {
+        let Some(kind) = Ts12Type::of(&member.name) else {
+            continue;
         };
-        Ok(ComposedDocument(
-            JsonText::from(&Node::Object(document))
-                .as_str()
-                .as_bytes()
-                .to_vec(),
-        ))
+        let entry = composed_type(&member.value, fetched)?;
+        let metadata = TypeMetadata::parse(kind, entry.get("claims"), entry.get("ui_labels"))
+            .map_err(|error| ComposeError::Metadata { kind, error })?;
+        written.set(
+            Cow::Borrowed(kind.urn()),
+            Node::Object(paso_metadata(&metadata)),
+        );
     }
-
-    /// The document a registration holds.
-    ///
-    /// # Errors
-    ///
-    /// [`ComposeError::Types`]: `transaction_data_types` breaks its shape.
-    pub fn read(node: &'d Node<'d>) -> Result<Self, ComposeError> {
-        let types = node
-            .get("transaction_data_types")
-            .and_then(Node::as_object)
-            .filter(|types| {
-                types
-                    .members()
-                    .iter()
-                    .all(|member| member.value.as_object().is_some())
-            })
-            .ok_or(ComposeError::Types)?;
-        Ok(Self {
-            category: match node.get("category").and_then(Node::as_str) {
-                Some(SCA_CATEGORY) => Category::Sca,
-                _ => Category::Other,
-            },
-            types,
-        })
-    }
-
-    /// `category`.
-    #[must_use]
-    pub const fn category(&self) -> Category {
-        self.category
-    }
-
-    /// The entry of a type key.
-    #[must_use]
-    pub fn entry(&self, kind: &TransactionType<'_>) -> Option<TypeEntry<'d>> {
-        self.types.get(kind.as_str()).map(|members| TypeEntry {
-            kind: Ts12Type::of(kind),
-            members,
-        })
-    }
+    let document = known_object! {
+        "transaction_data_types" => Some(Node::Object(written)),
+    };
+    Ok(Some(ComposedDocument(
+        JsonText::from(&Node::Object(document))
+            .as_str()
+            .as_bytes()
+            .to_vec(),
+    )))
 }
 
 /// The type's members with each fetched member replaced by the document it names.
@@ -261,9 +223,9 @@ fn composed_type(
     entry: &Node<'_>,
     fetched: &Keyed<HttpsUrl, FetchedDocument>,
 ) -> Result<Node<'static>, ComposeError> {
-    use TwinnedMember::{Claims, Schema, UiLabels};
+    use TwinnedMember::{Claims, UiLabels};
     let object = entry.as_object().ok_or(ComposeError::Types)?;
-    if let Some(member) = [Schema, Claims, UiLabels]
+    if let Some(member) = [Claims, UiLabels]
         .into_iter()
         .find(|twin| object.get(twin.uri()).is_some() && object.get(twin.name()).is_some())
     {
@@ -293,65 +255,4 @@ fn document_at(
         .get(&url)
         .map(|document| document.0.clone())
         .ok_or_else(|| ComposeError::Unfetched { url: Box::new(url) })
-}
-
-/// One `transaction_data_types` entry under its type key, unread until [`TypeEntry::built_in`].
-#[derive(Debug, Clone, Copy)]
-pub struct TypeEntry<'d> {
-    kind: Option<Ts12Type>,
-    members: &'d Node<'d>,
-}
-
-impl<'d> TypeEntry<'d> {
-    /// The entry read for the built-in type its key and its `schema`, else `schema_uri`, both name:
-    /// its claims metadata (TS12 §3.3.2) and its UI labels catalogue (TS12 §3.3.3) checked against
-    /// that type's rules.
-    ///
-    /// # Errors
-    ///
-    /// [`Ts12Unsupported`]: the rule the entry leaves unmet.
-    pub fn built_in(&self) -> Result<BuiltInEntry<'d>, Ts12Unsupported> {
-        let written = self
-            .members
-            .get("schema")
-            .or_else(|| self.members.get("schema_uri"))
-            .ok_or(Ts12Unsupported::NoSchema)?
-            .as_str()
-            .ok_or(Ts12Unsupported::SchemaForm)?;
-        let kind = self
-            .kind
-            .filter(|kind| kind.urn() == written)
-            .ok_or_else(|| Ts12Unsupported::Schema {
-                schema: written.to_owned(),
-            })?;
-        Ok(BuiltInEntry {
-            kind,
-            metadata: TypeMetadata::parse(
-                kind,
-                self.members.get("claims"),
-                self.members.get("ui_labels"),
-            )?,
-        })
-    }
-}
-
-/// A `transaction_data_types` entry whose schema names a built-in type, its metadata read under
-/// TS12 §3.3.
-#[derive(Debug, Clone)]
-pub struct BuiltInEntry<'d> {
-    kind: Ts12Type,
-    metadata: TypeMetadata<'d>,
-}
-
-impl<'d> BuiltInEntry<'d> {
-    /// The built-in type.
-    #[must_use]
-    pub const fn kind(&self) -> Ts12Type {
-        self.kind
-    }
-
-    /// Its metadata.
-    pub(crate) const fn metadata(&self) -> &TypeMetadata<'d> {
-        &self.metadata
-    }
 }

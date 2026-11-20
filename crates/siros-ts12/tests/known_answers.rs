@@ -1,5 +1,5 @@
 //! KA21 to KA24 (each against its source) and I33's TS12 part: expected values from CS-12 §7.2 and
-//! §8.1, WE BUILD's test bed, TS12 §3.6 and RFC 4647 §3.4.
+//! §8.1, WE BUILD's test bed, TS12 §3.6, PaSO View §3 and RFC 4647 §3.4.
 //!
 //! CS-12 §8.1's examples write `transaction_data_hashes_alg` as a string; OpenID4VP B.3.3.1 defines
 //! an array (reading 27), which the entries here hold.
@@ -10,6 +10,7 @@ use common::{CS12_IBAN, CS12_USER, TESTBED_IBAN, bound_entry};
 use siros_openid4vp::plugins::{Bound, NoCandidate};
 use siros_openid4vp::rows::Value;
 use siros_paso::outcome::Excluded;
+use siros_paso::rules::BindExcluded;
 
 const CS12_PAYMENT: &str = r#"{"type": "urn:eudi:sca:payment:1", "credential_ids": ["sca"],
   "transaction_data_hashes_alg": ["sha-256"],
@@ -50,14 +51,22 @@ fn pair(label: &str, value: &str) -> (String, String) {
     (label.to_owned(), value.to_owned())
 }
 
+/// KA21: TS12 §4.3.1 writes `amount` (and `recurrence.number` and each amount of `mit_options`)
+/// as a JSON number; PaSO View §3 displays strings alone, so neither CS-12 §8.1's payment nor the
+/// test bed's renders, and the credential takes no entry.
 #[test]
-fn ka21_cs12s_payment_presents_its_header_and_action() {
-    let bound = bound_entry(CS12_IBAN, CS12_PAYMENT, &["en-GB", "en"]).expect("offered");
-    let header = bound.overlay.header.as_ref().expect("the payment's header");
-    assert_eq!(header.counterparty.to_string(), "Example Merchant B.V.");
-    assert_eq!(header.amount.to_string(), "129.95 EUR");
-    assert_eq!(bound.header.confirm.to_string(), "Confirm Payment");
-    assert_eq!(bound.header.cancel.to_string(), "Cancel Payment");
+fn ka21_a_payment_whose_amount_is_a_number_renders_for_no_credential() {
+    for (own, payment) in [(CS12_IBAN, CS12_PAYMENT), (TESTBED_IBAN, TESTBED_PAYMENT)] {
+        let refused = bound_entry(own, payment, &["en-GB", "en"]).expect_err("no entry");
+        let NoCandidate::Excluded(excluded) = refused else {
+            panic!("a fault: {refused:?}");
+        };
+        let rule: &dyn std::error::Error = excluded.rule();
+        assert_eq!(
+            rule.downcast_ref::<BindExcluded>(),
+            Some(&BindExcluded::NoEntry)
+        );
+    }
 }
 
 #[test]
@@ -73,29 +82,10 @@ fn ka22_cs12s_login_presents_its_rows() {
     );
 }
 
-#[test]
-fn ka23_the_test_beds_payment_hides_its_internal_fields() {
-    let bound = bound_entry(TESTBED_IBAN, TESTBED_PAYMENT, &["en-GB", "en"]).expect("offered");
-    let header = bound.overlay.header.as_ref().expect("the payment's header");
-    assert_eq!(header.counterparty.to_string(), "Demo Merchant");
-    assert_eq!(header.amount.to_string(), "42.50 EUR");
-    // Level 4's `transaction_id`, and `date_time` and `payee.id` without metadata, show nowhere;
-    // `currency` at level 2 stays beside the header.
-    let shown = rows(&bound);
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    assert_eq!(shown[0].0, "Currency");
-    assert_eq!(bound.header.confirm.to_string(), "Confirm payment");
-}
-
-/// Section 4.10.2's display table: a payment's `amount` and `payee.name` and an action's `action`
-/// show at level 4, TS12 §3.3.1's level that hides (RTS Art. 5(1)(a)).
+/// Section 4.10.2's display table: an action's `action` shows at level 4, TS12 §3.3.1's level
+/// that hides (RTS Art. 5(1)(a)).
 #[test]
 fn level_4_leaves_the_fields_a_type_always_shows_on_screen() {
-    let own = TESTBED_IBAN.replace(r#""visualisation": 1"#, r#""visualisation": 4"#);
-    let bound = bound_entry(&own, TESTBED_PAYMENT, &["en"]).expect("offered");
-    let header = bound.overlay.header.as_ref().expect("the payment's header");
-    assert_eq!(header.counterparty.to_string(), "Demo Merchant");
-    assert_eq!(header.amount.to_string(), "42.50 EUR");
     let own = CS12_USER.replace(r#""visualisation": 1"#, r#""visualisation": 4"#);
     let bound = bound_entry(&own, CS12_LOGIN, &["en"]).expect("offered");
     assert_eq!(
@@ -190,8 +180,14 @@ fn ka24_each_factor_answers_a_value_ts12_lists() {
     }
 }
 
-/// I33: WE BUILD's `en-GB` claim labels are English, so Lookup reaches them from every list that
-/// holds English, under the list's first tag (RFC 4647 §3.4), and from no other.
+/// CS-12 §7.2's `sca-user` metadata with every label under `en-GB`, as WE BUILD's test bed writes
+/// its labels.
+fn british() -> String {
+    CS12_USER.replace(r#""lang": "en","#, r#""lang": "en-GB","#)
+}
+
+/// I33: WE BUILD's `en-GB` labels are English, so Lookup reaches them from every list that holds
+/// English, under the list's first tag (RFC 4647 §3.4), and from no other.
 #[test]
 fn i33_the_test_beds_english_reaches_every_list_holding_english() {
     for locales in [
@@ -200,14 +196,10 @@ fn i33_the_test_beds_english_reaches_every_list_holding_english() {
         &["en-GB"][..],
         &["en"][..],
     ] {
-        let bound = bound_entry(TESTBED_IBAN, TESTBED_PAYMENT, locales).expect("offered");
-        assert_eq!(
-            bound.header.confirm.to_string(),
-            "Confirm payment",
-            "{locales:?}"
-        );
+        let bound = bound_entry(&british(), CS12_LOGIN, locales).expect("offered");
+        assert_eq!(bound.header.confirm.to_string(), "Confirm", "{locales:?}");
     }
-    let refused = bound_entry(TESTBED_IBAN, TESTBED_PAYMENT, &["de"]).expect_err("no English");
+    let refused = bound_entry(&british(), CS12_LOGIN, &["de"]).expect_err("no English");
     let NoCandidate::Excluded(excluded) = refused else {
         panic!("a fault: {refused:?}");
     };
@@ -231,15 +223,11 @@ fn i33_a_tag_standing_alone_answers_its_generic_tag() {
         ("en-GB-oed", "en", false),
         ("sgn-BE-FR", "sgn", false),
     ] {
-        let own = TESTBED_IBAN.replace(r#""en-GB""#, &format!(r#""{written}""#));
-        match bound_entry(&own, TESTBED_PAYMENT, &[list]) {
+        let own = british().replace(r#""en-GB""#, &format!(r#""{written}""#));
+        match bound_entry(&own, CS12_LOGIN, &[list]) {
             Ok(bound) => {
                 assert!(answers, "{written} under {list}");
-                assert_eq!(
-                    bound.header.confirm.to_string(),
-                    "Confirm payment",
-                    "{written}"
-                );
+                assert_eq!(bound.header.confirm.to_string(), "Confirm", "{written}");
             }
             Err(NoCandidate::Excluded(excluded)) => {
                 let rule: &dyn std::error::Error = excluded.rule();
@@ -258,26 +246,20 @@ fn i33_a_tag_standing_alone_answers_its_generic_tag() {
 #[test]
 fn i33_one_entry_takes_the_generic_tag() {
     let beside = |tag: &str, text: &str| {
-        TESTBED_IBAN.replace(
-            r#""value": "Confirm payment""#,
-            &format!(
-                r#""value": "Confirm payment"
-              }},
-              {{
-                "lang": "{tag}",
-                "value": "{text}""#
-            ),
+        british().replace(
+            r#""value": "Confirm" }"#,
+            &format!(r#""value": "Confirm" }}, {{ "lang": "{tag}", "value": "{text}" }}"#),
         )
     };
     let confirm = |own: &str, tag: &'static str| {
-        let bound = bound_entry(own, TESTBED_PAYMENT, &[tag]).expect("offered");
+        let bound = bound_entry(own, CS12_LOGIN, &[tag]).expect("offered");
         bound.header.confirm.to_string()
     };
-    let regions = beside("en-US", "Approve payment");
-    assert_eq!(confirm(&regions, "en-GB"), "Confirm payment");
-    assert_eq!(confirm(&regions, "en"), "Confirm payment");
-    assert_eq!(confirm(&regions, "en-US"), "Approve payment");
-    let generic = beside("EN", "Approve payment");
-    assert_eq!(confirm(&generic, "en-GB"), "Confirm payment");
-    assert_eq!(confirm(&generic, "en"), "Approve payment");
+    let regions = beside("en-US", "Approve");
+    assert_eq!(confirm(&regions, "en-GB"), "Confirm");
+    assert_eq!(confirm(&regions, "en"), "Confirm");
+    assert_eq!(confirm(&regions, "en-US"), "Approve");
+    let generic = beside("EN", "Approve");
+    assert_eq!(confirm(&generic, "en-GB"), "Confirm");
+    assert_eq!(confirm(&generic, "en"), "Approve");
 }

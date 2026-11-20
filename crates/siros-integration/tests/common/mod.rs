@@ -22,7 +22,6 @@ use siros_paso::{
 };
 use siros_qes::QesProfile;
 use siros_sdjwt::SdJwtVc;
-use siros_syntax::AllOf;
 use siros_testkit::render::Language;
 use siros_testkit::{TestHaip, TestPlatform, TestRequestDecryption};
 use siros_ts12::{AttestationType, Ts12Profile};
@@ -65,8 +64,8 @@ siros_testkit::test_host! {
     }
 }
 
-/// CS-12 §7.1 item 2: the three base types.
-const WE_BUILD_TYPES: [AttestationType; 3] = [
+/// CS-12 §7.1 item 2: the three base types, which the wallet writes TS12's document for.
+pub const WE_BUILD_TYPES: [AttestationType; 3] = [
     siros_syntax::checked!(
         AttestationType,
         "https://webuildconsortium.eu/sca/sca-iban/1.0"
@@ -82,7 +81,7 @@ const WE_BUILD_TYPES: [AttestationType; 3] = [
 ];
 
 /// The WE BUILD build's registry (section 4.10.4): SD-JWT VC, `x509_hash` alone, siros-paso and
-/// siros-ts12, CS-02's rule and answer reader, `direct_post.jwt`, `direct_post`'s errors and `dc_api.jwt`,
+/// siros-ts12's profile, CS-02's rule and answer reader, `direct_post.jwt`, `direct_post`'s errors and `dc_api.jwt`,
 /// the POST of `wallet_metadata` with encrypted Request Objects, `Sha2`.
 pub fn we_build_registry() -> Result<Registry<WeBuildHost>, String> {
     let mut builder = Registry::<WeBuildHost>::builder();
@@ -100,8 +99,10 @@ pub fn we_build_registry() -> Result<Registry<WeBuildHost>, String> {
         .register(&mut builder)
         .map(drop)
         .map_err(|e| e.to_string())?;
-    let types = AllOf::new(WE_BUILD_TYPES.to_vec()).ok_or("the three base types")?;
-    Ts12Profile::new(types).register(&mut builder);
+    Ts12Profile::default()
+        .register(&mut builder)
+        .map(drop)
+        .map_err(|e| e.to_string())?;
     builder.object_rule(siros_webuild::Cs02Claims);
     builder.answer_reader(siros_webuild::Cs02ErrorAnswer);
     builder.build().map_err(|e| e.to_string())

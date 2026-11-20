@@ -160,7 +160,9 @@ use crate::respond::{Answer, Modules};
 use crate::risk::RiskSignal;
 #[cfg(feature = "resolve")]
 #[cfg(feature = "resolve")]
-use crate::{PasoProfile, caused, fault};
+use crate::{KnownResources, PasoProfile, caused, fault};
+#[cfg(feature = "resolve")]
+use siros_openid4vp::effects::Resources;
 
 #[cfg(feature = "resolve")]
 /// What a record's entry reads: the entry as received and as read, the credential's document, and
@@ -260,17 +262,21 @@ fn read<T>(
 #[cfg(feature = "resolve")]
 /// An https image of the payload the record's metadata displays and the matcher did not
 /// have: its text as written, its URL, and its `#integrity` sibling.
-struct Pending<'r> {
+pub(crate) struct Pending<'r> {
     text: &'r str,
-    url: HttpsUrl,
+    pub(crate) url: HttpsUrl,
     integrity: Option<&'r Node<'r>>,
 }
 
 #[cfg(feature = "resolve")]
-/// The images phase 2 resolves for the entry, in the metadata's claim order.
-fn pending<'r>(profile: &PasoProfile, read: &Read<'r>) -> Result<Vec<Pending<'r>>, Fault> {
-    let metadata = read.typed.metadata();
-    let payload = read.entry.payload.node();
+/// The images phase 2 resolves for a payload its metadata renders, in the metadata's claim order:
+/// the https images `resources` does not know.
+pub(crate) fn pending<'r>(
+    resources: &KnownResources,
+    typed: &Typed<'_>,
+    payload: &'r Node<'r>,
+) -> Result<Vec<Pending<'r>>, Fault> {
+    let metadata = typed.metadata();
     let mut pending = Vec::new();
     for claim in &metadata.claims {
         let Some(display) = &claim.display else {
@@ -288,7 +294,7 @@ fn pending<'r>(profile: &PasoProfile, read: &Read<'r>) -> Result<Vec<Pending<'r>
             let Ok(url) = HttpsUrl::parse(text) else {
                 continue;
             };
-            if !matches!(profile.resolution(url.ascii()), Resolution::Unknown) {
+            if !matches!(resources.resolution(url.ascii()), Resolution::Unknown) {
                 // The matcher had it, verified or failed, and decided with it.
                 continue;
             }
@@ -318,10 +324,12 @@ pub(crate) fn wanted(
     modules: adhoc::Modules<'_>,
 ) -> Result<Vec<HttpsUrl>, Fault> {
     Ok(read(record, Reliance::Verify(modules), |read| {
-        Ok(pending(profile, &read)?
-            .into_iter()
-            .map(|image| image.url)
-            .collect())
+        Ok(
+            pending(&profile.resources, read.typed, read.entry.payload.node())?
+                .into_iter()
+                .map(|image| image.url)
+                .collect(),
+        )
     })?
     .unwrap_or_default())
 }
@@ -353,29 +361,44 @@ pub(crate) fn revalidate(
             && record.placement() == Some(Placement::Claims)
             && read.document.encryption_key(Some(&sealer)).is_none())
         .then_some(sealer);
-        let mut failed = Vec::new();
-        for image in pending(profile, &read)? {
-            let fetch = resources
-                .fetched(&image.url)
-                .ok_or_else(|| fault(detail!("an image the profile wanted is unanswered")))?;
-            let resolution = |_: &str| match fetch {
-                Fetch::Fetched { content, media } => Resolution::Fetched { content, media },
-                Fetch::Unfetched => Resolution::Failed("the fetch failed"),
-            };
-            match image::resolve(image.text, image.integrity, &resolution) {
-                Ok(_) => {}
-                Err(NotCompatible::Image { failure, .. }) => {
-                    failed.push(FailedImage {
-                        url: image.url.ascii().to_owned(),
-                        failure,
-                    });
-                }
-                Err(other) => return Err(caused(detail!("an image"), other)),
-            }
-        }
-        Ok(PasoFinding::of(lacks, unsealable, None, failed))
+        let pending = pending(&profile.resources, read.typed, read.entry.payload.node())?;
+        Ok(PasoFinding::of(
+            lacks,
+            unsealable,
+            None,
+            failed(pending, resources)?,
+        ))
     })?;
     Ok(read.unwrap_or_else(|refused| PasoFinding::of(None, None, Some(refused), Vec::new())))
+}
+
+#[cfg(feature = "resolve")]
+/// The pending images whose fetch, as the caller answered it, failed or fails verification.
+pub(crate) fn failed(
+    pending: Vec<Pending<'_>>,
+    resources: Resources<'_>,
+) -> Result<Vec<FailedImage>, Fault> {
+    let mut failed = Vec::new();
+    for image in pending {
+        let fetch = resources
+            .fetched(&image.url)
+            .ok_or_else(|| fault(detail!("an image the profile wanted is unanswered")))?;
+        let resolution = |_: &str| match fetch {
+            Fetch::Fetched { content, media } => Resolution::Fetched { content, media },
+            Fetch::Unfetched => Resolution::Failed("the fetch failed"),
+        };
+        match image::resolve(image.text, image.integrity, &resolution) {
+            Ok(_) => {}
+            Err(NotCompatible::Image { failure, .. }) => {
+                failed.push(FailedImage {
+                    url: image.url.ascii().to_owned(),
+                    failure,
+                });
+            }
+            Err(other) => return Err(caused(detail!("an image"), other)),
+        }
+    }
+    Ok(failed)
 }
 
 #[cfg(feature = "resolve")]

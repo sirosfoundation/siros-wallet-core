@@ -1,9 +1,9 @@
 //! I19: the WE BUILD build (section 4.10.4) over F11 and F12: a POST of `wallet_metadata`, a JWE
 //! Request Object encrypted with the first values of its `authorization_encryption_*` lists
-//! (reading 21), `verifier_info` to the trust service, CS-12 §8.1's payment, the Key Binding JWT's
-//! TS12 claims (TS12 §3.6) and the Verifier's error read by `Cs02ErrorAnswer` (CS-02 §8.3). The HAIP
-//! build's path is `flows`' F5. Beside them, CS-12 §7.3 item 7's one SCA attestation per request
-//! and phase 2's https logo (PaSO View §3).
+//! (reading 21), `verifier_info` to the trust service, CS-12 §8.1's `sca-iban` login, the Key
+//! Binding JWT's TS12 claims (TS12 §3.6) and the Verifier's error read by `Cs02ErrorAnswer` (CS-02
+//! §8.3). The HAIP build's path is `flows`' F5. Beside them, CS-12 §7.3 item 7's one SCA attestation
+//! per request and phase 2's https logo (PaSO View §3).
 
 use std::num::NonZeroU32;
 
@@ -29,6 +29,7 @@ use siros_openid4vp::resolve::{Delivery, Finding, Outcome};
 use siros_openid4vp::rows::HttpsUrl;
 use siros_openid4vp::uri::{Fetch, FetchAnswer, RequestObjectFetch, ResponseUriAnswer};
 use siros_openid4vp::wallet::Wallet;
+use siros_paso::PasoFinding;
 use siros_paso::image::ImageFailure;
 use siros_syntax::{AllOf, Keyed};
 use siros_testkit::fixtures::{B26_KEY, Held};
@@ -36,10 +37,9 @@ use siros_testkit::jose::{VERIFIER_SECRET, Zip, compact_jws, encrypt_to};
 use siros_testkit::prefix::Registration;
 use siros_testkit::x509::{header, x5c, x509_hash};
 use siros_testkit::{Published, PublishedResource, TestPlatform, TestTrust};
-use siros_ts12::{Ts12Document, Ts12Finding};
 use siros_webuild::VerifierError;
 
-use crate::common::{WeBuildHost, own_modules, sri, we_build_registry};
+use crate::common::{WE_BUILD_TYPES, WeBuildHost, own_modules, sri, we_build_registry};
 
 use super::flows::{
     NONCE, ORIGIN, RESPONSE_URI, STATE, authentic, built_by, by_uri, config, dc_api_data, leaf,
@@ -50,8 +50,14 @@ use super::{AMOUNTS, NOW, english, read_sd_jwt};
 /// CS-12 §8.1's DCQL query for an `sca-iban` presentation.
 const DCQL: &str = r#"{"credentials":[{"id":"sca_iban","format":"dc+sd-jwt","meta":{"vct_values":["https://webuildconsortium.eu/sca/sca-iban/1.0"]}}]}"#;
 
-/// CS-12 §8.1's payment; `transaction_data_hashes_alg` as B.3.3.1's array (reading 27).
-const PAYMENT: &str = r#"{"type":"urn:eudi:sca:payment:1","credential_ids":["sca_iban"],"transaction_data_hashes_alg":["sha-256"],"payload":{"transaction_id":"9c3b1e2a-6f21-4e2a-9a71-2b7e6a5d1234","payee":{"name":"Example Merchant B.V.","id":"NL-KVK-12345678"},"currency":"EUR","amount":129.95}}"#;
+/// CS-12 §8.1's login under an `sca-iban` attestation; `transaction_data_hashes_alg` as
+/// B.3.3.1's array (reading 27). CS-12 §8.1's payment renders for no credential: its `amount` is a
+/// JSON number, which PaSO View §3 does not display (siros-ts12's KA21).
+const LOGIN: &str = r#"{"type":"urn:eudi:sca:login_risk_transaction:1","credential_ids":["sca_iban"],"transaction_data_hashes_alg":["sha-256"],"payload":{"transaction_id":"5e9d4b82-1a7c-4f6e-9b3a-8c2d1e0f6a7b","service":"Example Bank Online Banking","action":"Change daily transaction limit from 1,000 EUR to 10,000 EUR"}}"#;
+
+/// A payment whose `amount` PaSO View §3 displays: CS-12 §8.1's with the amount as
+/// `iso_currency_amount` text, which TS12 §4.3.1 does not write.
+const PAYMENT: &str = r#"{"type":"urn:eudi:sca:payment:1","credential_ids":["sca_iban"],"transaction_data_hashes_alg":["sha-256"],"payload":{"transaction_id":"9c3b1e2a-6f21-4e2a-9a71-2b7e6a5d1234","payee":{"name":"Example Merchant B.V.","id":"NL-KVK-12345678"},"currency":"EUR","amount":"129.95 EUR"}}"#;
 
 /// CS-13 §7.2's `verifier_info`, which section 4.10.4's trust service requires.
 const VERIFIER_INFO: &str = r#","verifier_info":[{"format":"registration_cert","data":"eyJ0eXAiOiJyYy13cnArand0In0.e30.c2ln"}]"#;
@@ -85,7 +91,18 @@ const METADATA: &str = include_str!("../../../siros-ts12/tests/data/cs12-sca-iba
 /// registration document composed from that metadata.
 fn held_under(metadata: &str) -> Held {
     let own = Node::parse(metadata).expect("the metadata");
-    let document = Ts12Document::compose(&own, &Keyed::empty()).expect("composes");
+    let configured = AllOf::new(WE_BUILD_TYPES.to_vec()).expect("the three base types");
+    let document = siros_ts12::compose(
+        &own,
+        &[
+            "https://issuer.bank.example/credentials/sca/iban/1.0",
+            "https://webuildconsortium.eu/sca/sca-iban/1.0",
+        ],
+        &configured,
+        &Keyed::empty(),
+    )
+    .expect("composes")
+    .expect("an SCA attestation of a base type");
     let mut card = Held::new(
         "card",
         "dc+sd-jwt",
@@ -94,7 +111,7 @@ fn held_under(metadata: &str) -> Held {
     .with_issued()
     .expect("the issued SD-JWT");
     card.documents.push((
-        siros_ts12::DOCUMENT.as_str().to_owned(),
+        siros_ts12::SCHEME.document.to_owned(),
         document.content().as_bytes().to_vec(),
     ));
     card
@@ -105,7 +122,7 @@ fn held() -> Held {
 }
 
 fn payload_of(client_id: &str, mode: &str, extra: &str) -> String {
-    payload_over(PAYMENT, client_id, mode, extra)
+    payload_over(LOGIN, client_id, mode, extra)
 }
 
 fn payload_over(payment: &str, client_id: &str, mode: &str, extra: &str) -> String {
@@ -245,7 +262,7 @@ fn dc_api_received(data: &str) -> Received<'_> {
 /// it, `amr` one object per factor in the order applied, the entry's SHA-256 as received (B.3.3.1).
 fn assert_ts12_claims(vp_token: &Value, mode: &str, aud: &str) {
     let payload = read_sd_jwt(&vp_token["sca_iban"][0])["kb_jwt"]["payload"].clone();
-    let entry = siros_testkit::verifier::encode(PAYMENT).expect("the entry");
+    let entry = siros_testkit::verifier::encode(LOGIN).expect("the entry");
     assert_eq!(payload["aud"], json!(aud));
     assert_eq!(payload["nonce"], json!(NONCE));
     assert_eq!(payload["response_mode"], json!(mode));
@@ -271,7 +288,7 @@ fn assert_ts12_claims(vp_token: &Value, mode: &str, aud: &str) {
 }
 
 #[test]
-fn f11_a_ts12_payment_answers_by_uri_under_the_we_build_build() {
+fn f11_a_ts12_login_answers_by_uri_under_the_we_build_build() {
     let registry = we_build_registry().expect("the WE BUILD build");
     let host = host();
     let client_id = x509_hash(&leaf());
@@ -327,11 +344,11 @@ fn f11_a_ts12_payment_answers_by_uri_under_the_we_build_build() {
 }
 
 #[test]
-fn f12_a_ts12_payment_answers_over_the_dc_api_under_the_we_build_build() {
+fn f12_a_ts12_login_answers_over_the_dc_api_under_the_we_build_build() {
     let registry = we_build_registry().expect("the WE BUILD build");
     let host = host();
     let client_id = x509_hash(&leaf());
-    let payload = dc_api_payload(PAYMENT, &client_id);
+    let payload = dc_api_payload(LOGIN, &client_id);
     let data = format!(r#"{{"request":"{}"}}"#, signed(&payload));
     let received = dc_api_received(&data);
     let envelope = Envelope::parse(&received, &registry).expect("an envelope");
@@ -353,7 +370,7 @@ fn an_sca_attestation_answers_only_the_query_its_transaction_names() {
     let host = host();
     let client_id = x509_hash(&leaf());
     let two_queries = r#"{"credentials":[{"id":"sca_iban","format":"dc+sd-jwt","meta":{"vct_values":["https://webuildconsortium.eu/sca/sca-iban/1.0"]}},{"id":"other","format":"dc+sd-jwt","meta":{"vct_values":["https://webuildconsortium.eu/sca/sca-iban/1.0"]}}]}"#;
-    let payload = dc_api_payload(PAYMENT, &client_id).replace(DCQL, two_queries);
+    let payload = dc_api_payload(LOGIN, &client_id).replace(DCQL, two_queries);
     matched_by(&payload, &held(), &registry, &host, |matched, request| {
         let of = |id: &str| {
             let query = request
@@ -383,7 +400,7 @@ fn an_sca_attestation_answers_only_the_query_its_transaction_names() {
 
 /// PaSO View §3 through TS12's `payee.logo`: phase 2 fetches a displayed https logo, whose content
 /// must meet its `payee.logo#integrity`; a logo failing it falls back, and the profile informed of
-/// it offers the credential no more. A 1x1 PNG (ISO/IEC 15948).
+/// it offers the credential no more. A 1x1 PNG (ISO/IEC 15948), in [`PAYMENT`].
 #[test]
 fn a_displayed_https_logo_meets_its_integrity_in_phase_2() {
     const URL: &str = "https://payee.example/logo.png";
@@ -437,9 +454,14 @@ fn a_displayed_https_logo_meets_its_integrity_in_phase_2() {
     let [Finding::Revalidation { finding, .. }] = findings.items() else {
         panic!("{findings:?}")
     };
-    let failed = finding.data::<Ts12Finding>().expect("TS12's finding");
+    let finding_data = finding
+        .data::<PasoFinding>()
+        .expect("the profile's finding");
+    let [failed] = finding_data.failed() else {
+        panic!("one image: {finding_data:?}")
+    };
     assert_eq!(
-        (failed.url.ascii(), &failed.failure),
+        (failed.url.as_str(), &failed.failure),
         (URL, &ImageFailure::IntegrityMismatch)
     );
     let informed = registry.informed(&[finding]).expect("informed");
@@ -492,8 +514,8 @@ fn a_ts12_entry_altered_after_signing_fails_the_signature() {
     let [protected, _, signature] = parts.as_slice() else {
         panic!("a compact JWS")
     };
-    let entry = siros_testkit::verifier::encode(PAYMENT).expect("the entry");
-    let altered = siros_testkit::verifier::encode(&PAYMENT.replace("129.95", "12995"))
+    let entry = siros_testkit::verifier::encode(LOGIN).expect("the entry");
+    let altered = siros_testkit::verifier::encode(&LOGIN.replace("10,000", "100,000"))
         .expect("the altered entry");
     let tampered = format!(
         "{protected}.{}.{signature}",

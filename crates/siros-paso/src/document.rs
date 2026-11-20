@@ -193,6 +193,8 @@ impl<'d> PasoDocument<'d> {
                     .ok_or(DocumentError::Member {
                         member: "transaction_data_types",
                     })?,
+                LabelLimits::PASO,
+                |name| PasoType::parse(name).ok(),
             ),
             keys,
         })
@@ -231,14 +233,19 @@ impl<'d> PasoDocument<'d> {
     }
 }
 
-/// The types of `transaction_data_types` under `urn:paso:sca:`, each metadata parsed.
-fn listed<'d>(types: &'d Object<'d>) -> Vec<Listed<'d>> {
+/// The types of `transaction_data_types` that `kind` identifies, each metadata parsed under
+/// `limits`.
+pub(crate) fn listed<'d>(
+    types: &'d Object<'d>,
+    limits: LabelLimits,
+    kind: impl Fn(&'d str) -> Option<PasoType<'d>>,
+) -> Vec<Listed<'d>> {
     types
         .members()
         .iter()
         .filter_map(|member| {
-            let kind = PasoType::parse(&member.name).ok()?;
-            let typed = Typed::parse(&kind, &member.value, LabelLimits::PASO);
+            let kind = kind(&member.name)?;
+            let typed = Typed::parse(&kind, &member.value, limits);
             Some(Listed {
                 kind,
                 given: &member.value,

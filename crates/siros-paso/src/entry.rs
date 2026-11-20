@@ -102,13 +102,13 @@ impl<'e> PasoEntry<'e> {
     }
 }
 
-/// The member rules an entry breaks, in order: each unknown member in member order, then the
-/// payload's rule, then the metadata's.
-fn broken(entry: &Entry<'_>) -> Vec<EntryRule> {
+/// The member rules an entry breaks, in order: each member outside `known` in member order, then
+/// the payload's rule, then the metadata's.
+fn broken(entry: &Entry<'_>, known: &[&str]) -> Vec<EntryRule> {
     let members = entry.members();
     let unknown = members
         .names()
-        .filter(|name| !MEMBERS.contains(name))
+        .filter(|name| !known.contains(name))
         .map(|name| EntryRule::UnknownMember {
             member: name.to_owned(),
         });
@@ -119,7 +119,7 @@ fn broken(entry: &Entry<'_>) -> Vec<EntryRule> {
         .then_some(EntryRule::PayloadNotObject);
     let metadata = members
         .get("metadata")
-        .filter(|metadata| metadata.as_str().is_none())
+        .filter(|metadata| known.contains(&"metadata") && metadata.as_str().is_none())
         .map(|_| EntryRule::MetadataNotString);
     unknown.chain(payload).chain(metadata).collect()
 }
@@ -130,6 +130,15 @@ fn broken(entry: &Entry<'_>) -> Vec<EntryRule> {
 /// credential set (Core §7.4.1).
 #[must_use]
 pub fn refusals(request: &Request<'_>, entries: &[EntryIndex]) -> Vec<Refusal> {
+    refusals_of(request, entries, &MEMBERS)
+}
+
+/// [`refusals`] over entries whose members are `known`.
+pub(crate) fn refusals_of(
+    request: &Request<'_>,
+    entries: &[EntryIndex],
+    known: &[&str],
+) -> Vec<Refusal> {
     let mut out = Vec::new();
     if request.request_object().is_none() {
         out.push(Refusal::new(PasoRule::Unsigned));
@@ -139,7 +148,7 @@ pub fn refusals(request: &Request<'_>, entries: &[EntryIndex]) -> Vec<Refusal> {
         .filter(|(index, _)| entries.contains(index))
         .collect();
     for (index, entry) in &own {
-        out.extend(broken(entry).into_iter().map(|rule| {
+        out.extend(broken(entry, known).into_iter().map(|rule| {
             Refusal::new(PasoRule::Entry {
                 entry: EntryPosition::of(*index),
                 rule,

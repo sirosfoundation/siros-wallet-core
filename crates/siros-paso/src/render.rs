@@ -227,21 +227,21 @@ impl<'m> Typed<'m> {
 
 /// What a rendering reads.
 #[derive(Clone)]
-pub struct Request<'r> {
+pub(crate) struct Request<'r> {
     /// The type's metadata, its rulebook and its labels' limits.
-    pub typed: &'r Typed<'r>,
+    pub(crate) typed: &'r Typed<'r>,
     /// The payload, in PaSO's value forms.
-    pub payload: Payload<'r>,
+    pub(crate) payload: Payload<'r>,
     /// The wallet's configuration: its priority list selects the locale (View §4).
-    pub env: &'r Env,
+    pub(crate) env: &'r Env,
     /// The wallet's context, which words the texts.
-    pub context: &'r Context<'r>,
+    pub(crate) context: &'r Context<'r>,
     /// The schemas of the context that read PaSO's values.
-    pub kinds: Kinds<'r>,
+    pub(crate) kinds: Kinds<'r>,
     /// View §2's item bound.
-    pub bound: ItemBound,
+    pub(crate) bound: ItemBound,
     /// What the wallet knows of an https image.
-    pub resolve: &'r dyn Fn(&str) -> Resolution<'r>,
+    pub(crate) resolve: &'r dyn Fn(&str) -> Resolution<'r>,
 }
 
 /// What an instance's row shows beside its label.
@@ -270,7 +270,7 @@ impl<'r> Request<'r> {
     ///
     /// The outer [`Fault`]: the context does not word a text. The inner [`Outcome`]: what keeps
     /// the entry from rendering.
-    pub fn render(&self) -> Result<Result<TransactionView, Outcome>, Fault> {
+    pub(crate) fn render(&self) -> Result<Result<TransactionView, Outcome>, Fault> {
         match self.rendering() {
             Ok(view) => Ok(Ok(view)),
             Err(Stop::Outcome(outcome)) => Ok(Err(outcome)),

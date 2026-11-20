@@ -96,6 +96,7 @@ pub mod risk;
 pub mod rulebook;
 pub mod rules;
 pub mod sca;
+pub mod scheme;
 pub mod template;
 pub mod value;
 
@@ -130,7 +131,7 @@ use siros_openid4vp::{
 
 use crate::adhoc::{AdhocFailure, AdhocRefusal, Relied};
 use crate::document::{DOCUMENT, PasoDocument};
-use crate::entry::PasoEntry;
+use crate::entry::{PasoEntry, Payload};
 use crate::image::Resolution;
 use crate::labels::LabelLimits;
 use crate::outcome::{NotCompatible, Outcome, Unsupported};
@@ -189,6 +190,42 @@ pub enum Fetch {
     Failed(String),
 }
 
+/// What the wallet knows of the https resources it fetched, by URL in ASCII.
+#[derive(Debug, Clone)]
+pub(crate) struct KnownResources(Vec<(String, Fetch)>);
+
+impl KnownResources {
+    /// No resource fetched.
+    pub(crate) const NONE: Self = Self(Vec::new());
+
+    /// What the wallet knows of a resource; the first said of a URL holds.
+    pub(crate) fn push(&mut self, url: String, fetch: Fetch) {
+        self.0.push((url, fetch));
+    }
+
+    /// What the wallet knows of an https image: the first resource of its URL in ASCII.
+    pub(crate) fn resolution(&self, url: &str) -> Resolution<'_> {
+        match self.0.iter().find(|(known, _)| known == url) {
+            None => Resolution::Unknown,
+            Some((_, Fetch::Fetched { content, media })) => Resolution::Fetched { content, media },
+            Some((_, Fetch::Failed(reason))) => Resolution::Failed(reason),
+        }
+    }
+
+    /// The images the findings name, as failed fetches.
+    #[cfg(feature = "resolve")]
+    pub(crate) fn failed(&mut self, findings: &[&PasoFinding]) {
+        self.0.extend(findings.iter().flat_map(|finding| {
+            finding.failed().iter().map(|failed| {
+                (
+                    failed.url.clone(),
+                    Fetch::Failed(failed.failure.to_string()),
+                )
+            })
+        }));
+    }
+}
+
 /// The metadata that rendered an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -217,7 +254,7 @@ pub struct Rendered {
 /// found it admits none of an issuer's keys.
 #[derive(Debug, Clone)]
 pub struct PasoProfile {
-    resources: Vec<(String, Fetch)>,
+    resources: KnownResources,
     bound: ItemBound,
     catalogue: Catalogue,
     refusals: Vec<AdhocRefusal>,
@@ -232,7 +269,7 @@ impl Default for PasoProfile {
     /// without the feature `sealed-signals`).
     fn default() -> Self {
         Self {
-            resources: Vec::new(),
+            resources: KnownResources::NONE,
             bound: ItemBound::LEAST,
             catalogue: Catalogue::paso(),
             refusals: Vec::new(),
@@ -247,7 +284,7 @@ impl PasoProfile {
     /// The profile with what the wallet knows of a resource; the first said of a URL holds.
     #[must_use]
     pub fn with_resource(mut self, url: HttpsUrl, fetch: Fetch) -> Self {
-        self.resources.push((url.ascii().to_owned(), fetch));
+        self.resources.push(url.ascii().to_owned(), fetch);
         self
     }
 
@@ -325,15 +362,6 @@ impl PasoProfile {
         Ok(handle)
     }
 
-    /// What the wallet knows of an https image: the first resource of its URL in ASCII.
-    fn resolution(&self, url: &str) -> Resolution<'_> {
-        match self.resources.iter().find(|(known, _)| known == url) {
-            None => Resolution::Unknown,
-            Some((_, Fetch::Fetched { content, media })) => Resolution::Fetched { content, media },
-            Some((_, Fetch::Failed(reason))) => Resolution::Failed(reason),
-        }
-    }
-
     /// One entry of a request arriving on `channel` rendered for one credential whose proof
     /// places members by `placement`: its metadata, View's rendering, then whether the wallet can
     /// send its risk signals (Risk Signals §7.3, and §7.6 in a build phase 2 found without a
@@ -349,8 +377,8 @@ impl PasoProfile {
         doc = "`PasoProfile::with_verified`, with the feature `resolve`); else the credential's stored \
                metadata for the type."
     )]
-    /// Every text resolves through `context` (see [`render::Request::render`]). The outer error
-    /// is the wallet's own failure: a document or an entry it cannot read, a text its context
+    /// Every text resolves through `context`, which words each label the metadata writes and each
+    /// value the payload holds. The outer error is the wallet's own failure: a document or an entry it cannot read, a text its context
     /// does not word.
     pub fn render(
         &self,
@@ -451,8 +479,6 @@ impl PasoProfile {
         env: &Env,
         context: &Context,
     ) -> Result<Result<Rendered, Outcome>, Fault> {
-        let kinds = Kinds::of(context.schemas())
-            .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?;
         let kind = &paso.kind;
         let parsed;
         let (typed, given, source) = match adhoc {
@@ -482,16 +508,14 @@ impl PasoProfile {
                 }
             },
         };
-        let request = render::Request {
+        let view = match view(
             typed,
-            payload: paso.payload,
+            paso.payload,
             env,
             context,
-            kinds,
-            bound: self.bound,
-            resolve: &|url: &str| self.resolution(url),
-        };
-        let view = match request.render()? {
+            self.bound,
+            &|url: &str| self.resources.resolution(url),
+        )? {
             Ok(view) => view,
             Err(outcome) => return Ok(Err(outcome)),
         };
@@ -524,6 +548,56 @@ impl PasoProfile {
         }
         Ok(())
     }
+}
+
+/// The entry rendered with its type's metadata: View's rendering through `context`, its images
+/// as `resolve` knows them.
+pub(crate) fn view<'r>(
+    typed: &'r Typed<'r>,
+    payload: Payload<'r>,
+    env: &'r Env,
+    context: &'r Context<'r>,
+    bound: ItemBound,
+    resolve: &'r dyn Fn(&str) -> Resolution<'r>,
+) -> Result<Result<TransactionView, Outcome>, Fault> {
+    let kinds = Kinds::of(context.schemas())
+        .map_err(|e| caused(detail!("the context's PaSO schemas"), e))?;
+    render::Request {
+        typed,
+        payload,
+        env,
+        context,
+        kinds,
+        bound,
+        resolve,
+    }
+    .render()
+}
+
+/// Core §7.4.2 steps 2-3 over a binding's entries: the first in array order that `render` renders,
+/// bound with what it attests; a locale failure excludes the credential (View §4).
+pub(crate) fn first_match(
+    binding: &Binding<'_>,
+    mut render: impl FnMut(&Entry<'_>) -> Result<Result<(TransactionView, Attested), Outcome>, Fault>,
+) -> Result<Bound, NoCandidate> {
+    for index in binding.entries {
+        let entry = binding
+            .request
+            .entry(*index)
+            .ok_or_else(|| fault(detail!("an offered entry the request lacks")))?;
+        match render(entry)? {
+            Ok((view, attested)) => {
+                let entries = BoundEntries::select(binding.entries, vec![*index])
+                    .map_err(|e| caused(detail!("the bound entry"), e))?;
+                return Ok(bound(view, attested, entries)?);
+            }
+            Err(Outcome::Excluded(excluded)) => {
+                return Err(Exclude::new(excluded).into());
+            }
+            Err(Outcome::Unsupported(_) | Outcome::NotCompatible(_)) => {}
+        }
+    }
+    Err(Exclude::new(BindExcluded::NoEntry).into())
 }
 
 /// A credential an entry renders for: the credential, its PaSO document read, and where its proof
@@ -581,11 +655,7 @@ fn attested(locale: &LocaleTag, source: Source) -> Result<Attested, Fault> {
 /// # Errors
 ///
 /// The rendering's payment rows name rows it lacks.
-pub fn bound(
-    view: TransactionView,
-    attested: Attested,
-    entries: BoundEntries,
-) -> Result<Bound, Fault> {
+fn bound(view: TransactionView, attested: Attested, entries: BoundEntries) -> Result<Bound, Fault> {
     let payment = view
         .payment_texts()
         .map(|(merchant, amount)| (merchant.clone(), amount.clone()));
@@ -669,26 +739,16 @@ impl Profile for PasoProfile {
             document: document.as_ref(),
             placement: binding.placement,
         };
-        for index in binding.entries {
-            let entry = binding
-                .request
-                .entry(*index)
-                .ok_or_else(|| fault(detail!("an offered entry the request lacks")))?;
-            let channel = binding.request.envelope().channel().kind();
+        let channel = binding.request.envelope().channel().kind();
+        first_match(&binding, |entry| {
             match self.render_for(entry, channel, &held, env, context)? {
                 Ok(Rendered { view, source }) => {
                     let attested = attested(&view.locale, source)?;
-                    let entries = BoundEntries::select(binding.entries, vec![*index])
-                        .map_err(|e| caused(detail!("the bound entry"), e))?;
-                    return Ok(bound(view, attested, entries)?);
+                    Ok(Ok((view, attested)))
                 }
-                Err(Outcome::Excluded(excluded)) => {
-                    return Err(Exclude::new(excluded).into());
-                }
-                Err(Outcome::Unsupported(_) | Outcome::NotCompatible(_)) => {}
+                Err(outcome) => Ok(Err(outcome)),
             }
-        }
-        Err(Exclude::new(BindExcluded::NoEntry).into())
+        })
     }
 }
 
@@ -717,15 +777,8 @@ where
     /// entries they rendered.
     fn informed(&self, findings: &[&PasoFinding]) -> Self {
         let mut informed = self.clone();
+        informed.resources.failed(findings);
         for finding in findings {
-            informed
-                .resources
-                .extend(finding.failed().iter().map(|failed| {
-                    (
-                        failed.url.clone(),
-                        Fetch::Failed(failed.failure.to_string()),
-                    )
-                }));
             informed.refusals.extend(finding.refused().cloned());
             informed.lacking.extend(finding.lacks());
             if let Some(sealer) = finding.unsealable() {

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// A member of TS12's field tables, or `payload` itself.
+/// A member of TS12's field tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FieldPath(&'static str);
 
@@ -16,11 +16,6 @@ impl FieldPath {
     /// The path's steps below `payload`.
     pub(crate) fn steps(self) -> impl Iterator<Item = &'static str> + Clone {
         self.0.split('.')
-    }
-
-    /// The member's name in its object.
-    pub(crate) fn name(self) -> &'static str {
-        self.0.rsplit_once('.').map_or(self.0, |(_, name)| name)
     }
 }
 
@@ -37,14 +32,12 @@ macro_rules! fields {
 }
 
 fields! {
-    PAYLOAD = "payload",
     TRANSACTION_ID = "transaction_id",
     DATE_TIME = "date_time",
     PAYEE = "payee",
     PAYEE_NAME = "payee.name",
     PAYEE_ID = "payee.id",
     PAYEE_LOGO = "payee.logo",
-    PAYEE_LOGO_INTEGRITY = "payee.logo#integrity",
     PAYEE_WEBSITE = "payee.website",
     PISP = "pisp",
     PISP_LEGAL_NAME = "pisp.legal_name",

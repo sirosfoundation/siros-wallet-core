@@ -1,22 +1,22 @@
-//! The translation of a type's TS12 metadata into PaSO's model (section 4.10.2's display table):
-//! claim paths without `payload`, `visualisation` level 4 internal except the fields a type always
-//! shows, value types from TS12's field tables, `lang` read as PaSO's `locale` under TS12's own
-//! meaning of its tags.
+//! The translation of a type's TS12 display definitions into PaSO metadata (section 4.10.2's
+//! display table): claim paths without `payload`, `visualisation` level 4 internal except the
+//! fields a type always shows, value types from TS12's field tables, `lang` read as PaSO's
+//! `locale` under TS12's own meaning of its tags.
 //!
-//! A payload field without labels ceases unless level 4 hides it (TS12 §3.3.1: an unset level is 3,
-//! level 3 displays, labels unavailable cease). WE BUILD's own metadata leaves `transaction_id`,
-//! `date_time`, `payee.id` and `currency` without claim metadata (CS-12 §7.2, its test bed), which
-//! therefore stay internal.
+//! A displayed claim without labels refuses the metadata (TS12 §3.3.1: an unset level is 3, level 3
+//! displays, labels unavailable cease). A payload field the claims metadata omits is written
+//! internal when WE BUILD's own metadata leaves it without claim metadata (`transaction_id`,
+//! `date_time`, `payee.id`, `currency`: CS-12 §7.2, its test bed), and is left out otherwise, so
+//! that PaSO's coverage rule refuses a payload holding it (Core §7.4.2 step 2).
 
 use std::borrow::Cow;
 
 use siros_explain::Explain;
-use siros_openid4vp::ids::TransactionType;
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::known_object;
 use siros_paso::metadata::UiKey;
 
-use crate::document::{BuiltInEntry, Ts12Type};
+use crate::document::Ts12Type;
 use crate::field::{
     ACTION, AMOUNT, AMOUNT_EARMARKED, AMOUNT_ESTIMATED, AMOUNT_VARIABLE, APR, CURRENCY, DATE_TIME,
     END_DATE, EXECUTION_DATE, FREQUENCY, FieldPath, INITIAL_AMOUNT, INITIAL_AMOUNT_NUMBER,
@@ -25,91 +25,57 @@ use crate::field::{
     SERVICE, START_DATE, TOTAL_AMOUNT, TRANSACTION_ID,
 };
 
-/// Why a type is unsupported for a credential (TS12 §3.2 step 5, §3.3.1: cease).
+/// A rule of TS12 §3.3 that a type's display definitions break.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
-pub enum Ts12Unsupported {
-    /// No `ts12` document.
-    #[error("the credential holds no TS12 metadata")]
-    #[explain(id = "unsupported.no_document")]
-    NoDocument,
-    /// `category` absent or other than SCA's.
-    #[error("the credential's category is no SCA attestation's")]
-    #[explain(id = "unsupported.category")]
-    Category,
-    /// No configured attestation type among the credential's types.
-    #[error("the credential's types name no configured attestation type")]
-    #[explain(id = "unsupported.attestation_type")]
-    AttestationType,
-    /// The type no key of `transaction_data_types`.
-    #[error("{kind} is no key of the credential's transaction_data_types")]
-    #[explain(id = "unsupported.not_listed")]
-    NotListed {
-        /// The entry's type.
-        kind: TransactionType<'static>,
-    },
-    /// An entry with neither `schema` nor `schema_uri`.
-    #[error("the type's entry names no schema")]
-    #[explain(id = "unsupported.no_schema")]
-    NoSchema,
-    /// A `schema` or `schema_uri` that is no string (TS12 §4.1).
-    #[error("the type's schema is no string")]
-    #[explain(id = "unsupported.schema_form")]
-    SchemaForm,
-    /// A schema naming no built-in type: an issuer's JSON Schema.
-    #[error("{schema}: the schema names no built-in type")]
-    #[explain(id = "unsupported.schema")]
-    Schema {
-        /// The schema as written.
-        schema: String,
-    },
+pub enum MetadataError {
     /// `affirmative_action_label` absent.
     #[error("affirmative_action_label is absent")]
-    #[explain(id = "unsupported.affirmative")]
+    #[explain(id = "metadata.affirmative")]
     Affirmative,
-    /// A field TS12 §3.3.1 displays without labels: one the type displays at every level, a claim
-    /// without `display` below level 4, or a payload field the claims metadata omits.
+    /// A field TS12 §3.3.1 displays without labels: one the type displays at every level, or a
+    /// claim without `display` below level 4.
     #[error("{field} has no labels")]
-    #[explain(id = "unsupported.labels")]
+    #[explain(id = "metadata.labels")]
     Labels {
         /// The field.
         field: FieldPath,
     },
     /// `claims` that is no array (TS12 §3.3.2).
     #[error("claims is no array")]
-    #[explain(id = "unsupported.claims_form")]
+    #[explain(id = "metadata.claims_form")]
     ClaimsForm,
     /// A claim without a `path` (TS12 §3.3.2).
     #[error("a claim holds no path")]
-    #[explain(id = "unsupported.no_claim_path")]
+    #[explain(id = "metadata.no_claim_path")]
     NoClaimPath,
     /// A claim whose `path` falls outside the type's field table.
     #[error("{path}: no claim path of the type's field table")]
-    #[explain(id = "unsupported.claim_path")]
+    #[explain(id = "metadata.claim_path")]
     ClaimPath {
         /// The path as written, in compact JSON.
         path: String,
     },
     /// A `visualisation` outside TS12 §3.3.1's 1 to 4.
     #[error("{field}: a level outside 1 to 4")]
-    #[explain(id = "unsupported.level")]
+    #[explain(id = "metadata.level")]
     Level {
         /// The field.
         field: FieldPath,
     },
     /// A claim's `display` entry without its `lang` and `label` as strings (TS12 §3.3.2).
     #[error("{field}: a display entry outside TS12's form")]
-    #[explain(id = "unsupported.claim_labels")]
+    #[explain(id = "metadata.claim_labels")]
     ClaimLabels {
         /// The field.
         field: FieldPath,
     },
     /// `ui_labels` that is no object (TS12 §3.3.3).
     #[error("ui_labels is no object")]
-    #[explain(id = "unsupported.catalogue_form")]
+    #[explain(id = "metadata.catalogue_form")]
     CatalogueForm,
     /// A UI label entry without its `lang` and `value` as strings (TS12 §3.3.3).
     #[error("{element}: a UI label entry outside TS12's form")]
-    #[explain(id = "unsupported.ui_labels")]
+    #[explain(id = "metadata.ui_labels")]
     UiLabels {
         /// The UI element.
         element: UiKey,
@@ -123,7 +89,7 @@ enum Shown {
     Always,
     /// Displayed under its claim metadata's level; internal when the claims metadata omits it.
     Declared,
-    /// Displayed under its claim metadata's level; a payload holding it needs that metadata.
+    /// Displayed under its claim metadata's level; left out when the claims metadata omits it.
     WhenHeld,
 }
 
@@ -287,15 +253,15 @@ enum Level {
 }
 
 impl Level {
-    fn of(claim: &Node<'_>, field: FieldPath) -> Result<Self, Ts12Unsupported> {
+    fn of(claim: &Node<'_>, field: FieldPath) -> Result<Self, MetadataError> {
         match claim.get("visualisation") {
             None => Ok(Self::Displayed),
             Some(Node::Number(level)) => match level.as_u64() {
                 Some(1..=3) => Ok(Self::Displayed),
                 Some(4) => Ok(Self::Hidden),
-                _ => Err(Ts12Unsupported::Level { field }),
+                _ => Err(MetadataError::Level { field }),
             },
-            Some(_) => Err(Ts12Unsupported::Level { field }),
+            Some(_) => Err(MetadataError::Level { field }),
         }
     }
 }
@@ -324,7 +290,7 @@ struct Catalogue<'d> {
     hint: Option<Vec<Label<'d>>>,
 }
 
-/// A built-in type's metadata under TS12 §3.3.
+/// A served type's display definitions under TS12 §3.3.
 #[derive(Debug, Clone)]
 pub(crate) struct TypeMetadata<'d> {
     table: &'static [Field],
@@ -333,21 +299,22 @@ pub(crate) struct TypeMetadata<'d> {
 }
 
 impl<'d> TypeMetadata<'d> {
-    /// The metadata an entry writes for a type.
+    /// The display definitions a type's entry writes: its claims metadata and its UI labels
+    /// catalogue.
     pub(crate) fn parse(
         kind: Ts12Type,
         claims: Option<&'d Node<'d>>,
         ui_labels: Option<&'d Node<'d>>,
-    ) -> Result<Self, Ts12Unsupported> {
+    ) -> Result<Self, MetadataError> {
         let catalogue = ui_labels
-            .map(|labels| labels.as_object().ok_or(Ts12Unsupported::CatalogueForm))
+            .map(|labels| labels.as_object().ok_or(MetadataError::CatalogueForm))
             .transpose()?
-            .ok_or(Ts12Unsupported::Affirmative)?;
+            .ok_or(MetadataError::Affirmative)?;
         let affirmative = catalogue
             .get(UiKey::AffirmativeActionLabel.name())
-            .ok_or(Ts12Unsupported::Affirmative)?;
+            .ok_or(MetadataError::Affirmative)?;
         let written = claims
-            .map(|claims| claims.as_array().ok_or(Ts12Unsupported::ClaimsForm))
+            .map(|claims| claims.as_array().ok_or(MetadataError::ClaimsForm))
             .transpose()?
             .unwrap_or(&[]);
         let table = fields(kind);
@@ -358,12 +325,12 @@ impl<'d> TypeMetadata<'d> {
         if let Some(unlabelled) = table.iter().find(|field| {
             field.shown(Shown::Always) && !claims.iter().any(|claim| claim.displays(field.path))
         }) {
-            return Err(Ts12Unsupported::Labels {
+            return Err(MetadataError::Labels {
                 field: unlabelled.path,
             });
         }
         let ui_label = |element: UiKey, labels: &'d Node<'d>| {
-            read_labels(labels, "value", || Ts12Unsupported::UiLabels { element })
+            read_labels(labels, "value", || MetadataError::UiLabels { element })
         };
         let optional = |element: UiKey| {
             catalogue
@@ -382,20 +349,14 @@ impl<'d> TypeMetadata<'d> {
             },
         })
     }
-
-    /// Whether a claim displays the field.
-    #[cfg(feature = "resolve")]
-    pub(crate) fn displays(&self, field: FieldPath) -> bool {
-        self.claims.iter().any(|claim| claim.displays(field))
-    }
 }
 
 impl<'d> Claim<'d> {
-    fn parse(claim: &'d Node<'d>, table: &'static [Field]) -> Result<Self, Ts12Unsupported> {
-        let written = claim.get("path").ok_or(Ts12Unsupported::NoClaimPath)?;
+    fn parse(claim: &'d Node<'d>, table: &'static [Field]) -> Result<Self, MetadataError> {
+        let written = claim.get("path").ok_or(MetadataError::NoClaimPath)?;
         let field = field_path(written)
             .and_then(|path| table.iter().find(|field| field.is_at(&path)))
-            .ok_or_else(|| Ts12Unsupported::ClaimPath {
+            .ok_or_else(|| MetadataError::ClaimPath {
                 path: written.json_compact().to_string(),
             })?;
         let level = Level::of(claim, field.path)?;
@@ -403,12 +364,12 @@ impl<'d> Claim<'d> {
             .get("display")
             .filter(|display| display.as_array().is_none_or(|labels| !labels.is_empty()));
         if display.is_none() && field.is_leaf() && level != Level::Hidden {
-            return Err(Ts12Unsupported::Labels { field: field.path });
+            return Err(MetadataError::Labels { field: field.path });
         }
         let labels = display
             .filter(|_| level != Level::Hidden || field.shown(Shown::Always))
             .map(|display| {
-                read_labels(display, "label", || Ts12Unsupported::ClaimLabels {
+                read_labels(display, "label", || MetadataError::ClaimLabels {
                     field: field.path,
                 })
             })
@@ -438,16 +399,14 @@ impl<'d> Claim<'d> {
     }
 }
 
-/// The type's metadata in PaSO's form, in the claims metadata's order, each field it omits
-/// appended internal.
-#[must_use]
-pub fn paso_metadata(entry: &BuiltInEntry<'_>) -> Object<'static> {
-    let metadata = entry.metadata();
+/// The type's metadata in PaSO's form, in the claims metadata's order, each field of
+/// [`Shown::Declared`] it omits appended internal.
+pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Object<'static> {
     let omitted = metadata
         .table
         .iter()
         .filter(|field| {
-            field.is_leaf()
+            field.shown(Shown::Declared)
                 && !metadata
                     .claims
                     .iter()
@@ -472,33 +431,6 @@ pub fn paso_metadata(entry: &BuiltInEntry<'_>) -> Object<'static> {
         "claims" => Some(Node::Array(claims)),
         "ui_labels" => Some(Node::Object(ui)),
     }
-}
-
-/// TS12 §3.3.1 over the payload: each field it holds that the claims metadata omits needs labels.
-///
-/// # Errors
-///
-/// [`Ts12Unsupported::Labels`]: the first such field in the type's table.
-pub(crate) fn labels_for(
-    entry: &BuiltInEntry<'_>,
-    payload: &Node<'_>,
-) -> Result<(), Ts12Unsupported> {
-    let metadata = entry.metadata();
-    let omitted = metadata.table.iter().find(|field| {
-        field.shown(Shown::WhenHeld)
-            && field
-                .path
-                .steps()
-                .try_fold(payload, |node, step| node.get(step))
-                .is_some()
-            && !metadata
-                .claims
-                .iter()
-                .any(|claim| claim.field.path == field.path)
-    });
-    omitted.map_or(Ok(()), |field| {
-        Err(Ts12Unsupported::Labels { field: field.path })
-    })
 }
 
 /// A claim's path below `payload`; `None` for a path elsewhere or of another form.
@@ -554,8 +486,8 @@ fn label_nodes(
 fn read_labels<'d>(
     array: &'d Node<'d>,
     text: &str,
-    refused: impl Fn() -> Ts12Unsupported,
-) -> Result<Vec<Label<'d>>, Ts12Unsupported> {
+    refused: impl Fn() -> MetadataError,
+) -> Result<Vec<Label<'d>>, MetadataError> {
     let items = array.as_array().ok_or_else(&refused)?;
     let tags = items
         .iter()

@@ -1,29 +1,58 @@
-//! Phase 2: the https logo a displayed `payee.logo` names, the authentication need and TS12's Key
-//! Binding JWT claims (TS12 §3.6).
+//! The wallet's profile: siros-paso's [`Equivalent`] of [`SCHEME`] with phase 2: the https images
+//! the matcher had not fetched, the authentication need and TS12's Key Binding JWT claims (TS12
+//! §3.6).
 
 use std::borrow::Cow;
 
+use siros_i18n::Context;
 use siros_openid4vp::detail;
-use siros_openid4vp::effects::Fetch;
 use siros_openid4vp::hash;
-use siros_openid4vp::host::{Authentication, AuthenticationNeed, Has, Platform, ProfileHost};
+use siros_openid4vp::host::{Authentication, AuthenticationNeed, Has, ProfileHost};
+use siros_openid4vp::ids::InvalidId;
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::plugins::{
-    Answered, Fault, FetchedRecord, JsonText, Member, MemberValue, Members,
+    Answered, Binding, Bound, Build, Detail, Fault, FetchedRecord, HostedProfile, JsonText, Member,
+    MemberValue, Members, NoCandidate, Profile, ProfileHandle, RegistryBuilder, ViewAdditions,
 };
-use siros_openid4vp::request::Entry;
-use siros_openid4vp::rows::HttpsUrl;
-use siros_paso::RandomIds;
-use siros_paso::image::{self, Resolution};
-use siros_paso::outcome::NotCompatible;
-use siros_paso::value::{Kinds, SCHEMAS};
-use siros_syntax::{ISO, Keyed, Schemas};
+use siros_openid4vp::refusal::Refusal;
+use siros_openid4vp::request::{Entry, EntryIndex, Request};
+use siros_openid4vp::rows::{Env, HttpsUrl};
+use siros_openid4vp::wallet::Credential;
+use siros_openid4vp::wallet_metadata::Placement;
+use siros_paso::render::ItemBound;
+use siros_paso::scheme::Equivalent;
+use siros_paso::{Fetch, PasoFinding, RandomIds};
 
-use crate::payload::{Integrity, Logo};
-use crate::{
-    Translated, Ts12Finding, Ts12Profile, amr, caused, fault, read_document, read_registered,
-    translate,
-};
+use crate::{SCHEME, amr};
+
+/// The profile's fault: a module that broke its contract.
+#[derive(Debug, thiserror::Error, siros_explain::Explain)]
+#[error("{detail}")]
+#[explain(id = "fault")]
+struct Ts12Fault {
+    /// What failed, for the log.
+    #[explain(skip)]
+    detail: Detail,
+    /// The error that caused it.
+    #[source]
+    cause: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+/// The profile's fault, its log line written by `detail`.
+fn fault(detail: Detail) -> Fault {
+    Fault::new(Ts12Fault {
+        detail,
+        cause: None,
+    })
+}
+
+/// The profile's fault caused by an error, its log line written by `detail`.
+fn caused(detail: Detail, cause: impl std::error::Error + Send + Sync + 'static) -> Fault {
+    Fault::new(Ts12Fault {
+        detail,
+        cause: Some(Box::new(cause)),
+    })
+}
 
 /// The record's one entry.
 fn the_entry<'r>(record: &Answered<'r>) -> Result<&'r Entry<'r>, Fault> {
@@ -36,59 +65,91 @@ fn the_entry<'r>(record: &Answered<'r>) -> Result<&'r Entry<'r>, Fault> {
         .ok_or_else(|| fault(detail!("a bound entry the request lacks")))
 }
 
-/// The record's entry translated for its credential, which phase 1 bound, its values read by
-/// siros-paso's [`SCHEMAS`] over `ISO`.
-fn translated_of(record: &Answered<'_>) -> Result<Translated, Fault> {
-    let node = read_document(record.credential())?
-        .ok_or_else(|| fault(detail!("a bound credential without its document")))?;
-    let document = read_registered(&node)?;
-    let schemas = Schemas::new()
-        .source(ISO)
-        .and_then(|schemas| schemas.source(SCHEMAS))
-        .map_err(|e| caused(detail!("the PaSO schemas"), e))?;
-    let kinds = Kinds::of(siros_i18n::Schemas::from(&schemas))
-        .map_err(|e| caused(detail!("the PaSO schemas"), e))?;
-    translate(&document, the_entry(record)?, kinds)
-        .map_err(|e| caused(detail!("the PaSO schemas"), e))?
-        .map_err(|e| caused(detail!("a bound entry that no longer translates"), e))
-}
+/// The wallet's TS12 profile: siros-paso's [`Equivalent`] of [`SCHEME`], whose phase 2 writes TS12's
+/// Key Binding JWT claims.
+#[derive(Debug, Clone)]
+pub struct Ts12Profile(Equivalent);
 
-/// The https logo the metadata displays: its URL and its integrity value.
-fn displayed_https(translated: &Translated) -> Option<(&HttpsUrl, &Integrity)> {
-    match translated.typed.logo() {
-        Some(Logo::Https { url, integrity }) if translated.logo_displayed => Some((url, integrity)),
-        _ => None,
+impl Default for Ts12Profile {
+    /// No resource fetched, the bound 200.
+    fn default() -> Self {
+        Self(Equivalent::new(SCHEME))
     }
 }
 
-/// Needs the platform, and `RandomIds` for `jti`.
+impl Ts12Profile {
+    /// The profile with what the wallet knows of a resource; the first said of a URL holds.
+    #[must_use]
+    pub fn with_resource(self, url: HttpsUrl, fetch: Fetch) -> Self {
+        Self(self.0.with_resource(url, fetch))
+    }
+
+    /// The profile with another item bound.
+    #[must_use]
+    pub fn with_bound(self, bound: ItemBound) -> Self {
+        Self(self.0.with_bound(bound))
+    }
+
+    /// Registers the profile under `urn:eudi:sca:`.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidId`]: the scheme's prefix is none.
+    pub fn register<H>(self, builder: &mut RegistryBuilder<H>) -> Result<ProfileHandle, InvalidId>
+    where
+        H: Build,
+        Self: HostedProfile<H>,
+    {
+        let prefix = siros_openid4vp::ids::TypePrefix::parse(SCHEME.prefix)?;
+        let handle = builder.profile(self);
+        builder.prefix(prefix, handle);
+        Ok(handle)
+    }
+}
+
+impl Profile for Ts12Profile {
+    type Finding = PasoFinding;
+
+    fn refusals(&self, request: &Request<'_>, entries: &[EntryIndex]) -> Vec<Refusal> {
+        self.0.refusals(request, entries)
+    }
+
+    fn members(&self, placement: Placement) -> Option<&[Member]> {
+        self.0.members(placement)
+    }
+
+    fn bind(
+        &self,
+        binding: Binding<'_>,
+        env: &Env,
+        context: &Context,
+    ) -> Result<Bound, NoCandidate> {
+        self.0.bind(binding, env, context)
+    }
+
+    fn reserves(
+        &self,
+        credential: &Credential<'_>,
+        additions: &dyn ViewAdditions,
+    ) -> Result<bool, Fault> {
+        self.0.reserves(credential, additions)
+    }
+}
+
+/// Needs `RandomIds` for `jti`.
 impl<H> ProfileHost<H> for Ts12Profile
 where
-    H: Has<dyn Platform> + Has<dyn RandomIds>,
+    H: Has<dyn RandomIds>,
 {
-    /// View §3: a displayed https logo the matcher had not fetched.
+    /// View §3: the https images the payload displays that the matcher had not fetched.
     fn wanted(&self, record: Answered<'_>, _host: &H) -> Result<Vec<HttpsUrl>, Fault> {
-        let translated = translated_of(&record)?;
-        Ok(displayed_https(&translated)
-            .filter(|(url, _)| matches!(self.resolution(url.ascii()), Resolution::Unknown))
-            .into_iter()
-            .map(|(url, _)| url.clone())
-            .collect())
+        self.0.wanted(&record)
     }
 
-    /// The profile knowing the failed logo as a failed fetch: phase 1 then excludes the
-    /// credential.
-    fn informed(&self, findings: &[&Ts12Finding]) -> Self {
-        let failed = findings.iter().map(|finding| {
-            siros_syntax::Entry::new(
-                finding.url.clone(),
-                siros_paso::Fetch::Failed(finding.failure.to_string()),
-            )
-        });
-        let mut informed = self.clone();
-        informed.resources =
-            Keyed::first_of(self.resources.entries().iter().cloned().chain(failed));
-        informed
+    /// The profile knowing the failed images as failed fetches: first match then moves past the
+    /// entries they rendered.
+    fn informed(&self, findings: &[&PasoFinding]) -> Self {
+        Self(self.0.informed(findings))
     }
 
     /// `amr` always holds two categories.
@@ -96,37 +157,13 @@ where
         Ok(AuthenticationNeed::Strong)
     }
 
-    /// View §3: the logo the caller fetched meets its integrity value and is an image.
+    /// View §3: each image the caller fetched meets its integrity value and is an image.
     fn revalidate(
         &self,
         record: FetchedRecord<'_>,
         _host: &H,
-    ) -> Result<Option<Ts12Finding>, Fault> {
-        let answered = record.record();
-        let translated = translated_of(&answered)?;
-        let Some((url, integrity)) = displayed_https(&translated) else {
-            return Ok(None);
-        };
-        if !matches!(self.resolution(url.ascii()), Resolution::Unknown) {
-            return Ok(None);
-        }
-        let fetch = record
-            .resources()
-            .fetched(url)
-            .ok_or_else(|| fault(detail!("a logo the profile wanted is unanswered")))?;
-        let resolution = |_: &str| match fetch {
-            Fetch::Fetched { content, media } => Resolution::Fetched { content, media },
-            Fetch::Unfetched => Resolution::Failed("the fetch failed"),
-        };
-        let written = Node::String(Cow::Borrowed(integrity.as_str()));
-        match image::resolve(url.written(), Some(&written), &resolution) {
-            Ok(_) => Ok(None),
-            Err(NotCompatible::Image { failure, .. }) => Ok(Some(Ts12Finding {
-                url: url.clone(),
-                failure,
-            })),
-            Err(other) => Err(caused(detail!("a logo"), other)),
-        }
+    ) -> Result<Option<PasoFinding>, Fault> {
+        self.0.revalidate(&record)
     }
 
     /// The Key Binding JWT's TS12 claims (TS12 §3.6, CS-12 §7.3 item 8, §8.2).
@@ -136,7 +173,6 @@ where
         host: &H,
         authentication: &Authentication,
     ) -> Result<Members, Fault> {
-        let amr = amr_claim(authentication);
         let mut members = vec![
             (
                 Member::claim("jti"),
@@ -148,7 +184,7 @@ where
             ),
             (
                 Member::claim("amr"),
-                MemberValue::Json(JsonText::from(&amr)),
+                MemberValue::Json(JsonText::from(&amr_claim(authentication))),
             ),
         ];
         let hashes = hash::members(&[the_entry(&record)?], record.request().envelope().hashes())
