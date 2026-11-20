@@ -19,6 +19,8 @@ siros-explain = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The tests and the doctests define schemas from sources.
+siros-syntax = { path = ".", features = ["write"] }
 # tests/check.rs reads the rows this crate's derives register.
 siros-explain = { workspace = true, features = ["check"] }
 

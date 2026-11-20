@@ -41,6 +41,7 @@ use crate::table::Tables;
 
 /// The deepest an expression nests: its operations on the longest path from its value to a
 /// field, a table's operand or a literal, that leaf included.
+#[cfg(feature = "write")]
 pub(crate) const DEPTH: usize = 64;
 
 /// The bytes of a node: its tag and two words.
@@ -128,6 +129,7 @@ pub(crate) enum Node<'b> {
     Else(usize),
 }
 
+#[cfg(feature = "write")]
 impl Node<'_> {
     /// The slot of the field it reads.
     pub(crate) const fn slot(self) -> Option<u16> {
@@ -253,6 +255,7 @@ impl<'b> Expr<'b> {
     /// # Errors
     ///
     /// As [`Expr::node`].
+    #[cfg(feature = "write")]
     pub(crate) fn each(&self, mut visit: impl FnMut(Node<'b>)) -> Result<(), Undecoded> {
         for at in 0..self.len() {
             visit(self.node(at)?);
@@ -324,13 +327,13 @@ impl<'b> Expr<'b> {
             Node::Lookup(table) => {
                 let key = present!(self.value(operand()?, fields, tables)?);
                 let index = tables.index(table)?;
-                let entry = present!(index.find(&key.field()));
+                let entry = present!(index.find(&key.field())?);
                 Got::Lent(Field::Text(tables.text(table, entry)?))
             }
             Node::Key(table) => {
                 let key = present!(self.value(operand()?, fields, tables)?);
                 let index = tables.index(table)?;
-                match present!(index.folded(&key.field())) {
+                match present!(index.folded(&key.field())?) {
                     std::borrow::Cow::Borrowed(text) => Got::Lent(Field::Text(text)),
                     std::borrow::Cow::Owned(text) => Got::Owned(text.into()),
                 }
@@ -435,7 +438,7 @@ impl<'b> Expr<'b> {
             Node::Present(slot) => i64::from(fields.slot(slot)?.is_some()),
             Node::Listed(table) => {
                 let key = present!(self.value(operand()?, fields, tables)?);
-                i64::from(tables.index(table)?.find(&key.field()).is_some())
+                i64::from(tables.index(table)?.find(&key.field())?.is_some())
             }
             Node::Scale(slot) => match present!(fields.slot(slot)?).field() {
                 Field::Number(number) => present!(i64::try_from(number.fraction().len()).ok()),

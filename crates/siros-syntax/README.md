@@ -3,24 +3,24 @@
 Value kinds as schemas, and the lists that hold values.
 
 A schema reads a text into named fields, computes further fields and checks them. A source text
-defines schemas, so a rulebook's value kind is configuration: [`Schemas::source`] loads it, and
-the load refuses a source that breaks a rule ([`SchemaError`]). [`ISO`] is the source of the ISO
-8601, RFC 3339 and ISO 4217 kinds. A text outside a schema's form is [`Malformed`], with the
-byte where it leaves the form.
+defines schemas, so a rulebook's value kind is configuration: `Schemas::source` (feature `write`)
+loads it, and the load refuses a source that breaks a rule (`SchemaError`). [`ISO`] is the source
+of the ISO 8601, RFC 3339 and ISO 4217 kinds. A text outside a schema's form is [`Malformed`],
+with the byte where it leaves the form.
 
 ```rust
 use siros_syntax::{ISO, Malformed, Schemas};
 
 let schemas = Schemas::new().source(ISO)?;
-let amount = schemas.schema("amount").ok_or("no amount")?;
-let fields = amount.read("42.50 EUR")?;
+let amount = schemas.schema("amount")?.ok_or("no amount")?;
+let fields = amount.try_read("42.50 EUR")??;
 let field = |name| amount.slot(name).and_then(|slot| fields.get(slot));
 assert_eq!(field("number").map(|number| number.to_string()), Some("42.50".to_owned()));
 assert_eq!(field("currency").map(|code| code.to_string()), Some("EUR".to_owned()));
 
-let date = schemas.schema("date").ok_or("no date")?;
+let date = schemas.schema("date")?.ok_or("no date")?;
 let refused = Malformed { of: "date".to_owned(), at: 8 };
-assert_eq!(date.read("2026-02-29").err(), Some(refused));
+assert_eq!(date.try_read("2026-02-29")?.err(), Some(refused));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -29,25 +29,30 @@ a value of a type whose rule a `const fn` holds when the crate builds.
 
 ## Compiled schemas
 
-`Schema::encode` (feature `write`) writes a schema as bytes, its name apart and its tables named
-by number, and [`Schema::decode`] reads them back without the source parser, over the
-[`Lookups`] that hold its tables: a wallet compiles its schemas once, and its matcher reads each
-one it uses from the registration. A table is an [`Index`], which a reader holds in memory and
-which finds an entry by bisection or by its counted key, and its texts, which [`Lookups`] reads
-where they lie, an entry's text at a time; [`Tables`] holds both in memory. `Rules` name the
-tables they read by number, and `Conditions` hold theirs, which `Conditions::first` reads through
-the lookups its caller gives them; both encode and decode alike. Each
-decoder refuses a shape the parser never gives, naming the rule (`code::Undecoded`): a table
-number past those the lookups hold (`Number`), a slot past its count, a field given twice, a let
-before the fields it reads, an expression that is no tree or nests past 64 levels, an index whose
-keys do not ascend. The [`code`] module gives the encoding: LEB128 varints, length-prefixed texts
-and lists, and option and tag bytes.
+A schema, rules and conditions are read where their bytes lie: their encoding is the reader's
+data structure. [`Schema::new`], [`Rules::new`] and [`Conditions::new`] split the bytes into
+their parts, and a read walks the part it needs. An expression is a node table: its nodes in 5
+bytes each, a tag and two little-endian words, so the evaluator reaches an operand by its place.
+A pattern is its leaves, read one at a time. A schema's and rules' expressions name tables by
+number, and a schema's and rules' bytes list the numbers they read ([`Schema::tables`],
+[`Rules::tables`]): a reader holds those tables in [`Tables`], each an [`Index`], which finds an
+entry by bisection or by its counted key, and its texts. Conditions hold their tables.
+
+The writer (feature `write`) encodes what a source defines and checks every shape rule of each
+part it writes (`Schema::check`, `RuleSet::check`, `Conditions::check`, `Index::check`): a field
+given twice, a let before the fields it reads, a leaf of no shape a source writes, an expression
+that is no tree or nests past 64 levels, an index whose keys do not ascend, a table list other
+than the tables read. A reader trusts these and keeps the bounds and ranges it reads through,
+each an error naming its rule (`code::Undecoded`): a slot past the fields (`Value`), a table it
+does not hold (`Number`), an operand at or after its node (`Order`), bytes that end inside a
+part (`End`). The [`code`] module gives the encoding: LEB128 varints, length-prefixed texts and
+lists, and option and tag bytes.
 
 ## Features
 
 | Feature | Default | Enables |
 |---|---|---|
-| `write` | off | The `encode` methods of `Schema`, `Index`, `Rules` and `Conditions`: the wallet's side |
+| `write` | off | The wallet's side: the source parser (`Schemas`, `RuleSet`, `SchemaError`), the encoders, and the checks of each part's shape |
 
 ## Sources
 
@@ -119,14 +124,14 @@ comparison gives 1 or 0 and compares numbers of any length exactly. Arithmetic i
 number's count of fraction digits, and `key(table, text)` is the one key of the table that writes
 `text` in either case of its ASCII letters.
 
-[`Schemas::rules`] loads `let` lines over a schema's fields and a caller's own, and
-[`Schemas::conditions`] `name: expression` lines: siros-i18n's formats and plural rules are such
+`Schemas::rules` loads `let` lines over a schema's fields and a caller's own, and
+`Schemas::conditions` `name: expression` lines: siros-i18n's formats and plural rules are such
 lines. A `let` line that names a field the schema reads replaces it; such lines stand in one
 block, and the schema's own `let` fields are computed again after it, then its checks apply.
-[`Rules::checked`] adds `check` lines, and [`Rules::derive`] computes the fields over the
-[`Lookups`] that hold the tables they read, a failed check giving [`Refused`] with the slots of
-the given fields the check reads through the rules.
-[`Rules::constant`] refuses a check that reads no given field and refuses every value.
+`RuleSet::checked` adds `check` lines, and [`Rules::derive`] computes the fields over the
+[`Tables`] that hold the tables they read, a failed check giving [`Refused`] with the slots of
+the given fields the check reads through the rules. `Rules::constant` refuses a check that reads
+no given field and refuses every value.
 
 ## The ISO schemas
 

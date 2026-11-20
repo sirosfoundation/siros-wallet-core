@@ -1,9 +1,12 @@
-//! One source per rule a schema source breaks, and one encoding per shape the decoders of
-//! compiled schemas, rules, conditions and table indexes refuse.
+//! One source per rule a schema source breaks, and one encoding per shape the writer's checks of
+//! compiled schemas, rules, conditions and table indexes refuse, with the bounds their readers
+//! keep.
 
-use siros_syntax::code::{Reader, Undecoded, Writer};
+use siros_syntax::code::{Undecoded, Writer};
 use siros_syntax::source::SourceRule;
-use siros_syntax::{Conditions, Index, Rules, Schema, SchemaError, Schemas, Tables};
+use siros_syntax::{
+    Conditions, Field, Fields, Index, RuleSet, Rules, Schema, SchemaError, Schemas, Tables,
+};
 
 #[test]
 fn each_rule_refuses_its_source() {
@@ -104,6 +107,11 @@ fn list(items: &[Vec<u8>]) -> Vec<u8> {
     })
 }
 
+/// A list of the encoded items `items`, as a byte string.
+fn part(items: &[Vec<u8>]) -> Vec<u8> {
+    bytes(|out| out.bytes(&list(items)))
+}
+
 /// A number leaf of the slot `slot`: unsigned, natural, without a fraction.
 fn number(slot: u16) -> Vec<u8> {
     bytes(|out| {
@@ -150,47 +158,67 @@ fn text(text: &str) -> Vec<u8> {
     })
 }
 
-/// An expression node: the field of a slot, its negation, and a binary operator of code 0
-/// whose left operand is the node at `left`.
-fn field(slot: u16) -> Vec<u8> {
-    bytes(|out| {
-        out.byte(2);
-        out.u16(slot);
-    })
+/// An expression node: its tag and its two words.
+type Node = (u8, u16, u16);
+
+/// The field of a slot, its negation, a binary operator of code 0 whose left operand is the
+/// node at `left`, a lookup in the table numbered `table`, and a node of the tag `tag`.
+const fn field(slot: u16) -> Node {
+    (2, slot, 0)
 }
 
-fn negate() -> Vec<u8> {
-    vec![9]
+const fn negate() -> Node {
+    (9, 0, 0)
 }
 
-fn binary(left: usize) -> Vec<u8> {
-    bytes(|out| {
-        out.byte(10);
-        out.byte(0);
-        out.usize(left);
-    })
+const fn binary(left: u16) -> Node {
+    (10, 0, left)
 }
 
-/// A lookup in the table numbered `table`.
-fn lookup(table: u16) -> Vec<u8> {
-    bytes(|out| {
-        out.byte(5);
-        out.u16(table);
-    })
+const fn lookup(table: u16) -> Node {
+    (5, table, 0)
+}
+
+/// The expression of `nodes`, without literals.
+fn expr(nodes: &[Node]) -> Vec<u8> {
+    let count = u16::try_from(nodes.len()).expect("a u16");
+    let mut out = [count.to_le_bytes(), [0, 0]].concat();
+    for (tag, a, b) in nodes {
+        out.push(*tag);
+        out.extend_from_slice(&a.to_le_bytes());
+        out.extend_from_slice(&b.to_le_bytes());
+    }
+    out
 }
 
 /// A line of the slot `slot`.
-fn line(slot: u16, nodes: &[Vec<u8>]) -> Vec<u8> {
+fn line(slot: u16, nodes: &[Node]) -> Vec<u8> {
     bytes(|out| {
         out.u16(slot);
-        out.raw(&list(nodes));
+        out.raw(&expr(nodes));
     })
 }
 
-/// A schema's encoding, part by part, each part's list written whole, and its name, which
-/// stands apart.
+/// A pattern of the leaves `leaves`, as a byte string.
+fn pattern(leaves: &[Vec<u8>]) -> Vec<u8> {
+    bytes(|out| out.bytes(&list(leaves)))
+}
+
+/// A list of the table numbers `tables`, as a byte string.
+fn tables(tables: &[u16]) -> Vec<u8> {
+    bytes(|out| out.bytes(&bytes(|out| out.list(tables, |out, table| out.u16(*table)))))
+}
+
+/// A list of texts, as a byte string.
+fn names(names: &[&str]) -> Vec<u8> {
+    bytes(|out| out.bytes(&bytes(|out| out.list(names, |out, name| out.str(name)))))
+}
+
+/// A schema's encoding, part by part, each part a byte string, and its name, which stands
+/// apart.
 struct Encoded {
     name: &'static str,
+    tables: Vec<u8>,
     fields: Vec<u8>,
     patterns: Vec<u8>,
     lets: Vec<u8>,
@@ -202,60 +230,23 @@ impl Encoded {
     fn honest() -> Self {
         Self {
             name: "a",
+            tables: tables(&[]),
             fields: names(&["n", "m"]),
-            patterns: list(&[list(&[number(0)])]),
-            lets: list(&[line(1, &[field(0), negate()])]),
-            checks: list(&[]),
+            patterns: part(&[pattern(&[number(0)])]),
+            lets: part(&[line(1, &[field(0), negate()])]),
+            checks: part(&[]),
         }
     }
 
     fn bytes(&self) -> Vec<u8> {
-        bytes(|out| {
-            out.raw(&self.fields);
-            out.raw(&self.patterns);
-            out.raw(&self.lets);
-            out.raw(&self.checks);
-        })
-    }
-}
-
-/// A list of texts.
-fn names(names: &[&str]) -> Vec<u8> {
-    bytes(|out| out.list(names, |out, name| out.str(name)))
-}
-
-/// `bytes` decoded whole by `decode`.
-fn decoded<T>(
-    bytes: &[u8],
-    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, Undecoded>,
-) -> Result<T, Undecoded> {
-    let mut input = Reader::new(bytes);
-    let value = decode(&mut input)?;
-    input.finish()?;
-    Ok(value)
-}
-
-/// Who refuses an encoding: the reader, as it decodes, or the writer, which checks what the
-/// reader trusts (feature `write`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum By {
-    Reader,
-    Writer,
-}
-
-/// A row of a table of encodings: its shape, its encoding, and who refuses it with the rule it
-/// breaks, if any.
-type Row<T> = (&'static str, T, Option<(By, Undecoded)>);
-
-/// Who refuses a decode with its rule: the reader for `decoded`'s failure, the writer for
-/// `check`'s of what it decoded.
-fn refused<T>(
-    decoded: Result<T, Undecoded>,
-    check: impl FnOnce(&T) -> Result<(), Undecoded>,
-) -> Option<(By, Undecoded)> {
-    match decoded {
-        Err(rule) => Some((By::Reader, rule)),
-        Ok(value) => check(&value).err().map(|rule| (By::Writer, rule)),
+        [
+            &self.tables[..],
+            &self.fields,
+            &self.patterns,
+            &self.lets,
+            &self.checks,
+        ]
+        .concat()
     }
 }
 
@@ -274,9 +265,13 @@ fn ends(ends: &[u16], tail: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Each shape the parser never gives refuses its encoding with its rule: the reader one it
-/// cannot read past, the writer's check one the reader trusts. The honest encoding each row
-/// changes decodes and passes the check.
+/// A row of a table of encodings: its shape, its encoding, the rule the writer's check refuses
+/// it with, and the rule its reader refuses it with as it reads, if any.
+type Row<T> = (&'static str, T, Option<Undecoded>, Option<Undecoded>);
+
+/// Each shape the parser never gives refuses its encoding with its rule at the writer's check,
+/// and each bound and range the reader keeps refuses it as it reads. The honest encoding each
+/// row changes passes the check and reads.
 #[test]
 fn each_shape_refuses_its_encoding() {
     use Undecoded::{Depth, End, Number, Order, Tag, Text, Trailing, Value};
@@ -285,135 +280,169 @@ fn each_shape_refuses_its_encoding() {
         change(&mut encoded);
         (encoded.name, encoded.bytes())
     };
-    let pattern = |leaves: &[Vec<u8>]| list(&[list(leaves)]);
-    let lets = |lines: &[Vec<u8>]| list(lines);
-    let deep: Vec<Vec<u8>> = [field(0)]
+    let pattern = |leaves: &[Vec<u8>]| part(&[self::pattern(leaves)]);
+    let lets = |lines: &[Vec<u8>]| part(lines);
+    let deep: Vec<Node> = [field(0)]
         .into_iter()
         .chain(std::iter::repeat_n(negate(), 64))
         .collect();
-    let schemas: [Row<(&str, Vec<u8>)>; 18] = [
-        ("honest", schema(&|_| {}), None),
+    let schemas: [Row<(&str, Vec<u8>)>; 20] = [
+        ("honest", schema(&|_| {}), None, None),
         (
             "a name that is no name",
             schema(&|e| e.name = "1a"),
-            Some((By::Writer, Value)),
+            Some(Value),
+            None,
         ),
         (
             "a field given twice",
             schema(&|e| e.fields = names(&["n", "n"])),
-            Some((By::Writer, Value)),
+            Some(Value),
+            None,
         ),
         (
             "a leaf past the fields",
             schema(&|e| e.patterns = pattern(&[number(2)])),
-            Some((By::Reader, Value)),
+            Some(Value),
+            Some(Value),
         ),
         (
             "a pattern that reads a slot twice",
             schema(&|e| e.patterns = pattern(&[number(0), text("-"), number(0)])),
-            Some((By::Writer, Value)),
+            Some(Value),
+            None,
         ),
         (
             "integer digits of 0 or more",
             schema(&|e| e.patterns = pattern(&[digits(0, 0)])),
-            Some((By::Reader, Value)),
+            Some(Value),
+            None,
         ),
         (
             "an empty text",
             schema(&|e| e.patterns = pattern(&[number(0), text("")])),
-            Some((By::Reader, Value)),
+            Some(Value),
+            None,
         ),
         (
             "a byte past ASCII",
             schema(&|e| e.patterns = pattern(&[chars(0, &[(0x41, 0xc0)])])),
-            Some((By::Reader, Value)),
+            Some(Value),
+            None,
         ),
         (
             "an empty set",
             schema(&|e| e.patterns = pattern(&[chars(0, &[])])),
-            Some((By::Reader, Value)),
+            Some(Value),
+            None,
         ),
         (
             "a let of a field a pattern reads",
             schema(&|e| e.lets = lets(&[line(0, &[field(0)])])),
-            Some((By::Writer, Value)),
+            Some(Value),
+            None,
         ),
         (
             "a let that reads a field no pattern or earlier let gives",
             schema(&|e| e.lets = lets(&[line(1, &[field(1), negate()])])),
-            Some((By::Writer, Value)),
+            Some(Value),
+            None,
         ),
         (
             "a check of a field no pattern reads",
-            schema(&|e| e.checks = list(&[line(1, &[field(0)])])),
-            Some((By::Writer, Value)),
+            schema(&|e| e.checks = part(&[line(1, &[field(0)])])),
+            Some(Value),
+            None,
         ),
         (
             "a field neither read nor given",
-            schema(&|e| e.lets = list(&[])),
-            Some((By::Writer, Value)),
+            schema(&|e| e.lets = part(&[])),
+            Some(Value),
+            None,
         ),
         (
             "a line of a slot past the fields",
             schema(&|e| e.lets = lets(&[line(2, &[field(0)])])),
-            Some((By::Reader, Value)),
+            Some(Value),
+            Some(Value),
         ),
         (
             "an expression of a slot past the fields",
             schema(&|e| e.lets = lets(&[line(1, &[field(7)])])),
-            Some((By::Reader, Value)),
+            Some(Value),
+            Some(Value),
         ),
         (
             "a table number past the tables",
+            schema(&|e| {
+                e.tables = tables(&[0]);
+                e.lets = lets(&[line(1, &[field(0), lookup(0)])]);
+            }),
+            Some(Number),
+            Some(Number),
+        ),
+        (
+            "a table its expressions read left out of its list",
             schema(&|e| e.lets = lets(&[line(1, &[field(0), lookup(0)])])),
-            Some((By::Reader, Number)),
+            Some(Value),
+            Some(Number),
+        ),
+        (
+            "a table listed that no expression reads",
+            schema(&|e| e.tables = tables(&[0])),
+            Some(Number),
+            None,
         ),
         (
             "an operand two nodes share",
             schema(&|e| e.lets = lets(&[line(1, &[field(0), binary(0)])])),
-            Some((By::Writer, Order)),
+            Some(Order),
+            None,
         ),
         (
             "an expression past 64 levels",
             schema(&|e| e.lets = lets(&[line(1, &deep)])),
-            Some((By::Writer, Depth)),
+            Some(Depth),
+            None,
         ),
     ];
-    let tables = Tables::new();
+    let held = Tables::new();
     let schema_of = |name: &str, encoded: &[u8]| {
-        refused(
-            decoded(encoded, |input| Schema::decode(input, name, &tables)),
-            Schema::check,
-        )
+        let read = Schema::new(name, encoded, &held)
+            .and_then(|schema| schema.try_read("12").map(drop))
+            .err();
+        (Schema::check(name, encoded, &held).err(), read)
     };
-    for (shape, (name, encoded), want) in schemas {
-        assert_eq!(schema_of(name, &encoded), want, "{shape}");
+    for (shape, (name, encoded), writer, reader) in schemas {
+        assert_eq!(schema_of(name, &encoded), (writer, reader), "{shape}");
     }
-    let shallow: Vec<Vec<u8>> = deep.into_iter().take(64).collect();
+    let shallow: Vec<Node> = deep.into_iter().take(64).collect();
     let (name, fits) = schema(&|e| e.lets = lets(&[line(1, &shallow)]));
-    assert_eq!(schema_of(name, &fits), None, "64 levels");
+    assert_eq!(schema_of(name, &fits), (None, None), "64 levels");
 
     // Rules over the given fields `n` and `m`, adding `x = -n`.
     let rules = |names: &[&str], given: usize, replacing: Option<Vec<u8>>, after: &[Vec<u8>]| {
+        let read = if after.iter().any(|tree| tree.contains(&5)) {
+            tables(&[0])
+        } else {
+            tables(&[])
+        };
         bytes(|out| {
+            out.raw(&read);
             out.raw(&self::names(names));
             out.usize(given);
-            out.raw(&list(&[]));
+            out.raw(&part(&[]));
             out.option(replacing.as_ref(), |out, replacing| out.raw(replacing));
-            out.raw(&list(after));
-            out.raw(&list(&[]));
+            out.raw(&part(after));
+            out.raw(&part(&[]));
         })
     };
-    let negated = |slot| list(&[field(slot), negate()]);
-    let replacing = |lines: &[(u16, Vec<u8>)]| {
+    let negated = |slot| expr(&[field(slot), negate()]);
+    let replacing = |lines: &[Vec<u8>]| {
         bytes(|out| {
-            out.usize(lines.len());
-            for (slot, expr) in lines {
-                out.u16(*slot);
-                out.raw(expr);
-            }
-            out.raw(&list(&[]));
-            out.raw(&list(&[]));
+            out.raw(&part(lines));
+            out.raw(&part(&[]));
+            out.raw(&part(&[]));
         })
     };
     let ruled: [Row<Vec<u8>>; 8] = [
@@ -421,82 +450,100 @@ fn each_shape_refuses_its_encoding() {
             "honest",
             rules(&["n", "m", "x"], 2, None, &[negated(0)]),
             None,
+            None,
         ),
         (
             "a name given twice",
             rules(&["n", "n", "x"], 2, None, &[negated(0)]),
-            Some((By::Reader, Value)),
+            Some(Value),
+            None,
         ),
         (
             "more given fields than names",
             rules(&["n", "m", "x"], 4, None, &[negated(0)]),
-            Some((By::Reader, Value)),
+            Some(Value),
+            None,
         ),
         (
             "a line that reads its own field",
             rules(&["n", "m", "x"], 2, None, &[negated(2)]),
-            Some((By::Reader, Value)),
+            Some(Value),
+            Some(Value),
         ),
         (
             "a replacing line of a slot past the given fields",
             rules(
                 &["n", "m", "x"],
                 2,
-                Some(replacing(&[(2, negated(0))])),
+                Some(replacing(&[line(2, &[field(0), negate()])])),
                 &[negated(0)],
             ),
-            Some((By::Reader, Value)),
+            Some(Value),
+            Some(Value),
         ),
         (
             "no replacing line where they stand",
             rules(&["n", "m", "x"], 2, Some(replacing(&[])), &[negated(0)]),
-            Some((By::Reader, Value)),
+            Some(Value),
+            None,
         ),
         (
             "another count of names than of given fields and lines",
             rules(&["n", "m", "x", "y"], 2, None, &[negated(0)]),
-            Some((By::Reader, Value)),
+            Some(Value),
+            None,
         ),
         (
             "a table number past the tables",
-            rules(&["n", "m", "x"], 2, None, &[list(&[field(0), lookup(0)])]),
-            Some((By::Reader, Number)),
+            rules(&["n", "m", "x"], 2, None, &[expr(&[field(0), lookup(0)])]),
+            Some(Number),
+            Some(Number),
         ),
     ];
-    for (shape, encoded, want) in ruled {
-        assert_eq!(
-            refused(
-                decoded(&encoded, |input| Rules::decode(input, &|_| false)),
-                Rules::check
-            ),
-            want,
-            "{shape}"
-        );
+    for (shape, encoded, writer, reader) in ruled {
+        let checked = RuleSet::decode(&encoded).and_then(|rules| rules.check(&encoded, &held));
+        let read = Rules::new(&encoded).and_then(|rules| {
+            let mut fields = Fields::with_capacity(rules.size());
+            fields.push(Some(Field::Int(1)));
+            fields.push(Some(Field::Int(2)));
+            rules.derive(&mut fields, &held).map(drop)
+        });
+        assert_eq!((checked.err(), read.err()), (writer, reader), "{shape}");
     }
 
     // Conditions over one known field.
     let conditions = |slot| {
         bytes(|out| {
-            out.raw(&list(&[]));
+            out.usize(0);
             out.usize(1);
-            out.usize(1);
-            out.str("one");
-            out.raw(&list(&[field(slot)]));
+            out.bytes(&bytes(|out| {
+                out.usize(1);
+                out.str("one");
+                out.raw(&expr(&[field(slot)]));
+            }));
         })
     };
+    let first = |encoded: &[u8]| {
+        let mut fields = Fields::with_capacity(1);
+        fields.push(Some(Field::Int(1)));
+        Conditions::new(encoded)
+            .and_then(|conditions| conditions.first(&fields).map(drop))
+            .err()
+    };
+    let honest = conditions(0);
+    assert_eq!((Conditions::check(&honest).err(), first(&honest)), (None, None));
+    let past = conditions(1);
     assert_eq!(
-        decoded(&conditions(0), Conditions::decode).map(drop),
-        Ok(())
-    );
-    assert_eq!(
-        decoded(&conditions(1), Conditions::decode).map(drop),
-        Err(Value),
+        (Conditions::check(&past).err(), first(&past)),
+        (Some(Value), Some(Value)),
         "a slot past the known fields"
     );
 
     // Indexes: keys `a` and `b` with the texts `x` and `yy`, and counted keys from 5.
     let keyed = |ends_of: &[u16], keys: &[u8]| index(2, 0, 2, &ends(ends_of, keys));
-    let indexes: [Row<Vec<u8>>; 13] = [
+    // Who refuses an index: the reader as it decodes it, or the writer's check of what the
+    // reader trusts.
+    let indexes: [(&str, Vec<u8>, Option<(By, Undecoded)>); 13] = [
         ("honest keyed", keyed(&[1, 1, 2, 3], b"ab"), None),
         (
             "honest counted",
@@ -571,10 +618,17 @@ fn each_shape_refuses_its_encoding() {
         ),
     ];
     for (shape, encoded, want) in indexes {
-        assert_eq!(
-            refused(Index::decode(encoded.as_slice()), Index::check),
-            want,
-            "{shape}"
-        );
+        let refused = match Index::decode(encoded.as_slice()) {
+            Err(rule) => Some((By::Reader, rule)),
+            Ok(index) => index.check().err().map(|rule| (By::Writer, rule)),
+        };
+        assert_eq!(refused, want, "{shape}");
     }
+}
+
+/// Who refuses an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    Reader,
+    Writer,
 }

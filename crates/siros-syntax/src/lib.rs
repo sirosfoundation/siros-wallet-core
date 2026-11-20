@@ -27,6 +27,8 @@ mod list;
 mod number;
 mod pattern;
 mod schema;
+#[cfg(feature = "write")]
+mod schemas;
 pub mod source;
 mod table;
 
@@ -39,7 +41,7 @@ pub const ISO: &str = include_str!(concat!(env!("OUT_DIR"), "/iso.schemas"));
 pub use keyed::{Entry, Keyed, Repeated};
 pub use list::AllOf;
 pub use number::{Digits, Field, Number};
-pub use schema::{
-    Conditions, Fields, Held, Malformed, Refused, Rules, Schema, SchemaError, Schemas, Value,
-};
-pub use table::{Index, Lookups, Tables};
+pub use schema::{Conditions, Fields, Held, Malformed, Refused, Rules, Schema, Value};
+#[cfg(feature = "write")]
+pub use schemas::{RuleSet, SchemaError, Schemas};
+pub use table::{Index, Tables};

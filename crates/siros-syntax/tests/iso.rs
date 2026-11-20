@@ -11,8 +11,11 @@ fn iso() -> Schemas {
 /// The fields `names` of `text` as the schema `of` reads it: a read field as the text writes
 /// it, a computed field as its value, `-` for a field the value lacks.
 fn read(schemas: &Schemas, of: &str, text: &str, names: &[&str]) -> Result<Vec<String>, Malformed> {
-    let schema = schemas.schema(of).expect("an ISO schema");
-    let fields = schema.read(text)?;
+    let schema = schemas
+        .schema(of)
+        .expect("the schema decodes")
+        .expect("an ISO schema");
+    let fields = schema.try_read(text).expect("the schema decodes")?;
     let field = |name: &&str| {
         let slot = schema
             .slot(name)
