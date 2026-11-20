@@ -42,7 +42,9 @@ use crate::plugins::{Clause, Exclude, Fault, Member, OptionIndex, Shown};
 use crate::plugins::{caused, fault};
 use crate::refusal::{Refusal, ReprList};
 use crate::request::{Item, Query};
-use crate::rows::{ClaimText, Env, Row, Value, ValueError, WalletText};
+#[cfg(feature = "register")]
+use crate::rows::ValueError;
+use crate::rows::{ClaimText, Env, Row, Value, WalletText};
 use crate::text::TextError;
 use crate::wallet::Credential;
 
