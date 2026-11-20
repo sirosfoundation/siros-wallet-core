@@ -310,19 +310,20 @@ impl Index {
                 .and_then(|index| index.checked_sub(first))
                 .and_then(|at| usize::try_from(at).ok())
                 .filter(|at| *at < self.count)),
-            Keys::Keyed { keys } => key.key(|key| {
+            Keys::Keyed { keys } => {
+                let key = key.key();
                 let mut low = 0;
                 let mut high = self.count;
                 while low < high {
                     let middle = low + (high - low) / 2;
-                    match self.key_of(keys, middle)?.cmp(key) {
+                    match self.key_of(keys, middle)?.cmp(&key) {
                         std::cmp::Ordering::Less => low = middle + 1,
                         std::cmp::Ordering::Greater => high = middle,
                         std::cmp::Ordering::Equal => return Ok(Some(middle)),
                     }
                 }
                 Ok(None)
-            }),
+            }
         }
     }
 
@@ -358,14 +359,15 @@ impl Index {
                     .and_then(|at| first.checked_add(at))
                     .map(Digits::of);
                 Ok(counted
-                    .filter(|counted| key.key(|text| text == counted.as_str()))
+                    .filter(|counted| *key.key() == *counted.as_str())
                     .map(|_| key))
             }
-            Keys::Keyed { keys } => key.key(|key| {
+            Keys::Keyed { keys } => {
+                let key = key.key();
                 let mut found = None;
                 for at in 0..self.count {
                     let held = self.key_of(keys, at)?;
-                    if held.eq_ignore_ascii_case(key) {
+                    if held.eq_ignore_ascii_case(&key) {
                         if found.is_some() {
                             return Ok(None);
                         }
@@ -373,7 +375,7 @@ impl Index {
                     }
                 }
                 Ok(found.map(Field::Text))
-            }),
+            }
         }
     }
 }

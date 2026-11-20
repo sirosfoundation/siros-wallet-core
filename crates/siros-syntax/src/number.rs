@@ -1,5 +1,6 @@
 //! A number as its digits, of any length, and a field of a value.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
 use std::num::NonZeroU128;
@@ -189,7 +190,7 @@ pub enum Field<'a> {
     Text(&'a str),
 }
 
-impl Field<'_> {
+impl<'a> Field<'a> {
     /// Its value as an integer: an integer, a number or a text that writes one.
     pub(crate) fn int(&self) -> Option<i64> {
         match self {
@@ -252,16 +253,17 @@ impl Field<'_> {
         }
     }
 
-    /// Calls `with` on its text as a table's key: a text, an integer's digits, a number's sign,
-    /// integer digits and fraction.
-    pub(crate) fn key<R>(&self, with: impl FnOnce(&str) -> R) -> R {
-        match self {
-            Self::Text(text) => with(text),
-            Self::Int(value) => with(Digits::of(*value).as_str()),
+    /// Its text as a table's key: a text, an integer's digits, a number's sign, integer digits
+    /// and fraction.
+    #[inline(never)]
+    pub(crate) fn key(&self) -> Cow<'a, str> {
+        match *self {
+            Self::Text(text) => Cow::Borrowed(text),
+            Self::Int(value) => Cow::Owned(Digits::of(value).as_str().to_owned()),
             Self::Number(number) if !number.negative && number.fraction.is_empty() => {
-                with(number.integer)
+                Cow::Borrowed(number.integer)
             }
-            Self::Number(number) => with(&number.to_string()),
+            Self::Number(number) => Cow::Owned(number.to_string()),
         }
     }
 }
