@@ -579,12 +579,17 @@ impl<'a> Window<'a> {
         Ok(bytes)
     }
 
-    /// The little-endian `u32`s of the `length` bytes at `offset`, a multiple of 4.
+    /// The little-endian `u32`s of the `length` bytes at `offset`, a multiple of 4; none for
+    /// no byte.
     ///
     /// # Errors
     ///
     /// [`CatalogError::Memory`] for words that find no memory, and the window's failure.
-    fn words_at(&self, offset: u32, length: u32) -> Result<Vec<u32>, CatalogError> {
+    #[inline(never)]
+    fn words_at(&self, offset: u32, length: u32) -> Result<Box<[u32]>, CatalogError> {
+        if length == 0 {
+            return Ok(Box::default());
+        }
         let memory = || CatalogError::Memory { length };
         let words = usize::try_from(length / 4).map_err(|_| memory())?;
         let mut bytes: Vec<[u8; 4]> = Vec::new();
@@ -602,10 +607,9 @@ impl<'a> Window<'a> {
     }
 }
 
-/// A table's records: where they start, how many, and the table.
+/// A table's records: where they start, and how many.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Records<const N: usize> {
-    table: Table,
     offset: u32,
     count: u32,
 }
@@ -635,16 +639,7 @@ impl<const N: usize> Records<N> {
                 count,
             });
         }
-        Ok(Self {
-            table,
-            offset,
-            count,
-        })
-    }
-
-    /// Whether it holds no record.
-    const fn is_empty(&self) -> bool {
-        self.count == 0
+        Ok(Self { offset, count })
     }
 
     /// Every record, read at once; none for an empty table.
@@ -653,12 +648,10 @@ impl<const N: usize> Records<N> {
     ///
     /// [`CatalogError::Memory`] for records that find no memory, and the window's failure.
     fn all(&self, window: &Window<'_>) -> Result<Rows<N>, CatalogError> {
-        if self.is_empty() {
-            return Ok(Rows(Box::default()));
-        }
         // `of` checked that the records end within the window.
-        let words = window.words_at(self.offset, self.count * Self::SIZE)?;
-        Ok(Rows(words.into_boxed_slice()))
+        window
+            .words_at(self.offset, self.count * Self::SIZE)
+            .map(Rows)
     }
 }
 
@@ -704,20 +697,7 @@ impl<const N: usize> Index<N> {
     /// [`CatalogError::Span`] for a key past the window, and the window's failure.
     fn read(window: &Window<'_>, records: Records<N>) -> Result<Self, CatalogError> {
         let all = records.all(window)?;
-        let (mut from, mut to) = (u32::MAX, 0);
-        for record in &all {
-            let &[offset, length] = record.first_chunk().ok_or(CatalogError::Table {
-                table: records.table,
-                offset: records.offset,
-                count: records.count,
-            })?;
-            window.within(offset, length)?;
-            from = from.min(offset);
-            // `within` checked that the key ends within the window.
-            to = to.max(offset + length);
-        }
-        let from = from.min(to);
-        let keys = window.bytes(from, to - from)?.into_boxed_slice();
+        let (keys, from) = keys_of(window, &all.0, N)?;
         Ok(Self {
             records: all,
             keys,
@@ -741,18 +721,13 @@ impl<const N: usize> Index<N> {
 
     /// The bytes of `record`'s key; `None` for a key outside those `read` read.
     fn key(&self, record: &[u32; N]) -> Option<&[u8]> {
-        let &[offset, length] = record.first_chunk()?;
-        let start = usize::try_from(offset.checked_sub(self.from)?).ok()?;
-        let end = start.checked_add(usize::try_from(length).ok()?)?;
-        self.keys.get(start..end)
+        key_in(&self.keys, self.from, record)
     }
 
     /// The record whose key is `key`; `None` for a key the table lacks.
     fn find(&self, key: &[u8]) -> Option<&[u32; N]> {
-        self.records
-            .binary_search_by(|record| self.key(record).cmp(&Some(key)))
-            .ok()
-            .and_then(|at| self.records.get(at))
+        let at = find_in(&self.records.0, N, &self.keys, self.from, key)?;
+        self.records.get(at)
     }
 
     /// The keys, ascending.
@@ -760,6 +735,60 @@ impl<const N: usize> Index<N> {
     fn keys(&self) -> impl Iterator<Item = &[u8]> {
         self.records.iter().filter_map(|record| self.key(record))
     }
+}
+
+/// The bytes from the first key's start to the last key's end of `words`, records of `width`
+/// words each, whose first two are a key's offset and length; and the offset they start at.
+///
+/// # Errors
+///
+/// [`CatalogError::Span`] for a key past the window, and the window's failure.
+#[inline(never)]
+fn keys_of(
+    window: &Window<'_>,
+    words: &[u32],
+    width: usize,
+) -> Result<(Box<[u8]>, u32), CatalogError> {
+    let (mut from, mut to) = (u32::MAX, 0);
+    for record in words.chunks_exact(width) {
+        if let &[offset, length, ..] = record {
+            window.within(offset, length)?;
+            from = from.min(offset);
+            // `within` checked that the key ends within the window.
+            to = to.max(offset + length);
+        }
+    }
+    let from = from.min(to);
+    Ok((window.bytes(from, to - from)?.into_boxed_slice(), from))
+}
+
+/// The bytes of `record`'s key among `keys`, which start at the offset `from`; `None` for a key
+/// outside them.
+fn key_in<'k>(keys: &'k [u8], from: u32, record: &[u32]) -> Option<&'k [u8]> {
+    let &[offset, length, ..] = record else {
+        return None;
+    };
+    let start = usize::try_from(offset.checked_sub(from)?).ok()?;
+    let end = start.checked_add(usize::try_from(length).ok()?)?;
+    keys.get(start..end)
+}
+
+/// The place of the record of `words`, records of `width` words each whose keys ascend among
+/// `keys` from the offset `from`, whose key is `key`; `None` for a key they lack.
+#[inline(never)]
+fn find_in(words: &[u32], width: usize, keys: &[u8], from: u32, key: &[u8]) -> Option<usize> {
+    let records = words.chunks_exact(width);
+    let (mut low, mut high) = (0, records.len());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let record = words.get(middle * width..)?;
+        match key_in(keys, from, record).cmp(&Some(key)) {
+            std::cmp::Ordering::Less => low = middle + 1,
+            std::cmp::Ordering::Greater => high = middle,
+            std::cmp::Ordering::Equal => return Some(middle),
+        }
+    }
+    None
 }
 
 /// A table of names, each the name of a numbered part, a record's third word its part's number.
