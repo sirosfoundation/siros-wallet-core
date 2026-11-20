@@ -19,7 +19,7 @@ use siros_i18n::Context;
 use siros_openid4vp::detail;
 use siros_openid4vp::hash::{self, HashesAlgRule};
 use siros_openid4vp::ids::{InvalidId, QueryId, TypePrefix};
-use siros_openid4vp::json::Node;
+use siros_openid4vp::json::{Node, Object};
 #[cfg(feature = "resolve")]
 use siros_openid4vp::plugins::{Answered, FetchedRecord};
 use siros_openid4vp::plugins::{
@@ -32,13 +32,13 @@ use siros_openid4vp::rows::{Env, HttpsUrl};
 use siros_openid4vp::wallet::Credential;
 use siros_openid4vp::wallet_metadata::Placement;
 
-use crate::document::{DocumentError, Listed, PasoDocument, listed};
+use crate::document::{DocumentError, PasoDocument};
 use crate::entry::{self, Payload};
 #[cfg(feature = "resolve")]
 use crate::fault;
 use crate::labels::LabelLimits;
 use crate::outcome::{Outcome, Unsupported};
-use crate::render::{ItemBound, TransactionView};
+use crate::render::{ItemBound, TransactionView, Typed};
 use crate::rulebook::{Family, PasoType};
 use crate::rules::{BindExcluded, EntryPosition};
 use crate::{Fetch, KnownResources, PasoFinding, caused, first_match, view};
@@ -270,11 +270,9 @@ impl Equivalent {
             .transpose()
     }
 
-    /// The types a document lists under the scheme's prefix, each metadata parsed under the
-    /// scheme's limits.
-    fn listed<'d>(&self, node: &'d Node<'d>) -> Result<Vec<Listed<'d>>, Fault> {
-        let types = node
-            .get("transaction_data_types")
+    /// The document's `transaction_data_types`.
+    fn types<'d>(node: &'d Node<'d>) -> Result<&'d Object<'d>, Fault> {
+        node.get("transaction_data_types")
             .and_then(Node::as_object)
             .ok_or_else(|| {
                 caused(
@@ -283,39 +281,50 @@ impl Equivalent {
                         member: "transaction_data_types",
                     },
                 )
-            })?;
-        Ok(listed(types, self.scheme.limits, |name| {
-            name.starts_with(self.scheme.prefix)
-                .then(|| PasoType::rendered_by(name, Family::View))
-        }))
+            })
+    }
+
+    /// The metadata `types` lists for a type under the scheme's prefix, parsed under the scheme's
+    /// limits; `None` for a type it does not list.
+    fn typed<'d>(
+        &self,
+        types: &'d Object<'d>,
+        kind: &'d str,
+    ) -> Option<Result<Typed<'d>, Outcome>> {
+        let given = types
+            .get(kind)
+            .filter(|_| kind.starts_with(self.scheme.prefix))?;
+        Some(Typed::parse(
+            &PasoType::rendered_by(kind, Family::View),
+            given,
+            self.scheme.limits,
+        ))
     }
 
     /// One entry rendered with the metadata its credential's document lists for its type.
     fn render(
         &self,
         entry: &Entry<'_>,
-        listed: Option<&[Listed<'_>]>,
+        types: Option<&Object<'_>>,
         env: &Env,
         context: &Context,
     ) -> Result<Result<TransactionView, Outcome>, Fault> {
-        let Some(listed) = listed else {
+        let Some(types) = types else {
             return Ok(Err(Unsupported::NoPasoMetadata.into()));
         };
         let Some(payload) = entry.members().get("payload").and_then(Payload::of) else {
             return Ok(Err(crate::outcome::NotCompatible::PayloadNotObject.into()));
         };
         let kind = entry.kind().as_str();
-        let Some(typed) = listed.iter().find(|listed| listed.kind.as_str() == kind) else {
-            return Ok(Err(Unsupported::NotListed {
-                kind: PasoType::rendered_by(kind, Family::View).to_owned_type(),
-            }
-            .into()));
-        };
-        match &typed.typed {
-            Ok(typed) => view(typed, payload, env, context, self.bound, &|url: &str| {
+        match self.typed(types, kind) {
+            Some(Ok(typed)) => view(&typed, payload, env, context, self.bound, &|url: &str| {
                 self.resources.resolution(url)
             }),
-            Err(outcome) => Ok(Err(outcome.clone())),
+            Some(Err(outcome)) => Ok(Err(outcome)),
+            None => Ok(Err(Unsupported::NotListed {
+                kind: PasoType::rendered_by(kind, Family::View).to_owned_type(),
+            }
+            .into())),
         }
     }
 }
@@ -350,10 +359,10 @@ impl Profile for Equivalent {
             return Err(Exclude::new(BindExcluded::Carriage).into());
         }
         let node = self.document(binding.credential)?;
-        let listed = node.as_ref().map(|node| self.listed(node)).transpose()?;
-        first_match(&binding, |entry| {
+        let types = node.as_ref().map(Self::types).transpose()?;
+        first_match(&binding, &mut |entry| {
             Ok(self
-                .render(entry, listed.as_deref(), env, context)?
+                .render(entry, types, env, context)?
                 .map(|view| (view, Attested::default())))
         })
     }
@@ -374,7 +383,7 @@ impl Equivalent {
     fn read<T>(
         &self,
         record: &Answered<'_>,
-        then: impl FnOnce(&crate::render::Typed<'_>, &Node<'_>) -> Result<T, Fault>,
+        then: impl FnOnce(&Typed<'_>, &Node<'_>) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         let [index] = record.entries().entries() else {
             return Err(fault(detail!("a scheme's record authorizes one entry")));
@@ -390,15 +399,11 @@ impl Equivalent {
         let node = self
             .document(record.credential())?
             .ok_or_else(|| fault(detail!("a bound credential without its document")))?;
-        let listed = self.listed(&node)?;
-        let typed = listed
-            .iter()
-            .find(|listed| listed.kind.as_str() == entry.kind().as_str())
+        let typed = self
+            .typed(Self::types(&node)?, entry.kind().as_str())
             .ok_or_else(|| fault(detail!("a bound entry's metadata is gone")))?
-            .typed
-            .as_ref()
-            .map_err(|e| caused(detail!("a bound entry's metadata"), e.clone()))?;
-        then(typed, payload)
+            .map_err(|e| caused(detail!("a bound entry's metadata"), e))?;
+        then(&typed, payload)
     }
 
     /// View §3: the https images the record's payload displays that the matcher had not fetched,

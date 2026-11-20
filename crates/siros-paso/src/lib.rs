@@ -574,11 +574,15 @@ pub(crate) fn view<'r>(
     .render()
 }
 
+/// An entry's rendering with what the response attests of it, or the outcome that keeps it from
+/// rendering; the error is the wallet's own failure.
+type Rendering = Result<Result<(TransactionView, Attested), Outcome>, Fault>;
+
 /// Core §7.4.2 steps 2-3 over a binding's entries: the first in array order that `render` renders,
 /// bound with what it attests; a locale failure excludes the credential (View §4).
 pub(crate) fn first_match(
     binding: &Binding<'_>,
-    mut render: impl FnMut(&Entry<'_>) -> Result<Result<(TransactionView, Attested), Outcome>, Fault>,
+    render: &mut dyn FnMut(&Entry<'_>) -> Rendering,
 ) -> Result<Bound, NoCandidate> {
     for index in binding.entries {
         let entry = binding
@@ -740,14 +744,14 @@ impl Profile for PasoProfile {
             placement: binding.placement,
         };
         let channel = binding.request.envelope().channel().kind();
-        first_match(&binding, |entry| {
-            match self.render_for(entry, channel, &held, env, context)? {
-                Ok(Rendered { view, source }) => {
-                    let attested = attested(&view.locale, source)?;
-                    Ok(Ok((view, attested)))
-                }
-                Err(outcome) => Ok(Err(outcome)),
+        first_match(&binding, &mut |entry| match self
+            .render_for(entry, channel, &held, env, context)?
+        {
+            Ok(Rendered { view, source }) => {
+                let attested = attested(&view.locale, source)?;
+                Ok(Ok((view, attested)))
             }
+            Err(outcome) => Ok(Err(outcome)),
         })
     }
 }
