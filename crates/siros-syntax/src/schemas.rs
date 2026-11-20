@@ -337,21 +337,29 @@ impl Loaded {
         {
             return Err(Undecoded::Value);
         }
+        let mut read = vec![false; self.fields.len()];
         for pattern in &self.patterns {
+            let mut slots = Vec::new();
             for leaf in pattern {
-                if !Leaf::decode(&mut Reader::new(leaf))?.shaped() {
+                let mut input = Reader::new(leaf);
+                let leaf = Leaf::decode(&mut input)?;
+                input.finish()?;
+                if !leaf.shaped() {
                     return Err(Undecoded::Value);
                 }
+                slots.extend(leaf.slot());
             }
-            let slots = pattern_slots(pattern)?;
-            if !once(slots.iter().copied()) || !slots.iter().all(|slot| self.holds(*slot)) {
+            if !once(slots.iter().copied()) {
                 return Err(Undecoded::Value);
+            }
+            for slot in slots {
+                *read.get_mut(usize::from(slot)).ok_or(Undecoded::Value)? = true;
             }
         }
         for line in self.lets.iter().chain(&self.checks) {
             line.tree.check()?;
         }
-        if self.shaped()? {
+        if self.shaped(&read)? {
             Ok(())
         } else {
             Err(Undecoded::Value)
@@ -363,49 +371,50 @@ impl Loaded {
         usize::from(slot) < self.fields.len()
     }
 
-    /// Whether its lines have the shape [`Schemas::source`] gives them: each let gives a field
-    /// no pattern reads and no let before it gives, from fields the patterns read and the lets
-    /// before it give; each check is of a field a pattern reads and reads fields of the schema;
-    /// and every field is read or given.
-    fn shaped(&self) -> Result<bool, Undecoded> {
-        let mut given: Vec<u16> = Vec::new();
+    /// Whether its lines have the shape [`Schemas::source`] gives them, `read` saying by slot
+    /// whether a pattern reads each field: each let gives a field no pattern reads and no let
+    /// before it gives, from fields the patterns read and the lets before it give; each check
+    /// is of a field a pattern reads and reads fields of the schema; and every field is read or
+    /// given.
+    fn shaped(&self, read: &[bool]) -> Result<bool, Undecoded> {
+        // Whether a pattern reads or a let gives each field, by slot.
+        let mut known = read.to_vec();
+        let at = |slots: &[bool], slot: u16| slots.get(usize::from(slot)) == Some(&true);
         for line in &self.lets {
-            if !self.holds(line.slot) || self.reads(line.slot)? || given.contains(&line.slot) {
+            if !self.holds(line.slot) || at(&known, line.slot) {
                 return Ok(false);
             }
-            let mut read = Vec::new();
-            line.tree.slots(&mut |slot| read.push(slot))?;
-            for slot in read {
-                if !(self.reads(slot)? || given.contains(&slot)) {
-                    return Ok(false);
-                }
+            let mut reads_known = true;
+            line.tree
+                .slots(&mut |slot| reads_known &= at(&known, slot))?;
+            if !reads_known {
+                return Ok(false);
             }
-            given.push(line.slot);
+            if let Some(given) = known.get_mut(usize::from(line.slot)) {
+                *given = true;
+            }
         }
         for line in &self.checks {
-            let mut read = Vec::new();
-            line.tree.slots(&mut |slot| read.push(slot))?;
-            if !self.reads(line.slot)? || !read.iter().all(|slot| self.holds(*slot)) {
+            let mut held = true;
+            line.tree.slots(&mut |slot| held &= self.holds(slot))?;
+            if !at(read, line.slot) || !held {
                 return Ok(false);
             }
         }
-        for slot in 0..self.fields.len() {
-            let slot = u16::try_from(slot).map_err(|_| Undecoded::Value)?;
-            if !(self.reads(slot)? || given.contains(&slot)) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(known.iter().all(|known| *known))
     }
 
-    /// Whether a pattern reads the field in `slot`.
-    fn reads(&self, slot: u16) -> Result<bool, Undecoded> {
+    /// Whether a pattern reads each of its fields, by slot.
+    fn reads(&self) -> Result<Vec<bool>, Undecoded> {
+        let mut read = vec![false; self.fields.len()];
         for pattern in &self.patterns {
-            if pattern_slots(pattern)?.contains(&slot) {
-                return Ok(true);
+            for slot in pattern_slots(pattern)? {
+                if let Some(read) = read.get_mut(usize::from(slot)) {
+                    *read = true;
+                }
             }
         }
-        Ok(false)
+        Ok(read)
     }
 
     /// Includes `included` after each of `patterns`: its fields take slots here, its lets and
@@ -637,6 +646,7 @@ impl Schemas {
         let mut names = loaded.fields.clone();
         names.extend(known.iter().map(|name| Box::from(*name)));
         let given = names.len();
+        let reads = loaded.reads().map_err(|_| syntax(of, schema))?;
         let (mut before, mut replaced, mut after) = (Vec::new(), Vec::<Line>::new(), Vec::new());
         for line in text.lines() {
             let (field, expr) = line.split_once('=').ok_or_else(|| syntax(of, line))?;
@@ -645,13 +655,8 @@ impl Schemas {
             if !pattern::is_name(field) {
                 return Err(syntax(of, line));
             }
-            let read = match slot_of(&loaded.fields, field) {
-                Some(at) => loaded
-                    .reads(at)
-                    .map_err(|_| syntax(of, line))?
-                    .then_some(at),
-                None => None,
-            };
+            let read = slot_of(&loaded.fields, field)
+                .filter(|at| reads.get(usize::from(*at)) == Some(&true));
             match read {
                 Some(at) if replaced.iter().any(|held| held.slot == at) => {
                     return Err(repeated(field));
@@ -818,10 +823,10 @@ impl Schemas {
             }
             loaded.patterns.extend(patterns);
         }
-        let reads =
-            |loaded: &Loaded, slot: u16| loaded.reads(slot).map_err(|_| syntax(schema, schema));
+        let read = loaded.reads().map_err(|_| syntax(schema, schema))?;
+        let reads = |slot: u16| read.get(usize::from(slot)) == Some(&true);
         for line in &loaded.lets {
-            if reads(&loaded, line.slot)? {
+            if reads(line.slot) {
                 let field = loaded.fields.get(usize::from(line.slot));
                 return Err(repeated(field.ok_or_else(|| syntax(schema, &loaded.name))?));
             }
@@ -844,7 +849,7 @@ impl Schemas {
             let field = field.trim();
             let tree = self.expr(schema, line, expr, &|name| slot_of(&loaded.fields, name))?;
             let slot = match slot_of(&loaded.fields, field) {
-                Some(slot) if reads(&loaded, slot)? => slot,
+                Some(slot) if reads(slot) => slot,
                 _ => return Err(unknown(field)),
             };
             loaded.checks.push(Line { slot, tree });

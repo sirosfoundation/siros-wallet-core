@@ -337,8 +337,18 @@ impl<'a> Formatters<'a> {
             table: crate::catalog::Table::Formats,
             number,
         };
+        // The schemas whose default each format is, by format.
+        let mut defaults: Vec<Vec<usize>> = vec![Vec::new(); formats.count()];
+        for schema in 0..schemas.count() {
+            if let Some(format) = schemas.default_of(schema) {
+                defaults
+                    .get_mut(format)
+                    .ok_or_else(|| number(format))?
+                    .push(schema);
+            }
+        }
         let mut applications: Vec<Vec<usize>> = Vec::with_capacity(formats.count());
-        for at in 0..formats.count() {
+        for (at, defaulted) in defaults.iter().enumerate() {
             let body = self.format(at)?.ok_or_else(|| number(at))?;
             let decoding = self.decoding(at);
             let loaded = Loaded::decode(&body, &decoding).map_err(undecoded)?;
@@ -354,7 +364,7 @@ impl<'a> Formatters<'a> {
                     return Err(undecoded(Undecoded::Value));
                 }
             }
-            if !schemas.defaulted(at).all(|schema| loaded.writes(schema)) {
+            if !defaulted.iter().all(|schema| loaded.writes(*schema)) {
                 return Err(undecoded(Undecoded::Value));
             }
             Bound::new(&body, decoding, self.schemas.handle())?.check(&loaded)?;

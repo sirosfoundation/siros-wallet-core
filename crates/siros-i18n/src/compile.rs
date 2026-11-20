@@ -1177,6 +1177,7 @@ impl<'m> Message<'m> {
         value(crate::seen::repeated(arguments.iter().copied()).is_none())?;
         let declared = self.declared;
         let mut places: FxHashMap<&str, usize> = FxHashMap::default();
+        let mut links: Vec<Link<'m>> = Vec::with_capacity(declared.len());
         for (place, entry) in declared.each().enumerate() {
             let (name, link) = entry?;
             value(places.insert(name, place).is_none())?;
@@ -1185,6 +1186,7 @@ impl<'m> Message<'m> {
             {
                 return Err(Undecoded::Order);
             }
+            links.push(link);
         }
         let mut read: FxHashMap<&str, usize> = FxHashMap::default();
         let mut order: Vec<usize> = Vec::new();
@@ -1222,14 +1224,33 @@ impl<'m> Message<'m> {
                 }
             }
         }
-        for (at, place) in order.into_iter().enumerate() {
-            for call in declared.chain_at(place)?.calls() {
-                for named in call.variables()? {
-                    if places.contains_key(named) && read.get(named).is_none_or(|read| *read >= at)
-                    {
-                        return Err(Undecoded::Order);
-                    }
+        // The place among the variables read from which each declared variable may be read:
+        // after each declared variable the options of its chain name; `None` where one of them
+        // is never read. Each operand names a declaration before its own, so one pass in order
+        // knows each chain's.
+        let mut from: Vec<Option<usize>> = Vec::with_capacity(links.len());
+        for link in &links {
+            let mut earliest = match link.operand {
+                Operand::Declared(operand) => from.get(operand).copied().flatten(),
+                Operand::None | Operand::Literal(_) | Operand::Argument(_) => Some(0),
+            };
+            for named in link.call.variables()? {
+                if places.contains_key(named) {
+                    earliest = earliest
+                        .zip(read.get(named))
+                        .map(|(earliest, read)| earliest.max(read + 1));
                 }
+            }
+            from.push(earliest);
+        }
+        for (at, place) in order.into_iter().enumerate() {
+            if from
+                .get(place)
+                .copied()
+                .flatten()
+                .is_none_or(|from| from > at)
+            {
+                return Err(Undecoded::Order);
             }
         }
         let mut selectors: Vec<&str> = Vec::new();

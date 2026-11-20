@@ -817,10 +817,11 @@ fn find_in(
     None
 }
 
-/// A table of names, each the name of a numbered part, a record's third word its part's number.
-/// Its writer checks that each part has one name, which is UTF-8.
+/// A table of names, each the name of a numbered part, a record's third word its part's number,
+/// and the place of each part's record by number, `u32::MAX` for a number no record names. Its
+/// writer checks that each part has one name, which is UTF-8.
 #[derive(Debug, Clone)]
-pub(crate) struct Names(Index<3>);
+pub(crate) struct Names(Index<3>, Box<[u32]>);
 
 impl Names {
     /// The names of `records`.
@@ -829,7 +830,15 @@ impl Names {
     ///
     /// As [`Index::read`].
     fn read(window: &Window<'_>, records: Records<3>) -> Result<Self, CatalogError> {
-        Index::read(window, records).map(Self)
+        let index = Index::read(window, records)?;
+        let mut numbered = vec![u32::MAX; index.records.len()];
+        for (place, &[_, _, number]) in (0_u32..).zip(index.records.iter()) {
+            // A `u32` fits a `usize` on every target the crate builds for.
+            if let Some(slot) = numbered.get_mut(number as usize) {
+                *slot = place;
+            }
+        }
+        Ok(Self(index, numbered.into()))
     }
 
     /// Checks that it names each of `count` parts once, by UTF-8 names that ascend strictly
@@ -872,11 +881,8 @@ impl Names {
 
     /// The name of the part numbered `number`.
     fn name(&self, number: usize) -> Option<&str> {
-        let record = self
-            .0
-            .records
-            .iter()
-            .find(|&&[_, _, held]| held as usize == number)?;
+        let &place = self.1.get(number)?;
+        let record = self.0.records.get(place as usize)?;
         std::str::from_utf8(self.0.key(record)?).ok()
     }
 }
@@ -1241,18 +1247,6 @@ impl<'a> SchemaTable<'a> {
     pub(crate) fn default_of(&self, number: usize) -> Option<usize> {
         let &[_, _, default] = self.schemas.get(number)?;
         (default != NO_DEFAULT).then_some(default as usize)
-    }
-
-    /// The numbers of the schemas whose default is the format numbered `format`.
-    #[cfg(feature = "write")]
-    pub(crate) fn defaulted(&self, format: usize) -> impl Iterator<Item = usize> {
-        self.schemas
-            .iter()
-            .enumerate()
-            .filter(move |(_, [_, _, default])| {
-                *default as usize == format && *default != NO_DEFAULT
-            })
-            .map(|(number, _)| number)
     }
 
     /// The tables its schemas and the catalog's formats read.

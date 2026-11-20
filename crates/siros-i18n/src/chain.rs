@@ -177,16 +177,6 @@ impl<'m> Declared<'m> {
         Ok(None)
     }
 
-    /// The call of the declaration at `place`.
-    ///
-    /// # Errors
-    ///
-    /// [`Undecoded::Number`] past the declarations, and the rule the bytes break.
-    fn at(self, place: usize) -> Result<Link<'m>, Undecoded> {
-        let declared = self.each().nth(place).ok_or(Undecoded::Number)?;
-        Ok(declared?.1)
-    }
-
     /// The chain of `link`: its call, and the calls of its operand's value through the
     /// declarations, each before the one it gives its value to and the first before `below`.
     ///
@@ -197,15 +187,24 @@ impl<'m> Declared<'m> {
     fn chain(self, link: Link<'m>, mut below: usize) -> Result<Chain<'m>, Undecoded> {
         let mut inner = Vec::new();
         let mut operand = link.operand;
+        // The declarations before `below`, each decoded once, where the operand names one.
+        let mut declared: Vec<Link<'m>> = Vec::new();
+        if let Operand::Declared(place) = operand
+            && place < below
+        {
+            for entry in self.each().take(below) {
+                declared.push(entry?.1);
+            }
+        }
         let root = loop {
             match operand {
                 Operand::None => break Root::None,
                 Operand::Literal(text) => break Root::Literal(text),
                 Operand::Argument(key) => break Root::Argument(key),
                 Operand::Declared(place) if place < below => {
-                    let declared = self.at(place)?;
-                    inner.push(declared.call);
-                    operand = declared.operand;
+                    let link = declared.get(place).ok_or(Undecoded::Number)?;
+                    inner.push(link.call);
+                    operand = link.operand;
                     below = place;
                 }
                 Operand::Declared(_) => return Err(Undecoded::Order),
@@ -223,16 +222,6 @@ impl<'m> Declared<'m> {
     #[cfg(feature = "write")]
     pub(crate) const fn len(self) -> usize {
         self.count
-    }
-
-    /// The chain of the call declared at `place`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Declared::chain`].
-    #[cfg(feature = "write")]
-    pub(crate) fn chain_at(self, place: usize) -> Result<Chain<'m>, Undecoded> {
-        self.chain(self.at(place)?, place)
     }
 
     /// The chain of the call declared under `name`.
