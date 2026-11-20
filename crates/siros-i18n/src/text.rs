@@ -51,7 +51,7 @@ impl Style {
 
     /// The code a compiled pattern writes its markup with: `0` strong, `1` emphasis, `2`
     /// underline.
-    #[cfg(feature = "write")]
+    #[cfg(feature = "load")]
     pub(crate) const fn code(self) -> u8 {
         match self {
             Self::Strong => 0,
@@ -170,14 +170,36 @@ impl Text {
     }
 
     /// Reads a text [`Text::encode`] wrote; without the feature `styled`, the spans' text in
-    /// order.
+    /// order. The writer checks its spans' shape ([`Text::check`]).
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for a style no bit
+    /// names.
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        let mut writer = TextWriter::default();
+        for _ in 0..input.count()? {
+            let text = input.str()?;
+            let styles = input.byte()?;
+            if styles & !STYLE_BITS != 0 {
+                return Err(Undecoded::Value);
+            }
+            #[cfg(feature = "styled")]
+            writer.style(Styles(styles));
+            writer.push_str(text);
+        }
+        Ok(writer.finish())
+    }
+
+    /// Checks the spans [`Text::encode`] writes (feature `write`): none empty, each styled by
+    /// the bits of styles, none after one of the same styles.
     ///
     /// # Errors
     ///
     /// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for an empty span, a
     /// style no bit names, and two adjacent spans of the same styles.
-    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
-        let mut writer = TextWriter::default();
+    #[cfg(feature = "write")]
+    pub(crate) fn check(input: &mut Reader<'_>) -> Result<(), Undecoded> {
         let mut last: Option<u8> = None;
         for _ in 0..input.count()? {
             let text = input.str()?;
@@ -186,11 +208,8 @@ impl Text {
                 return Err(Undecoded::Value);
             }
             last = Some(styles);
-            #[cfg(feature = "styled")]
-            writer.style(Styles(styles));
-            writer.push_str(text);
         }
-        Ok(writer.finish())
+        Ok(())
     }
 }
 

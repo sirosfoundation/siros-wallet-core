@@ -11,7 +11,8 @@ use siros_explain::Explain;
 use siros_syntax::code::{Reader, Undecoded};
 use siros_syntax::{Index as TableIndex, Schema, Tables};
 
-use crate::compile::{self, Compiled};
+use crate::compile;
+#[cfg(feature = "write")]
 use crate::format::Formatters;
 use crate::formats::Body;
 use crate::formatter::Formatter;
@@ -806,10 +807,10 @@ impl Header {
 ///
 /// [`CatalogError::Undecoded`] for bytes that break a rule of their encoding, or that `decode`
 /// leaves unread.
-pub(crate) fn decoded<T>(
-    bytes: &[u8],
+pub(crate) fn decoded<'b, T>(
+    bytes: &'b [u8],
     part: Part,
-    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, Undecoded>,
+    decode: impl FnOnce(&mut Reader<'b>) -> Result<T, Undecoded>,
 ) -> Result<T, CatalogError> {
     let mut input = Reader::new(bytes);
     let refused = |rule| CatalogError::Undecoded { part, rule };
@@ -827,11 +828,16 @@ pub(crate) struct Entry {
     body: u32,
 }
 
-/// A message's head: whether texts of it are held, and the keys of the arguments it names.
-#[derive(Debug)]
-pub(crate) struct Head {
-    pub(crate) held: bool,
-    pub(crate) arguments: Box<[Box<str>]>,
+/// A message's head, read where its bytes lie: whether texts of it are held, and the keys of
+/// the arguments it names.
+///
+/// # Errors
+///
+/// [`CatalogError::Undecoded`] for a head that breaks a rule of its encoding.
+pub(crate) fn head(bytes: &[u8]) -> Result<(bool, Vec<&str>), CatalogError> {
+    decoded(bytes, Part::Message, |input| {
+        Ok((input.bool()?, compile::arguments(input)?))
+    })
 }
 
 /// The messages and held texts of one catalog: their indexes, read when it opens, and the rest
@@ -864,33 +870,22 @@ impl<'a> Catalog<'a> {
             .map(|&[_, _, value, head, body]| Entry { value, head, body })
     }
 
-    /// The head of `entry`.
+    /// The bytes of the head of `entry`, which [`head`] reads.
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Undecoded`] for a head that breaks a rule of its encoding, and the
-    /// window's failure.
-    pub(crate) fn head(&self, entry: Entry) -> Result<Head, CatalogError> {
-        let bytes = self.window.bytes(entry.value, entry.head)?;
-        decoded(&bytes, Part::Message, |input| {
-            Ok(Head {
-                held: input.bool()?,
-                arguments: compile::decode_arguments(input)?,
-            })
-        })
+    /// The window's failure.
+    pub(crate) fn head(&self, entry: Entry) -> Result<Vec<u8>, CatalogError> {
+        self.window.bytes(entry.value, entry.head)
     }
 
-    /// The message `entry` holds, which names `arguments`, compiled over `formatters`.
+    /// The bytes of the body of `entry`, which [`Message::read`](compile::Message::read)
+    /// reads.
     ///
     /// # Errors
     ///
-    /// As [`Catalog::head`].
-    pub(crate) fn body(
-        &self,
-        entry: Entry,
-        arguments: Box<[Box<str>]>,
-        formatters: &Formatters<'_>,
-    ) -> Result<Compiled, CatalogError> {
+    /// [`CatalogError::Span`] for a body past the window, and the window's failure.
+    pub(crate) fn body(&self, entry: Entry) -> Result<Vec<u8>, CatalogError> {
         let start = entry
             .value
             .checked_add(entry.head)
@@ -899,11 +894,7 @@ impl<'a> Catalog<'a> {
                 length: entry.head,
                 size: self.window.size,
             })?;
-        let bytes = self.window.bytes(start, entry.body)?;
-        let decoding = formatters.decoding(formatters.count());
-        decoded(&bytes, Part::Message, |input| {
-            Compiled::decode_rest(input, &decoding, arguments)
-        })
+        self.window.bytes(start, entry.body)
     }
 
     /// The text held under `key`; `None` for a key the catalog holds none under.
@@ -932,11 +923,14 @@ impl<'a> Catalog<'a> {
     pub(crate) fn check(&self, formatters: &Formatters<'_>) -> Result<(), CatalogError> {
         self.messages.check(Table::Messages)?;
         self.held.check(Table::Held)?;
+        let decoding = formatters.decoding(formatters.count());
         for &[_, _, value, head, body] in &self.messages.records {
             let entry = Entry { value, head, body };
-            let arguments = self.head(entry)?.arguments;
-            self.body(entry, arguments, formatters)?
-                .check()
+            let bytes = self.head(entry)?;
+            let (_, arguments) = self::head(&bytes)?;
+            let body = self.body(entry)?;
+            compile::Message::read(&mut Reader::new(&body), decoding)
+                .and_then(|message| message.check(&arguments))
                 .map_err(|rule| CatalogError::Undecoded {
                     part: Part::Message,
                     rule,
@@ -944,7 +938,7 @@ impl<'a> Catalog<'a> {
         }
         for &[_, _, offset, length] in &self.held.records {
             let bytes = self.window.bytes(offset, length)?;
-            decoded(&bytes, Part::Held, Text::decode).map(drop)?;
+            decoded(&bytes, Part::Held, Text::check)?;
         }
         Ok(())
     }

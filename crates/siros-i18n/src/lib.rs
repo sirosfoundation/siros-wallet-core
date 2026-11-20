@@ -194,6 +194,7 @@ mod mf2;
 mod resource;
 mod schemas;
 mod scope;
+#[cfg(feature = "load")]
 mod seen;
 #[cfg(feature = "load")]
 mod string;

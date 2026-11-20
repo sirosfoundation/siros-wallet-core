@@ -14,6 +14,7 @@ use crate::catalog::{
 use crate::compile;
 #[cfg(any(feature = "load", feature = "write"))]
 use crate::compile::Compiled;
+use crate::compile::Message as Worded;
 #[cfg(feature = "check")]
 use crate::error::CheckError;
 use crate::error::ResolveError;
@@ -489,20 +490,23 @@ impl<'a> Context<'a> {
             #[cfg(feature = "load")]
             Found::Loaded(worded) => {
                 let args = Args::of(message, worded.arguments()).map_err(argument)?;
-                worded.resolve(id, &args, &self.formatters, self.bidi, None)
+                worded.resolve(id, &args, &self.formatters, self.bidi)
             }
             Found::Catalog(found, entry) => {
                 let head = found.head(entry).map_err(catalog)?;
-                let keys = head.arguments.iter().map(|key| &**key);
-                let args = Args::of(message, keys.clone()).map_err(argument)?;
-                if head.held
-                    && let Some(text) = found.held(&args.key(id, keys)).map_err(catalog)?
+                let (held, keys) = crate::catalog::head(&head).map_err(catalog)?;
+                let args = Args::of(message, keys.iter().copied()).map_err(argument)?;
+                if held
+                    && let Some(text) = found
+                        .held(&args.key(id, keys.iter().copied()))
+                        .map_err(catalog)?
                 {
                     return Ok(text);
                 }
-                let worded = found
-                    .body(entry, head.arguments.clone(), &self.formatters)
-                    .map_err(catalog)?;
+                let body = found.body(entry).map_err(catalog)?;
+                let decoding = self.formatters.decoding(self.formatters.count());
+                let worded = Worded::read(&mut Reader::new(&body), decoding)
+                    .map_err(|rule| catalog(crate::chain::undecoded(rule)))?;
                 worded.resolve(id, &args, &self.formatters, self.bidi, None)
             }
         }
@@ -565,7 +569,9 @@ impl<'a> Context<'a> {
             let arguments: Vec<Box<str>> = match found {
                 Found::Loaded(compiled) => compiled.arguments().map(Box::from).collect(),
                 Found::Catalog(found, entry) => {
-                    found.head(entry).map_err(catalog)?.arguments.into_vec()
+                    let head = found.head(entry).map_err(catalog)?;
+                    let (_, keys) = crate::catalog::head(&head).map_err(catalog)?;
+                    keys.into_iter().map(Box::from).collect()
                 }
             };
             worded.push((id, keys, arguments));

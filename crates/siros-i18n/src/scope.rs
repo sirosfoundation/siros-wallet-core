@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use siros_syntax::Fields;
 
 use crate::args::{Args, Operand};
-use crate::chain::{Chain, Declared, Failure, Value};
+use crate::chain::{self, Chain, Declared, Failure, Value};
 use crate::format::Formatters;
 use crate::formats::Over;
 
@@ -24,7 +24,7 @@ pub(crate) struct Object<'m> {
 pub(crate) struct Scope<'m> {
     args: &'m Args<'m>,
     pub(crate) formatters: &'m Formatters<'m>,
-    pub(crate) declared: &'m Declared,
+    pub(crate) declared: Declared<'m>,
     pub(crate) object: Option<Object<'m>>,
     values: FxHashMap<&'m str, Result<Cow<'m, str>, Failure>>,
 }
@@ -35,7 +35,7 @@ impl<'m> Scope<'m> {
     pub(crate) fn new(
         args: &'m Args<'m>,
         formatters: &'m Formatters<'m>,
-        declared: &'m Declared,
+        declared: Declared<'m>,
         object: Option<Object<'m>>,
     ) -> Self {
         Self {
@@ -50,7 +50,10 @@ impl<'m> Scope<'m> {
     /// Holds the value of the variable `name`, over the values held before it.
     pub(crate) fn hold(&mut self, name: &'m str) {
         let value = self
-            .typed(self.declared.variable(name))
+            .declared
+            .variable(name)
+            .map_err(|rule| Failure::Catalog(chain::undecoded(rule)))
+            .and_then(|chain| self.typed(chain))
             .and_then(|chain| crate::format::value(&chain, self).map_err(|failed| failed.failure));
         self.values.extend([(name, value)]);
     }
@@ -96,9 +99,9 @@ impl<'m> Scope<'m> {
 
     /// Whether an option whose value is `given` is left out: in a format's message, a variable
     /// that names an option of the format without a default the call does not give.
-    pub(crate) fn omits(&self, given: &Value) -> bool {
+    pub(crate) fn omits(&self, given: Value<'_>) -> bool {
         match given {
-            Value::Variable(name) => !self.values.contains_key(&**name) && self.args.omits(name),
+            Value::Variable(name) => !self.values.contains_key(name) && self.args.omits(name),
             Value::Literal(_) | Value::Bound(_) => false,
         }
     }
@@ -109,10 +112,10 @@ impl<'m> Scope<'m> {
     ///
     /// The held value's [`Failure`], and [`Failure::Unresolved`] for an argument the message
     /// does not give.
-    pub(crate) fn text<'s>(&'s self, given: &'s Value) -> Result<&'s str, Failure> {
+    pub(crate) fn text<'s>(&'s self, given: Value<'s>) -> Result<&'s str, Failure> {
         let name = match given {
             Value::Literal(text) | Value::Bound(text) => return Ok(text),
-            Value::Variable(name) => &**name,
+            Value::Variable(name) => name,
         };
         match self.values.get(name) {
             Some(Ok(value)) => Ok(value),

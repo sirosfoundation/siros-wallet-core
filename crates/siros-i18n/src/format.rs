@@ -291,8 +291,8 @@ impl<'a> Formatters<'a> {
             let body = self.format(at)?.ok_or_else(|| number(at))?;
             let decoding = self.decoding(at);
             let loaded = Loaded::decode(&body, &decoding).map_err(undecoded)?;
-            loaded.check().map_err(undecoded)?;
-            for applied in loaded.applied() {
+            loaded.check(decoding).map_err(undecoded)?;
+            for &applied in loaded.applied() {
                 let applies = self.format(applied)?.ok_or_else(|| number(applied))?;
                 let needs = applies.needs().map_err(undecoded)?;
                 if !needs
@@ -425,26 +425,26 @@ impl<'a> Formatters<'a> {
     /// # Errors
     ///
     /// As [`Formatters::format`].
-    pub(crate) fn default_for(&self, operand: Given<'_>) -> Result<Call, CatalogError> {
+    pub(crate) fn default_for(&self, operand: Given<'_>) -> Result<Call<'_>, CatalogError> {
         let Given::Arg(value) = operand else {
-            return Ok(bare(Function::String, STRING));
+            return Ok(Call::bare(Function::String, STRING));
         };
         let any: &dyn Any = value;
         let Some(value) = any.downcast_ref::<Value>() else {
-            return Ok(bare(Function::String, STRING));
+            return Ok(Call::bare(Function::String, STRING));
         };
         let Some(at) = self
             .schemas
             .number(value.schema())
             .and_then(|schema| self.default_of(schema))
         else {
-            return Ok(bare(Function::String, STRING));
+            return Ok(Call::bare(Function::String, STRING));
         };
         let name = self.format_name(at).ok_or(CatalogError::Number {
             table: crate::catalog::Table::Formats,
             number: at,
         })?;
-        Ok(bare(Function::Format(at), name))
+        Ok(Call::bare(Function::Format(at), name))
     }
 
     /// Checks a call's option: `:string` ignores the options a call writes, as
@@ -770,7 +770,7 @@ fn coded<'s, 'm: 's>(
 /// The [`Failure`] of an operand or an option the function refuses, or of an argument the
 /// message does not give.
 fn resolve<'m>(
-    call: &Call,
+    call: &Call<'_>,
     value: Resolution<'m>,
     scope: &Scope<'m>,
 ) -> Result<Resolution<'m>, Failure> {
@@ -829,7 +829,7 @@ fn owned(options: &[(&str, &str)]) -> Vec<(String, String)> {
 /// The [`Failed`] call that does not resolve.
 pub(crate) fn value<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<Cow<'m, str>, Failed> {
     let value = operand(chain, scope)?;
-    let call = &*chain.outer;
+    let call = &chain.outer;
     let value = resolve(call, value, scope).map_err(|failure| failure.at(call))?;
     let text = match value.base {
         Base::Text(text) => Ok(Cow::Owned(text)),
@@ -848,13 +848,13 @@ pub(crate) fn value<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<Cow<'m, 
 /// message does not give.
 pub(crate) fn format(chain: &Chain<'_>, scope: &Scope<'_>) -> Result<(String, Direction), Failed> {
     let value = operand(chain, scope)?;
-    let call = &*chain.outer;
+    let call = &chain.outer;
     formatted(call, &value, scope).map_err(|failure| failure.at(call))
 }
 
 /// `value` formatted by `call`, and the formatted text's direction.
 fn formatted(
-    call: &Call,
+    call: &Call<'_>,
     value: &Resolution<'_>,
     scope: &Scope<'_>,
 ) -> Result<(String, Direction), Failure> {
@@ -892,13 +892,13 @@ fn formatted(
 /// As [`format`], and [`Failure::Selector`] for a value whose selection fails.
 pub(crate) fn selected<'m>(chain: &Chain<'m>, scope: &Scope<'m>) -> Result<Selection<'m>, Failed> {
     let value = operand(chain, scope)?;
-    let call = &*chain.outer;
+    let call = &chain.outer;
     selection(call, &value, scope).map_err(|failure| failure.at(call))
 }
 
 /// What `value` selects with under `call`.
 fn selection<'m>(
-    call: &Call,
+    call: &Call<'_>,
     value: &Resolution<'_>,
     scope: &Scope<'m>,
 ) -> Result<Selection<'m>, Failure> {
@@ -916,9 +916,4 @@ fn selection<'m>(
                 .map_err(Failure::refused)
         }
     }
-}
-
-/// The call of `function` without options, named `name`.
-pub(crate) fn bare(function: Function, name: &str) -> Call {
-    Call::new(function, Cow::Owned(name.to_owned()), Vec::new(), None)
 }

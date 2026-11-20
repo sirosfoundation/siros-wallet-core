@@ -1,9 +1,7 @@
 //! A resolved text: its placeholders isolated by MF2's Default Bidi Strategy, and its spans
 //! styled by its markup.
 
-use siros_i18n::{
-    Bidi, CatalogError, Context, Functions, ResolveError, Span, Style, Styles, Undecoded, Window,
-};
+use siros_i18n::{Bidi, CatalogError, Context, Functions, Span, Style, Styles, Undecoded, Window};
 
 use crate::Given;
 
@@ -61,8 +59,8 @@ fn markup_styles_the_spans() {
 }
 
 /// A catalog's message whose markup opens a style open already, closes another than the
-/// innermost, or leaves one open breaks the encoding's order rule, which resolving the message
-/// reports; the catalog as written resolves. The message names an argument, so the catalog holds
+/// innermost, or leaves one open breaks the encoding's order rule, which the writer's check
+/// refuses; the catalog as written resolves. The message names an argument, so the catalog holds
 /// its pattern.
 #[test]
 fn a_catalog_refuses_markup_that_does_not_nest() {
@@ -100,19 +98,16 @@ fn a_catalog_refuses_markup_that_does_not_nest() {
         for &(at, byte) in edit {
             *blob.get_mut(at).expect("a byte of the catalog") = byte;
         }
+        let verified = Context::verify(&blob, Functions::new());
         assert!(
             matches!(
-                resolved(&blob),
-                Err(ResolveError::Catalog {
-                    cause: CatalogError::Undecoded {
-                        rule: Undecoded::Order,
-                        ..
-                    },
+                verified,
+                Err(CatalogError::Undecoded {
+                    rule: Undecoded::Order,
                     ..
                 })
             ),
-            "{edit:?}: {:?}",
-            resolved(&blob)
+            "{edit:?}: {verified:?}"
         );
     }
 }

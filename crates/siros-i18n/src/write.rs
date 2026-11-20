@@ -207,10 +207,8 @@ impl Context<'_> {
             let mut head = Writer::new();
             head.bool(holding.contains(id.as_str()));
             compiled.encode_arguments(&mut head);
-            let mut body = Writer::new();
-            compiled.encode_rest(&mut body);
             let [value, head_length] = data.put(&head.into_bytes())?;
-            let [_, body_length] = data.put(&body.into_bytes())?;
+            let [_, body_length] = data.put(compiled.rest())?;
             messages
                 .records
                 .push([key, key_length, value, head_length, body_length]);
@@ -307,7 +305,7 @@ impl Context<'_> {
         let mut texts = Vec::new();
         let none = Args::none();
         for (id, compiled) in own.iter().filter(|(_, compiled)| compiled.constant()) {
-            if let Ok(text) = compiled.resolve(id, &none, formatters, self.bidi(), None) {
+            if let Ok(text) = compiled.resolve(id, &none, formatters, self.bidi()) {
                 let mut value = Writer::new();
                 text.encode(&mut value);
                 let key = none.key(id, []);
@@ -333,7 +331,7 @@ impl Context<'_> {
             let Ok(args) = Args::of(*message, compiled.arguments()) else {
                 continue;
             };
-            if let Ok(text) = compiled.resolve(id, &args, formatters, self.bidi(), None) {
+            if let Ok(text) = compiled.resolve(id, &args, formatters, self.bidi()) {
                 let mut value = Writer::new();
                 text.encode(&mut value);
                 let key = args.key(id, compiled.arguments());

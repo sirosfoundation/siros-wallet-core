@@ -1,8 +1,9 @@
-//! A message compiled for a context, and resolved. A compiled message holds each declared call
-//! under its variable, and what each placeholder formats and each selector selects on: the load
-//! follows each variable to its declaration, so a variable left in the message names a declared
-//! call or an argument. The load checks the chain of each placeholder, each selector and each
-//! declared call an option reads. Markup opens and closes the styles in nested order.
+//! A message compiled for a context, and resolved where its bytes lie. A compiled message holds
+//! each declared call under its variable, and what each placeholder formats and each selector
+//! selects on: the load follows each variable to its declaration, so a variable left in the
+//! message names a declared call or an argument. The load checks the chain of each placeholder,
+//! each selector and each declared call an option reads. Markup opens and closes the styles in
+//! nested order.
 //!
 //! A message resolves lazily: a placeholder formats when the pattern writes it, and a selector
 //! selects when the matcher picks a variant (spec/formatting.md "Pattern Selection"). A variable
@@ -13,20 +14,26 @@ use std::borrow::Cow;
 
 #[cfg(feature = "load")]
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
-#[cfg(feature = "write")]
-use siros_syntax::code::Writer as Bytes;
+#[cfg(feature = "load")]
+use siros_syntax::code::Writer;
 use siros_syntax::code::{Reader, Undecoded};
 
 use crate::args::Args;
 #[cfg(feature = "load")]
-use crate::chain::{self, Call, Link, Operand, Opt, Root, Value, fault};
-use crate::chain::{Declared, Site};
+use crate::chain::Operand;
+#[cfg(feature = "load")]
+use crate::chain::{self, Opt, Root, Value, fault};
+#[cfg(feature = "write")]
+use crate::chain::{Call, Link};
+use crate::chain::{Declared, Site, undecoded};
 use crate::code::Decoding;
 use crate::context::Bidi;
 use crate::error::ResolveError;
 #[cfg(feature = "load")]
 use crate::error::{Fault, Refusal, Refused};
-use crate::format::{Formatters, Function};
+use crate::format::Formatters;
+#[cfg(feature = "load")]
+use crate::format::Function;
 #[cfg(feature = "load")]
 use crate::formats::Frame;
 #[cfg(feature = "load")]
@@ -39,76 +46,91 @@ use crate::mf2::valid::{Shape, Valid};
 use crate::scope::{Object, Scope};
 use crate::text::{Style, Text, TextWriter};
 
-/// A message, compiled: its module's direction, its declared calls, the variables of those its
-/// options read, each after those its own value reads, the keys of the arguments it names, and
-/// its body.
+/// A message a module's load compiled (feature `load`): the keys of the arguments it names, and
+/// the rest of its bytes, which [`Message::read`] reads: its direction, its declared calls, the
+/// variables of those its options read, each after those its own value reads, and its body, a
+/// tag `0` pattern or `1` `.match`.
+#[cfg(feature = "load")]
 #[derive(Debug, Clone)]
 pub(crate) struct Compiled {
-    direction: Direction,
-    declared: Declared,
-    read: Vec<Box<str>>,
     arguments: Box<[Box<str>]>,
-    body: Body,
+    rest: Box<[u8]>,
 }
 
-/// A message's body.
-#[derive(Debug, Clone)]
-enum Body {
-    Pattern(Pattern),
-    Select(Box<Select>),
+/// A message, read where its bytes lie: its module's direction, its declared calls, the
+/// variables of those its options read, and its body.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Message<'m> {
+    direction: Direction,
+    declared: Declared<'m>,
+    read: Texts<'m>,
+    body: &'m [u8],
+    decoding: Decoding<'m>,
 }
 
-impl Body {
-    /// Its patterns: the pattern, or each variant's and the fallback.
-    #[cfg(feature = "write")]
-    fn patterns(&self) -> Vec<&Pattern> {
-        match self {
-            Self::Pattern(pattern) => vec![pattern],
-            Self::Select(select) => select
-                .variants
-                .iter()
-                .map(|variant| &variant.pattern)
-                .chain([&select.fallback])
-                .collect(),
-        }
+/// Texts of a list, read where their bytes lie: their count, and their bytes.
+#[derive(Debug, Clone, Copy)]
+struct Texts<'m> {
+    count: usize,
+    bytes: &'m [u8],
+}
+
+impl<'m> Texts<'m> {
+    /// The texts whose list `input` holds next.
+    fn read(input: &mut Reader<'m>) -> Result<Self, Undecoded> {
+        let count = input.count()?;
+        let ((), bytes) = input.span(|input| {
+            for _ in 0..count {
+                let _: &str = input.str()?;
+            }
+            Ok(())
+        })?;
+        Ok(Self { count, bytes })
+    }
+
+    /// Each text, in order.
+    fn each(self) -> impl Iterator<Item = Result<&'m str, Undecoded>> {
+        let mut input = Reader::new(self.bytes);
+        (0..self.count).map(move |_| input.str())
     }
 }
 
-/// `.match`: its selectors, its variants with a literal key, and the pattern of the variant
-/// whose keys are all `*`.
-#[derive(Debug, Clone)]
-struct Select {
-    selectors: Vec<Selector>,
-    variants: Vec<Variant>,
-    fallback: Pattern,
+/// A part of a pattern, read where its bytes lie.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(any(feature = "styled", feature = "write")),
+    expect(
+        dead_code,
+        reason = "markup styles nothing without `styled`, and `write` alone checks it"
+    )
+)]
+enum Part<'m> {
+    Text(&'m str),
+    Placeholder(Site<'m>),
+    Open(Style),
+    Close(Style),
 }
 
-/// A selector: its variable, and the function of the call its declaration binds.
-#[derive(Debug, Clone)]
-struct Selector {
-    variable: Box<str>,
-    #[cfg_attr(
-        not(feature = "load"),
-        expect(
-            dead_code,
-            reason = "a catalog decodes alike in every build; loading reads it"
-        )
-    )]
-    selecting: Function,
+impl<'m> Part<'m> {
+    /// The part whose bytes `input` holds next: a tag, `0` text, `1` placeholder, `2` open, `3`
+    /// close, then its text, site or style.
+    fn read(input: &mut Reader<'m>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
+        Ok(match input.byte()? {
+            0 => Self::Text(input.str()?),
+            1 => Self::Placeholder(Site::read(input, decoding)?),
+            2 => Self::Open(Style::of(input.byte()?)?),
+            3 => Self::Close(Style::of(input.byte()?)?),
+            tag => return Err(Undecoded::Tag { tag }),
+        })
+    }
 }
 
-/// A variant with a literal key: one key per selector, and its pattern.
-#[derive(Debug, Clone)]
-struct Variant {
-    keys: Vec<Key>,
-    pattern: Pattern,
-}
-
-/// A variant key.
-#[derive(Debug, Clone)]
-enum Key {
-    Literal(Box<str>),
-    CatchAll,
+/// Reads past the pattern whose bytes `input` holds next.
+fn skip(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<(), Undecoded> {
+    for _ in 0..input.count()? {
+        let _: Part<'_> = Part::read(input, decoding)?;
+    }
+    Ok(())
 }
 
 /// How well a variant's key matches its selector's value: a literal key by its rank among the
@@ -119,36 +141,13 @@ enum Rank {
     CatchAll,
 }
 
-impl Variant {
-    /// The rank of each key over its selector's value; `None` for a key the value does not
-    /// match.
-    fn ranks(&self, selected: &[Selection<'_>]) -> impl Iterator<Item = Option<Rank>> {
-        self.keys
-            .iter()
-            .zip(selected)
-            .map(|(key, selected)| match key {
-                Key::CatchAll => Some(Rank::CatchAll),
-                Key::Literal(key) => selected.rank(key).map(Rank::Key),
-            })
-    }
-}
-
-type Pattern = Vec<Part>;
-
-/// A part of a compiled pattern.
-#[derive(Debug, Clone)]
-#[cfg_attr(
-    not(any(feature = "styled", feature = "write")),
-    expect(
-        dead_code,
-        reason = "markup styles nothing without `styled`, and `write` alone writes it"
-    )
-)]
-enum Part {
-    Text(Box<str>),
-    Placeholder(Site),
-    Open(Style),
-    Close(Style),
+/// The keys of the arguments a message names, whose list `input` holds next.
+///
+/// # Errors
+///
+/// The [`Undecoded`] rule the bytes break.
+pub(crate) fn arguments<'m>(input: &mut Reader<'m>) -> Result<Vec<&'m str>, Undecoded> {
+    input.list(Reader::str)
 }
 
 #[cfg(feature = "load")]
@@ -161,29 +160,30 @@ enum Bound<'a> {
 }
 
 #[cfg(feature = "load")]
-/// The compilation of one message: the context's formatters, what each declared variable stands
-/// for, the declared calls, the variables of those options read, and the keys of the arguments
-/// the message names.
+/// The compilation of one message: the context's formatters and what its calls may name, what
+/// each declared variable stands for, the declared calls written so far and their count, the
+/// variables of those options read, and the keys of the arguments the message names.
 struct Compiler<'c, 'a> {
     formatters: &'c Formatters<'c>,
+    decoding: Decoding<'c>,
     frame: Option<&'c Frame<'c>>,
     #[cfg(feature = "write")]
     applied: Vec<usize>,
     bound: FxHashMap<&'a str, Bound<'a>>,
-    declared: Declared,
+    declared: Writer,
+    calls: usize,
     reading: FxHashSet<&'a str>,
-    read: Vec<Box<str>>,
+    read: Vec<&'a str>,
     arguments: Vec<Box<str>>,
 }
 
 #[cfg(feature = "load")]
-/// Compiles a message of a module whose direction is `direction`: a format's message when
-/// `frame` is its frame.
+/// Compiles a message of a module whose direction is `direction`.
 ///
 /// # Errors
 ///
-/// The [`Fault`] of a function no formatter defines, a call its function refuses, markup
-/// outside the styles or not nested, and, in a format's message, a variable outside its frame.
+/// The [`Fault`] of a function no formatter defines, a call its function refuses, and markup
+/// outside the styles or not nested.
 pub(crate) fn compile(
     message: &Valid<'_, '_>,
     direction: Direction,
@@ -198,7 +198,7 @@ pub(crate) fn compile(
 ///
 /// # Errors
 ///
-/// As [`compile`].
+/// As [`compile`], and a variable outside its frame.
 #[cfg(feature = "write")]
 pub(crate) fn compile_format(
     message: &Valid<'_, '_>,
@@ -229,20 +229,15 @@ fn compiled<'a>(
     frame: Option<&Frame<'_>>,
 ) -> Result<(Compiled, Applied), Fault> {
     let declarations = message.declarations;
-    let calls = declarations
-        .iter()
-        .filter(|declaration| match declaration {
-            ast::Declaration::Input { function, .. } => function.is_some(),
-            ast::Declaration::Local { expression, .. } => expression.parts().1.is_some(),
-        })
-        .count();
     let mut compiler = Compiler {
         formatters,
+        decoding: formatters.decoding(formatters.count()),
         frame,
         #[cfg(feature = "write")]
         applied: Vec::new(),
         bound: FxHashMap::with_capacity_and_hasher(declarations.len(), FxBuildHasher),
-        declared: Declared::with_capacity(calls),
+        declared: Writer::new(),
+        calls: 0,
         reading: FxHashSet::default(),
         read: Vec::new(),
         arguments: Vec::new(),
@@ -250,14 +245,18 @@ fn compiled<'a>(
     for declaration in declarations {
         compiler.declare(declaration)?;
     }
-    let body = match &message.body {
-        Shape::Pattern(pattern) => Body::Pattern(compiler.pattern(pattern)?),
+    let mut body = Writer::new();
+    match &message.body {
+        Shape::Pattern(pattern) => {
+            body.byte(0);
+            compiler.pattern(pattern, &mut body)?;
+        }
         Shape::Matcher {
             selectors,
             variants,
             fallback,
-        } => compiler.matcher(selectors, variants, fallback)?,
-    };
+        } => compiler.matcher(selectors, variants, fallback, &mut body)?,
+    }
     if let Some(frame) = frame
         && let Some(variable) = compiler
             .arguments
@@ -266,12 +265,15 @@ fn compiled<'a>(
     {
         return Err(Fault::Variable(variable.to_string()));
     }
+    let mut rest = Writer::new();
+    crate::code::encode_direction(&mut rest, direction);
+    rest.usize(compiler.calls);
+    rest.raw(compiler.declared.written());
+    rest.list(&compiler.read, |out, name| out.str(name));
+    rest.raw(body.written());
     let compiled = Compiled {
-        direction,
-        declared: compiler.declared,
-        read: compiler.read,
         arguments: compiler.arguments.into(),
-        body,
+        rest: rest.into_bytes().into(),
     };
     #[cfg(feature = "write")]
     return Ok((compiled, compiler.applied));
@@ -280,12 +282,31 @@ fn compiled<'a>(
 }
 
 #[cfg(feature = "load")]
+/// The fault of a compiled message's bytes that break `rule`.
+const fn broken(rule: Undecoded) -> Fault {
+    Fault::Catalog(undecoded(rule))
+}
+
+#[cfg(feature = "load")]
 impl<'c, 'a> Compiler<'c, 'a> {
+    /// The calls declared so far.
+    fn declared(&self) -> Declared<'_> {
+        Declared::new(self.calls, self.declared.written(), self.decoding)
+    }
+
     /// Holds `key` as an argument the message names.
     fn argument(&mut self, key: &str) {
         if self.arguments.iter().all(|held| **held != *key) {
             self.arguments.push(key.into());
         }
+    }
+
+    /// Declares the call `call`, encoded, on `operand` under `name`.
+    fn push(&mut self, name: &str, operand: Operand<'_>, call: &[u8]) {
+        self.declared.str(name);
+        operand.encode(&mut self.declared);
+        self.declared.raw(call);
+        self.calls += 1;
     }
 
     /// Holds what a declaration's variable stands for, and its call.
@@ -294,11 +315,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
             ast::Declaration::Input { name, function } => {
                 self.argument(name);
                 if let Some(function) = function {
-                    let link = Link {
-                        operand: Operand::Argument(name.as_ref().into()),
-                        call: self.call(function)?,
-                    };
-                    self.declared.declare(name, link);
+                    let (_, call) = self.call(function)?;
+                    self.push(name, Operand::Argument(name), &call);
                 }
                 (name, Bound::Variable(name))
             }
@@ -312,13 +330,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     ..
                 }
                 | ast::Expression::Function(function) => {
-                    let link = Link {
-                        operand: self.operand(expression),
-                        call: self.call(function)?,
-                    };
-                    #[cfg(feature = "write")]
-                    self.applies(&link);
-                    self.declared.declare(name, link);
+                    let operand = self.operand(expression);
+                    let (called, call) = self.call(function)?;
+                    self.applies(operand, called);
+                    self.push(name, operand, &call);
                     (name, Bound::Variable(name))
                 }
             },
@@ -327,15 +342,25 @@ impl<'c, 'a> Compiler<'c, 'a> {
         Ok(())
     }
 
-    /// Holds the format `link` applies to the value the message writes: a format's call
-    /// without an operand.
-    #[cfg(feature = "write")]
-    fn applies(&mut self, link: &Link) {
-        if let (Operand::None, Function::Format(at)) = (&link.operand, link.call.function)
+    /// Holds the format a call of `called` on `operand` applies to the value the message
+    /// writes: a format's call without an operand (feature `write`).
+    #[cfg_attr(
+        not(feature = "write"),
+        expect(
+            clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
+            reason = "a build that loads no format holds no applied format"
+        )
+    )]
+    fn applies(&mut self, operand: Operand<'_>, called: Function) {
+        #[cfg(feature = "write")]
+        if let (Operand::None, Function::Format(at)) = (operand, called)
             && !self.applied.contains(&at)
         {
             self.applied.push(at);
         }
+        #[cfg(not(feature = "write"))]
+        let _: (Operand<'_>, Function) = (operand, called);
     }
 
     /// What an operand stands for: a literal; what its variable's declaration binds; or its
@@ -354,19 +379,19 @@ impl<'c, 'a> Compiler<'c, 'a> {
     }
 
     /// What an expression's call applies to.
-    fn operand(&mut self, expression: &'a ast::Expression<'_>) -> Operand {
+    fn operand(&mut self, expression: &'a ast::Expression<'_>) -> Operand<'a> {
         match expression {
             ast::Expression::Function(_) => Operand::None,
             ast::Expression::Operand { operand, .. } => match self.bound(operand) {
-                Bound::Literal(text) => Operand::Literal(text.into()),
-                Bound::Variable(name) => Operand::Variable(name.into()),
+                Bound::Literal(text) => Operand::Literal(text),
+                Bound::Variable(name) => Operand::Variable(name),
             },
         }
     }
 
-    /// The call of `function`, its options checked by the function, `u:dir` and `u:id` taken
-    /// out (spec/u-namespace.md).
-    fn call(&mut self, function: &'a ast::Function<'_>) -> Result<Call, Fault> {
+    /// The function `function` calls, and the call encoded, its options checked by the
+    /// function, `u:dir` and `u:id` taken out (spec/u-namespace.md).
+    fn call(&mut self, function: &'a ast::Function<'_>) -> Result<(Function, Vec<u8>), Fault> {
         let name = function.name.as_ref();
         let called = self
             .formatters
@@ -376,7 +401,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             Refused::Refusal(refusal) => Fault::Call(name.to_owned(), refusal),
             Refused::Catalog(cause) => Fault::Catalog(cause),
         };
-        let mut options = Vec::with_capacity(function.options.len());
+        let mut options: Vec<Opt<'a>> = Vec::with_capacity(function.options.len());
         let mut dir = None;
         for option in &function.options {
             let value = self.value(&option.value)?;
@@ -400,16 +425,17 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     return Err(refused(Refusal::Option { option }.into()));
                 }
                 other => {
-                    self.checked(called, other, &option.value, &value)
+                    self.checked(called, other, &option.value, value)
                         .map_err(refused)?;
-                    options.push(Opt {
-                        name: other.into(),
-                        value,
-                    });
+                    options.push(Opt { name: other, value });
                 }
             }
         }
-        Ok(Call::new(called, Cow::Owned(name.to_owned()), options, dir))
+        let mut out = Writer::new();
+        crate::code::encode_function(&mut out, called, name);
+        out.list(&options, |out, option| option.encode(out));
+        out.option(dir.as_ref(), |out, dir| dir.encode(out));
+        Ok((called, out.into_bytes()))
     }
 
     /// Checks the option `option` of a call of `called`, written `written`, whose value is
@@ -424,7 +450,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         called: Function,
         option: &str,
         written: &ast::Operand<'_>,
-        value: &Value,
+        value: Value<'_>,
     ) -> Result<(), Refused> {
         let given = value.given();
         let refused = || -> Refused {
@@ -436,7 +462,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let (Some(frame), OptionValue::Variable(None)) = (self.frame, given) else {
             return self.formatters.option(called, option, given);
         };
-        let Some(source) = self.source(written) else {
+        let Some(source) = self.source(written).map_err(undecoded)? else {
             return self.formatters.option(called, option, given);
         };
         match frame.options.iter().find(|choice| *choice.name == *source) {
@@ -471,144 +497,165 @@ impl<'c, 'a> Compiler<'c, 'a> {
     /// In a format's message the called function takes each value of a format's option that
     /// gives one of its options, and a format takes its options from literals and the format's
     /// options alone: its values are checked when the module loads.
-    fn source(&self, value: &ast::Operand<'_>) -> Option<String> {
+    fn source(&self, value: &ast::Operand<'_>) -> Result<Option<String>, Undecoded> {
         let ast::Operand::Variable(name) = value else {
-            return None;
+            return Ok(None);
         };
         let bound = match self.bound.get(name.as_ref()) {
-            None => return Some(name.to_string()),
-            Some(Bound::Literal(_)) => return None,
+            None => return Ok(Some(name.to_string())),
+            Some(Bound::Literal(_)) => return Ok(None),
             Some(Bound::Variable(bound)) => *bound,
         };
-        match self.declared.call(bound) {
+        let declared = self.declared();
+        Ok(match declared.call(bound)? {
             None => Some(bound.to_owned()),
-            Some(link) => match self.declared.chain(link).root {
+            Some(link) => match declared.chain(link)?.root {
                 Root::Argument(key) => Some(key.to_owned()),
                 Root::None | Root::Literal(_) => None,
             },
-        }
+        })
     }
 
     /// An option's value: a literal, or a variable, whose declared call is checked to give a
     /// value.
-    fn value(&mut self, written: &'a ast::Operand<'_>) -> Result<Value, Fault> {
+    fn value(&mut self, written: &'a ast::Operand<'_>) -> Result<Value<'a>, Fault> {
         Ok(match (written, self.bound(written)) {
-            (ast::Operand::Literal(_), Bound::Literal(text)) => Value::Literal(text.into()),
-            (_, Bound::Literal(text)) => Value::Bound(text.into()),
+            (ast::Operand::Literal(_), Bound::Literal(text)) => Value::Literal(text),
+            (_, Bound::Literal(text)) => Value::Bound(text),
             (_, Bound::Variable(name)) => {
-                if let Some(link) = self.declared.call(name) {
-                    let chain = self.declared.chain(link);
-                    crate::format::check(&chain, self.formatters, self.frame)
-                        .map_err(|refusal| fault(&chain.outer, refusal))?;
-                    if self.reading.insert(name) {
-                        self.read.push(name.into());
+                let declared = self.declared();
+                let called = match declared.call(name).map_err(broken)? {
+                    Some(link) => {
+                        let chain = declared.chain(link).map_err(broken)?;
+                        crate::format::check(&chain, self.formatters, self.frame)
+                            .map_err(|refusal| fault(&chain.outer, refusal))?;
+                        true
                     }
+                    None => false,
+                };
+                if called && self.reading.insert(name) {
+                    self.read.push(name);
                 }
-                Value::Variable(name.into())
+                Value::Variable(name)
             }
         })
     }
 
-    /// What a placeholder formats, its chain checked.
-    fn placeholder(&mut self, expression: &'a ast::Expression<'_>) -> Result<Site, Fault> {
-        let site = match expression {
+    /// What a placeholder formats, encoded, its chain checked.
+    fn placeholder(&mut self, expression: &'a ast::Expression<'_>) -> Result<Vec<u8>, Fault> {
+        let mut out = Writer::new();
+        match expression {
             ast::Expression::Operand {
                 operand,
                 function: None,
             } => match self.bound(operand) {
-                Bound::Literal(text) => Site::Literal(text.into()),
-                Bound::Variable(name) => Site::Variable(name.into()),
+                Bound::Literal(text) => {
+                    out.byte(1);
+                    out.str(text);
+                }
+                Bound::Variable(name) => {
+                    out.byte(2);
+                    out.str(name);
+                }
             },
             ast::Expression::Operand {
                 function: Some(function),
                 ..
             }
             | ast::Expression::Function(function) => {
-                let link = Link {
-                    operand: self.operand(expression),
-                    call: self.call(function)?,
-                };
-                #[cfg(feature = "write")]
-                self.applies(&link);
-                Site::Call(link)
+                let operand = self.operand(expression);
+                let (called, call) = self.call(function)?;
+                self.applies(operand, called);
+                out.byte(0);
+                operand.encode(&mut out);
+                out.raw(&call);
             }
-        };
-        let chain = self.declared.site(&site);
+        }
+        let site = out.into_bytes();
+        let read = Site::read(&mut Reader::new(&site), &self.decoding).map_err(broken)?;
+        let chain = self.declared().site(read).map_err(broken)?;
         crate::format::check(&chain, self.formatters, self.frame)
             .map_err(|refusal| fault(&chain.outer, refusal))?;
         Ok(site)
     }
 
-    /// The selector of the variable `name`: the call its declaration binds, directly or
-    /// through local declarations, checked to select (spec/errors.md "Missing Selector
-    /// Annotation").
-    fn selector(&mut self, name: &'a str) -> Result<Selector, Fault> {
+    /// The selector of the variable `name`: its variable, and the function of the call its
+    /// declaration binds, directly or through local declarations, checked to select
+    /// (spec/errors.md "Missing Selector Annotation").
+    fn selector(&self, name: &'a str) -> Result<(&'a str, Function), Fault> {
         let missing = || Fault::MissingSelectorAnnotation(name.to_owned());
         let Some(Bound::Variable(variable)) = self.bound.get(name).copied() else {
             return Err(missing());
         };
-        let link = self.declared.call(variable).ok_or_else(missing)?;
-        let chain = self.declared.chain(link);
+        let declared = self.declared();
+        let link = declared
+            .call(variable)
+            .map_err(broken)?
+            .ok_or_else(missing)?;
+        let chain = declared.chain(link).map_err(broken)?;
         let selecting = crate::format::selecting(&chain, self.formatters, self.frame)
             .map_err(|refusal| fault(&chain.outer, refusal))?;
-        Ok(Selector {
-            variable: variable.into(),
-            selecting,
-        })
+        Ok((variable, selecting))
     }
 
-    /// A `.match` body: each selector, each variant's keys, which its selector's selection
-    /// reads, and each pattern.
+    /// Writes a `.match` body: the tag `1`, each selector's variable, each variant with a
+    /// literal key, its keys, which its selector's selection reads, and its pattern, then the
+    /// pattern of the variant whose keys are all `*`.
     fn matcher(
         &mut self,
         selectors: &'a [Cow<'_, str>],
         variants: &'a [ast::Variant<'_>],
         fallback: &'a ast::Pattern<'_>,
-    ) -> Result<Body, Fault> {
+        out: &mut Writer,
+    ) -> Result<(), Fault> {
         let selectors = selectors
             .iter()
             .map(|name| self.selector(name))
             .collect::<Result<Vec<_>, _>>()?;
-        let variants = variants
+        out.byte(1);
+        out.list(&selectors, |out, (variable, _)| out.str(variable));
+        let keyed: Vec<&ast::Variant<'_>> = variants
             .iter()
             .filter(|variant| !variant.catches_all())
-            .map(|variant| {
-                let keys = selectors
-                    .iter()
-                    .zip(&variant.keys)
-                    .map(|(selector, key)| match key {
-                        ast::Key::CatchAll => Ok(Key::CatchAll),
-                        ast::Key::Literal(key) => {
-                            match self.formatters.key(selector.selecting, key) {
-                                Ok(()) => Ok(Key::Literal(key.as_ref().into())),
-                                Err(refusal) => {
-                                    let chain = self.declared.variable(&selector.variable);
-                                    Err(fault(&chain.outer, refusal.into()))
-                                }
-                            }
+            .collect();
+        out.usize(keyed.len());
+        for variant in keyed {
+            let keys: Vec<_> = selectors.iter().zip(&variant.keys).collect();
+            out.usize(keys.len());
+            for (&(variable, selecting), key) in keys {
+                match key {
+                    ast::Key::CatchAll => out.byte(1),
+                    ast::Key::Literal(key) => {
+                        if let Err(refusal) = self.formatters.key(selecting, key) {
+                            let chain = self.declared().variable(variable).map_err(broken)?;
+                            return Err(fault(&chain.outer, refusal.into()));
                         }
-                    })
-                    .collect::<Result<_, _>>()?;
-                let pattern = self.pattern(&variant.pattern)?;
-                Ok(Variant { keys, pattern })
-            })
-            .collect::<Result<_, Fault>>()?;
-        Ok(Body::Select(Box::new(Select {
-            selectors,
-            variants,
-            fallback: self.pattern(fallback)?,
-        })))
+                        out.byte(0);
+                        out.str(key);
+                    }
+                }
+            }
+            self.pattern(&variant.pattern, out)?;
+        }
+        self.pattern(fallback, out)
     }
 
-    /// A pattern, its markup checked to open and close each style in nested order, once.
-    fn pattern(&mut self, pattern: &'a ast::Pattern<'_>) -> Result<Pattern, Fault> {
-        let mut parts = Vec::with_capacity(pattern.len());
+    /// Writes a pattern, its markup checked to open and close each style in nested order, once:
+    /// each part a tag, `0` text, `1` placeholder, `2` open, `3` close, then its text, site or
+    /// style.
+    fn pattern(&mut self, pattern: &'a ast::Pattern<'_>, out: &mut Writer) -> Result<(), Fault> {
+        out.usize(pattern.len());
         let mut open: Vec<(Style, &str)> = Vec::new();
         for part in pattern {
-            parts.push(match part {
-                ast::Part::Text(text) => Part::Text(text.as_ref().into()),
+            match part {
+                ast::Part::Text(text) => {
+                    out.byte(0);
+                    out.str(text);
+                }
                 ast::Part::Expression(expression) => {
-                    Part::Placeholder(self.placeholder(expression)?)
+                    let site = self.placeholder(expression)?;
+                    out.byte(1);
+                    out.raw(&site);
                 }
                 ast::Part::Markup(markup) => {
                     let name = markup.name.as_ref();
@@ -621,25 +668,27 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     let style = Style::named(name)
                         .filter(|_| self.frame.is_none())
                         .ok_or_else(|| Fault::Markup(name.to_owned()))?;
-                    match markup.kind {
+                    let tag = match markup.kind {
                         MarkupKind::Open if open.iter().all(|(earlier, _)| *earlier != style) => {
                             open.push((style, name));
-                            Part::Open(style)
+                            2
                         }
                         MarkupKind::Close => match open.pop() {
-                            Some((last, _)) if last == style => Part::Close(style),
+                            Some((last, _)) if last == style => 3,
                             Some(_) | None => return Err(Fault::Nesting(name.to_owned())),
                         },
                         MarkupKind::Open | MarkupKind::Standalone => {
                             return Err(Fault::Nesting(name.to_owned()));
                         }
-                    }
+                    };
+                    out.byte(tag);
+                    out.byte(style.code());
                 }
-            });
+            }
         }
         match open.last() {
             Some((_, name)) => Err(Fault::Nesting((*name).to_owned())),
-            None => Ok(parts),
+            None => Ok(()),
         }
     }
 }
@@ -665,14 +714,136 @@ fn isolation(
     }
 }
 
+#[cfg(feature = "load")]
 impl Compiled {
+    /// The keys of the arguments the message names: each `.input` declaration's, and each
+    /// variable no declaration binds.
+    pub(crate) fn arguments(&self) -> impl Iterator<Item = &str> + Clone {
+        self.arguments.iter().map(|key| &**key)
+    }
+
+    /// The message, read where its bytes lie, its calls naming the formatters and the formats
+    /// `formatters` holds.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule its bytes break.
+    pub(crate) fn message<'m>(
+        &'m self,
+        formatters: &'m Formatters<'m>,
+    ) -> Result<Message<'m>, Undecoded> {
+        Message::read(
+            &mut Reader::new(&self.rest),
+            formatters.decoding(formatters.count()),
+        )
+    }
+
+    /// The message `id` resolved over its arguments `args`, with the context's formatters.
+    ///
+    /// # Errors
+    ///
+    /// As [`Message::resolve`], and [`ResolveError::Catalog`] for bytes that break a rule of
+    /// their encoding.
+    pub(crate) fn resolve(
+        &self,
+        id: &str,
+        args: &Args<'_>,
+        formatters: &Formatters<'_>,
+        bidi: Bidi,
+    ) -> Result<Text, ResolveError> {
+        let message = self
+            .message(formatters)
+            .map_err(|rule| ResolveError::Catalog {
+                id: id.to_owned(),
+                cause: undecoded(rule),
+            })?;
+        message.resolve(id, args, formatters, bidi, None)
+    }
+}
+
+#[cfg(feature = "write")]
+impl Compiled {
+    /// Writes the message: its argument keys, then the rest of its bytes.
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        self.encode_arguments(out);
+        out.raw(&self.rest);
+    }
+
+    /// Writes the keys of the arguments it names.
+    pub(crate) fn encode_arguments(&self, out: &mut Writer) {
+        out.list(&self.arguments, |out, key| out.str(key));
+    }
+
+    /// The rest of its bytes: its direction, declared calls, variables read and body.
+    pub(crate) fn rest(&self) -> &[u8] {
+        &self.rest
+    }
+
+    /// Reads a message [`Compiled::encode`] wrote, the last bytes `input` holds.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes of its argument keys break.
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
+        let arguments = input.list(Reader::boxed)?;
+        let rest = input.raw(input.remaining())?;
+        Ok(Self {
+            arguments: arguments.into(),
+            rest: rest.into(),
+        })
+    }
+
+    /// Checks the shape a load gives it, its calls naming what `decoding` holds, as
+    /// [`Message::check`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Message::check`].
+    pub(crate) fn check(&self, decoding: Decoding<'_>) -> Result<(), Undecoded> {
+        let arguments: Vec<&str> = self.arguments().collect();
+        Message::read(&mut Reader::new(&self.rest), decoding)?.check(&arguments)
+    }
+
+    /// The formats it applies to the value a format's message writes, its calls naming what
+    /// `decoding` holds, as [`Message::applied`] gives them.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule its bytes break.
+    pub(crate) fn applied(&self, decoding: Decoding<'_>) -> Result<Vec<usize>, Undecoded> {
+        Message::read(&mut Reader::new(&self.rest), decoding)?.applied()
+    }
+
+    /// Whether it names no argument: its text is the same for every message of its id.
+    pub(crate) fn constant(&self) -> bool {
+        self.arguments.is_empty()
+    }
+}
+
+impl<'m> Message<'m> {
+    /// The message whose bytes `input` holds to their end, its calls naming what `decoding`
+    /// holds: its direction, its declared calls, the variables read, and its body.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule the bytes before its body break.
+    pub(crate) fn read(input: &mut Reader<'m>, decoding: Decoding<'m>) -> Result<Self, Undecoded> {
+        Ok(Self {
+            direction: crate::code::decode_direction(input)?,
+            declared: Declared::read(input, decoding)?,
+            read: Texts::read(input)?,
+            body: input.raw(input.remaining())?,
+            decoding,
+        })
+    }
+
     /// The message `id` resolved over its arguments `args`, with the context's formatters: a
     /// format's message writing `object`.
     ///
     /// # Errors
     ///
-    /// [`ResolveError`] for an argument the message does not give, or a text a function
-    /// refuses.
+    /// [`ResolveError`] for an argument the message does not give, a text a function refuses,
+    /// and bytes that break a rule of their encoding.
     pub(crate) fn resolve(
         &self,
         id: &str,
@@ -681,30 +852,28 @@ impl Compiled {
         bidi: Bidi,
         object: Option<Object<'_>>,
     ) -> Result<Text, ResolveError> {
-        let mut scope = Scope::new(args, formatters, &self.declared, object);
-        for variable in &self.read {
-            scope.hold(variable);
-        }
-        let pattern = match &self.body {
-            Body::Pattern(pattern) => pattern,
-            Body::Select(select) => {
-                let selected = select.selected(&self.declared, &scope, id)?;
-                select
-                    .variants
-                    .iter()
-                    .filter(|variant| variant.ranks(&selected).all(|rank| rank.is_some()))
-                    .min_by(|a, b| a.ranks(&selected).cmp(b.ranks(&selected)))
-                    .map_or(&select.fallback, |variant| &variant.pattern)
-            }
+        let broken = |rule| ResolveError::Catalog {
+            id: id.to_owned(),
+            cause: undecoded(rule),
         };
+        let mut scope = Scope::new(args, formatters, self.declared, object);
+        for variable in self.read.each() {
+            scope.hold(variable.map_err(broken)?);
+        }
+        let mut input = Reader::new(self.body);
+        match input.byte().map_err(broken)? {
+            0 => {}
+            1 => input = self.select(input, &scope, id)?,
+            tag => return Err(broken(Undecoded::Tag { tag })),
+        }
         let mut writer = TextWriter::default();
-        for part in pattern {
-            match part {
+        for _ in 0..input.count().map_err(broken)? {
+            match Part::read(&mut input, &self.decoding).map_err(broken)? {
                 Part::Text(text) => writer.push_str(text),
                 #[cfg(feature = "styled")]
-                Part::Open(style) => writer.open(*style),
+                Part::Open(style) => writer.open(style),
                 #[cfg(feature = "styled")]
-                Part::Close(style) => writer.close(*style),
+                Part::Close(style) => writer.close(style),
                 #[cfg(not(feature = "styled"))]
                 Part::Open(_) | Part::Close(_) => {}
                 Part::Placeholder(site) => {
@@ -723,22 +892,82 @@ impl Compiled {
         Ok(writer.finish())
     }
 
+    /// The reader at the pattern of the variant a `.match` body selects, whose bytes after its
+    /// tag `input` holds: of the variants whose keys all match their selectors' values, the
+    /// first of the best keys, else the variant whose keys are all `*`.
+    ///
+    /// # Errors
+    ///
+    /// [`ResolveError`] as [`Message::resolve`], and [`Undecoded::Value`] for a variant with
+    /// another count of keys than selectors.
+    fn select(
+        &self,
+        mut input: Reader<'m>,
+        scope: &Scope<'_>,
+        id: &str,
+    ) -> Result<Reader<'m>, ResolveError> {
+        let broken = |rule| ResolveError::Catalog {
+            id: id.to_owned(),
+            cause: undecoded(rule),
+        };
+        let mut selected: Vec<Selection<'_>> = Vec::new();
+        for _ in 0..input.count().map_err(broken)? {
+            let variable = input.str().map_err(broken)?;
+            let chain = self.declared.variable(variable).map_err(broken)?;
+            selected
+                .push(crate::format::selected(&chain, scope).map_err(|failed| failed.error(id))?);
+        }
+        let mut best: Option<(Vec<Rank>, Reader<'m>)> = None;
+        for _ in 0..input.count().map_err(broken)? {
+            if input.count().map_err(broken)? != selected.len() {
+                return Err(broken(Undecoded::Value));
+            }
+            let mut ranks = Some(Vec::with_capacity(selected.len()));
+            for selection in &selected {
+                let rank = match input.byte().map_err(broken)? {
+                    0 => selection.rank(input.str().map_err(broken)?).map(Rank::Key),
+                    1 => Some(Rank::CatchAll),
+                    tag => return Err(broken(Undecoded::Tag { tag })),
+                };
+                ranks = ranks.zip(rank).map(|(mut ranks, rank)| {
+                    ranks.push(rank);
+                    ranks
+                });
+            }
+            let pattern = input.clone();
+            skip(&mut input, &self.decoding).map_err(broken)?;
+            if let Some(ranks) = ranks
+                && best.as_ref().is_none_or(|(held, _)| ranks < *held)
+            {
+                best = Some((ranks, pattern));
+            }
+        }
+        Ok(best.map_or(input, |(_, pattern)| pattern))
+    }
+
     /// The text of the placeholder `site`, its value's direction, and the direction its
     /// `u:dir` option gives it.
     ///
     /// # Errors
     ///
-    /// [`ResolveError`] as [`Compiled::resolve`].
-    fn placeholder<'m>(
-        &'m self,
-        site: &'m Site,
-        scope: &Scope<'m>,
+    /// [`ResolveError`] as [`Message::resolve`].
+    fn placeholder(
+        &self,
+        site: Site<'m>,
+        scope: &Scope<'_>,
         id: &str,
     ) -> Result<(String, Direction, Option<Direction>), ResolveError> {
-        let unwritten = self.declared.site(site);
+        let unwritten = self
+            .declared
+            .site(site)
+            .map_err(|rule| ResolveError::Catalog {
+                id: id.to_owned(),
+                cause: undecoded(rule),
+            })?;
+        let outer = unwritten.outer;
         let chain = scope
             .typed(unwritten)
-            .map_err(|failure| failure.at(&self.declared.site(site).outer).error(id))?;
+            .map_err(|failure| failure.at(&outer).error(id))?;
         let dir = chain
             .outer
             .dir(scope)
@@ -747,138 +976,190 @@ impl Compiled {
             crate::format::format(&chain, scope).map_err(|failed| failed.error(id))?;
         Ok((text, direction, dir))
     }
+}
 
-    /// The formats a format's message applies to the value it writes, by number, each once:
+#[cfg(feature = "write")]
+impl<'m> Message<'m> {
+    /// Calls `visit` on each pattern of its body, `visit` reading it whole: the pattern, or each
+    /// variant's and the fallback, each selector's variable given to `selector` first.
+    fn patterns(
+        &self,
+        mut selector: impl FnMut(&'m str) -> Result<(), Undecoded>,
+        mut visit: impl FnMut(&mut Reader<'m>) -> Result<(), Undecoded>,
+    ) -> Result<(), Undecoded> {
+        let mut input = Reader::new(self.body);
+        match input.byte()? {
+            0 => visit(&mut input)?,
+            1 => {
+                let selectors = input.count()?;
+                for _ in 0..selectors {
+                    selector(input.str()?)?;
+                }
+                for _ in 0..input.count()? {
+                    if input.count()? != selectors {
+                        return Err(Undecoded::Value);
+                    }
+                    for _ in 0..selectors {
+                        match input.byte()? {
+                            0 => {
+                                let _: &str = input.str()?;
+                            }
+                            1 => {}
+                            tag => return Err(Undecoded::Tag { tag }),
+                        }
+                    }
+                    visit(&mut input)?;
+                }
+                visit(&mut input)?;
+            }
+            tag => return Err(Undecoded::Tag { tag }),
+        }
+        input.finish()
+    }
+
+    /// The links of its declared calls and of its placeholders.
+    fn links(&self) -> Result<Vec<Link<'m>>, Undecoded> {
+        let mut links = Vec::new();
+        for declared in self.declared.each() {
+            links.push(declared?.1);
+        }
+        self.patterns(
+            |_| Ok(()),
+            |input| {
+                for _ in 0..input.count()? {
+                    if let Part::Placeholder(Site::Call(link)) = Part::read(input, &self.decoding)?
+                    {
+                        links.push(link);
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        Ok(links)
+    }
+
+    /// The formats it applies to the value a format's message writes, by number, each once:
     /// its calls of a format without an operand.
-    #[cfg(feature = "write")]
-    pub(crate) fn applied(&self) -> Vec<usize> {
-        let declared = self.declared.links().map(|(_, link)| link);
-        let placed = self
-            .body
-            .patterns()
-            .into_iter()
-            .flatten()
-            .filter_map(|part| match part {
-                Part::Placeholder(Site::Call(link)) => Some(link),
-                Part::Placeholder(Site::Literal(_) | Site::Variable(_))
-                | Part::Text(_)
-                | Part::Open(_)
-                | Part::Close(_) => None,
-            });
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule its bytes break.
+    pub(crate) fn applied(&self) -> Result<Vec<usize>, Undecoded> {
         let mut applied = Vec::new();
-        for link in declared.chain(placed) {
-            if let (Operand::None, Function::Format(at)) = (&link.operand, link.call.function)
+        for link in self.links()? {
+            if let (Operand::None, Function::Format(at)) = (link.operand, link.call.function)
                 && !applied.contains(&at)
             {
                 applied.push(at);
             }
         }
-        applied
+        Ok(applied)
     }
 
-    /// The keys of the arguments the message names: each `.input` declaration's, and each
-    /// variable no declaration binds.
-    pub(crate) fn arguments(&self) -> impl Iterator<Item = &str> {
-        self.arguments.iter().map(|key| &**key)
-    }
-}
-
-impl Select {
-    /// What each selector's value selects with.
+    /// Checks the shape a load gives a message naming the arguments `arguments`, which
+    /// [`Message::read`] and [`Message::resolve`] trust: argument keys given once; declared
+    /// variables declared once, each operand naming a call declared before its own; options
+    /// named once in each call; variables read each declared, read once, each declared
+    /// variable an option of a call names among them, each after those the options of its own
+    /// chain name; selectors of declared variables; variants with one key per selector; and
+    /// markup that opens a style closed and closes the innermost open style, leaving none open.
     ///
     /// # Errors
     ///
-    /// [`ResolveError`] as [`Compiled::resolve`].
-    fn selected<'m>(
-        &'m self,
-        declared: &'m Declared,
-        scope: &Scope<'m>,
-        id: &str,
-    ) -> Result<Vec<Selection<'m>>, ResolveError> {
-        self.selectors
-            .iter()
-            .map(|selector| {
-                let chain = declared.variable(&selector.variable);
-                crate::format::selected(&chain, scope).map_err(|failed| failed.error(id))
-            })
-            .collect()
+    /// [`Undecoded::Value`] for a key, a variable or an option given twice, a variable read
+    /// that no call declares, a variable an option names that the variables read lack, and a
+    /// selector of a variable no call declares; [`Undecoded::Order`] for an operand that names
+    /// a call declared after its own, a variable read before one its chain's options name, and
+    /// markup out of order; and the rule the bytes break.
+    pub(crate) fn check(&self, arguments: &[&str]) -> Result<(), Undecoded> {
+        let value = |holds: bool| if holds { Ok(()) } else { Err(Undecoded::Value) };
+        value(crate::seen::repeated(arguments.iter().copied()).is_none())?;
+        let declared = self.declared;
+        let mut names: Vec<&str> = Vec::new();
+        for entry in declared.each() {
+            let (name, link) = entry?;
+            value(!names.contains(&name))?;
+            if let Operand::Variable(operand) = link.operand
+                && declared.call(operand)?.is_some()
+                && !names.contains(&operand)
+            {
+                return Err(Undecoded::Order);
+            }
+            names.push(name);
+        }
+        let mut read: Vec<&str> = Vec::new();
+        for name in self.read.each() {
+            let name = name?;
+            value(declared.call(name)?.is_some() && !read.contains(&name))?;
+            read.push(name);
+        }
+        let position = |name: &str| read.iter().position(|held| *held == name);
+        let mut calls: Vec<Call<'m>> = Vec::new();
+        for link in self.links()? {
+            let options: Vec<&str> = link
+                .call
+                .options
+                .each()
+                .map(|option| option.map(|option| option.name))
+                .collect::<Result<_, _>>()?;
+            value(crate::seen::repeated(options).is_none())?;
+            calls.push(link.call);
+        }
+        for call in &calls {
+            for name in call.variables()? {
+                if declared.call(name)?.is_some() {
+                    value(position(name).is_some())?;
+                }
+            }
+        }
+        for (at, name) in read.iter().enumerate() {
+            let link = declared.call(name)?.ok_or(Undecoded::Value)?;
+            for call in declared.chain(link)?.calls() {
+                for named in call.variables()? {
+                    if declared.call(named)?.is_some()
+                        && position(named).is_none_or(|read| read >= at)
+                    {
+                        return Err(Undecoded::Order);
+                    }
+                }
+            }
+        }
+        let mut selectors: Vec<&str> = Vec::new();
+        self.patterns(
+            |variable| {
+                selectors.push(variable);
+                Ok(())
+            },
+            |input| {
+                let mut open = OpenStyles::default();
+                for _ in 0..input.count()? {
+                    match Part::read(input, &self.decoding)? {
+                        Part::Open(style) => open.open(style)?,
+                        Part::Close(style) => open.close(style)?,
+                        Part::Text(_) | Part::Placeholder(_) => {}
+                    }
+                }
+                if open.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Undecoded::Order)
+                }
+            },
+        )?;
+        for selector in selectors {
+            value(declared.call(selector)?.is_some())?;
+        }
+        Ok(())
     }
 }
 
-/// The argument keys [`Compiled::encode_arguments`] wrote.
-///
-/// # Errors
-///
-/// The [`Undecoded`] rule the bytes break, and [`Undecoded::Value`] for a key given twice.
-pub(crate) fn decode_arguments(input: &mut Reader<'_>) -> Result<Box<[Box<str>]>, Undecoded> {
-    let arguments: Vec<Box<str>> = input.list(Reader::boxed)?;
-    if crate::seen::repeated(arguments.iter().map(|key| &**key)).is_some() {
-        return Err(Undecoded::Value);
-    }
-    Ok(arguments.into())
-}
-
-/// Writes a pattern: each part a tag, `0` text, `1` placeholder, `2` open, `3` close, then its
-/// text, site or style.
+/// The styles open at a point of a pattern, outermost first, the open ones a prefix. A style
+/// opens once at a time, so three slots hold every nesting.
 #[cfg(feature = "write")]
-fn encode_pattern(out: &mut Bytes, pattern: &Pattern) {
-    out.list(pattern, |out, part| match part {
-        Part::Text(text) => {
-            out.byte(0);
-            out.str(text);
-        }
-        Part::Placeholder(site) => {
-            out.byte(1);
-            site.encode(out);
-        }
-        Part::Open(style) => {
-            out.byte(2);
-            out.byte(style.code());
-        }
-        Part::Close(style) => {
-            out.byte(3);
-            out.byte(style.code());
-        }
-    });
-}
-
-/// Reads a pattern [`encode_pattern`] wrote.
-///
-/// # Errors
-///
-/// The [`Undecoded`] rule the bytes break, and [`Undecoded::Order`] for markup that opens a
-/// style open already, closes another than the last one open, or leaves one open.
-fn decode_pattern(input: &mut Reader<'_>, decoding: &Decoding<'_>) -> Result<Pattern, Undecoded> {
-    let mut open = OpenStyles::default();
-    let pattern = input.list(|input| {
-        Ok(match input.byte()? {
-            0 => Part::Text(input.boxed()?),
-            1 => Part::Placeholder(Site::decode(input, decoding)?),
-            2 => {
-                let style = Style::of(input.byte()?)?;
-                open.open(style)?;
-                Part::Open(style)
-            }
-            3 => {
-                let style = Style::of(input.byte()?)?;
-                open.close(style)?;
-                Part::Close(style)
-            }
-            tag => return Err(Undecoded::Tag { tag }),
-        })
-    })?;
-    if open.is_empty() {
-        Ok(pattern)
-    } else {
-        Err(Undecoded::Order)
-    }
-}
-
-/// The styles open at a point of a decoded pattern, outermost first, the open ones a prefix. A
-/// style opens once at a time, so three slots hold every nesting.
 #[derive(Default)]
 struct OpenStyles([Option<Style>; 3]);
 
+#[cfg(feature = "write")]
 impl OpenStyles {
     /// Opens `style`; [`Undecoded::Order`] when it is open already.
     fn open(&mut self, style: Style) -> Result<(), Undecoded> {
@@ -912,183 +1193,5 @@ impl OpenStyles {
     /// Whether no style is open.
     fn is_empty(&self) -> bool {
         self.0.iter().all(Option::is_none)
-    }
-}
-
-impl Compiled {
-    /// Writes the message: its argument keys, then [`Compiled::encode_rest`].
-    #[cfg(feature = "write")]
-    pub(crate) fn encode(&self, out: &mut Bytes) {
-        self.encode_arguments(out);
-        self.encode_rest(out);
-    }
-
-    /// Writes the keys of the arguments it names.
-    #[cfg(feature = "write")]
-    pub(crate) fn encode_arguments(&self, out: &mut Bytes) {
-        out.list(&self.arguments, |out, key| out.str(key));
-    }
-
-    /// Writes all but its argument keys: its direction, declared calls, variables read and body,
-    /// a tag `0` pattern or `1` `.match`.
-    #[cfg(feature = "write")]
-    pub(crate) fn encode_rest(&self, out: &mut Bytes) {
-        crate::code::encode_direction(out, self.direction);
-        self.declared.encode(out);
-        out.list(&self.read, |out, name| out.str(name));
-        match &self.body {
-            Body::Pattern(pattern) => {
-                out.byte(0);
-                encode_pattern(out, pattern);
-            }
-            Body::Select(select) => {
-                out.byte(1);
-                out.list(&select.selectors, |out, selector| {
-                    out.str(&selector.variable)
-                });
-                out.list(&select.variants, |out, variant| {
-                    out.list(&variant.keys, |out, key| match key {
-                        Key::Literal(key) => {
-                            out.byte(0);
-                            out.str(key);
-                        }
-                        Key::CatchAll => out.byte(1),
-                    });
-                    encode_pattern(out, &variant.pattern);
-                });
-                encode_pattern(out, &select.fallback);
-            }
-        }
-    }
-
-    /// Reads a message [`Compiled::encode`] wrote.
-    ///
-    /// # Errors
-    ///
-    /// The [`Undecoded`] rule the bytes break.
-    pub(crate) fn decode(
-        input: &mut Reader<'_>,
-        decoding: &Decoding<'_>,
-    ) -> Result<Self, Undecoded> {
-        let arguments = decode_arguments(input)?;
-        Self::decode_rest(input, decoding, arguments)
-    }
-
-    /// Reads what [`Compiled::encode_rest`] wrote, of a message naming the arguments `arguments`.
-    ///
-    /// # Errors
-    ///
-    /// The [`Undecoded`] rule the bytes break: [`Undecoded::Value`] for a selector of a variable
-    /// no call declares and a variant with another count of keys than selectors. The writer
-    /// checks the variables read ([`Compiled::check`]).
-    pub(crate) fn decode_rest(
-        input: &mut Reader<'_>,
-        decoding: &Decoding<'_>,
-        arguments: Box<[Box<str>]>,
-    ) -> Result<Self, Undecoded> {
-        let direction = crate::code::decode_direction(input)?;
-        let declared = Declared::decode(input, decoding)?;
-        let read: Vec<Box<str>> = input.list(Reader::boxed)?;
-        let body = match input.byte()? {
-            0 => Body::Pattern(decode_pattern(input, decoding)?),
-            1 => {
-                let selectors = input.list(|input| {
-                    let variable = input.boxed()?;
-                    let link = declared.call(&variable).ok_or(Undecoded::Value)?;
-                    Ok(Selector {
-                        selecting: link.call.function,
-                        variable,
-                    })
-                })?;
-                let variants = input.list(|input| {
-                    let keys = input.list(|input| match input.byte()? {
-                        0 => Ok(Key::Literal(input.boxed()?)),
-                        1 => Ok(Key::CatchAll),
-                        tag => Err(Undecoded::Tag { tag }),
-                    })?;
-                    if keys.len() != selectors.len() {
-                        return Err(Undecoded::Value);
-                    }
-                    Ok(Variant {
-                        keys,
-                        pattern: decode_pattern(input, decoding)?,
-                    })
-                })?;
-                Body::Select(Box::new(Select {
-                    selectors,
-                    variants,
-                    fallback: decode_pattern(input, decoding)?,
-                }))
-            }
-            tag => return Err(Undecoded::Tag { tag }),
-        };
-        Ok(Self {
-            direction,
-            declared,
-            read,
-            arguments,
-            body,
-        })
-    }
-
-    /// Checks the variables read as the compile gives them (feature `write`), which
-    /// [`Compiled::decode_rest`] trusts: each a variable a call declares, read once, each
-    /// declared variable an option of a call of the message names among them, each after those
-    /// the options of its own chain name.
-    ///
-    /// # Errors
-    ///
-    /// [`Undecoded::Value`] for a variable read twice or that no call declares, and for a
-    /// variable an option names that the variables read lack; [`Undecoded::Order`] for a
-    /// variable before one its chain's options name.
-    #[cfg(feature = "write")]
-    pub(crate) fn check(&self) -> Result<(), Undecoded> {
-        let declared = &self.declared;
-        if self.read.iter().any(|name| declared.call(name).is_none())
-            || crate::seen::repeated(self.read.iter().map(|name| &**name)).is_some()
-        {
-            return Err(Undecoded::Value);
-        }
-        let declared = &self.declared;
-        let position = |name: &str| self.read.iter().position(|held| **held == *name);
-        let calls = declared.links().map(|(_, link)| &link.call);
-        let placed = self
-            .body
-            .patterns()
-            .into_iter()
-            .flatten()
-            .filter_map(|part| match part {
-                Part::Placeholder(Site::Call(link)) => Some(&link.call),
-                Part::Placeholder(Site::Literal(_) | Site::Variable(_))
-                | Part::Text(_)
-                | Part::Open(_)
-                | Part::Close(_) => None,
-            });
-        let mut named = calls
-            .chain(placed)
-            .flat_map(Call::variables)
-            .filter(|name| declared.call(name).is_some());
-        if named.any(|name| position(name).is_none()) {
-            return Err(Undecoded::Value);
-        }
-        for (at, name) in self.read.iter().enumerate() {
-            let link = declared.call(name).ok_or(Undecoded::Value)?;
-            let chain = declared.chain(link);
-            let before = chain
-                .calls()
-                .flat_map(Call::variables)
-                .filter(|name| declared.call(name).is_some())
-                .all(|name| position(name).is_some_and(|read| read < at));
-            if !before {
-                return Err(Undecoded::Order);
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether it names no argument: its text is the same for every message of its id.
-    #[cfg(feature = "write")]
-    pub(crate) fn constant(&self) -> bool {
-        self.arguments.is_empty()
     }
 }

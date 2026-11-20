@@ -71,9 +71,10 @@ use crate::catalog::Part;
 use crate::catalog::{CatalogError, Table, decoded};
 use crate::chain::Failure;
 use crate::code::Decoding;
-#[cfg(feature = "write")]
 use crate::compile;
+#[cfg(feature = "write")]
 use crate::compile::Compiled;
+use crate::compile::Message;
 use crate::context::Bidi;
 #[cfg(feature = "write")]
 use crate::error::{Fault, FormatRule, LoadError};
@@ -184,6 +185,7 @@ pub(crate) struct Loaded {
     read: Box<[bool]>,
     slots: Box<[usize]>,
     message: Compiled,
+    applied: Vec<usize>,
 }
 
 /// A format's name, the fields it needs (feature `load`) and its body, as a catalog or a load
@@ -649,19 +651,19 @@ impl Loaded {
             .and_then(|valid| compile::compile_format(&valid, direction, formatters, &frame))
             .map_err(at)?;
         let mut needs: Vec<Box<str>> = Vec::new();
-        let applied = applied
-            .into_iter()
-            .map(|at| formatters.format(at).map_err(catalog))
+        let bodies = applied
+            .iter()
+            .map(|at| formatters.format(*at).map_err(catalog))
             .collect::<Result<Vec<_>, _>>()?;
-        let applied = applied
+        let applying = bodies
             .iter()
             .flatten()
             .map(|body| body.needs().map_err(|rule| catalog(ruled(rule))))
             .collect::<Result<Vec<_>, _>>()?;
-        let applied = applied.iter().flatten().copied();
+        let applying = applying.iter().flatten().copied();
         let ruled = rules.reads().map_err(|_| text("let"))?;
         let ruled = ruled.iter().filter_map(|slot| fields.get(*slot).copied());
-        for need in compiled.arguments().chain(ruled).chain(applied) {
+        for need in compiled.arguments().chain(ruled).chain(applying) {
             if fields.contains(&need) && needs.iter().all(|held| **held != *need) {
                 needs.push(need.into());
             }
@@ -682,6 +684,7 @@ impl Loaded {
             needs,
             slots,
             message: compiled,
+            applied,
         };
         Ok((format, defaults))
     }
@@ -693,8 +696,8 @@ impl Loaded {
     }
 
     /// The formats its message applies to the value it writes, by number.
-    pub(crate) fn applied(&self) -> Vec<usize> {
-        self.message.applied()
+    pub(crate) fn applied(&self) -> &[usize] {
+        &self.applied
     }
     /// The fields of the value it reads.
     pub(crate) fn needs(&self) -> impl Iterator<Item = &str> {
@@ -1302,8 +1305,11 @@ impl<'f> Bound<'f> {
     ) -> Result<(String, Direction), Failure> {
         let format = self.format().map_err(Failure::Catalog)?;
         let frame = self.frame(&format, value, inherited, own, formatters)?;
-        let message = decoded(format.message, crate::catalog::Part::Format, |input| {
-            Compiled::decode(input, &self.decoding)
+        let (keys, message) = decoded(format.message, crate::catalog::Part::Format, |input| {
+            Ok((
+                compile::arguments(input)?,
+                Message::read(input, self.decoding)?,
+            ))
         })
         .map_err(Failure::Catalog)?;
         let first = self.of.schema().map_err(Failure::Catalog)?.size();
@@ -1312,7 +1318,7 @@ impl<'f> Bound<'f> {
                 .and_then(|at| format.options.get(at))
                 .is_some_and(|choice| choice.default().is_none())
         };
-        let keys = message.arguments().zip(format.slots.iter().copied());
+        let keys = keys.into_iter().zip(format.slots.iter().copied());
         let args = Args::fields(&frame, keys, omitted);
         let object = Object {
             number: self.number,
@@ -1584,8 +1590,8 @@ impl Loaded {
         let rules = input.bytes()?.to_vec();
         let read: Box<[bool]> = input.list(Reader::bool)?.into();
         let slots: Box<[usize]> = input.list(Reader::usize)?.into();
-        let message = Compiled::decode(&mut input, decoding)?;
-        input.finish()?;
+        let message = Compiled::decode(&mut input)?;
+        let applied = message.applied(*decoding)?;
         let mut needs = Reader::new(&body.needs);
         let needs_read = needs.list(boxed)?;
         needs.finish()?;
@@ -1601,11 +1607,12 @@ impl Loaded {
             read,
             slots,
             message,
+            applied,
         })
     }
 
     /// Checks the shape [`Loaded::load`] gives a format apart from its schemas, which
-    /// [`Format::new`] trusts.
+    /// [`Format::new`] trusts, its message's calls naming what `decoding` holds.
     ///
     /// # Errors
     ///
@@ -1613,7 +1620,7 @@ impl Loaded {
     /// own; an option named twice, without a value to default to, with an empty value or a
     /// value listed twice; a field option named twice or named as an option; a needed field
     /// named twice; and the rule its message breaks.
-    pub(crate) fn check(&self) -> Result<(), Undecoded> {
+    pub(crate) fn check(&self, decoding: Decoding<'_>) -> Result<(), Undecoded> {
         let options = &self.options;
         let schemas_shaped = distinct(self.also.iter().chain([&self.of]));
         let options_shaped = distinct(options.iter().map(|choice| &*choice.name))
@@ -1636,6 +1643,6 @@ impl Loaded {
         if !shaped {
             return Err(Undecoded::Value);
         }
-        self.message.check()
+        self.message.check(decoding)
     }
 }

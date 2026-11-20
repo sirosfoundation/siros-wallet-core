@@ -2,7 +2,7 @@
 //! formatters, whose functions a call names, the count of formats a call may name, and the
 //! schemas a format may name.
 
-#[cfg(feature = "write")]
+#[cfg(feature = "load")]
 use siros_syntax::code::Writer;
 use siros_syntax::code::{Reader, Undecoded};
 
@@ -16,6 +16,16 @@ pub(crate) struct Decoding<'d> {
     pub(crate) coded: &'d [Coded],
     pub(crate) formats: usize,
     pub(crate) schemas: usize,
+}
+
+impl std::fmt::Debug for Decoding<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Decoding")
+            .field("formatters", &self.coded.len())
+            .field("formats", &self.formats)
+            .field("schemas", &self.schemas)
+            .finish()
+    }
 }
 
 impl Decoding<'_> {
@@ -70,7 +80,7 @@ impl Decoding<'_> {
 }
 
 /// Writes `function`, named `name`, as [`Decoding::function`] reads it.
-#[cfg(feature = "write")]
+#[cfg(feature = "load")]
 pub(crate) fn encode_function(out: &mut Writer, function: Function, name: &str) {
     match function {
         Function::String => out.byte(0),
@@ -87,7 +97,7 @@ pub(crate) fn encode_function(out: &mut Writer, function: Function, name: &str) 
 }
 
 /// Writes a direction: `0` left to right, `1` right to left, `2` unknown.
-#[cfg(feature = "write")]
+#[cfg(feature = "load")]
 pub(crate) fn encode_direction(out: &mut Writer, direction: Direction) {
     out.byte(match direction {
         Direction::Ltr => 0,

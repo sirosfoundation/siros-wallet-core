@@ -253,6 +253,24 @@ impl<'b> Reader<'b> {
         Ok(items)
     }
 
+    /// What `read` reads next, and the bytes it read.
+    ///
+    /// # Errors
+    ///
+    /// The error of `read`.
+    pub fn span<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, Undecoded>,
+    ) -> Result<(T, &'b [u8]), Undecoded> {
+        let start = self.rest;
+        let value = read(self)?;
+        let length = start.len().checked_sub(self.rest.len());
+        let read = length
+            .and_then(|length| start.get(..length))
+            .ok_or(Undecoded::End)?;
+        Ok((value, read))
+    }
+
     /// An option, its value read by `value`.
     ///
     /// # Errors
@@ -355,6 +373,12 @@ impl Writer {
     pub fn bytes(&mut self, bytes: &[u8]) {
         self.usize(bytes.len());
         self.raw(bytes);
+    }
+
+    /// The bytes written so far.
+    #[must_use]
+    pub fn written(&self) -> &[u8] {
+        &self.bytes
     }
 
     /// A text.
