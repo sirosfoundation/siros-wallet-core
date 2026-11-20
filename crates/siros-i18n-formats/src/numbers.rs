@@ -1,8 +1,8 @@
 //! [`Numbers`]: MF2's number functions, configured by a module's `[number]` section.
 
 use siros_i18n::{
-    CatalogError, Direction, Field, Formatter, FunctionId, Operand, OptionValue, Refusal,
-    Refused, Resolved, Selection,
+    CatalogError, Direction, Field, Formatter, FunctionId, Operand, OptionValue, Refusal, Refused,
+    Resolved, Selection,
 };
 #[cfg(feature = "write")]
 use siros_i18n::{FormatRule, Load, Setting};

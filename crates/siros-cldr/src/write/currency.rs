@@ -102,7 +102,9 @@ impl Iso4217 {
             .schema("currency")
             .map_err(|rule| iso(rule.to_string()))?
             .ok_or_else(|| iso("no schema `currency`".to_owned()))?;
-        let read = schema.try_read(code).map_err(|rule| iso(rule.to_string()))?;
+        let read = schema
+            .try_read(code)
+            .map_err(|rule| iso(rule.to_string()))?;
         Ok(read.is_ok())
     }
 }

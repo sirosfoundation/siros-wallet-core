@@ -220,9 +220,7 @@ impl<'b> Expr<'b> {
         };
         let literal = |length: usize| {
             let from = usize::from(a);
-            self.literals
-                .get(from..from + length)
-                .ok_or(Undecoded::End)
+            self.literals.get(from..from + length).ok_or(Undecoded::End)
         };
         Ok(match tag {
             0 => {
@@ -611,12 +609,14 @@ impl Tree {
 
     /// Calls `visit` on the number of each table it reads.
     pub(crate) fn tables(&self, visit: &mut dyn FnMut(u16)) -> Result<(), Undecoded> {
-        self.expr()?.each(|node| node.table().into_iter().for_each(&mut *visit))
+        self.expr()?
+            .each(|node| node.table().into_iter().for_each(&mut *visit))
     }
 
     /// Calls `visit` on the slot of each field it reads.
     pub(crate) fn slots(&self, visit: &mut dyn FnMut(u16)) -> Result<(), Undecoded> {
-        self.expr()?.each(|node| node.slot().into_iter().for_each(&mut *visit))
+        self.expr()?
+            .each(|node| node.slot().into_iter().for_each(&mut *visit))
     }
 
     /// The expression with each field's slot through `to`; `None` for a slot `to` does not

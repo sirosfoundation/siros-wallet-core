@@ -363,7 +363,9 @@ impl<'b> Leaf<'b> {
                 let (pairs, rest) = set.as_chunks::<2>();
                 !pairs.is_empty()
                     && rest.is_empty()
-                    && pairs.iter().all(|[low, high]| low <= high && high.is_ascii())
+                    && pairs
+                        .iter()
+                        .all(|[low, high]| low <= high && high.is_ascii())
                     && count.ordered()
             }
         }

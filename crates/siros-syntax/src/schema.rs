@@ -556,7 +556,8 @@ impl<'r> Rules<'r> {
             #[cfg(feature = "write")]
             given,
             before: input.bytes()?,
-            replacing: input.option(|input| Ok([input.bytes()?, input.bytes()?, input.bytes()?]))?,
+            replacing: input
+                .option(|input| Ok([input.bytes()?, input.bytes()?, input.bytes()?]))?,
             after: input.bytes()?,
             checks: input.bytes()?,
         };

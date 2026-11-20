@@ -131,7 +131,8 @@ fn tables_of<'t>(trees: impl IntoIterator<Item = &'t Tree>) -> Result<Vec<u16>, 
 ///
 /// [`Undecoded::Number`] for such a table.
 fn held(read: &[u16], tables: &Tables) -> Result<(), Undecoded> {
-    read.iter().try_for_each(|table| tables.index(*table).map(drop))
+    read.iter()
+        .try_for_each(|table| tables.index(*table).map(drop))
 }
 
 /// Whether no item of `items` is given twice.
@@ -235,14 +236,20 @@ impl Loaded {
         let tables = tables_of(lines.map(|line| &line.tree))?;
         Ok(bytes_of(|out| {
             part(out, |out| out.list(&tables, |out, table| out.u16(*table)));
-            part(out, |out| out.list(&self.fields, |out, field| out.str(field)));
+            part(out, |out| {
+                out.list(&self.fields, |out, field| out.str(field))
+            });
             part(out, |out| {
                 out.list(&self.patterns, |out, pattern| {
                     part(out, |out| out.list(pattern, |out, leaf| out.raw(leaf)));
                 });
             });
-            part(out, |out| out.list(&self.lets, |out, line| line.encode(out)));
-            part(out, |out| out.list(&self.checks, |out, line| line.encode(out)));
+            part(out, |out| {
+                out.list(&self.lets, |out, line| line.encode(out))
+            });
+            part(out, |out| {
+                out.list(&self.checks, |out, line| line.encode(out))
+            });
         }))
     }
 
@@ -359,11 +366,7 @@ impl Loaded {
 
     /// Includes `included` after each of `patterns`: its fields take slots here, its lets and
     /// its checks join this schema's, and each pattern continues with each of its patterns.
-    fn include(
-        &mut self,
-        included: &Self,
-        patterns: &[Vec<Vec<u8>>],
-    ) -> Option<Vec<Vec<Vec<u8>>>> {
+    fn include(&mut self, included: &Self, patterns: &[Vec<Vec<u8>>]) -> Option<Vec<Vec<Vec<u8>>>> {
         let slots: Vec<u16> = included
             .fields
             .iter()
@@ -509,8 +512,7 @@ impl Schemas {
     ///
     /// The [`Undecoded`] rule its bytes break.
     pub fn schema(&self, name: &str) -> Result<Option<Schema<'_>>, Undecoded> {
-        self.number(name)
-            .map_or(Ok(None), |number| self.at(number))
+        self.number(name).map_or(Ok(None), |number| self.at(number))
     }
 
     /// The schema numbered `number`, read where its bytes lie.
@@ -763,7 +765,8 @@ impl Schemas {
             }
             loaded.patterns.extend(patterns);
         }
-        let reads = |loaded: &Loaded, slot: u16| loaded.reads(slot).map_err(|_| syntax(schema, schema));
+        let reads =
+            |loaded: &Loaded, slot: u16| loaded.reads(slot).map_err(|_| syntax(schema, schema));
         for line in &loaded.lets {
             if reads(&loaded, line.slot)? {
                 let field = loaded.fields.get(usize::from(line.slot));
@@ -959,14 +962,26 @@ impl RuleSet {
             part(out, |out| out.list(&tables, |out, table| out.u16(*table)));
             part(out, |out| out.list(&self.names, |out, name| out.str(name)));
             out.usize(self.given);
-            part(out, |out| out.list(&self.before, |out, tree| tree.encode(out)));
-            out.option(self.replacing.as_ref(), |out, replacing| {
-                part(out, |out| out.list(&replacing.lines, |out, line| line.encode(out)));
-                part(out, |out| out.list(&replacing.lets, |out, line| line.encode(out)));
-                part(out, |out| out.list(&replacing.checks, |out, ruled| ruled.encode(out)));
+            part(out, |out| {
+                out.list(&self.before, |out, tree| tree.encode(out))
             });
-            part(out, |out| out.list(&self.after, |out, tree| tree.encode(out)));
-            part(out, |out| out.list(&self.checks, |out, ruled| ruled.encode(out)));
+            out.option(self.replacing.as_ref(), |out, replacing| {
+                part(out, |out| {
+                    out.list(&replacing.lines, |out, line| line.encode(out))
+                });
+                part(out, |out| {
+                    out.list(&replacing.lets, |out, line| line.encode(out))
+                });
+                part(out, |out| {
+                    out.list(&replacing.checks, |out, ruled| ruled.encode(out))
+                });
+            });
+            part(out, |out| {
+                out.list(&self.after, |out, tree| tree.encode(out))
+            });
+            part(out, |out| {
+                out.list(&self.checks, |out, ruled| ruled.encode(out))
+            });
         }))
     }
 
@@ -1020,11 +1035,16 @@ impl RuleSet {
         )?;
         if let Some(replacing) = &self.replacing {
             let slots = || replacing.lines.iter().map(|line| line.slot);
-            let lines = replacing.lets.iter().chain(replacing.checks.iter().map(|ruled| &ruled.check));
+            let lines = replacing
+                .lets
+                .iter()
+                .chain(replacing.checks.iter().map(|ruled| &ruled.check));
             value(
                 !replacing.lines.is_empty()
                     && once(slots())
-                    && slots().chain(lines.map(|line| line.slot)).all(|slot| usize::from(slot) < self.given),
+                    && slots()
+                        .chain(lines.map(|line| line.slot))
+                        .all(|slot| usize::from(slot) < self.given),
             )?;
         }
         value(
@@ -1036,7 +1056,10 @@ impl RuleSet {
         let mut reached = self.clone();
         value(reached.reach().is_some())?;
         let reaches = |rules: &Self| {
-            let replacing = rules.replacing.iter().flat_map(|replacing| &replacing.checks);
+            let replacing = rules
+                .replacing
+                .iter()
+                .flat_map(|replacing| &replacing.checks);
             replacing
                 .chain(&rules.checks)
                 .map(|ruled| ruled.reaches.clone())
@@ -1143,7 +1166,10 @@ impl RuleSet {
                 reads.push(usize::from(slot));
             }
         };
-        let replacing = self.replacing.iter().flat_map(|replacing| &replacing.checks);
+        let replacing = self
+            .replacing
+            .iter()
+            .flat_map(|replacing| &replacing.checks);
         for ruled in replacing.chain(&self.checks) {
             visit(ruled.check.slot);
         }

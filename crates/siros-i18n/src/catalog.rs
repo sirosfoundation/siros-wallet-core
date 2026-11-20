@@ -1145,7 +1145,9 @@ impl<'a> SchemaTable<'a> {
                 table: Table::Schemas,
                 number,
             })?;
-            let tables = self.store.tables(&Schema::tables(&bytes).map_err(schemas::undecoded)?)?;
+            let tables = self
+                .store
+                .tables(&Schema::tables(&bytes).map_err(schemas::undecoded)?)?;
             Schema::check(name, &bytes, &tables).map_err(schemas::undecoded)?;
         }
         Ok(())
@@ -1208,7 +1210,9 @@ impl<'a> SchemaTable<'a> {
         let Some((name, bytes)) = self.bytes(number)? else {
             return Ok(None);
         };
-        let tables = self.store.tables(&Schema::tables(&bytes).map_err(schemas::undecoded)?)?;
+        let tables = self
+            .store
+            .tables(&Schema::tables(&bytes).map_err(schemas::undecoded)?)?;
         Ok(Some(Kind::new(
             Cow::Borrowed(name),
             Cow::Owned(bytes),

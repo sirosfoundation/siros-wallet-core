@@ -492,12 +492,7 @@ impl Tables {
     ///
     /// [`Undecoded::Order`] for a number not past the last, and [`Undecoded::Value`] for texts
     /// of another length than the index gives.
-    pub fn hold(
-        &mut self,
-        number: u16,
-        index: Index,
-        texts: Box<str>,
-    ) -> Result<(), Undecoded> {
+    pub fn hold(&mut self, number: u16, index: Index, texts: Box<str>) -> Result<(), Undecoded> {
         if self.0.last().is_some_and(|last| last.number >= number) {
             return Err(Undecoded::Order);
         }

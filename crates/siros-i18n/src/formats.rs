@@ -55,14 +55,14 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 
 #[cfg(feature = "write")]
+use siros_syntax::RuleSet;
+#[cfg(feature = "write")]
 use siros_syntax::SchemaError;
 #[cfg(feature = "write")]
 use siros_syntax::code::Writer;
 use siros_syntax::code::{Reader, Undecoded};
 #[cfg(feature = "write")]
 use siros_syntax::source::Setting;
-#[cfg(feature = "write")]
-use siros_syntax::RuleSet;
 use siros_syntax::{Field, Fields, Held, Rules, Schema, Tables};
 
 use crate::args::Args;
@@ -454,7 +454,11 @@ impl Format {
             let gives = match formatters.schemas.number(&pending.schema) {
                 Some(number) => {
                     let kind = handle.at(number).map_err(catalog)?;
-                    let schema = kind.as_ref().map(Kind::schema).transpose().map_err(catalog)?;
+                    let schema = kind
+                        .as_ref()
+                        .map(Kind::schema)
+                        .transpose()
+                        .map_err(catalog)?;
                     schema
                         .filter(|schema| schema.slot(&pending.field).is_some())
                         .map(|_| number)
@@ -529,7 +533,9 @@ impl Format {
         // compute them.
         let encoded = rules.encode().map_err(|_| text("let"))?;
         let constant = Rules::new(&encoded).and_then(|ruled| ruled.constant(schemas.tables()));
-        constant.map_err(|_| text("let"))?.map_err(|_| text("let"))?;
+        constant
+            .map_err(|_| text("let"))?
+            .map_err(|_| text("let"))?;
         let mut names = fields.clone();
         names.extend(known);
         names.extend(rules.names());
@@ -866,7 +872,11 @@ impl<'f> Bound<'f> {
         let own = format.options.iter().map(|choice| Some(&*choice.name));
         let mut read = Vec::new();
         for choice in &format.options {
-            let size = match choice.values.read.map(|number| self.schema(number)?.schema()) {
+            let size = match choice
+                .values
+                .read
+                .map(|number| self.schema(number)?.schema())
+            {
                 None => 0,
                 Some(Ok(schema)) => schema.size(),
                 Some(Err(cause)) => return Failure::Catalog(cause),

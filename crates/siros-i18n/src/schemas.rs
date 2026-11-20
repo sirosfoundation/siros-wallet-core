@@ -158,7 +158,11 @@ pub struct Kind<'c> {
 
 impl<'c> Kind<'c> {
     /// The schema `name` of `bytes`, over `tables`.
-    pub(crate) const fn new(name: Cow<'c, str>, bytes: Cow<'c, [u8]>, tables: Cow<'c, Tables>) -> Self {
+    pub(crate) const fn new(
+        name: Cow<'c, str>,
+        bytes: Cow<'c, [u8]>,
+        tables: Cow<'c, Tables>,
+    ) -> Self {
         Self {
             name,
             bytes,

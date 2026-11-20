@@ -531,7 +531,10 @@ fn each_shape_refuses_its_encoding() {
             .err()
     };
     let honest = conditions(0);
-    assert_eq!((Conditions::check(&honest).err(), first(&honest)), (None, None));
+    assert_eq!(
+        (Conditions::check(&honest).err(), first(&honest)),
+        (None, None)
+    );
     let past = conditions(1);
     assert_eq!(
         (Conditions::check(&past).err(), first(&past)),
@@ -543,7 +546,7 @@ fn each_shape_refuses_its_encoding() {
     let keyed = |ends_of: &[u16], keys: &[u8]| index(2, 0, 2, &ends(ends_of, keys));
     // Who refuses an index: the reader as it decodes it, or the writer's check of what the
     // reader trusts.
-    let indexes: [(&str, Vec<u8>, Option<(By, Undecoded)>); 13] = [
+    let indexes: [Refusal; 13] = [
         ("honest keyed", keyed(&[1, 1, 2, 3], b"ab"), None),
         (
             "honest counted",
@@ -625,6 +628,9 @@ fn each_shape_refuses_its_encoding() {
         assert_eq!(refused, want, "{shape}");
     }
 }
+
+/// An index's shape, its bytes, and who refuses it with the rule it breaks, if any.
+type Refusal = (&'static str, Vec<u8>, Option<(By, Undecoded)>);
 
 /// Who refuses an index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
