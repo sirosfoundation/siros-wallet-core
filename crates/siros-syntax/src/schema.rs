@@ -71,46 +71,20 @@ impl fmt::Display for Value {
     }
 }
 
-/// A field a value holds: a field its text, its schema or a table lends, or a text it holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Held<'a> {
-    /// A field lent.
-    Field(Field<'a>),
-    /// A text held.
-    Text(Box<str>),
-}
-
-impl Held<'_> {
-    /// It as a field.
-    #[must_use]
-    pub fn field(&self) -> Field<'_> {
-        match self {
-            Self::Field(field) => *field,
-            Self::Text(text) => Field::Text(text),
-        }
-    }
-}
-
-impl<'a> From<Field<'a>> for Held<'a> {
-    fn from(field: Field<'a>) -> Self {
-        Self::Field(field)
-    }
-}
-
 /// A field in its slot: the field, when the value has it, its value when it is an integer, and
 /// where a read field starts in the text.
 #[derive(Debug, Clone)]
 struct Cell<'a> {
-    field: Option<Held<'a>>,
+    field: Option<Field<'a>>,
     int: Option<i64>,
     at: usize,
 }
 
 impl<'a> Cell<'a> {
     /// The cell of `field`, which the text holds from `at`.
-    fn of(field: Option<Held<'a>>, at: usize) -> Self {
+    fn of(field: Option<Field<'a>>, at: usize) -> Self {
         Self {
-            int: field.as_ref().and_then(|field| field.field().int()),
+            int: field.and_then(|field| field.int()),
             field,
             at,
         }
@@ -147,17 +121,8 @@ impl<'a> Fields<'a> {
 
     /// The field in `slot`; `None` for a field the value lacks.
     #[must_use]
-    pub fn get(&self, slot: usize) -> Option<Field<'_>> {
-        self.cells
-            .get(slot)
-            .and_then(|cell| cell.field.as_ref())
-            .map(Held::field)
-    }
-
-    /// The field in `slot` as the value holds it; `None` for a field the value lacks.
-    #[must_use]
-    pub fn held(&self, slot: usize) -> Option<Held<'a>> {
-        self.cells.get(slot).and_then(|cell| cell.field.clone())
+    pub fn get(&self, slot: usize) -> Option<Field<'a>> {
+        self.cells.get(slot).and_then(|cell| cell.field)
     }
 
     /// The cell in `slot`.
@@ -169,13 +134,13 @@ impl<'a> Fields<'a> {
         self.cells.get(usize::from(slot)).ok_or(Undecoded::Value)
     }
 
-    /// The field in `slot`, borrowed as the value holds it; `None` for a field the value lacks.
+    /// The field in `slot`; `None` for a field the value lacks.
     ///
     /// # Errors
     ///
     /// As [`Fields::cell`].
-    pub(crate) fn slot(&self, slot: u16) -> Result<Option<&Held<'a>>, Undecoded> {
-        Ok(self.cell(slot)?.field.as_ref())
+    pub(crate) fn slot(&self, slot: u16) -> Result<Option<Field<'a>>, Undecoded> {
+        Ok(self.cell(slot)?.field)
     }
 
     /// The field in `slot` as an integer; `None` for a field the value lacks and for one that
@@ -190,11 +155,6 @@ impl<'a> Fields<'a> {
 
     /// Adds a slot after the others.
     pub fn push(&mut self, field: Option<Field<'a>>) {
-        self.push_held(field.map(Held::Field));
-    }
-
-    /// Adds a slot after the others, holding `field` as it is held.
-    pub fn push_held(&mut self, field: Option<Held<'a>>) {
         self.cells.push(Cell::of(field, 0));
     }
 
@@ -214,7 +174,7 @@ impl<'a> Fields<'a> {
     /// # Errors
     ///
     /// As [`Fields::cell`].
-    fn set(&mut self, slot: u16, field: Option<Held<'a>>, at: usize) -> Result<(), Undecoded> {
+    fn set(&mut self, slot: u16, field: Option<Field<'a>>, at: usize) -> Result<(), Undecoded> {
         let cell = self
             .cells
             .get_mut(usize::from(slot))
@@ -434,7 +394,7 @@ impl<'s> Schema<'s> {
             match Leaf::decode(&mut leaves)?.read(text, at) {
                 Ok(taken) => {
                     if let Some((slot, field)) = taken.field {
-                        fields.set(slot, Some(Held::Field(field)), at)?;
+                        fields.set(slot, Some(field), at)?;
                     }
                     at = taken.end;
                 }
@@ -490,7 +450,7 @@ fn compute<'a>(
         let value = Expr::read(&mut input)?.eval(fields, tables)?;
         match slot {
             Some(slot) => fields.set(slot, value, 0)?,
-            None => fields.push_held(value),
+            None => fields.push(value),
         }
     }
     Ok(())

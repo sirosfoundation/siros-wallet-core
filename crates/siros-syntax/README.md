@@ -122,7 +122,8 @@ comparison gives 1 or 0 and compares numbers of any length exactly. Arithmetic i
 `/` and `%` are the floored quotient and its remainder. `field?` is 1 for a field the value has,
 `key @ table` is 1 for a key of the table, `table[key]` is the entry's text, `scale(field)` is a
 number's count of fraction digits, and `key(table, text)` is the one key of the table that writes
-`text` in either case of its ASCII letters.
+`text` in either case of its ASCII letters; of keys that count up, it is `text` where `text`
+writes a key.
 
 `Schemas::rules` loads `let` lines over a schema's fields and a caller's own, and
 `Schemas::conditions` `name: expression` lines: siros-i18n's formats and plural rules are such

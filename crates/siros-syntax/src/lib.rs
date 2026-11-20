@@ -41,7 +41,7 @@ pub const ISO: &str = include_str!(concat!(env!("OUT_DIR"), "/iso.schemas"));
 pub use keyed::{Entry, Keyed, Repeated};
 pub use list::AllOf;
 pub use number::{Digits, Field, Number};
-pub use schema::{Conditions, Fields, Held, Malformed, Refused, Rules, Schema, Value};
+pub use schema::{Conditions, Fields, Malformed, Refused, Rules, Schema, Value};
 #[cfg(feature = "write")]
 pub use schemas::{RuleSet, SchemaError, Schemas};
 pub use table::{Index, Tables};

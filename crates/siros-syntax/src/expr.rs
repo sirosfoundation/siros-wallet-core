@@ -36,7 +36,7 @@
 use crate::code::Writer;
 use crate::code::{Reader, Undecoded};
 use crate::number::Field;
-use crate::schema::{Fields, Held};
+use crate::schema::Fields;
 use crate::table::Tables;
 
 /// The deepest an expression nests: its operations on the longest path from its value to a
@@ -274,12 +274,12 @@ impl<'b> Expr<'b> {
         &self,
         fields: &Fields<'a>,
         tables: &'a Tables,
-    ) -> Result<Option<Held<'a>>, Undecoded>
+    ) -> Result<Option<Field<'a>>, Undecoded>
     where
         'b: 'a,
     {
         let root = self.root()?;
-        Ok(self.value(root, fields, tables)?.map(Got::held))
+        self.value(root, fields, tables)
     }
 
     /// Whether its value is an integer other than 0; `None` when it is absent or no integer.
@@ -300,35 +300,28 @@ impl<'b> Expr<'b> {
     }
 
     /// The value of the node at `at`.
-    fn value<'a, 'v>(
+    fn value<'a>(
         &self,
         at: usize,
-        fields: &'v Fields<'a>,
+        fields: &Fields<'a>,
         tables: &'a Tables,
-    ) -> Result<Option<Got<'a, 'v>>, Undecoded>
+    ) -> Result<Option<Field<'a>>, Undecoded>
     where
         'b: 'a,
     {
         let operand = || at.checked_sub(1).ok_or(Undecoded::Order);
         Ok(Some(match self.node(at)? {
-            Node::Text(text) => Got::Lent(Field::Text(text)),
-            Node::Field(slot) => match present!(fields.slot(slot)?) {
-                Held::Field(field) => Got::Lent(*field),
-                Held::Text(text) => Got::Slot(text),
-            },
+            Node::Text(text) => Field::Text(text),
+            Node::Field(slot) => present!(fields.slot(slot)?),
             Node::Lookup(table) => {
                 let key = present!(self.value(operand()?, fields, tables)?);
                 let index = tables.index(table)?;
-                let entry = present!(index.find(&key.field())?);
-                Got::Lent(Field::Text(tables.text(table, entry)?))
+                let entry = present!(index.find(&key)?);
+                Field::Text(tables.text(table, entry)?)
             }
             Node::Key(table) => {
                 let key = present!(self.value(operand()?, fields, tables)?);
-                let index = tables.index(table)?;
-                match present!(index.folded(&key.field())?) {
-                    std::borrow::Cow::Borrowed(text) => Got::Lent(Field::Text(text)),
-                    std::borrow::Cow::Owned(text) => Got::Owned(text.into()),
-                }
+                present!(tables.index(table)?.folded(key)?)
             }
             Node::If(test, then) => {
                 let chosen = if present!(self.int(test, fields, tables)?) == 0 {
@@ -342,7 +335,7 @@ impl<'b> Expr<'b> {
                 Some(value) => value,
                 None => present!(self.value(operand()?, fields, tables)?),
             },
-            _ => Got::Lent(Field::Int(present!(self.int(at, fields, tables)?))),
+            _ => Field::Int(present!(self.int(at, fields, tables)?)),
         }))
     }
 
@@ -430,9 +423,9 @@ impl<'b> Expr<'b> {
             Node::Present(slot) => i64::from(fields.slot(slot)?.is_some()),
             Node::Listed(table) => {
                 let key = present!(self.value(operand()?, fields, tables)?);
-                i64::from(tables.index(table)?.find(&key.field())?.is_some())
+                i64::from(tables.index(table)?.find(&key)?.is_some())
             }
-            Node::Scale(slot) => match present!(fields.slot(slot)?).field() {
+            Node::Scale(slot) => match present!(fields.slot(slot)?) {
                 Field::Number(number) => present!(i64::try_from(number.fraction().len()).ok()),
                 Field::Int(_) => 0,
                 Field::Text(_) => return Ok(None),
@@ -444,12 +437,12 @@ impl<'b> Expr<'b> {
             Node::Binary(Op::Remainder, left) => {
                 let divisor = present!(self.int(operand()?, fields, tables)?);
                 let held = present!(self.value(left, fields, tables)?);
-                present!(held.field().remainder(divisor))
+                present!(held.remainder(divisor))
             }
             Node::Binary(op, left) if op.orders() => {
                 let held = present!(self.value(left, fields, tables)?);
                 let given = present!(self.value(operand()?, fields, tables)?);
-                let order = present!(held.field().compare(&given.field()));
+                let order = present!(held.compare(&given));
                 i64::from(match op {
                     Op::Equal => order.is_eq(),
                     Op::Unequal => order.is_ne(),
@@ -463,37 +456,9 @@ impl<'b> Expr<'b> {
             Node::Int(_) | Node::Field(_) | Node::Not | Node::Binary(..) => return Ok(None),
             Node::Text(_) | Node::Lookup(_) | Node::Key(_) | Node::If(..) | Node::Else(_) => {
                 let value = present!(self.value(at, fields, tables)?);
-                present!(value.field().int())
+                present!(value.int())
             }
         }))
-    }
-}
-
-/// What a node gives: a field the text, the expression or a table lends, the text a field of
-/// the value holds, or a key a counted table writes.
-enum Got<'a, 'v> {
-    Lent(Field<'a>),
-    Slot(&'v str),
-    Owned(Box<str>),
-}
-
-impl<'a> Got<'a, '_> {
-    /// It as a field.
-    fn field(&self) -> Field<'_> {
-        match self {
-            Self::Lent(field) => *field,
-            Self::Slot(text) => Field::Text(text),
-            Self::Owned(text) => Field::Text(text),
-        }
-    }
-
-    /// It as a value's field holds it.
-    fn held(self) -> Held<'a> {
-        match self {
-            Self::Lent(field) => Held::Field(field),
-            Self::Slot(text) => Held::Text(text.into()),
-            Self::Owned(text) => Held::Text(text),
-        }
     }
 }
 

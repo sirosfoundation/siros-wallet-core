@@ -63,7 +63,7 @@ use siros_syntax::code::Writer;
 use siros_syntax::code::{Reader, Undecoded};
 #[cfg(feature = "write")]
 use siros_syntax::source::Setting;
-use siros_syntax::{Field, Fields, Held, Rules, Schema, Tables};
+use siros_syntax::{Field, Fields, Rules, Schema, Tables};
 
 use crate::args::Args;
 #[cfg(feature = "write")]
@@ -1039,12 +1039,12 @@ impl<'f> Bound<'f> {
         &'a self,
         given: &Gives<'_>,
         text: &'a str,
-    ) -> Result<Option<Held<'a>>, CatalogError> {
+    ) -> Result<Option<Field<'a>>, CatalogError> {
         let schema = self.view(given.schema)?;
         let Ok(fields) = schema.try_read(text).map_err(schemas::undecoded)? else {
             return Ok(None);
         };
-        Ok(schema.slot(given.field).and_then(|slot| fields.held(slot)))
+        Ok(schema.slot(given.field).and_then(|slot| fields.get(slot)))
     }
 
     /// The field `text` gives through `given`, where the operand holds `held` or no field;
@@ -1058,16 +1058,16 @@ impl<'f> Bound<'f> {
     fn agreed<'a>(
         &'a self,
         given: &Gives<'_>,
-        held: Option<Held<'a>>,
+        held: Option<Field<'a>>,
         text: &'a str,
-    ) -> Result<Option<Held<'a>>, CatalogError> {
+    ) -> Result<Option<Field<'a>>, CatalogError> {
         let Some(read) = self.given(given, text)? else {
             return Ok(None);
         };
         Ok(match held {
             None => Some(read),
             Some(held) => {
-                let equal = held.field().compare(&read.field()) == Some(Ordering::Equal);
+                let equal = held.compare(&read) == Some(Ordering::Equal);
                 equal.then_some(held)
             }
         })
@@ -1205,7 +1205,7 @@ impl<'f> Bound<'f> {
         let mut frame = Fields::with_capacity(rules.size());
         let mut called = Vec::new();
         for (slot, field) in of.fields().enumerate() {
-            let mut held = operand.held(slot);
+            let mut held = operand.get(slot);
             if let Some(given) = format.given.iter().find(|given| given.field == field) {
                 let carried = inherited
                     .iter()
@@ -1223,7 +1223,7 @@ impl<'f> Bound<'f> {
                     held = Some(agreed.ok_or_else(|| refused(name))?);
                 }
             }
-            frame.push_held(held);
+            frame.push(held);
         }
         let mut texts = Vec::with_capacity(format.options.len());
         for choice in &format.options {
@@ -1253,7 +1253,7 @@ impl<'f> Bound<'f> {
                 None => None,
             };
             for slot in 0..read.size() {
-                frame.push_held(fields.as_ref().and_then(|fields| fields.held(slot)));
+                frame.push(fields.as_ref().and_then(|fields| fields.get(slot)));
             }
         }
         rules
@@ -1280,7 +1280,7 @@ impl<'f> Bound<'f> {
             let mut mapped = Fields::with_capacity(format.read.len());
             for (name, read) in of.fields().zip(format.read) {
                 let slot = if *read == 1 { from.slot(name) } else { None };
-                mapped.push_held(slot.and_then(|slot| fields.held(slot)));
+                mapped.push(slot.and_then(|slot| fields.get(slot)));
             }
             mapped
         };

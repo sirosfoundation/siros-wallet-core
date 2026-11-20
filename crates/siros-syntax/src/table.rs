@@ -8,7 +8,6 @@
 //! each entry's text end; for other keys, each entry's key end and text end, then the keys. An
 //! end counts from the start of the keys or of the texts, and is past the end before it.
 
-use std::borrow::Cow;
 use std::ops::Range;
 
 #[cfg(feature = "write")]
@@ -345,22 +344,22 @@ impl Index {
     }
 
     /// The one key that writes `key`'s text in either case of its ASCII letters; `None` for no
-    /// such key and for two.
+    /// such key and for two. A key of keys that count up is `key` itself, which writes it.
     ///
     /// # Errors
     ///
     /// As [`Index::key_of`].
-    pub(crate) fn folded(&self, key: &Field<'_>) -> Result<Option<Cow<'_, str>>, Undecoded> {
+    pub(crate) fn folded<'a>(&'a self, key: Field<'a>) -> Result<Option<Field<'a>>, Undecoded> {
         match self.keys {
             Keys::Counted { first } => {
                 let counted = self
-                    .find(key)?
+                    .find(&key)?
                     .and_then(|at| i64::try_from(at).ok())
                     .and_then(|at| first.checked_add(at))
                     .map(Digits::of);
                 Ok(counted
                     .filter(|counted| key.key(|text| text == counted.as_str()))
-                    .map(|counted| Cow::Owned(counted.as_str().to_owned())))
+                    .map(|_| key))
             }
             Keys::Keyed { keys } => key.key(|key| {
                 let mut found = None;
@@ -373,7 +372,7 @@ impl Index {
                         found = Some(held);
                     }
                 }
-                Ok(found.map(Cow::Borrowed))
+                Ok(found.map(Field::Text))
             }),
         }
     }
