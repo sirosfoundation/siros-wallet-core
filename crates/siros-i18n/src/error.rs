@@ -1,7 +1,6 @@
 //! Why a module does not load, why a message does not resolve, and why a context fails its
 //! check.
 
-#[cfg(feature = "load")]
 use std::fmt;
 
 use siros_explain::Explain;
@@ -414,7 +413,7 @@ pub enum Refused {
 
 /// Why [`Context::resolve`](crate::Context::resolve) refused a message. No fallback text reaches
 /// the End-User.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+#[derive(Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum ResolveError {
     /// No module of the context words the id.
     #[error("no module words {id}")]
@@ -482,6 +481,52 @@ pub enum ResolveError {
         #[source]
         cause: CatalogError,
     },
+}
+
+// A derived `Debug` writes the same text, but its `fmt` is `#[inline]`: each crate that formats
+// the error would hold a copy.
+impl fmt::Debug for ResolveError {
+    #[inline(never)]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown { id } => f.debug_struct("Unknown").field("id", id).finish(),
+            Self::Unresolved { id, key } => f
+                .debug_struct("Unresolved")
+                .field("id", id)
+                .field("key", key)
+                .finish(),
+            Self::Operand { id, function } => f
+                .debug_struct("Operand")
+                .field("id", id)
+                .field("function", function)
+                .finish(),
+            Self::Option {
+                id,
+                function,
+                option,
+            } => f
+                .debug_struct("Option")
+                .field("id", id)
+                .field("function", function)
+                .field("option", option)
+                .finish(),
+            Self::Selector { id, function } => f
+                .debug_struct("Selector")
+                .field("id", id)
+                .field("function", function)
+                .finish(),
+            Self::Argument { id, key } => f
+                .debug_struct("Argument")
+                .field("id", id)
+                .field("key", key)
+                .finish(),
+            Self::Catalog { id, cause } => f
+                .debug_struct("Catalog")
+                .field("id", id)
+                .field("cause", cause)
+                .finish(),
+        }
+    }
 }
 
 /// Why `Context::check` failed: the first of its rules a row breaks.

@@ -135,7 +135,7 @@ fn value(schemas: Schemas<'_>, schema: &str, literal: &str) -> Result<Value, Val
 }
 
 /// A literal the schemas read no value of.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+#[derive(Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum ValueError {
     /// The schemas define no schema of the literal's kind.
     #[error("no schema {schema} is defined")]
@@ -150,6 +150,19 @@ pub enum ValueError {
     /// The catalog that holds the schema breaks a rule of its format.
     #[error(transparent)]
     Catalog(#[from] CatalogError),
+}
+
+// A derived `Debug` writes the same text, but its `fmt` is `#[inline]`: each caller that formats
+// the error would hold a copy.
+impl std::fmt::Debug for ValueError {
+    #[inline(never)]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Kind { schema } => f.debug_struct("Kind").field("schema", schema).finish(),
+            Self::Malformed(malformed) => f.debug_tuple("Malformed").field(malformed).finish(),
+            Self::Catalog(cause) => f.debug_tuple("Catalog").field(cause).finish(),
+        }
+    }
 }
 
 /// A boolean's text.
