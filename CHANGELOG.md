@@ -196,15 +196,20 @@ All notable changes to this workspace. The format follows
   `value` and `field` read it where they read a value. A context resolves alike from its modules and from its
   catalog, and equal contexts compile to equal bytes. `CatalogError` names the rule a catalog
   breaks. The writer checks each part's shape, and the reader trusts it: `Context::verify`
-  (feature `write`) checks every rule of the catalog format, among them a message's argument keys,
-  declarations, options, variables read, selectors and markup and a held text's spans, and
+  (feature `write`) checks every rule of the catalog format, among them a message's id of UTF-8,
+  its argument keys, among them each argument it reads, its declarations, each operand naming a
+  declaration before its own, its options, variables read, selectors and markup, a held text's
+  spans, and formats that apply formats at most 16 deep and 256 in all (`Undecoded::Depth`,
+  `Undecoded::Size`), and
   `Context::compile` refuses a catalog it refuses (`CompileError::Catalog`); the reader refuses
   what would take a read past the catalog, a tag past its kinds, a number past its parts and a
-  slot past its fields. siros-syntax's `Schema::new`, `Rules::new` and `Conditions::new` read
+  slot past its fields, and stops a format that applies formats past 16 deep. siros-syntax's `Schema::new`, `Rules::new` and `Conditions::new` read
   their bytes in place; `Schema::check`, `RuleSet::check`, `Conditions::check` and
   `Index::check` (feature `write`) check what they trust, and refuse every shape the parser never
-  gives (`Undecoded`, `Undecoded::Depth` past 64 levels). A schema, rules and conditions name their tables by
-  number, and `Tables` holds the index and texts of those a part reads. `Words` gives the
+  gives (`Undecoded`, `Undecoded::Depth` past 64 levels). An expression evaluates each node once,
+  in order, from the values of the nodes before it. A schema, rules and conditions name their
+  tables by number; `Tables` walks the records of those a part reads where their bytes lie and
+  bisects each `Index` there, and `HeldTables` (feature `write`) holds a set of schemas' tables. `Words` gives the
   space-ended words of a part's names and a message's argument keys. A formatter restores its
   state from the catalog (`Formatter::restore`); its loading half is `Load`, under `write`.
   `Formatter::select` fails with `Refused`, the function's `Refusal` or the `CatalogError` of
@@ -290,8 +295,8 @@ All notable changes to this workspace. The format follows
   (`siros_openid4vp::matching::statements`). `Registration::open(&dyn ReadAt, Functions)` reads
   the header, the directory and the priority list and opens the wording over the matcher's
   formatters, reading its head and its tables' records and keys; `Registration::context` gives
-  that context for every request. The matcher links siros-i18n without `load`, `write` and
-  `styled`, and siros-paso and siros-ts12 without `styled`: `cargo xtask builds` forbids those
+  that context for every request. The matcher links siros-i18n without `load`, `write`,
+  `schemas` and `styled`, and siros-paso and siros-ts12 without `styled`: `cargo xtask builds` forbids those
   features in every matcher row. The matcher compiles no source and parses no schema source. The
   wallet registers again when its language changes.
 - `siros-credman::emit` is the matcher's entry emission: every choice of a display as Credential
