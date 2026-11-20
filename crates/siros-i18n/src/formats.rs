@@ -283,8 +283,9 @@ struct Gives<'b> {
 #[derive(Debug, Clone)]
 pub(crate) struct Format<'b> {
     name: &'b str,
-    /// The numbers of the further schemas whose values and texts it takes.
-    also: Vec<usize>,
+    /// The numbers of the further schemas whose values and texts it takes, each a
+    /// little-endian `u16`.
+    also: &'b [[u8; 2]],
     direction: Direction,
     options: Vec<Opt<'b>>,
     given: Vec<Gives<'b>>,
@@ -300,7 +301,7 @@ pub(crate) struct Format<'b> {
 }
 
 /// The bind a format's body begins with, which the writer computes: the number of its schema,
-/// the numbers of the further schemas it reads, each once, and its rules' bytes.
+/// the numbers of the other schemas it reads, each once, and its rules' bytes.
 ///
 /// # Errors
 ///
@@ -309,12 +310,22 @@ pub(crate) struct Format<'b> {
 fn bind<'b>(
     input: &mut Reader<'b>,
     decoding: &Decoding<'_>,
-) -> Result<(usize, Vec<usize>, &'b [u8]), Undecoded> {
-    Ok((
-        decoding.schema(input)?,
-        input.list(|input| decoding.schema(input))?,
-        input.bytes()?,
-    ))
+) -> Result<(usize, &'b [[u8; 2]], &'b [u8]), Undecoded> {
+    Ok((decoding.schema(input)?, numbers(input)?, input.bytes()?))
+}
+
+/// The schema numbers a byte string `input` holds next, each a little-endian `u16`.
+///
+/// # Errors
+///
+/// As [`Reader::bytes`].
+fn numbers<'b>(input: &mut Reader<'b>) -> Result<&'b [[u8; 2]], Undecoded> {
+    Ok(input.bytes()?.as_chunks::<2>().0)
+}
+
+/// The schema number `number` holds.
+const fn number(number: [u8; 2]) -> usize {
+    u16::from_le_bytes(number) as usize
 }
 
 /// A format with the schemas it reads: its own, and each other one once, ascending by number,
@@ -744,7 +755,7 @@ impl<'b> Format<'b> {
     pub(crate) fn new(body: &'b Body<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
         let mut input = Reader::new(&body.body);
         let (_, _, rules) = bind(&mut input, decoding)?;
-        let also = input.list(|input| decoding.schema(input))?;
+        let also = numbers(&mut input)?;
         let direction = crate::code::decode_direction(&mut input)?;
         let options = input.list(|input| Opt::read(input, decoding))?;
         let given = input.list(|input| {
@@ -838,10 +849,11 @@ impl<'f> Bound<'f> {
             bind(&mut Reader::new(&body.body), &decoding).map_err(ruled)?;
         let of = schemas.at(number)?.ok_or(missing(number))?;
         let mut others = Vec::with_capacity(numbers.len());
-        for number in numbers {
-            others.push((number, schemas.at(number)?.ok_or(missing(number))?));
+        for &held in numbers {
+            let held = self::number(held);
+            others.push((held, schemas.at(held)?.ok_or(missing(held))?));
         }
-        let tables = schemas.tables(|| Rules::tables(rules))?;
+        let tables = schemas.tables(Rules::tables(rules).map_err(ruled)?)?;
         Ok(Self {
             body,
             decoding,
@@ -974,13 +986,17 @@ impl<'f> Bound<'f> {
 
     /// The schema numbered `number` among those whose values and texts it takes beside its
     /// own.
-    pub(crate) fn reading(&self, number: usize) -> Option<&Over<'f>> {
-        let format = self.format().ok()?;
-        format
-            .also
-            .contains(&number)
-            .then(|| self.schema(number).ok())
-            .flatten()
+    ///
+    /// # Errors
+    ///
+    /// As [`Bound::format`] and [`Bound::schema`].
+    pub(crate) fn reading(&self, number: usize) -> Result<Option<&Over<'f>>, CatalogError> {
+        let format = self.format()?;
+        if format.also.iter().any(|held| self::number(*held) == number) {
+            self.schema(number).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Whether the option `choice` takes `text`, which the load or a resolution gives.
@@ -1149,8 +1165,8 @@ impl<'f> Bound<'f> {
         if reads(&self.of)? {
             return Ok(true);
         }
-        for number in &self.format()?.also {
-            if reads(self.schema(*number)?)? {
+        for &held in self.format()?.also {
+            if reads(self.schema(number(held))?)? {
                 return Ok(true);
             }
         }
@@ -1286,8 +1302,8 @@ impl<'f> Bound<'f> {
                 if let Ok(fields) = of.try_read(text).map_err(catalog)? {
                     return Ok(fields);
                 }
-                for number in &format.also {
-                    let from = self.view(*number).map_err(Failure::Catalog)?;
+                for &held in format.also {
+                    let from = self.view(number(held)).map_err(Failure::Catalog)?;
                     if let Ok(fields) = from.try_read(text).map_err(catalog)? {
                         return Ok(mapped(&from, &fields));
                     }
@@ -1373,6 +1389,16 @@ const fn ruled(rule: Undecoded) -> CatalogError {
         part: crate::catalog::Part::Format,
         rule,
     }
+}
+
+/// `numbers`, each a little-endian `u16`; `None` for a number past a `u16`.
+#[cfg(feature = "write")]
+fn wide(numbers: &[usize]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(numbers.len() * 2);
+    for number in numbers {
+        out.extend_from_slice(&u16::try_from(*number).ok()?.to_le_bytes());
+    }
+    Some(out)
 }
 
 /// Marks each option `text` names, space-separated, among `options` and `given`, as one a call
@@ -1539,8 +1565,9 @@ impl<'s, 't> Settings<'s, 't> {
 #[cfg(feature = "write")]
 impl Loaded {
     /// The numbers of the schemas it reads beside its own, each once: the further schemas,
-    /// those its options read, then those its field options read.
-    fn others(&self) -> Vec<usize> {
+    /// those its options read, then those its field options read; each a little-endian `u16`.
+    /// `None` for a number past a `u16`.
+    fn others(&self) -> Option<Vec<u8>> {
         let mut others: Vec<usize> = Vec::new();
         let numbers = self
             .also
@@ -1553,23 +1580,24 @@ impl Loaded {
                 others.push(number);
             }
         }
-        others
+        wide(&others)
     }
 
     /// Its name, the fields it needs and its body, which [`Format::new`] reads: its bind (the
     /// numbers of its schema and of the other schemas it reads, and its rules), the numbers of
     /// its further schemas, its direction, options, field options, which slots of its schema
     /// it reads, the frame slots of its message's arguments and its message.
-    pub(crate) fn body(&self) -> Body<'static> {
+    /// `None` for a schema number past a `u16`.
+    pub(crate) fn body(&self) -> Option<Body<'static>> {
         let strs =
             |out: &mut Writer, items: &[Box<str>]| out.list(items, |out, item| out.str(item));
         let mut needs = Writer::new();
         strs(&mut needs, &self.needs);
         let mut out = Writer::new();
         out.usize(self.of);
-        out.list(&self.others(), |out, number| out.usize(*number));
+        out.bytes(&self.others()?);
         out.bytes(&self.rules);
-        out.list(&self.also, |out, number| out.usize(*number));
+        out.bytes(&wide(&self.also)?);
         crate::code::encode_direction(&mut out, self.direction);
         out.list(&self.options, |out, choice| {
             out.str(&choice.name);
@@ -1597,11 +1625,11 @@ impl Loaded {
             .collect();
         out.bytes(&slots);
         self.message.encode(&mut out);
-        Body {
+        Some(Body {
             name: Cow::Owned(self.name.to_string()),
             needs: Cow::Owned(needs.into_bytes()),
             body: Cow::Owned(out.into_bytes()),
-        }
+        })
     }
 
     /// The format of `body`, whose calls name what `decoding` holds, decoded for the writer's
@@ -1609,14 +1637,25 @@ impl Loaded {
     ///
     /// # Errors
     ///
-    /// The [`Undecoded`] rule the bytes break, as [`Format::new`] reads them.
+    /// The [`Undecoded`] rule the bytes break, as [`Format::new`] reads them:
+    /// [`Undecoded::Number`] for a schema past those `decoding` holds, and
+    /// [`Undecoded::Value`] for other bytes than [`Loaded::body`] writes of the format they
+    /// give.
     pub(crate) fn decode(body: &Body<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
         let mut input = Reader::new(&body.body);
         let schema = |input: &mut Reader<'_>| decoding.schema(input);
         let boxed = |input: &mut Reader<'_>| input.boxed();
         let (of, others, rules) = bind(&mut input, decoding)?;
         let rules = rules.to_vec();
-        let also = input.list(schema)?;
+        let held = |numbers: &[[u8; 2]]| -> Result<Vec<usize>, Undecoded> {
+            let numbers: Vec<usize> = numbers.iter().map(|held| number(*held)).collect();
+            match numbers.iter().all(|number| *number < decoding.schemas) {
+                true => Ok(numbers),
+                false => Err(Undecoded::Number),
+            }
+        };
+        let _: Vec<usize> = held(others)?;
+        let also = held(numbers(&mut input)?)?;
         let direction = crate::code::decode_direction(&mut input)?;
         let options: Vec<Choice> = input.list(|input| {
             let name = input.boxed()?;
@@ -1651,19 +1690,8 @@ impl Loaded {
                 inherited: input.bool()?,
             })
         })?;
-        let read = input
-            .bytes()?
-            .iter()
-            .map(|read| match read {
-                0 => Ok(false),
-                1 => Ok(true),
-                _ => Err(Undecoded::Value),
-            })
-            .collect::<Result<_, _>>()?;
-        let (slots, odd) = input.bytes()?.as_chunks::<2>();
-        if !odd.is_empty() {
-            return Err(Undecoded::Value);
-        }
+        let read = input.bytes()?.iter().map(|read| *read == 1).collect();
+        let slots = input.bytes()?.as_chunks::<2>().0;
         let slots = slots.iter().map(|slot| u16::from_le_bytes(*slot)).collect();
         let message = Compiled::decode(&mut input)?;
         let applied = message.applied(*decoding)?;
@@ -1684,7 +1712,8 @@ impl Loaded {
             message,
             applied,
         };
-        if format.others() != others {
+        let written = format.body().ok_or(Undecoded::Value)?;
+        if *written.body != *body.body {
             return Err(Undecoded::Value);
         }
         Ok(format)

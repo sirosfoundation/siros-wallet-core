@@ -251,35 +251,23 @@ impl<'c> Schemas<'c> {
         }
     }
 
-    /// The tables of the numbers `read` gives: those of the set in memory, or those a catalog
-    /// holds under them.
+    /// The tables numbered `read`, each a little-endian `u16`: those of the set in memory, or
+    /// those a catalog holds under them.
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Undecoded`] for numbers `read` refuses, and the [`CatalogError`] of a
-    /// read of a catalog's tables that fails.
-    pub(crate) fn tables(
-        self,
-        read: impl FnOnce() -> Result<Vec<u16>, Undecoded>,
-    ) -> Result<Cow<'c, Tables>, CatalogError> {
+    /// The [`CatalogError`] of a read of a catalog's tables that fails, and
+    /// [`CatalogError::Undecoded`] for a number of a context without schemas.
+    pub(crate) fn tables(self, read: &[[u8; 2]]) -> Result<Cow<'c, Tables>, CatalogError> {
         match self.0 {
             #[cfg(feature = "schemas")]
-            Held::Loaded(schemas) => {
-                let _: Vec<u16> = read().map_err(undecoded)?;
-                Ok(Cow::Borrowed(schemas.tables()))
-            }
-            Held::Compiled(table) => {
-                let read = read().map_err(undecoded)?;
-                table.store().tables(&read).map(Cow::Owned)
-            }
+            Held::Loaded(schemas) => Ok(Cow::Borrowed(schemas.tables())),
+            Held::Compiled(table) => table.store().tables(read).map(Cow::Owned),
             #[cfg(not(feature = "write"))]
-            Held::None => {
-                let read = read().map_err(undecoded)?;
-                match read.is_empty() {
-                    true => Ok(Cow::Owned(Tables::new())),
-                    false => Err(undecoded(Undecoded::Number)),
-                }
-            }
+            Held::None => match read.is_empty() {
+                true => Ok(Cow::Owned(Tables::new())),
+                false => Err(undecoded(Undecoded::Number)),
+            },
         }
     }
 

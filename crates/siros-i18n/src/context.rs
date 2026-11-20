@@ -502,8 +502,8 @@ impl<'a> Context<'a> {
             Found::Catalog(found, entry) => {
                 let head = found.head(entry)?;
                 let (held, keys) = crate::catalog::head(&head)?;
-                let args = Args::of(message, keys.iter().copied()).map_err(Stop::argument)?;
-                if held && let Some(text) = found.held(&args.key(id, keys.iter().copied()))? {
+                let args = Args::of(message, keys.clone()).map_err(Stop::argument)?;
+                if held && let Some(text) = found.held(&args.key(id, keys))? {
                     return Ok(text);
                 }
                 let body = found.body(entry)?;
@@ -574,7 +574,7 @@ impl<'a> Context<'a> {
                 Found::Catalog(found, entry) => {
                     let head = found.head(entry).map_err(catalog)?;
                     let (_, keys) = crate::catalog::head(&head).map_err(catalog)?;
-                    keys.into_iter().map(Box::from).collect()
+                    keys.map(Box::from).collect()
                 }
             };
             worded.push((id, keys, arguments));

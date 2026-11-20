@@ -178,7 +178,7 @@ impl<'a> Formatters<'a> {
     }
 
     /// Adds `format` after the others, the default of the schemas numbered `defaults`; `None`
-    /// for formats of a catalog.
+    /// for formats of a catalog and a schema number past a `u16`.
     #[cfg(feature = "write")]
     pub(crate) fn define(&mut self, format: &Loaded, defaults: &[usize]) -> Option<()> {
         let Formats::Loaded {
@@ -189,7 +189,7 @@ impl<'a> Formatters<'a> {
             return None;
         };
         let number = formats.len();
-        formats.push(format.body());
+        formats.push(format.body()?);
         held.extend(defaults.iter().map(|schema| (*schema, number)));
         Some(())
     }
@@ -721,7 +721,7 @@ impl<'m> Resolution<'m> {
                 let schemas = &scope.formatters.schemas;
                 let number = schemas.number(value.schema()).ok_or(Failure::Operand)?;
                 if number != format.number() {
-                    let schema = match format.reading(number) {
+                    let schema = match format.reading(number).map_err(Failure::Catalog)? {
                         Some(schema) => schema.borrowed(),
                         None => schemas
                             .at(number)

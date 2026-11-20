@@ -37,7 +37,7 @@ pub enum SchemaError {
         rule: SourceRule,
     },
     /// Metadata, a setting under no section, a section that is neither `tables` nor
-    /// `schemas.<name>`, and a schema defined twice.
+    /// `schemas.<name>`, a schema defined twice, and a schema past the 65,536th.
     #[error("{section} is no section of schemas, or is given twice")]
     #[explain(id = "schema.section")]
     Section {
@@ -154,9 +154,31 @@ fn tables_of<'t>(trees: impl IntoIterator<Item = &'t Tree>) -> Result<Vec<u16>, 
 /// # Errors
 ///
 /// [`Undecoded::Number`] for such a table.
-fn held(read: &[u16], tables: &Tables) -> Result<(), Undecoded> {
+fn held(read: &[[u8; 2]], tables: &Tables) -> Result<(), Undecoded> {
     read.iter()
-        .try_for_each(|table| tables.index(*table).map(drop))
+        .try_for_each(|table| tables.index(u16::from_le_bytes(*table)).map(drop))
+}
+
+/// The table numbers `tables`, each a little-endian `u16`, as [`Schema::tables`] and
+/// [`Rules::tables`] read them.
+fn numbered(tables: &[u16]) -> Vec<u8> {
+    tables
+        .iter()
+        .flat_map(|table| table.to_le_bytes())
+        .collect()
+}
+
+/// Checks table numbers [`numbered`] wrote: whole `u16`s.
+///
+/// # Errors
+///
+/// [`Undecoded::Value`] for an odd count of bytes.
+fn unnumbered(bytes: &[u8]) -> Result<(), Undecoded> {
+    if bytes.len() % 2 == 0 {
+        Ok(())
+    } else {
+        Err(Undecoded::Value)
+    }
 }
 
 /// Whether no item of `items` is given twice.
@@ -259,7 +281,7 @@ impl Loaded {
         let lines = self.lets.iter().chain(&self.checks);
         let tables = tables_of(lines.map(|line| &line.tree))?;
         Ok(bytes_of(|out| {
-            part(out, |out| out.list(&tables, |out, table| out.u16(*table)));
+            out.bytes(&numbered(&tables));
             out.str(&spaced(&self.fields));
             part(out, |out| {
                 out.list(&self.patterns, |out, pattern| {
@@ -278,7 +300,7 @@ impl Loaded {
     /// Reads the schema `name` [`Loaded::encode`] wrote.
     fn decode(name: &str, bytes: &[u8]) -> Result<Self, Undecoded> {
         let mut input = Reader::new(bytes);
-        let _: Vec<u16> = whole(&mut input, |input| input.list(Reader::u16))?;
+        unnumbered(input.bytes()?)?;
         let leaf = |input: &mut Reader<'_>| {
             let leaf = Leaf::decode(input)?;
             Ok(bytes_of(|out| leaf.encode(out)))
@@ -510,7 +532,11 @@ impl Schemas {
         }
         let schema = name
             .strip_prefix("schemas.")
-            .filter(|schema| pattern::is_name(schema) && self.loaded(schema).is_none())
+            .filter(|schema| {
+                pattern::is_name(schema)
+                    && self.loaded(schema).is_none()
+                    && u16::try_from(self.schemas.len()).is_ok()
+            })
             .ok_or_else(|| SchemaError::Section {
                 section: name.to_owned(),
             })?;
@@ -981,7 +1007,7 @@ impl RuleSet {
     pub fn encode(&self) -> Result<Vec<u8>, Undecoded> {
         let tables = tables_of(self.trees())?;
         Ok(bytes_of(|out| {
-            part(out, |out| out.list(&tables, |out, table| out.u16(*table)));
+            out.bytes(&numbered(&tables));
             out.str(&spaced(&self.names));
             out.usize(self.given);
             part(out, |out| {
@@ -1014,7 +1040,7 @@ impl RuleSet {
     /// The [`Undecoded`] rule the bytes break.
     pub fn decode(bytes: &[u8]) -> Result<Self, Undecoded> {
         let mut input = Reader::new(bytes);
-        let _: Vec<u16> = whole(&mut input, |input| input.list(Reader::u16))?;
+        unnumbered(input.bytes()?)?;
         let rules = Self {
             names: split(input.str()?)?,
             given: input.usize()?,
@@ -1231,7 +1257,8 @@ impl Conditions<'_> {
             }
         }
         let read = tables_of(cases.iter().map(|(_, tree)| tree))?;
-        held(&read, &tables)?;
+        let numbers: Vec<[u8; 2]> = read.iter().map(|table| table.to_le_bytes()).collect();
+        held(&numbers, &tables)?;
         let encoded = bytes_of(|out| {
             tables.of(read).encode(out);
             out.usize(known);

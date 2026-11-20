@@ -4,7 +4,8 @@
 //! [`Rules::new`] and [`Conditions::new`] split the bytes into their parts, and a read walks
 //! the part it needs.
 //!
-//! A schema's bytes are five byte strings: the numbers of the tables its expressions read, its
+//! A schema's bytes are five byte strings: the numbers of the tables its expressions read (each
+//! a little-endian `u16`), its
 //! fields' names (each name followed by a space), its patterns (each a byte string of its
 //! leaves), its lets and its checks, each line a field's slot and an expression.
 
@@ -237,16 +238,13 @@ pub(crate) fn names(names: &str) -> std::str::SplitTerminator<'_, char> {
     names.split_terminator(' ')
 }
 
-/// The numbers of the tables a list `bytes` holds whole.
+/// The numbers of the tables the part `bytes` begins with, each a little-endian `u16`.
 ///
 /// # Errors
 ///
 /// The [`Undecoded`] rule the bytes break.
-fn numbers(bytes: &[u8]) -> Result<Vec<u16>, Undecoded> {
-    let mut input = Reader::new(bytes);
-    let numbers = input.list(Reader::u16)?;
-    input.finish()?;
-    Ok(numbers)
+fn numbers(bytes: &[u8]) -> Result<&[[u8; 2]], Undecoded> {
+    Ok(Reader::new(bytes).bytes()?.as_chunks::<2>().0)
 }
 
 /// A schema, read where its bytes lie, over the tables it reads by number. Only
@@ -291,8 +289,8 @@ impl<'s> Schema<'s> {
     /// # Errors
     ///
     /// The [`Undecoded`] rule the bytes break.
-    pub fn tables(bytes: &[u8]) -> Result<Vec<u16>, Undecoded> {
-        numbers(Reader::new(bytes).bytes()?)
+    pub fn tables(bytes: &[u8]) -> Result<&[[u8; 2]], Undecoded> {
+        numbers(bytes)
     }
 
     /// Its name.
@@ -515,7 +513,8 @@ impl<'r> Ruled<'r> {
 /// Lines that replace fields the value's schema reads stand together; after them the schema
 /// computes its own fields again and its checks apply.
 ///
-/// The bytes are the numbers of the tables the rules read (a byte string), the names of the
+/// The bytes are the numbers of the tables the rules read (a byte string of little-endian
+/// `u16`s), the names of the
 /// slots (a text, each name followed by a space), the count of given fields, the lines before those that replace
 /// fields (a byte string), an option of the replacing lines, the schema's lets and the schema's
 /// checks (three byte strings), the lines after them (a byte string), and the checks (a byte
@@ -565,8 +564,8 @@ impl<'r> Rules<'r> {
     /// # Errors
     ///
     /// The [`Undecoded`] rule the bytes break.
-    pub fn tables(bytes: &[u8]) -> Result<Vec<u16>, Undecoded> {
-        numbers(Reader::new(bytes).bytes()?)
+    pub fn tables(bytes: &[u8]) -> Result<&[[u8; 2]], Undecoded> {
+        numbers(bytes)
     }
 
     /// The count of fields the rules know: the given fields, then those they add.

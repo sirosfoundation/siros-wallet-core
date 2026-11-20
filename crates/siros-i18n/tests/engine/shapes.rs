@@ -47,12 +47,18 @@ fn each_message_shape_rule_refuses_its_fixture() {
         part: Part::Held,
         rule,
     };
-    let rows: [(&[u8], &[u8], CatalogError, &str); 11] = [
+    let rows: [(&[u8], &[u8], CatalogError, &str); 12] = [
         (
-            b"\x05alpha\x05bravo",
-            b"\x05alpha\x05alpha",
+            b"\x0calpha bravo ",
+            b"\x0calpha alpha ",
             message(Undecoded::Value),
             "an argument key given twice",
+        ),
+        (
+            b"\x0calpha bravo ",
+            b"\x0calpha  ravo ",
+            message(Undecoded::Value),
+            "an empty argument key",
         ),
         (
             b"\x01e\x01\x012",
@@ -117,6 +123,53 @@ fn each_message_shape_rule_refuses_its_fixture() {
     ];
     for (from, to, want, rule) in rows {
         let broken = replaced(&catalog, from, to);
+        assert_eq!(
+            Context::verify(&broken, Functions::new()),
+            Err(want),
+            "{rule}"
+        );
+    }
+}
+
+/// The schemas of the format fixtures: `pair`, and `other`, whose values a format also reads.
+const SCHEMAS: &str = "---\n[schemas.pair]\nread = {n:*}\n\n[schemas.other]\nread = {m:*}\n";
+
+#[test]
+fn each_format_shape_rule_refuses_its_fixture() {
+    let schemas = siros_syntax::Schemas::new()
+        .source(SCHEMAS)
+        .expect("the schemas load");
+    let context = Context::builder()
+        .schemas(schemas)
+        .build()
+        .module("@locale en\n---\n[formats.f]\nof = pair\nreads = other\nmessage = {$n}\n")
+        .expect("the module loads");
+    let catalog = context.compile(&[]).expect("the context compiles");
+    assert_eq!(
+        Context::verify(&catalog, Functions::new()),
+        Ok(()),
+        "the honest catalog"
+    );
+    let format = |rule| CatalogError::Undecoded {
+        part: Part::Format,
+        rule,
+    };
+    // The format's body begins with its schema `pair` (0), the other schema it reads, `other`
+    // (1, a little-endian `u16`), and its rules, 12 bytes.
+    let rows: [(&[u8], CatalogError, &str); 2] = [
+        (
+            b"\x00\x02\x00\x00\x0c",
+            format(Undecoded::Value),
+            "other bytes than the writer writes of the format they give",
+        ),
+        (
+            b"\x00\x02\x05\x00\x0c",
+            format(Undecoded::Number),
+            "a schema number past the schemas",
+        ),
+    ];
+    for (to, want, rule) in rows {
+        let broken = replaced(&catalog, b"\x00\x02\x01\x00\x0c", to);
         assert_eq!(
             Context::verify(&broken, Functions::new()),
             Err(want),

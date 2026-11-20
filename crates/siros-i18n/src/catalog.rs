@@ -914,7 +914,7 @@ pub(crate) struct Entry {
 /// # Errors
 ///
 /// [`CatalogError::Undecoded`] for a head that breaks a rule of its encoding.
-pub(crate) fn head(bytes: &[u8]) -> Result<(bool, Vec<&str>), CatalogError> {
+pub(crate) fn head(bytes: &[u8]) -> Result<(bool, compile::Keys<'_>), CatalogError> {
     decoded(bytes, Part::Message, |input| {
         Ok((input.bool()?, compile::arguments(input)?))
     })
@@ -1007,7 +1007,10 @@ impl<'a> Catalog<'a> {
         for &[_, _, value, head, body] in &self.messages.records {
             let entry = Entry { value, head, body };
             let bytes = self.head(entry)?;
-            let (_, arguments) = self::head(&bytes)?;
+            let arguments = decoded(&bytes, Part::Message, |input| {
+                let _: bool = input.bool()?;
+                compile::spaced(input.str()?)
+            })?;
             let body = self.body(entry)?;
             compile::Message::read(&mut Reader::new(&body), decoding)
                 .and_then(|message| message.check(&arguments))
@@ -1258,13 +1261,14 @@ impl<'a> Store<'a> {
     /// index that breaks a rule of its encoding and texts that are no UTF-8 or of another
     /// length than the index gives; [`CatalogError::Span`] for an index or texts past the
     /// catalog; and the window's failure.
-    pub(crate) fn tables(&self, numbers: &[u16]) -> Result<Tables, CatalogError> {
+    pub(crate) fn tables(&self, numbers: &[[u8; 2]]) -> Result<Tables, CatalogError> {
         let refused = |rule| CatalogError::Undecoded {
             part: Part::Table,
             rule,
         };
         let mut tables = Tables::new();
-        for &number in numbers {
+        for number in numbers {
+            let number = u16::from_le_bytes(*number);
             let found = self
                 .records
                 .binary_search_by_key(&u32::from(number), |&[held, ..]| held)
@@ -1304,10 +1308,11 @@ impl<'a> Store<'a> {
         }
         let mut numbers = Vec::with_capacity(self.records.len());
         for &[number, ..] in &self.records {
-            numbers.push(u16::try_from(number).map_err(|_| CatalogError::Number {
+            let number = u16::try_from(number).map_err(|_| CatalogError::Number {
                 table: Table::Tables,
                 number: number as usize,
-            })?);
+            })?;
+            numbers.push(number.to_le_bytes());
         }
         self.tables(&numbers)?
             .check()

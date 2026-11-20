@@ -141,13 +141,33 @@ enum Rank {
     CatchAll,
 }
 
-/// The keys of the arguments a message names, whose list `input` holds next.
+/// The keys of the arguments a message names, whose text `input` holds next, each key followed
+/// by a space.
 ///
 /// # Errors
 ///
 /// The [`Undecoded`] rule the bytes break.
-pub(crate) fn arguments<'m>(input: &mut Reader<'m>) -> Result<Vec<&'m str>, Undecoded> {
-    input.list(Reader::str)
+pub(crate) fn arguments<'m>(input: &mut Reader<'m>) -> Result<Keys<'m>, Undecoded> {
+    input.str().map(|keys| keys.split_terminator(' '))
+}
+
+/// The keys of the arguments a message names, as [`arguments`] reads them.
+pub(crate) type Keys<'m> = std::str::SplitTerminator<'m, char>;
+
+/// Checks the text of argument keys [`arguments`] reads (feature `write`): each key followed by a
+/// space, none empty.
+///
+/// # Errors
+///
+/// [`Undecoded::Value`] for a text that does not end with a space and an empty key.
+#[cfg(feature = "write")]
+pub(crate) fn spaced(keys: &str) -> Result<Vec<&str>, Undecoded> {
+    let split: Vec<&str> = keys.split_terminator(' ').collect();
+    if (keys.is_empty() || keys.ends_with(' ')) && split.iter().all(|key| !key.is_empty()) {
+        Ok(split)
+    } else {
+        Err(Undecoded::Value)
+    }
 }
 
 #[cfg(feature = "load")]
@@ -771,7 +791,12 @@ impl Compiled {
 
     /// Writes the keys of the arguments it names.
     pub(crate) fn encode_arguments(&self, out: &mut Writer) {
-        out.list(&self.arguments, |out, key| out.str(key));
+        let keys: String = self
+            .arguments
+            .iter()
+            .flat_map(|key| [&**key, " "])
+            .collect();
+        out.str(&keys);
     }
 
     /// The rest of its bytes: its direction, declared calls, variables read and body.
@@ -785,7 +810,7 @@ impl Compiled {
     ///
     /// The [`Undecoded`] rule the bytes of its argument keys break.
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
-        let arguments = input.list(Reader::boxed)?;
+        let arguments: Vec<Box<str>> = spaced(input.str()?)?.into_iter().map(Box::from).collect();
         let rest = input.raw(input.remaining())?;
         Ok(Self {
             arguments: arguments.into(),

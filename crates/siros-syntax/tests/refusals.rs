@@ -204,9 +204,13 @@ fn pattern(leaves: &[Vec<u8>]) -> Vec<u8> {
     bytes(|out| out.bytes(&list(leaves)))
 }
 
-/// A list of the table numbers `tables`, as a byte string.
+/// The table numbers `tables`, each a little-endian `u16`, as a byte string.
 fn tables(tables: &[u16]) -> Vec<u8> {
-    bytes(|out| out.bytes(&bytes(|out| out.list(tables, |out, table| out.u16(*table)))))
+    let numbers: Vec<u8> = tables
+        .iter()
+        .flat_map(|table| table.to_le_bytes())
+        .collect();
+    bytes(|out| out.bytes(&numbers))
 }
 
 /// Names, each followed by a space, as a text.
@@ -287,8 +291,20 @@ fn each_shape_refuses_its_encoding() {
         .into_iter()
         .chain(std::iter::repeat_n(negate(), 64))
         .collect();
-    let schemas: [Row<(&str, Vec<u8>)>; 20] = [
+    let schemas: [Row<(&str, Vec<u8>)>; 22] = [
         ("honest", schema(&|_| {}), None, None),
+        (
+            "field names whose last lacks its space",
+            schema(&|e| e.fields = bytes(|out| out.str("n m"))),
+            Some(Value),
+            None,
+        ),
+        (
+            "table numbers of an odd count of bytes",
+            schema(&|e| e.tables = bytes(|out| out.bytes(&[0]))),
+            Some(Value),
+            None,
+        ),
         (
             "a name that is no name",
             schema(&|e| e.name = "1a"),
