@@ -18,8 +18,10 @@ pub fn read(kind: &str, text: &str) -> Option<Value> {
     let schemas = SCHEMAS.get_or_init(iso);
     schemas
         .schema(kind)
+        .expect("the ISO schemas decode")
         .expect("an ISO schema")
-        .value(text)
+        .try_value(text)
+        .expect("the ISO schemas decode")
         .ok()
 }
 

@@ -92,9 +92,10 @@ impl Builder {
         self
     }
 
-    /// The builder with `schemas`: the kinds of values the crates of the wallet define, which
-    /// the modules' `[tables]`, `[schemas.<name>]` and `[formats.<name>]` sections add to and
-    /// write.
+    /// The builder with `schemas` (feature `write`): the kinds of values the crates of the
+    /// wallet define, which the modules' `[tables]`, `[schemas.<name>]` and `[formats.<name>]`
+    /// sections add to and write.
+    #[cfg(feature = "write")]
     #[must_use]
     pub fn schemas(mut self, schemas: siros_syntax::Schemas) -> Self {
         self.formatters.schemas = Kinds::Loaded(schemas);

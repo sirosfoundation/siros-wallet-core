@@ -1,79 +1,38 @@
 //! The kinds of values a context formats: the schemas its builder and modules define, or those
-//! of the base catalog it opened, each decoded where it is asked for, and the tables they read.
+//! of the base catalog it opened, each read where its bytes lie, with the tables it reads.
 
 use std::borrow::Cow;
 
 use siros_syntax::code::Undecoded;
-use siros_syntax::{Index, Lookups, Malformed, Schema, Tables, Value};
+use siros_syntax::{Malformed, Schema, Tables, Value};
 
-use crate::catalog::{CatalogError, Part, SchemaTable, Store};
+use crate::catalog::{CatalogError, Part, SchemaTable};
 
-/// The tables an expression reads: tables in memory, or those of the base catalog a context
-/// opened. Every expression a context or a formatter evaluates reads its tables through it, so
-/// one copy of the evaluator serves them all; a read of tables in memory never fails.
-#[derive(Debug, Clone, Copy)]
-pub struct Source<'c>(Origin<'c>);
-
-#[derive(Debug, Clone, Copy)]
-enum Origin<'c> {
-    Memory(&'c Tables),
-    Catalog(&'c Store<'c>),
-}
-
-impl<'c> Source<'c> {
-    /// The tables of `tables`.
-    #[must_use]
-    pub const fn memory(tables: &'c Tables) -> Self {
-        Self(Origin::Memory(tables))
-    }
-
-    /// The tables of the catalog `store` reads.
-    pub(crate) const fn catalog(store: &'c Store<'c>) -> Self {
-        Self(Origin::Catalog(store))
+/// The [`CatalogError`] of a schema's bytes that break `rule`.
+pub(crate) const fn undecoded(rule: Undecoded) -> CatalogError {
+    CatalogError::Undecoded {
+        part: Part::Schema,
+        rule,
     }
 }
 
-impl Lookups for Source<'_> {
-    type Error = CatalogError;
-
-    fn index(&self, table: u16) -> Option<&Index> {
-        match self.0 {
-            Origin::Memory(tables) => tables.index(table),
-            Origin::Catalog(store) => store.index(table),
-        }
-    }
-
-    fn text(&self, table: u16, entry: usize) -> Result<Option<Cow<'_, str>>, CatalogError> {
-        match self.0 {
-            Origin::Memory(tables) => match tables.text(table, entry) {
-                Ok(text) => Ok(text),
-                Err(never) => match never {},
-            },
-            Origin::Catalog(store) => store.text(table, entry),
-        }
-    }
-
-    fn texts(&self, table: u16) -> Result<Option<Cow<'_, str>>, CatalogError> {
-        match self.0 {
-            Origin::Memory(tables) => match tables.texts(table) {
-                Ok(texts) => Ok(texts),
-                Err(never) => match never {},
-            },
-            Origin::Catalog(store) => store.texts(table),
-        }
-    }
-}
-
-/// A context's schemas: loaded, or the table of the catalog it opened.
+/// A context's schemas: loaded (feature `write`), or the table of the catalog it opened.
 #[derive(Debug, Clone)]
 pub(crate) enum Kinds<'a> {
+    #[cfg(feature = "write")]
     Loaded(siros_syntax::Schemas),
     Compiled(SchemaTable<'a>),
+    /// No schema: a context no catalog opened, without the `write` feature.
+    #[cfg(not(feature = "write"))]
+    None,
 }
 
 impl Default for Kinds<'_> {
     fn default() -> Self {
-        Self::Loaded(siros_syntax::Schemas::default())
+        #[cfg(feature = "write")]
+        return Self::Loaded(siros_syntax::Schemas::default());
+        #[cfg(not(feature = "write"))]
+        return Self::None;
     }
 }
 
@@ -98,25 +57,21 @@ impl<'a> Kinds<'a> {
 
     /// The handle a reader of values takes.
     pub(crate) const fn handle(&self) -> Schemas<'_> {
-        match self {
-            Self::Loaded(schemas) => Schemas(Held::Loaded(schemas)),
-            Self::Compiled(table) => Schemas(Held::Compiled(table)),
-        }
+        Schemas(match self {
+            #[cfg(feature = "write")]
+            Self::Loaded(schemas) => Held::Loaded(schemas),
+            Self::Compiled(table) => Held::Compiled(table),
+            #[cfg(not(feature = "write"))]
+            Self::None => Held::None,
+        })
     }
 
-    /// The tables the schemas and the formats read.
-    pub(crate) const fn source(&self) -> Source<'_> {
-        self.handle().source()
-    }
-
-    /// The schema numbered `number`, its tables read from [`Kinds::source`]; `None` past the
-    /// schemas.
+    /// The schema numbered `number`, with the tables it reads; `None` past the schemas.
     ///
     /// # Errors
     ///
-    /// The [`CatalogError`] of a catalog's schema that breaks a rule of its format, or of a
-    /// read that fails.
-    pub(crate) fn at(&self, number: usize) -> Result<Option<Schema<'_, Source<'_>>>, CatalogError> {
+    /// As [`Schemas::at`].
+    pub(crate) fn at(&self, number: usize) -> Result<Option<Kind<'_>>, CatalogError> {
         self.handle().at(number)
     }
 
@@ -128,8 +83,11 @@ impl<'a> Kinds<'a> {
     /// The count of schemas.
     pub(crate) fn count(&self) -> usize {
         match self {
+            #[cfg(feature = "write")]
             Self::Loaded(schemas) => schemas.len(),
             Self::Compiled(table) => table.count(),
+            #[cfg(not(feature = "write"))]
+            Self::None => 0,
         }
     }
 
@@ -137,8 +95,11 @@ impl<'a> Kinds<'a> {
     /// `None` for loaded schemas, whose defaults the formats hold.
     pub(crate) fn default_of(&self, number: usize) -> Option<usize> {
         match self {
-            Self::Loaded(_) => None,
             Self::Compiled(table) => table.default_of(number),
+            #[cfg(feature = "write")]
+            Self::Loaded(_) => None,
+            #[cfg(not(feature = "write"))]
+            Self::None => None,
         }
     }
 }
@@ -146,23 +107,27 @@ impl<'a> Kinds<'a> {
 /// The schemas a reader of values takes them from: a set in memory, or a catalog's table.
 #[derive(Debug, Clone, Copy)]
 enum Held<'c> {
+    #[cfg(feature = "write")]
     Loaded(&'c siros_syntax::Schemas),
     Compiled(&'c SchemaTable<'c>),
+    #[cfg(not(feature = "write"))]
+    None,
 }
 
 /// The kinds of values a context formats, by name: what [`Context::schemas`](crate::Context::schemas)
-/// gives, or a set in memory ([`Schemas::from`]). A catalog's schema decodes each time it is
-/// asked for, and reads its tables where the catalog lies.
+/// gives, or a set in memory (`Schemas::from`, feature `write`). A catalog's schema is read
+/// each time it is asked for, with the tables it reads.
 #[derive(Debug, Clone, Copy)]
 pub struct Schemas<'c>(Held<'c>);
 
+#[cfg(feature = "write")]
 impl<'c> From<&'c siros_syntax::Schemas> for Schemas<'c> {
     fn from(schemas: &'c siros_syntax::Schemas) -> Self {
         Self(Held::Loaded(schemas))
     }
 }
 
-/// A schema of a context's [`Schemas`], by its number: [`Named::kind`] decodes it.
+/// A schema of a context's [`Schemas`], by its number: [`Named::kind`] reads it.
 #[derive(Debug, Clone, Copy)]
 pub struct Named<'c> {
     schemas: Schemas<'c>,
@@ -170,33 +135,60 @@ pub struct Named<'c> {
 }
 
 impl<'c> Named<'c> {
-    /// The schema, decoded.
+    /// The schema, with the tables it reads.
     ///
     /// # Errors
     ///
-    /// The [`CatalogError`] of a catalog's schema that breaks a rule of its format, or of a
-    /// read that fails.
+    /// The [`CatalogError`] of a read of a catalog's schema or tables that fails.
     pub fn kind(self) -> Result<Kind<'c>, CatalogError> {
-        let schema = self
-            .schemas
+        self.schemas
             .at(self.number)?
-            .ok_or(CatalogError::Undecoded {
-                part: Part::Schema,
-                rule: Undecoded::Number,
-            })?;
-        Ok(Kind(schema))
+            .ok_or(undecoded(Undecoded::Number))
     }
 }
 
-/// A schema of a context's [`Schemas`], which reads its tables where they lie.
+/// A schema of a context's [`Schemas`]: its name, its bytes and the tables it reads, which a
+/// read walks where they lie.
 #[derive(Debug, Clone)]
-pub struct Kind<'c>(Schema<'c, Source<'c>>);
+pub struct Kind<'c> {
+    name: Cow<'c, str>,
+    bytes: Cow<'c, [u8]>,
+    tables: Cow<'c, Tables>,
+}
 
-impl Kind<'_> {
+impl<'c> Kind<'c> {
+    /// The schema `name` of `bytes`, over `tables`.
+    pub(crate) const fn new(name: Cow<'c, str>, bytes: Cow<'c, [u8]>, tables: Cow<'c, Tables>) -> Self {
+        Self {
+            name,
+            bytes,
+            tables,
+        }
+    }
+
+    /// It, borrowed.
+    #[must_use]
+    pub(crate) fn borrowed(&self) -> Kind<'_> {
+        Kind::new(
+            Cow::Borrowed(&self.name),
+            Cow::Borrowed(&self.bytes),
+            Cow::Borrowed(&self.tables),
+        )
+    }
+
+    /// The schema, read where its bytes lie.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Undecoded`] for bytes that break a rule of their encoding.
+    pub(crate) fn schema(&self) -> Result<Schema<'_>, CatalogError> {
+        Schema::new(&self.name, &self.bytes, &self.tables).map_err(undecoded)
+    }
+
     /// Its name.
     #[must_use]
     pub fn name(&self) -> &str {
-        self.0.name()
+        &self.name
     }
 
     /// `text` as a value of the schema, or the [`Malformed`] at the first byte that leaves the
@@ -204,9 +196,9 @@ impl Kind<'_> {
     ///
     /// # Errors
     ///
-    /// The [`CatalogError`] of a read of a table that fails.
+    /// [`CatalogError::Undecoded`] for a schema or a table that breaks a rule of its encoding.
     pub fn value(&self, text: &str) -> Result<Result<Value, Malformed>, CatalogError> {
-        self.0.try_value(text)
+        self.schema()?.try_value(text).map_err(undecoded)
     }
 
     /// The text of the field `field` of `text` read as a value of the schema: `None` for a
@@ -215,18 +207,18 @@ impl Kind<'_> {
     ///
     /// # Errors
     ///
-    /// The [`CatalogError`] of a read of a table that fails.
+    /// As [`Kind::value`].
     pub fn field(
         &self,
         text: &str,
         field: &str,
     ) -> Result<Result<Option<String>, Malformed>, CatalogError> {
-        let fields = match self.0.try_read(text)? {
+        let schema = self.schema()?;
+        let fields = match schema.try_read(text).map_err(undecoded)? {
             Ok(fields) => fields,
             Err(malformed) => return Ok(Err(malformed)),
         };
-        Ok(Ok(self
-            .0
+        Ok(Ok(schema
             .slot(field)
             .and_then(|slot| fields.get(slot))
             .map(|value| value.to_string())))
@@ -234,34 +226,67 @@ impl Kind<'_> {
 }
 
 impl<'c> Schemas<'c> {
-    /// The tables the schemas read.
-    pub(crate) const fn source(self) -> Source<'c> {
-        match self.0 {
-            Held::Loaded(schemas) => Source::memory(schemas.tables()),
-            Held::Compiled(table) => Source::catalog(table.store()),
-        }
-    }
-
-    /// The schema numbered `number`; `None` past the schemas.
+    /// The schema numbered `number`, with the tables it reads; `None` past the schemas.
     ///
     /// # Errors
     ///
-    /// The [`CatalogError`] of a catalog's schema that breaks a rule of its format, or of a
-    /// read that fails.
-    pub(crate) fn at(self, number: usize) -> Result<Option<Schema<'c, Source<'c>>>, CatalogError> {
+    /// The [`CatalogError`] of a read of a catalog's schema or tables that fails.
+    pub(crate) fn at(self, number: usize) -> Result<Option<Kind<'c>>, CatalogError> {
         match self.0 {
-            Held::Loaded(schemas) => {
-                Ok(schemas.at(number).map(|schema| schema.over(self.source())))
-            }
+            #[cfg(feature = "write")]
+            Held::Loaded(schemas) => Ok(schemas.bytes(number).map(|(name, bytes)| {
+                Kind::new(
+                    Cow::Borrowed(name),
+                    Cow::Borrowed(bytes),
+                    Cow::Borrowed(schemas.tables()),
+                )
+            })),
             Held::Compiled(table) => table.schema(number),
+            #[cfg(not(feature = "write"))]
+            Held::None => Ok(None),
+        }
+    }
+
+    /// The tables of the numbers `read` gives: those of the set in memory, or those a catalog
+    /// holds under them.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Undecoded`] for numbers `read` refuses, and the [`CatalogError`] of a
+    /// read of a catalog's tables that fails.
+    pub(crate) fn tables(
+        self,
+        read: impl FnOnce() -> Result<Vec<u16>, Undecoded>,
+    ) -> Result<Cow<'c, Tables>, CatalogError> {
+        match self.0 {
+            #[cfg(feature = "write")]
+            Held::Loaded(schemas) => {
+                let _: Vec<u16> = read().map_err(undecoded)?;
+                Ok(Cow::Borrowed(schemas.tables()))
+            }
+            Held::Compiled(table) => {
+                let read = read().map_err(undecoded)?;
+                table.store().tables(&read).map(Cow::Owned)
+            }
+            #[cfg(not(feature = "write"))]
+            Held::None => {
+                let read = read().map_err(undecoded)?;
+                match read.is_empty() {
+                    true => Ok(Cow::Owned(Tables::new())),
+                    false => Err(undecoded(Undecoded::Number)),
+                }
+            }
         }
     }
 
     /// The number of the schema `name`.
     pub(crate) fn number(self, name: &str) -> Option<usize> {
         match self.0 {
+            #[cfg(feature = "write")]
             Held::Loaded(schemas) => schemas.number(name),
             Held::Compiled(table) => table.number(name),
+            #[cfg(not(feature = "write"))]
+            Held::None => None,
         }
     }
 
@@ -269,13 +294,12 @@ impl<'c> Schemas<'c> {
     ///
     /// # Errors
     ///
-    /// The [`CatalogError`] of a catalog's schema that breaks a rule of its format, or of a
-    /// read that fails.
+    /// The [`CatalogError`] of a read of a catalog's schema or tables that fails.
     pub fn schema(&self, name: &str) -> Result<Option<Kind<'c>>, CatalogError> {
         self.named(name).map(Named::kind).transpose()
     }
 
-    /// The schema `name`, undecoded; `None` for a name no schema has.
+    /// The schema `name`, unread; `None` for a name no schema has.
     #[must_use]
     pub fn named(&self, name: &str) -> Option<Named<'c>> {
         self.number(name).map(|number| Named {

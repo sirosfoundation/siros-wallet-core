@@ -215,7 +215,7 @@ pub use formatter::{
 };
 pub use locale::{InvalidTag, LocaleTag};
 pub use message::Message;
-pub use schemas::{Kind, Named, Schemas, Source};
+pub use schemas::{Kind, Named, Schemas};
 pub use siros_explain::{Arg, scope};
 #[cfg(feature = "derive")]
 pub use siros_i18n_derive::Message;

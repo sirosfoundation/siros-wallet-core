@@ -202,8 +202,14 @@ fn integer(text: &str) -> String {
 /// integer; a name the value lacks as `-`.
 fn fields(schemas: &Schemas, parsed: &Parsed, names: &[&str]) -> (String, Vec<String>) {
     let value = value(parsed).expect("a typed value");
-    let schema = schemas.schema(value.schema()).expect("its schema");
-    let read = schema.read(value.text()).expect("its schema reads it");
+    let schema = schemas
+        .schema(value.schema())
+        .expect("the schemas decode")
+        .expect("its schema");
+    let read = schema
+        .try_read(value.text())
+        .expect("the schemas decode")
+        .expect("its schema reads it");
     let names = names
         .iter()
         .map(|name| {

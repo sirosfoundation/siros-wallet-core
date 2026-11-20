@@ -1,6 +1,6 @@
 //! What decoding a catalog's compiled message or format reads beside its bytes: the context's
 //! formatters, whose functions a call names, the count of formats a call may name, and the
-//! schemas and tables a format may name.
+//! schemas a format may name.
 
 #[cfg(feature = "write")]
 use siros_syntax::code::Writer;
@@ -8,17 +8,14 @@ use siros_syntax::code::{Reader, Undecoded};
 
 use crate::format::{Coded, Function};
 use crate::formatter::Direction;
-use crate::schemas::Source;
 
 /// What a decoded call may name: the context's formatters, and the formats numbered below
-/// `formats`; and what a decoded format may name: the schemas numbered below `schemas`, and
-/// the tables of `tables`.
+/// `formats`; and what a decoded format may name: the schemas numbered below `schemas`.
 #[derive(Clone, Copy)]
 pub(crate) struct Decoding<'d> {
     pub(crate) coded: &'d [Coded],
     pub(crate) formats: usize,
     pub(crate) schemas: usize,
-    pub(crate) tables: Source<'d>,
 }
 
 impl Decoding<'_> {

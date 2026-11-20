@@ -239,8 +239,10 @@ impl Test<'_> {
                 Json::Number(number) => Box::new(
                     schemas
                         .schema("decimal")
+                        .expect("the ISO schemas decode")
                         .expect("the ISO decimal")
-                        .value(&number.to_string())
+                        .try_value(&number.to_string())
+                        .expect("the ISO schemas decode")
                         .expect("a decimal"),
                 ),
                 Json::Bool(flag) => Box::new(*flag),

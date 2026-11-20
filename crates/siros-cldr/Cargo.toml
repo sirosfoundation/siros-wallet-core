@@ -11,7 +11,8 @@ publish = false
 
 [dependencies]
 siros-explain = { workspace = true }
-siros-syntax = { workspace = true }
+# The ISO schemas, loaded from their source.
+siros-syntax = { workspace = true, features = ["write"] }
 serde_json = { workspace = true }
 rustc-hash = { workspace = true }
 # The General Category that decides whether a currency symbol stands against its number.

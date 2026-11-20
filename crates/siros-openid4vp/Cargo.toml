@@ -67,6 +67,8 @@ fluent-uri = { workspace = true }
 icu_properties = { workspace = true }
 
 [dev-dependencies]
+# The tests load the ISO schemas from their source.
+siros-syntax = { workspace = true, features = ["write"] }
 siros-testkit = { workspace = true }
 # An independent JWE implementation, which decrypts what the core seals (KA6).
 jose-rs = { version = "0.10", default-features = false }

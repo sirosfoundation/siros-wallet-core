@@ -163,16 +163,14 @@ impl<'f> Configuration<'f> {
         let held = formatters.schemas.held().ok_or(CompileError::Opened)?;
         let mut schemas = Vec::with_capacity(held.len());
         for number in 0..held.len() {
-            let schema = held.at(number).ok_or(CompileError::Opened)?;
-            let mut bytes = Writer::new();
-            schema.encode(&mut bytes);
+            let (name, bytes) = held.bytes(number).ok_or(CompileError::Opened)?;
             let default = match defaults.iter().find(|(of, _)| *of == number) {
                 Some((_, format)) => u32::try_from(*format).map_err(|_| CompileError::Size)?,
                 None => NO_DEFAULT,
             };
             schemas.push(Kind {
-                name: schema.name().into(),
-                bytes: bytes.into_bytes(),
+                name: name.into(),
+                bytes: bytes.to_vec(),
                 default,
             });
         }

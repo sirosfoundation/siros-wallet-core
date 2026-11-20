@@ -9,14 +9,14 @@ use std::io;
 
 use siros_explain::Explain;
 use siros_syntax::code::{Reader, Undecoded};
-use siros_syntax::{Index as TableIndex, Lookups, Schema};
+use siros_syntax::{Index as TableIndex, Schema, Tables};
 
 use crate::code::Decoding;
 use crate::compile::{self, Compiled};
 use crate::format::Formatters;
 use crate::formats::Format;
 use crate::formatter::Formatter;
-use crate::schemas::Source;
+use crate::schemas::{self, Kind};
 use crate::text::Text;
 
 /// The bytes a catalog starts with.
@@ -1123,11 +1123,11 @@ impl<'a> SchemaTable<'a> {
 
     /// Checks what the schemas' reader trusts (feature `write`): names that name each schema
     /// once, each default among the `formats` formats, each schema of the shape a source gives
-    /// it, and the tables.
+    /// it over the tables it reads, and the tables.
     ///
     /// # Errors
     ///
-    /// As [`Names::check`], [`SchemaTable::schema`] and [`Store::check`],
+    /// As [`Names::check`], [`SchemaTable::bytes`] and [`Store::check`],
     /// [`CatalogError::Number`] for a default past the formats, and
     /// [`CatalogError::Undecoded`] for a schema of another shape.
     #[cfg(feature = "write")]
@@ -1141,14 +1141,12 @@ impl<'a> SchemaTable<'a> {
                     number: default as usize,
                 });
             }
-            let schema = self.schema(number)?.ok_or(CatalogError::Number {
+            let (name, bytes) = self.bytes(number)?.ok_or(CatalogError::Number {
                 table: Table::Schemas,
                 number,
             })?;
-            schema.check().map_err(|rule| CatalogError::Undecoded {
-                part: Part::Schema,
-                rule,
-            })?;
+            let tables = self.store.tables(&Schema::tables(&bytes).map_err(schemas::undecoded)?)?;
+            Schema::check(name, &bytes, &tables).map_err(schemas::undecoded)?;
         }
         Ok(())
     }
@@ -1186,95 +1184,106 @@ impl<'a> SchemaTable<'a> {
         &self.store
     }
 
-    /// The schema numbered `number`, decoded, its tables read where the catalog lies; `None`
-    /// past the schemas.
+    /// The name and the bytes of the schema numbered `number`; `None` past the schemas.
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Undecoded`] for a schema that breaks a rule of its encoding, and the
-    /// window's failure.
-    pub(crate) fn schema(
-        &self,
-        number: usize,
-    ) -> Result<Option<Schema<'static, Source<'_>>>, CatalogError> {
+    /// The window's failure.
+    fn bytes(&self, number: usize) -> Result<Option<(&str, Vec<u8>)>, CatalogError> {
         let (Some(&[offset, length, _]), Some(name)) =
             (self.schemas.get(number), self.names.name(number))
         else {
             return Ok(None);
         };
-        let bytes = self.window.bytes(offset, length)?;
-        let tables = Source::catalog(&self.store);
-        decoded(&bytes, Part::Schema, |input| {
-            Schema::decode(input, name, tables)
-        })
-        .map(Some)
+        Ok(Some((name, self.window.bytes(offset, length)?)))
     }
-}
 
-/// The tables of a base catalog: each one's number and index, read when it opens, and where its
-/// texts lie, read where a lookup asks for one. A table's record is its number, its index's
-/// offset and length, and its texts' offset; the index gives the texts' length. Its writer
-/// checks that the records ascend strictly by number.
-#[derive(Debug, Clone)]
-pub(crate) struct Store<'a> {
-    window: Window<'a>,
-    tables: Box<[Held]>,
-}
-
-/// A table of a base catalog: its number, its index, and the offset of its texts.
-#[derive(Debug, Clone)]
-struct Held {
-    number: u16,
-    index: TableIndex,
-    texts: u32,
-}
-
-impl<'a> Store<'a> {
-    /// The tables of the catalog `window` holds under `header`: their indexes, read at once.
+    /// The schema numbered `number`, with the tables it reads; `None` past the schemas.
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Number`] for a number past a `u16`, [`CatalogError::Span`] for an index
-    /// past the catalog, [`CatalogError::Undecoded`] for an index that breaks a rule of its
-    /// encoding, and the window's failure.
+    /// [`CatalogError::Undecoded`] for a schema whose tables break a rule of their encoding,
+    /// and as [`SchemaTable::bytes`] and [`Store::tables`].
+    pub(crate) fn schema(&self, number: usize) -> Result<Option<Kind<'_>>, CatalogError> {
+        let Some((name, bytes)) = self.bytes(number)? else {
+            return Ok(None);
+        };
+        let tables = self.store.tables(&Schema::tables(&bytes).map_err(schemas::undecoded)?)?;
+        Ok(Some(Kind::new(
+            Cow::Borrowed(name),
+            Cow::Owned(bytes),
+            Cow::Owned(tables),
+        )))
+    }
+}
+
+/// The tables of a base catalog: each one's record, read when it opens, and its index and
+/// texts, read where a part that names the table is read. A table's record is its number, its
+/// index's offset and length, and its texts' offset; the index gives the texts' length. Its
+/// writer checks that the records ascend strictly by number.
+#[derive(Debug, Clone)]
+pub(crate) struct Store<'a> {
+    window: Window<'a>,
+    records: Rows<4>,
+}
+
+impl<'a> Store<'a> {
+    /// The tables of the catalog `window` holds under `header`: their records, read at once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Records::all`].
     fn new(window: Window<'a>, header: &Header) -> Result<Self, CatalogError> {
-        let records = header.tables.all(&window)?;
-        let mut tables = Vec::with_capacity(records.len());
-        for &[number, offset, length, texts] in &records {
-            let number = u16::try_from(number).map_err(|_| CatalogError::Number {
-                table: Table::Tables,
-                number: number as usize,
-            })?;
-            let index = TableIndex::decode(window.bytes(offset, length)?).map_err(|rule| {
-                CatalogError::Undecoded {
-                    part: Part::Table,
-                    rule,
-                }
-            })?;
-            tables.push(Held {
-                number,
-                index,
-                texts,
-            });
-        }
         Ok(Self {
+            records: header.tables.all(&window)?,
             window,
-            tables: tables.into_boxed_slice(),
         })
     }
 
-    /// Checks what the tables' reader trusts (feature `write`): numbers that ascend strictly,
-    /// each index's keys and ends, and texts within the catalog.
+    /// The tables numbered `numbers`, which ascend strictly, each its index and its texts.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Undecoded`] for a number of no table, numbers that do not ascend, an
+    /// index that breaks a rule of its encoding and texts that are no UTF-8 or of another
+    /// length than the index gives; [`CatalogError::Span`] for an index or texts past the
+    /// catalog; and the window's failure.
+    pub(crate) fn tables(&self, numbers: &[u16]) -> Result<Tables, CatalogError> {
+        let refused = |rule| CatalogError::Undecoded {
+            part: Part::Table,
+            rule,
+        };
+        let mut tables = Tables::new();
+        for &number in numbers {
+            let found = self
+                .records
+                .binary_search_by_key(&u32::from(number), |&[held, ..]| held)
+                .map_err(|_| refused(Undecoded::Number))?;
+            let &[_, offset, length, texts] =
+                self.records.get(found).ok_or(refused(Undecoded::Number))?;
+            let index = TableIndex::decode(self.window.bytes(offset, length)?).map_err(refused)?;
+            let texts = String::from_utf8(self.window.bytes(texts, index.texts())?)
+                .map_err(|_| refused(Undecoded::Text))?;
+            tables
+                .hold(number, index, texts.into_boxed_str())
+                .map_err(refused)?;
+        }
+        Ok(tables)
+    }
+
+    /// Checks what the tables' reader trusts (feature `write`): numbers that ascend strictly
+    /// within a `u16`, each index's keys and ends, and texts within the catalog, each entry's
+    /// text a whole line.
     ///
     /// # Errors
     ///
     /// [`CatalogError::Order`] for numbers that do not ascend strictly,
-    /// [`CatalogError::Undecoded`] for an index whose keys or ends break a rule, and
-    /// [`CatalogError::Span`] for texts past the catalog.
+    /// [`CatalogError::Number`] for a number past a `u16`, and as [`Store::tables`] and
+    /// [`Tables::check`].
     #[cfg(feature = "write")]
     fn check(&self) -> Result<(), CatalogError> {
-        let ascending = self.tables.windows(2).all(|pair| match pair {
-            [a, b] => a.number < b.number,
+        let ascending = self.records.windows(2).all(|pair| match pair {
+            [[a, ..], [b, ..]] => a < b,
             _ => false,
         });
         if !ascending {
@@ -1282,74 +1291,18 @@ impl<'a> Store<'a> {
                 table: Table::Tables,
             });
         }
-        for held in &self.tables {
-            held.index.check().map_err(|rule| CatalogError::Undecoded {
+        let mut numbers = Vec::with_capacity(self.records.len());
+        for &[number, ..] in &self.records {
+            numbers.push(u16::try_from(number).map_err(|_| CatalogError::Number {
+                table: Table::Tables,
+                number: number as usize,
+            })?);
+        }
+        self.tables(&numbers)?
+            .check()
+            .map_err(|rule| CatalogError::Undecoded {
                 part: Part::Table,
                 rule,
-            })?;
-            self.window.within(held.texts, held.index.texts())?;
-        }
-        Ok(())
-    }
-
-    /// The table numbered `table`.
-    fn table(&self, table: u16) -> Option<&Held> {
-        self.tables
-            .binary_search_by_key(&table, |held| held.number)
-            .ok()
-            .and_then(|at| self.tables.get(at))
-    }
-
-    /// The text of `length` bytes at `offset`.
-    ///
-    /// # Errors
-    ///
-    /// [`CatalogError::Undecoded`] for bytes that are no UTF-8 or that hold a line break, and
-    /// the window's failure.
-    // One copy for every lookup the evaluator inlines: the smaller build.
-    #[inline(never)]
-    fn read(&self, offset: u32, length: u32) -> Result<Cow<'_, str>, CatalogError> {
-        let refused = |rule| CatalogError::Undecoded {
-            part: Part::Table,
-            rule,
-        };
-        let text = String::from_utf8(self.window.bytes(offset, length)?)
-            .map_err(|_| refused(Undecoded::Text))?;
-        if text.contains('\n') {
-            return Err(refused(Undecoded::Value));
-        }
-        Ok(Cow::Owned(text))
-    }
-}
-
-impl Lookups for Store<'_> {
-    type Error = CatalogError;
-
-    fn index(&self, table: u16) -> Option<&TableIndex> {
-        self.table(table).map(|held| &held.index)
-    }
-
-    fn text(&self, table: u16, entry: usize) -> Result<Option<Cow<'_, str>>, CatalogError> {
-        let Some(held) = self.table(table) else {
-            return Ok(None);
-        };
-        let Some(span) = held.index.span(entry) else {
-            return Ok(None);
-        };
-        let outside = CatalogError::Span {
-            offset: held.texts,
-            length: span.end,
-            size: self.window.size,
-        };
-        let offset = held.texts.checked_add(span.start).ok_or(outside.clone())?;
-        let length = span.end.checked_sub(span.start).ok_or(outside)?;
-        self.read(offset, length).map(Some)
-    }
-
-    fn texts(&self, table: u16) -> Result<Option<Cow<'_, str>>, CatalogError> {
-        let Some(held) = self.table(table) else {
-            return Ok(None);
-        };
-        self.read(held.texts, held.index.texts()).map(Some)
+            })
     }
 }

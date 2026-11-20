@@ -30,7 +30,7 @@ rustc-hash = { workspace = true }
 hmac = { workspace = true }
 thiserror = { workspace = true }
 siros-explain = { workspace = true }
-siros-syntax = { workspace = true }
+siros-syntax = { workspace = true, features = ["write"] }
 # The test app's contexts, with the functions its wording calls, and the catalogs it writes.
 siros-i18n = { workspace = true, features = ["derive", "write"] }
 siros-i18n-formats = { workspace = true, features = ["write"] }

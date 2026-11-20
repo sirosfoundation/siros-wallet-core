@@ -11,8 +11,14 @@ publish = false
 
 [features]
 default = ["resolve", "styled"]
-# Phase 2: the https logo's revalidation, the authentication need and the Key Binding JWT's claims.
-resolve = ["siros-openid4vp/resolve", "siros-paso/resolve"]
+# Phase 2: the https logo's revalidation, the authentication need and the Key Binding JWT's claims,
+# its kinds of values loaded from the ISO schema source.
+resolve = [
+    "siros-openid4vp/resolve",
+    "siros-paso/resolve",
+    "siros-i18n/write",
+    "siros-syntax/write",
+]
 # Styled texts, siros-paso's `styled`: a `mini_markdown` label's or value's emphasis, strong and
 # underline spans. A matcher leaves it out.
 styled = ["siros-paso/styled"]

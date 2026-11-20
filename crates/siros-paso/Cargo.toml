@@ -51,7 +51,8 @@ siros-paso = { path = ".", default-features = false, features = ["test-util", "s
 siros-openid4vp = { workspace = true, features = ["resolve"] }
 siros-testkit = { workspace = true, features = ["paso"] }
 siros-i18n = { workspace = true }
-siros-syntax = { workspace = true }
+# The tests load the ISO schemas from their source.
+siros-syntax = { workspace = true, features = ["write"] }
 # The placements the tests' credentials take from their formats' plug-ins.
 siros-mdoc = { workspace = true }
 siros-sdjwt = { workspace = true }

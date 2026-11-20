@@ -1,8 +1,8 @@
 //! [`Numbers`]: MF2's number functions, configured by a module's `[number]` section.
 
 use siros_i18n::{
-    Direction, Field, Formatter, FunctionId, Operand, OptionValue, Refusal, Refused, Resolved,
-    Selection, Source,
+    CatalogError, Direction, Field, Formatter, FunctionId, Operand, OptionValue, Refusal,
+    Refused, Resolved, Selection,
 };
 #[cfg(feature = "write")]
 use siros_i18n::{FormatRule, Load, Setting};
@@ -47,8 +47,9 @@ struct Locale {
     grouping: u8,
     /// The group sizes and the separator; `None` for a locale that groups no digits.
     groups: Option<(Groups, Box<str>)>,
-    cardinal: Option<Conditions>,
-    ordinal: Option<Conditions>,
+    /// The bytes of the cardinal and ordinal rules, which [`Conditions::new`] reads.
+    cardinal: Option<Box<[u8]>>,
+    ordinal: Option<Box<[u8]>>,
 }
 
 /// `1` to `9`.
@@ -255,13 +256,23 @@ impl Numbers {
     }
 }
 
-/// The category the `rules` give the number `plain` writes, a rounded number's plain text.
+/// The [`CatalogError`] of a formatter's state whose rules break `rule`.
+const fn state(rule: Undecoded) -> CatalogError {
+    CatalogError::Undecoded {
+        part: siros_i18n::Part::Head,
+        rule,
+    }
+}
+
+/// The category the rules whose bytes are `rules` give the number `plain` writes, a rounded
+/// number's plain text.
 ///
 /// # Errors
 ///
-/// [`Refusal::Operand`] for digits no field holds, and the failure of a read of the rules'
-/// tables.
-fn category<'a>(rules: &'a Conditions, plain: &str) -> Result<&'a str, Refused> {
+/// [`Refusal::Operand`] for digits no field holds, and [`CatalogError::Undecoded`] for rules
+/// that break a rule of their encoding.
+fn category<'a>(rules: &'a [u8], plain: &str) -> Result<&'a str, Refused> {
+    let rules = Conditions::new(rules).map_err(state)?;
     let magnitude = plain.strip_prefix('-').unwrap_or(plain);
     let (integer, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
     let significant = fraction.trim_end_matches('0');
@@ -284,23 +295,33 @@ fn category<'a>(rules: &'a Conditions, plain: &str) -> Result<&'a str, Refused> 
     for operand in operands {
         fields.push(Some(operand.ok_or(Refusal::Operand)?));
     }
-    Ok(rules.first(&fields, Source::memory)?.unwrap_or("other"))
+    Ok(rules.first(&fields).map_err(state)?.unwrap_or("other"))
 }
 
-/// Whether `rules` read the operands, and each names a category other than `other`, once.
-fn categorized(rules: &Conditions) -> bool {
+/// Checks the rules whose bytes are `rules` (feature `write`): their shape
+/// ([`Conditions::check`]), read over the operands, each naming a category other than `other`,
+/// once.
+///
+/// # Errors
+///
+/// The rule of [`Conditions::check`], and [`Undecoded::Value`] for rules over other fields, a
+/// name outside the categories and a category named twice.
+#[cfg(feature = "write")]
+fn categorized(rules: &[u8]) -> Result<(), Undecoded> {
+    Conditions::check(rules)?;
+    let rules = Conditions::new(rules)?;
     if rules.known() != OPERAND_COUNT {
-        return false;
+        return Err(Undecoded::Value);
     }
     let mut seen = [false; CATEGORIES.len()];
-    for name in rules.names() {
+    for name in rules.names()? {
         let at = CATEGORIES.iter().position(|category| *category == name);
         match at.and_then(|at| seen.get_mut(at)) {
             Some(seen) if !*seen => *seen = true,
-            Some(_) | None => return false,
+            Some(_) | None => return Err(Undecoded::Value),
         }
     }
-    true
+    Ok(())
 }
 
 /// A direction's byte: `0` left to right, `1` right to left, `2` unknown.
@@ -334,8 +355,8 @@ impl Locale {
             out.byte(groups.secondary);
             out.str(separator);
         });
-        out.option(self.cardinal.as_ref(), |out, rules| rules.encode(out));
-        out.option(self.ordinal.as_ref(), |out, rules| rules.encode(out));
+        out.option(self.cardinal.as_ref(), |out, rules| out.bytes(rules));
+        out.option(self.ordinal.as_ref(), |out, rules| out.bytes(rules));
     }
 
     /// Reads the settings [`Locale::encode`] wrote.
@@ -343,8 +364,8 @@ impl Locale {
     /// # Errors
     ///
     /// [`Undecoded::Tag`] for a direction past `2`, and [`Undecoded::Value`] for numerals other
-    /// than ten, a size outside `1` to `9`, and rules that name a category twice or one outside
-    /// `zero`, `one`, `two`, `few` and `many`.
+    /// than ten and a size outside `1` to `9`; with the `write` feature, the rule of rules that
+    /// [`categorized`] refuses.
     fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
         let direction = match input.byte()? {
             0 => Direction::Ltr,
@@ -374,8 +395,10 @@ impl Locale {
         })?;
         let rules = |input: &mut Reader<'_>| {
             input.option(|input| {
-                let rules = Conditions::decode(input)?;
-                categorized(&rules).then_some(rules).ok_or(Undecoded::Value)
+                let rules = input.bytes()?;
+                #[cfg(feature = "write")]
+                categorized(rules)?;
+                Ok(Box::from(rules))
             })
         };
         Ok(Self {
@@ -463,9 +486,8 @@ impl Load for Numbers {
             let rules = NONE
                 .conditions(section, &OPERANDS, rules)
                 .map_err(|_| text(key))?;
-            categorized(&rules)
-                .then_some(Some(rules))
-                .ok_or_else(|| text(key))
+            categorized(&rules).map_err(|_| text(key))?;
+            Ok(Some(rules.into_boxed_slice()))
         };
         self.locale = Some(Locale {
             direction,
@@ -527,7 +549,7 @@ impl Formatter for Numbers {
             return Err(refused(name));
         }
         let rules =
-            |rules: &Option<Conditions>| rules.as_ref().map(drop).ok_or_else(|| refused(name));
+            |rules: &Option<Box<[u8]>>| rules.as_ref().map(drop).ok_or_else(|| refused(name));
         match (name, value) {
             // MF2 sets `select` by a literal alone (spec/functions/number.md "Number Selection").
             ("select", OptionValue::Variable(_)) => Err(refused(name)),

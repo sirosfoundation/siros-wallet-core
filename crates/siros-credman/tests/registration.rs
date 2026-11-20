@@ -649,7 +649,7 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
         (
             &table_past,
             &literal_date,
-            undecoded(Part::Format, Undecoded::Number),
+            undecoded(Part::Table, Undecoded::Number),
             "a table number the catalog lacks",
         ),
     ];
@@ -805,13 +805,13 @@ fn head_of(blob: &[u8], offset: u32) -> (u64, u64) {
 const RECORD_WORDS: [usize; 7] = [5, 4, 3, 3, 3, 3, 4];
 
 /// The word of a record of each table of the header's order where the span of bytes a catalog
-/// reads when it opens starts, the offset and the length of a key or of a table's index; `None`
-/// for a table whose records alone it reads.
-const SPANS: [Option<usize>; 7] = [Some(0), Some(0), None, Some(0), None, Some(0), Some(1)];
+/// reads when it opens starts, the offset and the length of a key; `None` for a table whose
+/// records alone it reads.
+const SPANS: [Option<usize>; 7] = [Some(0), Some(0), None, Some(0), None, Some(0), None];
 
 /// The bytes a catalog at `offset` of `blob` reads when it opens beside its header and head:
-/// each table's records, and for the tables of [`SPANS`] the span from the first key's or
-/// index's start to the last one's end.
+/// each table's records, and for the tables of [`SPANS`] the span from the first key's start to
+/// the last one's end.
 fn indexes_of(blob: &[u8], offset: u32) -> Vec<(u64, u64)> {
     let start = usize::try_from(offset).expect("a usize");
     let mut ranges = Vec::new();

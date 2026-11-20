@@ -96,13 +96,14 @@ impl Iso4217 {
 
     /// Whether ISO 4217's table lists a CLDR currency key.
     fn lists(&self, code: &str) -> Result<bool, CldrError> {
+        let iso = |cause: String| CldrError::Iso { cause };
         let schema = self
             .schemas
             .schema("currency")
-            .ok_or_else(|| CldrError::Iso {
-                cause: "no schema `currency`".to_owned(),
-            })?;
-        Ok(schema.read(code).is_ok())
+            .map_err(|rule| iso(rule.to_string()))?
+            .ok_or_else(|| iso("no schema `currency`".to_owned()))?;
+        let read = schema.try_read(code).map_err(|rule| iso(rule.to_string()))?;
+        Ok(read.is_ok())
     }
 }
 

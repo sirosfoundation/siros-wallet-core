@@ -308,8 +308,9 @@ impl<'s> Schema<'s> {
     }
 
     /// The names of its fields, by slot: those its patterns read and those it computes.
-    pub fn fields(&self) -> impl Iterator<Item = &'s str> + '_ {
-        self.fields.iter().copied()
+    #[must_use]
+    pub fn fields(&self) -> std::vec::IntoIter<&'s str> {
+        self.fields.clone().into_iter()
     }
 
     /// The count of its fields.
@@ -364,10 +365,10 @@ impl<'s> Schema<'s> {
     /// # Errors
     ///
     /// The [`Undecoded`] rule the schema's bytes break.
-    pub fn try_read<'a>(
-        &'a self,
-        text: &'a str,
-    ) -> Result<Result<Fields<'a>, Malformed>, Undecoded> {
+    pub fn try_read<'a>(&self, text: &'a str) -> Result<Result<Fields<'a>, Malformed>, Undecoded>
+    where
+        's: 'a,
+    {
         let mut fields = Fields::with_capacity(self.fields.len());
         Ok(self.try_read_into(text, &mut fields)?.map(|()| fields))
     }
@@ -379,10 +380,13 @@ impl<'s> Schema<'s> {
     ///
     /// The [`Undecoded`] rule the schema's bytes break.
     pub fn try_read_into<'a>(
-        &'a self,
+        &self,
         text: &'a str,
         fields: &mut Fields<'a>,
-    ) -> Result<Result<(), Malformed>, Undecoded> {
+    ) -> Result<Result<(), Malformed>, Undecoded>
+    where
+        's: 'a,
+    {
         let refused = |at: usize| Malformed {
             of: self.name.to_owned(),
             at,
@@ -454,7 +458,10 @@ impl<'s> Schema<'s> {
     /// Computes the lets into `fields`, then checks them: the start of the first field whose
     /// check fails. A check on a `partial` read fails when it gives 0; on a whole read, unless
     /// it gives 1.
-    fn judge<'a>(&'a self, fields: &mut Fields<'a>, partial: bool) -> Result<Option<usize>, Undecoded> {
+    fn judge<'a>(&self, fields: &mut Fields<'a>, partial: bool) -> Result<Option<usize>, Undecoded>
+    where
+        's: 'a,
+    {
         let mut lets = Reader::new(self.lets);
         for _ in 0..lets.count()? {
             let slot = lets.u16()?;
@@ -583,10 +590,13 @@ impl<'r> Rules<'r> {
     ///
     /// The [`Undecoded`] rule the rules' bytes break.
     pub fn derive<'a>(
-        &'a self,
+        &self,
         fields: &mut Fields<'a>,
         tables: &'a Tables,
-    ) -> Result<Result<(), Refused>, Undecoded> {
+    ) -> Result<Result<(), Refused>, Undecoded>
+    where
+        'r: 'a,
+    {
         self.run(fields, tables, &|_| true)
     }
 
@@ -629,7 +639,7 @@ impl<'r> Rules<'r> {
     /// The first of the checks `bytes` holds that `judged` takes and that refuses `fields`.
     fn judge<'a>(
         &self,
-        bytes: &'a [u8],
+        bytes: &'r [u8],
         fields: &Fields<'a>,
         tables: &'a Tables,
         judged: &dyn Fn(&[usize]) -> bool,
@@ -654,11 +664,14 @@ impl<'r> Rules<'r> {
 
     /// Computes the rules into `fields`, judging the checks `judged` takes.
     fn run<'a>(
-        &'a self,
+        &self,
         fields: &mut Fields<'a>,
         tables: &'a Tables,
         judged: &dyn Fn(&[usize]) -> bool,
-    ) -> Result<Result<(), Refused>, Undecoded> {
+    ) -> Result<Result<(), Refused>, Undecoded>
+    where
+        'r: 'a,
+    {
         Self::compute(self.before, false, fields, tables)?;
         if let Some([lines, lets, checks]) = self.replacing {
             Self::compute(lines, true, fields, tables)?;

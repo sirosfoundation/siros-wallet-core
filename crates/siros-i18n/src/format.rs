@@ -224,13 +224,12 @@ impl<'a> Formatters<'a> {
     }
 
     /// What a call decoded from a catalog may name: these formatters, and the formats numbered
-    /// below `formats`; and what a decoded format may name: the context's schemas and tables.
+    /// below `formats`; and what a decoded format may name: the context's schemas.
     pub(crate) fn decoding(&self, formats: usize) -> Decoding<'_> {
         Decoding {
             coded: &self.coded,
             formats,
             schemas: self.schemas.count(),
-            tables: self.schemas.source(),
         }
     }
 
