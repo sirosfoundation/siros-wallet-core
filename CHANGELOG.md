@@ -204,7 +204,8 @@ All notable changes to this workspace. The format follows
   their bytes in place; `Schema::check`, `RuleSet::check`, `Conditions::check` and
   `Index::check` (feature `write`) check what they trust, and refuse every shape the parser never
   gives (`Undecoded`, `Undecoded::Depth` past 64 levels). A schema, rules and conditions name their tables by
-  number, and `Tables` holds the index and texts of those a part reads. A formatter restores its
+  number, and `Tables` holds the index and texts of those a part reads. `Words` gives the
+  space-ended words of a part's names and a message's argument keys. A formatter restores its
   state from the catalog (`Formatter::restore`); its loading half is `Load`, under `write`.
   `Formatter::select` fails with `Refused`, the function's `Refusal` or the `CatalogError` of
   its state.
