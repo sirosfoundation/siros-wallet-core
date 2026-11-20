@@ -185,7 +185,7 @@ impl<'m> Typed<'m> {
     /// # Errors
     ///
     /// [`Outcome`]: the rule of Proof Metadata §3, View §3 or the rulebook the metadata breaks.
-    pub fn parse(
+    pub(crate) fn parse(
         kind: &PasoType<'m>,
         given: &'m Node<'m>,
         limits: LabelLimits,

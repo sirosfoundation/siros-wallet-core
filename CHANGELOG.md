@@ -7,28 +7,28 @@ All notable changes to this workspace. The format follows
 
 ### Added
 
-- `siros-ts12` serves TS12's `urn:eudi:sca:payment:1` and
-  `urn:eudi:sca:login_risk_transaction:1`: `Ts12Document::compose` at registration, the typed
-  payloads, T1 to T6, `Profile::reserves`, the rendering through siros-paso's engine under TS12's
-  label limits, and the Key Binding JWT's `jti`, `response_mode`, `amr` and hashes.
-- `siros-ts12` types each member and argument: `FieldPath`, `Expected`, `DateForm` and `MaxChars`
-  in `PayloadRefusal`; `TransactionType` and `QueryId` in `Ts12Rule` and `Ts12Unsupported`;
-  `Ts12Unsupported::{NoSchema, SchemaForm, ClaimsForm, NoClaimPath, ClaimPath, Level, ClaimLabels,
-  CatalogueForm, UiLabels}` per rule; `ComposeError::{UriForm, Unfetched}` per rule; `DocumentKey` in
-  `DOCUMENT`; `FetchedDocument`, `ComposedDocument`, `Category` and `TwinnedMember` in the document;
-  `Keyed<HttpsUrl, Fetch>` in `with_resources`; `AmrMethod`; `Ts12Finding { url, failure }`.
-  `TypeEntry::built_in` parses a type's metadata once, and `paso_metadata` returns an `Object`.
-  `mit_options.apr` is an exact decimal within 38 digits, `Expected::Decimal` refusing the rest.
-  `register` returns the `ProfileHandle`.
+- `siros-paso::scheme` renders another scheme's transaction data with PaSO's engine. A `Scheme`
+  holds the scheme's settings: its type prefix, its registration document's key, its
+  `LabelLimits`, the Key Binding JWT claims or mdoc elements its presentation carries, and the
+  request rules it adds to PaSO's (`Rule::{Hashes, OneEntry, OneCredential, OnePresentation,
+  Reserves}`, refused as `SchemeRule`). `Equivalent` is the scheme's profile: PaSO's entry rules,
+  the scheme's rules, each type the document lists rendered under View's rulebook with PaSO's
+  coverage, and, under `resolve`, phase 2's https images. A matcher registers
+  `Equivalent::new(Scheme { .. })` from literal settings.
+- `siros-ts12` does the wallet's part of TS12's `urn:eudi:sca:payment:1` and
+  `urn:eudi:sca:login_risk_transaction:1`. `compose` writes the registration document `ts12` of an
+  SCA attestation (TS12 §3) of a configured `AttestationType`: each served type's display
+  definitions as PaSO metadata, its `_uri` members replaced by the documents fetched.
+  `MetadataError` and `ComposeError` name the rule a definition breaks. `SCHEME` holds TS12's
+  settings for `Equivalent`; `Ts12Profile` is that `Equivalent` with phase 2's `jti`,
+  `response_mode`, `amr` (`AmrMethod`) and hashes. The matcher links no siros-ts12. PaSO's rules
+  decide each entry: a TS12 payment, whose `amount` is a JSON number, renders for no credential
+  (PaSO View §3).
 - `checked!` takes a type with a destructor; `DocumentKey::new` and `TypePrefix::new` are `const`.
 - `siros-integration` holds the WE BUILD build beside HAIP's: `x509_hash` alone,
   `DcApiProtocols::SIGNED`, siros-paso and siros-ts12, CS-02's rules, a host without `CoseEncrypt`
   or `DeviceMac`, over F11 and F12.
-- `siros-paso` opens `render::Request`, `render::Typed`, `LabelLimits` and `bound` to a second
-  profile. `Typed::parse(kind, given, limits)` parses a type's metadata with its rulebook and
-  limits, which `render::Request::typed` carries.
-  `render::Request` and `image::resolve` take the image resolver as `&dyn Fn(&str) -> Resolution`,
-  so every profile shares one render engine.
+- `siros-paso`'s `Typed` holds a type's metadata with its rulebook and `LabelLimits`.
 - `Profile::reserves`: a credential a profile reserves answers only a query its own entries name.
 - `cargo xtask layout` reads the sources' syntax trees and refuses test code under `src/`, a
   message source outside a crate's `tests/` and siros-testkit, and, in the shipped crates, an error
@@ -296,8 +296,8 @@ All notable changes to this workspace. The format follows
   the header, the directory and the priority list and opens the wording over the matcher's
   formatters, reading its head and its tables' records and keys; `Registration::context` gives
   that context for every request. The matcher links siros-i18n without `load`, `write`,
-  `schemas` and `styled`, and siros-paso and siros-ts12 without `styled`: `cargo xtask builds` forbids those
-  features in every matcher row. The matcher compiles no source and parses no schema source. The
+  `schemas` and `styled`, and siros-paso without `styled`: `cargo xtask builds` forbids those
+  features in every matcher row, and siros-ts12 in WE BUILD's. The matcher compiles no source and parses no schema source. The
   wallet registers again when its language changes.
 - `siros-credman::emit` is the matcher's entry emission: every choice of a display as Credential
   Manager draws it, each text resolved through the registration's context. It fails as a whole on
@@ -525,14 +525,13 @@ All notable changes to this workspace. The format follows
   a boolean as their statements' resolved texts. A formatted value holding a
   directional embedding, an override or an unterminated isolate leaves the
   entry not compatible (`NotCompatible::FormattedDirectional`, View §2).
-  `siros-ts12`'s `styled`, also default, turns on siros-paso's. PaSO's value
+  PaSO's value
   types are schemas (`value::SCHEMAS`:
   `paso_date`, `paso_time`, `paso_date_time`, `paso_currency`,
   `paso_currency_amount`) over siros-syntax's `ISO`, which the wallet's context
   loads; `value::Kinds::of` names them among the context's, each decoded where
   a value of its kind is read, and a context without them, or a schema that
-  fails to read, is a fault. `siros-ts12` reads a currency's minor units from
-  `paso_currency`. A `mini_markdown` value and a `template:mini_markdown` value render as labels
+  fails to read, is a fault. A `mini_markdown` value and a `template:mini_markdown` value render as labels
   do. A time of day holds seconds 00 to
   59; a date-time's second 60 is RFC 3339's leap second. A value's refusal names the rule it breaks
   (`value::Breach`).

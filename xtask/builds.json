@@ -105,8 +105,7 @@
           "siros-sdjwt/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled",
-          "siros-ts12/styled"
+          "siros-paso/styled"
         ],
         "exact": [
           {
@@ -217,8 +216,7 @@
           "siros-mdoc/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled",
-          "siros-ts12/styled"
+          "siros-paso/styled"
         ],
         "exact": [
           {
@@ -327,8 +325,7 @@
           "siros-sdjwt/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled",
-          "siros-ts12/styled"
+          "siros-paso/styled"
         ],
         "exact": [
           {
@@ -451,8 +448,7 @@
           "siros-sdjwt/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled",
-          "siros-ts12/styled"
+          "siros-paso/styled"
         ],
         "exact": [
           {
@@ -568,8 +564,7 @@
           "siros-mdoc/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled",
-          "siros-ts12/styled"
+          "siros-paso/styled"
         ],
         "exact": [
           {
@@ -613,8 +608,7 @@
         {
           "name": "siros-ts12",
           "features": [
-            "resolve",
-            "styled"
+            "resolve"
           ]
         },
         {
@@ -658,7 +652,6 @@
           "name": "siros-i18n",
           "features": [
             "derive",
-            "schemas",
             "styled"
           ]
         }
@@ -681,10 +674,6 @@
             "features": []
           },
           {
-            "name": "siros-ts12",
-            "features": []
-          },
-          {
             "name": "siros-credman",
             "features": []
           },
@@ -698,6 +687,7 @@
           }
         ],
         "forbid": [
+          "siros-ts12",
           "siros-openid4vp/resolve",
           "siros-credman/register",
           "siros-openid4vp/register",
@@ -708,8 +698,7 @@
           "siros-sdjwt/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled",
-          "siros-ts12/styled"
+          "siros-paso/styled"
         ],
         "exact": [
           {

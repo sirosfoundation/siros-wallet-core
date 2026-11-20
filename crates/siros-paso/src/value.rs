@@ -230,7 +230,7 @@ impl<'k> Kinds<'k> {
     /// # Errors
     ///
     /// The [`CatalogError`] of a schema its catalog holds malformed, or of a read that fails.
-    pub fn minor_units(self, code: &str) -> Result<Option<u8>, CatalogError> {
+    pub(crate) fn minor_units(self, code: &str) -> Result<Option<u8>, CatalogError> {
         let units = self.currency.field(code, "units")?;
         Ok(units.ok().flatten().and_then(|units| units.parse().ok()))
     }
