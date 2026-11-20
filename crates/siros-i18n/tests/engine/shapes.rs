@@ -47,7 +47,7 @@ fn each_message_shape_rule_refuses_its_fixture() {
         part: Part::Held,
         rule,
     };
-    let rows: [(&[u8], &[u8], CatalogError, &str); 9] = [
+    let rows: [(&[u8], &[u8], CatalogError, &str); 11] = [
         (
             b"\x05alpha\x05bravo",
             b"\x05alpha\x05alpha",
@@ -83,6 +83,18 @@ fn each_message_shape_rule_refuses_its_fixture() {
             b"\x02\x01i\x01z",
             message(Undecoded::Value),
             "a variable read that no call declares",
+        ),
+        (
+            b"\x02\x01i\x01j",
+            b"\x02\x01k\x01j",
+            message(Undecoded::Value),
+            "a variable an option names that the variables read lack",
+        ),
+        (
+            b"\x02\x01i\x01j",
+            b"\x02\x01j\x01i",
+            message(Undecoded::Order),
+            "a variable read before one its chain's options name",
         ),
         (
             b"\x01\x01\x03sel",

@@ -141,12 +141,11 @@ A reader refuses a registration at the first rule it breaks, checked in this ord
 [`Registration::open`] reads the header, the directory and the priority list, checks every rule
 of the directory, and opens the wording over the matcher's formatters, the wallet's builder's in
 its order (`siros_i18n::Functions`): it reads the catalog's header and head, each table's
-records, the keys of the tables searched by key and the index of each table the schemas and
-formats read, and each formatter restores its state from the head. A resolution then reads the
-bytes its records point to: a held text, or a message and the formats it calls, each with the
-schemas it reads and the text of each table entry they look up. A reader of values reads the
-schema it asks for. The matcher reads no other
-byte.
+records and the keys of the tables searched by key, and each formatter restores its state from
+the head. A resolution then reads the bytes its records point to: a held text, or a message and
+the formats it calls, each with the schemas it reads and the index and texts of each table their
+rules and schemas read. A reader of values reads the schema it asks for. Each part is read into
+one buffer and walked where its bytes lie. The matcher reads no other byte.
 
 ### Writing
 
@@ -156,6 +155,7 @@ each given statement the wallet's sources word. Every request's context then ope
 writes, and equal inputs write equal bytes. The writer keeps every check of the load, and
 refuses a wording that `siros_i18n::Context::verify` refuses (`RegisterError::Compile` with
 `CompileError::Catalog`): keys and table numbers that ascend, names tables that name each part
-once, and each part of the shape its source gives it. The wallet's `Context::check` test checks
-its wording's NFC. The reader trusts what the writer checks, and refuses whatever would take a
-read past the blob, whoever wrote it.
+once, and each part of the shape its source gives it: a message's declarations, options,
+variables read, selectors and markup, and a held text's spans among them. The wallet's
+`Context::check` test checks its wording's NFC. The reader trusts what the writer checks, and
+refuses whatever would take a read past the blob, whoever wrote it.

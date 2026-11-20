@@ -62,12 +62,12 @@
 //! the writer orders and no hash function is shared. Android's `resources.arsc`: tables indexed by
 //! number, which a compiled call names its format by, and a format and a schema its schemas and
 //! tables. ICU4X's zerovec: data read in place, so a resolution reads the parts its lookups find
-//! and decodes nothing else. A catalog reads each table's records, the keys of the tables searched
-//! by key and the index of each table its schemas and formats read when it opens, which proves
-//! their order and each number of a record against its count once; each message, held text,
-//! format and schema decodes where it is asked for, and each table entry's text is read where a
-//! lookup finds it. The writer resolves each name a format or a schema reads to a number, and
-//! writes each schema and table once.
+//! and decodes nothing else. A catalog reads its tables' records and the keys of the tables
+//! searched by key when it opens. A resolution reads each part it uses into one buffer, and walks
+//! the buffer where its bytes lie: a message's head and body, a held text, a format and its
+//! message, a schema, and the index and texts of each table a format's rules or a schema read.
+//! The writer resolves each name a format or a schema reads to a number, and writes each schema
+//! and table once.
 //!
 //! ## Layout
 //!
@@ -119,23 +119,29 @@
 //! head past the catalog; `Table` for a table whose records end past it; `Undecoded` for a head
 //! that breaks its encoding; `Locale` for a locale that is no tag; `Formatters` for another count
 //! of formatters than the opener gives; `Section` for a state from a section its formatter does
-//! not read; then, table by table, `Span` for a key or an index past the catalog, `Number` for a
-//! table number past a `u16`, and `Undecoded` for a table's index that breaks its encoding. A
-//! lookup then refuses bytes past the catalog (`Span`), a table entry's text that is no UTF-8 or
-//! holds a line break, and a part that breaks its encoding (`Undecoded`): `Undecoded::Number`
-//! for a schema, a table or a format a format, a schema or a message names past those the
-//! catalog holds, and `Undecoded::Value` for a slot past its fields. Every offset and length is
-//! checked before it is read.
+//! not read; then, table by table, `Span` for a key past the catalog. A lookup then refuses bytes
+//! past the catalog (`Span`), and a part that breaks its encoding (`Undecoded`): a tag past its
+//! kinds, a text that is no UTF-8, a list or a byte string that ends past its part,
+//! `Undecoded::Number` for a schema, a table or a format a format, a schema or a message names
+//! past those the catalog holds, `Undecoded::Value` for a slot past its fields, a variant with
+//! another count of keys than its selectors and a style past the styles, and a table's index that
+//! breaks its encoding or whose texts are no UTF-8 of the length it gives. Every offset and length
+//! is checked before it is read.
 //!
 //! The writer checks the rest, and the reader trusts it: `Context::compile` (feature `write`)
 //! refuses a catalog `Context::verify` refuses (`CompileError::Catalog`). `Order` for keys or table numbers that
 //! do not ascend strictly; `Named` for a names table that names a part twice or not at all, or
 //! by a name that is no UTF-8; `Number` for a name's number past its parts or a default past the
 //! formats; `Span` for a table's texts past the catalog; and `Undecoded` for a part of another
-//! shape than its source gives it: a table index whose keys or ends break its rules, an
-//! expression that is no tree of at most 64 levels, a schema or a format of another shape, a
-//! format that needs fewer fields than a format it applies or does not write the values of a
-//! schema whose default it is, and a message whose variables read break the compile's order.
+//! shape than its source gives it: a table index whose keys or ends break its rules, a table
+//! entry's text that holds a line break, an expression that is no tree of at most 64 levels, a
+//! schema or a format of another shape, a format that needs fewer fields than a format it applies
+//! or does not write the values of a schema whose default it is; a message that names an argument
+//! key twice, declares a variable twice, calls with an option twice, reads a variable twice, out
+//! of the compile's order or that no call declares, or selects on a variable no call declares;
+//! a held text with an empty span or two adjacent spans of one style set; and, with
+//! `Undecoded::Order`, a message whose operand names a call declared after its own or whose
+//! markup does not nest.
 //!
 //! # Features
 //!

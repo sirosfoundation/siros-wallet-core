@@ -179,32 +179,30 @@ All notable changes to this workspace. The format follows
 - siros-i18n's catalogs: `Context::compile` (feature `write`) writes a context its modules loaded
   as bytes that `Context::open` reads in place through `ReadAt`. A catalog holds the text of every
   message that names no argument and of each given message. Opening reads the head, each table's
-  records, the keys of the tables searched by key and each table's index; a resolution reads the
-  text or the compiled message
-  and the formats it calls, each with the schemas it reads and the text of each table entry it
-  looks up: sorted tables searched by bisection (gettext `.mo`), formats, schemas and tables by
-  number (`resources.arsc`), read in place (ICU4X zerovec). The writer resolves every name a
-  format or a schema reads to a number and writes each schema and table once; a decoded format or
-  schema refuses a number past its count (`Undecoded::Number`). `Context::schemas` gives a
-  `Schemas` handle that decodes the schema asked for, and `Schemas::named` a `Named` schema that
-  decodes where it reads a value. A context resolves alike from its modules and from its catalog,
-  and equal contexts compile to equal bytes. `CatalogError` names the rule a catalog breaks. The
-  writer checks, and the reader trusts: `Context::verify` (feature `write`) checks every rule of
-  the catalog format, `Context::compile` refuses a catalog it refuses (`CompileError::Catalog`),
-  and the reader refuses what would take a read past the catalog and a number past its parts;
-  siros-syntax's `Schema::check`, `Rules::check` and `Index::check` (feature `write`) check
-  what their decoders trust. A formatter
-  restores its state from the catalog (`Formatter::restore`); its loading half is `Load`, under
-  `write`. siros-syntax's tables are an `Index` read in memory and texts read through `Lookups`
-  (`Tables` in memory), and `Schema::decode` reads a schema over the lookups of its tables. Its
-  `write` encodes a schema and rules, which name
-  their tables by number (`Schema::encode`), conditions with their tables, and an index; its
-  decoders refuse every shape the parser never gives (`Undecoded`, `Undecoded::Depth` past 64
-  levels). siros-i18n's `Source` is the lookups every expression reads, tables in memory
-  (`Source::memory`) or a catalog's, so one copy of the evaluator serves the context and its
-  formatters; `Conditions::first` reads the conditions' tables through the lookups its caller
-  gives, and `Formatter::select` fails with `Refused`, the function's `Refusal` or the
-  `CatalogError` of a read of those tables.
+  records and the keys of the tables searched by key; a resolution reads the text, or the
+  compiled message and the formats it calls, each with the schemas it reads and the index and
+  texts of each table their rules and schemas read: sorted tables searched by bisection (gettext
+  `.mo`), formats, schemas and tables by number (`resources.arsc`), read in place (ICU4X zerovec).
+  Each part is read into one buffer and walked where its bytes lie: a message's declared calls,
+  variables read and variants, a held text's spans, a format's options and rules, a schema's
+  patterns, lets and checks, and each expression's nodes. The writer resolves every name a format
+  or a schema reads to a number and writes each schema and table once. `Context::schemas` gives a
+  `Schemas` handle that reads the schema asked for, and `Schemas::named` a `Named` schema that
+  reads it where it reads a value. A context resolves alike from its modules and from its
+  catalog, and equal contexts compile to equal bytes. `CatalogError` names the rule a catalog
+  breaks. The writer checks each part's shape, and the reader trusts it: `Context::verify`
+  (feature `write`) checks every rule of the catalog format, among them a message's argument keys,
+  declarations, options, variables read, selectors and markup and a held text's spans, and
+  `Context::compile` refuses a catalog it refuses (`CompileError::Catalog`); the reader refuses
+  what would take a read past the catalog, a tag past its kinds, a number past its parts and a
+  slot past its fields. siros-syntax's `Schema::new`, `Rules::new` and `Conditions::new` read
+  their bytes in place; `Schema::check`, `RuleSet::check`, `Conditions::check` and
+  `Index::check` (feature `write`) check what they trust, and refuse every shape the parser never
+  gives (`Undecoded`, `Undecoded::Depth` past 64 levels). A schema, rules and conditions name their tables by
+  number, and `Tables` holds the index and texts of those a part reads. A formatter restores its
+  state from the catalog (`Formatter::restore`); its loading half is `Load`, under `write`.
+  `Formatter::select` fails with `Refused`, the function's `Refusal` or the `CatalogError` of
+  its state.
 - `siros-openid4vp`'s `register`: `plugins::Statements`, the statements of a format's card before
   any request, which siros-sdjwt and siros-mdoc give through the claims kit's `statements` under
   their own `register`, and `matching::statements` over a wallet's credentials.
