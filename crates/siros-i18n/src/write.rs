@@ -99,8 +99,8 @@ struct Configuration<'f> {
 /// A format, encoded: its name, the fields it needs and its body.
 struct Encoded<'f> {
     name: &'f str,
-    needs: Vec<u8>,
-    body: Vec<u8>,
+    needs: &'f [u8],
+    body: &'f [u8],
 }
 
 /// A schema, encoded: its name, its bytes and the number of the format that is its default, or
@@ -147,16 +147,10 @@ impl<'f> Configuration<'f> {
         let loaded = formatters.formats().ok_or(CompileError::Opened)?;
         let formats = loaded
             .iter()
-            .map(|format| {
-                let mut needs = Writer::new();
-                format.encode_needs(&mut needs);
-                let mut body = Writer::new();
-                format.encode(&mut body);
-                Encoded {
-                    name: &format.name,
-                    needs: needs.into_bytes(),
-                    body: body.into_bytes(),
-                }
+            .map(|format| Encoded {
+                name: &format.name,
+                needs: &format.needs,
+                body: &format.body,
             })
             .collect();
         let defaults = formatters.defaults().ok_or(CompileError::Opened)?;
@@ -365,8 +359,8 @@ impl Configuration<'_> {
         let number = |at: usize| u32::try_from(at).map_err(|_| CompileError::Size);
         let mut named: Vec<(&str, u32)> = Vec::with_capacity(self.formats.len());
         for (at, format) in self.formats.iter().enumerate() {
-            let [offset, needs] = data.put(&format.needs)?;
-            let [_, body] = data.put(&format.body)?;
+            let [offset, needs] = data.put(format.needs)?;
+            let [_, body] = data.put(format.body)?;
             parts.formats.records.push([offset, needs, body]);
             named.push((format.name, number(at)?));
         }

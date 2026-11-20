@@ -593,7 +593,7 @@ impl Tables {
         });
     }
 
-    /// Reads the tables [`Tables::encode`] wrote.
+    /// Reads tables: a list of each table's number, its index and its text.
     ///
     /// # Errors
     ///

@@ -209,10 +209,10 @@ pub(crate) fn compile_format(
     compiled(message, direction, formatters, Some(frame))
 }
 
-/// The formats a format's message applies to the value it writes: what [`Format::load`]
+/// The formats a format's message applies to the value it writes: what [`Loaded::load`]
 /// reads of them (feature `write`).
 ///
-/// [`Format::load`]: crate::formats::Format
+/// [`Loaded::load`]: crate::formats::Loaded::load
 #[cfg(feature = "write")]
 pub(crate) type Applied = Vec<usize>;
 

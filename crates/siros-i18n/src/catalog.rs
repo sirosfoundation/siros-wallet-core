@@ -11,10 +11,9 @@ use siros_explain::Explain;
 use siros_syntax::code::{Reader, Undecoded};
 use siros_syntax::{Index as TableIndex, Schema, Tables};
 
-use crate::code::Decoding;
 use crate::compile::{self, Compiled};
 use crate::format::Formatters;
-use crate::formats::Format;
+use crate::formats::Body;
 use crate::formatter::Formatter;
 use crate::schemas::{self, Kind};
 use crate::text::Text;
@@ -952,7 +951,7 @@ impl<'a> Catalog<'a> {
 }
 
 /// The formats of a base catalog, read in place: their records and their names read when it
-/// opens, each format decoded where a resolution asks for it. A format's record is the offset of
+/// opens, each format's body read where a resolution asks for it. A format's record is the offset of
 /// the fields it needs, their length and the length of its body, which follows them.
 #[derive(Debug, Clone)]
 pub(crate) struct FormatTable<'a> {
@@ -980,18 +979,13 @@ impl<'a> FormatTable<'a> {
         self.formats.len()
     }
 
-    /// The format numbered `at`, its calls naming what `decoding` holds; `None` past the
-    /// formats.
+    /// The name, the fields it needs (feature `load`) and the body of the format numbered `at`;
+    /// `None` past the formats.
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Span`] for a format past the window, [`CatalogError::Undecoded`] for a
-    /// format that breaks a rule of its encoding, and the window's failure.
-    pub(crate) fn format(
-        &self,
-        at: usize,
-        decoding: &Decoding<'_>,
-    ) -> Result<Option<Format>, CatalogError> {
+    /// [`CatalogError::Span`] for a format past the window, and the window's failure.
+    pub(crate) fn format(&self, at: usize) -> Result<Option<Body<'_>>, CatalogError> {
         let (Some(&[offset, needs, body]), Some(name)) =
             (self.formats.get(at), self.names.name(at))
         else {
@@ -1002,84 +996,22 @@ impl<'a> FormatTable<'a> {
             length: needs,
             size: self.window.size,
         })?;
-        let bytes = self.window.bytes(start, body)?;
-        let format = decoded(&bytes, Part::Format, |input| {
-            Format::decode(input, name, decoding)
-        })?;
-        #[cfg(feature = "load")]
-        let format = format.needing(self.decode_needs(offset, needs)?);
-        Ok(Some(format))
+        Ok(Some(Body {
+            name: Cow::Borrowed(name),
+            #[cfg(feature = "load")]
+            needs: Cow::Owned(self.window.bytes(offset, needs)?),
+            body: Cow::Owned(self.window.bytes(start, body)?),
+        }))
     }
 
-    /// Checks what the formats' reader trusts (feature `write`): names that name each format
-    /// once, and each format, decoded with its calls naming what `decoding(at)` holds, of the
-    /// shape a load gives it, needing each field a format it applies needs.
+    /// Checks that the names name each format once (feature `write`).
     ///
     /// # Errors
     ///
-    /// As [`Names::check`] and [`FormatTable::format`], [`CatalogError::Number`] for a format
-    /// it applies past the formats, and [`CatalogError::Undecoded`] for a format of another
-    /// shape, or that needs fewer fields than a format it applies.
+    /// As [`Names::check`].
     #[cfg(feature = "write")]
-    pub(crate) fn check<'d>(
-        &self,
-        decoding: impl Fn(usize) -> Decoding<'d>,
-    ) -> Result<(), CatalogError> {
-        self.names.check(Table::Names, self.count())?;
-        let undecoded = || CatalogError::Undecoded {
-            part: Part::Format,
-            rule: Undecoded::Value,
-        };
-        for at in 0..self.count() {
-            let format = self
-                .format(at, &decoding(at))?
-                .ok_or(CatalogError::Number {
-                    table: Table::Formats,
-                    number: at,
-                })?;
-            format.check().map_err(|rule| CatalogError::Undecoded {
-                part: Part::Format,
-                rule,
-            })?;
-            for applied in format.applied() {
-                let applies = self.needs(applied)?.ok_or(CatalogError::Number {
-                    table: Table::Formats,
-                    number: applied,
-                })?;
-                if !applies
-                    .iter()
-                    .all(|need| format.needs().any(|held| held == &**need))
-                {
-                    return Err(undecoded());
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The fields the format numbered `at` needs; `None` past the formats.
-    ///
-    /// # Errors
-    ///
-    /// As [`FormatTable::format`].
-    #[cfg(feature = "write")]
-    pub(crate) fn needs(&self, at: usize) -> Result<Option<Vec<Box<str>>>, CatalogError> {
-        let Some(&[offset, needs, _]) = self.formats.get(at) else {
-            return Ok(None);
-        };
-        self.decode_needs(offset, needs).map(Some)
-    }
-
-    /// The fields a format needs, which `length` bytes at `offset` hold.
-    ///
-    /// # Errors
-    ///
-    /// [`CatalogError::Undecoded`] for bytes that break a rule of their encoding, and the
-    /// window's failure.
-    #[cfg(feature = "load")]
-    fn decode_needs(&self, offset: u32, length: u32) -> Result<Vec<Box<str>>, CatalogError> {
-        let bytes = self.window.bytes(offset, length)?;
-        decoded(&bytes, Part::Format, Format::decode_needs)
+    pub(crate) fn check(&self) -> Result<(), CatalogError> {
+        self.names.check(Table::Names, self.count())
     }
 
     /// The name of the format numbered `at`; `None` past the formats.

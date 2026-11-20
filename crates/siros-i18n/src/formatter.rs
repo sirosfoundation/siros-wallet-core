@@ -208,8 +208,8 @@ pub trait Formatter: dyn_clone::DynClone + 'static {
     /// # Errors
     ///
     /// The refusal of [`Formatter::resolve`], [`Refusal::Selector`] for a value that does not
-    /// select, and the [`CatalogError`](crate::CatalogError) of a read of the tables its
-    /// selection reads, through a [`Source`](crate::Source).
+    /// select, and the [`CatalogError`](crate::CatalogError) of a state whose selection rules
+    /// break a rule of their encoding.
     fn select(
         &self,
         function: FunctionId,

@@ -1023,8 +1023,8 @@ impl RuleSet {
     /// stand, a check or a let of a slot past the fields before it, slots a check reaches
     /// other than those it reads through the rules, another count of names than of given
     /// fields and lines, and other bytes than [`RuleSet::encode`] writes;
-    /// [`Undecoded::Number`] for a table `tables` lacks; and the rule of an expression that is
-    /// no tree ([`Tree::check`]).
+    /// [`Undecoded::Number`] for a table `tables` lacks; and the rule of an expression whose
+    /// nodes do not form one tree.
     pub fn check(&self, bytes: &[u8], tables: &Tables) -> Result<(), Undecoded> {
         let value = |holds: bool| if holds { Ok(()) } else { Err(Undecoded::Value) };
         value(
@@ -1189,8 +1189,8 @@ impl Conditions<'_> {
     ///
     /// The [`Undecoded`] rule the bytes break; [`Undecoded::Value`] for a slot past the known
     /// fields, a table no expression reads, and other bytes than [`Schemas::conditions`]
-    /// writes; [`Undecoded::Number`] for a table they lack; and the rule of an expression that
-    /// is no tree ([`Tree::check`]).
+    /// writes; [`Undecoded::Number`] for a table they lack; and the rule of an expression
+    /// whose nodes do not form one tree.
     pub fn check(bytes: &[u8]) -> Result<(), Undecoded> {
         let mut input = Reader::new(bytes);
         let tables = Tables::decode(&mut input)?;

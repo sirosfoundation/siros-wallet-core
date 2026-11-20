@@ -21,7 +21,7 @@ use crate::error::ResolveError;
 use crate::error::{Fault, LoadError};
 use crate::format::{Coded, Formats, Formatters};
 #[cfg(feature = "write")]
-use crate::formats::{Format, section_rule};
+use crate::formats::{Loaded, section_rule};
 #[cfg(feature = "load")]
 use crate::formatter::Direction;
 #[cfg(feature = "write")]
@@ -362,14 +362,14 @@ impl<'a> Context<'a> {
                 });
         }
         if let Some(format) = name.strip_prefix("formats.") {
-            let (format, defaults) = Format::load(format, &settings, direction, formatters)?;
+            let (format, defaults) = Loaded::load(format, &settings, direction, formatters)?;
             #[cfg(feature = "check")]
             if let Some(message) = settings.iter().find(|setting| *setting.key == *"message") {
                 self.worded
                     .push((name.to_owned(), message.text.to_string()));
             }
             formatters
-                .define(format, &defaults)
+                .define(&format, &defaults)
                 .ok_or_else(configured)?;
             return Ok(());
         }

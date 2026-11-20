@@ -27,10 +27,10 @@ impl Decoding<'_> {
     /// [`Undecoded::Number`] for a format numbered at or past `formats`, and
     /// [`Undecoded::Value`] for a formatter the context lacks or a name it defines no function
     /// under.
-    pub(crate) fn function(
+    pub(crate) fn function<'b>(
         &self,
-        input: &mut Reader<'_>,
-    ) -> Result<(Function, Box<str>), Undecoded> {
+        input: &mut Reader<'b>,
+    ) -> Result<(Function, &'b str), Undecoded> {
         let tag = input.byte()?;
         let function = match tag {
             0 => None,
@@ -46,12 +46,26 @@ impl Decoding<'_> {
                 let name = input.str()?;
                 let coded = self.coded.get(by).ok_or(Undecoded::Value)?;
                 let id = coded.formatter().function(name).ok_or(Undecoded::Value)?;
-                return Ok((Function::Formatted { by, id }, name.into()));
+                return Ok((Function::Formatted { by, id }, name));
             }
             tag => return Err(Undecoded::Tag { tag }),
         };
-        let name = input.boxed()?;
+        let name = input.str()?;
         Ok((function.unwrap_or(Function::String), name))
+    }
+
+    /// The number of a schema, below `schemas`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::Number`] for a schema numbered at or past `schemas`.
+    pub(crate) fn schema(&self, input: &mut Reader<'_>) -> Result<usize, Undecoded> {
+        let number = input.usize()?;
+        if number < self.schemas {
+            Ok(number)
+        } else {
+            Err(Undecoded::Number)
+        }
     }
 }
 
