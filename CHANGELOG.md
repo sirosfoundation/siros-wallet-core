@@ -7,23 +7,26 @@ All notable changes to this workspace. The format follows
 
 ### Added
 
-- `siros-paso::scheme` renders another scheme's transaction data with PaSO's engine. A `Scheme`
-  holds the scheme's settings: its type prefix, its registration document's key, its
-  `LabelLimits`, the Key Binding JWT claims or mdoc elements its presentation carries, and the
-  request rules it adds to PaSO's (`Rule::{Hashes, OneEntry, OneCredential, OnePresentation,
-  Reserves}`, refused as `SchemeRule`). `Equivalent` is the scheme's profile: PaSO's entry rules,
-  the scheme's rules, each type the document lists rendered under View's rulebook with PaSO's
-  coverage, and, under `resolve`, phase 2's https images. A matcher registers
-  `Equivalent::new(Scheme { .. })` from literal settings.
+- `siros-paso::scheme`, behind the feature `scheme`, renders another scheme's transaction data
+  with PaSO's engine. A `Scheme` holds the scheme's settings: its type prefix, its registration
+  document's key, its `LabelLimits`, the Key Binding JWT claims or mdoc elements its presentation
+  carries, the request rules it adds to PaSO's (`Rule::{Hashes, OneEntry, OneCredential,
+  OnePresentation, Reserves}`, refused as `SchemeRule`), and its payment types
+  (`SchemePayment`). `PasoProfile::scheme` is the scheme's profile: PaSO's entry rules, the
+  scheme's rules, each type the document lists rendered with PaSO's coverage under the Payment
+  rulebook for a payment type and View's rulebook otherwise, and, under `resolve`, phase 2's https
+  images. A matcher registers `PasoProfile::scheme(Scheme { .. })` from literal settings.
+- `siros-paso`'s Payment rulebook carries its claims (`PaymentClaims`: the counterparty and amount
+  its header shows, the claims its payload holds); PaSO's are `PAYMENT_CLAIMS`.
 - `siros-ts12` does the wallet's part of TS12's `urn:eudi:sca:payment:1` and
   `urn:eudi:sca:login_risk_transaction:1`. `compose` writes the registration document `ts12` of an
   SCA attestation (TS12 §3) of a configured `AttestationType`: each served type's display
   definitions as PaSO metadata, its `_uri` members replaced by the documents fetched.
   `MetadataError` and `ComposeError` name the rule a definition breaks. `SCHEME` holds TS12's
-  settings for `Equivalent`; `Ts12Profile` is that `Equivalent` with phase 2's `jti`,
-  `response_mode`, `amr` (`AmrMethod`) and hashes. The matcher links no siros-ts12. PaSO's rules
-  decide each entry: a TS12 payment, whose `amount` is a JSON number, renders for no credential
-  (PaSO View §3).
+  settings, a payment's header showing `payee.name` and `amount`; `Ts12Profile` is
+  `PasoProfile::scheme(SCHEME)` with phase 2's `jti`, `response_mode`, `amr` (`AmrMethod`) and
+  hashes. The matcher links no siros-ts12. PaSO's rules decide each entry: a TS12 payment, whose
+  `amount` is a JSON number, renders for no credential (PaSO View §3).
 - `checked!` takes a type with a destructor; `DocumentKey::new` and `TypePrefix::new` are `const`.
 - `siros-integration` holds the WE BUILD build beside HAIP's: `x509_hash` alone,
   `DcApiProtocols::SIGNED`, siros-paso and siros-ts12, CS-02's rules, a host without `CoseEncrypt`
