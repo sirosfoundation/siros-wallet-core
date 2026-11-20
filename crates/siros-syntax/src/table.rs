@@ -501,7 +501,7 @@ fn table_of(text: &str) -> Option<(Vec<u8>, String)> {
 
 /// Tables, read where their bytes lie: a record of each, ascending by number (the module's
 /// layout). A lookup walks the records to the table's own and bisects its index; the writer
-/// checks the records' order and each table's index and texts ([`Tables::check`]).
+/// checks the records' order and each table's index and texts (`Tables::check`, feature `write`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Tables<'a> {
     bytes: &'a [u8],
@@ -576,7 +576,8 @@ impl<'a> Tables<'a> {
     ///
     /// # Errors
     ///
-    /// As [`Table::first`].
+    /// [`Undecoded::End`] for a record past the bytes, [`Undecoded::Value`] for texts of another
+    /// length than the index gives, and as [`Index::decode`].
     pub fn each(self) -> impl Iterator<Item = Result<(u16, Index<'a>, &'a [u8]), Undecoded>> {
         let mut rest = self.bytes;
         std::iter::from_fn(move || {
@@ -614,7 +615,7 @@ impl<'a> Tables<'a> {
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Order`] for numbers that do not ascend strictly, as [`Table::first`] and
+    /// [`Undecoded::Order`] for numbers that do not ascend strictly, as [`Tables::each`] and
     /// [`Index::check`], and [`Undecoded::Value`] for a text that is no UTF-8, ends inside a
     /// character or holds a line break.
     #[cfg(feature = "write")]

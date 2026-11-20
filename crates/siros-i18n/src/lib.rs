@@ -132,8 +132,9 @@
 //! past those the catalog holds, `Undecoded::Order` for a declared call an operand names at or
 //! after the declaration's own place, `Undecoded::Value` for a slot past its fields, a variant with
 //! another count of keys than its selectors and a style past the styles, and a table's index that
-//! breaks its encoding or whose texts are no UTF-8 of the length it gives. Every offset and length
-//! is checked before it is read.
+//! breaks its encoding or whose texts are of another length than it gives; `Undecoded::Text` for
+//! a table entry's text that is no UTF-8; and `Undecoded::Depth` for a format that applies formats
+//! past 16 deep. Every offset and length is checked before it is read.
 //!
 //! The writer checks the rest, and the reader trusts it: `Context::compile` (feature `write`)
 //! refuses a catalog `Context::verify` refuses (`CompileError::Catalog`). `Order` for keys
@@ -143,9 +144,11 @@
 //! shape than its source gives it: a table index whose keys or ends break its rules, a table
 //! entry's text that holds a line break, an expression that is no tree of at most 64 levels, a
 //! schema or a format of another shape, a format that needs fewer fields than a format it applies
-//! or does not write the values of a schema whose default it is; a message that names an argument
-//! key twice, declares a variable twice, calls with an option twice, reads a variable twice, out
-//! of the compile's order or that no call declares, or selects on a variable no call declares;
+//! or does not write the values of a schema whose default it is, `Undecoded::Depth` and
+//! `Undecoded::Size` for a format whose resolution applies formats past 16 deep or more than 256
+//! in all; a message whose id is no UTF-8, that names an argument key twice, reads an argument
+//! its keys lack, declares a variable twice, calls with an option twice, reads a variable twice,
+//! out of the compile's order or that no call declares, or selects on a variable no call declares;
 //! a held text with an empty span or two adjacent spans of one style set; and, with
 //! `Undecoded::Order`, a message whose markup does not nest.
 //!
