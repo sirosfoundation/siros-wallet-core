@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 
-use rustc_hash::FxHashMap;
 use siros_syntax::Fields;
 
 use crate::args::{Args, Operand};
@@ -26,7 +25,8 @@ pub(crate) struct Scope<'m> {
     pub(crate) formatters: &'m Formatters<'m>,
     pub(crate) declared: Declared<'m>,
     pub(crate) object: Option<Object<'m>>,
-    values: FxHashMap<&'m str, Result<Cow<'m, str>, Failure>>,
+    /// Each variable's value, the latest held last.
+    values: Vec<(&'m str, Result<Cow<'m, str>, Failure>)>,
 }
 
 impl<'m> Scope<'m> {
@@ -43,7 +43,7 @@ impl<'m> Scope<'m> {
             formatters,
             declared,
             object,
-            values: FxHashMap::default(),
+            values: Vec::new(),
         }
     }
 
@@ -55,7 +55,7 @@ impl<'m> Scope<'m> {
             .map_err(|rule| Failure::Catalog(chain::undecoded(rule)))
             .and_then(|chain| self.typed(chain))
             .and_then(|chain| crate::format::value(&chain, self).map_err(|failed| failed.failure));
-        self.values.extend([(name, value)]);
+        self.values.push((name, value));
     }
 
     /// The chain over its argument: a call the wording leaves unwritten is the argument's
@@ -101,7 +101,7 @@ impl<'m> Scope<'m> {
     /// that names an option of the format without a default the call does not give.
     pub(crate) fn omits(&self, given: Value<'_>) -> bool {
         match given {
-            Value::Variable(name) => !self.values.contains_key(name) && self.args.omits(name),
+            Value::Variable(name) => self.value(name).is_none() && self.args.omits(name),
             Value::Literal(_) | Value::Bound(_) => false,
         }
     }
@@ -117,10 +117,19 @@ impl<'m> Scope<'m> {
             Value::Literal(text) | Value::Bound(text) => return Ok(text),
             Value::Variable(name) => name,
         };
-        match self.values.get(name) {
+        match self.value(name) {
             Some(Ok(value)) => Ok(value),
             Some(Err(failure)) => Err(failure.clone()),
             None => self.argument(name),
         }
+    }
+
+    /// The value of the variable `name` held last.
+    fn value(&self, name: &str) -> Option<&Result<Cow<'m, str>, Failure>> {
+        self.values
+            .iter()
+            .rev()
+            .find(|(held, _)| *held == name)
+            .map(|(_, value)| value)
     }
 }
