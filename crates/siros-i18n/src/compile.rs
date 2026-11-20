@@ -25,7 +25,7 @@ use crate::chain::Operand;
 #[cfg(feature = "load")]
 use crate::chain::{self, Opt, Root, Value, fault};
 #[cfg(feature = "write")]
-use crate::chain::{Call, Link};
+use crate::chain::{Call, Chain, Link};
 use crate::chain::{Declared, Site, undecoded};
 use crate::code::Decoding;
 use crate::context::Bidi;
@@ -832,6 +832,16 @@ impl Compiled {
         Message::read(&mut Reader::new(&self.rest), decoding)?.check(&arguments)
     }
 
+    /// The format of each format call a resolution of it may resolve, its calls naming what
+    /// `decoding` holds, as [`Message::applications`] gives them.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule its bytes break.
+    pub(crate) fn applications(&self, decoding: Decoding<'_>) -> Result<Vec<usize>, Undecoded> {
+        Message::read(&mut Reader::new(&self.rest), decoding)?.applications()
+    }
+
     /// The formats it applies to the value a format's message writes, its calls naming what
     /// `decoding` holds, as [`Message::applied`] gives them.
     ///
@@ -1082,6 +1092,50 @@ impl<'m> Message<'m> {
             },
         )?;
         Ok(links)
+    }
+
+    /// The format of each format call a resolution of it may resolve, once per resolution of
+    /// the call: the calls of each variable's chain it reads, each selector's and each
+    /// placeholder's.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule its bytes break.
+    pub(crate) fn applications(&self) -> Result<Vec<usize>, Undecoded> {
+        let mut chains: Vec<Chain<'m>> = Vec::new();
+        for name in self.read.each() {
+            chains.push(self.declared.variable(name?)?);
+        }
+        let mut selectors: Vec<&'m str> = Vec::new();
+        let mut sites: Vec<Site<'m>> = Vec::new();
+        self.patterns(
+            |variable| {
+                selectors.push(variable);
+                Ok(())
+            },
+            |input| {
+                for _ in 0..input.count()? {
+                    if let Part::Placeholder(site) = Part::read(input, &self.decoding)? {
+                        sites.push(site);
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        for selector in selectors {
+            chains.push(self.declared.variable(selector)?);
+        }
+        for site in sites {
+            chains.push(self.declared.site(site)?);
+        }
+        Ok(chains
+            .iter()
+            .flat_map(Chain::calls)
+            .filter_map(|call| match call.function {
+                Function::Format(at) => Some(at),
+                Function::String | Function::Formatted { .. } => None,
+            })
+            .collect())
     }
 
     /// The formats it applies to the value a format's message writes, by number, each once:

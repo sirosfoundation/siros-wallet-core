@@ -129,14 +129,15 @@
 //! past the catalog (`Span`), and a part that breaks its encoding (`Undecoded`): a tag past its
 //! kinds, a text that is no UTF-8, a list or a byte string that ends past its part,
 //! `Undecoded::Number` for a schema, a table or a format a format, a schema or a message names
-//! past those the catalog holds, `Undecoded::Value` for a slot past its fields, a variant with
+//! past those the catalog holds, `Undecoded::Order` for a declared call an operand names at or
+//! after the declaration's own place, `Undecoded::Value` for a slot past its fields, a variant with
 //! another count of keys than its selectors and a style past the styles, and a table's index that
 //! breaks its encoding or whose texts are no UTF-8 of the length it gives. Every offset and length
 //! is checked before it is read.
 //!
 //! The writer checks the rest, and the reader trusts it: `Context::compile` (feature `write`)
-//! refuses a catalog `Context::verify` refuses (`CompileError::Catalog`). `Order` for keys or table numbers that
-//! do not ascend strictly; `Named` for a names table that names a part twice or not at all, or
+//! refuses a catalog `Context::verify` refuses (`CompileError::Catalog`). `Order` for keys
+//! that do not ascend strictly; `Named` for a names table that names a part twice or not at all, or
 //! by a name that is no UTF-8; `Number` for a name's number past its parts or a default past the
 //! formats; `Span` for a table's texts past the catalog; and `Undecoded` for a part of another
 //! shape than its source gives it: a table index whose keys or ends break its rules, a table
@@ -146,8 +147,7 @@
 //! key twice, declares a variable twice, calls with an option twice, reads a variable twice, out
 //! of the compile's order or that no call declares, or selects on a variable no call declares;
 //! a held text with an empty span or two adjacent spans of one style set; and, with
-//! `Undecoded::Order`, a message whose operand names a call declared after its own or whose
-//! markup does not nest.
+//! `Undecoded::Order`, a message whose markup does not nest.
 //!
 //! # Features
 //!

@@ -9,12 +9,14 @@ use crate::chain::{self, Chain, Declared, Failure, Value};
 use crate::format::Formatters;
 use crate::formats::Over;
 
-/// The value a format's message writes: its schema's number, its schema and its fields.
+/// The value a format's message writes: its schema's number, its schema and its fields, and
+/// the count of format applications its message resolves within, its own included.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Object<'m> {
     pub(crate) number: usize,
     pub(crate) schema: &'m Over<'m>,
     pub(crate) fields: &'m Fields<'m>,
+    pub(crate) depth: usize,
 }
 
 /// What one resolution of a message reads beside the message: the arguments, the context's
@@ -45,6 +47,11 @@ impl<'m> Scope<'m> {
             object,
             values: Vec::new(),
         }
+    }
+
+    /// The count of format applications the message resolves within: 0 outside a format.
+    pub(crate) fn depth(&self) -> usize {
+        self.object.map_or(0, |object| object.depth)
     }
 
     /// Holds the value of the variable `name`, over the values held before it.

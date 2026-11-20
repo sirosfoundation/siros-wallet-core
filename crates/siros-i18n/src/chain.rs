@@ -1,6 +1,7 @@
 //! Calls and the chains they form, read where a message's bytes lie. A message holds each call
 //! once: a declared call under its variable, a placeholder's with the placeholder. A call's
-//! operand names a declared call by its variable, so a [`Chain`], a call with the calls its
+//! operand names a declared call by its place, before a declaration's own, so a [`Chain`], a
+//! call with the calls its
 //! operand's value applies and what the innermost starts from, is followed through the
 //! declarations, by the load to check it and by a resolution to resolve each call on the value
 //! of the one before it.

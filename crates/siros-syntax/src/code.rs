@@ -42,10 +42,15 @@ pub enum Undecoded {
     #[error("a reference names a part that does not come before it")]
     #[explain(id = "undecoded.order")]
     Order,
-    /// An expression that nests deeper than its bound.
-    #[error("an expression nests past its bound")]
+    /// A part that nests deeper than its bound: an expression, or a format's applications of
+    /// formats.
+    #[error("a part nests past its bound")]
     #[explain(id = "undecoded.depth")]
     Depth,
+    /// A format whose resolution applies more formats in all than its bound.
+    #[error("a part expands past its bound")]
+    #[explain(id = "undecoded.size")]
+    Size,
     /// A number that names no part: a table, a schema or a format past those it may name.
     #[error("a number names no part it may name")]
     #[explain(id = "undecoded.number")]

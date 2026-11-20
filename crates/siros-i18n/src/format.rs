@@ -36,6 +36,45 @@ use crate::formatter::{Load, Setting};
 use crate::schemas::Kinds;
 use crate::scope::Scope;
 
+/// The most format applications a message resolves within: a format's message applies formats
+/// at most this deep, counting itself.
+pub(crate) const FORMAT_DEPTH: usize = 16;
+
+/// The most format applications in all one application of a format resolves, its own included.
+#[cfg(feature = "write")]
+pub(crate) const FORMAT_EXPANSION: u64 = 256;
+
+/// Checks that each format, whose applications `applications` gives by number, applies formats
+/// at most [`FORMAT_DEPTH`] deep and [`FORMAT_EXPANSION`] in all, each counting itself. A format
+/// applies formats before it alone ([`Decoding::function`]), so one pass in number order knows
+/// the depth and the expansion of each format it applies.
+///
+/// # Errors
+///
+/// [`Undecoded::Depth`] for a format deeper than its bound, [`Undecoded::Size`] for one that
+/// expands past its bound, and [`Undecoded::Order`] for an application of a format at or after
+/// its own.
+#[cfg(feature = "write")]
+fn bounded(applications: &[Vec<usize>]) -> Result<(), Undecoded> {
+    let mut known: Vec<(usize, u64)> = Vec::with_capacity(applications.len());
+    for applied in applications {
+        let (mut depth, mut expansion) = (1, 1_u64);
+        for &called in applied {
+            let &(below, under) = known.get(called).ok_or(Undecoded::Order)?;
+            depth = depth.max(below + 1);
+            expansion = expansion.saturating_add(under);
+        }
+        if depth > FORMAT_DEPTH {
+            return Err(Undecoded::Depth);
+        }
+        if expansion > FORMAT_EXPANSION {
+            return Err(Undecoded::Size);
+        }
+        known.push((depth, expansion));
+    }
+    Ok(())
+}
+
 /// A function of a context: `:string`, a format of its modules, or one a formatter defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Function {
@@ -298,11 +337,13 @@ impl<'a> Formatters<'a> {
             table: crate::catalog::Table::Formats,
             number,
         };
+        let mut applications: Vec<Vec<usize>> = Vec::with_capacity(formats.count());
         for at in 0..formats.count() {
             let body = self.format(at)?.ok_or_else(|| number(at))?;
             let decoding = self.decoding(at);
             let loaded = Loaded::decode(&body, &decoding).map_err(undecoded)?;
             loaded.check(decoding).map_err(undecoded)?;
+            applications.push(loaded.applications(decoding).map_err(undecoded)?);
             for &applied in loaded.applied() {
                 let applies = self.format(applied)?.ok_or_else(|| number(applied))?;
                 let needs = applies.needs().map_err(undecoded)?;
@@ -318,7 +359,7 @@ impl<'a> Formatters<'a> {
             }
             Bound::new(&body, decoding, self.schemas.handle())?.check(&loaded)?;
         }
-        Ok(())
+        bounded(&applications).map_err(undecoded)
     }
 
     /// Its formatters, in order (feature `write`), for [`Context::open`](crate::Context::open).
@@ -875,6 +916,13 @@ fn formatted(
             .text(scope)
             .map(|text| (text.to_owned(), Direction::Unknown)),
         Function::Format(at) => {
+            let depth = scope.depth();
+            if depth >= FORMAT_DEPTH {
+                return Err(Failure::Catalog(CatalogError::Undecoded {
+                    part: crate::catalog::Part::Format,
+                    rule: Undecoded::Depth,
+                }));
+            }
             let body = scope.formatters.body(at)?;
             let format = scope
                 .formatters
@@ -882,7 +930,7 @@ fn formatted(
                 .map_err(Failure::Catalog)?;
             let inherited = value.borrowed();
             let written = value.written(&format, scope)?;
-            format.apply(&written, &inherited, &own, scope.formatters)
+            format.apply(&written, &inherited, &own, scope.formatters, depth + 1)
         }
         Function::Formatted { by, id } => {
             let formatter = scope.formatters.formatter(by).ok_or(Failure::Operand)?;

@@ -2,7 +2,9 @@
 //! trusts: one fixture per rule, a change of a few bytes to a catalog of one module, which
 //! `Context::verify` refuses with the rule's part and error.
 
-use siros_i18n::{CatalogError, Context, Functions, Part, Undecoded};
+use siros_i18n::{
+    CatalogError, CompileError, Context, Functions, Part, ResolveError, Undecoded, Window,
+};
 
 /// The module: one message per rule, each naming an argument but `held`, whose text the
 /// catalog holds.
@@ -176,4 +178,92 @@ fn each_format_shape_rule_refuses_its_fixture() {
             "{rule}"
         );
     }
+}
+
+/// A module of the formats `f0` to `f{levels - 1}` over `pair`, `f0` writing `n` and each other
+/// applying the one before it `width` times, and the message `t.m`, which formats `$x` with the
+/// last.
+fn applying(levels: usize, width: usize) -> String {
+    let mut module = "@locale en\n---\n[formats.f0]\nof = pair\nmessage = {$n}\n".to_owned();
+    for level in 1..levels {
+        let applied = format!("{{:f{}}}", level - 1).repeat(width);
+        module.push_str(&format!(
+            "[formats.f{level}]\nof = pair\nmessage = {applied}\n"
+        ));
+    }
+    module.push_str(&format!("[t]\nm = {{$x :f{}}}\n", levels - 1));
+    module
+}
+
+/// A format applies formats at most 16 deep and 256 in all, itself counted. The writer refuses
+/// a chain of 17 formats and a format whose resolution applies 511; the reader stops a chain
+/// at 16 deep.
+#[test]
+fn a_format_applies_formats_within_the_bounds() {
+    let schemas = || {
+        siros_syntax::Schemas::new()
+            .source(SCHEMAS)
+            .expect("the schemas load")
+    };
+    let compiled = |module: &str| {
+        Context::builder()
+            .schemas(schemas())
+            .build()
+            .module(module)
+            .expect("the module loads")
+            .compile(&[])
+    };
+    let format = |rule| CatalogError::Undecoded {
+        part: Part::Format,
+        rule,
+    };
+    let refused = |rule| {
+        Some(CompileError::Catalog {
+            cause: format(rule),
+        })
+    };
+    assert_eq!(compiled(&applying(16, 1)).err(), None, "16 deep");
+    assert_eq!(
+        compiled(&applying(17, 1)).err(),
+        refused(Undecoded::Depth),
+        "17 deep"
+    );
+    assert_eq!(compiled(&applying(8, 2)).err(), None, "255 applications");
+    assert_eq!(
+        compiled(&applying(9, 2)).err(),
+        refused(Undecoded::Size),
+        "511 applications"
+    );
+
+    // `f16` applies `f14`, 16 deep; made to apply `f15`, the tag 1 and the number 15 in place
+    // of 14, it applies 17 deep.
+    let mut module = applying(16, 1);
+    module = module.replace(
+        "[t]\nm = {$x :f15}",
+        "[formats.f16]\nof = pair\nmessage = {:f14}\n[t]\nm = {$x :f16}",
+    );
+    let catalog = compiled(&module).expect("the context compiles");
+    // `f15` applies `f14` too: the call of `f16`, the last format, is the last.
+    let call = b"\x01\x0e\x03f14";
+    let last = catalog
+        .windows(call.len())
+        .rposition(|window| window == call)
+        .expect("f16's call");
+    let mut deeper = catalog.clone();
+    deeper[last + 1] = 0x0f;
+    assert_eq!(
+        Context::verify(&deeper, Functions::new()),
+        Err(format(Undecoded::Depth)),
+        "the writer"
+    );
+    let opened = Context::open(Window::whole(&deeper).expect("a window"), Functions::new())
+        .expect("the catalog opens");
+    assert_eq!(
+        opened.resolve(&crate::Given::with("t.m", "x", "5")).err(),
+        Some(ResolveError::Catalog {
+            id: "t.m".to_owned(),
+            cause: format(Undecoded::Depth),
+        }),
+        "the reader"
+    );
 }

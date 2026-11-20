@@ -1317,7 +1317,8 @@ impl<'f> Bound<'f> {
     }
 
     /// Writes `value` with the options it carries, `inherited`, and the call's `own`: its
-    /// message resolved over the frame.
+    /// message resolved over the frame, the `depth`-th of the format applications it resolves
+    /// within.
     ///
     /// # Errors
     ///
@@ -1329,6 +1330,7 @@ impl<'f> Bound<'f> {
         inherited: &[(&'a str, &'a str)],
         own: &[(&'a str, &'a str)],
         formatters: &'a Formatters<'a>,
+        depth: usize,
     ) -> Result<(String, Direction), Failure> {
         let format = &self.format;
         let of = self.of.schema().map_err(Failure::Catalog)?;
@@ -1356,6 +1358,7 @@ impl<'f> Bound<'f> {
             number: self.format.of,
             schema: &self.of,
             fields: &frame,
+            depth,
         };
         let text = message
             .resolve(format.name, &args, formatters, Bidi::None, Some(object))
@@ -1548,6 +1551,16 @@ impl<'s, 't> Settings<'s, 't> {
 
 #[cfg(feature = "write")]
 impl Loaded {
+    /// The format of each format call a resolution of its message may resolve, its calls
+    /// naming what `decoding` holds.
+    ///
+    /// # Errors
+    ///
+    /// The [`Undecoded`] rule its message's bytes break.
+    pub(crate) fn applications(&self, decoding: Decoding<'_>) -> Result<Vec<usize>, Undecoded> {
+        self.message.applications(decoding)
+    }
+
     /// The numbers of the schemas it reads beside its own, each once: the further schemas,
     /// those its options read, then those its field options read; each a little-endian `u16`.
     /// `None` for a number past a `u16`.
