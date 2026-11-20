@@ -183,7 +183,7 @@ pub(crate) struct Loaded {
     rules: Vec<u8>,
     needs: Vec<Box<str>>,
     read: Box<[bool]>,
-    slots: Box<[usize]>,
+    slots: Box<[u16]>,
     message: Compiled,
     applied: Vec<usize>,
 }
@@ -230,7 +230,8 @@ impl Body<'_> {
 #[derive(Debug, Clone)]
 pub(crate) struct Opt<'b> {
     name: &'b str,
-    listed: Vec<&'b str>,
+    /// The values it lists, space-separated.
+    listed: &'b str,
     of: Option<(Function, &'b str)>,
     read: Option<usize>,
     default: bool,
@@ -243,7 +244,7 @@ impl<'b> Opt<'b> {
     fn read(input: &mut Reader<'b>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
         Ok(Self {
             name: input.str()?,
-            listed: input.list(Reader::str)?,
+            listed: input.str()?,
             of: input.option(|input| {
                 let (function, _) = decoding.function(input)?;
                 Ok((function, input.str()?))
@@ -257,7 +258,12 @@ impl<'b> Opt<'b> {
 
     /// Its default value.
     fn default(&self) -> Option<&'b str> {
-        self.listed.first().copied().filter(|_| self.default)
+        self.listed.split(' ').next().filter(|_| self.default)
+    }
+
+    /// Whether it lists `text`.
+    fn lists(&self, text: &str) -> bool {
+        !self.listed.is_empty() && self.listed.split(' ').any(|value| value == text)
     }
 }
 
@@ -277,8 +283,6 @@ struct Gives<'b> {
 #[derive(Debug, Clone)]
 pub(crate) struct Format<'b> {
     name: &'b str,
-    /// The number of the schema whose values it writes.
-    of: usize,
     /// The numbers of the further schemas whose values and texts it takes.
     also: Vec<usize>,
     direction: Direction,
@@ -286,12 +290,31 @@ pub(crate) struct Format<'b> {
     given: Vec<Gives<'b>>,
     /// The rules' bytes, which [`Rules::new`] reads.
     rules: &'b [u8],
-    /// Whether it reads each field of its schema, by slot.
-    read: Vec<bool>,
-    /// The frame slot of each argument of its message, in the message's order.
-    slots: Vec<usize>,
+    /// Whether it reads each field of its schema, by slot: `1` where it does.
+    read: &'b [u8],
+    /// The frame slot of each argument of its message, in the message's order, each a
+    /// little-endian `u16`.
+    slots: &'b [[u8; 2]],
     /// The message's bytes.
     message: &'b [u8],
+}
+
+/// The bind a format's body begins with, which the writer computes: the number of its schema,
+/// the numbers of the further schemas it reads, each once, and its rules' bytes.
+///
+/// # Errors
+///
+/// The [`Undecoded`] rule the bytes break: [`Undecoded::Number`] for a schema past those
+/// `decoding` holds.
+fn bind<'b>(
+    input: &mut Reader<'b>,
+    decoding: &Decoding<'_>,
+) -> Result<(usize, Vec<usize>, &'b [u8]), Undecoded> {
+    Ok((
+        decoding.schema(input)?,
+        input.list(|input| decoding.schema(input))?,
+        input.bytes()?,
+    ))
 }
 
 /// A format with the schemas it reads: its own, and each other one once, ascending by number,
@@ -386,11 +409,12 @@ fn distinct<T: PartialEq>(names: impl Iterator<Item = T>) -> bool {
 #[cfg(feature = "write")]
 struct Layout {
     read: Box<[bool]>,
-    slots: Box<[usize]>,
+    slots: Box<[u16]>,
 }
 
 /// The layout of a format of the schema whose fields are `fields` that needs `needs`, its
-/// frame naming `names`; `None` for an argument of `message` outside the frame.
+/// frame naming `names`; `None` for an argument of `message` outside the frame or in a slot
+/// past a `u16`.
 #[cfg(feature = "write")]
 fn layout(
     fields: &[&str],
@@ -404,7 +428,10 @@ fn layout(
         .collect();
     let slots = message
         .arguments()
-        .map(|name| names.iter().position(|held| *held == name))
+        .map(|name| {
+            let slot = names.iter().position(|held| *held == name)?;
+            u16::try_from(slot).ok()
+        })
         .collect::<Option<_>>()?;
     Some(Layout { read, slots })
 }
@@ -443,6 +470,7 @@ fn known<'a, I: Iterator<Item = &'a str>>(
 /// # Errors
 ///
 /// The error of `at`, and [`CatalogError::Number`] for a number of no schema.
+#[cfg(feature = "write")]
 fn others<'f>(
     numbers: impl Iterator<Item = usize>,
     of: usize,
@@ -715,7 +743,7 @@ impl<'b> Format<'b> {
     /// past those `decoding` holds.
     pub(crate) fn new(body: &'b Body<'_>, decoding: &Decoding<'_>) -> Result<Self, Undecoded> {
         let mut input = Reader::new(&body.body);
-        let of = decoding.schema(&mut input)?;
+        let (_, _, rules) = bind(&mut input, decoding)?;
         let also = input.list(|input| decoding.schema(input))?;
         let direction = crate::code::decode_direction(&mut input)?;
         let options = input.list(|input| Opt::read(input, decoding))?;
@@ -726,13 +754,11 @@ impl<'b> Format<'b> {
                 inherited: input.bool()?,
             })
         })?;
-        let rules = input.bytes()?;
-        let read = input.list(Reader::bool)?;
-        let slots = input.list(Reader::usize)?;
+        let read = input.bytes()?;
+        let slots = input.bytes()?.as_chunks::<2>().0;
         let message = input.raw(input.remaining())?;
         Ok(Self {
             name: &body.name,
-            of,
             also,
             direction,
             options,
@@ -789,15 +815,6 @@ impl<'b> Format<'b> {
         }
         options
     }
-
-    /// The numbers of the schemas it reads beside its own, with repeats.
-    fn others(&self) -> impl Iterator<Item = usize> {
-        self.also
-            .iter()
-            .copied()
-            .chain(self.options.iter().filter_map(|choice| choice.read))
-            .chain(self.given.iter().map(|given| given.schema))
-    }
 }
 
 impl<'f> Bound<'f> {
@@ -813,15 +830,18 @@ impl<'f> Bound<'f> {
         decoding: Decoding<'f>,
         schemas: Schemas<'f>,
     ) -> Result<Self, CatalogError> {
-        let format = Format::new(&body, &decoding).map_err(ruled)?;
-        let number = format.of;
-        let missing = CatalogError::Number {
+        let missing = |number| CatalogError::Number {
             table: Table::Schemas,
             number,
         };
-        let of = schemas.at(number)?.ok_or(missing)?;
-        let others = others(format.others(), number, |number| schemas.at(number))?;
-        let tables = schemas.tables(|| Rules::tables(format.rules))?;
+        let (number, numbers, rules) =
+            bind(&mut Reader::new(&body.body), &decoding).map_err(ruled)?;
+        let of = schemas.at(number)?.ok_or(missing(number))?;
+        let mut others = Vec::with_capacity(numbers.len());
+        for number in numbers {
+            others.push((number, schemas.at(number)?.ok_or(missing(number))?));
+        }
+        let tables = schemas.tables(|| Rules::tables(rules))?;
         Ok(Self {
             body,
             decoding,
@@ -974,7 +994,7 @@ impl<'f> Bound<'f> {
         text: &str,
         formatters: &Formatters<'_>,
     ) -> Result<bool, CatalogError> {
-        if choice.listed.contains(&text) {
+        if choice.lists(text) {
             return Ok(true);
         }
         if let Some((function, option)) = choice.of {
@@ -1242,8 +1262,8 @@ impl<'f> Bound<'f> {
         let catalog = |rule| Failure::Catalog(schemas::undecoded(rule));
         let mapped = |from: &Schema<'_>, fields: &Fields<'a>| {
             let mut mapped = Fields::with_capacity(format.read.len());
-            for (name, read) in of.fields().zip(&format.read) {
-                let slot = if *read { from.slot(name) } else { None };
+            for (name, read) in of.fields().zip(format.read) {
+                let slot = if *read == 1 { from.slot(name) } else { None };
                 mapped.push_held(slot.and_then(|slot| fields.held(slot)));
             }
             mapped
@@ -1326,7 +1346,11 @@ impl<'f> Bound<'f> {
                 .and_then(|at| format.options.get(at))
                 .is_some_and(|choice| choice.default().is_none())
         };
-        let keys = keys.into_iter().zip(format.slots.iter().copied());
+        let slots = format
+            .slots
+            .iter()
+            .map(|slot| usize::from(u16::from_le_bytes(*slot)));
+        let keys = keys.into_iter().zip(slots);
         let args = Args::fields(&frame, keys, omitted);
         let object = Object {
             number: self.number,
@@ -1514,10 +1538,28 @@ impl<'s, 't> Settings<'s, 't> {
 
 #[cfg(feature = "write")]
 impl Loaded {
-    /// Its name, the fields it needs and its body, which [`Format::new`] reads: the numbers of
-    /// its schema and of the further schemas it reads, its direction, options, field options,
-    /// rules, which slots of its schema it reads, the frame slots of its message's arguments and
-    /// its message.
+    /// The numbers of the schemas it reads beside its own, each once: the further schemas,
+    /// those its options read, then those its field options read.
+    fn others(&self) -> Vec<usize> {
+        let mut others: Vec<usize> = Vec::new();
+        let numbers = self
+            .also
+            .iter()
+            .copied()
+            .chain(self.options.iter().filter_map(|choice| choice.values.read))
+            .chain(self.given.iter().map(|given| given.schema));
+        for number in numbers {
+            if number != self.of && !others.contains(&number) {
+                others.push(number);
+            }
+        }
+        others
+    }
+
+    /// Its name, the fields it needs and its body, which [`Format::new`] reads: its bind (the
+    /// numbers of its schema and of the other schemas it reads, and its rules), the numbers of
+    /// its further schemas, its direction, options, field options, which slots of its schema
+    /// it reads, the frame slots of its message's arguments and its message.
     pub(crate) fn body(&self) -> Body<'static> {
         let strs =
             |out: &mut Writer, items: &[Box<str>]| out.list(items, |out, item| out.str(item));
@@ -1525,11 +1567,13 @@ impl Loaded {
         strs(&mut needs, &self.needs);
         let mut out = Writer::new();
         out.usize(self.of);
+        out.list(&self.others(), |out, number| out.usize(*number));
+        out.bytes(&self.rules);
         out.list(&self.also, |out, number| out.usize(*number));
         crate::code::encode_direction(&mut out, self.direction);
         out.list(&self.options, |out, choice| {
             out.str(&choice.name);
-            strs(out, &choice.values.listed);
+            out.str(&choice.values.listed.join(" "));
             out.option(choice.values.of.as_ref(), |out, of| {
                 crate::code::encode_function(out, of.function, &of.name);
                 out.str(&of.option);
@@ -1544,9 +1588,14 @@ impl Loaded {
             out.usize(given.schema);
             out.bool(given.inherited);
         });
-        out.bytes(&self.rules);
-        out.list(&self.read, |out, read| out.bool(*read));
-        out.list(&self.slots, |out, slot| out.usize(*slot));
+        let read: Vec<u8> = self.read.iter().map(|read| u8::from(*read)).collect();
+        out.bytes(&read);
+        let slots: Vec<u8> = self
+            .slots
+            .iter()
+            .flat_map(|slot| slot.to_le_bytes())
+            .collect();
+        out.bytes(&slots);
         self.message.encode(&mut out);
         Body {
             name: Cow::Owned(self.name.to_string()),
@@ -1565,14 +1614,21 @@ impl Loaded {
         let mut input = Reader::new(&body.body);
         let schema = |input: &mut Reader<'_>| decoding.schema(input);
         let boxed = |input: &mut Reader<'_>| input.boxed();
-        let of = schema(&mut input)?;
+        let (of, others, rules) = bind(&mut input, decoding)?;
+        let rules = rules.to_vec();
         let also = input.list(schema)?;
         let direction = crate::code::decode_direction(&mut input)?;
         let options: Vec<Choice> = input.list(|input| {
+            let name = input.boxed()?;
+            let listed = input.str()?;
+            let listed = match listed.is_empty() {
+                true => Vec::new(),
+                false => listed.split(' ').map(Box::from).collect(),
+            };
             Ok(Choice {
-                name: input.boxed()?,
+                name,
                 values: Values {
-                    listed: input.list(boxed)?,
+                    listed,
                     of: input.option(|input| {
                         let (function, name) = decoding.function(input)?;
                         Ok(Of {
@@ -1595,15 +1651,26 @@ impl Loaded {
                 inherited: input.bool()?,
             })
         })?;
-        let rules = input.bytes()?.to_vec();
-        let read: Box<[bool]> = input.list(Reader::bool)?.into();
-        let slots: Box<[usize]> = input.list(Reader::usize)?.into();
+        let read = input
+            .bytes()?
+            .iter()
+            .map(|read| match read {
+                0 => Ok(false),
+                1 => Ok(true),
+                _ => Err(Undecoded::Value),
+            })
+            .collect::<Result<_, _>>()?;
+        let (slots, odd) = input.bytes()?.as_chunks::<2>();
+        if !odd.is_empty() {
+            return Err(Undecoded::Value);
+        }
+        let slots = slots.iter().map(|slot| u16::from_le_bytes(*slot)).collect();
         let message = Compiled::decode(&mut input)?;
         let applied = message.applied(*decoding)?;
         let mut needs = Reader::new(&body.needs);
         let needs_read = needs.list(boxed)?;
         needs.finish()?;
-        Ok(Self {
+        let format = Self {
             name: (*body.name).into(),
             of,
             also,
@@ -1616,7 +1683,11 @@ impl Loaded {
             slots,
             message,
             applied,
-        })
+        };
+        if format.others() != others {
+            return Err(Undecoded::Value);
+        }
+        Ok(format)
     }
 
     /// Checks the shape [`Loaded::load`] gives a format apart from its schemas, which

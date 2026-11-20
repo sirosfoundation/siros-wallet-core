@@ -5,8 +5,8 @@
 //! the part it needs.
 //!
 //! A schema's bytes are five byte strings: the numbers of the tables its expressions read, its
-//! fields' names, its patterns (each a byte string of its leaves), its lets and its checks, each
-//! line a field's slot and an expression.
+//! fields' names (each name followed by a space), its patterns (each a byte string of its
+//! leaves), its lets and its checks, each line a field's slot and an expression.
 
 use std::fmt;
 
@@ -232,16 +232,9 @@ impl<'a> Fields<'a> {
     }
 }
 
-/// The texts of a list `bytes` holds whole.
-///
-/// # Errors
-///
-/// The [`Undecoded`] rule the bytes break.
-fn texts(bytes: &[u8]) -> Result<Vec<&str>, Undecoded> {
-    let mut input = Reader::new(bytes);
-    let texts = input.list(Reader::str)?;
-    input.finish()?;
-    Ok(texts)
+/// The names `names` holds, each followed by a space.
+pub(crate) fn names(names: &str) -> std::str::SplitTerminator<'_, char> {
+    names.split_terminator(' ')
 }
 
 /// The numbers of the tables a list `bytes` holds whole.
@@ -261,7 +254,8 @@ fn numbers(bytes: &[u8]) -> Result<Vec<u16>, Undecoded> {
 #[derive(Debug, Clone)]
 pub struct Schema<'s> {
     name: &'s str,
-    fields: Vec<&'s str>,
+    /// Its fields' names, each followed by a space.
+    fields: &'s str,
     patterns: &'s [u8],
     lets: &'s [u8],
     checks: &'s [u8],
@@ -279,7 +273,7 @@ impl<'s> Schema<'s> {
     pub fn new(name: &'s str, bytes: &'s [u8], tables: &'s Tables) -> Result<Self, Undecoded> {
         let mut input = Reader::new(bytes);
         let _tables: &[u8] = input.bytes()?;
-        let fields = texts(input.bytes()?)?;
+        let fields = input.str()?;
         let schema = Self {
             name,
             fields,
@@ -309,20 +303,20 @@ impl<'s> Schema<'s> {
 
     /// The names of its fields, by slot: those its patterns read and those it computes.
     #[must_use]
-    pub fn fields(&self) -> std::vec::IntoIter<&'s str> {
-        self.fields.clone().into_iter()
+    pub fn fields(&self) -> std::str::SplitTerminator<'s, char> {
+        names(self.fields)
     }
 
     /// The count of its fields.
     #[must_use]
     pub fn size(&self) -> usize {
-        self.fields.len()
+        self.fields().count()
     }
 
     /// The slot of the field `name`.
     #[must_use]
     pub fn slot(&self, name: &str) -> Option<usize> {
-        self.fields.iter().position(|field| *field == name)
+        self.fields().position(|field| field == name)
     }
 
     /// Whether a pattern reads the field in `slot`.
@@ -369,7 +363,7 @@ impl<'s> Schema<'s> {
     where
         's: 'a,
     {
-        let mut fields = Fields::with_capacity(self.fields.len());
+        let mut fields = Fields::with_capacity(self.size());
         Ok(self.try_read_into(text, &mut fields)?.map(|()| fields))
     }
 
@@ -437,7 +431,7 @@ impl<'s> Schema<'s> {
         text: &'a str,
         fields: &mut Fields<'a>,
     ) -> Result<Option<usize>, Undecoded> {
-        fields.blank(self.fields.len());
+        fields.blank(self.size());
         let mut leaves = Reader::new(pattern);
         let mut at = 0;
         for _ in 0..leaves.count()? {
@@ -522,13 +516,14 @@ impl<'r> Ruled<'r> {
 /// computes its own fields again and its checks apply.
 ///
 /// The bytes are the numbers of the tables the rules read (a byte string), the names of the
-/// slots (a byte string), the count of given fields, the lines before those that replace
+/// slots (a text, each name followed by a space), the count of given fields, the lines before those that replace
 /// fields (a byte string), an option of the replacing lines, the schema's lets and the schema's
 /// checks (three byte strings), the lines after them (a byte string), and the checks (a byte
 /// string). A check is its field's slot, its expression and the slots it reaches.
 #[derive(Debug, Clone)]
 pub struct Rules<'r> {
-    names: Vec<&'r str>,
+    /// The slots' names, each followed by a space.
+    names: &'r str,
     #[cfg(feature = "write")]
     given: usize,
     before: &'r [u8],
@@ -547,7 +542,7 @@ impl<'r> Rules<'r> {
     pub fn new(bytes: &'r [u8]) -> Result<Self, Undecoded> {
         let mut input = Reader::new(bytes);
         let _tables: &[u8] = input.bytes()?;
-        let names = texts(input.bytes()?)?;
+        let names = input.str()?;
         let given = input.usize()?;
         #[cfg(not(feature = "write"))]
         let _: usize = given;
@@ -577,7 +572,7 @@ impl<'r> Rules<'r> {
     /// The count of fields the rules know: the given fields, then those they add.
     #[must_use]
     pub fn size(&self) -> usize {
-        self.names.len()
+        names(self.names).count()
     }
 
     /// Computes the rules into `fields`, which hold the value's fields by slot and the known
@@ -610,7 +605,7 @@ impl<'r> Rules<'r> {
     /// As [`Rules::derive`].
     #[cfg(feature = "write")]
     pub fn constant(&self, tables: &Tables) -> Result<Result<(), Refused>, Undecoded> {
-        let mut fields = Fields::with_capacity(self.names.len());
+        let mut fields = Fields::with_capacity(self.size());
         for _ in 0..self.given {
             fields.push(None);
         }
@@ -652,9 +647,9 @@ impl<'r> Rules<'r> {
                 && fields.slot(ruled.slot)?.is_some()
                 && ruled.expr.truth(fields, tables)? != Some(true);
             if refuses {
-                let field = self.names.get(usize::from(ruled.slot));
+                let field = names(self.names).nth(usize::from(ruled.slot));
                 return Ok(Err(Refused {
-                    field: (*field.ok_or(Undecoded::Value)?).to_owned(),
+                    field: field.ok_or(Undecoded::Value)?.to_owned(),
                     reaches: ruled.reaches,
                 }));
             }

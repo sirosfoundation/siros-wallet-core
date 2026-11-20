@@ -107,6 +107,30 @@ fn whole<'b, T>(
     Ok(value)
 }
 
+/// `names`, each followed by a space, as [`Schema::new`] and [`Rules::new`] read them.
+fn spaced(names: &[Box<str>]) -> String {
+    names.iter().flat_map(|name| [&**name, " "]).collect()
+}
+
+/// The names `text` holds, each followed by a space.
+///
+/// # Errors
+///
+/// [`Undecoded::Value`] for a text that does not end with a space, an empty name and a name
+/// that holds a line break.
+fn split(text: &str) -> Result<Vec<Box<str>>, Undecoded> {
+    let names: Vec<Box<str>> = crate::schema::names(text).map(Box::from).collect();
+    let whole = text.is_empty() || text.ends_with(' ');
+    if !whole
+        || names
+            .iter()
+            .any(|name| name.is_empty() || name.contains('\n'))
+    {
+        return Err(Undecoded::Value);
+    }
+    Ok(names)
+}
+
 /// The bytes `encode` writes.
 fn bytes_of(encode: impl FnOnce(&mut Writer)) -> Vec<u8> {
     let mut out = Writer::new();
@@ -236,9 +260,7 @@ impl Loaded {
         let tables = tables_of(lines.map(|line| &line.tree))?;
         Ok(bytes_of(|out| {
             part(out, |out| out.list(&tables, |out, table| out.u16(*table)));
-            part(out, |out| {
-                out.list(&self.fields, |out, field| out.str(field))
-            });
+            out.str(&spaced(&self.fields));
             part(out, |out| {
                 out.list(&self.patterns, |out, pattern| {
                     part(out, |out| out.list(pattern, |out, leaf| out.raw(leaf)));
@@ -263,7 +285,7 @@ impl Loaded {
         };
         let loaded = Self {
             name: name.into(),
-            fields: whole(&mut input, |input| input.list(Reader::boxed))?,
+            fields: split(input.str()?)?,
             patterns: whole(&mut input, |input| {
                 input.list(|input| whole(input, |input| input.list(leaf)))
             })?,
@@ -960,7 +982,7 @@ impl RuleSet {
         let tables = tables_of(self.trees())?;
         Ok(bytes_of(|out| {
             part(out, |out| out.list(&tables, |out, table| out.u16(*table)));
-            part(out, |out| out.list(&self.names, |out, name| out.str(name)));
+            out.str(&spaced(&self.names));
             out.usize(self.given);
             part(out, |out| {
                 out.list(&self.before, |out, tree| tree.encode(out))
@@ -994,7 +1016,7 @@ impl RuleSet {
         let mut input = Reader::new(bytes);
         let _: Vec<u16> = whole(&mut input, |input| input.list(Reader::u16))?;
         let rules = Self {
-            names: whole(&mut input, |input| input.list(Reader::boxed))?,
+            names: split(input.str()?)?,
             given: input.usize()?,
             before: whole(&mut input, |input| input.list(Tree::decode))?,
             replacing: input.option(|input| {

@@ -209,9 +209,10 @@ fn tables(tables: &[u16]) -> Vec<u8> {
     bytes(|out| out.bytes(&bytes(|out| out.list(tables, |out, table| out.u16(*table)))))
 }
 
-/// A list of texts, as a byte string.
+/// Names, each followed by a space, as a text.
 fn names(names: &[&str]) -> Vec<u8> {
-    bytes(|out| out.bytes(&bytes(|out| out.list(names, |out, name| out.str(name)))))
+    let spaced: String = names.iter().flat_map(|name| [*name, " "]).collect();
+    bytes(|out| out.str(&spaced))
 }
 
 /// A schema's encoding, part by part, each part a byte string, and its name, which stands
