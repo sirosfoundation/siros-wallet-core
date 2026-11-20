@@ -107,7 +107,7 @@ impl<'a> Kinds<'a> {
 /// The schemas a reader of values takes them from: a set in memory, or a catalog's table.
 #[derive(Debug, Clone, Copy)]
 enum Held<'c> {
-    #[cfg(feature = "write")]
+    #[cfg(feature = "schemas")]
     Loaded(&'c siros_syntax::Schemas),
     Compiled(&'c SchemaTable<'c>),
     #[cfg(not(feature = "write"))]
@@ -115,12 +115,12 @@ enum Held<'c> {
 }
 
 /// The kinds of values a context formats, by name: what [`Context::schemas`](crate::Context::schemas)
-/// gives, or a set in memory (`Schemas::from`, feature `write`). A catalog's schema is read
+/// gives, or a set in memory (`Schemas::from`, feature `schemas`). A catalog's schema is read
 /// each time it is asked for, with the tables it reads.
 #[derive(Debug, Clone, Copy)]
 pub struct Schemas<'c>(Held<'c>);
 
-#[cfg(feature = "write")]
+#[cfg(feature = "schemas")]
 impl<'c> From<&'c siros_syntax::Schemas> for Schemas<'c> {
     fn from(schemas: &'c siros_syntax::Schemas) -> Self {
         Self(Held::Loaded(schemas))
@@ -237,7 +237,7 @@ impl<'c> Schemas<'c> {
     /// The [`CatalogError`] of a read of a catalog's schema or tables that fails.
     pub(crate) fn at(self, number: usize) -> Result<Option<Kind<'c>>, CatalogError> {
         match self.0 {
-            #[cfg(feature = "write")]
+            #[cfg(feature = "schemas")]
             Held::Loaded(schemas) => Ok(schemas.bytes(number).map(|(name, bytes)| {
                 Kind::new(
                     Cow::Borrowed(name),
@@ -263,7 +263,7 @@ impl<'c> Schemas<'c> {
         read: impl FnOnce() -> Result<Vec<u16>, Undecoded>,
     ) -> Result<Cow<'c, Tables>, CatalogError> {
         match self.0 {
-            #[cfg(feature = "write")]
+            #[cfg(feature = "schemas")]
             Held::Loaded(schemas) => {
                 let _: Vec<u16> = read().map_err(undecoded)?;
                 Ok(Cow::Borrowed(schemas.tables()))
@@ -286,7 +286,7 @@ impl<'c> Schemas<'c> {
     /// The number of the schema `name`.
     pub(crate) fn number(self, name: &str) -> Option<usize> {
         match self.0 {
-            #[cfg(feature = "write")]
+            #[cfg(feature = "schemas")]
             Held::Loaded(schemas) => schemas.number(name),
             Held::Compiled(table) => table.number(name),
             #[cfg(not(feature = "write"))]

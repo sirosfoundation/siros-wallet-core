@@ -16,7 +16,7 @@ default = ["resolve", "styled"]
 resolve = [
     "siros-openid4vp/resolve",
     "siros-paso/resolve",
-    "siros-i18n/write",
+    "siros-i18n/schemas",
     "siros-syntax/write",
 ]
 # Styled texts, siros-paso's `styled`: a `mini_markdown` label's or value's emphasis, strong and

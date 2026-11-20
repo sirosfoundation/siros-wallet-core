@@ -18,7 +18,10 @@ derive = ["dep:siros-i18n-derive"]
 load = []
 # The wallet's side: `Builder::formatter` and the `Load` half of a formatter, the sections that
 # configure a context (tables, schemas, formats, formatter settings), and `Context::compile`.
-write = ["load", "siros-syntax/write"]
+write = ["load", "schemas"]
+# Schemas in memory: `Schemas::from` a `siros_syntax::Schemas` its sources loaded. A matcher leaves
+# it out.
+schemas = ["siros-syntax/write"]
 # Styled text: `Style`, `Styles`, `Span` and `Text::spans`, markup styling the spans. Without it a
 # text is its characters, and markup styles nothing. A matcher leaves it out.
 styled = []

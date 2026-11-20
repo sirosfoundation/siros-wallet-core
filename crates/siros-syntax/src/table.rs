@@ -486,7 +486,7 @@ impl Tables {
     }
 
     /// Adds the table `number` of `index` and `texts` after the others; the writer checks that
-    /// each entry's text is a whole line ([`Tables::check`], feature `write`).
+    /// each entry's text is a whole line (`Tables::check`, feature `write`).
     ///
     /// # Errors
     ///

@@ -152,7 +152,7 @@ impl Node<'_> {
 /// its value, and the literals they name.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Expr<'b> {
-    nodes: &'b [u8],
+    nodes: &'b [[u8; NODE]],
     literals: &'b [u8],
 }
 
@@ -183,14 +183,14 @@ impl<'b> Expr<'b> {
         let head = input.raw(4)?;
         let (count, literals) = word(head, 0).zip(word(head, 2)).ok_or(Undecoded::End)?;
         Ok(Self {
-            nodes: input.raw(usize::from(count) * NODE)?,
+            nodes: input.raw(usize::from(count) * NODE)?.as_chunks::<NODE>().0,
             literals: input.raw(usize::from(literals))?,
         })
     }
 
     /// The count of its nodes.
     pub(crate) const fn len(&self) -> usize {
-        self.nodes.len() / NODE
+        self.nodes.len()
     }
 
     /// The node at `at`.
@@ -201,15 +201,8 @@ impl<'b> Expr<'b> {
     /// [`Undecoded::Tag`] for an unknown node or operator, [`Undecoded::Text`] for a text that
     /// is no UTF-8, and [`Undecoded::Order`] for an operand at or after the node.
     pub(crate) fn node(&self, at: usize) -> Result<Node<'b>, Undecoded> {
-        let start = at.checked_mul(NODE).ok_or(Undecoded::End)?;
-        let &[tag, ..] = self
-            .nodes
-            .get(start..)
-            .and_then(<[u8]>::first_chunk::<NODE>)
-            .ok_or(Undecoded::End)?;
-        let (a, b) = word(self.nodes, start + 1)
-            .zip(word(self.nodes, start + 3))
-            .ok_or(Undecoded::End)?;
+        let &[tag, a0, a1, b0, b1] = self.nodes.get(at).ok_or(Undecoded::End)?;
+        let (a, b) = (u16::from_le_bytes([a0, a1]), u16::from_le_bytes([b0, b1]));
         let before = |place: u16| {
             let place = usize::from(place);
             if place < at {
@@ -560,12 +553,13 @@ impl Tree {
     /// As [`Expr::read`].
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
         let expr = Expr::read(input)?;
-        let mut bytes = Vec::with_capacity(4 + expr.nodes.len() + expr.literals.len());
+        let mut bytes =
+            Vec::with_capacity(4 + expr.nodes.as_flattened().len() + expr.literals.len());
         let count = u16::try_from(expr.len()).map_err(|_| Undecoded::Value)?;
         let length = u16::try_from(expr.literals.len()).map_err(|_| Undecoded::Value)?;
         bytes.extend_from_slice(&count.to_le_bytes());
         bytes.extend_from_slice(&length.to_le_bytes());
-        bytes.extend_from_slice(expr.nodes);
+        bytes.extend_from_slice(expr.nodes.as_flattened());
         bytes.extend_from_slice(expr.literals);
         Ok(Self(bytes.into()))
     }

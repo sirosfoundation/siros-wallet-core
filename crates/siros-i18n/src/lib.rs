@@ -148,8 +148,11 @@
 //! - `derive` (default): `#[derive(Message)]`.
 //! - `load`: MessageFormat 2 sources: `Context::module`, its resource reader, the MF2 parser and
 //!   the compiler. A matcher build leaves it out and opens catalogs alone.
-//! - `write` (with `load`): `Context::compile`, `Builder::formatter` and `Load`, the loading half
-//!   of a formatter: the wallet's side of a catalog. A matcher build leaves it out.
+//! - `write` (with `load` and `schemas`): `Context::compile`, `Builder::formatter` and `Load`,
+//!   the loading half of a formatter: the wallet's side of a catalog. A matcher build leaves it
+//!   out.
+//! - `schemas`: `Schemas::from` a `siros_syntax::Schemas` its sources loaded. A matcher build
+//!   leaves it out.
 //! - `styled`: `Style`, `Styles`, `Span` and `Text::spans`; markup styles a text's spans. Without
 //!   it a [`Text`] is its characters and markup styles nothing. A matcher build leaves it out.
 //! - `check` (with `load`): `Context::check`, over one row per derived error and statement of
