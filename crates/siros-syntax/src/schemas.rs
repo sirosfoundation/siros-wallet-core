@@ -21,7 +21,7 @@ use crate::expr::{Fault, Named, Tree};
 use crate::pattern::{self, Leaf, Piece};
 use crate::schema::{Conditions, Rules, Schema};
 use crate::source::{Setting, Source, SourceRule};
-use crate::table::Tables;
+use crate::table::{HeldTables, Tables};
 
 /// A source that defines no schemas: the rule it breaks.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
@@ -154,7 +154,7 @@ fn tables_of<'t>(trees: impl IntoIterator<Item = &'t Tree>) -> Result<Vec<u16>, 
 /// # Errors
 ///
 /// [`Undecoded::Number`] for such a table.
-fn held(read: &[[u8; 2]], tables: &Tables) -> Result<(), Undecoded> {
+fn held(read: &[[u8; 2]], tables: Tables<'_>) -> Result<(), Undecoded> {
     read.iter()
         .try_for_each(|table| tables.index(u16::from_le_bytes(*table)).map(drop))
 }
@@ -463,7 +463,7 @@ struct Defined {
 #[derive(Debug, Clone, Default)]
 pub struct Schemas {
     names: Vec<(Box<str>, u16)>,
-    tables: Tables,
+    tables: HeldTables,
     schemas: Vec<Defined>,
 }
 
@@ -473,7 +473,7 @@ impl Schemas {
     pub const fn new() -> Self {
         Self {
             names: Vec::new(),
-            tables: Tables::new(),
+            tables: HeldTables::new(),
             schemas: Vec::new(),
         }
     }
@@ -571,7 +571,7 @@ impl Schemas {
     pub fn at(&self, number: usize) -> Result<Option<Schema<'_>>, Undecoded> {
         self.schemas
             .get(number)
-            .map(|defined| Schema::new(&defined.loaded.name, &defined.bytes, &self.tables))
+            .map(|defined| Schema::new(&defined.loaded.name, &defined.bytes, self.tables.tables()))
             .transpose()
     }
 
@@ -605,8 +605,8 @@ impl Schemas {
 
     /// The tables its schemas read.
     #[must_use]
-    pub const fn tables(&self) -> &Tables {
-        &self.tables
+    pub fn tables(&self) -> Tables<'_> {
+        self.tables.tables()
     }
 
     /// The rules of the `let` lines `text` over a value of the schema `schema`, its fields by
@@ -704,8 +704,13 @@ impl Schemas {
             cases.push((name.trim(), tree));
         }
         let read = tables_of(cases.iter().map(|(_, tree)| tree)).map_err(|_| syntax(of, text))?;
+        let held = self
+            .tables
+            .tables()
+            .of(&read)
+            .map_err(|_| syntax(of, text))?;
         Ok(bytes_of(|out| {
-            self.tables.of(read).encode(out);
+            out.bytes(&held);
             out.usize(known.len());
             part(out, |out| {
                 out.list(&cases, |out, (name, tree)| {
@@ -863,7 +868,7 @@ impl Schema<'_> {
     /// neither a pattern reads nor a let gives, and other bytes than [`Schemas`] writes;
     /// [`Undecoded::Number`] for a table `tables` lacks; [`Undecoded::Order`] and
     /// [`Undecoded::Depth`] for an expression that is no tree of at most 64 levels.
-    pub fn check(name: &str, bytes: &[u8], tables: &Tables) -> Result<(), Undecoded> {
+    pub fn check(name: &str, bytes: &[u8], tables: Tables<'_>) -> Result<(), Undecoded> {
         let loaded = Loaded::decode(name, bytes)?;
         loaded.check()?;
         held(Self::tables(bytes)?, tables)?;
@@ -1073,7 +1078,7 @@ impl RuleSet {
     /// fields and lines, and other bytes than [`RuleSet::encode`] writes;
     /// [`Undecoded::Number`] for a table `tables` lacks; and the rule of an expression whose
     /// nodes do not form one tree.
-    pub fn check(&self, bytes: &[u8], tables: &Tables) -> Result<(), Undecoded> {
+    pub fn check(&self, bytes: &[u8], tables: Tables<'_>) -> Result<(), Undecoded> {
         let value = |holds: bool| if holds { Ok(()) } else { Err(Undecoded::Value) };
         value(
             self.given <= self.names.len()
@@ -1241,7 +1246,7 @@ impl Conditions<'_> {
     /// whose nodes do not form one tree.
     pub fn check(bytes: &[u8]) -> Result<(), Undecoded> {
         let mut input = Reader::new(bytes);
-        let tables = Tables::decode(&mut input)?;
+        let tables = Tables::new(input.bytes()?);
         tables.check()?;
         let known = input.usize()?;
         let cases = whole(&mut input, |input| {
@@ -1258,9 +1263,10 @@ impl Conditions<'_> {
         }
         let read = tables_of(cases.iter().map(|(_, tree)| tree))?;
         let numbers: Vec<[u8; 2]> = read.iter().map(|table| table.to_le_bytes()).collect();
-        held(&numbers, &tables)?;
+        held(&numbers, tables)?;
+        let held = tables.of(&read)?;
         let encoded = bytes_of(|out| {
-            tables.of(read).encode(out);
+            out.bytes(&held);
             out.usize(known);
             part(out, |out| {
                 out.list(&cases, |out, (name, tree)| {

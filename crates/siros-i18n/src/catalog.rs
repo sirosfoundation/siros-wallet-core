@@ -546,13 +546,14 @@ impl<'a> Window<'a> {
 
     /// Fills `into` with the bytes at `offset`, which lie within the window.
     fn fill(&self, offset: u32, into: &mut [u8]) -> Result<(), CatalogError> {
-        let at = self.start + u64::from(offset);
-        let length = u32::try_from(into.len()).map_err(|_| CatalogError::Span {
+        let past = CatalogError::Span {
             offset,
             length: u32::MAX,
             size: self.size,
-        })?;
+        };
+        let length = u32::try_from(into.len()).map_err(|_| past.clone())?;
         self.within(offset, length)?;
+        let at = self.start.checked_add(u64::from(offset)).ok_or(past)?;
         self.source
             .read_at(at, into)
             .map_err(|error| CatalogError::Unread {
@@ -569,14 +570,24 @@ impl<'a> Window<'a> {
     /// [`CatalogError::Span`] for bytes past the window, [`CatalogError::Memory`] for bytes that
     /// find no memory, and the source's failure.
     pub(crate) fn bytes(&self, offset: u32, length: u32) -> Result<Vec<u8>, CatalogError> {
+        let mut bytes = Vec::new();
+        self.append(&mut bytes, offset, length)?;
+        Ok(bytes)
+    }
+
+    /// Appends the `length` bytes at `offset` to `into`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Window::bytes`].
+    fn append(&self, into: &mut Vec<u8>, offset: u32, length: u32) -> Result<(), CatalogError> {
         self.within(offset, length)?;
         let memory = CatalogError::Memory { length };
         let count = usize::try_from(length).map_err(|_| memory.clone())?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(count).map_err(|_| memory)?;
-        bytes.resize(count, 0);
-        self.fill(offset, &mut bytes)?;
-        Ok(bytes)
+        let start = into.len();
+        into.try_reserve_exact(count).map_err(|_| memory.clone())?;
+        into.resize(start.checked_add(count).ok_or(memory)?, 0);
+        self.fill(offset, into.get_mut(start..).unwrap_or_default())
     }
 
     /// The little-endian `u32`s of the `length` bytes at `offset`, a multiple of 4; none for
@@ -1201,7 +1212,7 @@ impl<'a> SchemaTable<'a> {
             let tables = self
                 .store
                 .tables(Schema::tables(&bytes).map_err(schemas::undecoded)?)?;
-            Schema::check(name, &bytes, &tables).map_err(schemas::undecoded)?;
+            Schema::check(name, &bytes, Tables::new(&tables)).map_err(schemas::undecoded)?;
         }
         Ok(())
     }
@@ -1297,35 +1308,39 @@ impl<'a> Store<'a> {
         })
     }
 
-    /// The tables numbered `numbers`, which ascend strictly, each its index and its texts.
+    /// The bytes of the tables numbered `numbers` ([`Tables::new`]): each one's record, index
+    /// and texts, read into one buffer.
     ///
     /// # Errors
     ///
-    /// [`CatalogError::Undecoded`] for a number of no table, numbers that do not ascend, an
-    /// index that breaks a rule of its encoding and texts that are no UTF-8 or of another
-    /// length than the index gives; [`CatalogError::Span`] for an index or texts past the
-    /// catalog; and the window's failure.
-    pub(crate) fn tables(&self, numbers: &[[u8; 2]]) -> Result<Tables, CatalogError> {
+    /// [`CatalogError::Undecoded`] for a number of no table and an index that breaks a rule of
+    /// its encoding; [`CatalogError::Span`] for an index or texts past the catalog; and the
+    /// window's failure.
+    pub(crate) fn tables(&self, numbers: &[[u8; 2]]) -> Result<Vec<u8>, CatalogError> {
         let refused = |rule| CatalogError::Undecoded {
             part: Part::Table,
             rule,
         };
-        let mut tables = Tables::new();
-        for number in numbers {
-            let number = u16::from_le_bytes(*number);
+        let mut held = Vec::new();
+        for &number in numbers {
             let &[offset, length, texts] = self
                 .records
-                .get(usize::from(number))
+                .get(usize::from(u16::from_le_bytes(number)))
                 .ok_or(refused(Undecoded::Number))?;
-            let index =
-                TableIndex::decode(self.window.bytes(offset, length)?.into()).map_err(refused)?;
-            let texts = String::from_utf8(self.window.bytes(texts, index.texts())?)
-                .map_err(|_| refused(Undecoded::Text))?;
-            tables
-                .hold(number, index, texts.into_boxed_str())
-                .map_err(refused)?;
+            let start = held.len();
+            held.extend_from_slice(&[0; 10]);
+            let index = held.len();
+            self.window.append(&mut held, offset, length)?;
+            let size = TableIndex::decode(held.get(index..).unwrap_or_default())
+                .map_err(refused)?
+                .texts();
+            self.window.append(&mut held, texts, size)?;
+            let record = Tables::record(u16::from_le_bytes(number), length, size);
+            for (to, from) in held.iter_mut().skip(start).zip(record) {
+                *to = from;
+            }
         }
-        Ok(tables)
+        Ok(held)
     }
 
     /// Checks what the tables' reader trusts (feature `write`): numbers that ascend strictly
@@ -1347,7 +1362,7 @@ impl<'a> Store<'a> {
             })?;
             numbers.push(number.to_le_bytes());
         }
-        self.tables(&numbers)?
+        Tables::new(&self.tables(&numbers)?)
             .check()
             .map_err(|rule| CatalogError::Undecoded {
                 part: Part::Table,

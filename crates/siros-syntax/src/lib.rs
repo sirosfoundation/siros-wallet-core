@@ -44,4 +44,6 @@ pub use number::{Digits, Field, Number};
 pub use schema::{Conditions, Fields, Malformed, Refused, Rules, Schema, Value, Words};
 #[cfg(feature = "write")]
 pub use schemas::{RuleSet, SchemaError, Schemas};
+#[cfg(feature = "write")]
+pub use table::HeldTables;
 pub use table::{Index, Tables};

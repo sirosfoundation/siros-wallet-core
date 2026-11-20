@@ -325,8 +325,8 @@ const fn number(number: [u8; 2]) -> usize {
 pub(crate) struct Bound<'f> {
     format: Format<'f>,
     decoding: Decoding<'f>,
-    /// The tables its rules read.
-    tables: Cow<'f, Tables>,
+    /// The bytes of the tables its rules read ([`Tables::new`]).
+    tables: Cow<'f, [u8]>,
     of: Over<'f>,
     others: Vec<(usize, Over<'f>)>,
 }
@@ -939,10 +939,10 @@ impl<'f> Bound<'f> {
             rule,
         };
         let set = RuleSet::decode(&format.rules).map_err(undecoded_rules)?;
-        set.check(&format.rules, &self.tables)
+        set.check(&format.rules, Tables::new(&self.tables))
             .map_err(undecoded_rules)?;
         let constant = Rules::new(&format.rules)
-            .and_then(|rules| rules.constant(&self.tables))
+            .and_then(|rules| rules.constant(Tables::new(&self.tables)))
             .map_err(undecoded_rules)?
             .is_ok();
         let rules = set.over(&of, &known).map_err(schemas::undecoded)? && constant;
@@ -1239,7 +1239,7 @@ impl<'f> Bound<'f> {
             }
         }
         rules
-            .derive(&mut frame, &self.tables)
+            .derive(&mut frame, Tables::new(&self.tables))
             .map_err(|rule| Failure::Catalog(ruled(rule)))?
             .map_err(|refused| self.blame(format, of, &refused.reaches, &called))?;
         Ok(frame)

@@ -263,7 +263,7 @@ impl<'b> Expr<'b> {
     pub(crate) fn eval<'a>(
         &self,
         fields: &Fields<'a>,
-        tables: &'a Tables,
+        tables: Tables<'a>,
     ) -> Result<Option<Field<'a>>, Undecoded>
     where
         'b: 'a,
@@ -284,7 +284,7 @@ impl<'b> Expr<'b> {
     pub(crate) fn truth<'a>(
         &self,
         fields: &Fields<'a>,
-        tables: &'a Tables,
+        tables: Tables<'a>,
     ) -> Result<Option<bool>, Undecoded>
     where
         'b: 'a,
@@ -300,7 +300,7 @@ impl<'b> Expr<'b> {
         at: usize,
         values: &[Option<Field<'a>>],
         fields: &Fields<'a>,
-        tables: &'a Tables,
+        tables: Tables<'a>,
     ) -> Result<Option<Field<'a>>, Undecoded>
     where
         'b: 'a,

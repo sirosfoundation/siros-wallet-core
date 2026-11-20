@@ -181,15 +181,16 @@ impl<'c> Named<'c> {
 pub(crate) struct Kind<'c> {
     name: Cow<'c, str>,
     bytes: Cow<'c, [u8]>,
-    tables: Cow<'c, Tables>,
+    tables: Cow<'c, [u8]>,
 }
 
 impl<'c> Kind<'c> {
-    /// The schema `name` of `bytes`, over `tables`.
+    /// The schema `name` of `bytes`, over the tables whose bytes are `tables`
+    /// ([`Tables::new`]).
     pub(crate) const fn new(
         name: Cow<'c, str>,
         bytes: Cow<'c, [u8]>,
-        tables: Cow<'c, Tables>,
+        tables: Cow<'c, [u8]>,
     ) -> Self {
         Self {
             name,
@@ -214,7 +215,7 @@ impl<'c> Kind<'c> {
     ///
     /// [`CatalogError::Undecoded`] for bytes that break a rule of their encoding.
     pub(crate) fn schema(&self) -> Result<Schema<'_>, CatalogError> {
-        Schema::new(&self.name, &self.bytes, &self.tables).map_err(undecoded)
+        Schema::new(&self.name, &self.bytes, Tables::new(&self.tables)).map_err(undecoded)
     }
 
     /// `text` as a value of the schema, or the [`Malformed`] at the first byte that leaves the
@@ -264,7 +265,7 @@ impl<'c> Schemas<'c> {
                 Kind::new(
                     Cow::Borrowed(name),
                     Cow::Borrowed(bytes),
-                    Cow::Borrowed(schemas.tables()),
+                    Cow::Borrowed(schemas.tables().bytes()),
                 )
             })),
             Held::Compiled(table) => table.schema(number),
@@ -280,14 +281,14 @@ impl<'c> Schemas<'c> {
     ///
     /// The [`CatalogError`] of a read of a catalog's tables that fails, and
     /// [`CatalogError::Undecoded`] for a number of a context without schemas.
-    pub(crate) fn tables(self, read: &[[u8; 2]]) -> Result<Cow<'c, Tables>, CatalogError> {
+    pub(crate) fn tables(self, read: &[[u8; 2]]) -> Result<Cow<'c, [u8]>, CatalogError> {
         match self.0 {
             #[cfg(feature = "schemas")]
-            Held::Loaded(schemas) => Ok(Cow::Borrowed(schemas.tables())),
+            Held::Loaded(schemas) => Ok(Cow::Borrowed(schemas.tables().bytes())),
             Held::Compiled(table) => table.store().tables(read).map(Cow::Owned),
             #[cfg(not(feature = "write"))]
             Held::None => match read.is_empty() {
-                true => Ok(Cow::Owned(Tables::new())),
+                true => Ok(Cow::Borrowed(&[])),
                 false => Err(undecoded(Undecoded::Number)),
             },
         }

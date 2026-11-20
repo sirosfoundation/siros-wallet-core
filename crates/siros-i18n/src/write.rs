@@ -7,7 +7,7 @@ use siros_syntax::code::Writer;
 
 use crate::args::Args;
 use crate::catalog::{
-    CatalogError, Functions, HEADER, MAGIC, NO_DEFAULT, ReadAt, Table, VERSION, Window,
+    CatalogError, Functions, HEADER, MAGIC, NO_DEFAULT, Part, ReadAt, Table, VERSION, Window,
 };
 use crate::compile::Compiled;
 use crate::context::Context;
@@ -95,7 +95,7 @@ struct Configuration<'f> {
     head: Vec<u8>,
     formats: Vec<Encoded<'f>>,
     schemas: Vec<Kind>,
-    tables: Vec<(u16, Vec<u8>, &'f str)>,
+    tables: Vec<(u16, &'f [u8], &'f [u8])>,
 }
 
 /// A format, encoded: its name, the fields it needs and its body.
@@ -172,9 +172,15 @@ impl<'f> Configuration<'f> {
         }
         let tables = held
             .tables()
-            .iter()
-            .map(|(number, index, texts)| (number, index.encode(), texts))
-            .collect();
+            .each()
+            .map(|table| table.map(|(number, index, texts)| (number, index.bytes(), texts)))
+            .collect::<Result<_, _>>()
+            .map_err(|rule| CompileError::Catalog {
+                cause: CatalogError::Undecoded {
+                    part: Part::Table,
+                    rule,
+                },
+            })?;
         Ok(Self {
             head: head.into_bytes(),
             formats,
@@ -380,7 +386,7 @@ impl Configuration<'_> {
                 table.records.push([offset, length, *number]);
             }
         }
-        let indexes = data.keys(self.tables.iter().map(|(_, index, _)| index.as_slice()))?;
+        let indexes = data.keys(self.tables.iter().map(|(_, index, _)| *index))?;
         for (at, ((number, _, texts), [index, length])) in
             self.tables.iter().zip(indexes).enumerate()
         {
@@ -392,7 +398,7 @@ impl Configuration<'_> {
                     },
                 });
             }
-            let [texts, _] = data.put(texts.as_bytes())?;
+            let [texts, _] = data.put(texts)?;
             parts.tables.records.push([index, length, texts]);
         }
         Ok(())

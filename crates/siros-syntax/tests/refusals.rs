@@ -428,12 +428,12 @@ fn each_shape_refuses_its_encoding() {
             None,
         ),
     ];
-    let held = Tables::new();
+    let held = Tables::default();
     let schema_of = |name: &str, encoded: &[u8]| {
-        let read = Schema::new(name, encoded, &held)
+        let read = Schema::new(name, encoded, held)
             .and_then(|schema| schema.try_read("12").map(drop))
             .err();
-        (Schema::check(name, encoded, &held).err(), read)
+        (Schema::check(name, encoded, held).err(), read)
     };
     for (shape, (name, encoded), writer, reader) in schemas {
         assert_eq!(schema_of(name, &encoded), (writer, reader), "{shape}");
@@ -523,12 +523,12 @@ fn each_shape_refuses_its_encoding() {
         ),
     ];
     for (shape, encoded, writer, reader) in ruled {
-        let checked = RuleSet::decode(&encoded).and_then(|rules| rules.check(&encoded, &held));
+        let checked = RuleSet::decode(&encoded).and_then(|rules| rules.check(&encoded, held));
         let read = Rules::new(&encoded).and_then(|rules| {
             let mut fields = Fields::with_capacity(rules.size());
             fields.push(Some(Field::Int(1)));
             fields.push(Some(Field::Int(2)));
-            rules.derive(&mut fields, &held).map(drop)
+            rules.derive(&mut fields, held).map(drop)
         });
         assert_eq!((checked.err(), read.err()), (writer, reader), "{shape}");
     }
@@ -565,12 +565,14 @@ fn each_shape_refuses_its_encoding() {
     );
     let held = keyed_index();
     let unordered = bytes(|out| {
-        out.usize(2);
+        let length = |bytes: &[u8]| u32::try_from(bytes.len()).expect("a length");
+        let mut records = Vec::new();
         for number in [1, 0] {
-            out.u16(number);
-            out.bytes(&held);
-            out.str("xyy");
+            records.extend(Tables::record(number, length(&held), length(b"xyy")));
+            records.extend(&held);
+            records.extend(b"xyy");
         }
+        out.bytes(&records);
         out.usize(1);
         out.bytes(&bytes(|out| {
             out.usize(1);
@@ -663,7 +665,7 @@ fn each_shape_refuses_its_encoding() {
         ),
     ];
     for (shape, encoded, want) in indexes {
-        let refused = match Index::decode(encoded.as_slice().into()) {
+        let refused = match Index::decode(&encoded) {
             Err(rule) => Some((By::Reader, rule)),
             Ok(index) => index.check().err().map(|rule| (By::Writer, rule)),
         };
@@ -687,7 +689,7 @@ enum By {
 #[test]
 fn an_evaluation_is_bounded_on_any_nodes() {
     let read = || {
-        let held = Tables::new();
+        let held = Tables::default();
         let schema = |nodes: &[Node]| {
             let mut encoded = Encoded::honest();
             encoded.lets = part(&[line(1, nodes)]);
@@ -704,7 +706,7 @@ fn an_evaluation_is_bounded_on_any_nodes() {
             .collect();
         for nodes in [shared, nested] {
             let bytes = schema(&nodes);
-            let read = Schema::new("a", &bytes, &held).and_then(|schema| schema.try_read("12"));
+            let read = Schema::new("a", &bytes, held).and_then(|schema| schema.try_read("12"));
             assert!(matches!(read, Ok(Ok(_))), "{} nodes", nodes.len());
         }
         let chain = format!(

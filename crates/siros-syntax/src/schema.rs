@@ -232,7 +232,7 @@ pub struct Schema<'s> {
     patterns: &'s [u8],
     lets: &'s [u8],
     checks: &'s [u8],
-    tables: &'s Tables,
+    tables: Tables<'s>,
 }
 
 impl<'s> Schema<'s> {
@@ -243,7 +243,7 @@ impl<'s> Schema<'s> {
     ///
     /// The [`Undecoded`] rule the bytes break: a part that ends past them or a field's name
     /// that is no UTF-8. A read refuses a part that ends past its bytes; the writer checks their shape.
-    pub fn new(name: &'s str, bytes: &'s [u8], tables: &'s Tables) -> Result<Self, Undecoded> {
+    pub fn new(name: &'s str, bytes: &'s [u8], tables: Tables<'s>) -> Result<Self, Undecoded> {
         let mut input = Reader::new(bytes);
         let _tables: &[u8] = input.bytes()?;
         let fields = input.str()?;
@@ -457,7 +457,7 @@ fn compute<'a>(
     bytes: &'a [u8],
     slotted: bool,
     fields: &mut Fields<'a>,
-    tables: &'a Tables,
+    tables: Tables<'a>,
 ) -> Result<(), Undecoded> {
     let mut input = Reader::new(bytes);
     for _ in 0..input.count()? {
@@ -571,7 +571,7 @@ impl<'r> Rules<'r> {
     pub fn derive<'a>(
         &self,
         fields: &mut Fields<'a>,
-        tables: &'a Tables,
+        tables: Tables<'a>,
     ) -> Result<Result<(), Refused>, Undecoded>
     where
         'r: 'a,
@@ -587,7 +587,7 @@ impl<'r> Rules<'r> {
     ///
     /// As [`Rules::derive`].
     #[cfg(feature = "write")]
-    pub fn constant(&self, tables: &Tables) -> Result<Result<(), Refused>, Undecoded> {
+    pub fn constant(&self, tables: Tables<'_>) -> Result<Result<(), Refused>, Undecoded> {
         let mut fields = Fields::with_capacity(self.size());
         for _ in 0..self.given {
             fields.push(None);
@@ -600,7 +600,7 @@ impl<'r> Rules<'r> {
         &self,
         bytes: &'r [u8],
         fields: &Fields<'a>,
-        tables: &'a Tables,
+        tables: Tables<'a>,
         judged: &dyn Fn(&[usize]) -> bool,
     ) -> Result<Result<(), Refused>, Undecoded> {
         let mut input = Reader::new(bytes);
@@ -624,7 +624,7 @@ impl<'r> Rules<'r> {
     fn run<'a>(
         &self,
         fields: &mut Fields<'a>,
-        tables: &'a Tables,
+        tables: Tables<'a>,
         judged: &dyn Fn(&[usize]) -> bool,
     ) -> Result<Result<(), Refused>, Undecoded>
     where
@@ -651,7 +651,7 @@ impl<'r> Rules<'r> {
 /// name and an expression.
 #[derive(Debug, Clone)]
 pub struct Conditions<'c> {
-    tables: Tables,
+    tables: Tables<'c>,
     known: usize,
     cases: &'c [u8],
 }
@@ -666,7 +666,7 @@ impl<'c> Conditions<'c> {
     pub fn new(bytes: &'c [u8]) -> Result<Self, Undecoded> {
         let mut input = Reader::new(bytes);
         let conditions = Self {
-            tables: Tables::decode(&mut input)?,
+            tables: Tables::new(input.bytes()?),
             known: input.usize()?,
             cases: input.bytes()?,
         };
@@ -703,7 +703,7 @@ impl<'c> Conditions<'c> {
         let mut input = Reader::new(self.cases);
         for _ in 0..input.count()? {
             let name = input.str()?;
-            if Expr::read(&mut input)?.truth(fields, &self.tables)? == Some(true) {
+            if Expr::read(&mut input)?.truth(fields, self.tables)? == Some(true) {
                 return Ok(Some(name));
             }
         }

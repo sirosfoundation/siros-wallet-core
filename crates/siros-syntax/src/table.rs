@@ -1,6 +1,10 @@
 //! Tables: each maps a key to a text. A table is its index, which finds an entry, and its texts,
-//! each entry's text after the one before it. A reader holds the tables an expression reads in
-//! memory ([`Tables`]), each one's index as its bytes.
+//! each entry's text after the one before it. A reader walks the bytes of the tables an
+//! expression reads where they lie ([`Tables`]), and bisects each index there.
+//!
+//! The bytes of tables ([`Tables::new`]) are a record of each table, ascending by number: the
+//! number (2 bytes), the lengths of the index and of the texts (4 bytes each), the index and the
+//! texts.
 //!
 //! An index's bytes ([`Index::decode`]) are little-endian: the count of entries (4 bytes, at
 //! least 1); the kind (1 byte), `0` for keys searched by bisection and `1` for keys that count up
@@ -11,9 +15,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-#[cfg(feature = "write")]
-use crate::code::Writer;
-use crate::code::{Reader, Undecoded};
+use crate::code::Undecoded;
 use crate::number::{Digits, Field};
 
 /// How a table finds an entry: by its key's place among keys that count up by one from
@@ -25,13 +27,13 @@ enum Keys {
     Keyed { keys: usize },
 }
 
-/// A table's index, its bytes as [`Index::decode`] reads them: how it finds an entry, and where
-/// each entry's text ends among the table's texts. Only [`Index::decode`] and a source's table
-/// make one: it holds at least one entry, its keys are UTF-8 without a space or a line break,
-/// its keys ascend strictly, and its ends ascend strictly.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Index {
-    bytes: Box<[u8]>,
+/// A table's index, read where its bytes lie, as [`Index::decode`] reads them: how it finds an
+/// entry, and where each entry's text ends among the table's texts. The writer checks that it
+/// holds at least one entry, that its keys are UTF-8 without a space or a line break and ascend
+/// strictly, and that its ends ascend strictly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Index<'a> {
+    bytes: &'a [u8],
     keys: Keys,
     count: usize,
     width: usize,
@@ -42,8 +44,8 @@ pub struct Index {
 const KEYED: usize = 6;
 const COUNTED: usize = 14;
 
-impl Index {
-    /// The index `bytes` hold whole, held as they are.
+impl<'a> Index<'a> {
+    /// The index `bytes` hold whole, read where they lie.
     ///
     /// # Errors
     ///
@@ -52,7 +54,7 @@ impl Index {
     /// an `i64`. The writer checks its keys, its ends and what follows them (`Index::check`,
     /// feature `write`).
     #[inline(never)]
-    pub fn decode(bytes: Box<[u8]>) -> Result<Self, Undecoded> {
+    pub fn decode(bytes: &'a [u8]) -> Result<Self, Undecoded> {
         let (&count, rest) = bytes.split_first_chunk::<4>().ok_or(Undecoded::End)?;
         let count = usize::try_from(u32::from_le_bytes(count)).map_err(|_| Undecoded::Value)?;
         let &[kind, width] = rest.first_chunk::<2>().ok_or(Undecoded::End)?;
@@ -220,14 +222,14 @@ impl Index {
     ///
     /// [`Undecoded::End`] for a key past the index's bytes, and [`Undecoded::Text`] for one that
     /// is no UTF-8.
-    fn key_of(&self, keys: usize, at: usize) -> Result<&str, Undecoded> {
+    fn key_of(&self, keys: usize, at: usize) -> Result<&'a str, Undecoded> {
         let start = match at.checked_sub(1) {
             Some(before) => self.key_end(before).ok_or(Undecoded::End)?,
             None => 0,
         };
         let end = self.key_end(at).ok_or(Undecoded::End)?;
-        let key = self
-            .bytes
+        let bytes: &'a [u8] = self.bytes;
+        let key = bytes
             .get(keys..)
             .and_then(|keys| keys.get(start..end))
             .ok_or(Undecoded::End)?;
@@ -239,7 +241,7 @@ impl Index {
     /// them. `None` for no entry, more than a `u32` counts, and ends or keys that break the
     /// rules of [`Index::decode`] or [`Index::checked`].
     #[cfg(feature = "write")]
-    fn of(first: Option<i64>, entries: &[(&str, u32)]) -> Option<Self> {
+    fn of(first: Option<i64>, entries: &[(&str, u32)]) -> Option<Vec<u8>> {
         let keys = entries.iter().try_fold(0_u32, |length, (key, _)| {
             length.checked_add(u32::try_from(key.len()).ok()?)
         })?;
@@ -276,15 +278,15 @@ impl Index {
                 }
             }
         }
-        let index = Self::decode(out.into()).ok()?;
-        (index.checked().ok()? == index.texts).then_some(index)
+        let index = Index::decode(&out).ok()?;
+        let checked = index.checked().ok()? == index.texts;
+        checked.then_some(out)
     }
 
     /// Its bytes, as [`Index::decode`] reads them.
-    #[cfg(feature = "write")]
     #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        self.bytes.to_vec()
+    pub const fn bytes(&self) -> &'a [u8] {
+        self.bytes
     }
 
     /// The count of bytes of its texts.
@@ -352,7 +354,7 @@ impl Index {
     /// # Errors
     ///
     /// As [`Index::key_of`].
-    pub(crate) fn folded<'a>(&'a self, key: Field<'a>) -> Result<Option<Field<'a>>, Undecoded> {
+    pub(crate) fn folded(&self, key: Field<'a>) -> Result<Option<Field<'a>>, Undecoded> {
         match self.keys {
             Keys::Counted { first } => {
                 let counted = self
@@ -387,76 +389,45 @@ impl Index {
     }
 }
 
-/// A table in memory: its number, its index and its texts, as long as its index gives them.
-#[derive(Debug, Clone)]
-struct Table {
+/// A table, read where its bytes lie: its number, its index and its texts.
+#[derive(Debug, Clone, Copy)]
+struct Table<'a> {
     number: u16,
-    index: Index,
-    texts: Box<str>,
+    index: Index<'a>,
+    texts: &'a [u8],
 }
 
-impl Table {
-    /// The table `number` of `index` and `texts`; `None` for texts of another length than the
-    /// index gives.
-    fn new(number: u16, index: Index, texts: Box<str>) -> Option<Self> {
-        let whole = usize::try_from(index.texts()).ok() == Some(texts.len());
-        whole.then_some(Self {
-            number,
+/// The bytes of a table's record before its index: its number, and the lengths of its index and
+/// of its texts.
+const RECORD: usize = 10;
+
+impl<'a> Table<'a> {
+    /// The table whose record begins `bytes`, and the bytes after the record.
+    ///
+    /// # Errors
+    ///
+    /// [`Undecoded::End`] for a record past `bytes`, [`Undecoded::Value`] for texts of another
+    /// length than the index gives, and as [`Index::decode`].
+    fn first(bytes: &'a [u8]) -> Result<(Self, &'a [u8]), Undecoded> {
+        let (&head, rest) = bytes.split_first_chunk::<RECORD>().ok_or(Undecoded::End)?;
+        let [n0, n1, i0, i1, i2, i3, t0, t1, t2, t3] = head;
+        let length = |word: [u8; 4]| usize::try_from(u32::from_le_bytes(word)).ok();
+        let (index, rest) = length([i0, i1, i2, i3])
+            .and_then(|length| rest.split_at_checked(length))
+            .ok_or(Undecoded::End)?;
+        let (texts, rest) = length([t0, t1, t2, t3])
+            .and_then(|length| rest.split_at_checked(length))
+            .ok_or(Undecoded::End)?;
+        let index = Index::decode(index)?;
+        if usize::try_from(index.texts()).ok() != Some(texts.len()) {
+            return Err(Undecoded::Value);
+        }
+        let table = Self {
+            number: u16::from_le_bytes([n0, n1]),
             index,
             texts,
-        })
-    }
-
-    /// Whether each entry's text is a whole line of UTF-8: it ends at a character's end and
-    /// holds no line break (feature `write`).
-    #[cfg(feature = "write")]
-    fn lined(&self) -> bool {
-        self.index
-            .ends()
-            .all(|end| end.is_some_and(|end| self.texts.is_char_boundary(end)))
-            && !self.texts.contains('\n')
-    }
-
-    /// The table `number` of `text`'s lines, each `key text`; `None` for a line without a key
-    /// and a text, a key given twice, and a text past 4 GiB. Keys that count up by one from an
-    /// integer stand in that order, any other keys ascending as bytes.
-    #[cfg(feature = "write")]
-    fn of(number: u16, text: &str) -> Option<Self> {
-        let mut lines: Vec<(&str, &str)> = Vec::new();
-        for line in text.split('\n') {
-            let (key, rest) = line.split_once(' ')?;
-            if key.is_empty() || rest.is_empty() {
-                return None;
-            }
-            lines.push((key, rest));
-        }
-        let first = lines.first().and_then(|(key, _)| key.parse::<i64>().ok());
-        let counted = first.filter(|first| {
-            lines.iter().enumerate().all(|(at, (key, _))| {
-                i64::try_from(at)
-                    .ok()
-                    .and_then(|at| first.checked_add(at))
-                    .is_some_and(|counting| Digits::of(counting).as_str() == *key)
-            })
-        });
-        if counted.is_none() {
-            lines.sort_unstable_by_key(|(key, _)| *key);
-            if lines
-                .windows(2)
-                .any(|pair| matches!(pair, [a, b] if a.0 == b.0))
-            {
-                return None;
-            }
-        }
-        let mut texts = String::new();
-        let mut entries = Vec::with_capacity(lines.len());
-        for (key, text) in &lines {
-            texts.push_str(text);
-            entries.push((*key, u32::try_from(texts.len()).ok()?));
-        }
-        let index = Index::of(counted, &entries)?;
-        let table = Self::new(number, index, texts.into())?;
-        table.lined().then_some(table)
+        };
+        Ok((table, rest))
     }
 
     /// The text of the entry at `at`.
@@ -464,63 +435,117 @@ impl Table {
     /// # Errors
     ///
     /// [`Undecoded::End`] for an entry past the index, and [`Undecoded::Text`] for a text that
-    /// does not start and end at a character's end of the texts.
-    fn text(&self, at: usize) -> Result<&str, Undecoded> {
+    /// is no UTF-8.
+    fn text(&self, at: usize) -> Result<&'a str, Undecoded> {
         let span = self.index.span(at).ok_or(Undecoded::End)?;
         let start = usize::try_from(span.start).map_err(|_| Undecoded::End)?;
         let end = usize::try_from(span.end).map_err(|_| Undecoded::End)?;
-        self.texts.get(start..end).ok_or(Undecoded::Text)
+        let texts: &'a [u8] = self.texts;
+        let text = texts.get(start..end).ok_or(Undecoded::End)?;
+        std::str::from_utf8(text).map_err(|_| Undecoded::Text)
+    }
+
+    /// Whether each entry's text is a whole line of UTF-8: it ends at a character's end and
+    /// holds no line break (feature `write`).
+    #[cfg(feature = "write")]
+    fn lined(&self) -> bool {
+        std::str::from_utf8(self.texts).is_ok_and(|texts| {
+            self.index
+                .ends()
+                .all(|end| end.is_some_and(|end| texts.is_char_boundary(end)))
+                && !texts.contains('\n')
+        })
     }
 }
 
-/// Tables in memory, each under its number, ascending: those of a set of schemas, numbered in
-/// the order their sources define them, or those a schema, rules or conditions read.
-#[derive(Debug, Clone, Default)]
-pub struct Tables(Vec<Table>);
+/// The index and the texts of the table of `text`'s lines, each `key text`; `None` for a line
+/// without a key and a text, a key given twice, a text past 4 GiB and a text that holds a line
+/// break. Keys that count up by one from an integer stand in that order, any other keys
+/// ascending as bytes (feature `write`).
+#[cfg(feature = "write")]
+fn table_of(text: &str) -> Option<(Vec<u8>, String)> {
+    let mut lines: Vec<(&str, &str)> = Vec::new();
+    for line in text.split('\n') {
+        let (key, rest) = line.split_once(' ')?;
+        if key.is_empty() || rest.is_empty() {
+            return None;
+        }
+        lines.push((key, rest));
+    }
+    let first = lines.first().and_then(|(key, _)| key.parse::<i64>().ok());
+    let counted = first.filter(|first| {
+        lines.iter().enumerate().all(|(at, (key, _))| {
+            i64::try_from(at)
+                .ok()
+                .and_then(|at| first.checked_add(at))
+                .is_some_and(|counting| Digits::of(counting).as_str() == *key)
+        })
+    });
+    if counted.is_none() {
+        lines.sort_unstable_by_key(|(key, _)| *key);
+        if lines
+            .windows(2)
+            .any(|pair| matches!(pair, [a, b] if a.0 == b.0))
+        {
+            return None;
+        }
+    }
+    let mut texts = String::new();
+    let mut entries = Vec::with_capacity(lines.len());
+    for (key, text) in &lines {
+        texts.push_str(text);
+        entries.push((*key, u32::try_from(texts.len()).ok()?));
+    }
+    Some((Index::of(counted, &entries)?, texts))
+}
 
-impl Tables {
-    /// No table.
+/// Tables, read where their bytes lie: a record of each, ascending by number (the module's
+/// layout). A lookup walks the records to the table's own and bisects its index; the writer
+/// checks the records' order and each table's index and texts ([`Tables::check`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Tables<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Tables<'a> {
+    /// The tables whose records are `bytes`.
     #[must_use]
-    pub const fn new() -> Self {
-        Self(Vec::new())
+    pub const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes }
     }
 
-    /// Adds the table of `text`'s lines after the others, under the number after the last's;
-    /// `None` for a text that is no table and for more tables than a `u16` numbers.
-    #[cfg(feature = "write")]
-    pub(crate) fn define(&mut self, text: &str) -> Option<u16> {
-        let at = match self.0.last() {
-            Some(last) => last.number.checked_add(1)?,
-            None => 0,
-        };
-        self.0.push(Table::of(at, text)?);
-        Some(at)
-    }
-
-    /// Adds the table `number` of `index` and `texts` after the others, whose numbers are below
-    /// `number`; the writer checks the numbers' order and that each entry's text is a whole line
-    /// (`Tables::check`, feature `write`).
-    ///
-    /// # Errors
-    ///
-    /// [`Undecoded::Value`] for texts of another length than the index gives.
-    pub fn hold(&mut self, number: u16, index: Index, texts: Box<str>) -> Result<(), Undecoded> {
-        self.0
-            .push(Table::new(number, index, texts).ok_or(Undecoded::Value)?);
-        Ok(())
+    /// The head of the record of the table `number` whose index and texts are `index` and
+    /// `texts` bytes long, which they follow.
+    #[must_use]
+    pub fn record(number: u16, index: u32, texts: u32) -> [u8; RECORD] {
+        let mut head = [0; RECORD];
+        for (to, from) in head.iter_mut().zip(
+            number
+                .to_le_bytes()
+                .into_iter()
+                .chain(index.to_le_bytes())
+                .chain(texts.to_le_bytes()),
+        ) {
+            *to = from;
+        }
+        head
     }
 
     /// The table numbered `number`.
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Number`] for a number of no table it holds.
-    fn get(&self, number: u16) -> Result<&Table, Undecoded> {
-        let found = self
-            .0
-            .binary_search_by_key(&number, |table| table.number)
-            .map_err(|_| Undecoded::Number)?;
-        self.0.get(found).ok_or(Undecoded::Number)
+    /// [`Undecoded::Number`] for a number of no table it holds, and as [`Table::first`].
+    fn get(self, number: u16) -> Result<Table<'a>, Undecoded> {
+        let mut rest = self.bytes;
+        while !rest.is_empty() {
+            let (table, after) = Table::first(rest)?;
+            if table.number == number {
+                return Ok(table);
+            }
+            rest = after;
+        }
+        Err(Undecoded::Number)
     }
 
     /// The index of the table numbered `table`.
@@ -528,8 +553,8 @@ impl Tables {
     /// # Errors
     ///
     /// As [`Tables::get`].
-    pub(crate) fn index(&self, table: u16) -> Result<&Index, Undecoded> {
-        self.get(table).map(|table| &table.index)
+    pub(crate) fn index(self, table: u16) -> Result<Index<'a>, Undecoded> {
+        self.get(table).map(|table| table.index)
     }
 
     /// The text of the entry at `entry` of the table numbered `table`.
@@ -537,8 +562,50 @@ impl Tables {
     /// # Errors
     ///
     /// As [`Tables::get`] and [`Table::text`].
-    pub(crate) fn text(&self, table: u16, entry: usize) -> Result<&str, Undecoded> {
+    pub(crate) fn text(self, table: u16, entry: usize) -> Result<&'a str, Undecoded> {
         self.get(table)?.text(entry)
+    }
+
+    /// Its bytes, as [`Tables::new`] reads them.
+    #[must_use]
+    pub const fn bytes(self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// Each table's number, index and texts, ascending by number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Table::first`].
+    pub fn each(self) -> impl Iterator<Item = Result<(u16, Index<'a>, &'a [u8]), Undecoded>> {
+        let mut rest = self.bytes;
+        std::iter::from_fn(move || {
+            if rest.is_empty() {
+                return None;
+            }
+            Some(Table::first(rest).map(|(table, after)| {
+                rest = after;
+                (table.number, table.index, table.texts)
+            }))
+        })
+    }
+
+    #[cfg(feature = "write")]
+    /// The records of the tables of the numbers `read` gives, each once (feature `write`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Table::first`].
+    pub(crate) fn of(self, read: &[u16]) -> Result<Vec<u8>, Undecoded> {
+        let mut held = HeldTables::new();
+        for table in self.each() {
+            let (number, index, texts) = table?;
+            if read.contains(&number) {
+                held.push(number, index.bytes(), texts)
+                    .ok_or(Undecoded::Value)?;
+            }
+        }
+        Ok(held.bytes)
     }
 
     /// Checks what a reader of the tables trusts (feature `write`): numbers that ascend
@@ -547,81 +614,78 @@ impl Tables {
     ///
     /// # Errors
     ///
-    /// [`Undecoded::Order`] for numbers that do not ascend strictly, as [`Index::check`], and
-    /// [`Undecoded::Value`] for a text that ends inside a character or holds a line break.
+    /// [`Undecoded::Order`] for numbers that do not ascend strictly, as [`Table::first`] and
+    /// [`Index::check`], and [`Undecoded::Value`] for a text that is no UTF-8, ends inside a
+    /// character or holds a line break.
     #[cfg(feature = "write")]
-    pub fn check(&self) -> Result<(), Undecoded> {
-        if self.0.windows(2).any(|pair| match pair {
-            [before, after] => before.number >= after.number,
-            _ => false,
-        }) {
-            return Err(Undecoded::Order);
-        }
-        for table in &self.0 {
+    pub fn check(self) -> Result<(), Undecoded> {
+        let mut rest = self.bytes;
+        let mut before: Option<u16> = None;
+        while !rest.is_empty() {
+            let (table, after) = Table::first(rest)?;
+            if before.is_some_and(|before| before >= table.number) {
+                return Err(Undecoded::Order);
+            }
             table.index.check()?;
             if !table.lined() {
                 return Err(Undecoded::Value);
             }
+            (before, rest) = (Some(table.number), after);
         }
         Ok(())
     }
+}
 
-    /// The tables of the numbers `read` gives, each once.
-    #[cfg(feature = "write")]
-    pub(crate) fn of(&self, read: impl IntoIterator<Item = u16>) -> Self {
-        let read: Vec<u16> = read.into_iter().collect();
-        Self(
-            self.0
-                .iter()
-                .filter(|table| read.contains(&table.number))
-                .cloned()
-                .collect(),
-        )
-    }
+/// Tables in memory (feature `write`), their records as [`Tables::new`] reads them: those of a
+/// set of schemas, numbered in the order their sources define them.
+#[cfg(feature = "write")]
+#[derive(Debug, Clone, Default)]
+pub struct HeldTables {
+    bytes: Vec<u8>,
+    last: Option<u16>,
+}
 
-    /// Each table's number, index and texts, ascending by number.
-    pub fn iter(&self) -> impl Iterator<Item = (u16, &Index, &str)> {
-        self.0
-            .iter()
-            .map(|table| (table.number, &table.index, &*table.texts))
-    }
-
-    /// The count of tables.
+#[cfg(feature = "write")]
+impl HeldTables {
+    /// No table.
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Whether it holds no table.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Writes each table under its number, ascending: the number, the index's bytes and the
-    /// texts.
-    #[cfg(feature = "write")]
-    pub(crate) fn encode(&self, out: &mut Writer) {
-        out.list(&self.0, |out, table| {
-            out.u16(table.number);
-            out.bytes(&table.index.encode());
-            out.str(&table.texts);
-        });
-    }
-
-    /// Reads tables: a list of each table's number, its index and its text.
-    ///
-    /// # Errors
-    ///
-    /// As [`Index::decode`] and [`Tables::hold`].
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Undecoded> {
-        let mut tables = Self::new();
-        let count = input.count()?;
-        for _ in 0..count {
-            let number = input.u16()?;
-            let index = Index::decode(input.bytes()?.into())?;
-            tables.hold(number, index, input.boxed()?)?;
+    pub const fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            last: None,
         }
-        Ok(tables)
+    }
+
+    /// Adds the table of `text`'s lines after the others, under the number after the last's;
+    /// `None` for a text that is no table and for more tables than a `u16` numbers.
+    pub(crate) fn define(&mut self, text: &str) -> Option<u16> {
+        let at = match self.last {
+            Some(last) => last.checked_add(1)?,
+            None => 0,
+        };
+        let (index, texts) = table_of(text)?;
+        self.push(at, &index, texts.as_bytes())?;
+        self.last = Some(at);
+        Some(at)
+    }
+
+    /// Appends the record of the table `number` of `index` and `texts`; `None` for an index or
+    /// texts past 4 GiB.
+    fn push(&mut self, number: u16, index: &[u8], texts: &[u8]) -> Option<()> {
+        let head = Tables::record(
+            number,
+            u32::try_from(index.len()).ok()?,
+            u32::try_from(texts.len()).ok()?,
+        );
+        self.bytes.extend_from_slice(&head);
+        self.bytes.extend_from_slice(index);
+        self.bytes.extend_from_slice(texts);
+        Some(())
+    }
+
+    /// The tables it holds.
+    #[must_use]
+    pub fn tables(&self) -> Tables<'_> {
+        Tables::new(&self.bytes)
     }
 }
