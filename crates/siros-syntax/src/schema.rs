@@ -194,8 +194,38 @@ impl<'a> Fields<'a> {
 }
 
 /// The names `names` holds, each followed by a space.
-pub(crate) fn names(names: &str) -> std::str::SplitTerminator<'_, char> {
-    names.split_terminator(' ')
+pub(crate) const fn names(names: &str) -> Words<'_> {
+    Words(names)
+}
+
+/// The words of a text, each before a space or the text's end: `"a b"` and `"a b "` give `a` and
+/// `b`, and `""` none.
+#[derive(Debug, Clone)]
+pub struct Words<'t>(&'t str);
+
+impl<'t> Words<'t> {
+    /// The words of `text`.
+    #[must_use]
+    pub const fn of(text: &'t str) -> Self {
+        Self(text)
+    }
+}
+
+impl<'t> Iterator for Words<'t> {
+    type Item = &'t str;
+
+    #[inline(never)]
+    fn next(&mut self) -> Option<&'t str> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let (word, rest) = match self.0.bytes().position(|byte| byte == b' ') {
+            Some(at) => (self.0.get(..at)?, self.0.get(at + 1..)?),
+            None => (self.0, ""),
+        };
+        self.0 = rest;
+        Some(word)
+    }
 }
 
 /// The numbers of the tables the part `bytes` begins with, each a little-endian `u16`.
@@ -260,7 +290,7 @@ impl<'s> Schema<'s> {
 
     /// The names of its fields, by slot: those its patterns read and those it computes.
     #[must_use]
-    pub fn fields(&self) -> std::str::SplitTerminator<'s, char> {
+    pub fn fields(&self) -> Words<'s> {
         names(self.fields)
     }
 

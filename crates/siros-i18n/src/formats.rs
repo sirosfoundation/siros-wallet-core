@@ -63,7 +63,7 @@ use siros_syntax::code::Writer;
 use siros_syntax::code::{Reader, Undecoded};
 #[cfg(feature = "write")]
 use siros_syntax::source::Setting;
-use siros_syntax::{Field, Fields, Rules, Schema, Tables};
+use siros_syntax::{Field, Fields, Rules, Schema, Tables, Words};
 
 use crate::args::Args;
 #[cfg(feature = "write")]
@@ -258,12 +258,12 @@ impl<'b> Opt<'b> {
 
     /// Its default value.
     fn default(&self) -> Option<&'b str> {
-        self.listed.split(' ').next().filter(|_| self.default)
+        Words::of(self.listed).next().filter(|_| self.default)
     }
 
     /// Whether it lists `text`.
     fn lists(&self, text: &str) -> bool {
-        !self.listed.is_empty() && self.listed.split(' ').any(|value| value == text)
+        Words::of(self.listed).any(|value| value == text)
     }
 }
 

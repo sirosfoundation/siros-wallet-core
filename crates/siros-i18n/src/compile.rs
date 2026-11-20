@@ -14,6 +14,7 @@ use std::borrow::Cow;
 
 #[cfg(feature = "load")]
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use siros_syntax::Words;
 #[cfg(feature = "load")]
 use siros_syntax::code::Writer;
 use siros_syntax::code::{Reader, Undecoded};
@@ -148,11 +149,11 @@ enum Rank {
 ///
 /// The [`Undecoded`] rule the bytes break.
 pub(crate) fn arguments<'m>(input: &mut Reader<'m>) -> Result<Keys<'m>, Undecoded> {
-    input.str().map(|keys| keys.split_terminator(' '))
+    input.str().map(Words::of)
 }
 
 /// The keys of the arguments a message names, as [`arguments`] reads them.
-pub(crate) type Keys<'m> = std::str::SplitTerminator<'m, char>;
+pub(crate) type Keys<'m> = Words<'m>;
 
 /// Checks the text of argument keys [`arguments`] reads (feature `write`): each key followed by a
 /// space, none empty.
