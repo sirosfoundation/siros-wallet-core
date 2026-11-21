@@ -359,9 +359,10 @@ pub enum NotCompatible {
         /// The claim the placeholder names.
         placeholder: ClaimIndex,
     },
-    /// A scheme's value template naming a number whose decimal text holds more than 38 digits.
+    /// A scheme's value template naming a number past an `i32` exponent, 38 zeros an exponent
+    /// appends or 255 fraction digits, whose exact decimal value the wallet does not write.
     #[cfg(feature = "scheme")]
-    #[error("placeholder {{{placeholder}}}: a number of more than 38 digits")]
+    #[error("placeholder {{{placeholder}}}: a number beyond its exact decimal's range")]
     #[explain(id = "not_compatible.number_digits")]
     NumberDigits {
         /// The claim the placeholder names.

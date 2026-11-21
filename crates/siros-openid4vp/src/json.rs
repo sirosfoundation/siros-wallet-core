@@ -10,9 +10,11 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use siros_explain::Explain;
 
+mod decimal;
 mod python;
 mod write;
 
+pub use decimal::Decimal;
 use python::FiniteDouble;
 pub use python::PythonRepr;
 pub use write::{WrittenJson, quote};

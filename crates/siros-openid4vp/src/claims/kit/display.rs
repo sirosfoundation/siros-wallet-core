@@ -342,8 +342,8 @@ pub(super) fn value_rows(
         Node::Bool(true) => Said::Boolean(BooleanText::Yes),
         Node::Bool(false) => Said::Boolean(BooleanText::No),
         Node::Null => Said::Wallet(WalletText::Null),
-        Node::Number(number) => match number_literal(number.text()) {
-            Some(literal) => Said::Literal(Literal::Number(literal)),
+        Node::Number(number) => match number.decimal() {
+            Some(decimal) => Said::Literal(Literal::Number(decimal.literal())),
             None => Said::Claim(ClaimText::Text {
                 value: number.text().to_owned(),
             }),
@@ -365,69 +365,6 @@ pub(super) fn value_rows(
             .map_err(CardError::Text)?,
         value: Some(text),
     }])
-}
-
-/// A JSON number (RFC 8259 §6) as the literal of an exact decimal: digits without a leading
-/// zero, a point before its fraction digits, a minus sign before a number other than zero;
-/// `None` past an `i32` exponent, 38 zeros an exponent appends or 255 fraction digits.
-fn number_literal(text: &str) -> Option<String> {
-    let Exact {
-        negative,
-        digits,
-        scale,
-    } = Exact::of(text)?;
-    let scale = usize::from(scale);
-    let padded = match scale.checked_sub(digits.len()) {
-        Some(missing) => format!("{}{digits}", "0".repeat(missing + 1)),
-        None => digits,
-    };
-    let (whole, fraction) = padded.split_at_checked(padded.len().checked_sub(scale)?)?;
-    let whole = match whole.trim_start_matches('0') {
-        "" => "0",
-        whole => whole,
-    };
-    let zero = whole == "0" && fraction.bytes().all(|digit| digit == b'0');
-    let sign = if negative && !zero { "-" } else { "" };
-    let point = if fraction.is_empty() { "" } else { "." };
-    Some(format!("{sign}{whole}{point}{fraction}"))
-}
-
-/// A JSON number's value as a sign, digits and a scale: `0.5e1` is `05` at scale 0, `0e5` is
-/// `000000` at scale 0.
-struct Exact {
-    negative: bool,
-    digits: String,
-    scale: u8,
-}
-
-impl Exact {
-    /// The value `text` writes; `None` past an `i32` exponent or 38 places of ten.
-    fn of(text: &str) -> Option<Self> {
-        let (mantissa, exponent) = match text.split_once(['e', 'E']) {
-            Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
-            None => (text, 0),
-        };
-        let (negative, unsigned) = match mantissa.strip_prefix('-') {
-            Some(unsigned) => (true, unsigned),
-            None => (false, mantissa),
-        };
-        let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
-        let scale = i64::try_from(fraction.len())
-            .ok()?
-            .checked_sub(i64::from(exponent))?;
-        let mut digits = format!("{whole}{fraction}");
-        if scale < 0 {
-            let zeros = usize::try_from(scale.unsigned_abs())
-                .ok()
-                .filter(|zeros| *zeros <= 38)?;
-            digits.push_str(&"0".repeat(zeros));
-        }
-        Some(Self {
-            negative,
-            digits,
-            scale: u8::try_from(scale.max(0)).ok()?,
-        })
-    }
 }
 
 impl Concrete<'_> {

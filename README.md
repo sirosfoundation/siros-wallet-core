@@ -55,7 +55,7 @@ proves its sources complete for each locale it ships.
 | `siros-x509` | The `x509_hash` and `x509_san_dns` Client Identifier Prefixes |
 | `siros-mdoc` | `mso_mdoc`: B.2.6's handover, the `DeviceMac` module, the stored mdoc's reading (`stored`), and its registration: the view with `validityInfo` (`registration`) |
 | `siros-sdjwt` | `dc+sd-jwt`: the issued SD-JWT read into its document and view with validity (`Registered`), and its presentation with a compact Key Binding JWT |
-| `siros-paso` | PaSO's transaction data, with the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` modules; `sealed-signals` seals an mdoc's risk signals with the last. `scheme` renders another scheme's transaction data with PaSO's engine under that scheme's settings, its payment types under PaSO's Payment rulebook |
+| `siros-paso` | PaSO's transaction data, with the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` modules; `sealed-signals` seals an mdoc's risk signals with the last. `scheme` renders another scheme's transaction data with PaSO's engine under that scheme's settings, its payment types under PaSO's Payment rulebook and its JSON numbers through value templates |
 | `siros-qes` | CSC's QES transaction data; its SHA-3 approval hashes under `sha3` |
 | `siros-ts12` | TS12's payments and logins under `urn:eudi:sca:`, the wallet's part: the registration document with each type's display definitions as PaSO metadata, TS12's settings of siros-paso's `scheme`, and phase 2's Key Binding JWT claims. The matcher renders TS12 entries with siros-paso alone |
 | `siros-webuild` | WE BUILD's CS-02 rules: the Request Object claims CS-02 §8.2 requires (`Cs02Claims`) and the Verifier's error answer of CS-02 §8.3 (`Cs02ErrorAnswer`) |

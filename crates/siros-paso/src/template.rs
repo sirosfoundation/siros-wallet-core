@@ -13,17 +13,17 @@
 //!
 //! With the feature `scheme`, a scheme's metadata may give a claim a value template, whose
 //! payload value is then data: a placeholder of a value template naming a claim without a value
-//! type inserts a string as written and a number as its exact decimal text.
+//! type inserts a string as written and a number as its exact decimal literal.
 
 #[cfg(feature = "scheme")]
 use std::ops::Range;
 
 use siros_openid4vp::claims::{ClaimPath, Step};
+#[cfg(feature = "scheme")]
+use siros_openid4vp::json::Decimal;
 use siros_openid4vp::json::Node;
 
 use crate::conform::{ClaimIndex, Conformed, NullIndices, Read, written};
-#[cfg(feature = "scheme")]
-use crate::decimal::Exact;
 use crate::metadata::{ClaimMeta, Displayed, ValueType, kind_name};
 use crate::outcome::{NotCompatible, Stop};
 use crate::path::{at, substitute};
@@ -64,7 +64,7 @@ pub(crate) fn nulls(steps: &[Step<'_>]) -> usize {
 }
 
 /// How a reference reads its value: a string as written for a claim without a value type, a
-/// string as written or a number as its exact decimal text for such a claim in a value template,
+/// string as written or a number as its exact decimal literal for such a claim in a value template,
 /// else by the kind its value type formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReferenceKind {
@@ -105,7 +105,7 @@ pub(crate) struct Interpolation {
     pub(crate) written: String,
     pub(crate) values: Vec<Parsed>,
     #[cfg(feature = "scheme")]
-    numbers: Vec<(Range<usize>, Exact)>,
+    numbers: Vec<(Range<usize>, Decimal)>,
 }
 
 /// What resolving a template's references reads: the payload, the elements conformance read,
@@ -134,7 +134,7 @@ impl<'t> Template<'t> {
     }
 
     /// A scheme's value template: [`Template::parse`], each placeholder naming a claim without a
-    /// value type reading a string as written or a number as its exact decimal text.
+    /// value type reading a string as written or a number as its exact decimal literal.
     ///
     /// # Errors
     ///
@@ -221,8 +221,8 @@ impl<'t> Template<'t> {
     ///
     /// [`NotCompatible::ReferenceNotString`]: a referenced claim without a value type holds a
     /// value that is no string, in a value template a value that is neither a string nor a
-    /// number; [`NotCompatible::NumberDigits`]: a value template's number whose decimal text
-    /// holds more than 38 digits; [`NotCompatible::Value`]: a referenced value does not conform
+    /// number; [`NotCompatible::NumberDigits`]: a value template's number past
+    /// [`Number::decimal`](siros_openid4vp::json::Number::decimal)'s range; [`NotCompatible::Value`]: a referenced value does not conform
     /// to its claim's value type; [`NotCompatible::Mismatch`]: a referenced path reads an element
     /// of another kind; and the fault of a read of the context's PaSO schemas that fails.
     pub(crate) fn resolve(
@@ -256,7 +256,7 @@ struct Referenced {
     text: String,
     parsed: Parsed,
     #[cfg(feature = "scheme")]
-    number: Option<Exact>,
+    number: Option<Decimal>,
 }
 
 impl Interpolation {
@@ -278,14 +278,14 @@ impl Interpolation {
     }
 
     /// The text with each number inserted written with exactly `fraction` digits after its
-    /// point; `None` when one holds more.
+    /// point; `None` when one holds more digits other than zero.
     #[cfg(feature = "scheme")]
     pub(crate) fn with_fraction(&self, fraction: usize) -> Option<String> {
         let mut text = String::with_capacity(self.written.len());
         let mut from = 0;
         for (at, number) in &self.numbers {
             text.push_str(self.written.get(from..at.start)?);
-            text.push_str(&number.text(fraction)?);
+            text.push_str(&number.at_scale(fraction)?.literal());
             from = at.end;
         }
         text.push_str(self.written.get(from..)?);
@@ -329,7 +329,7 @@ impl<'m> Reference<'m> {
     }
 
     /// The referenced element as interpolated and as read by the claim's value type: a string
-    /// as written without one, a number in a value template as its exact decimal text, else as
+    /// as written without one, a number in a value template as its exact decimal literal, else as
     /// conformance read it; `None` when the payload lacks it. Conformance reads every element a
     /// displayed claim selects but a label alone (Generic §3.1 rule 4), which is read here.
     fn read(&self, reads: Reads<'_, '_>, nulls: &NullIndices) -> Result<Option<Referenced>, Stop> {
@@ -365,7 +365,7 @@ impl<'m> Reference<'m> {
     }
 
     /// A value template's referenced value of a claim without a value type: a string as
-    /// written, a number as its exact decimal text.
+    /// written, a number as its exact decimal literal.
     #[cfg(feature = "scheme")]
     fn data(&self, value: &Node<'_>) -> Result<Referenced, Stop> {
         let number = match value {
@@ -384,18 +384,14 @@ impl<'m> Reference<'m> {
                 .into());
             }
         };
-        let digits = NotCompatible::NumberDigits {
+        let decimal = number.decimal().ok_or(NotCompatible::NumberDigits {
             placeholder: self.index,
-        };
-        let exact = Exact::of(number.text()).ok_or_else(|| digits.clone())?;
-        let text = exact
-            .fraction_digits()
-            .and_then(|fraction| exact.text(fraction))
-            .ok_or(digits)?;
+        })?;
+        let text = decimal.literal();
         Ok(Referenced {
             parsed: Parsed::Text(text.clone()),
             text,
-            number: Some(exact),
+            number: Some(decimal),
         })
     }
 }

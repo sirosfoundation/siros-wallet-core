@@ -16,6 +16,13 @@ All notable changes to this workspace. The format follows
   scheme's rules, each type the document lists rendered with PaSO's coverage under the Payment
   rulebook for a payment type and View's rulebook otherwise, and, under `resolve`, phase 2's https
   images. A matcher registers `PasoProfile::scheme(Scheme { .. })` from literal settings.
+- `siros-paso::scheme`'s metadata may give a claim a `value_template`, which interpolates the
+  claim's own payload value as data: a placeholder naming a claim without a value type inserts a
+  string as written and a JSON number as its exact decimal literal, and an
+  `iso_currency_amount` writes each number at its currency's minor digits, refusing one with more
+  (`NotCompatible::NumberDigits`, `NotCompatible::ValueTemplate`).
+- `Number::decimal` reads a JSON number's exact decimal value (`Decimal`, with `literal` and
+  `at_scale`); the claims kit writes a claim's number through it.
 - `siros-paso`'s Payment rulebook carries its claims (`PaymentClaims`: the counterparty and amount
   its header shows, the claims its payload holds); PaSO's are `PAYMENT_CLAIMS`.
 - `siros-ts12` does the wallet's part of TS12's `urn:eudi:sca:payment:1` and
@@ -25,8 +32,9 @@ All notable changes to this workspace. The format follows
   `MetadataError` and `ComposeError` name the rule a definition breaks. `SCHEME` holds TS12's
   settings, a payment's header showing `payee.name` and `amount`; `Ts12Profile` is
   `PasoProfile::scheme(SCHEME)` with phase 2's `jti`, `response_mode`, `amr` (`AmrMethod`) and
-  hashes. The matcher links no siros-ts12. PaSO's rules decide each entry: a TS12 payment, whose
-  `amount` is a JSON number, renders for no credential (PaSO View §3).
+  hashes. The matcher links no siros-ts12. TS12's amounts, JSON numbers, show with the payment's
+  `currency` at its minor digits through value templates, and `recurrence.number`,
+  `initial_amount_number` and `apr` as their exact decimal values.
 - `checked!` takes a type with a destructor; `DocumentKey::new` and `TypePrefix::new` are `const`.
 - `siros-integration` holds the WE BUILD build beside HAIP's: `x509_hash` alone,
   `DcApiProtocols::SIGNED`, siros-paso and siros-ts12, CS-02's rules, a host without `CoseEncrypt`

@@ -1,7 +1,8 @@
 //! The translation of a type's TS12 display definitions into PaSO metadata (section 4.10.2's
 //! display table): claim paths without `payload`, `visualisation` level 4 internal except the
-//! fields a type always shows, value types from TS12's field tables, `lang` read as PaSO's
-//! `locale` under TS12's own meaning of its tags.
+//! fields a type always shows, value types from TS12's field tables, a JSON number shown through a
+//! value template of siros-paso's `scheme`, `lang` read as PaSO's `locale` under TS12's own
+//! meaning of its tags.
 //!
 //! A displayed claim without labels refuses the metadata (TS12 §3.3.1: an unset level is 3, level 3
 //! displays, labels unavailable cease). A payload field the claims metadata omits is written

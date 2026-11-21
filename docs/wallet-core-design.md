@@ -2077,6 +2077,10 @@ pub struct FieldNames<const N: usize>([&'static str; N]);
   received token. A double the core makes from CBOR or a measurement writes as Python's `repr`
   (`python_repr`, `FiniteDouble`). `Number` is `Eq`, and `Step::Beyond(Number)` holds a claims
   path's index as received.
+- `Number::decimal` reads a number's exact decimal value from its token (`Decimal`), `None` past
+  an `i32` exponent, 38 appended zeros or 255 fraction digits. `Decimal::literal` writes it with
+  its fraction digits as received and no sign on zero; `Decimal::at_scale(n)` pads or drops
+  trailing zeros to `n` fraction digits, `None` when it would drop another digit.
 
 A value's role is its type:
 
@@ -3098,7 +3102,9 @@ and `amount` leave the rows for the transaction header, an absent `transaction_t
 wallet's payment title, and Credential Manager shows a Payment entry (PSD2 dynamic linking). A
 login renders under View's rulebook.
 
-**Values.** Each field takes the PaSO value type below, which View §3 reads:
+**Values.** Each field takes the PaSO value type below, which View §3 reads. A JSON number shows
+through a value template (section 4.10.3), its claim's own position written `{own}` and
+`currency`'s `{currency}`:
 
 | Field (TS12 §4.3.1, §4.3.2) | TS12 | PaSO value type |
 | :-- | :-- | :-- |
@@ -3109,14 +3115,17 @@ login renders under View's rulebook.
 | `payee.website` | string | `url` |
 | `execution_date`, `recurrence.start_date`, `recurrence.end_date` | string | `iso_date` |
 | `currency` | string | `iso_currency` |
-| `amount`, `mit_options.min_amount`, `max_amount`, `total_amount`, `initial_amount` | number | `iso_currency_amount` |
+| `amount`, `mit_options.min_amount`, `max_amount`, `total_amount`, `initial_amount` | number | `template:iso_currency_amount`, value template `{own} {currency}` |
 | `amount_estimated`, `amount_earmarked`, `sct_inst`, `mit_options.amount_variable` | boolean | `boolean` |
 | `recurrence.frequency` | string | `frequency` |
-| `recurrence.number`, `mit_options.initial_amount_number`, `mit_options.apr` | number | text |
+| `recurrence.number`, `mit_options.initial_amount_number`, `mit_options.apr` | number | text, value template `{own}` |
 
-View §3 reads each value type but `boolean` from a string. A field TS12 writes as a JSON number
-leaves its entry not compatible, so a TS12 payment, whose `amount` is required, renders for no
-credential (KA21). A payment whose `amount` is `iso_currency_amount` text renders.
+An amount shows its exact decimal value with its currency's minor digits: `42.5` EUR shows
+`42.50 EUR`, `10.0` JPY `10 JPY` (KA21, KA23). An amount with more significant fraction digits
+than its currency's, or a negative one, leaves its entry not compatible (View §3
+`iso_currency_amount`). A number shows as `Decimal::literal` writes it. TS12 §4.3's integer and
+non-negative decimal forms of `recurrence.number`, `initial_amount_number` and `apr` stay
+unchecked (decision 12).
 
 **The Key Binding JWT** (`Ts12Profile`, the wallet's `PasoProfile::scheme(SCHEME)` with phase 2's
 `authentication` and `respond`; TS12 §3.6, CS-12 §7.3 item 8, §8.2):
@@ -3146,9 +3155,9 @@ format.
 
 - TS12's JSON schemas: `schema` and `schema_uri` stay unread;
 - TS12 §4.1.2's bracket-path integrity claims;
-- TS12 §4.3's value rules beyond View §3's value types: lengths, patterns, ISO 4217 codes and
-  minor units, ISO 20022 frequency codes, `execution_date` beside `recurrence`, closed objects,
-  `payee.logo#integrity` required beside an https logo;
+- TS12 §4.3's value rules beyond View §3's value types: lengths, patterns, ISO 4217 codes,
+  integer and non-negative decimal forms, ISO 20022 frequency codes, `execution_date` beside
+  `recurrence`, closed objects, `payee.logo#integrity` required beside an https logo;
 - `extends` of `transaction_data_types` and `category`;
 - a `transaction_data_types` key other than a built-in type's URN: TS12 §2.3 allows any URI and
   defines no routing from it to a wallet's handler;
@@ -3245,6 +3254,17 @@ settings. siros-paso holds no TS12 code: TS12 enters as the values of a `Scheme`
   hold `Reserves`. Under `resolve`, `wanted`, `revalidate` and `informed` are PaSO's phase 2 over
   the payload's https images; `authentication` and `respond` fault, since the scheme's wallet
   profile (siros-ts12's `Ts12Profile`) writes its response members.
+- A scheme's claim metadata may hold `value_template`, a string, beside no `value_type` (its
+  interpolation shows as text) or a `template:` one (its inner type reads the interpolation). The
+  claim's payload value is then data, and the metadata's template interpolates it under View §3's
+  template rules (`Displayed::template`). A placeholder of a value template naming a claim without
+  a value type inserts a string as written and a JSON number as `Decimal::literal` writes it;
+  past `Number::decimal`'s range the entry is not compatible (`NotCompatible::NumberDigits`). An
+  `iso_currency_amount` writes each inserted number at the minor digits of the currency its text
+  names last (`Decimal::at_scale`), and refuses one with more digits other than zero
+  (`Breach::NumberForm`). A `value_template` of another form, or on a claim without `display`, is
+  `NotCompatible::ValueTemplate`. PaSO's metadata holds no value template: `Typed::scheme` reads
+  them, `Typed::parse` leaves the member unread.
 - `LabelLimits { claim_name, title, affirmative, denial, hint }`, each a `NonZeroUsize`;
   `LabelLimits::PASO` holds Proof Metadata §3.3's 60, 100, 40, 40 and 160, and `label_limit!`
   fixes a scheme's own.
@@ -4290,9 +4310,8 @@ and `claims[].display`, and OpenID4VCI's claims display. The card shows each as 
 - A refused text excludes the credential at the query (`FormatQuery::displayable`,
   `ExcludedBy::Display`). Registration admits every text. `CardError::Text` serves a direct
   `ClaimsQuery::card`.
-- A claim's value shows through `ClaimText`: a text as written; a JSON number as the literal of an
-  exact decimal, or as its JSON text where that literal would pass an `i32` exponent, 38 appended
-  zeros or 255 fraction digits; a date or a date-time of the view's `dates` in ISO 8601. The card
+- A claim's value shows through `ClaimText`: a text as written; a JSON number as its
+  `Decimal::literal`, or as its JSON text where `Number::decimal` gives none; a date or a date-time of the view's `dates` in ISO 8601. The card
   reads each number and date with the context's schemas `decimal`, `date` and `date_time` as it
   resolves (`ClaimText::number`, `ClaimText::date`, `ClaimText::date_time`), and refuses a literal
   they do not read (`DrawError::Unread`). `ClaimText::Bytes { length }` shows a byte string by its
@@ -5703,9 +5722,9 @@ implementation's tests reproduce every row with it. KA1 to KA5 run through siros
 | KA17 | §5.2's `nonce` `n-0S6_WzA2Mj` and `state` `eyJhb...6-sVA` | both accepted (`.` is URL-safe) | §5.2 |
 | KA18 | B.3.6's session: Client Identifier `x509_san_dns:client.example.org`, through the route in F5 | KB-JWT `aud` `x509_san_dns:client.example.org` | B.3.6 |
 | KA20 | §5.9.3's `x509_hash` example | the original identifier is base64url without padding of 32 octets | §5.9.3 |
-| KA21 | CS-12 §7.2's `sca-iban` type metadata; §8.1's payment entry, `amount` the JSON number 129.95; the priority list `[en-GB, en]` | no entry (`BindExcluded::NoEntry`): View §3 reads an `iso_currency_amount` from a string alone | CS-12 §7.2, §8.1; PaSO View §3 |
+| KA21 | CS-12 §7.2's `sca-iban` type metadata; §8.1's payment entry, `amount` the JSON number 129.95; the priority list `[en-GB, en]` | offered; the header `Example Merchant B.V.` and `129.95 EUR`; `Confirm Payment`, `Cancel Payment` | CS-12 §7.2, §8.1; ISO 4217 |
 | KA22 | CS-12 §7.2's `sca-user` type metadata; §8.1's `login_risk_transaction` entry; the priority list `[en-GB, en]` | offered; the selected tag `en-GB` over the `en` labels; the rows `Service` and `Action` | CS-12 §7.2, §8.1 |
-| KA23 | WE BUILD's test bed: its `sca-iban` configuration and its default payment (`amount` the JSON number 42.5); the priority list `[en-GB, en]` | no entry, as KA21 | nxd-wallet-conformance-backend `179507e`; PaSO View §3 |
+| KA23 | WE BUILD's test bed: its `sca-iban` configuration and its default payment (`amount` the JSON number 42.5); the priority list `[en-GB, en]` | offered; the header `Demo Merchant` and `42.50 EUR`; one row, `Currency`; `Confirm payment` | nxd-wallet-conformance-backend `179507e`; ISO 4217 |
 | KA24 | Each `Factor` | an `amr` value TS12 §3.6 lists, spelled as there | TS12 §3.6 |
 
 KA2 to KA4 and KA18 take their Client Identifiers from the specification's examples; a session
