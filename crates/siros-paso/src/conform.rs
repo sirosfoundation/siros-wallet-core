@@ -209,7 +209,7 @@ pub(crate) fn conform<'p, 'm: 'p>(
             if rulebook.label_alone(&path, value) {
                 drop(elements.insert(path, Read::Alone));
             } else if let ValueType::Template(inner) = display.value {
-                templates.push((ClaimIndex(k), claim, inner, path, value));
+                templates.push((ClaimIndex(k), claim, display, inner, path, value));
             } else {
                 drop(elements.insert(path, read(display.value, value, kinds)?));
             }
@@ -223,18 +223,24 @@ pub(crate) fn conform<'p, 'm: 'p>(
         kinds,
     };
     let mut read_templates = Vec::with_capacity(templates.len());
-    for (index, claim, inner, path, value) in templates {
-        let text = value
-            .as_str()
-            .ok_or_else(|| NotCompatible::TemplateNotString {
-                claim: claim_text(claim.path.steps()),
-            })?;
-        let referents = Referents {
-            claims: &referents,
-            nulls: nulls(claim.path.steps()),
+    for (index, claim, display, inner, path, value) in templates {
+        let template = match own_template(display) {
+            Some(template) => template.clone(),
+            None => {
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| NotCompatible::TemplateNotString {
+                        claim: claim_text(claim.path.steps()),
+                    })?;
+                let referents = Referents {
+                    claims: &referents,
+                    nulls: nulls(claim.path.steps()),
+                };
+                Template::parse(text, referents)?
+            }
         };
         let nulls = NullIndices::of(claim.path.steps(), &path);
-        let read = template_value(inner, text, referents, reads, &nulls)?;
+        let read = template_value(inner, template, value, reads, &nulls)?;
         read_templates.push((index, path, read));
     }
     for (index, path, read) in read_templates {
@@ -243,17 +249,31 @@ pub(crate) fn conform<'p, 'm: 'p>(
     Ok(conformed)
 }
 
-/// A template value of the inner kind `inner` read for the instance whose `null`s resolved to
-/// `nulls`: a `mini_markdown` one as its template and referenced values, any other its
-/// interpolation as written read by the kind (View §3 template).
+/// A scheme's value template of a displayed claim; none for PaSO's claims, whose template
+/// value the payload writes.
+#[cfg(feature = "scheme")]
+const fn own_template<'d, 'm>(display: &'d Displayed<'m>) -> Option<&'d Template<'m>> {
+    display.template.as_ref()
+}
+
+/// A scheme's value template of a displayed claim; none for PaSO's claims, whose template
+/// value the payload writes.
+#[cfg(not(feature = "scheme"))]
+const fn own_template<'d, 'm>(_: &'d Displayed<'m>) -> Option<&'d Template<'m>> {
+    None
+}
+
+/// A template value of the inner kind `inner`, the claim's payload value `value`, read for the
+/// instance whose `null`s resolved to `nulls`: a `mini_markdown` one as its template and
+/// referenced values, any other its interpolation as written read by the kind (View §3
+/// template), an amount's numbers written with its currency's minor digits.
 fn template_value<'p>(
     inner: FormattedKind,
-    text: &'p str,
-    referents: Referents<'_, 'p>,
+    template: Template<'p>,
+    value: &'p Node<'p>,
     reads: Reads<'_, 'p>,
     nulls: &NullIndices,
 ) -> Result<Read<'p>, Stop> {
-    let template = Template::parse(text, referents)?;
     let Some(interpolation) = template.resolve(reads, nulls)? else {
         return Ok(Read::Template(None));
     };
@@ -262,14 +282,17 @@ fn template_value<'p>(
         bad,
     };
     if inner != FormattedKind::MiniMarkdown {
-        let parsed = formatted(inner, Written::Text(&interpolation.written), reads.kinds)?
-            .map_err(refused)?;
+        #[cfg(feature = "scheme")]
+        let written = amount(inner, &interpolation, reads.kinds)?;
+        #[cfg(not(feature = "scheme"))]
+        let written = interpolation.written;
+        let parsed = formatted(inner, Written::Text(&written), reads.kinds)?.map_err(refused)?;
         return Ok(Read::Formatted(inner, parsed));
     }
     let slot = template.slot().ok_or_else(|| {
         refused(BadValue {
             kind: inner,
-            written: Written::Text(text).named(),
+            written: written(value).named(),
             why: Breach::NoSlot,
         })
     })?;
@@ -278,6 +301,45 @@ fn template_value<'p>(
         slot,
         values: interpolation.values,
     })))
+}
+
+/// A value template's interpolation as its inner kind reads it: for an amount, the numbers it
+/// inserts written with exactly the minor digits of the currency the text names last.
+///
+/// # Errors
+///
+/// [`NotCompatible::Value`] with [`Breach::NumberForm`] for a number with more significant
+/// fractional digits than the currency's, and the fault of a read of the context's PaSO
+/// schemas that fails.
+#[cfg(feature = "scheme")]
+fn amount(
+    inner: FormattedKind,
+    interpolation: &crate::template::Interpolation,
+    kinds: Kinds<'_>,
+) -> Result<String, Stop> {
+    let written = &interpolation.written;
+    let code = match written.rsplit_once(' ') {
+        Some((_, code)) if inner == FormattedKind::CurrencyAmount && interpolation.numbers() => {
+            code
+        }
+        _ => return Ok(written.clone()),
+    };
+    let Some(digits) = kinds.minor_units(code)? else {
+        return Ok(written.clone());
+    };
+    interpolation
+        .with_fraction(usize::from(digits))
+        .ok_or_else(|| {
+            NotCompatible::Value {
+                value_type: kind_name(ValueKind::Formatted(inner)),
+                bad: BadValue {
+                    kind: inner,
+                    written: Written::Text(written).named(),
+                    why: Breach::NumberForm { digits },
+                },
+            }
+            .into()
+        })
 }
 
 /// The claim paths that cover a payload.

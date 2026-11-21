@@ -402,8 +402,25 @@ pub enum Mandatory {
 pub struct Displayed<'m> {
     /// The labels by locale.
     pub names: DisplayArray<'m>,
-    /// The value type.
+    /// The value type: [`ValueType::Template`] for a value template, its inner type text when
+    /// the metadata names none.
     pub value: ValueType,
+    /// A scheme's value template: the text the value shows, interpolated from the payload, the
+    /// claim's payload value read as data; `None` for every claim of PaSO's metadata.
+    #[cfg(feature = "scheme")]
+    pub template: Option<Template<'m>>,
+}
+
+impl Displayed<'_> {
+    /// The value type a placeholder naming the claim reads it by: none for a claim with a value
+    /// template, whose payload value is data.
+    pub(crate) const fn referenced(&self) -> ValueType {
+        #[cfg(feature = "scheme")]
+        if self.template.is_some() {
+            return ValueType::Plain;
+        }
+        self.value
+    }
 }
 
 /// One claim's metadata (Proof Metadata §3.1).
@@ -436,12 +453,63 @@ pub struct Metadata<'m> {
     pub ui: Vec<UiLabel<'m>>,
 }
 
-/// A claim's metadata before its display array is read: its path, whether it is mandatory, and
-/// its `display` with its value type.
+/// A claim's metadata before its display array is read: its path, whether it is mandatory, its
+/// `display` with its value type, and, with the feature `scheme`, a scheme's value template as
+/// written.
 struct Typed<'m> {
     path: ClaimPath<'m>,
     mandatory: Mandatory,
-    display: Option<(&'m Node<'m>, ValueType)>,
+    display: ClaimDisplay<'m>,
+    #[cfg(feature = "scheme")]
+    template: Option<&'m str>,
+}
+
+impl Typed<'_> {
+    /// The value type a placeholder naming the claim reads it by ([`Displayed::referenced`]).
+    fn referenced(&self) -> ValueType {
+        #[cfg(feature = "scheme")]
+        if self.template.is_some() {
+            return ValueType::Plain;
+        }
+        self.display.map_or(ValueType::Plain, |(_, value)| value)
+    }
+}
+
+/// A claim's `display` as written, with its value type.
+type ClaimDisplay<'m> = Option<(&'m Node<'m>, ValueType)>;
+
+/// Whose metadata a parse reads: PaSO's, or a scheme's, whose claims may hold a
+/// `value_template`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Paso,
+    #[cfg(feature = "scheme")]
+    Scheme,
+}
+
+/// A scheme's `value_template` of `claim`, its display's value type `value` turned into the
+/// template's: a value template beside no value type shows text, beside `template:` its inner
+/// type.
+#[cfg(feature = "scheme")]
+fn value_template<'m>(
+    claim: &'m Node<'m>,
+    path: &ClaimPath<'_>,
+    display: ClaimDisplay<'m>,
+) -> Result<(ClaimDisplay<'m>, Option<&'m str>), Outcome> {
+    let Some(written) = claim.get("value_template") else {
+        return Ok((display, None));
+    };
+    let refused = || NotCompatible::ValueTemplate {
+        claim: claim_text(path.steps()),
+    };
+    let text = written.as_str().ok_or_else(refused)?;
+    let (names, value) = display.ok_or_else(refused)?;
+    let inner = match value {
+        ValueType::Plain => FormattedKind::Text,
+        ValueType::Template(inner) => inner,
+        ValueType::Kind(_) | ValueType::LabelOnly => return Err(refused().into()),
+    };
+    Ok((Some((names, ValueType::Template(inner))), Some(text)))
 }
 
 impl<'m> Metadata<'m> {
@@ -450,6 +518,17 @@ impl<'m> Metadata<'m> {
     /// the claims; then the UI labels, unrecognised identifiers ignored (§3.2). Each label meets
     /// `limits`.
     pub fn parse(node: &'m Node<'m>, limits: LabelLimits) -> Result<Self, Outcome> {
+        Self::read(node, limits, Form::Paso)
+    }
+
+    /// A scheme's metadata: [`Metadata::parse`], each displayed claim's `value_template` read
+    /// as its value template.
+    #[cfg(feature = "scheme")]
+    pub(crate) fn scheme(node: &'m Node<'m>, limits: LabelLimits) -> Result<Self, Outcome> {
+        Self::read(node, limits, Form::Scheme)
+    }
+
+    fn read(node: &'m Node<'m>, limits: LabelLimits, form: Form) -> Result<Self, Outcome> {
         let claims = node
             .get("claims")
             .and_then(Node::as_array)
@@ -490,39 +569,57 @@ impl<'m> Metadata<'m> {
                 None => None,
                 Some(display) => Some((display, value_type(claim, &path, mandatory)?)),
             };
+            #[cfg(feature = "scheme")]
+            let (display, template) = match form {
+                Form::Paso => (display, None),
+                Form::Scheme => value_template(claim, &path, display)?,
+            };
+            #[cfg(not(feature = "scheme"))]
+            let Form::Paso = form;
             typed.push(Typed {
                 path,
                 mandatory,
                 display,
+                #[cfg(feature = "scheme")]
+                template,
             });
         }
         let referents: Vec<Referent<'_, 'm>> = typed
             .iter()
             .map(|claim| Referent {
                 path: &claim.path,
-                value: claim.display.map_or(ValueType::Plain, |(_, value)| value),
+                value: claim.referenced(),
             })
             .collect();
-        let mut names = Vec::with_capacity(typed.len());
+        let mut displays = Vec::with_capacity(typed.len());
         for claim in &typed {
-            names.push(match claim.display {
+            let referents = Referents {
+                claims: &referents,
+                nulls: nulls(claim.path.steps()),
+            };
+            displays.push(match claim.display {
                 None => None,
-                Some((display, _)) => Some(DisplayArray::parse(
-                    display,
-                    &ArrayShape {
-                        text: "name",
-                        typed_by: "display_type",
-                        typing: Typing::Text,
-                        limit: limits.of(LabelSlot::ClaimName),
-                        at: ArrayAt::Claim {
-                            path: claim_text(claim.path.steps()),
+                Some((display, value)) => Some(Displayed {
+                    names: DisplayArray::parse(
+                        display,
+                        &ArrayShape {
+                            text: "name",
+                            typed_by: "display_type",
+                            typing: Typing::Text,
+                            limit: limits.of(LabelSlot::ClaimName),
+                            at: ArrayAt::Claim {
+                                path: claim_text(claim.path.steps()),
+                            },
                         },
-                    },
-                    Referents {
-                        claims: &referents,
-                        nulls: nulls(claim.path.steps()),
-                    },
-                )?),
+                        referents,
+                    )?,
+                    value,
+                    #[cfg(feature = "scheme")]
+                    template: claim
+                        .template
+                        .map(|text| Template::value(text, referents))
+                        .transpose()?,
+                }),
             });
         }
         let ui = match node.get("ui_labels") {
@@ -531,14 +628,11 @@ impl<'m> Metadata<'m> {
         };
         let claims = typed
             .into_iter()
-            .zip(names)
-            .map(|(claim, names)| ClaimMeta {
+            .zip(displays)
+            .map(|(claim, display)| ClaimMeta {
                 path: claim.path,
                 mandatory: claim.mandatory,
-                display: claim
-                    .display
-                    .zip(names)
-                    .map(|((_, value), names)| Displayed { names, value }),
+                display,
             })
             .collect();
         Ok(Self { claims, ui })

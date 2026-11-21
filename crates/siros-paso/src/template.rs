@@ -10,12 +10,21 @@
 //! which the referenced value's text replaces once the markup is read: a referenced value is
 //! text, whatever it holds. An inner kind that parses its text reads the interpolation as
 //! written, as its value type takes precedence over the references'.
+//!
+//! With the feature `scheme`, a scheme's metadata may give a claim a value template, whose
+//! payload value is then data: a placeholder of a value template naming a claim without a value
+//! type inserts a string as written and a number as its exact decimal text.
+
+#[cfg(feature = "scheme")]
+use std::ops::Range;
 
 use siros_openid4vp::claims::{ClaimPath, Step};
 use siros_openid4vp::json::Node;
 
 use crate::conform::{ClaimIndex, Conformed, NullIndices, Read, written};
-use crate::metadata::{ClaimMeta, ValueType, kind_name};
+#[cfg(feature = "scheme")]
+use crate::decimal::Exact;
+use crate::metadata::{ClaimMeta, Displayed, ValueType, kind_name};
 use crate::outcome::{NotCompatible, Stop};
 use crate::path::{at, substitute};
 use crate::value::{FormattedKind, Kinds, Parsed, ValueKind, formatted};
@@ -36,7 +45,7 @@ impl<'a, 'm> Referent<'a, 'm> {
             value: claim
                 .display
                 .as_ref()
-                .map_or(ValueType::Plain, |display| display.value),
+                .map_or(ValueType::Plain, Displayed::referenced),
         }
     }
 }
@@ -54,11 +63,14 @@ pub(crate) fn nulls(steps: &[Step<'_>]) -> usize {
     steps.iter().filter(|step| **step == Step::All).count()
 }
 
-/// How a reference reads its value: a string as written for a claim without a value type, else
-/// by the kind its value type formats.
+/// How a reference reads its value: a string as written for a claim without a value type, a
+/// string as written or a number as its exact decimal text for such a claim in a value template,
+/// else by the kind its value type formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReferenceKind {
     Plain,
+    #[cfg(feature = "scheme")]
+    Data,
     Formatted(FormattedKind),
 }
 
@@ -85,12 +97,15 @@ pub struct Template<'t> {
 }
 
 /// A template interpolated for one instance: as written, a string's text and any other JSON
-/// value's compact text in place of each reference; and each referenced value read by its
-/// claim's value type, in order.
+/// value's compact text in place of each reference, a number a value template inserts its exact
+/// decimal text; each referenced value read by its claim's value type, in order; and, with the
+/// feature `scheme`, each number inserted with where its text stands in `written`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Interpolation {
     pub(crate) written: String,
     pub(crate) values: Vec<Parsed>,
+    #[cfg(feature = "scheme")]
+    numbers: Vec<(Range<usize>, Exact)>,
 }
 
 /// What resolving a template's references reads: the payload, the elements conformance read,
@@ -115,6 +130,29 @@ impl<'t> Template<'t> {
         text: &'t str,
         referents: Referents<'_, 'm>,
     ) -> Result<Self, NotCompatible> {
+        Self::pieces(text, referents, ReferenceKind::Plain)
+    }
+
+    /// A scheme's value template: [`Template::parse`], each placeholder naming a claim without a
+    /// value type reading a string as written or a number as its exact decimal text.
+    ///
+    /// # Errors
+    ///
+    /// As [`Template::parse`].
+    #[cfg(feature = "scheme")]
+    pub(crate) fn value<'m: 't>(
+        text: &'t str,
+        referents: Referents<'_, 'm>,
+    ) -> Result<Self, NotCompatible> {
+        Self::pieces(text, referents, ReferenceKind::Data)
+    }
+
+    /// `text`'s pieces, a placeholder naming a claim without a value type read as `plain`.
+    fn pieces<'m: 't>(
+        text: &'t str,
+        referents: Referents<'_, 'm>,
+        plain: ReferenceKind,
+    ) -> Result<Self, NotCompatible> {
         let mut pieces = Vec::new();
         let mut rest = text;
         while let Some((before, after)) = rest.split_once('{') {
@@ -137,6 +175,7 @@ impl<'t> Template<'t> {
                         index,
                         referent,
                         referents.nulls,
+                        plain,
                     )?));
                     rest = tail;
                 }
@@ -181,47 +220,94 @@ impl<'t> Template<'t> {
     /// # Errors
     ///
     /// [`NotCompatible::ReferenceNotString`]: a referenced claim without a value type holds a
-    /// value that is no string; [`NotCompatible::Value`]: a referenced value does not conform to
-    /// its claim's value type; [`NotCompatible::Mismatch`]: a referenced path reads an element
+    /// value that is no string, in a value template a value that is neither a string nor a
+    /// number; [`NotCompatible::NumberDigits`]: a value template's number whose decimal text
+    /// holds more than 38 digits; [`NotCompatible::Value`]: a referenced value does not conform
+    /// to its claim's value type; [`NotCompatible::Mismatch`]: a referenced path reads an element
     /// of another kind; and the fault of a read of the context's PaSO schemas that fails.
     pub(crate) fn resolve(
         &self,
         reads: Reads<'_, '_>,
         nulls: &NullIndices,
     ) -> Result<Option<Interpolation>, Stop> {
-        let mut written = String::new();
-        let mut values = Vec::new();
+        let mut interpolation = Interpolation {
+            written: String::new(),
+            values: Vec::new(),
+            #[cfg(feature = "scheme")]
+            numbers: Vec::new(),
+        };
         let mut complete = true;
         for piece in &self.pieces {
             match piece {
-                Piece::Text(text) => written.push_str(text),
+                Piece::Text(text) => interpolation.written.push_str(text),
                 Piece::Reference(reference) => match reference.read(reads, nulls)? {
-                    Some((value, parsed)) => {
-                        written.push_str(&value.written_compact());
-                        values.push(parsed);
-                    }
+                    Some(read) => interpolation.push(read),
                     None => complete = false,
                 },
             }
         }
-        Ok(complete.then_some(Interpolation { written, values }))
+        Ok(complete.then_some(interpolation))
+    }
+}
+
+/// A referenced value: its text as interpolated, as its claim's value type read it, and, with
+/// the feature `scheme`, the number it is.
+struct Referenced {
+    text: String,
+    parsed: Parsed,
+    #[cfg(feature = "scheme")]
+    number: Option<Exact>,
+}
+
+impl Interpolation {
+    /// The interpolation with `read` appended.
+    fn push(&mut self, read: Referenced) {
+        #[cfg(feature = "scheme")]
+        if let Some(number) = read.number {
+            let start = self.written.len();
+            self.numbers.push((start..start + read.text.len(), number));
+        }
+        self.written.push_str(&read.text);
+        self.values.push(read.parsed);
+    }
+
+    /// Whether a value template inserted a number.
+    #[cfg(feature = "scheme")]
+    pub(crate) fn numbers(&self) -> bool {
+        !self.numbers.is_empty()
+    }
+
+    /// The text with each number inserted written with exactly `fraction` digits after its
+    /// point; `None` when one holds more.
+    #[cfg(feature = "scheme")]
+    pub(crate) fn with_fraction(&self, fraction: usize) -> Option<String> {
+        let mut text = String::with_capacity(self.written.len());
+        let mut from = 0;
+        for (at, number) in &self.numbers {
+            text.push_str(self.written.get(from..at.start)?);
+            text.push_str(&number.text(fraction)?);
+            from = at.end;
+        }
+        text.push_str(self.written.get(from..)?);
+        Some(text)
     }
 }
 
 impl<'m> Reference<'m> {
     /// The reference a placeholder naming claim `index` makes from a claim whose path holds
-    /// `nulls` `null`s.
+    /// `nulls` `null`s, one naming a claim without a value type read as `plain`.
     fn parse(
         index: ClaimIndex,
         referent: &Referent<'_, 'm>,
         nulls: usize,
+        plain: ReferenceKind,
     ) -> Result<Self, NotCompatible> {
         let forbidden = |value_type: String| NotCompatible::ForbiddenReference {
             placeholder: index,
             value_type,
         };
         let kind = match referent.value {
-            ValueType::Plain => ReferenceKind::Plain,
+            ValueType::Plain => plain,
             ValueType::Kind(ValueKind::Formatted(kind)) => ReferenceKind::Formatted(kind),
             ValueType::Kind(ValueKind::Image) => return Err(forbidden("image".to_owned())),
             ValueType::LabelOnly => return Err(forbidden("label_only".to_owned())),
@@ -242,30 +328,24 @@ impl<'m> Reference<'m> {
         })
     }
 
-    /// The referenced element as written and as read by the claim's value type: a string as
-    /// written without one, else as conformance read it; `None` when the payload lacks it.
-    /// Conformance reads every element a displayed claim selects but a label alone (Generic
-    /// §3.1 rule 4), which is read here.
-    fn read<'p>(
-        &self,
-        reads: Reads<'_, 'p>,
-        nulls: &NullIndices,
-    ) -> Result<Option<(&'p Node<'p>, Parsed)>, Stop> {
+    /// The referenced element as interpolated and as read by the claim's value type: a string
+    /// as written without one, a number in a value template as its exact decimal text, else as
+    /// conformance read it; `None` when the payload lacks it. Conformance reads every element a
+    /// displayed claim selects but a label alone (Generic §3.1 rule 4), which is read here.
+    fn read(&self, reads: Reads<'_, '_>, nulls: &NullIndices) -> Result<Option<Referenced>, Stop> {
         let Some(path) = substitute(self.path.steps(), nulls) else {
             return Ok(None);
         };
         let Some(value) = at(reads.payload, &path)? else {
             return Ok(None);
         };
+        let not_string = NotCompatible::ReferenceNotString {
+            placeholder: self.index,
+        };
         let parsed = match self.kind {
-            ReferenceKind::Plain => Parsed::Text(
-                value
-                    .as_str()
-                    .ok_or(NotCompatible::ReferenceNotString {
-                        placeholder: self.index,
-                    })?
-                    .to_owned(),
-            ),
+            ReferenceKind::Plain => Parsed::Text(value.as_str().ok_or(not_string)?.to_owned()),
+            #[cfg(feature = "scheme")]
+            ReferenceKind::Data => return self.data(value).map(Some),
             ReferenceKind::Formatted(kind) => match reads.conformed.get(self.index, &path) {
                 Some(Read::Formatted(_, parsed)) => parsed.clone(),
                 _ => formatted(kind, written(value), reads.kinds)?.map_err(|bad| {
@@ -276,6 +356,46 @@ impl<'m> Reference<'m> {
                 })?,
             },
         };
-        Ok(Some((value, parsed)))
+        Ok(Some(Referenced {
+            text: value.written_compact(),
+            parsed,
+            #[cfg(feature = "scheme")]
+            number: None,
+        }))
+    }
+
+    /// A value template's referenced value of a claim without a value type: a string as
+    /// written, a number as its exact decimal text.
+    #[cfg(feature = "scheme")]
+    fn data(&self, value: &Node<'_>) -> Result<Referenced, Stop> {
+        let number = match value {
+            Node::String(text) => {
+                return Ok(Referenced {
+                    text: text.to_string(),
+                    parsed: Parsed::Text(text.to_string()),
+                    number: None,
+                });
+            }
+            Node::Number(number) => number,
+            _ => {
+                return Err(NotCompatible::ReferenceNotString {
+                    placeholder: self.index,
+                }
+                .into());
+            }
+        };
+        let digits = NotCompatible::NumberDigits {
+            placeholder: self.index,
+        };
+        let exact = Exact::of(number.text()).ok_or_else(|| digits.clone())?;
+        let text = exact
+            .fraction_digits()
+            .and_then(|fraction| exact.text(fraction))
+            .ok_or(digits)?;
+        Ok(Referenced {
+            parsed: Parsed::Text(text.clone()),
+            text,
+            number: Some(exact),
+        })
     }
 }

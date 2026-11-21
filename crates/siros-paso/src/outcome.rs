@@ -359,6 +359,23 @@ pub enum NotCompatible {
         /// The claim the placeholder names.
         placeholder: ClaimIndex,
     },
+    /// A scheme's value template naming a number whose decimal text holds more than 38 digits.
+    #[cfg(feature = "scheme")]
+    #[error("placeholder {{{placeholder}}}: a number of more than 38 digits")]
+    #[explain(id = "not_compatible.number_digits")]
+    NumberDigits {
+        /// The claim the placeholder names.
+        placeholder: ClaimIndex,
+    },
+    /// A scheme's claim whose `value_template` is no string, or stands beside a value type
+    /// other than none or `template:`.
+    #[cfg(feature = "scheme")]
+    #[error("claim {}: a value_template that is no string or beside a value type", .claim.repr_text())]
+    #[explain(id = "not_compatible.value_template")]
+    ValueTemplate {
+        /// The claim's path.
+        claim: ReprItem,
+    },
     /// Every locale lost an entry to a template's absent claim (View §3 template).
     #[error("every locale lost an entry to a template's absent claim")]
     #[explain(id = "not_compatible.templates_exhausted")]
@@ -500,6 +517,10 @@ impl NotCompatible {
             | Self::MoreNulls { .. }
             | Self::ReferenceNotString { .. }
             | Self::TemplatesExhausted => "View §3 template",
+            #[cfg(feature = "scheme")]
+            Self::NumberDigits { .. } | Self::ValueTemplate { .. } => {
+                "View §3 template; the scheme's value template"
+            }
             Self::RenderedLabel { .. } => "View §2; Proof Metadata §3.3",
             Self::FormattedDirectional { .. } | Self::TooManyItems { .. } => "View §2",
             Self::PaymentRequired { .. } => "Payment §1; Core §7.4.2 step 2",

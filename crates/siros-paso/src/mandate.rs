@@ -212,6 +212,8 @@ pub(crate) fn metadata<'m>(
             display: row.label.map(|label| Displayed {
                 names: own(label),
                 value: row.value,
+                #[cfg(feature = "scheme")]
+                template: None,
             }),
         })
         .collect();

@@ -80,6 +80,14 @@ pub enum MetadataError {
         /// The UI element.
         element: UiKey,
     },
+    /// An amount of a type whose PaSO metadata holds no `currency` claim, which its value
+    /// template names.
+    #[error("{field}: no currency claim for the amount")]
+    #[explain(id = "metadata.currency")]
+    Currency {
+        /// The amount's field.
+        field: FieldPath,
+    },
 }
 
 /// What the display rules ask of a leaf field.
@@ -93,7 +101,9 @@ enum Shown {
     WhenHeld,
 }
 
-/// A PaSO value type of a leaf field; a field without one is plain text.
+/// How a leaf field's value shows; a field without one is plain text. A JSON number shows
+/// through a value template of siros-paso's `scheme`: an amount with the payment's `currency` as
+/// `iso_currency_amount`, another number as text.
 #[derive(Debug, Clone, Copy)]
 enum ValueType {
     Amount,
@@ -103,20 +113,47 @@ enum ValueType {
     DateTime,
     Frequency,
     Image,
+    Number,
     Url,
 }
 
 impl ValueType {
-    const fn wire(self) -> &'static str {
-        match self {
-            Self::Amount => "iso_currency_amount",
+    /// The `value_type` PaSO's metadata states.
+    const fn wire(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Amount => "template:iso_currency_amount",
             Self::Boolean => "boolean",
             Self::Currency => "iso_currency",
             Self::Date => "iso_date",
             Self::DateTime => "iso_date_time",
             Self::Frequency => "frequency",
             Self::Image => "image",
+            Self::Number => return None,
             Self::Url => "url",
+        })
+    }
+
+    /// The value template of the claim at `own` in PaSO's `claims`, `currency` the position of
+    /// the type's `currency` claim; `None` for a value the payload writes as PaSO reads it.
+    fn template(
+        self,
+        field: FieldPath,
+        own: usize,
+        currency: Option<usize>,
+    ) -> Result<Option<String>, MetadataError> {
+        match self {
+            Self::Amount => {
+                let currency = currency.ok_or(MetadataError::Currency { field })?;
+                Ok(Some(format!("{{{own}}} {{{currency}}}")))
+            }
+            Self::Number => Ok(Some(format!("{{{own}}}"))),
+            Self::Boolean
+            | Self::Currency
+            | Self::Date
+            | Self::DateTime
+            | Self::Frequency
+            | Self::Image
+            | Self::Url => Ok(None),
         }
     }
 }
@@ -173,17 +210,25 @@ impl Field {
         matches!(self.role, Role::Leaf { shown, .. } if shown == wanted)
     }
 
-    /// The value type PaSO's metadata states for the field.
-    const fn value_type(&self) -> Option<&'static str> {
+    /// The value type and value template PaSO's metadata states for the field, the claim at
+    /// `own` in PaSO's `claims`, `currency` the position of the type's `currency` claim.
+    fn value(
+        &self,
+        own: usize,
+        currency: Option<usize>,
+    ) -> Result<(Option<&'static str>, Option<String>), MetadataError> {
         match self.role {
-            Role::Object => Some("label_only"),
+            Role::Object => Ok((Some("label_only"), None)),
             Role::Leaf {
                 value_type: Some(value_type),
                 ..
-            } => Some(value_type.wire()),
+            } => Ok((
+                value_type.wire(),
+                value_type.template(self.path, own, currency)?,
+            )),
             Role::Leaf {
                 value_type: None, ..
-            } => None,
+            } => Ok((None, None)),
         }
     }
 
@@ -194,6 +239,7 @@ impl Field {
 }
 
 const AMOUNT_VALUE: Option<ValueType> = Some(ValueType::Amount);
+const NUMBER_VALUE: Option<ValueType> = Some(ValueType::Number);
 const BOOLEAN: Option<ValueType> = Some(ValueType::Boolean);
 const CALENDAR: Option<ValueType> = Some(ValueType::Date);
 const TIMESTAMP: Option<ValueType> = Some(ValueType::DateTime);
@@ -219,7 +265,7 @@ const PAYMENT_FIELDS: [Field; 30] = [
     Field::object(RECURRENCE),
     Field::leaf(START_DATE, CALENDAR),
     Field::leaf(END_DATE, CALENDAR),
-    Field::leaf(NUMBER, None),
+    Field::leaf(NUMBER, NUMBER_VALUE),
     Field::leaf(FREQUENCY, Some(ValueType::Frequency)),
     Field::object(MIT_OPTIONS),
     Field::leaf(AMOUNT_VARIABLE, BOOLEAN),
@@ -227,8 +273,8 @@ const PAYMENT_FIELDS: [Field; 30] = [
     Field::leaf(MAX_AMOUNT, AMOUNT_VALUE),
     Field::leaf(TOTAL_AMOUNT, AMOUNT_VALUE),
     Field::leaf(INITIAL_AMOUNT, AMOUNT_VALUE),
-    Field::leaf(INITIAL_AMOUNT_NUMBER, None),
-    Field::leaf(APR, None),
+    Field::leaf(INITIAL_AMOUNT_NUMBER, NUMBER_VALUE),
+    Field::leaf(APR, NUMBER_VALUE),
 ];
 
 const LOGIN_FIELDS: [Field; 4] = [
@@ -381,28 +427,30 @@ impl<'d> Claim<'d> {
         self.field.path == field && self.labels.is_some()
     }
 
-    /// The claim in PaSO's form.
-    fn paso(&self) -> Node<'static> {
-        let display = self
-            .labels
-            .as_deref()
-            .map(|labels| label_nodes(labels, claim_entry));
-        let value_type = display
-            .as_ref()
-            .and(self.field.value_type())
-            .map(|value_type| Node::String(Cow::Borrowed(value_type)));
-        Node::Object(known_object! {
+    /// The claim in PaSO's form, at `own` in PaSO's `claims`, `currency` the position of the
+    /// type's `currency` claim.
+    fn paso(&self, own: usize, currency: Option<usize>) -> Result<Node<'static>, MetadataError> {
+        let Some(labels) = self.labels.as_deref() else {
+            return Ok(internal(self.field.path));
+        };
+        let (value_type, template) = self.field.value(own, currency)?;
+        Ok(Node::Object(known_object! {
             "path" => Some(path_node(self.field.path)),
-            "display" => display,
-            "value_type" => value_type,
-        })
+            "display" => Some(label_nodes(labels, claim_entry)),
+            "value_type" => value_type.map(|value_type| Node::String(Cow::Borrowed(value_type))),
+            "value_template" => template.map(|template| Node::String(Cow::Owned(template))),
+        }))
     }
 }
 
 /// The type's metadata in PaSO's form, in the claims metadata's order, each field of
 /// [`Shown::Declared`] it omits appended internal.
-pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Object<'static> {
-    let omitted = metadata
+///
+/// # Errors
+///
+/// [`MetadataError::Currency`] for an amount of a type whose table declares no `currency`.
+pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Result<Object<'static>, MetadataError> {
+    let omitted: Vec<FieldPath> = metadata
         .table
         .iter()
         .filter(|field| {
@@ -412,13 +460,19 @@ pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Object<'static> {
                     .iter()
                     .any(|claim| claim.field.path == field.path)
         })
-        .map(|field| internal(field.path));
-    let claims = metadata
+        .map(|field| field.path)
+        .collect();
+    let currency = metadata
         .claims
         .iter()
-        .map(Claim::paso)
-        .chain(omitted)
-        .collect();
+        .map(|claim| claim.field.path)
+        .chain(omitted.iter().copied())
+        .position(|path| path == CURRENCY);
+    let mut claims = Vec::with_capacity(metadata.claims.len() + omitted.len());
+    for (own, claim) in metadata.claims.iter().enumerate() {
+        claims.push(claim.paso(own, currency)?);
+    }
+    claims.extend(omitted.into_iter().map(internal));
     let catalogue = &metadata.catalogue;
     let ui_label = |labels: &[Label<'_>]| label_nodes(labels, ui_entry);
     let ui = known_object! {
@@ -427,10 +481,10 @@ pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Object<'static> {
         "denial_action_label" => catalogue.denial.as_deref().map(ui_label),
         "security_hint" => catalogue.hint.as_deref().map(ui_label),
     };
-    known_object! {
+    Ok(known_object! {
         "claims" => Some(Node::Array(claims)),
         "ui_labels" => Some(Node::Object(ui)),
-    }
+    })
 }
 
 /// A claim's path below `payload`; `None` for a path elsewhere or of another form.

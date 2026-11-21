@@ -190,6 +190,30 @@ impl<'m> Typed<'m> {
         given: &'m Node<'m>,
         limits: LabelLimits,
     ) -> Result<Self, Outcome> {
+        Self::read(kind, given, limits, Metadata::parse)
+    }
+
+    /// A scheme's type: [`Typed::parse`], its claims' value templates read
+    /// ([`Metadata::scheme`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Typed::parse`].
+    #[cfg(feature = "scheme")]
+    pub(crate) fn scheme(
+        kind: &PasoType<'m>,
+        given: &'m Node<'m>,
+        limits: LabelLimits,
+    ) -> Result<Self, Outcome> {
+        Self::read(kind, given, limits, Metadata::scheme)
+    }
+
+    fn read(
+        kind: &PasoType<'m>,
+        given: &'m Node<'m>,
+        limits: LabelLimits,
+        metadata: fn(&'m Node<'m>, LabelLimits) -> Result<Metadata<'m>, Outcome>,
+    ) -> Result<Self, Outcome> {
         if *given == Node::Null {
             return Err(Unsupported::NoEntry {
                 kind: kind.to_owned_type(),
@@ -204,10 +228,10 @@ impl<'m> Typed<'m> {
                     Rulebook::Mandate(subtype),
                 )
             }
-            Family::View => (Metadata::parse(given, limits)?, Rulebook::View),
-            Family::Payment(claims) => (Metadata::parse(given, limits)?, Rulebook::Payment(claims)),
+            Family::View => (metadata(given, limits)?, Rulebook::View),
+            Family::Payment(claims) => (metadata(given, limits)?, Rulebook::Payment(claims)),
             Family::Generic => {
-                let metadata = Metadata::parse(given, limits)?;
+                let metadata = metadata(given, limits)?;
                 (metadata, Rulebook::Generic(GenericSubtype::of(kind)?))
             }
         };

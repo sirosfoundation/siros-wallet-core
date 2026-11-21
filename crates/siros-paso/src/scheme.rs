@@ -284,7 +284,7 @@ impl Scheme {
         kind: &'d str,
     ) -> Option<Result<Typed<'d>, Outcome>> {
         let given = types.get(kind).filter(|_| kind.starts_with(self.prefix))?;
-        Some(Typed::parse(&self.rendered(kind), given, self.limits))
+        Some(Typed::scheme(&self.rendered(kind), given, self.limits))
     }
 
     /// One entry rendered with the metadata its credential's document lists for its type, its

@@ -54,13 +54,11 @@ use super::{AMOUNTS, NOW, english, read_sd_jwt};
 const DCQL: &str = r#"{"credentials":[{"id":"sca_iban","format":"dc+sd-jwt","meta":{"vct_values":["https://webuildconsortium.eu/sca/sca-iban/1.0"]}}]}"#;
 
 /// CS-12 §8.1's login under an `sca-iban` attestation; `transaction_data_hashes_alg` as
-/// B.3.3.1's array (reading 27). CS-12 §8.1's payment renders for no credential: its `amount` is a
-/// JSON number, which PaSO View §3 does not display (siros-ts12's KA21).
+/// B.3.3.1's array (reading 27).
 const LOGIN: &str = r#"{"type":"urn:eudi:sca:login_risk_transaction:1","credential_ids":["sca_iban"],"transaction_data_hashes_alg":["sha-256"],"payload":{"transaction_id":"5e9d4b82-1a7c-4f6e-9b3a-8c2d1e0f6a7b","service":"Example Bank Online Banking","action":"Change daily transaction limit from 1,000 EUR to 10,000 EUR"}}"#;
 
-/// A payment whose `amount` PaSO View §3 displays: CS-12 §8.1's with the amount as
-/// `iso_currency_amount` text, which TS12 §4.3.1 does not write.
-const PAYMENT: &str = r#"{"type":"urn:eudi:sca:payment:1","credential_ids":["sca_iban"],"transaction_data_hashes_alg":["sha-256"],"payload":{"transaction_id":"9c3b1e2a-6f21-4e2a-9a71-2b7e6a5d1234","payee":{"name":"Example Merchant B.V.","id":"NL-KVK-12345678"},"currency":"EUR","amount":"129.95 EUR"}}"#;
+/// CS-12 §8.1's payment, its `amount` a JSON number (TS12 §4.3.1).
+const PAYMENT: &str = r#"{"type":"urn:eudi:sca:payment:1","credential_ids":["sca_iban"],"transaction_data_hashes_alg":["sha-256"],"payload":{"transaction_id":"9c3b1e2a-6f21-4e2a-9a71-2b7e6a5d1234","payee":{"name":"Example Merchant B.V.","id":"NL-KVK-12345678"},"currency":"EUR","amount":129.95}}"#;
 
 /// CS-13 §7.2's `verifier_info`, which section 4.10.4's trust service requires.
 const VERIFIER_INFO: &str = r#","verifier_info":[{"format":"registration_cert","data":"eyJ0eXAiOiJyYy13cnArand0In0.e30.c2ln"}]"#;
@@ -401,8 +399,9 @@ fn an_sca_attestation_answers_only_the_query_its_transaction_names() {
     });
 }
 
-/// TS12 §4.3.1 under PaSO's Payment rulebook: Credential Manager shows the WE BUILD payment as a
-/// Payment entry, its payee and amount in the header (PSD2 dynamic linking).
+/// TS12 §4.3.1 under PaSO's Payment rulebook: Credential Manager shows CS-12 §8.1's payment as a
+/// Payment entry, its payee and its amount, a JSON number with its currency, in the header (PSD2
+/// dynamic linking).
 #[test]
 fn a_ts12_payment_emits_a_payment_entry() {
     let registry = we_build_registry().expect("the WE BUILD build");
@@ -426,7 +425,13 @@ fn a_ts12_payment_emits_a_payment_entry() {
                 _ => None,
             })
             .collect();
-        assert!(matches!(shown.as_slice(), [Shown::Payment(_)]), "{shown:?}");
+        let [Shown::Payment(payment)] = shown.as_slice() else {
+            panic!("one Payment entry: {shown:?}");
+        };
+        assert_eq!(
+            (payment.merchant.as_str(), payment.amount.as_str()),
+            ("Example Merchant B.V.", "129.95 EUR")
+        );
     });
 }
 

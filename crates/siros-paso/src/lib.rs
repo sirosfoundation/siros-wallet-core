@@ -58,6 +58,8 @@ pub mod amr;
 mod conform;
 #[cfg(all(feature = "resolve", feature = "sealed-signals"))]
 mod cose;
+#[cfg(feature = "scheme")]
+mod decimal;
 pub mod document;
 pub mod entry;
 pub mod frequency;

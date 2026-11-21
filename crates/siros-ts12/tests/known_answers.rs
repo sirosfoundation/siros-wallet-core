@@ -10,7 +10,6 @@ use common::{CS12_IBAN, CS12_USER, TESTBED_IBAN, bound_entry};
 use siros_openid4vp::plugins::{Bound, NoCandidate};
 use siros_openid4vp::rows::Value;
 use siros_paso::outcome::Excluded;
-use siros_paso::rules::BindExcluded;
 
 const CS12_PAYMENT: &str = r#"{"type": "urn:eudi:sca:payment:1", "credential_ids": ["sca"],
   "transaction_data_hashes_alg": ["sha-256"],
@@ -51,22 +50,16 @@ fn pair(label: &str, value: &str) -> (String, String) {
     (label.to_owned(), value.to_owned())
 }
 
-/// KA21: TS12 §4.3.1 writes `amount` (and `recurrence.number` and each amount of `mit_options`)
-/// as a JSON number; PaSO View §3 displays strings alone, so neither CS-12 §8.1's payment nor the
-/// test bed's renders, and the credential takes no entry.
+/// KA21: CS-12 §8.1's payment, its `amount` the JSON number 129.95 (TS12 §4.3.1), shows its
+/// payee and its amount with its currency in the header.
 #[test]
-fn ka21_a_payment_whose_amount_is_a_number_renders_for_no_credential() {
-    for (own, payment) in [(CS12_IBAN, CS12_PAYMENT), (TESTBED_IBAN, TESTBED_PAYMENT)] {
-        let refused = bound_entry(own, payment, &["en-GB", "en"]).expect_err("no entry");
-        let NoCandidate::Excluded(excluded) = refused else {
-            panic!("a fault: {refused:?}");
-        };
-        let rule: &dyn std::error::Error = excluded.rule();
-        assert_eq!(
-            rule.downcast_ref::<BindExcluded>(),
-            Some(&BindExcluded::NoEntry)
-        );
-    }
+fn ka21_cs12s_payment_presents_its_header_and_action() {
+    let bound = bound_entry(CS12_IBAN, CS12_PAYMENT, &["en-GB", "en"]).expect("offered");
+    let header = bound.overlay.header.as_ref().expect("the payment's header");
+    assert_eq!(header.counterparty.to_string(), "Example Merchant B.V.");
+    assert_eq!(header.amount.to_string(), "129.95 EUR");
+    assert_eq!(bound.header.confirm.to_string(), "Confirm Payment");
+    assert_eq!(bound.header.cancel.to_string(), "Cancel Payment");
 }
 
 #[test]
@@ -82,10 +75,70 @@ fn ka22_cs12s_login_presents_its_rows() {
     );
 }
 
-/// Section 4.10.2's display table: an action's `action` shows at level 4, TS12 §3.3.1's level
-/// that hides (RTS Art. 5(1)(a)).
+/// KA23: the test bed's payment, its `amount` the JSON number 42.5, shows its amount with EUR's
+/// two minor digits (ISO 4217).
+#[test]
+fn ka23_the_test_beds_payment_hides_its_internal_fields() {
+    let bound = bound_entry(TESTBED_IBAN, TESTBED_PAYMENT, &["en-GB", "en"]).expect("offered");
+    let header = bound.overlay.header.as_ref().expect("the payment's header");
+    assert_eq!(header.counterparty.to_string(), "Demo Merchant");
+    assert_eq!(header.amount.to_string(), "42.50 EUR");
+    // Level 4's `transaction_id`, and `date_time` and `payee.id` without metadata, show nowhere;
+    // `currency` at level 2 stays beside the header.
+    let shown = rows(&bound);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].0, "Currency");
+    assert_eq!(bound.header.confirm.to_string(), "Confirm payment");
+}
+
+/// TS12 §4.3.1's `amount`, a JSON number, shows its exact decimal value with its currency's minor
+/// digits (ISO 4217: EUR 2, JPY 0, BHD 3); a value with more fractional digits than its
+/// currency's, a negative one (View §3 `iso_currency_amount`) and one beyond 38 digits render for
+/// no credential.
+#[test]
+fn an_amount_shows_its_exact_decimal_value_in_its_currencys_minor_digits() {
+    for (amount, currency, shown) in [
+        ("42.5", "EUR", Some("42.50 EUR")),
+        ("10.0", "JPY", Some("10 JPY")),
+        ("4.25E1", "EUR", Some("42.50 EUR")),
+        ("1e2", "JPY", Some("100 JPY")),
+        ("0.001", "BHD", Some("0.001 BHD")),
+        (
+            "12345678901234567.89",
+            "EUR",
+            Some("12345678901234567.89 EUR"),
+        ),
+        ("10.125", "EUR", None),
+        ("-1", "EUR", None),
+        ("1e400", "EUR", None),
+    ] {
+        let payment = TESTBED_PAYMENT
+            .replace(r#""amount": 42.5"#, &format!(r#""amount": {amount}"#))
+            .replace(
+                r#""currency": "EUR""#,
+                &format!(r#""currency": "{currency}""#),
+            );
+        let read = match bound_entry(TESTBED_IBAN, &payment, &["en"]) {
+            Ok(bound) => {
+                let header = bound.overlay.header.as_ref().expect("the payment's header");
+                Some(header.amount.to_string())
+            }
+            Err(NoCandidate::Excluded(_)) => None,
+            Err(fault) => panic!("{amount} {currency}: {fault:?}"),
+        };
+        assert_eq!(read.as_deref(), shown, "{amount} {currency}");
+    }
+}
+
+/// Section 4.10.2's display table: a payment's `amount` and `payee.name` and an action's `action`
+/// show at level 4, TS12 §3.3.1's level that hides (RTS Art. 5(1)(a)).
 #[test]
 fn level_4_leaves_the_fields_a_type_always_shows_on_screen() {
+    let own = TESTBED_IBAN.replace(r#""visualisation": 1"#, r#""visualisation": 4"#);
+    let bound = bound_entry(&own, TESTBED_PAYMENT, &["en"]).expect("offered");
+    let header = bound.overlay.header.as_ref().expect("the payment's header");
+    assert_eq!(header.counterparty.to_string(), "Demo Merchant");
+    assert_eq!(header.amount.to_string(), "42.50 EUR");
     let own = CS12_USER.replace(r#""visualisation": 1"#, r#""visualisation": 4"#);
     let bound = bound_entry(&own, CS12_LOGIN, &["en"]).expect("offered");
     assert_eq!(
