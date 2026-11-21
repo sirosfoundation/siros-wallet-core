@@ -40,7 +40,7 @@ impl Number<'_> {
         }
         let scale = usize::from(u8::try_from(scale.max(0)).ok()?);
         if let Some(missing) = (scale + 1).checked_sub(digits.len()) {
-            digits.insert_str(0, &"0".repeat(missing));
+            digits = format!("{}{digits}", "0".repeat(missing));
         }
         let (whole, fraction) = digits.split_at_checked(digits.len().checked_sub(scale)?)?;
         let whole = match whole.trim_start_matches('0') {
