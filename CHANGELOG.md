@@ -12,10 +12,10 @@ All notable changes to this workspace. The format follows
   document's key, its `LabelLimits`, the Key Binding JWT claims or mdoc elements its presentation
   carries, the request rules it adds to PaSO's (`Rule::{Hashes, OneEntry, OneCredential,
   OnePresentation, Reserves}`, refused as `SchemeRule`), and its payment types
-  (`SchemePayment`). `PasoProfile::scheme` is the scheme's profile: PaSO's entry rules, the
+  (`SchemePayment`). `SchemeProfile` is the scheme's profile: PaSO's entry rules, the
   scheme's rules, each type the document lists rendered with PaSO's coverage under the Payment
   rulebook for a payment type and View's rulebook otherwise, and, under `resolve`, phase 2's https
-  images. A matcher registers `PasoProfile::scheme(Scheme { .. })` from literal settings.
+  images. A matcher registers `SchemeProfile::new(Scheme { .. })` from literal settings.
 - `siros-paso::scheme`'s metadata may give a claim a `value_template`, which interpolates the
   claim's own payload value as data: a placeholder naming a claim without a value type inserts a
   string as written and a JSON number as its exact decimal literal, and an
@@ -31,7 +31,7 @@ All notable changes to this workspace. The format follows
   definitions as PaSO metadata, its `_uri` members replaced by the documents fetched.
   `MetadataError` and `ComposeError` name the rule a definition breaks. `SCHEME` holds TS12's
   settings, a payment's header showing `payee.name` and `amount`; `Ts12Profile` is
-  `PasoProfile::scheme(SCHEME)` with phase 2's `jti`, `response_mode`, `amr` (`AmrMethod`) and
+  `SchemeProfile::new(SCHEME)` with phase 2's `jti`, `response_mode`, `amr` (`AmrMethod`) and
   hashes. The matcher links no siros-ts12. TS12's amounts, JSON numbers, show with the payment's
   `currency` at its minor digits through value templates, and `recurrence.number`,
   `initial_amount_number` and `apr` as their exact decimal values.
