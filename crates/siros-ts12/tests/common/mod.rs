@@ -11,7 +11,7 @@ use siros_openid4vp::request::Request;
 use siros_openid4vp::rows::{Choice, Env};
 use siros_openid4vp::wallet::{Credential, Document, Facts, Holder};
 use siros_openid4vp::wallet_metadata::Placement;
-use siros_paso::PasoProfile;
+use siros_paso::scheme::SchemeProfile;
 use siros_syntax::{AllOf, Keyed, checked};
 use siros_testkit::fixtures::{request_of, signed, signed_data, unsigned};
 use siros_testkit::render::Language;
@@ -42,8 +42,8 @@ pub const BASE_TYPES: [AttestationType; 3] = [
 ];
 
 /// The matcher's profile: siros-paso's engine under TS12's settings.
-pub fn profile() -> PasoProfile {
-    PasoProfile::scheme(SCHEME)
+pub fn profile() -> SchemeProfile {
+    SchemeProfile::new(SCHEME)
 }
 
 /// The document the wallet writes for a metadata text, its credential's types its `vct` and the

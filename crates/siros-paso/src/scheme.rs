@@ -1,10 +1,10 @@
 //! A transaction data scheme rendered by PaSO's engine: the types under the scheme's own prefix,
 //! each declared by a credential's registration document as PaSO metadata, the way a PaSO
 //! credential declares its `transaction_data_types` (Proof Metadata §3), and rendered by View's
-//! generic renderer (View §2-4). [`PasoProfile::scheme`](crate::PasoProfile::scheme) is its
-//! profile. The [`Scheme`] a wallet registers it with states what the scheme sets beyond PaSO's
-//! own rules: its prefix, its document key, its label limits, its response members, its request
-//! rules ([`Rule`]) and the types it presents as payments ([`SchemePayment`]).
+//! generic renderer (View §2-4). [`SchemeProfile`] is its profile. The [`Scheme`] a wallet registers
+//! it with states what the scheme sets beyond PaSO's own rules: its prefix, its document key, its
+//! label limits, its response members, its request rules ([`Rule`]) and the types it presents as
+//! payments ([`SchemePayment`]).
 //!
 //! The document a credential's registration holds under [`Scheme::document`]:
 //! `{"transaction_data_types": {type: metadata}}`, each metadata in PaSO's form. The wallet writes
@@ -19,16 +19,17 @@ use siros_explain::Explain;
 use siros_i18n::Context;
 use siros_openid4vp::detail;
 use siros_openid4vp::hash::{self, HashesAlgRule};
-use siros_openid4vp::ids::QueryId;
+use siros_openid4vp::ids::{InvalidId, QueryId, TypePrefix};
 use siros_openid4vp::json::{Node, Object};
 #[cfg(feature = "resolve")]
 use siros_openid4vp::plugins::{Answered, FetchedRecord};
-use siros_openid4vp::plugins::{Attested, Binding, Bound, Fault, Member, NoCandidate};
+use siros_openid4vp::plugins::{
+    Attested, Binding, Bound, Build, Carriage, Exclude, Fault, HostedProfile, Member, NoCandidate,
+    Profile, ProfileHandle, RegistryBuilder, ViewAdditions,
+};
 use siros_openid4vp::refusal::{ErrorCode, Refusal, RequestRule};
 use siros_openid4vp::request::{Entry, EntryIndex, Multiplicity, Request};
-use siros_openid4vp::rows::Env;
-#[cfg(feature = "resolve")]
-use siros_openid4vp::rows::HttpsUrl;
+use siros_openid4vp::rows::{Env, HttpsUrl};
 use siros_openid4vp::wallet::Credential;
 use siros_openid4vp::wallet_metadata::Placement;
 
@@ -38,12 +39,10 @@ use crate::entry::{self, Payload};
 use crate::fault;
 use crate::labels::LabelLimits;
 use crate::outcome::{Outcome, Unsupported};
-use crate::render::{TransactionView, Typed};
+use crate::render::{ItemBound, TransactionView, Typed};
 use crate::rulebook::{Family, PasoType, PaymentClaims};
-use crate::rules::EntryPosition;
-#[cfg(feature = "resolve")]
-use crate::{KnownResources, PasoFinding};
-use crate::{PasoProfile, caused, first_match, view};
+use crate::rules::{BindExcluded, EntryPosition};
+use crate::{Fetch, KnownResources, PasoFinding, caused, first_match, view};
 
 /// The members a scheme's entry may hold: OpenID4VP's `type`, `credential_ids` and
 /// `transaction_data_hashes_alg` (§5.1, B.3.3.1), and `payload` (Core §7.1).
@@ -121,7 +120,7 @@ impl Scheme {
     /// The scheme's rules a request breaks over its entries, in entry order: for each entry its
     /// position past the first, its `transaction_data_hashes_alg`, its `credential_ids`, then each
     /// query it names that takes several presentations.
-    fn broken(&self, request: &Request<'_>, entries: &[EntryIndex]) -> Vec<Refusal> {
+    fn refusals(&self, request: &Request<'_>, entries: &[EntryIndex]) -> Vec<Refusal> {
         let hashes = request.envelope().hashes();
         let own = request
             .indexed_entries()
@@ -229,33 +228,66 @@ impl RequestRule for SchemeRule {
     }
 }
 
-/// The profile code of a scheme's types, which [`PasoProfile::scheme`](crate::PasoProfile::scheme)
-/// serves.
-impl Scheme {
-    /// PaSO's rules over the scheme's entries (Core §3, §7.1, §7.4.1), then the scheme's.
-    pub(crate) fn refusals(&self, request: &Request<'_>, entries: &[EntryIndex]) -> Vec<Refusal> {
-        let mut out = entry::refusals_of(request, entries, &MEMBERS);
-        out.extend(self.broken(request, entries));
-        out
-    }
+/// The profile of a [`Scheme`], with the wallet data its registration carries: the https
+/// resources the wallet fetched and its View §2 item bound.
+#[derive(Debug, Clone)]
+pub struct SchemeProfile {
+    scheme: Scheme,
+    resources: KnownResources,
+    bound: ItemBound,
+}
 
-    /// The response members of a proof placing members by `placement`.
-    pub(crate) const fn members(&self, placement: Placement) -> Option<&'static [Member]> {
-        match placement {
-            Placement::Claims => self.claims,
-            Placement::NameSpaces => self.elements,
+impl SchemeProfile {
+    /// The profile of the scheme: no resource fetched, the bound 200.
+    #[must_use]
+    pub const fn new(scheme: Scheme) -> Self {
+        Self {
+            scheme,
+            resources: KnownResources::NONE,
+            bound: ItemBound::LEAST,
         }
     }
 
-    /// [`Rule::Reserves`]: a credential whose registration holds the scheme's document.
-    pub(crate) fn reserves(&self, credential: &Credential<'_>) -> bool {
-        self.sets(Rule::Reserves) && credential.document(self.document).is_some()
+    /// The profile with what the wallet knows of a resource; the first said of a URL holds.
+    #[must_use]
+    pub fn with_resource(mut self, url: HttpsUrl, fetch: Fetch) -> Self {
+        self.resources.push(url.ascii().to_owned(), fetch);
+        self
+    }
+
+    /// The profile with another item bound.
+    #[must_use]
+    pub const fn with_bound(mut self, bound: ItemBound) -> Self {
+        self.bound = bound;
+        self
+    }
+
+    /// The scheme.
+    #[must_use]
+    pub const fn scheme(&self) -> &Scheme {
+        &self.scheme
+    }
+
+    /// Registers the profile under the scheme's prefix.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidId`]: the prefix is none.
+    pub fn register<H>(self, builder: &mut RegistryBuilder<H>) -> Result<ProfileHandle, InvalidId>
+    where
+        H: Build,
+        Self: HostedProfile<H>,
+    {
+        let prefix = TypePrefix::parse(self.scheme.prefix)?;
+        let handle = builder.profile(self);
+        builder.prefix(prefix, handle);
+        Ok(handle)
     }
 
     /// The credential's document, `None` for a credential without one.
-    fn document_of<'c>(&self, credential: &'c Credential<'_>) -> Result<Option<Node<'c>>, Fault> {
+    fn document<'c>(&self, credential: &'c Credential<'_>) -> Result<Option<Node<'c>>, Fault> {
         credential
-            .document(self.document)
+            .document(self.scheme.document)
             .map(|bytes| {
                 PasoDocument::json(bytes).map_err(|e| caused(detail!("a scheme's document"), e))
             })
@@ -283,19 +315,23 @@ impl Scheme {
         types: &'d Object<'d>,
         kind: &'d str,
     ) -> Option<Result<Typed<'d>, Outcome>> {
-        let given = types.get(kind).filter(|_| kind.starts_with(self.prefix))?;
-        Some(Typed::scheme(&self.rendered(kind), given, self.limits))
+        let given = types
+            .get(kind)
+            .filter(|_| kind.starts_with(self.scheme.prefix))?;
+        Some(Typed::scheme(
+            &self.scheme.rendered(kind),
+            given,
+            self.scheme.limits,
+        ))
     }
 
-    /// One entry rendered with the metadata its credential's document lists for its type, its
-    /// images as `profile` knows them, under its item bound.
+    /// One entry rendered with the metadata its credential's document lists for its type.
     fn render(
         &self,
         entry: &Entry<'_>,
         types: Option<&Object<'_>>,
         env: &Env,
         context: &Context,
-        profile: &PasoProfile,
     ) -> Result<Result<TransactionView, Outcome>, Fault> {
         let Some(types) = types else {
             return Ok(Err(Unsupported::NoPasoMetadata.into()));
@@ -305,44 +341,68 @@ impl Scheme {
         };
         let kind = entry.kind().as_str();
         match self.typed(types, kind) {
-            Some(Ok(typed)) => view(
-                &typed,
-                payload,
-                env,
-                context,
-                profile.bound,
-                &|url: &str| profile.resources.resolution(url),
-            ),
+            Some(Ok(typed)) => view(&typed, payload, env, context, self.bound, &|url: &str| {
+                self.resources.resolution(url)
+            }),
             Some(Err(outcome)) => Ok(Err(outcome)),
             None => Ok(Err(Unsupported::NotListed {
-                kind: self.rendered(kind).to_owned_type(),
+                kind: self.scheme.rendered(kind).to_owned_type(),
             }
             .into())),
         }
     }
+}
 
-    /// Core §7.4.2 steps 2-3 over a binding whose presentation carries the scheme's response
-    /// members: the first entry in array order that renders for the credential; a locale failure
-    /// excludes the credential (View §4).
-    pub(crate) fn bind(
+impl Profile for SchemeProfile {
+    type Finding = PasoFinding;
+
+    /// PaSO's rules over the scheme's entries (Core §3, §7.1, §7.4.1), then the scheme's.
+    fn refusals(&self, request: &Request<'_>, entries: &[EntryIndex]) -> Vec<Refusal> {
+        let mut out = entry::refusals_of(request, entries, &MEMBERS);
+        out.extend(self.scheme.refusals(request, entries));
+        out
+    }
+
+    fn members(&self, placement: Placement) -> Option<&[Member]> {
+        match placement {
+            Placement::Claims => self.scheme.claims,
+            Placement::NameSpaces => self.scheme.elements,
+        }
+    }
+
+    /// Core §7.4.2 steps 2-3: the first entry in array order that renders for the credential; a
+    /// locale failure excludes the credential (View §4). A presentation that cannot carry the
+    /// scheme's response members supports none of its types (OpenID4VP B.2).
+    fn bind(
         &self,
-        binding: &Binding<'_>,
+        binding: Binding<'_>,
         env: &Env,
         context: &Context,
-        profile: &PasoProfile,
     ) -> Result<Bound, NoCandidate> {
-        let node = self.document_of(binding.credential)?;
+        if binding.carriage == Carriage::Uncarried {
+            return Err(Exclude::new(BindExcluded::Carriage).into());
+        }
+        let node = self.document(binding.credential)?;
         let types = node.as_ref().map(Self::types).transpose()?;
-        first_match(binding, &mut |entry| {
+        first_match(&binding, &mut |entry| {
             Ok(self
-                .render(entry, types, env, context, profile)?
+                .render(entry, types, env, context)?
                 .map(|view| (view, Attested::default())))
         })
+    }
+
+    /// [`Rule::Reserves`]: a credential whose registration holds the scheme's document.
+    fn reserves(
+        &self,
+        credential: &Credential<'_>,
+        _additions: &dyn ViewAdditions,
+    ) -> Result<bool, Fault> {
+        Ok(self.scheme.sets(Rule::Reserves) && credential.document(self.scheme.document).is_some())
     }
 }
 
 #[cfg(feature = "resolve")]
-impl Scheme {
+impl SchemeProfile {
     /// The record's one entry with the metadata that rendered it, passed on.
     fn read<T>(
         &self,
@@ -361,7 +421,7 @@ impl Scheme {
             .get("payload")
             .ok_or_else(|| fault(detail!("a bound entry without its payload")))?;
         let node = self
-            .document_of(record.credential())?
+            .document(record.credential())?
             .ok_or_else(|| fault(detail!("a bound credential without its document")))?;
         let typed = self
             .typed(Self::types(&node)?, entry.kind().as_str())
@@ -370,32 +430,42 @@ impl Scheme {
         then(&typed, payload)
     }
 
-    /// View §3: the https images the record's payload displays that `resources` lack, in the
-    /// metadata's claim order.
-    pub(crate) fn wanted(
-        &self,
-        record: &Answered<'_>,
-        resources: &KnownResources,
-    ) -> Result<Vec<HttpsUrl>, Fault> {
+    /// View §3: the https images the record's payload displays that the matcher had not fetched,
+    /// in the metadata's claim order.
+    ///
+    /// # Errors
+    ///
+    /// The profile cannot read the record's entry or document.
+    pub fn wanted(&self, record: &Answered<'_>) -> Result<Vec<HttpsUrl>, Fault> {
         self.read(record, |typed, payload| {
-            Ok(crate::phase2::pending(resources, typed, payload)?
+            Ok(crate::phase2::pending(&self.resources, typed, payload)?
                 .into_iter()
                 .map(|image| image.url)
                 .collect())
         })
     }
 
-    /// View §3: each https image the record's payload displays that `resources` lack, with what
-    /// the caller fetched; the finding names those whose fetch or verification failed.
-    pub(crate) fn revalidate(
-        &self,
-        record: &FetchedRecord<'_>,
-        resources: &KnownResources,
-    ) -> Result<Option<PasoFinding>, Fault> {
+    /// View §3: each https image the record's payload displays that the matcher had not fetched,
+    /// with what the caller fetched; the finding names those whose fetch or verification failed.
+    ///
+    /// # Errors
+    ///
+    /// The profile cannot read the record's entry or document, or the caller left a wanted image
+    /// unanswered.
+    pub fn revalidate(&self, record: &FetchedRecord<'_>) -> Result<Option<PasoFinding>, Fault> {
         self.read(&record.record(), |typed, payload| {
-            let pending = crate::phase2::pending(resources, typed, payload)?;
+            let pending = crate::phase2::pending(&self.resources, typed, payload)?;
             let failed = crate::phase2::failed(pending, record.resources())?;
             Ok(PasoFinding::of(None, None, None, failed))
         })
+    }
+
+    /// The profile knowing the images the findings name as failed fetches: first match then
+    /// moves past the entries they rendered.
+    #[must_use]
+    pub fn informed(&self, findings: &[&PasoFinding]) -> Self {
+        let mut informed = self.clone();
+        informed.resources.failed(findings);
+        informed
     }
 }

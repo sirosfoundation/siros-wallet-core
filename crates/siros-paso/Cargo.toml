@@ -26,7 +26,7 @@ test-util = ["resolve"]
 styled = ["siros-i18n/styled"]
 # Schemes: another prefix's transaction data rendered by PaSO's engine, its types declared by a
 # registration document as PaSO metadata, with the scheme's label limits, response members,
-# request rules and payment types (`scheme`, `PasoProfile::scheme`). A build serving PaSO's types
+# request rules and payment types (`scheme`, `SchemeProfile`). A build serving PaSO's types
 # alone leaves it out.
 scheme = []
 

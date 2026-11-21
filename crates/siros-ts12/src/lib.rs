@@ -1,7 +1,7 @@
 //! TS12's transaction data for the SIROS wallet: `urn:eudi:sca:payment:1` and
 //! `urn:eudi:sca:login_risk_transaction:1`, rendered by siros-paso's engine as the [`SCHEME`] of a
-//! [`siros_paso::PasoProfile::scheme`]. The crate does the wallet's part alone; a matcher registers
-//! siros-paso's profile of the scheme's settings, without this crate.
+//! [`siros_paso::scheme::SchemeProfile`]. The crate does the wallet's part alone; a matcher
+//! registers a `SchemeProfile` of the scheme's settings, without this crate.
 //!
 //! - TS12 §3.3 and §4.1: the registration document, each served type's display definitions
 //!   written as PaSO metadata at registration ([`document`], [`translate`]).
@@ -19,31 +19,25 @@
            TS12 §3.6's Key Binding JWT claims (`Ts12Profile`, `amr`, with the feature `resolve`)."
 )]
 //!
-//! The profile registered in a build with `resolve`, whose host holds the modules of siros-paso's
-//! profile:
+//! The profile registered in a build with `resolve`, whose host holds a platform and siros-paso's
+//! `RandomIds`:
 //!
 //! ```
 //! # #[cfg(feature = "resolve")] {
 //! use siros_openid4vp::hash::Sha2;
-//! use siros_openid4vp::host::{Haip, Platform};
+//! use siros_openid4vp::host::Platform;
 //! use siros_openid4vp::plugins::Registry;
-//! use siros_paso::{CoseEncrypt, IssuerTrust, Paso, RandomIds};
-//! use siros_paso::{TestIssuerTrust, TestPaso, TestRandomIds};
-//! use siros_testkit::{TestHaip, TestPlatform};
+//! use siros_paso::{RandomIds, TestRandomIds};
+//! use siros_testkit::TestPlatform;
 //! use siros_ts12::Ts12Profile;
 //!
 //! siros_testkit::test_host! {
 //!     #[derive(Debug, Clone, Default)]
 //!     struct Host {
-//!         handles {
-//!             platform: TestPlatform => Platform,
-//!             paso: TestPaso => Paso,
-//!             random_ids: TestRandomIds => RandomIds,
-//!             issuer_trust: TestIssuerTrust => IssuerTrust
-//!         }
-//!         zero_sized { TestHaip => Haip }
+//!         handles { platform: TestPlatform => Platform, random_ids: TestRandomIds => RandomIds }
+//!         zero_sized {}
 //!         optional {}
-//!         lacks { CoseEncrypt }
+//!         lacks {}
 //!     }
 //! }
 //!

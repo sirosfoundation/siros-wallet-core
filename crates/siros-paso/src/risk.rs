@@ -244,10 +244,6 @@ pub struct RiskProfile {
 pub struct Catalogue(Vec<(ProfileId, RiskProfile)>);
 
 impl Catalogue {
-    /// No profile.
-    #[cfg(feature = "scheme")]
-    pub(crate) const NONE: Self = Self(Vec::new());
-
     /// The profiles, each identifier once (a later one replaces an earlier one).
     #[must_use]
     pub fn new(profiles: Vec<(ProfileId, RiskProfile)>) -> Self {
