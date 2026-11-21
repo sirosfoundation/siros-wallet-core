@@ -200,12 +200,11 @@ pub fn compose(
             continue;
         };
         let entry = composed_type(&member.value, fetched)?;
-        let refused = |error| ComposeError::Metadata { kind, error };
         let metadata = TypeMetadata::parse(kind, entry.get("claims"), entry.get("ui_labels"))
-            .map_err(refused)?;
+            .map_err(|error| ComposeError::Metadata { kind, error })?;
         written.set(
             Cow::Borrowed(kind.urn()),
-            Node::Object(paso_metadata(&metadata).map_err(refused)?),
+            Node::Object(paso_metadata(&metadata)),
         );
     }
     let document = known_object! {

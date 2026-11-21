@@ -81,14 +81,6 @@ pub enum MetadataError {
         /// The UI element.
         element: UiKey,
     },
-    /// An amount of a type whose PaSO metadata holds no `currency` claim, which its value
-    /// template names.
-    #[error("{field}: no currency claim for the amount")]
-    #[explain(id = "metadata.currency")]
-    Currency {
-        /// The amount's field.
-        field: FieldPath,
-    },
 }
 
 /// What the display rules ask of a leaf field.
@@ -136,25 +128,17 @@ impl ValueType {
 
     /// The value template of the claim at `own` in PaSO's `claims`, `currency` the position of
     /// the type's `currency` claim; `None` for a value the payload writes as PaSO reads it.
-    fn template(
-        self,
-        field: FieldPath,
-        own: usize,
-        currency: Option<usize>,
-    ) -> Result<Option<String>, MetadataError> {
+    fn template(self, own: usize, currency: usize) -> Option<String> {
         match self {
-            Self::Amount => {
-                let currency = currency.ok_or(MetadataError::Currency { field })?;
-                Ok(Some(format!("{{{own}}} {{{currency}}}")))
-            }
-            Self::Number => Ok(Some(format!("{{{own}}}"))),
+            Self::Amount => Some(format!("{{{own}}} {{{currency}}}")),
+            Self::Number => Some(format!("{{{own}}}")),
             Self::Boolean
             | Self::Currency
             | Self::Date
             | Self::DateTime
             | Self::Frequency
             | Self::Image
-            | Self::Url => Ok(None),
+            | Self::Url => None,
         }
     }
 }
@@ -213,24 +197,28 @@ impl Field {
 
     /// The value type and value template PaSO's metadata states for the field, the claim at
     /// `own` in PaSO's `claims`, `currency` the position of the type's `currency` claim.
-    fn value(
-        &self,
-        own: usize,
-        currency: Option<usize>,
-    ) -> Result<(Option<&'static str>, Option<String>), MetadataError> {
+    fn value(&self, own: usize, currency: usize) -> (Option<&'static str>, Option<String>) {
         match self.role {
-            Role::Object => Ok((Some("label_only"), None)),
+            Role::Object => (Some("label_only"), None),
             Role::Leaf {
                 value_type: Some(value_type),
                 ..
-            } => Ok((
-                value_type.wire(),
-                value_type.template(self.path, own, currency)?,
-            )),
+            } => (value_type.wire(), value_type.template(own, currency)),
             Role::Leaf {
                 value_type: None, ..
-            } => Ok((None, None)),
+            } => (None, None),
         }
+    }
+
+    /// Whether the field is its type's currency, which the value templates of its amounts name.
+    const fn is_currency(&self) -> bool {
+        matches!(
+            self.role,
+            Role::Leaf {
+                value_type: Some(ValueType::Currency),
+                ..
+            }
+        )
     }
 
     /// Whether a claim's path below `payload` is the field's.
@@ -284,6 +272,35 @@ const LOGIN_FIELDS: [Field; 4] = [
     Field::leaf(SERVICE, None),
     Field::always(ACTION, None),
 ];
+
+/// Whether `table` declares a currency ([`Shown::Declared`]) when it holds an amount:
+/// [`paso_metadata`] then writes the currency claim that each amount's value template names.
+const fn amounts_name_currency(mut table: &[Field]) -> bool {
+    let (mut amount, mut currency) = (false, false);
+    while let [field, rest @ ..] = table {
+        amount |= matches!(
+            field.role,
+            Role::Leaf {
+                value_type: Some(ValueType::Amount),
+                ..
+            }
+        );
+        currency |= matches!(
+            field.role,
+            Role::Leaf {
+                value_type: Some(ValueType::Currency),
+                shown: Shown::Declared,
+            }
+        );
+        table = rest;
+    }
+    !amount || currency
+}
+
+const _: () = assert!(
+    amounts_name_currency(&PAYMENT_FIELDS) && amounts_name_currency(&LOGIN_FIELDS),
+    "a table with an amount declares its currency"
+);
 
 const fn fields(kind: Ts12Type) -> &'static [Field] {
     match kind {
@@ -430,28 +447,24 @@ impl<'d> Claim<'d> {
 
     /// The claim in PaSO's form, at `own` in PaSO's `claims`, `currency` the position of the
     /// type's `currency` claim.
-    fn paso(&self, own: usize, currency: Option<usize>) -> Result<Node<'static>, MetadataError> {
+    fn paso(&self, own: usize, currency: usize) -> Node<'static> {
         let Some(labels) = self.labels.as_deref() else {
-            return Ok(internal(self.field.path));
+            return internal(self.field.path);
         };
-        let (value_type, template) = self.field.value(own, currency)?;
-        Ok(Node::Object(known_object! {
+        let (value_type, template) = self.field.value(own, currency);
+        Node::Object(known_object! {
             "path" => Some(path_node(self.field.path)),
             "display" => Some(label_nodes(labels, claim_entry)),
             "value_type" => value_type.map(|value_type| Node::String(Cow::Borrowed(value_type))),
             "value_template" => template.map(|template| Node::String(Cow::Owned(template))),
-        }))
+        })
     }
 }
 
 /// The type's metadata in PaSO's form, in the claims metadata's order, each field of
 /// [`Shown::Declared`] it omits appended internal.
-///
-/// # Errors
-///
-/// [`MetadataError::Currency`] for an amount of a type whose table declares no `currency`.
-pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Result<Object<'static>, MetadataError> {
-    let omitted: Vec<FieldPath> = metadata
+pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Object<'static> {
+    let omitted: Vec<&Field> = metadata
         .table
         .iter()
         .filter(|field| {
@@ -461,19 +474,21 @@ pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Result<Object<'stati
                     .iter()
                     .any(|claim| claim.field.path == field.path)
         })
-        .map(|field| field.path)
         .collect();
+    // A table with an amount declares its currency (`amounts_name_currency`), which the claims
+    // hold or `omitted` appends: the claims before it count its position.
     let currency = metadata
         .claims
         .iter()
-        .map(|claim| claim.field.path)
+        .map(|claim| claim.field)
         .chain(omitted.iter().copied())
-        .position(|path| path == CURRENCY);
+        .take_while(|field| !field.is_currency())
+        .count();
     let mut claims = Vec::with_capacity(metadata.claims.len() + omitted.len());
     for (own, claim) in metadata.claims.iter().enumerate() {
-        claims.push(claim.paso(own, currency)?);
+        claims.push(claim.paso(own, currency));
     }
-    claims.extend(omitted.into_iter().map(internal));
+    claims.extend(omitted.into_iter().map(|field| internal(field.path)));
     let catalogue = &metadata.catalogue;
     let ui_label = |labels: &[Label<'_>]| label_nodes(labels, ui_entry);
     let ui = known_object! {
@@ -482,10 +497,10 @@ pub(crate) fn paso_metadata(metadata: &TypeMetadata<'_>) -> Result<Object<'stati
         "denial_action_label" => catalogue.denial.as_deref().map(ui_label),
         "security_hint" => catalogue.hint.as_deref().map(ui_label),
     };
-    Ok(known_object! {
+    known_object! {
         "claims" => Some(Node::Array(claims)),
         "ui_labels" => Some(Node::Object(ui)),
-    })
+    }
 }
 
 /// A claim's path below `payload`; `None` for a path elsewhere or of another form.
