@@ -280,7 +280,7 @@ impl Interpolation {
     /// The text with each number inserted written with exactly `fraction` digits after its
     /// point; `None` when one holds more digits other than zero.
     #[cfg(feature = "scheme")]
-    pub(crate) fn with_fraction(&self, fraction: usize) -> Option<String> {
+    pub(crate) fn with_fraction(&self, fraction: u8) -> Option<String> {
         let mut text = String::with_capacity(self.written.len());
         let mut from = 0;
         for (at, number) in &self.numbers {

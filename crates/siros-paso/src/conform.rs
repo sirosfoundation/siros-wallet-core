@@ -327,19 +327,17 @@ fn amount(
     let Some(digits) = kinds.minor_units(code)? else {
         return Ok(written.clone());
     };
-    interpolation
-        .with_fraction(usize::from(digits))
-        .ok_or_else(|| {
-            NotCompatible::Value {
-                value_type: kind_name(ValueKind::Formatted(inner)),
-                bad: BadValue {
-                    kind: inner,
-                    written: Written::Text(written).named(),
-                    why: Breach::NumberForm { digits },
-                },
-            }
-            .into()
-        })
+    interpolation.with_fraction(digits).ok_or_else(|| {
+        NotCompatible::Value {
+            value_type: kind_name(ValueKind::Formatted(inner)),
+            bad: BadValue {
+                kind: inner,
+                written: Written::Text(written).named(),
+                why: Breach::NumberForm { digits },
+            },
+        }
+        .into()
+    })
 }
 
 /// The claim paths that cover a payload.

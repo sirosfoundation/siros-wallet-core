@@ -69,7 +69,8 @@ impl Decimal {
     /// The value with exactly `digits` fraction digits: zeros appended, or trailing zeros
     /// dropped; `None` when dropping them would drop a digit other than zero.
     #[must_use]
-    pub fn at_scale(&self, digits: usize) -> Option<Self> {
+    pub fn at_scale(&self, digits: u8) -> Option<Self> {
+        let digits = usize::from(digits);
         let fraction = match digits.checked_sub(self.fraction.len()) {
             Some(more) => format!("{}{}", self.fraction, "0".repeat(more)),
             None => {
