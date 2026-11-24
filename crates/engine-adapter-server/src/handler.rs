@@ -12,7 +12,6 @@ use wmp_core::handler::Handler;
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::*;
 use wmp_core::resolve::new_vctm_resolve_result;
-use wmp_core::session::MemorySessionStore;
 use wmp_core::sessionservice::{Clock, SessionHandler, SessionService, SessionServiceConfig};
 
 use crate::config::Config;
@@ -66,7 +65,7 @@ impl EngineHandler {
     /// (go-wmp's replayer contract — one log, one truth).
     pub fn new(
         config: &Config,
-        store: &Arc<MemorySessionStore>,
+        store: &Arc<dyn wmp_core::session::SessionStore>,
         runtime: Arc<engine_core::runtime::FlowRuntime>,
         outbox: Arc<Outbox>,
     ) -> Arc<Self> {
@@ -116,10 +115,10 @@ impl EngineHandler {
     #[must_use]
     pub fn new_with_invitations(
         config: &Config,
-        store: &Arc<MemorySessionStore>,
+        store: &Arc<dyn wmp_core::session::SessionStore>,
         outbox: &Arc<Outbox>,
         runtime: &Arc<engine_core::runtime::FlowRuntime>,
-        invitations: Arc<wmp_core::invitation::MemoryInvitationStore>,
+        invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
         invitation_key: Option<&Arc<crate::invitation::InvitationKey>>,
     ) -> Arc<Self> {
         let mut handler = Self::new(config, store, runtime.clone(), outbox.clone());
