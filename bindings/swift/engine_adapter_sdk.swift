@@ -447,6 +447,22 @@ fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
+    typealias FfiType = Int64
+    typealias SwiftType = Int64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int64, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterBool : FfiConverter {
     typealias FfiType = Int8
     typealias SwiftType = Bool
@@ -769,6 +785,329 @@ public func FfiConverterTypeWmpEngine_lift(_ pointer: UnsafeMutableRawPointer) t
 #endif
 public func FfiConverterTypeWmpEngine_lower(_ value: WmpEngine) -> UnsafeMutableRawPointer {
     return FfiConverterTypeWmpEngine.lower(value)
+}
+
+
+
+
+/**
+ * The member's MLS crypto: ONE provider per wallet identity (one
+ * identity, one key store), the groups it belongs to.
+ */
+public protocol WmpMlsProtocol : AnyObject {
+    
+    /**
+     * Stage an add (spec §3.3): the commit for the group, the Welcome
+     * for the added member. The commit is merged here (the member set
+     * grew); carry the Welcome to the member.
+     */
+    func addMember(groupId: String, keyPackage: String) throws  -> MlsAddStaged
+    
+    /**
+     * Create a group (spec §3.1): THIS member's group, epoch 0. The
+     * members join by the add flow ([`Self::add_member`]) once their
+     * KeyPackages are at hand.
+     */
+    func createGroup(cipherSuite: Int64) throws  -> MlsGroupCreated
+    
+    /**
+     * Decrypt the group's ciphertext (spec §4.1): the plaintext, the
+     * epoch. A message this member sent itself refuses (MLS ratchets —
+     * the recipient's provider answers).
+     */
+    func decrypt(groupId: String, ciphertext: String) throws  -> MlsDecrypted
+    
+    /**
+     * Encrypt a message body to the group's current epoch key
+     * (spec §4.1): the base64url MLSMessage, the epoch. The relay
+     * carries this ciphertext opaque (it never sees plaintext).
+     */
+    func encrypt(groupId: String, plaintext: Data) throws  -> MlsEncrypted
+    
+    /**
+     * A fresh KeyPackage (spec §2.3) for the suite: publish it on the
+     * member's well-known for the add flows.
+     */
+    func generateKeyPackage(cipherSuite: Int64) throws  -> MlsKeyPackage
+    
+    /**
+     * The member's identity (the string `new` took).
+     */
+    func identity()  -> String
+    
+    /**
+     * Process a commit (a staged add/remove/update the member
+     * receives): the epoch it advanced to.
+     */
+    func processCommit(groupId: String, commit: String) throws  -> Int64
+    
+    /**
+     * Process a Welcome (spec §3.2): the member joins the group, the
+     * epoch it joined at. The Welcome rides the invitation or the
+     * group's message passing (out of band).
+     */
+    func processWelcome(welcome: String) throws  -> MlsJoined
+    
+    /**
+     * Stage a removal (spec §3.4): the commit (merged here) that
+     * cryptographically excludes the participant.
+     */
+    func removeMember(groupId: String, participant: String) throws  -> String
+    
+    /**
+     * A self-update commit (spec §3.5): the post-compromise rotation,
+     * merged here.
+     */
+    func selfUpdate(groupId: String) throws  -> String
+    
+}
+
+/**
+ * The member's MLS crypto: ONE provider per wallet identity (one
+ * identity, one key store), the groups it belongs to.
+ */
+open class WmpMls:
+    WmpMlsProtocol {
+    fileprivate let pointer: UnsafeMutableRawPointer!
+
+    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoPointer {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        self.pointer = pointer
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noPointer: NoPointer) {
+        self.pointer = nil
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
+        return try! rustCall { uniffi_engine_adapter_sdk_fn_clone_wmpmls(self.pointer, $0) }
+    }
+    /**
+     * A provider for the member `identity` (the WMP identifier string —
+     * the sender the session names).
+     */
+public convenience init(identity: String)throws  {
+    let pointer =
+        try rustCallWithError(FfiConverterTypeMlsException.lift) {
+    uniffi_engine_adapter_sdk_fn_constructor_wmpmls_new(
+        FfiConverterString.lower(identity),$0
+    )
+}
+    self.init(unsafeFromRawPointer: pointer)
+}
+
+    deinit {
+        guard let pointer = pointer else {
+            return
+        }
+
+        try! rustCall { uniffi_engine_adapter_sdk_fn_free_wmpmls(pointer, $0) }
+    }
+
+    
+
+    
+    /**
+     * Stage an add (spec §3.3): the commit for the group, the Welcome
+     * for the added member. The commit is merged here (the member set
+     * grew); carry the Welcome to the member.
+     */
+open func addMember(groupId: String, keyPackage: String)throws  -> MlsAddStaged {
+    return try  FfiConverterTypeMlsAddStaged.lift(try rustCallWithError(FfiConverterTypeMlsException.lift) {
+    uniffi_engine_adapter_sdk_fn_method_wmpmls_add_member(self.uniffiClonePointer(),
+        FfiConverterString.lower(groupId),
+        FfiConverterString.lower(keyPackage),$0
+    )
+})
+}
+    
+    /**
+     * Create a group (spec §3.1): THIS member's group, epoch 0. The
+     * members join by the add flow ([`Self::add_member`]) once their
+     * KeyPackages are at hand.
+     */
+open func createGroup(cipherSuite: Int64)throws  -> MlsGroupCreated {
+    return try  FfiConverterTypeMlsGroupCreated.lift(try rustCallWithError(FfiConverterTypeMlsException.lift) {
+    uniffi_engine_adapter_sdk_fn_method_wmpmls_create_group(self.uniffiClonePointer(),
+        FfiConverterInt64.lower(cipherSuite),$0
+    )
+})
+}
+    
+    /**
+     * Decrypt the group's ciphertext (spec §4.1): the plaintext, the
+     * epoch. A message this member sent itself refuses (MLS ratchets —
+     * the recipient's provider answers).
+     */
+open func decrypt(groupId: String, ciphertext: String)throws  -> MlsDecrypted {
+    return try  FfiConverterTypeMlsDecrypted.lift(try rustCallWithError(FfiConverterTypeMlsException.lift) {
+    uniffi_engine_adapter_sdk_fn_method_wmpmls_decrypt(self.uniffiClonePointer(),
+        FfiConverterString.lower(groupId),
+        FfiConverterString.lower(ciphertext),$0
+    )
+})
+}
+    
+    /**
+     * Encrypt a message body to the group's current epoch key
+     * (spec §4.1): the base64url MLSMessage, the epoch. The relay
+     * carries this ciphertext opaque (it never sees plaintext).
+     */
+open func encrypt(groupId: String, plaintext: Data)throws  -> MlsEncrypted {
+    return try  FfiConverterTypeMlsEncrypted.lift(try rustCallWithError(FfiConverterTypeMlsException.lift) {
+    uniffi_engine_adapter_sdk_fn_method_wmpmls_encrypt(self.uniffiClonePointer(),
+        FfiConverterString.lower(groupId),
+        FfiConverterData.lower(plaintext),$0
+    )
+})
+}
+    
+    /**
+     * A fresh KeyPackage (spec §2.3) for the suite: publish it on the
+     * member's well-known for the add flows.
+     */
+open func generateKeyPackage(cipherSuite: Int64)throws  -> MlsKeyPackage {
+    return try  FfiConverterTypeMlsKeyPackage.lift(try rustCallWithError(FfiConverterTypeMlsException.lift) {
+    uniffi_engine_adapter_sdk_fn_method_wmpmls_generate_key_package(self.uniffiClonePointer(),
+        FfiConverterInt64.lower(cipherSuite),$0
+    )
+})
+}
+    
+    /**
+     * The member's identity (the string `new` took).
+     */
+open func identity() -> String {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_engine_adapter_sdk_fn_method_wmpmls_identity(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+    /**
+     * Process a commit (a staged add/remove/update the member
+     * receives): the epoch it advanced to.
+     */
+open func processCommit(groupId: String, commit: String)throws  -> Int64 {
+    return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeMlsException.lift) {
+    uniffi_engine_adapter_sdk_fn_method_wmpmls_process_commit(self.uniffiClonePointer(),
+        FfiConverterString.lower(groupId),
+        FfiConverterString.lower(commit),$0
+    )
+})
+}
+    
+    /**
+     * Process a Welcome (spec §3.2): the member joins the group, the
+     * epoch it joined at. The Welcome rides the invitation or the
+     * group's message passing (out of band).
+     */
+open func processWelcome(welcome: String)throws  -> MlsJoined {
+    return try  FfiConverterTypeMlsJoined.lift(try rustCallWithError(FfiConverterTypeMlsException.lift) {
+    uniffi_engine_adapter_sdk_fn_method_wmpmls_process_welcome(self.uniffiClonePointer(),
+        FfiConverterString.lower(welcome),$0
+    )
+})
+}
+    
+    /**
+     * Stage a removal (spec §3.4): the commit (merged here) that
+     * cryptographically excludes the participant.
+     */
+open func removeMember(groupId: String, participant: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMlsException.lift) {
+    uniffi_engine_adapter_sdk_fn_method_wmpmls_remove_member(self.uniffiClonePointer(),
+        FfiConverterString.lower(groupId),
+        FfiConverterString.lower(participant),$0
+    )
+})
+}
+    
+    /**
+     * A self-update commit (spec §3.5): the post-compromise rotation,
+     * merged here.
+     */
+open func selfUpdate(groupId: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMlsException.lift) {
+    uniffi_engine_adapter_sdk_fn_method_wmpmls_self_update(self.uniffiClonePointer(),
+        FfiConverterString.lower(groupId),$0
+    )
+})
+}
+    
+
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWmpMls: FfiConverter {
+
+    typealias FfiType = UnsafeMutableRawPointer
+    typealias SwiftType = WmpMls
+
+    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> WmpMls {
+        return WmpMls(unsafeFromRawPointer: pointer)
+    }
+
+    public static func lower(_ value: WmpMls) -> UnsafeMutableRawPointer {
+        return value.uniffiClonePointer()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WmpMls {
+        let v: UInt64 = try readInt(&buf)
+        // The Rust code won't compile if a pointer won't fit in a UInt64.
+        // We have to go via `UInt` because that's the thing that's the size of a pointer.
+        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
+        if (ptr == nil) {
+            throw UniffiInternalError.unexpectedNullPointer
+        }
+        return try lift(ptr!)
+    }
+
+    public static func write(_ value: WmpMls, into buf: inout [UInt8]) {
+        // This fiddling is because `Int` is the thing that's the same size as a pointer.
+        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
+        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+    }
+}
+
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWmpMls_lift(_ pointer: UnsafeMutableRawPointer) throws -> WmpMls {
+    return try FfiConverterTypeWmpMls.lift(pointer)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWmpMls_lower(_ value: WmpMls) -> UnsafeMutableRawPointer {
+    return FfiConverterTypeWmpMls.lower(value)
 }
 
 
@@ -3096,6 +3435,511 @@ public func FfiConverterTypeMatchResult_lower(_ value: MatchResult) -> RustBuffe
 
 
 /**
+ * An add staged (spec §3.3): the commit for the group, the Welcome for
+ * the added member.
+ */
+public struct MlsAddStaged {
+    /**
+     * The base64url MLS Commit (merged into this member's group).
+     */
+    public var commit: String
+    /**
+     * The base64url MLS Welcome (hand to the added member).
+     */
+    public var welcome: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The base64url MLS Commit (merged into this member's group).
+         */commit: String, 
+        /**
+         * The base64url MLS Welcome (hand to the added member).
+         */welcome: String) {
+        self.commit = commit
+        self.welcome = welcome
+    }
+}
+
+
+
+extension MlsAddStaged: Equatable, Hashable {
+    public static func ==(lhs: MlsAddStaged, rhs: MlsAddStaged) -> Bool {
+        if lhs.commit != rhs.commit {
+            return false
+        }
+        if lhs.welcome != rhs.welcome {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(commit)
+        hasher.combine(welcome)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMlsAddStaged: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MlsAddStaged {
+        return
+            try MlsAddStaged(
+                commit: FfiConverterString.read(from: &buf), 
+                welcome: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MlsAddStaged, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.commit, into: &buf)
+        FfiConverterString.write(value.welcome, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsAddStaged_lift(_ buf: RustBuffer) throws -> MlsAddStaged {
+    return try FfiConverterTypeMlsAddStaged.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsAddStaged_lower(_ value: MlsAddStaged) -> RustBuffer {
+    return FfiConverterTypeMlsAddStaged.lower(value)
+}
+
+
+/**
+ * A message decrypted: the plaintext bytes, the epoch.
+ */
+public struct MlsDecrypted {
+    /**
+     * The plaintext bytes.
+     */
+    public var plaintext: Data
+    /**
+     * The epoch the ciphertext was encrypted under.
+     */
+    public var epoch: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The plaintext bytes.
+         */plaintext: Data, 
+        /**
+         * The epoch the ciphertext was encrypted under.
+         */epoch: Int64) {
+        self.plaintext = plaintext
+        self.epoch = epoch
+    }
+}
+
+
+
+extension MlsDecrypted: Equatable, Hashable {
+    public static func ==(lhs: MlsDecrypted, rhs: MlsDecrypted) -> Bool {
+        if lhs.plaintext != rhs.plaintext {
+            return false
+        }
+        if lhs.epoch != rhs.epoch {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(plaintext)
+        hasher.combine(epoch)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMlsDecrypted: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MlsDecrypted {
+        return
+            try MlsDecrypted(
+                plaintext: FfiConverterData.read(from: &buf), 
+                epoch: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MlsDecrypted, into buf: inout [UInt8]) {
+        FfiConverterData.write(value.plaintext, into: &buf)
+        FfiConverterInt64.write(value.epoch, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsDecrypted_lift(_ buf: RustBuffer) throws -> MlsDecrypted {
+    return try FfiConverterTypeMlsDecrypted.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsDecrypted_lower(_ value: MlsDecrypted) -> RustBuffer {
+    return FfiConverterTypeMlsDecrypted.lower(value)
+}
+
+
+/**
+ * A message encrypted (spec §4): the base64url MLSMessage, the epoch
+ * it was encrypted under.
+ */
+public struct MlsEncrypted {
+    /**
+     * The base64url MLSMessage (the ciphertext the relay carries).
+     */
+    public var ciphertext: String
+    /**
+     * The epoch the encryption used.
+     */
+    public var epoch: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The base64url MLSMessage (the ciphertext the relay carries).
+         */ciphertext: String, 
+        /**
+         * The epoch the encryption used.
+         */epoch: Int64) {
+        self.ciphertext = ciphertext
+        self.epoch = epoch
+    }
+}
+
+
+
+extension MlsEncrypted: Equatable, Hashable {
+    public static func ==(lhs: MlsEncrypted, rhs: MlsEncrypted) -> Bool {
+        if lhs.ciphertext != rhs.ciphertext {
+            return false
+        }
+        if lhs.epoch != rhs.epoch {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(ciphertext)
+        hasher.combine(epoch)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMlsEncrypted: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MlsEncrypted {
+        return
+            try MlsEncrypted(
+                ciphertext: FfiConverterString.read(from: &buf), 
+                epoch: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MlsEncrypted, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.ciphertext, into: &buf)
+        FfiConverterInt64.write(value.epoch, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsEncrypted_lift(_ buf: RustBuffer) throws -> MlsEncrypted {
+    return try FfiConverterTypeMlsEncrypted.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsEncrypted_lower(_ value: MlsEncrypted) -> RustBuffer {
+    return FfiConverterTypeMlsEncrypted.lower(value)
+}
+
+
+/**
+ * A group creation (spec §3.1): the group's id, the epoch (0 — the
+ * create mints the group alone; members join by the add).
+ */
+public struct MlsGroupCreated {
+    /**
+     * The minted group id (`grp-<serial>`).
+     */
+    public var groupId: String
+    /**
+     * The epoch the create minted (0).
+     */
+    public var epoch: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The minted group id (`grp-<serial>`).
+         */groupId: String, 
+        /**
+         * The epoch the create minted (0).
+         */epoch: Int64) {
+        self.groupId = groupId
+        self.epoch = epoch
+    }
+}
+
+
+
+extension MlsGroupCreated: Equatable, Hashable {
+    public static func ==(lhs: MlsGroupCreated, rhs: MlsGroupCreated) -> Bool {
+        if lhs.groupId != rhs.groupId {
+            return false
+        }
+        if lhs.epoch != rhs.epoch {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(groupId)
+        hasher.combine(epoch)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMlsGroupCreated: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MlsGroupCreated {
+        return
+            try MlsGroupCreated(
+                groupId: FfiConverterString.read(from: &buf), 
+                epoch: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MlsGroupCreated, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.groupId, into: &buf)
+        FfiConverterInt64.write(value.epoch, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsGroupCreated_lift(_ buf: RustBuffer) throws -> MlsGroupCreated {
+    return try FfiConverterTypeMlsGroupCreated.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsGroupCreated_lower(_ value: MlsGroupCreated) -> RustBuffer {
+    return FfiConverterTypeMlsGroupCreated.lower(value)
+}
+
+
+/**
+ * A Welcome processed (spec §3.2): the group the member joined, the
+ * epoch it joined at.
+ */
+public struct MlsJoined {
+    /**
+     * The group the Welcome opened (minted fresh on the join).
+     */
+    public var groupId: String
+    /**
+     * The epoch the member joined at.
+     */
+    public var epoch: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The group the Welcome opened (minted fresh on the join).
+         */groupId: String, 
+        /**
+         * The epoch the member joined at.
+         */epoch: Int64) {
+        self.groupId = groupId
+        self.epoch = epoch
+    }
+}
+
+
+
+extension MlsJoined: Equatable, Hashable {
+    public static func ==(lhs: MlsJoined, rhs: MlsJoined) -> Bool {
+        if lhs.groupId != rhs.groupId {
+            return false
+        }
+        if lhs.epoch != rhs.epoch {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(groupId)
+        hasher.combine(epoch)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMlsJoined: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MlsJoined {
+        return
+            try MlsJoined(
+                groupId: FfiConverterString.read(from: &buf), 
+                epoch: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MlsJoined, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.groupId, into: &buf)
+        FfiConverterInt64.write(value.epoch, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsJoined_lift(_ buf: RustBuffer) throws -> MlsJoined {
+    return try FfiConverterTypeMlsJoined.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsJoined_lower(_ value: MlsJoined) -> RustBuffer {
+    return FfiConverterTypeMlsJoined.lower(value)
+}
+
+
+/**
+ * A member's KeyPackage (spec §2.3): the base64url package, its minted
+ * id, the suite. Published on the member's well-known for the add flows.
+ */
+public struct MlsKeyPackage {
+    /**
+     * The minted package id (`kp-<serial>`).
+     */
+    public var id: String
+    /**
+     * The cipher suite (0x0001 X25519 / 0x0002 P-256).
+     */
+    public var cipherSuite: Int64
+    /**
+     * The base64url-encoded MLS KeyPackage.
+     */
+    public var keyPackage: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The minted package id (`kp-<serial>`).
+         */id: String, 
+        /**
+         * The cipher suite (0x0001 X25519 / 0x0002 P-256).
+         */cipherSuite: Int64, 
+        /**
+         * The base64url-encoded MLS KeyPackage.
+         */keyPackage: String) {
+        self.id = id
+        self.cipherSuite = cipherSuite
+        self.keyPackage = keyPackage
+    }
+}
+
+
+
+extension MlsKeyPackage: Equatable, Hashable {
+    public static func ==(lhs: MlsKeyPackage, rhs: MlsKeyPackage) -> Bool {
+        if lhs.id != rhs.id {
+            return false
+        }
+        if lhs.cipherSuite != rhs.cipherSuite {
+            return false
+        }
+        if lhs.keyPackage != rhs.keyPackage {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(cipherSuite)
+        hasher.combine(keyPackage)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMlsKeyPackage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MlsKeyPackage {
+        return
+            try MlsKeyPackage(
+                id: FfiConverterString.read(from: &buf), 
+                cipherSuite: FfiConverterInt64.read(from: &buf), 
+                keyPackage: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MlsKeyPackage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterInt64.write(value.cipherSuite, into: &buf)
+        FfiConverterString.write(value.keyPackage, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsKeyPackage_lift(_ buf: RustBuffer) throws -> MlsKeyPackage {
+    return try FfiConverterTypeMlsKeyPackage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlsKeyPackage_lower(_ value: MlsKeyPackage) -> RustBuffer {
+    return FfiConverterTypeMlsKeyPackage.lower(value)
+}
+
+
+/**
  * The metadata resolution request. Mirrors
  * `engine_ports::ResolveRequest`.
  */
@@ -5019,6 +5863,68 @@ extension FetchPurpose: Equatable, Hashable {}
 
 
 
+
+/**
+ * An MLS operation refused: the message names the cause (never a panic
+ * in library code).
+ */
+public enum MlsException {
+
+    
+    
+    /**
+     * The operation refused; the detail names the cause.
+     */
+    case Refused(String
+    )
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMlsException: FfiConverterRustBuffer {
+    typealias SwiftType = MlsException
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MlsException {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .Refused(
+            try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: MlsException, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .Refused(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(v1, into: &buf)
+            
+        }
+    }
+}
+
+
+extension MlsException: Equatable, Hashable {}
+
+extension MlsException: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
+
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
@@ -6743,6 +7649,39 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_wmpengine_take_notifications() != 42796) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_wmpmls_add_member() != 7665) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_wmpmls_create_group() != 45007) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_wmpmls_decrypt() != 43631) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_wmpmls_encrypt() != 53426) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_wmpmls_generate_key_package() != 10074) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_wmpmls_identity() != 26559) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_wmpmls_process_commit() != 42733) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_wmpmls_process_welcome() != 3370) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_wmpmls_remove_member() != 55213) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_wmpmls_self_update() != 38788) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_constructor_wmpmls_new() != 25503) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_host_request_sign() != 1394) {
