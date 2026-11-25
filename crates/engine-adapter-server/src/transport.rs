@@ -97,7 +97,15 @@ async fn post_wmp(
     // validated. The adapter validates the token against the AS's JWKS
     // (the config's `as_external_url`) and extracts the subject; a missing
     // or invalid token is anonymous.
-    let principal = bearer_principal(&headers, &server.validator, server.config.principal_mode);
+    let principal = match request_principal(
+        &server,
+        &headers,
+        ("POST", "/wmp"),
+        rpc_method(&body).as_deref() == Some("wmp.session.create"),
+    ) {
+        Ok(principal) => principal,
+        Err(refusal) => return dpop_refused(refusal),
+    };
 
     // The WMP session the request names, for context enrichment.
     let session_id = header_session_id(&headers);
@@ -153,7 +161,10 @@ async fn get_wmp_ws(
     // The principal from the upgrade request's bearer token, as §3.4
     // allows ("authentication MAY be performed at the HTTP level before
     // the upgrade"). Without one the engine's session methods refuse.
-    let principal = bearer_principal(&headers, &server.validator, server.config.principal_mode);
+    let principal = match request_principal(&server, &headers, ("GET", "/wmp"), false) {
+        Ok(principal) => principal,
+        Err(refusal) => return dpop_refused(refusal),
+    };
     let ctx = RequestContext {
         principal,
         ..RequestContext::default()
@@ -455,9 +466,9 @@ async fn get_invitation_jwks(State(server): State<Arc<EngineServer>>) -> Respons
 /// `POST /wmp/invitation` (issue #77): mints, signs and stores one
 /// invitation, answering its URI + the invitation object.
 ///
-/// The principal: the bearer token (the same `bearer_principal` gate the
-/// POST route uses — the invitation's sender IS the authenticated
-/// caller). The provider: the deployment's `public_url`
+/// The principal: the bearer token or the DPoP proof (the same
+/// `request_principal` gate the POST route uses — the invitation's sender
+/// IS the authenticated caller). The provider: the deployment's `public_url`
 /// (`ENGINE_PUBLIC_URL`); unset answers `-32601` (the deployment opted
 /// out of the invitation endpoint).
 ///
@@ -479,7 +490,10 @@ async fn post_invitation(
     use wmp_core::invitation::new_invitation;
 
     // The principal: the bearer token the AS validated (the sender).
-    let principal = bearer_principal(&headers, &server.validator, server.config.principal_mode);
+    let principal = match request_principal(&server, &headers, ("POST", "/wmp/invitation"), false) {
+        Ok(principal) => principal,
+        Err(refusal) => return dpop_refused(refusal),
+    };
     let Some(principal) = principal.filter(|p| p.is_authenticated()) else {
         return error_response(
             wmp_core::error::ERR_NOT_AUTHORIZED as i64,
@@ -646,33 +660,54 @@ fn error_response(code: i64, message: &str) -> Response {
     (StatusCode::BAD_REQUEST, axum::Json(json)).into_response()
 }
 
-/// The principal from the `Authorization: Bearer <token>` header, validated
-/// through the token validator against the AS's JWKS. A missing, malformed
-/// or invalid token answers `None` (anonymous): the engine's session
-/// methods refuse it with `-31002`, exactly as go-tokenauth's middleware
-/// refuses an unauthenticated request.
+/// The principal from the `Authorization` header. A missing, malformed or
+/// invalid bearer token answers `Ok(None)` (anonymous): the engine's
+/// session methods refuse it with `-31002`, exactly as go-tokenauth's
+/// middleware refuses an unauthenticated request. A DPoP proof answers
+/// its principal, or the check it fails (wmp-core §4.4.8).
 ///
 /// The principal is stamped with the deployment's ownership mode
 /// (engine-parity.md §8): `user` — the historic `tenant/subject` owner key —
 /// or `tenant` — W10's tenant-bound tokens, whose rotating pseudonym
 /// subject cannot key a session, so the tenant owns it.
-fn bearer_principal(
+///
+/// `route` is the HTTP method and the path below the public URL.
+fn request_principal(
+    server: &EngineServer,
     headers: &HeaderMap,
-    validator: &crate::token::TokenValidator,
-    mode: wmp_core::principal::PrincipalMode,
-) -> Option<wmp_core::principal::Principal> {
-    let raw_token = headers
+    route: (&'static str, &'static str),
+    is_session_create: bool,
+) -> Result<Option<wmp_core::principal::Principal>, wmp_core::proof::ProofError> {
+    let Some(auth_value) = headers
         .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))?;
+        .and_then(|value| value.to_str().ok())
+    else {
+        return Ok(None);
+    };
+    if let Some(parsed) = wmp_core::proof::ParsedAuth::parse(auth_value) {
+        if matches!(parsed.scheme, wmp_core::proof::AuthScheme::Dpop) {
+            let (method, path) = route;
+            let session_id = header_session_id(headers);
+            let request = crate::dpop::ProvenRequest {
+                method,
+                path,
+                session_id: session_id.as_deref(),
+                is_session_create,
+            };
+            return dpop_principal(server, parsed.credential, &request).map(Some);
+        }
+    }
+    let Some(raw_token) = auth_value.strip_prefix("Bearer ") else {
+        return Ok(None);
+    };
 
-    match validator.validate(raw_token) {
+    match server.validator.validate(raw_token) {
         // The full token identity: the subject, the tenant, the token's
         // `jti` and `tac`, and its lifecycle claims (`iat`, the
         // `auth_invalid_before` stamp) — the #319 gate's stateless
         // inputs, stamped here so the flow-start gate reads them off the
         // principal.
-        Ok(validated) => Some(
+        Ok(validated) => Ok(Some(
             wmp_core::principal::Principal::with_token_claims(
                 validated.subject,
                 validated.tenant,
@@ -681,10 +716,51 @@ fn bearer_principal(
                 validated.iat,
                 validated.auth_invalid_before,
             )
-            .in_mode(mode),
-        ),
-        Err(_) => None,
+            .in_mode(server.config.principal_mode),
+        )),
+        Err(_) => Ok(None),
     }
+}
+
+/// The principal of a DPoP proof (wmp-core §4.4.8). The proof's `sid`
+/// binds the session that the request names. Whether the principal owns
+/// that session is the peer's to answer.
+fn dpop_principal(
+    server: &EngineServer,
+    proof: &str,
+    request: &crate::dpop::ProvenRequest<'_>,
+) -> Result<wmp_core::principal::Principal, wmp_core::proof::ProofError> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        .ok_or(wmp_core::proof::ProofError::TimestampInvalid)?;
+    server
+        .dpop
+        .verify(proof, request, server.config.principal_mode, now)
+}
+
+/// The `401` of a refused DPoP proof (wmp-core §4.4.8). The RFC 9449 §7.1
+/// challenge names the failed check in `error_description`.
+fn dpop_refused(refusal: wmp_core::proof::ProofError) -> Response {
+    eprintln!("engine-server: DPoP proof refused: {refusal}");
+    let challenge = format!(
+        "DPoP algs=\"ES256\", error=\"invalid_dpop_proof\", error_description=\"{}\"",
+        refusal.code()
+    );
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, challenge)],
+    )
+        .into_response()
+}
+
+/// The JSON-RPC method of a request body (used to distinguish
+/// `wmp.session.create` — the one request whose DPoP proof may omit `sid`,
+/// PR #46).
+fn rpc_method(body: &[u8]) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_slice(body).ok()?;
+    parsed.get("method")?.as_str().map(str::to_owned)
 }
 
 /// The `Wmp-Session-Id` header (wmp-transport.md §4.5).

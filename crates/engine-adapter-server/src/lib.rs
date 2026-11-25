@@ -26,6 +26,7 @@
 )]
 
 pub mod config;
+mod dpop;
 pub mod groups;
 pub mod handler;
 pub mod host_bridge;
@@ -81,6 +82,8 @@ pub struct EngineServer {
     /// WSCA/QSCD) when the deployment carries one. `None` when
     /// unconfigured (the signed form answers `406`).
     pub participant_credential: Option<Arc<dyn crate::participant::ParticipantCredential>>,
+    /// The verifier of DPoP per-request proofs (wmp-core §4.4.8).
+    pub(crate) dpop: dpop::DpopVerifier,
     /// The engine's configuration.
     pub config: config::Config,
 }
@@ -240,6 +243,7 @@ impl EngineServer {
             invitations,
             invitation_key,
             participant_credential: crate::participant::from_config(&config),
+            dpop: dpop::DpopVerifier::from_config(&config),
             config,
         }
     }

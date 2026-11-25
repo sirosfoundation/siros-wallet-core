@@ -25,6 +25,14 @@ jose-rs = { version = "0.13.1", default-features = false }
 # standard-alphabet base64 DER (RFC 7515 §4.1.6), and the PEM chain
 # parse is a base64 body decode.
 base64 = "0.23"
+# The DPoP proof's chain (wmp-core §4.4.8 step 5): RFC 5280 path validation
+# to the configured anchors, and the leaf's SAN URI.
+siros-trust = { workspace = true }
+# The validation time, the core's `Timestamp` that siros-trust takes.
+siros-openid4vp = { workspace = true }
+x509-cert = { workspace = true }
+# The DPoP `htu` comparison after RFC 3986 normalization (RFC 9449 §4.3).
+url = "2.5.8"
 ureq = { version = "2", features = ["json"] }
 # The PKCS#11 credential (issue #100, the `pkcs11` feature): kryptering's
 # token-backed signer — CS-15 §8.4's WSCA/QSCD, the key never leaves the

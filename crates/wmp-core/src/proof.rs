@@ -95,27 +95,80 @@ pub struct Proof {
     pub payload: ProofPayload,
 }
 
-/// Why a proof failed verification.
-#[derive(Debug, PartialEq)]
+/// The proof's `typ` header (§4.4.8).
+pub const PROOF_TYPE: &str = "wmp-proof+jwt";
+
+/// Why a proof failed verification. Each variant is one check of §4.4.8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ProofError {
-    /// The proof is not a valid JWS.
+    /// The receiver holds no trust anchor or no public URL, so it cannot
+    /// check the chain or the `htu`.
+    #[error("the receiver cannot check DPoP proofs")]
+    Unconfigured,
+    /// The proof is not a compact JWS with a JSON header and payload.
+    #[error("the proof is not a valid JWS")]
     MalformedJws,
-    /// The algorithm is not supported.
+    /// The `typ` header is not [`PROOF_TYPE`].
+    #[error("the proof type is not wmp-proof+jwt")]
+    ProofType,
+    /// The algorithm is not ES256, or the leaf's key does not take it.
+    #[error("the algorithm is not supported")]
     UnsupportedAlgorithm,
-    /// The signature is invalid.
+    /// The header carries no `x5c` chain.
+    #[error("the proof carries no certificate chain")]
+    NoCertificateChain,
+    /// An `x5c` entry is not standard base64 (RFC 7515 §4.1.6) of a DER
+    /// certificate.
+    #[error("the certificate chain does not parse")]
+    MalformedChain,
+    /// The signature does not verify under the leaf's key.
+    #[error("the signature is invalid")]
     InvalidSignature,
+    /// The chain has no path to a trust anchor.
+    #[error("the certificate chain is untrusted")]
+    UntrustedChain,
+    /// The leaf names no SAN URI, or more than one.
+    #[error("the leaf certificate names no single SAN URI")]
+    NoSubject,
     /// The session id does not match.
+    #[error("the session id does not match")]
     SessionMismatch,
     /// The HTTP method or URI does not match.
+    #[error("the HTTP method or URI does not match")]
     RequestMismatch,
     /// The timestamp is outside the skew tolerance.
+    #[error("the timestamp is outside the skew tolerance")]
     TimestampInvalid,
     /// The proof was already seen (replay).
+    #[error("the proof was already seen")]
     Replay,
-    /// The certificate chain is untrusted.
-    UntrustedChain,
-    /// The identity does not match.
+    /// The leaf's subject is not the principal the session is bound to.
+    #[error("the identity does not match the session's")]
     IdentityMismatch,
+}
+
+impl ProofError {
+    /// A stable identifier: the `error_description` of the RFC 9449 §7.1
+    /// challenge.
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Unconfigured => "unconfigured",
+            Self::MalformedJws => "malformed_jws",
+            Self::ProofType => "proof_type",
+            Self::UnsupportedAlgorithm => "unsupported_algorithm",
+            Self::NoCertificateChain => "no_certificate_chain",
+            Self::MalformedChain => "malformed_chain",
+            Self::InvalidSignature => "invalid_signature",
+            Self::UntrustedChain => "untrusted_chain",
+            Self::NoSubject => "no_subject",
+            Self::SessionMismatch => "session_mismatch",
+            Self::RequestMismatch => "request_mismatch",
+            Self::TimestampInvalid => "timestamp_invalid",
+            Self::Replay => "replay",
+            Self::IdentityMismatch => "identity_mismatch",
+        }
+    }
 }
 
 /// The parsed Authorization header's scheme.

@@ -125,6 +125,12 @@ pub struct Config {
     /// found by label, so the deployment names the algorithm.
     #[serde(default)]
     pub pkcs11_alg: String,
+    /// The trust anchors of DPoP proofs, PEM
+    /// (`ENGINE_DPOP_TRUST_ANCHORS_PEM`): one or more `BEGIN CERTIFICATE`
+    /// blocks. A proof's `x5c` chain must have a path to one of them
+    /// (wmp-core §4.4.8 step 5, §7.4). Empty refuses every DPoP proof.
+    #[serde(default)]
+    pub dpop_trust_anchors_pem: String,
     /// The invitation TTL in seconds when a create carries none
     /// (`ENGINE_INVITATION_TTL_SECS`, issue #77). Default 900.
     pub invitation_ttl_secs: i64,
@@ -174,6 +180,7 @@ impl Default for Config {
             pkcs11_pin: String::new(),
             pkcs11_key_label: String::new(),
             pkcs11_alg: "ES256".to_owned(),
+            dpop_trust_anchors_pem: String::new(),
             invitation_ttl_secs: 900,
             persistence_path: String::new(),
             mcp_tools: true,
@@ -289,6 +296,9 @@ impl Config {
         }
         if let Some(value) = text("ENGINE_PKCS11_ALG") {
             config.pkcs11_alg = value;
+        }
+        if let Some(value) = text("ENGINE_DPOP_TRUST_ANCHORS_PEM") {
+            config.dpop_trust_anchors_pem = value;
         }
         if let Some(value) = text("ENGINE_INVITATION_TTL_SECS") {
             if let Ok(parsed) = value.trim().parse() {

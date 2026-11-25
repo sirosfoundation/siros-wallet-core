@@ -5,6 +5,16 @@ All notable changes to this workspace. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **The DPoP per-request proof is verified (wmp-core §4.4.8)**:
+  - The ES256 signature must verify under the key of the `x5c` leaf.
+  - The `x5c` chain needs an RFC 5280 path to a certificate in `ENGINE_DPOP_TRUST_ANCHORS_PEM`.
+  - The principal is the one SAN URI of the leaf.
+  - The server checks `htm`, `htu`, `iat` within 30 s, `jti` replay and `sid`.
+  - A failed check answers `401` with the RFC 9449 §7.1 `DPoP` challenge. Its `error_description` names the check.
+  - A deployment without anchors or without `ENGINE_PUBLIC_URL` refuses every DPoP proof.
+
 ### Added
 
 - `siros-openid4vp::cbor::Written` reads a data item by `decode`'s rules and keeps each part's

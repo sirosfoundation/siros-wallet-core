@@ -7097,7 +7097,8 @@ proving/              the colleague's: the proof backends and the browser presen
 | wmp-mls | its own | wmp-core |
 | wmp-member | its own | wmp-core; `mls`: wmp-mls |
 | engine-core | its own | engine-ports, wmp-core; from milestone 9, siros-openid4vp and the plug-ins its builds register: siros-x509, siros-did, siros-attestation, siros-federation, siros-sdjwt, siros-mdoc |
-| engine-adapter-sdk, engine-adapter-server, engine-adapter-wasm, engine-conformance | their own | the engine crates |
+| engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
+| engine-adapter-server | its own | the engine crates; siros-trust and siros-openid4vp, for the RFC 5280 path of a DPoP proof's `x5c` chain (wmp-core §4.4.8) |
 | `proving/`: siros-zkp-backend-longfellow, siros-zkp-backend-vega, siros-zkp-req-wasm, e2e | their own | siros-openid4vp, siros-zkp-req, siros-zkp-catalogues, siros-trust |
 
 The plan's crate table names siros-zkp-req as "zkp_req's existing format, until the zkp_req
