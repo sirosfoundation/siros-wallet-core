@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let vectors = serde_json::json!({
         "version": 1,
-        "note": "the wmp-mls interop vectors: A (Rust, openmls 0.8.3) mints; the TS implementation joins by the Welcome and decrypts the ciphertext",
+        "note": "the wmp-mls interop vectors: A (Rust, openmls 0.10.0-rc.1) mints; the TS implementation joins by the Welcome and decrypts the ciphertext",
         "cipher_suite": CIPHER_SUITE,
         "welcome": welcome,
         "ciphertext": ciphertext,

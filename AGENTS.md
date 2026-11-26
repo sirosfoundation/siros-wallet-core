@@ -139,7 +139,8 @@ cargo xtask builds
 cargo xtask alone
 ```
 
-Rust 1.89 is the floor of every crate; the `msrv` CI job checks it.
+Rust 1.89 is the workspace's floor. A crate's manifest may raise its own floor,
+as wmp-mls does. The `msrv` CI job checks each crate on its floor.
 The toolchain itself is pinned exactly in `rust-toolchain.toml`.
 
 ## Working rules

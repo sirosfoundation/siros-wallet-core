@@ -161,24 +161,39 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # `rustup toolchain install` installs 1.89; RUSTUP_TOOLCHAIN makes cargo
-      # use it over the pin in rust-toolchain.toml.
-      - name: Install the MSRV toolchain
+      # A crate's floor is its `rust-version`: the workspace's 1.89, or the one
+      # its own manifest raises. `rustup toolchain install` installs each floor.
+      # RUSTUP_TOOLCHAIN makes cargo use a floor over the pin in
+      # rust-toolchain.toml.
+      - name: Install the MSRV toolchains
         run: |
+          set -euo pipefail
           rustup toolchain install 1.89 --profile minimal
-          echo "RUSTUP_TOOLCHAIN=1.89" >> "$GITHUB_ENV"
+          floors=$(RUSTUP_TOOLCHAIN=1.89 cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '[.packages[].rust_version] | unique | .[]')
+          for floor in $floors; do
+            rustup toolchain install "$floor" --profile minimal
+          done
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo check --locked --workspace
-      - name: Each crate, with and without its default features
+      - name: The workspace on 1.89, less the crates with a higher floor
+        env:
+          RUSTUP_TOOLCHAIN: "1.89"
+        run: |
+          set -euo pipefail
+          excluded=$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.rust_version != "1.89") | "--exclude=" + .name')
+          cargo check --locked --workspace $excluded
+      - name: Each crate on its floor, with and without its default features
         env:
           RUSTFLAGS: -D warnings
         run: |
           set -euo pipefail
-          crates=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[].name')
-          for crate in $crates; do
-            cargo check --locked -p "$crate"
-            cargo check --locked -p "$crate" --no-default-features
-          done
+          RUSTUP_TOOLCHAIN=1.89 cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | .name + " " + .rust_version' > "$RUNNER_TEMP/floors.txt"
+          while read -r crate floor; do
+            RUSTUP_TOOLCHAIN="$floor" cargo check --locked -p "$crate"
+            RUSTUP_TOOLCHAIN="$floor" cargo check --locked -p "$crate" --no-default-features
+          done < "$RUNNER_TEMP/floors.txt"
 
   kotlin-smoke:
     name: UniFFI async smoke (JVM)

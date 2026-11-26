@@ -115,7 +115,8 @@ siros-wallet-state    the decrypted wallet state
 xtask                 the repository's build gates: cargo xtask builds, cargo xtask alone
 ```
 
-Rust 1.89 is the floor of every crate (`rust-version` in `Cargo.toml`).
+Rust 1.89 is the floor of the workspace (`rust-version` in `Cargo.toml`).
+wmp-mls raises its own floor to 1.94 for openmls 0.10.
 
 `proving/` is a second workspace — the `zkp_req` proof backends
 (`siros-zkp-backend-longfellow`, `siros-zkp-backend-vega`) and the browser
