@@ -48,7 +48,7 @@ path = "src/main.rs"
 valkey = ["dep:fred", "dep:dashmap"]
 # The MLS group encryption (the wmp-mls spec, RFC 9420): the OpenMLS-backed
 # provider + the handler bridge, the MlsProfile registered on the peer.
-# The feature builds wmp-mls, so it needs wmp-mls's floor (1.94).
+# Rides wmp-mls's 0.10 line, whose floor is 1.94.
 mls = ["dep:wmp-mls"]
 
 [lints]
