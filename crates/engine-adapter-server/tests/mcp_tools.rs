@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use wmp_core::context::RequestContext;
 use wmp_core::peer::{Peer, PeerBuilder};
 use wmp_core::principal::Principal;
-use wmp_core::session::MemorySessionStore;
+use wmp_core::session::{MemorySessionStore, SessionStore as _};
 use wmp_core::sessionservice::{SessionHandler, SessionService, SessionServiceConfig};
 use wmp_core::types::Capabilities;
 
@@ -47,6 +47,11 @@ fn counter_entropy() -> wmp_core::sessionservice::EntropyFn {
 /// supported set (flows + `mcp` when `mcp_tools`), the MCP profile registered
 /// on the peer's registry — [crate::build_peer]'s wiring, in test form.
 fn mcp_peer(mcp_tools: bool) -> Arc<Peer> {
+    mcp_peer_and_store(mcp_tools).0
+}
+
+/// [`mcp_peer`] with the session store it reads.
+fn mcp_peer_and_store(mcp_tools: bool) -> (Arc<Peer>, Arc<MemorySessionStore>) {
     let store = Arc::new(MemorySessionStore::new());
     let mut supported = Capabilities(
         [(
@@ -76,11 +81,14 @@ fn mcp_peer(mcp_tools: bool) -> Arc<Peer> {
         .expect("the service config is valid"),
     );
     let handler = Arc::new(SessionHandler::new(service, fixed_clock()));
-    PeerBuilder::new(handler)
+    let peer = PeerBuilder::new(handler)
         .session_store(store.clone())
-        .profile(Arc::new(McpToolProfile::new(mcp_tools)))
+        .profile(Arc::new(
+            McpToolProfile::new(mcp_tools).with_clock(fixed_clock()),
+        ))
         .expect("register the mcp profile")
-        .build()
+        .build();
+    (peer, store)
 }
 
 /// The request context a principal rides.
@@ -213,6 +221,60 @@ fn a_call_naming_no_session_refuses() {
     assert_eq!(
         err["error"]["code"],
         wmp_core::error::ERR_CAPABILITY_NOT_SUPPORTED
+    );
+}
+
+/// Issue #104: a session the call NAMED but the store no longer holds
+/// (the engine restarted and lost its in-memory table, or the id went
+/// stale) answers the session's own `-31000` — the code the SDKs'
+/// session recovery re-creates and retries on — not the capability's
+/// `-31005`, which reads as "the server does not support this" and
+/// bricked the wallet until a hard app restart (gdc 2026-11-24).
+#[test]
+fn a_call_naming_a_session_the_store_lost_answers_the_sessions_own_not_found() {
+    let peer = mcp_peer(true);
+    let err = request(
+        &peer,
+        Some("ses-lost-in-the-restart"),
+        "tools/list",
+        json!({}),
+    )
+    .expect_err("the lost-session call refuses");
+    assert_eq!(
+        err["error"]["code"],
+        wmp_core::error::ERR_SESSION_NOT_FOUND,
+        "the named-but-unresolved session is the session's semantics: {err}"
+    );
+    assert_eq!(
+        err["error"]["data"]["session_id"], "ses-lost-in-the-restart",
+        "the refusal names the lost session: {err}"
+    );
+}
+
+/// Issue #104, the #48 mirror: a resolved but expired record answers
+/// `-31001` Session expired — the recovery path re-creates the session —
+/// instead of running the tool against a dead record.
+#[test]
+fn an_expired_sessions_tools_call_answers_session_expired() {
+    let (peer, store) = mcp_peer_and_store(true);
+    // A session the store resolves but whose TTL the clock has passed:
+    // the fixed clock reads 1_000_000, the record expired at 999_000.
+    let owner = ctx().principal.expect("the test principal").key();
+    store
+        .create(wmp_core::session::Session {
+            id: "ses-expired".to_owned(),
+            owner,
+            expires_at: Some(999_000),
+            capabilities: Capabilities::default(),
+            ..Default::default()
+        })
+        .expect("the store holds the expired record");
+    let err = request(&peer, Some("ses-expired"), "tools/list", json!({}))
+        .expect_err("the expired-session call refuses");
+    assert_eq!(
+        err["error"]["code"],
+        wmp_core::error::ERR_SESSION_EXPIRED,
+        "the expired record answers the session's semantics: {err}"
     );
 }
 
