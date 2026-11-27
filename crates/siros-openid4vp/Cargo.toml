@@ -77,7 +77,7 @@ siros-testkit = { workspace = true }
 # Credential Manager's display of the honest request's consent plan (tests/limits.rs).
 siros-credman = { workspace = true }
 # An independent JWE implementation, which decrypts what the core seals (KA6).
-jose-rs = { version = "0.10", default-features = false }
+jose-rs = { version = "0.13.1", default-features = false }
 k12 = { workspace = true }
 ciborium = { workspace = true }
 rand = { workspace = true }
