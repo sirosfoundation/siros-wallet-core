@@ -3,6 +3,14 @@
 All notable changes to this workspace. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.4] — 2026-11-29
+
+### Fixed
+
+- **The poisoned wallet instance (#146, #147 + #148; found live at the realeyes demo, resolved by reinterpretation from the finding-2 "stale record")**: one transient failure loading the proving assets permanently killed every subsequent zkp_req presentation in that wallet instance — until a page reload. Two halves landed:
+  - **The presenter's load retry can actually retry (#147)**: the JS module map caches a failed `import(url)` for that URL permanently, so the retry as written re-imported the same URL and received the same cached rejection. The retry now imports a **cache-busted URL** (`?retry=N`), `vp` makes **one more load attempt** before the honest refusal, and the load failure **logs loudly** (it was fully silent: the page's message area claimed the proof was submitted while the verifier received an error JARM).
+  - **The wasm prover pin-retry contract (#148)**: the wasm surface holds no poison state — `ZkpProvers` stores `Option` (a refused pin leaves `None`, nothing half-loaded), `loadLongfellow` is re-callable (the retry on the SAME instance loads clean after a failure; a failed reload leaves the loaded system intact; the reload replaces, never stacks), `ZkpPresenter::prepare` is stateless per call. Two wasm tests pin it over the pinned artifact itself. The CI's Proving workspace job now fetches the artifacts **before** the build steps (the tests embed them at compile time).
+
 ## [0.7.3] — 2026-11-29
 
 ### Fixed
