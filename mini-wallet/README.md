@@ -184,6 +184,26 @@ The session (`wmp.session.create`) and the flow starts (`wmp.flow.start`
 with `flow_type` `oid4vci`/`oid4vp`, the params from the normalized
 offer/request) are the library's internals — the page never speaks WMP.
 
+## The presenter wasm build
+
+The zkp presenter (`presenter.wasmUrl`, `presenter.circuitsUrl`) builds
+from **`proving/siros-zkp-req-wasm`** — NOT `crates/siros-zkp-req`
+(the protocol layer; wasm-pack refuses it: "crate-type must be cdylib").
+From the repo root:
+
+```sh
+cd proving/siros-zkp-req-wasm
+wasm-pack build --target web --mode no-install
+# the artifacts: pkg/siros_zkp_req_wasm.js + siros_zkp_req_wasm_bg.wasm
+```
+
+The circuits artifact the prover pins is fetched (never committed) by
+`proving/scripts/fetch-artifacts.sh`; the realeyes example serves the
+longfellow artifact as `public/circuits/mdoc-circuits.zst`. The engine
+wasm rides the npm tgz (with stock jose); a deployment that needs the
+4 MiB JWE cap (the ~1.1 MB zkp JARM) builds the engine with the local
+jose patch, as the realeyes harness does.
+
 ## What is wired and what is next
 
 - **Wired**: the storage contract, the localStorage/memory backends, the
