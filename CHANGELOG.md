@@ -3,6 +3,14 @@
 All notable changes to this workspace. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.3] — 2026-11-29
+
+### Fixed
+
+- **The zkp_req ask selects by the source format it names (#144, found live at the realeyes demo)**: 0.7.2's format filter demanded strict equality between the query's `format` and the stored record's — but a zkp_req query is a proof-format ASK satisfied BY a stored credential of the SOURCE format it names in `meta.source_format` (the nym_auth presentation: query `format: zkp_req`, `meta.source_format: mso_mdoc`, against the stored `mso_mdoc` record; confirmed against the deployed verifier's own catalog). Strict equality never accepts it, so 0.7.2 selected NOTHING for every zkp_req presentation — one held credential and two alike. `firstAccepted` now accepts the formats the query's own members name: the query's `format` and, for the zkp_req ask, `meta.source_format`. Plain-format queries unchanged; a `vct_values` filter unchanged; a zkp_req query naming an absent source format still refuses (the honest `no_matching_credential`). Three regression tests; 34/34 green.
+
+> **The [0.7.2] correction**: its format filter unselected every zkp_req presentation — the nym_auth demo's entire present leg. The single-credential successes that passed its live verification were the pre-#142 module served from the browser's HTTP cache (the demo server's 5-minute lib max-age masked the regression in both directions). Superseded by 0.7.3; the tag and its artifacts are left as cut. The accumulated-wallet half of its entry stands.
+
 ## [0.7.2] — 2026-11-29
 
 ### Fixed
