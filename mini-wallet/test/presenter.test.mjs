@@ -100,3 +100,93 @@ test("the seed extraction fails closed on every other shape", () => {
   // A foreign record (the issuer's display metadata, say): no seed.
   assert.equal(secretSeedOf({ display: [{ locale: "en-US", name: "Nym Attestation" }] }), null);
 });
+
+// ── The default match: the accumulated wallet ────────────────────────────
+// Found live at the realeyes demo: with TWO credentials held, the old
+// exactly-one-stored refusal answered every match empty — the flow's
+// no_matching_credential → access_denied — so a wallet that accumulates
+// credentials could not present at all. The default picks per query,
+// the first stored record the query's own filter accepts.
+
+import { ZkpPresenterPort } from "../dist/presenter.js";
+
+/** A fake sd-jwt record (the unverified payload carries the vct). */
+const sdJwtRecord = (vct) => {
+  const payload = Buffer.from(JSON.stringify({ vct })).toString("base64url");
+  return { format: "dc+sd-jwt", credential_configuration_id: "cfg", credential: `e30.${payload}.AA`, credential_metadata: {} };
+};
+const mdocRecord = { format: "mso_mdoc", credential_configuration_id: "cfg", credential: "AAEC", credential_metadata: {} };
+
+/** A port over in-memory records — the seam the wallet injects. */
+const portOver = (records) =>
+  new ZkpPresenterPort({}, {
+    sign: async () => new Uint8Array(),
+    rawCredential: async (key) => records[key] ?? null,
+    credentials: async () => Object.keys(records).map((key) => ({ key })),
+  });
+
+test("two identical matching credentials still answer the match (the accumulated wallet)", async () => {
+  const port = portOver({
+    "credential:a": sdJwtRecord("urn:eu.europa.ec.eudi.nym_auth:1"),
+    "credential:b": sdJwtRecord("urn:eu.europa.ec.eudi.nym_auth:1"),
+  });
+  const answer = await port.match("flow-1", {
+    flow_id: "flow-1",
+    dcql_query: { credentials: [{ id: "q1", format: "dc+sd-jwt", meta: { vct_values: ["urn:eu.europa.ec.eudi.nym_auth:1"] } }] },
+  });
+  assert.ok(answer);
+  assert.equal(answer.selections.length, 1);
+  assert.equal(answer.selections[0].credential_query_id, "q1");
+  // First matching in storage order — deterministic, never a guess among
+  // non-matching ones.
+  assert.equal(answer.selections[0].credential_id, "credential:a");
+});
+
+test("one matching credential among an unrelated one answers the matching one", async () => {
+  const port = portOver({
+    "credential:a": sdJwtRecord("urn:example:degree:1"),
+    "credential:b": sdJwtRecord("urn:eu.europa.ec.eudi.nym_auth:1"),
+  });
+  const answer = await port.match("flow-2", {
+    flow_id: "flow-2",
+    dcql_query: { credentials: [{ id: "q1", format: "dc+sd-jwt", meta: { vct_values: ["urn:eu.europa.ec.eudi.nym_auth:1"] } }] },
+  });
+  assert.ok(answer);
+  assert.equal(answer.selections.length, 1);
+  // The wrong-vct record is skipped — never picked ahead of the match.
+  assert.equal(answer.selections[0].credential_id, "credential:b");
+});
+
+test("a query nothing stored can satisfy answers empty (the honest refusal)", async () => {
+  const port = portOver({ "credential:a": sdJwtRecord("urn:example:degree:1") });
+  const answer = await port.match("flow-3", {
+    flow_id: "flow-3",
+    dcql_query: { credentials: [{ id: "q1", format: "dc+sd-jwt", meta: { vct_values: ["urn:eu.europa.ec.eudi.nym_auth:1"] } }] },
+  });
+  assert.ok(answer);
+  assert.equal(answer.selections.length, 0);
+});
+
+test("the format filter skips the wrong-format record", async () => {
+  const port = portOver({
+    "credential:a": mdocRecord,
+    "credential:b": sdJwtRecord("urn:eu.europa.ec.eudi.nym_auth:1"),
+  });
+  const answer = await port.match("flow-4", {
+    flow_id: "flow-4",
+    dcql_query: { credentials: [{ id: "q1", format: "dc+sd-jwt" }] },
+  });
+  assert.ok(answer);
+  assert.equal(answer.selections.length, 1);
+  assert.equal(answer.selections[0].credential_id, "credential:b");
+});
+
+test("a vct-named query does not accept a record that decodes no vct (an mdoc record)", async () => {
+  const port = portOver({ "credential:a": mdocRecord });
+  const answer = await port.match("flow-5", {
+    flow_id: "flow-5",
+    dcql_query: { credentials: [{ id: "q1", format: "mso_mdoc", meta: { vct_values: ["urn:eu.europa.ec.eudi.nym_auth:1"] } }] },
+  });
+  assert.ok(answer);
+  assert.equal(answer.selections.length, 0);
+});

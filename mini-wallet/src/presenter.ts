@@ -208,6 +208,57 @@ export async function openId4VpHandover(clientId: string, nonce: string, thumbpr
   return cborArray([cborText("OpenID4VPHandover"), cborBytes(new Uint8Array(digest))]);
 }
 
+/** The record's `vct`, from the sd-jwt payload's UNVERIFIED decode —
+ *  a filter input, never a trust decision (the proof construction
+ *  verifies everything later; a wrong pick here only wastes a flow,
+ *  it never proves a lie). Null when the record does not decode one
+ *  (an mdoc record, a malformed payload): a query that names
+ *  `vct_values` does not accept it. */
+function unverifiedVctOf(record: Record<string, unknown> | null): string | null {
+  const credential = typeof record?.credential === "string" ? record.credential : "";
+  if (!credential) return null;
+  const segments = credential.split(".");
+  if (segments.length < 2) return null;
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(segments[1]!)));
+    const vct = (payload as { vct?: unknown }).vct;
+    return typeof vct === "string" ? vct : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The first stored record a DCQL query's own filter accepts — the
+ *  default selection's pick (a wallet that accumulates credentials
+ *  still presents; `ui.match` decides for pages that want the choice).
+ *  The filter is the query's declared shape: `format` (the record's
+ *  must equal it, when the query names one) and `meta.vct_values` (the
+ *  record's unverified `vct` must be among them, when the query names
+ *  them — an sd-jwt-shaped filter; an mdoc record does not decode one
+ *  and does not pass it). An mdoc query's `doctype_values` is not
+ *  cheaply decodable from the stored record — it accepts on `format`
+ *  alone, and a page that needs it tighter supplies `ui.match`. */
+function firstAccepted(
+  query: Record<string, unknown>,
+  records: Array<{ key: string; record: Record<string, unknown> | null }>,
+): string | null {
+  const format = typeof query.format === "string" ? query.format : "";
+  const meta = asRecord(query.meta);
+  const vctValues = Array.isArray(meta?.vct_values)
+    ? meta.vct_values.filter((value): value is string => typeof value === "string")
+    : [];
+  for (const { key, record } of records) {
+    if (!record) continue;
+    if (format && record.format !== format) continue;
+    if (vctValues.length > 0) {
+      const vct = unverifiedVctOf(record);
+      if (typeof vct !== "string" || !vctValues.includes(vct)) continue;
+    }
+    return key;
+  }
+  return null;
+}
+
 /**
  * The credential's `secret_seed` from its stored metadata: the auxiliary
  * data v0.1 delivery whose path ends in `ssc` — the opening the issuer
@@ -298,24 +349,39 @@ export class ZkpPresenterPort {
       .map((entry) => asRecord(entry) ?? {});
     if (queries.length === 0) return null;
     const stored = await this.#credentials();
-    // The default answers ONLY when it is the honest answer: exactly ONE
-    // stored credential. With none there is nothing to select; with more
-    // than one the choice is ambiguous, and guessing (the first stored
-    // key) would bind the proof to a credential the user never picked —
-    // the page supplies `ui.match` to make that choice. Both refuse here,
-    // and the flow surfaces the empty selection.
-    if (stored.length !== 1) return { selections: [], handle: null };
-    const first = stored[0]!;
-    const selections = queries.map((query) => ({
-      credential_query_id: typeof query.id === "string" ? query.id : "",
-      credential_id: first.key,
-      disclosed_claims: Array.isArray(query.claims)
-        ? (query.claims as Array<Record<string, unknown>>)
-            .map((claim) => claim.path)
-            .filter((path): path is unknown[] => Array.isArray(path))
-            .map((path) => JSON.stringify(path))
-        : [],
-    }));
+    // Read each stored record once: the default picks PER QUERY, and a
+    // query's filter reads each record's own shape — the {key}[] listing
+    // alone does not carry it.
+    const records: Array<{ key: string; record: Record<string, unknown> | null }> = [];
+    for (const entry of stored) {
+      records.push({ key: entry.key, record: await this.#rawCredential(entry.key) });
+    }
+    // The default answers per query with the FIRST stored record the
+    // query's own filter accepts (the seam's documented default): a
+    // wallet that accumulates credentials still presents,
+    // deterministically — first matching in storage order, never guessed
+    // among non-matching ones (found live at the realeyes demo: with TWO
+    // credentials held, the old exactly-one-stored refusal answered
+    // every match empty — no_matching_credential — so an accumulating
+    // wallet could not present at all). A page that wants the choice
+    // puts `ui.match` on its wallet options and decides itself; a query
+    // with no matching record stays unanswered — the engine's
+    // required-query check answers the honest no_matching_credential.
+    const selections = [];
+    for (const query of queries) {
+      const key = firstAccepted(query, records);
+      if (!key) continue;
+      selections.push({
+        credential_query_id: typeof query.id === "string" ? query.id : "",
+        credential_id: key,
+        disclosed_claims: Array.isArray(query.claims)
+          ? (query.claims as Array<Record<string, unknown>>)
+              .map((claim) => claim.path)
+              .filter((path): path is unknown[] => Array.isArray(path))
+              .map((path) => JSON.stringify(path))
+          : [],
+      });
+    }
     return { selections, handle: null };
   }
 

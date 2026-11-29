@@ -691,7 +691,8 @@ export class MiniWallet {
 
   /** The match ask through the seam: the capture always runs (the
    *  presenter's inputs); the page's match answers when present, the
-   *  seam's default (the first stored credential per query) otherwise. */
+   *  seam's default (the first stored credential each query's own
+   *  filter accepts) otherwise. */
   async #hostMatch(params: { flow_id: string }): Promise<unknown> {
     const captured = await this.#presenter?.match(params.flow_id, params as never);
     if (this.#opts.ui?.match) return await this.#opts.ui.match(params);
