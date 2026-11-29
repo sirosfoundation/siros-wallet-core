@@ -1,22 +1,28 @@
 <!doctype html>
 <meta charset="utf-8">
+<!-- The phone fit: the demo page is scanned and driven ON A PHONE — the
+     viewport pins the width, the targets ride the 44px+ touch guideline. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>The mini-wallet × the realeyes demo</title>
 <style>
-  body { font: 16px/1.5 system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; color: #16202b; }
-  h1 { font-size: 1.3rem; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 720px; margin: 24px auto 40px; padding: 0 16px; color: #16202b; }
+  h1 { font-size: 1.25rem; }
+  #presence { display: inline-flex; align-items: center; gap: 7px; font-size: 0.85rem; padding: 5px 12px; border-radius: 999px; background: #eef1f6; color: #4a5563; border: 1px solid #d8dee8; }
+  #presence::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #9aa5b1; flex: none; }
+  #presence.on { background: #e9f6ec; color: #256d36; border-color: #bfe3c8; }
+  #presence.on::before { background: #34a853; }
+  /* The ONE primary affordance: the wallet's iconic action, full-width and thumb-sized. */
+  #scan { display: block; width: 100%; min-height: 56px; margin: 18px 0 14px; font: inherit; font-size: 1.05rem; font-weight: 600; padding: 12px 24px; border-radius: 12px; border: 1px solid #1a4fd0; background: #1a4fd0; color: #fff; cursor: pointer; touch-action: manipulation; }
+  #scan:active { background: #16407f; }
   #out { background: #f6f7f9; border: 1px solid #d8dee8; border-radius: 8px; padding: 12px 16px; min-height: 60px; white-space: pre-wrap; font: 13px/1.5 ui-monospace, monospace; }
-  button { font: inherit; padding: 10px 20px; border-radius: 8px; border: 1px solid #1a4fd0; background: #1a4fd0; color: #fff; cursor: pointer; }
-  #cred { margin-top: 16px; display: none; }
 </style>
-<h1>The mini-wallet, hosting itself beside the issuer flow</h1>
+<h1>The mini-wallet, on a phone</h1>
+<span id="presence">…</span>
 <p>This page runs @sirosfoundation/mini-wallet against the live realeyes
-environment: the stub face check on the demo-web mints a real
-pre-authorized <code>nym_auth</code> offer, and the wallet — the wasm
-engine, its storage in this browser's localStorage, its UI delegated to
-this page — receives it right here.</p>
-<button id="run">Receive the credential</button>
-<button id="present" type="button">Prove over-18 at the verifier</button>
-<pre id="present-out" hidden></pre>
+environment — the wasm engine in this browser, its storage in this
+browser's localStorage, its UI delegated to the page. The demo shows its
+QR codes on the presenter's laptop: this phone scans them. Presence only —
+no credential values render here.</p>
+<button id="scan" type="button">Scan a demo QR</button>
 <div id="out">waiting…</div>
-<div id="cred"></div>
-<script type="module" src="/client.js?v=p3"></script>
+<script type="module" src="/client.js?v=p4"></script>
