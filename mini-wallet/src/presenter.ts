@@ -242,14 +242,28 @@ function firstAccepted(
   query: Record<string, unknown>,
   records: Array<{ key: string; record: Record<string, unknown> | null }>,
 ): string | null {
-  const format = typeof query.format === "string" ? query.format : "";
   const meta = asRecord(query.meta);
+  // The formats this query's own filter accepts: the query's format —
+  // and, for the zkp_req ask, the SOURCE format it names in
+  // meta.source_format. A zkp_req query is a proof-format ASK satisfied
+  // BY a stored credential of the source format: the nym_auth query
+  // (format zkp_req, meta.source_format mso_mdoc) presents the stored
+  // mso_mdoc record — strict format equality can never accept it, which
+  // unselected every zkp_req presentation on 0.7.2 (found live at the
+  // realeyes demo: the flow answered no_matching_credential for one and
+  // two held credentials alike).
+  const acceptedFormats = new Set(
+    [query.format, meta?.source_format].filter((value): value is string => typeof value === "string"),
+  );
   const vctValues = Array.isArray(meta?.vct_values)
     ? meta.vct_values.filter((value): value is string => typeof value === "string")
     : [];
   for (const { key, record } of records) {
     if (!record) continue;
-    if (format && record.format !== format) continue;
+    const recordFormat = record.format;
+    if (acceptedFormats.size > 0) {
+      if (typeof recordFormat !== "string" || !acceptedFormats.has(recordFormat)) continue;
+    }
     if (vctValues.length > 0) {
       const vct = unverifiedVctOf(record);
       if (typeof vct !== "string" || !vctValues.includes(vct)) continue;

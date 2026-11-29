@@ -190,3 +190,62 @@ test("a vct-named query does not accept a record that decodes no vct (an mdoc re
   assert.ok(answer);
   assert.equal(answer.selections.length, 0);
 });
+
+// ── The zkp_req ask: the source-format pairing ────────────────────────────
+// Found live at the realeyes demo on 0.7.2: the nym_auth presentation query
+// carries format "zkp_req" with meta.source_format "mso_mdoc" — a stored
+// mso_mdoc record satisfies it, but strict format equality never accepts
+// it, so every zkp_req presentation answered no_matching_credential (one
+// held credential and two alike). The format filter must accept the source
+// format the query names.
+
+const nymAuthRecord = {
+  format: "mso_mdoc",
+  credential_configuration_id: "eu.europa.ec.eudi.nym_auth.1",
+  credential: "AAEC",
+  credential_metadata: {},
+};
+
+test("a zkp_req query selects the stored mso_mdoc record it names by source_format", async () => {
+  const port = portOver({ "credential:a": nymAuthRecord });
+  const answer = await port.match("flow-6", {
+    flow_id: "flow-6",
+    dcql_query: {
+      credentials: [{
+        id: "nym_attestation", format: "zkp_req",
+        meta: { source_format: "mso_mdoc", doctype_value: "eu.europa.ec.eudi.nym_auth.1" },
+      }],
+    },
+  });
+  assert.ok(answer);
+  assert.equal(answer.selections.length, 1);
+  assert.equal(answer.selections[0].credential_id, "credential:a");
+});
+
+test("two accumulated mso_mdoc credentials still answer the zkp_req query (first in storage order)", async () => {
+  const port = portOver({ "credential:a": nymAuthRecord, "credential:b": { ...nymAuthRecord } });
+  const answer = await port.match("flow-7", {
+    flow_id: "flow-7",
+    dcql_query: {
+      credentials: [{
+        id: "nym_attestation", format: "zkp_req",
+        meta: { source_format: "mso_mdoc", doctype_value: "eu.europa.ec.eudi.nym_auth.1" },
+      }],
+    },
+  });
+  assert.ok(answer);
+  assert.equal(answer.selections.length, 1);
+  assert.equal(answer.selections[0].credential_id, "credential:a");
+});
+
+test("a zkp_req query naming an absent source format still refuses (the honest refusal)", async () => {
+  const port = portOver({ "credential:a": nymAuthRecord });
+  const answer = await port.match("flow-8", {
+    flow_id: "flow-8",
+    dcql_query: {
+      credentials: [{ id: "nym_attestation", format: "zkp_req", meta: { source_format: "dc+sd-jwt" } }],
+    },
+  });
+  assert.ok(answer);
+  assert.equal(answer.selections.length, 0);
+});
