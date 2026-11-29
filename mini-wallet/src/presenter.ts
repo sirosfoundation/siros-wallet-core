@@ -325,22 +325,37 @@ export class ZkpPresenterPort {
     this.#credentials = seam.credentials;
   }
 
-  /** Loads the wasm module and the circuits; null when the module is not
-   *  a presenter build (the page mounted the seam wrong — every flow then
-   *  refuses loudly instead of failing mysteriously). */
+  /** The load attempts so far — a retry imports a cache-busted url (the
+   *  module map keeps a failed import for the url permanently). */
+  #loadAttempts = 0;
+
+  /** Loads the wasm module and the circuits; null when the load fails —
+   *  a FAILED IMPORT IS NOT A VERDICT: the next call retries with a
+   *  fresh url (the module map caches the rejection for the exact url
+   *  it happened on; a cache-busting query forces the browser to fetch
+   *  again — without it, one transient blip on a phone's network
+   *  poisoned the wallet instance for every later flow until a page
+   *  reload: issue #146, found live at the realeyes demo).
+   *  The failure is logged — a silent null is undiagnosable from the
+   *  page, whose message area keeps claiming the proof was submitted. */
   ready(): Promise<{ module: PresenterModule; provers: PresenterProvers } | null> {
     this.#loaded ??= (async () => {
-      const module = (await import(this.#options.wasmUrl)) as unknown as PresenterModule;
-      await module.default();
-      const provers = new module.ZkpProvers();
-      const circuits = await fetch(this.#options.circuitsUrl);
-      if (!circuits.ok) throw new Error(`the circuits artifact answered ${circuits.status}`);
-      provers.loadLongfellow(new Uint8Array(await circuits.arrayBuffer()));
-      return { module, provers };
-    })().catch(() => {
-      this.#loaded = null; // a later flow may retry (a transient fetch)
-      return null;
-    });
+      const bust = this.#loadAttempts > 0 ? `?retry=${this.#loadAttempts}` : "";
+      this.#loadAttempts += 1;
+      try {
+        const module = (await import(this.#options.wasmUrl + bust)) as unknown as PresenterModule;
+        await module.default();
+        const provers = new module.ZkpProvers();
+        const circuits = await fetch(this.#options.circuitsUrl);
+        if (!circuits.ok) throw new Error(`the circuits artifact answered ${circuits.status}`);
+        provers.loadLongfellow(new Uint8Array(await circuits.arrayBuffer()));
+        return { module, provers };
+      } catch (error) {
+        console.warn("[presenter] the proving assets failed to load (attempt " + this.#loadAttempts + ") — the flow refuses; the next call retries with a fresh url:", error);
+        this.#loaded = null; // a later flow may retry — now genuinely able to
+        return null;
+      }
+    })();
     return this.#loaded;
   }
 
@@ -402,7 +417,15 @@ export class ZkpPresenterPort {
   /** The `vp` ask's answer: the vp_token of the zkp presentation, or the
    *  sign refusal when the chain cannot construct it. */
   async vp(flowId: string, params: VpAskParams): Promise<{ vp_token: string } | { refusal: { code: string } }> {
-    const loaded = await this.ready();
+    let loaded = await this.ready();
+    if (!loaded) {
+      // One load attempt must not kill the flow (issue #146): a phone's
+      // network blip during the presenter's lazy load refused the
+      // presentation and poisoned the instance until reload. One more
+      // attempt — the retry imports a cache-busted url, so it can
+      // actually succeed — before the honest refusal.
+      loaded = await this.ready();
+    }
     const selection = params.selections?.[0];
     const context = this.#context.get(flowId);
     if (!loaded || !selection || !context?.query) {
