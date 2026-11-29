@@ -3,6 +3,12 @@
 All notable changes to this workspace. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.2] — 2026-11-29
+
+### Fixed
+
+- **The mini-wallet's default match answers the accumulated wallet (#142, found at the realeyes demo's #141 verification)**: with more than one credential stored, the presenter's default match refused — `stored.length !== 1` answered every DCQL query empty, so the flow died at `no_matching_credential` and posted `access_denied`; a wallet that accumulated credentials could not present at all (one matching credential beside an unrelated one refused identically). The default now answers **per query** with the first stored record the query's own filter accepts — `format` equality when the query names one, `meta.vct_values` membership when the query names them (the record's *unverified* `vct` decode — a filter input, never a trust decision; the proof construction verifies later; an mdoc record decodes no `vct` and honestly fails a `vct` query) — first matching in storage order, deterministic. A query nothing satisfies stays unanswered — the engine's required-query check answers the honest `no_matching_credential`. Pages keep `ui.match` for the deliberate choice. Five regression tests; the engine's selection-forwarding was verified faithful (the truncation was the presenter's alone).
+
 ## [0.7.1] — 2026-11-28
 
 ### Added
