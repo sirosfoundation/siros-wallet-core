@@ -40,3 +40,26 @@ export type {
   StoredCredential,
   WalletStorage,
 } from "./types.js";
+
+// The credential display metadata model — the SDK's card logic, host-agnostic:
+// what a card says (labels, issuer, badge) and what colors it may safely use.
+export {
+  parseCredentialMetadata,
+  cardLabels,
+  issuerLabel,
+  credentialTypeBadge,
+  typeTintColor,
+  contrastingTextColor,
+  contrastRatio,
+  luminance,
+  parseColor,
+  MIN_READABLE_CONTRAST_RATIO,
+} from "./metadata.js";
+export type {
+  CredentialMetadata,
+  IssuerInfo,
+  LogoInfo,
+  SvgTemplateInfo,
+  Rgb,
+  CardLabels,
+} from "./metadata.js";
