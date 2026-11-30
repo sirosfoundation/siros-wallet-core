@@ -1,5 +1,5 @@
 {
-  "description": "age_check defines range only.",
+  "description": "range beside the bound form's ge: one form per item, never mixed.",
   "query": {
     "id": "nym_attestation",
     "format": "zkp_req",

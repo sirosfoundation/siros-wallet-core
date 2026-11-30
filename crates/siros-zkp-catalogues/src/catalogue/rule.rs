@@ -18,6 +18,10 @@ pub enum ParamFault {
         "its value is none the catalogue defines, or breaks the syntax the catalogue gives it"
     )]
     Value,
+    /// The `ge`/`le` bound form: the named parameter breaks the
+    /// full-date syntax (`range_syntax`'s bound-form arm).
+    #[error("the bound parameter {0:?} is not a full date (YYYY-MM-DD)")]
+    Bound(&'static str),
 }
 
 /// What breaks the rule of `verifier_context`.
