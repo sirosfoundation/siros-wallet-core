@@ -63,3 +63,15 @@ export type {
   Rgb,
   CardLabels,
 } from "./metadata.js";
+
+// The TS11 credential-type registry client — the resolution contract
+// (docs/ts11-registry.md) over the wallet's injected seams: which
+// document, from where, validated how. The card truth (what it says)
+// is the metadata module above.
+export {
+  Ts11TypeMetadataClient,
+  type Ts11CacheStorage,
+  type TypeResolutionInput,
+  type CredentialMetadataDocument,
+  type Ts11Diagnostic,
+} from "./ts11.js";
