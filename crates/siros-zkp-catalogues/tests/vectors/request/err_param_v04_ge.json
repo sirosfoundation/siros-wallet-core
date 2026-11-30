@@ -30,8 +30,9 @@
     }
   },
   "expect": {
-    "error": "param_unknown",
+    "error": "range_syntax",
     "item": 0
   },
-  "v0_4": "age_check defines range only; ge is a parameter the function does not define (v0.4: ge was a full-date)."
+  "v0_4": "age_check defines range only; ge is a parameter the function does not define (v0.4: ge was a full-date).",
+  "v0_5": "the bound form (ge/le, full dates) is re-admitted beside range — aligned with the deployed verifier chains (the realeyes preset emits le) and the native wallet's AGE_CHECK; a wrong-typed bound is the bound grammar's range_syntax fault, not param_unknown."
 }

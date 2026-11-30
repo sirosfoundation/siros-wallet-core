@@ -9,7 +9,7 @@ use siros_zkp_req::{
     CredentialType, FnId, ItemIndex, QueryOption, ReqItem, ReturnHandle, ZkpReqQuery,
 };
 
-use crate::age::{AgeRange, Bounds, RangeError};
+use crate::age::{AgeRange, Bound, Bounds, RangeError};
 
 mod rule;
 
@@ -160,15 +160,40 @@ impl Pseudonym {
 
 /// The parameters of an `age_check` item.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AgeCheck {
-    range: AgeRange,
+pub enum AgeCheck {
+    /// The `range` form (the rulebook's grammar): ages at the proof date.
+    Range(AgeRange),
+    /// The bound form (`ge`/`le`): full dates, inclusive — the grammar
+    /// the deployed verifier chains emit (the realeyes demo's
+    /// `nym_auth_pseudonym_age` preset: `{"le": "2008-11-20"}`) and the
+    /// native wallet's `PredicateFunctions.AGE_CHECK` accepts. Either
+    /// bound alone is an open end.
+    Bounds {
+        /// E, the `ge` bound: the earliest birth date.
+        earliest: Option<Date>,
+        /// C, the `le` bound: the latest birth date.
+        cutoff: Option<Date>,
+    },
 }
 
 impl AgeCheck {
-    /// `range`.
+    /// E and C at the proof date `d` — both forms answer the same
+    /// `Bounds` the systems encode: the `range` form converts its ages
+    /// at `d`, the bound form names its dates directly.
     #[must_use]
-    pub fn range(&self) -> &AgeRange {
-        &self.range
+    pub fn bounds_at(&self, d: Date) -> Bounds {
+        match self {
+            Self::Range(range) => range.bounds(d),
+            // The bound form's dates ARE the bounds — not ages to
+            // convert at the proof date. The `Unencodable` class stays
+            // unreachable here: a parsed full date within `0000..=9999`
+            // is exactly what the systems encode, and a bound outside
+            // the system's window refuses at the pair.
+            Self::Bounds { earliest, cutoff } => Bounds {
+                earliest: earliest.map(Bound::Date),
+                cutoff: cutoff.map(Bound::Date),
+            },
+        }
     }
 }
 
@@ -341,7 +366,7 @@ impl NymAuthQuery {
     pub fn option_bounds(&self, option: &QueryOption, d: Date) -> Bounds {
         self.option_items(option)
             .find_map(|(_, item)| item.age_check())
-            .map_or(Bounds::WIDEST, |check| check.range.bounds(d))
+            .map_or(Bounds::WIDEST, |check| check.bounds_at(d))
     }
 
     /// The `pseudonym` item of `option`.
@@ -509,12 +534,80 @@ fn read_age_check(
     index: ItemIndex,
     params: &Map<String, Value>,
 ) -> Result<AgeCheck, CatalogueRule> {
-    only_params(index, params, &["range"])?;
-    let syntax = |fault| CatalogueRule::RangeSyntax { item: index, fault };
-    let range =
-        AgeRange::parse(text_param(params, "range").map_err(syntax)?).map_err(|e| match e {
+    // Two grammars, one item — the verifier chains speak both (the
+    // catalogue aligns with the deployed code, the rulebook's v0.5
+    // `range`-only direction notwithstanding): the rulebook's `range`
+    // form (`"18+"` — ages at the proof date) and the BOUND form
+    // `ge`/`le` (full dates `YYYY-MM-DD`, inclusive — the realeyes
+    // demo's `nym_auth_pseudonym_age` preset emits `le`, which the
+    // catalogue refused as `param_unknown` and the web wallet could
+    // not answer: issue #149; the native wallet's
+    // `PredicateFunctions.AGE_CHECK` accepts it). ONE form per item,
+    // never mixed; at least one bound in the bound form.
+    if let Some(range) = params.get("range") {
+        // The `range` form: the rulebook's grammar, unchanged. A bound
+        // parameter beside it is a parameter the form does not define.
+        if params.keys().any(|k| k != "range") {
+            return Err(CatalogueRule::ParamUnknown { item: index });
+        }
+        let syntax = |fault| CatalogueRule::RangeSyntax { item: index, fault };
+        let text = range
+            .as_str()
+            .ok_or_else(|| syntax(ParamFault::WrongType))?;
+        let range = AgeRange::parse(text).map_err(|e| match e {
             RangeError::Syntax => syntax(ParamFault::Value),
             RangeError::Inverted => CatalogueRule::RangeInverted { item: index },
         })?;
-    Ok(AgeCheck { range })
+        return Ok(AgeCheck::Range(range));
+    }
+    // The bound form: `ge` and/or `le` as full dates, inclusive.
+    if params.keys().any(|k| k != "ge" && k != "le") {
+        return Err(CatalogueRule::ParamUnknown { item: index });
+    }
+    let bound =
+        |value: Option<&Value>, name: &'static str| -> Result<Option<Date>, CatalogueRule> {
+            match value {
+                None => Ok(None),
+                Some(text) => {
+                    let text = text.as_str().ok_or_else(|| bound_syntax(index, name))?;
+                    // The circuits compare ten ASCII characters: only a
+                    // four-digit canonical `full-date` parses (the
+                    // native reader's rule; the round-trip check
+                    // refuses every other ISO spelling).
+                    let date = Date::parse(text).ok_or_else(|| bound_syntax(index, name))?;
+                    if date.to_string() != text {
+                        return Err(bound_syntax(index, name));
+                    }
+                    Ok(Some(date))
+                }
+            }
+        };
+    let earliest = bound(params.get("ge"), "ge")?;
+    let cutoff = bound(params.get("le"), "le")?;
+    if earliest.is_none() && cutoff.is_none() {
+        // No `range`, no bound: the item says nothing. The `range`
+        // form's absent arm (`err_range_bare_age` pins it); this is the
+        // bound form's.
+        return Err(CatalogueRule::RangeSyntax {
+            item: index,
+            fault: ParamFault::Absent,
+        });
+    }
+    if let (Some(e), Some(c)) = (earliest, cutoff) {
+        if e > c {
+            // `ge` after `le`: the inverted window — the `range` form's
+            // inversion rule in the bound grammar.
+            return Err(CatalogueRule::RangeInverted { item: index });
+        }
+    }
+    Ok(AgeCheck::Bounds { earliest, cutoff })
+}
+
+/// The bound form's syntax fault (a `ge`/`le` parameter that is not a
+/// full date).
+fn bound_syntax(index: ItemIndex, name: &'static str) -> CatalogueRule {
+    CatalogueRule::RangeSyntax {
+        item: index,
+        fault: ParamFault::Bound(name),
+    }
 }

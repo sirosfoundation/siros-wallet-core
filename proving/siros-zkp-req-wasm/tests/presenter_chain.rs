@@ -84,3 +84,80 @@ pub fn the_presenter_chain_the_js_surface_wraps() {
         "the verifier input is the 32-byte pseudonym input"
     );
 }
+
+/// The bound-form `age_check` through the same chain — the grammar the
+/// deployed verifier chains emit (the realeyes demo's
+/// `nym_auth_pseudonym_age` preset: `{"le": "2008-11-20"}`, the item the
+/// web wallet refused as `param_unknown` before the catalogue accepted
+/// the bound form: #149). The fixture credential (born 2000-01-01)
+/// holds the bound at any proof date.
+#[wasm_bindgen_test]
+pub fn the_bound_form_age_check_runs_the_same_chain() {
+    use serde_json::json;
+    let system = NymAuthSystem::LongfellowV1;
+    // The demo's own item, verbatim — `le` alone, an open earliest end.
+    let query = json!({
+        "id": "nym_attestation",
+        "format": "zkp_req",
+        "meta": {"source_format": "mso_mdoc",
+                 "doctype_value": "eu.europa.ec.eudi.nym_auth.1"},
+        "_req": [
+            {"fn_id": "pseudonym", "return": "nym",
+             "params": {"config": "known-offender-matching-ssc", "ver": 1, "prf": "sha-256"}},
+            {"fn_id": "age_check", "return": "age-1", "params": {"le": "2008-11-20"}}
+        ]
+    });
+    let metadata = json!({
+        "jwks": {"keys": []},
+        "vp_formats_supported": {"zkp_req": {
+            "proof_backend_values": ["longfellow-libzk-v1"],
+            "system_id_values": ["urn:circuits:longfellow:nym_auth:v1"]
+        }}
+    });
+
+    // The catalogue reads it: the pair forms over the bound window.
+    let credential_query = siros_dcql::CredentialQuery::parse(&query).unwrap();
+    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let nym = match NymAuthQuery::from_query(zkp_query).unwrap() {
+        Catalogued::NymAuth(nym) => nym,
+        _ => panic!("the demo query is a nym_auth query"),
+    };
+    let now = DateTime::from_unix(NOW).expect("the testing NOW is a valid date");
+    let formats = ZkpFormats::from_client_metadata(&metadata).unwrap();
+    let pair = nym
+        .options()
+        .map(|option| option.pair(&formats, system, now.date()))
+        .find_map(Result::ok)
+        .expect("a usable pair for the demo's bound window");
+
+    // The attestation the bound admits: the fixture credential (born
+    // 2000-01-01, inside [open, 2008-11-20]).
+    let data = issue(
+        &Issuer::root(0x11, "Test Document Signer"),
+        &Spec::default(),
+    );
+    let mdoc = siros_mdoc::Mdoc::parse(&data).unwrap();
+    let tested = TestedAttestation::of(&mdoc, now).unwrap();
+    let authorities = siros_trust::QueryAuthorities::of(&credential_query).unwrap();
+    let chain = siros_trust::IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
+    let store = siros_trust::TrustStore::parse("[]").unwrap();
+    let issuer = siros_trust::AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now)
+        .expect("the fixture issuer admits");
+    let usable = UsableAttestation::new(tested, issuer, &nym).unwrap();
+
+    // The answer builds against the bound window, the statement
+    // prepares, the job forms: the chain the JS host drives, end to
+    // end, over the verifier chains' own grammar.
+    let answer = Answer::new(pair, usable, &SecretSeed::new(Zeroizing::new(SEED)))
+        .expect("the bound window holds the fixture's birth date");
+    let session = session(&query, "nonce-1");
+    let prepared = Prepared::in_session(answer, &session).unwrap();
+    let to_sign = prepared.data_to_sign().as_bytes();
+    let signature: Es256Signature = device_signature(Spec::default().device, to_sign);
+    let job = prepared.job(&signature).unwrap();
+    assert_eq!(
+        job.statement().verifier_input.as_bytes().len(),
+        32,
+        "the verifier input is the 32-byte pseudonym input"
+    );
+}
