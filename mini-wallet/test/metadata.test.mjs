@@ -114,6 +114,37 @@ test("parseCredentialMetadata: the VCTM/MDDL display fields the SDK reads", () =
   assert.ok(withLogo);
   assert.equal(withLogo.logo?.uri, "data:image/svg+xml;base64,AAA");
   assert.equal(withLogo.svgTemplates?.[0]?.colorScheme, "dark");
+  // The documents' real spelling: rendering.svg_templates (snake) with the
+  // template's color_scheme and orientation nested under `properties` —
+  // the registry's live nym_auth shape, mirroring the Kotlin
+  // MddlSchemaFetcherTest's raw-JSON decode (svg_templates, color_scheme).
+  // The camel guess alone missed the array entirely: a document carrying a
+  // template parsed as svgTemplates: [] and the page fell to the flat
+  // card while the SDK sample apps rendered the artwork.
+  const withRealShape = parseCredentialMetadata({
+    format: "mso_mdoc",
+    doctype: "eu.europa.ec.eudi.nym_auth.1",
+    display: [
+      {
+        locale: "en",
+        name: "Nym authentication",
+        background_color: "#006400",
+        text_color: "#ffffff",
+        rendering: { svg_templates: [{ uri: "data:image/svg+xml;base64,AAA", properties: { orientation: "landscape" } }] },
+      },
+    ],
+  });
+  assert.ok(withRealShape);
+  assert.equal(withRealShape.backgroundColor, "#006400");
+  assert.equal(withRealShape.svgTemplates?.length, 1);
+  assert.equal(withRealShape.svgTemplates?.[0]?.uri, "data:image/svg+xml;base64,AAA");
+  assert.equal(withRealShape.svgTemplates?.[0]?.orientation, "landscape");
+  assert.equal(withRealShape.svgTemplates?.[0]?.colorScheme, undefined);
+  const withScheme = parseCredentialMetadata({
+    doctype: "x",
+    display: [{ name: "X", rendering: { svg_templates: [{ uri: "https://t/2", properties: { color_scheme: "light" } }] } }],
+  });
+  assert.equal(withScheme.svgTemplates?.[0]?.colorScheme, "light");
   // Not a metadata document: null, never a half-parsed answer.
   assert.equal(parseCredentialMetadata({ hello: "world" }), null);
   assert.equal(parseCredentialMetadata("nope"), null);
