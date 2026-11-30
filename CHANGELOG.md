@@ -3,6 +3,12 @@
 All notable changes to this workspace. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.6] — 2026-11-30
+
+### Fixed
+
+- **The metadata parse reads the documents' `svg_templates` spelling (#159, found live by the realeyes session)**: #154's parse guessed the camel shape (`svgTemplates`, `color_scheme` top-level on the template) and missed the array **entirely** — a document carrying an SVG template parsed as `svgTemplates: []`, and the web host fell back to the flat color card while the SDK sample apps rendered the published artwork. The documents' contract (the Kotlin `MddlTypes`' model, the `MddlSchemaFetcherTest` raw-JSON decode, the registry's live `nym_auth` document) is `rendering.svg_templates` (snake) with the template's `color_scheme` and `orientation` nested under `properties`. The parse now reads that shape first with the camel spellings kept as back-compat, and `SvgTemplateInfo` gains `orientation`. Verified against the live document: `properties.orientation: landscape` beside the flat pair.
+
 ## [0.7.5] — 2026-11-30
 
 ### Added
