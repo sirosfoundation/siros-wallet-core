@@ -20,6 +20,8 @@ export interface LogoInfo {
 export interface SvgTemplateInfo {
   uri?: string;
   colorScheme?: string;
+  /** The template's declared orientation, e.g. "landscape". */
+  orientation?: string;
 }
 
 /** The display metadata for one credential type, parsed from its VCTM/MDDL
@@ -255,7 +257,17 @@ export function parseCredentialMetadata(
   const display = displays[0] ?? {};
   const rendering = asRecord(asRecord(display.rendering)?.simple) ?? null;
   const logo = asRecord(display.logo) ?? asRecord(rendering?.logo);
-  const templates = asArray(asRecord(display.rendering)?.svgTemplates ?? asRecord(doc.rendering)?.svgTemplates);
+  // The documents' spelling is svg_templates (snake) — the reference shape
+  // (vc's pkg/mdoc/schema.go, the SDKs' MddlSchemaFetcher/VctmFetcher, the
+  // registry's live documents), with the template's own color_scheme and
+  // orientation nested under `properties`. The camelCase spellings stay
+  // accepted (the VCTM shape, older documents).
+  const displayRendering = asRecord(display.rendering);
+  const docRendering = asRecord(doc.rendering);
+  const templates = asArray(
+    displayRendering?.svg_templates ?? displayRendering?.svgTemplates
+      ?? docRendering?.svg_templates ?? docRendering?.svgTemplates,
+  );
   const typeIdentifier = asString(doc.vct) ?? asString(doc.doctype);
   if (!typeIdentifier && !display.name && !doc.credential_configurations_supported) {
     // Not a recognizable credential metadata document.
@@ -274,6 +286,13 @@ export function parseCredentialMetadata(
     svgTemplates: templates
       .map(asRecord)
       .filter(Boolean)
-      .map((t) => ({ uri: asString(t!.uri), colorScheme: asString(t!.color_scheme) })),
+      .map((t) => {
+        const properties = asRecord(t!.properties);
+        return {
+          uri: asString(t!.uri),
+          colorScheme: asString(properties?.color_scheme) ?? asString(properties?.colorScheme) ?? asString(t!.color_scheme),
+          orientation: asString(properties?.orientation),
+        };
+      }),
   };
 }
