@@ -3,6 +3,17 @@
 All notable changes to this workspace. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.5] — 2026-11-30
+
+### Added
+
+- **The credential display metadata module (#154)**: the Kotlin SDK's `CredentialMetadata`/`CredentialCard` logic, ported to the TS library so every web host renders the same card truth the Android app does — `parseCredentialMetadata` (the VCTM/MDDL document parse, `vct` and `doctype` both accepted), `cardLabels` (the two text slots decided together so neither repeats the other), `issuerLabel`/`credentialTypeBadge` (URL-shaped identifiers shortened to the last path segment, reverse-DNS/URN left whole), the **color contract** (`parseColor`/`luminance`/`contrastRatio`, a declared pairing below the 3:1 floor falls to the computed `contrastingTextColor` — no issuer metadata can produce an unreadable card), and `typeTintColor` (the FNV-1a-derived tint, stable per type, written out so it cannot drift across runtimes). Five test suites mirroring the SDK's rules.
+- **The TS11 registry client (#157)**: `Ts11TypeMetadataClient` — `docs/ts11-registry.md` (#156, the contract) implemented over the wallet's injected seams (fetch/clock/storage; never inside the wasm engine, R-G2). The three resolution strategies in order (the TS11 registry `<registryUrl>/type-metadata?vct=<type>`, the issuer type-metadata endpoint, the well-known VCT path), the `vct#integrity` pin **directing** resolution (SRI over the raw bytes, sha256/384/512, constant-time, URL-safe tolerated), and the two cache layers (in-memory 1800s positive-only; the optional persistent positive-AND-negative layer with fresh 24h / hard 7d windows and background revalidation). Eight tests; 48/48 green.
+
+### Docs
+
+- **The TS11 registry client contract (#156)**: `docs/ts11-registry.md` — the resolution rules pinned spec-first (the `zkp_req_core.md` pattern, one truth two readers), for the TS port to implement and the Kotlin SDK's `VctmFetcher`/`MddlSchemaFetcher` to be audited against. Records the SDK's locale-aware display selection (exact tag → language prefix → first) superseding the parse module's `display[0]` simplification at the resolution layer.
+
 ## [0.7.4] — 2026-11-29
 
 ### Fixed
