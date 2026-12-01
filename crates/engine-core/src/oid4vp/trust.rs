@@ -225,22 +225,7 @@ pub async fn evaluate_verifier_trust(
         // and verifies the request JWT against the resolved keys; the
         // matched key is what the PDP evaluates.
         ClientIdScheme::DecentralizedIdentifier => {
-            // The did:mls method (wmp-mls §9, wmp-openid4x §7.9 option
-            // 3 — the spec PR #49 line): a NAMING method —
-            // did:mls:<group_id>, the RFC 9420 GroupId base64url,
-            // untransformed. §9.3: no DID document, no resolution, no
-            // key material from the identifier — the verifier's
-            // authenticity is the request object's x5c signature
-            // (verified at the header, before any scheme processing)
-            // and the trust evaluation over the verified chain, the
-            // x.509 schemes' own shape. A wallet MUST NOT attempt
-            // resolution: the key material is the request's own, and
-            // the resolve port never runs for the method.
-            if auth_req.client_id.starts_with("did:mls:") {
-                best_effort_key_material(auth_req, client_metadata)
-            } else {
-                did_key_material(pdp, auth_req, client_metadata).await?
-            }
+            did_key_material(pdp, auth_req, client_metadata).await?
         }
         // The other schemes: the parser has verified the signatures;
         // the key material is the scheme's own.
@@ -356,6 +341,26 @@ async fn did_key_material(
             "a did-schemed request must be JWT-secured".to_owned(),
         ));
     };
+    // The self-resolving did:mls method (wmp-mls §9.1/§9.3 as amended by
+    // spec PR #60, wmp-openid4x §7.9 option 3 — the did:key model): the
+    // resolver CONSTRUCTS the DID document locally from the identifier —
+    // deterministic, identical for every resolver, fetched from nothing
+    // and no one; no port call, no network, no dependence on the
+    // KeyPackage publication path. The derived document is minimal:
+    // `{"@context": "https://www.w3.org/ns/did/v1", "id":
+    // "did:mls:<group_id>", "verificationMethod": [], "authentication":
+    // []}` — empty BY DESIGN. The honest difference from did:key: its
+    // identifiers carry key bytes (self-certifying); did:mls carries the
+    // group NAME (the RFC 9420 GroupId, opaque) — self-resolving in the
+    // no-fetch sense, not self-certifying. The empty verification set is
+    // what routes the request's signature check to the x5c chain the
+    // JAR header carried (verified before any scheme processing):
+    // no DID key ever vouches for the verifier, the JWT-against-document
+    // verification is vacuous — nothing to verify against — and the
+    // trust evaluation reads that chain.
+    if did.strip_prefix("did:mls:").is_some() {
+        return Ok(best_effort_key_material(auth_req, client_metadata));
+    }
     match pdp
         .resolve(ResolveRequest {
             uri: did,
