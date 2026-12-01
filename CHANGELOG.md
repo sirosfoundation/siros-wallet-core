@@ -3,6 +3,16 @@
 All notable changes to this workspace. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.7] — 2026-12-01
+
+### Fixed
+
+- **The match does not offer expired credentials (#162, issue #161 — the SDK's #451 parity, found on-device validating it)**: the mini-wallet's default match selected by format + vct only — never validity — so an expired credential that matched the filter was selected, the flow ran `credential_selection` + consent, and the wasm presenter's validity test refused at `prepare` → `SIGN_REFUSED` → the `access_denied` error JARM. The doomed-consent UX. Per format, fail-open at every seam it cannot judge:
+  - **mso_mdoc**: the wasm presenter's **new `credentialUsable` export** — the same credential half `prepare` tests (form, signature, validity), at the wasm's own clock, answering `{usable, code}` with the first failed test's own code (the #146 diagnostic lesson). The wasm not loaded (the #147 retry handles transients), the export absent (older builds), or the check thrown: the record stays; the `vp` step refuses honestly.
+  - **dc+sd-jwt**: the payload's unverified `exp` (a filter input, never a trust decision). No `exp`, or the payload does not decode: the record stays.
+
+  When the wallet holds an expired AND a fresh credential of the same type, the expired is skipped and the fresh one answers; an expired-only wallet answers empty — the engine's `no_matching_credential`, the honest refusal, never a doomed flow through consent. Four TS match tests + three wasm `credentialUsable` tests.
+
 ## [0.7.6] — 2026-11-30
 
 ### Fixed
