@@ -403,3 +403,126 @@ async fn the_x509_schemes_carry_the_chain_as_their_key_material() {
         "the chain, as the header carried it"
     );
 }
+
+/// The self-resolving did:mls method (wmp-mls §9.1/§9.3 as amended by
+/// spec PR #60, wmp-openid4x §7.9 option 3 — the did:key model): the
+/// resolver CONSTRUCTS the document locally from the identifier —
+/// deterministic, fetched from nothing and no one, so the resolve PORT
+/// never runs; the derived document's verification set is empty by
+/// design, which routes the request's signature check to the x5c chain
+/// the JAR header carried. No DID key ever vouches for the verifier;
+/// the trust evaluation reads the chain.
+#[tokio::test]
+async fn a_did_mls_request_resolves_locally_the_port_never_runs() {
+    // The acceptance round's own group id (the MLS group
+    // xPzzJwTm4g28zLkmC9ek-A, epoch 1, the erds-wb consignment) —
+    // the RFC 9420 GroupId base64url, untransformed, exactly as §9.1
+    // names it.
+    let pdp = RecordingPdp {
+        document: None,
+        resolve_error: None,
+        evaluations: Mutex::new(Vec::new()),
+        resolutions: Mutex::new(Vec::new()),
+    };
+    // The request is JWT-secured (the did scheme's own rule — an
+    // unsigned did:mls request is the negative test below); the
+    // local derivation never verifies the JWT against the derived
+    // document (the empty verification set makes that vacuous), so
+    // the signature story stays the x5c chain the header carried.
+    let (jwt, _) = sign_request_object(&json!({
+        "response_uri": "https://verifier.example/response",
+        "nonce": "nonce-1",
+    }));
+    let mut request = did_request("did:mls:xPzzJwTm4g28zLkmC9ek-A", Some(jwt));
+    request.x5c = Some(vec!["der-leaf".to_owned(), "der-intermediate".to_owned()]);
+
+    assert!(run(&pdp, &request).await.expect("the chain evaluates"));
+    assert!(
+        pdp.resolutions.lock().expect("lock").is_empty(),
+        "the derivation is local — the resolve port never runs for did:mls"
+    );
+    let evaluations = pdp.evaluations.lock().expect("lock");
+    let key_material: serde_json::Value =
+        serde_json::from_slice(&evaluations[0].key_material).expect("the chain");
+    assert_eq!(
+        key_material,
+        json!(["der-leaf", "der-intermediate"]),
+        "the chain the header carried — the empty verification set routes the signature to it"
+    );
+    assert_eq!(
+        evaluations[0].subject, "did:mls:xPzzJwTm4g28zLkmC9ek-A",
+        "the group id itself is the evaluated subject — a name, never a resolved key"
+    );
+}
+
+/// An UNSIGNED did:mls request refuses (the JWT-secured rule, the did
+/// scheme's own): the chain is the entire signature story, and an
+/// unsigned request carried none — fail closed, never best-effort.
+#[tokio::test]
+async fn an_unsigned_did_mls_request_refuses() {
+    let pdp = RecordingPdp {
+        document: None,
+        resolve_error: None,
+        evaluations: Mutex::new(Vec::new()),
+        resolutions: Mutex::new(Vec::new()),
+    };
+    // did_request(client_id, None) — no request_jwt: the JWT-secured
+    // rule fires before the local derivation, exactly as for the other
+    // did: methods.
+    let request = did_request("did:mls:xPzzJwTm4g28zLkmC9ek-A", None);
+    let mut verifier = VerifierInfo {
+        name: request.client_id.clone(),
+        client_id: request.client_id.clone(),
+        client_id_scheme: request.client_id_scheme.clone(),
+        domain: String::new(),
+        logo_uri: String::new(),
+        trusted: false,
+        framework: String::new(),
+        reason: String::new(),
+        trust_context: None,
+    };
+    let err = evaluate_verifier_trust(&pdp, &request, None, &mut verifier).await;
+    assert!(
+        err.is_err(),
+        "an unsigned did:mls request refuses — the chain carried no signature"
+    );
+    assert!(pdp.evaluations.lock().expect("lock").is_empty());
+}
+
+/// The other did: methods keep the resolution path (gap A2 unchanged):
+/// did:mls is the one no-resolution method the spec names.
+#[tokio::test]
+async fn a_non_mls_did_method_still_resolves() {
+    let document = did_document(&serde_json::json!({"kty": "EC", "crv": "P-256"}));
+    let pdp = RecordingPdp {
+        document: Some(document),
+        resolve_error: None,
+        evaluations: Mutex::new(Vec::new()),
+        resolutions: Mutex::new(Vec::new()),
+    };
+    let payload = json!({
+        "response_uri": "https://verifier.example/response",
+        "nonce": "nonce-1",
+    });
+    let (jwt, jwk) = sign_request_object(&payload);
+    let request = did_request("did:key:z6Mk_someMethod", Some(jwt));
+    let mut verifier = VerifierInfo {
+        name: request.client_id.clone(),
+        client_id: request.client_id.clone(),
+        client_id_scheme: request.client_id_scheme.clone(),
+        domain: String::new(),
+        logo_uri: String::new(),
+        trusted: false,
+        framework: String::new(),
+        reason: String::new(),
+        trust_context: None,
+    };
+    let _ = evaluate_verifier_trust(&pdp, &request, None, &mut verifier).await;
+    let _ = jwk;
+
+    assert_eq!(
+        pdp.resolutions.lock().expect("lock").len(),
+        1,
+        "a non-mls did: method still resolves (the did_key_material path, gap A2)"
+    );
+}
