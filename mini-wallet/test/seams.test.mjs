@@ -286,3 +286,174 @@ test("an https offer URI resolves through the page's fetch port into the flow's 
   assert.ok(starts[0].params.grants["urn:ietf:params:oauth:grant-type:pre-authorized_code"],
     "the pre-authorized grant rides the start params");
 });
+
+// ── The presenter-refusal channel (the refusal-cause channel) ───────────
+//
+// The presenter's vp refusals each carry their cause; the wallet surfaces
+// it as the presenter-refusal onEvent and the engine gets the allowlisted
+// code alone. The classes the page must tell apart: a seed-less record has
+// a remedy (reset-and-receive) the unverified request and the load blip do
+// not share.
+
+/** The presenter-seam harness: a wallet whose FakeEngine captures the
+ *  match and vp host ports, a storage the test seeds directly, an onEvent
+ *  collector. The wasm urls are nonexistent — every refusal under test
+ *  answers BEFORE the load (the honest-first order), except the load
+ *  failure itself. The engine constructs lazily, so the harness warms it
+ *  with a throwaway issuance flow before handing the ports over. */
+async function presenterHarness() {
+  const events = [];
+  const ports = {};
+  class FakeEngine {
+    constructor(config) {
+      ports.match = config.host.match;
+      ports.vp = config.host.vp;
+    }
+    async request(method, params) {
+      if (method === "wmp.session.create") return { wmp: { session_id: "ses-test" } };
+      if (method === "wmp.flow.start") {
+        // A bare started envelope — the throwaway flow resolves on the
+        // start's answer and leaves nothing pending.
+        return { flow_id: params.flow_id, flow_type: "oid4vci", wmp: {} };
+      }
+      throw new Error(`unexpected engine call: ${method}`);
+    }
+  }
+  const storage = new MemoryWalletStorage();
+  const wallet = new MiniWallet({
+    storage,
+    pdp: new AlwaysTrustedPlugin(),
+    engine: { init: async () => {}, WasmEngine: FakeEngine },
+    presenter: { wasmUrl: "./nonexistent.wasm", circuitsUrl: "./nonexistent.zst" },
+    onEvent: (e) => events.push(e),
+  });
+  // The warm-up: constructs the engine (the ports capture). The
+  // throwaway flow never completes — its completion rides the
+  // notification sink, which never fires here — so it stays pending,
+  // which is exactly the fire-and-forget shape the constructor's own
+  // preload uses.
+  wallet.receiveCredential({
+    credential_issuer: "https://issuer.example",
+    credential_configuration_ids: ["nym_auth"],
+    grants: {},
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  if (!ports.match || !ports.vp) throw new Error("the harness failed to capture the host ports");
+  return { wallet, storage, ports, events };
+}
+
+test("a seed-less record refuses the vp ask with its cause; the engine sees the code alone", async () => {
+  const { storage, ports, events } = await presenterHarness();
+  // The match ask captures the flow's context (the presenter's inputs).
+  await ports.match({
+    flow_id: "flow-1",
+    dcql_query: { credentials: [{ id: "q1", format: "zkp_req", meta: { source_format: "mso_mdoc" } }] },
+  });
+  // A stored record with credential bytes but NO presentation seed — the
+  // record class (an old record from before the seed metadata, or a
+  // plain delivery).
+  await storage.put("credential:deadbeef", JSON.stringify({
+    format: "mso_mdoc",
+    credential: "AAECAw",
+    credential_metadata: { auxiliary_data: [] },
+  }));
+  const answer = await ports.vp({
+    flow_id: "flow-1",
+    audience: "https://verifier.example",
+    nonce: "n",
+    response_uri: "https://verifier.example/response",
+    selections: [{ credential_query_id: "q1", credential_id: "credential:deadbeef", disclosed_claims: [] }],
+  });
+  assert.deepEqual(answer, { refusal: { code: "SIGN_REFUSED" } },
+    "the engine's answer is the allowlisted code alone — never the cause");
+  const refusals = events.filter((e) => e.type === "presenter-refusal");
+  assert.equal(refusals.length, 1, "exactly one presenter-refusal event");
+  assert.equal(refusals[0].cause, "record-seed-missing", "the cause names the record class");
+  assert.equal(refusals[0].flowId, "flow-1");
+  assert.equal(refusals[0].code, "SIGN_REFUSED");
+  assert.match(refusals[0].message, /seed/, "the message carries the remedy story");
+});
+
+test("an unverified request refuses with its own cause, distinct from the record class", async () => {
+  const { storage, ports, events } = await presenterHarness();
+  await ports.match({
+    flow_id: "flow-2",
+    dcql_query: { credentials: [{ id: "q1", format: "zkp_req", meta: { source_format: "mso_mdoc" } }] },
+  });
+  // A COMPLETE record this time — the seed is present (the ssc opening,
+  // 16 bytes as base64url), so the refusal cannot be the record's.
+  const seed = Buffer.alloc(16, 7).toString("base64url");
+  await storage.put("credential:deadbeef", JSON.stringify({
+    format: "mso_mdoc",
+    credential: "AAECAw",
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed }] },
+  }));
+  // The ask carries NO verified_request: the engine could not verify the
+  // request, and the proof refuses — a different class, a different
+  // remedy, than the seed-less record above.
+  const answer = await ports.vp({
+    flow_id: "flow-2",
+    audience: "https://verifier.example",
+    nonce: "n",
+    response_uri: "https://verifier.example/response",
+    selections: [{ credential_query_id: "q1", credential_id: "credential:deadbeef", disclosed_claims: [] }],
+  });
+  assert.deepEqual(answer, { refusal: { code: "SIGN_REFUSED" } });
+  const refusals = events.filter((e) => e.type === "presenter-refusal");
+  assert.equal(refusals.length, 1);
+  assert.equal(refusals[0].cause, "verifier-unverified");
+  assert.match(refusals[0].message, /verify/);
+});
+
+test("the ask without a match context and the selection naming an absent query each carry their cause", async () => {
+  const { ports, events } = await presenterHarness();
+  // No match ever ran for this flow: no context captured.
+  const noContext = await ports.vp({
+    flow_id: "flow-3",
+    selections: [{ credential_query_id: "q1", credential_id: "credential:x", disclosed_claims: [] }],
+  });
+  assert.deepEqual(noContext, { refusal: { code: "SIGN_REFUSED" } });
+  assert.equal(events.at(-1).cause, "match-context-missing");
+
+  // The context exists; the selection names a query id it does not hold.
+  await ports.match({
+    flow_id: "flow-4",
+    dcql_query: { credentials: [{ id: "q-real", format: "zkp_req", meta: { source_format: "mso_mdoc" } }] },
+  });
+  const noQuery = await ports.vp({
+    flow_id: "flow-4",
+    selections: [{ credential_query_id: "q-absent", credential_id: "credential:x", disclosed_claims: [] }],
+  });
+  assert.deepEqual(noQuery, { refusal: { code: "SIGN_REFUSED" } });
+  assert.equal(events.at(-1).cause, "query-not-found");
+});
+
+test("a load that fails even after the retry refuses as the load class — the page reload is the remedy", async () => {
+  const { storage, ports, events } = await presenterHarness();
+  await ports.match({
+    flow_id: "flow-5",
+    dcql_query: { credentials: [{ id: "q1", format: "zkp_req", meta: { source_format: "mso_mdoc" } }] },
+  });
+  const seed = Buffer.alloc(16, 7).toString("base64url");
+  await storage.put("credential:deadbeef", JSON.stringify({
+    format: "mso_mdoc",
+    credential: "AAECAw",
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed }] },
+  }));
+  // A VERIFIED request this time: only the load remains to fail — the
+  // wasm url is a path that does not exist, so both attempts refuse.
+  const answer = await ports.vp({
+    flow_id: "flow-5",
+    audience: "https://verifier.example",
+    nonce: "n",
+    response_uri: "https://verifier.example/response",
+    verifier_jwk_thumbprint: "",
+    verified_request: { client_id: "x509_san_dns:verifier.example" },
+    selections: [{ credential_query_id: "q1", credential_id: "credential:deadbeef", disclosed_claims: [] }],
+  });
+  assert.deepEqual(answer, { refusal: { code: "SIGN_REFUSED" } });
+  const refusals = events.filter((e) => e.type === "presenter-refusal");
+  assert.equal(refusals.length, 1);
+  assert.equal(refusals[0].cause, "presenter-load-failed");
+  assert.match(refusals[0].message, /load/);
+});

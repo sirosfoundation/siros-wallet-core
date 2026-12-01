@@ -65,6 +65,32 @@ export interface PresenterRefusal {
   code: string;
 }
 
+/** Why the presenter refused a `vp` ask — the refusal-cause channel. The
+ *  wallet surfaces each as a `presenter-refusal` onEvent, so the page can
+ *  tell the classes apart: a seed-less record has a remedy
+ *  (reset-and-receive) the load blip and the unverified request do not
+ *  share. */
+export type PresenterRefusalCause =
+  /** The proving assets did not load, even after the cache-busted retry
+   *  (#146) — the page reload is the remedy. */
+  | "presenter-load-failed"
+  /** The ask carries no selection, or no match context was captured for
+   *  the flow. */
+  | "match-context-missing"
+  /** The selection's query id is not in the captured query. */
+  | "query-not-found"
+  /** The selected record has no credential bytes or no presentation seed —
+   *  an old record from before the seed metadata, or a plain delivery;
+   *  reset-and-receive is the remedy. */
+  | "record-seed-missing"
+  /** The engine could not verify the request (no certificate-authenticated
+   *  client_id) — binding a proof to an unverified verifier would let a
+   *  hostile one name itself as the proof's subject. */
+  | "verifier-unverified"
+  /** The wasm presenter itself refused — its own code rides in the
+   *  event's message. */
+  | "engine-refusal";
+
 /** The engine's `vp` ask, the members this seam reads (snake_case, the
  *  ports' serde shape). */
 export interface VpAskParams {
@@ -508,22 +534,29 @@ export class ZkpPresenterPort {
     return { selections, handle: null };
   }
 
+  /** The sign refusal with its cause — the wallet surfaces the cause as
+   *  the `presenter-refusal` onEvent; the engine's answer below carries
+   *  the allowlisted code alone, never the presenter's internals. */
+  #refusal(cause: PresenterRefusalCause, message: string, code = "SIGN_REFUSED"): { refusal: { code: string; cause: PresenterRefusalCause; message: string } } {
+    return { refusal: { code, cause, message } };
+  }
+
   /** The `vp` ask's answer: the vp_token of the zkp presentation, or the
-   *  sign refusal when the chain cannot construct it. */
-  async vp(flowId: string, params: VpAskParams): Promise<{ vp_token: string } | { refusal: { code: string } }> {
-    let loaded = await this.ready();
-    if (!loaded) {
-      // One load attempt must not kill the flow (issue #146): a phone's
-      // network blip during the presenter's lazy load refused the
-      // presentation and poisoned the instance until reload. One more
-      // attempt — the retry imports a cache-busted url, so it can
-      // actually succeed — before the honest refusal.
-      loaded = await this.ready();
-    }
+   *  sign refusal when the chain cannot construct it — the refusal
+   *  carries its cause. The checks run honest-first: a seed-less record
+   *  names its own refusal without waiting on a wasm load that could not
+   *  fix it (the refusal answers the actual blocker, never a masking
+   *  one). */
+  async vp(flowId: string, params: VpAskParams): Promise<{ vp_token: string } | { refusal: { code: string; cause: PresenterRefusalCause; message: string } }> {
     const selection = params.selections?.[0];
     const context = this.#context.get(flowId);
-    if (!loaded || !selection || !context?.query) {
-      return { refusal: { code: "SIGN_REFUSED" } };
+    if (!selection || !context?.query) {
+      return this.#refusal(
+        "match-context-missing",
+        !selection
+          ? "the vp ask carries no selection"
+          : "no match context captured for this flow",
+      );
     }
     // The presenter's `query` input is ONE credential query (§6.1 — the
     // entry the selection answers), never the whole DCQL root: the root
@@ -535,7 +568,7 @@ export class ZkpPresenterPort {
       const entry = (whole?.credentials ?? []).find((q) => q.id === selection.credential_query_id);
       if (entry) selectedQuery = JSON.stringify(entry);
     } catch { /* the captured query unreadable: the refusal below */ }
-    if (!selectedQuery) return { refusal: { code: "SIGN_REFUSED" } };
+    if (!selectedQuery) return this.#refusal("query-not-found", "the selection's query id is not in the captured query");
 
     const record = await this.#rawCredential(selection.credential_id);
     const credential = typeof record?.credential === "string" ? record.credential : null;
@@ -544,7 +577,12 @@ export class ZkpPresenterPort {
       // The record's seed is the presentation's fuel: absent (an old
       // record stored before the Map fix, or a plain delivery), the
       // honest answer is the refusal.
-      return { refusal: { code: "SIGN_REFUSED" } };
+      return this.#refusal(
+        "record-seed-missing",
+        !credential
+          ? "the selected record is not in storage"
+          : "the record has no presentation seed — an old record from before the seed metadata, or a plain delivery; reset-and-receive is the remedy",
+      );
     }
 
     // The system: the request's own advertised circuits, else the option.
@@ -569,7 +607,7 @@ export class ZkpPresenterPort {
     const verifierId = params.verified_request?.client_id;
     if (!verifierId) {
       this.#context.delete(flowId);
-      return { refusal: { code: "SIGN_REFUSED" } };
+      return this.#refusal("verifier-unverified", "the engine did not verify the request (no certificate-authenticated client_id)");
     }
     const handover = await openId4VpHandover(
       verifierId,
@@ -577,6 +615,21 @@ export class ZkpPresenterPort {
       params.verifier_jwk_thumbprint,
       params.response_uri,
     );
+
+    // The load, LAST of the honest checks: every refusal above names a
+    // blocker the wasm cannot fix, so none of them waits on it. One load
+    // attempt must not kill the flow (issue #146): a phone's network blip
+    // during the presenter's lazy load refused the presentation and
+    // poisoned the instance until reload. One more attempt — the retry
+    // imports a cache-busted url, so it can actually succeed — before
+    // the honest refusal.
+    let loaded = await this.ready();
+    if (!loaded) {
+      loaded = await this.ready();
+    }
+    if (!loaded) {
+      return this.#refusal("presenter-load-failed", "the proving assets did not load, even after the cache-busted retry — the page reload is the remedy");
+    }
 
     try {
       const prepared = loaded.module.ZkpPresenter.prepare({
@@ -613,11 +666,15 @@ export class ZkpPresenterPort {
     } catch (thrown) {
       // The wasm's uniform refusal shape — the engine's ask gets the
       // allowlisted code, never the presenter's internals. The refusal's
-      // code is logged (the wasm's own {error_code, kind, code} shape)
-      // for the integrator's diagnostics.
+      // cause is the wasm itself (its own {error_code, kind, code}
+      // shape rides in the event's message) for the integrator's
+      // diagnostics.
       const refusal = thrown as Partial<PresenterRefusal>;
       this.#context.delete(flowId);
-      return { refusal: { code: typeof refusal.code === "string" ? refusal.code : "SIGN_REFUSED" } };
+      const code = typeof refusal.code === "string" ? refusal.code : "SIGN_REFUSED";
+      const detail =
+        [refusal.kind, refusal.error_code].filter((part): part is string => typeof part === "string").join("/") || code;
+      return this.#refusal("engine-refusal", `the wasm presenter refused (${detail})`, code);
     }
   }
 }

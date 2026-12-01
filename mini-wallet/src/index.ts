@@ -30,7 +30,7 @@ export {
 } from "./offer.js";
 export type { NormalizedOffer, OfferSource } from "./offer.js";
 export { ZkpPresenterPort, fromEngineJson, asRecord, openId4VpHandover, secretSeedOf } from "./presenter.js";
-export type { PresenterOptions, PresenterRefusal, VpAskParams, MatchAskParams } from "./presenter.js";
+export type { PresenterOptions, PresenterRefusal, PresenterRefusalCause, VpAskParams, MatchAskParams } from "./presenter.js";
 export type {
   MiniWalletEvent,
   MiniWalletFetch,
