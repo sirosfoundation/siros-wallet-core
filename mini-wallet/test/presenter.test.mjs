@@ -101,6 +101,29 @@ test("the seed extraction fails closed on every other shape", () => {
   assert.equal(secretSeedOf({ display: [{ locale: "en-US", name: "Nym Attestation" }] }), null);
 });
 
+// The cross-repo contract pin (issuer-core's issuance_e2e's opening
+// oracle ↔ this reader): the delivered ssc entry — the §4.1 vocabulary
+// exactly ({alg, opening, path, type}; the encoding member's return
+// broke every strict wallet, issuer-core issue #39), sha-256, the
+// [doctype, ssc] path, the 16-byte opening — reads through here with
+// the exact bytes. Drift on either side (a vocabulary member, the
+// length, the path) fails visibly. The Kotlin SDK's AuxiliaryDataV01
+// twin runs the same fixture.
+test("the issuer's delivered ssc entry — the §4.1 shape — reads the exact seed back", () => {
+  const bytes = Array.from({ length: 16 }, (_, i) => i);
+  const opening = b64u(Buffer.from(bytes));
+  const delivered = {
+    alg: "sha-256",
+    opening,
+    path: ["eu.europa.ec.eudi.nym_auth.1", "ssc"],
+    type: "hash_commitment",
+  };
+  const seed = secretSeedOf({ auxiliary_data: [delivered] });
+  assert.ok(seed, "the delivered entry reads");
+  assert.equal(seed.length, 16, "the HKDF opening length the issuer config pins");
+  assert.deepEqual(Array.from(seed), bytes, "the exact bytes back, never re-encoded");
+});
+
 // ── The default match: the accumulated wallet ────────────────────────────
 // Found live at the realeyes demo: with TWO credentials held, the old
 // exactly-one-stored refusal answered every match empty — the flow's
