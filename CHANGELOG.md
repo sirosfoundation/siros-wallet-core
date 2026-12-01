@@ -3,6 +3,12 @@
 All notable changes to this workspace. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.8] — 2026-12-01
+
+### Added
+
+- **The presenter-refusal event — the vp refusal's cause reaches the page (#164, finding 2's follow-up)**: the presenter's honest seed refusal surfaced to the page as a bare `SIGN_REFUSED` — indistinguishable from a load blip or an unverified request, though the record class alone has a remedy (reset-and-receive). The presenter's `vp` refusals each carry their cause now, as a typed `PresenterRefusalCause` (six classes: `presenter-load-failed`, `match-context-missing`, `query-not-found`, `record-seed-missing`, `verifier-unverified`, `engine-refusal` — the wasm's own code rides in the message). The wallet surfaces it as the **`presenter-refusal` onEvent** (`flowId`, `code`, `cause`, `message`); the engine still gets the allowlisted `{refusal: {code}}` alone, never the presenter's internals. The checks run honest-first — a seed-less record, an absent query, or an unverified request names its own refusal without waiting on a wasm load that could not fix it (#146's retry logic unchanged, just later). Four seam tests, each asserting the engine's stripped answer beside the paged cause.
+
 ## [0.7.7] — 2026-12-01
 
 ### Fixed
