@@ -54,6 +54,9 @@ const wallet = new MiniWallet({
   onEvent: (e) => {
     if (e.type === "credential-received") myPage.showDelivered();
     if (e.type === "flow-error") myPage.showError(e.message);
+    // The presenter refused a presentation, and said why: a seed-less
+    // record has a remedy (reset-and-receive) a load blip does not share.
+    if (e.type === "presenter-refusal") myPage.showRefusal(e.cause, e.message);
   },
 });
 

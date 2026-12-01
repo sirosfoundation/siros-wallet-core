@@ -710,10 +710,26 @@ export class MiniWallet {
   }
 
   /** The vp ask through the seam: the presenter's answer, in the
-   *  engine's VpResult shape ({vp_token} or {refusal:{code}}). */
-  async #hostVp(params: { flow_id: string }): Promise<unknown> {    const port = this.#presenter;
+   *  engine's VpResult shape ({vp_token} or {refusal:{code}}). The
+   *  presenter's refusal carries its cause — the `presenter-refusal`
+   *  onEvent surfaces it (the page can tell a seed-less record from a
+   *  load blip; the engine gets the allowlisted code alone, never the
+   *  presenter's internals). */
+  async #hostVp(params: { flow_id: string }): Promise<unknown> {
+    const port = this.#presenter;
     if (!port) throw new Error("the presenter seam is not configured");
-    return port.vp(params.flow_id, params as never);
+    const answer = await port.vp(params.flow_id, params as never);
+    if (!("vp_token" in answer)) {
+      this.#opts.onEvent?.({
+        type: "presenter-refusal",
+        flowId: params.flow_id,
+        code: answer.refusal.code,
+        cause: answer.refusal.cause,
+        message: answer.refusal.message,
+      });
+      return { refusal: { code: answer.refusal.code } };
+    }
+    return answer;
   }
 
   /** The device key's ES256 over raw bytes — the zkp presenter's

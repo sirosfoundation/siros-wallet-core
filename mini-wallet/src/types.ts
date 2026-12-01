@@ -43,6 +43,7 @@ export interface MiniWalletUi {
 
 import type { TrustPlugin } from "./trust.js";
 import type { AdoptAsk } from "./adopt.js";
+import type { PresenterRefusalCause } from "./presenter.js";
 
 /** The modal the `adopt` flow renders THROUGH — the page's own
  *  implementation. The library ships no renderer: every UX string,
@@ -95,6 +96,11 @@ export type MiniWalletEvent =
   | { type: "credential-received"; flowId: string; configurationId?: string }
   | { type: "presented"; flowId: string }
   | { type: "adopted"; account: string; backend: string }
+  /** The presenter refused a `vp` ask, and said why — the refusal-cause
+   *  channel. The engine still gets its allowlisted `code` alone; the
+   *  page gets the class (a seed-less record has a remedy the load blip
+   *  does not share). */
+  | { type: "presenter-refusal"; flowId: string; code: string; cause: PresenterRefusalCause; message: string }
   | { type: "flow-error"; flowId: string; code?: number; message: string };
 
 /** What the wallet hands back when the page lists its credentials. */
