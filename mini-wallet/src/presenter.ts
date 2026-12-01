@@ -83,6 +83,11 @@ export type PresenterRefusalCause =
    *  an old record from before the seed metadata, or a plain delivery;
    *  reset-and-receive is the remedy. */
   | "record-seed-missing"
+  /** The record's seed does not commit to its own ssc (#167) — a stale
+   *  seed reaching the proving path (an engine state from a replaced
+   *  record) would build an INVALID proof and the verifier answers
+   *  'invalid response'; the honest answer is the refusal. */
+  | "record-seed-mismatch"
   /** The engine could not verify the request (no certificate-authenticated
    *  client_id) — binding a proof to an unverified verifier would let a
    *  hostile one name itself as the proof's subject. */
@@ -384,6 +389,101 @@ function firstAccepted(
   return null;
 }
 
+// ── The credential document's own elements (#167) ─────────────────────────
+//
+// The mdoc namespaces and their per-element serialization: each element
+// rides tag(24) wrapped encoded-CBOR (a byte string that is itself a
+// CBOR map) — a walker that skips byte strings misses every element. The
+// parse is bounded and defensive: any foreign shape answers null and the
+// CALLER decides what that means — the seam judges only what it can read.
+// Written as the base of the extractClaims port (the onboarding-wallet
+// plan's Phase 1), so the walk is generic even though today's only
+// question is the ssc.
+
+/** One parsed CBOR item: maps as pair lists, byte strings as boxes. */
+type CborItem = { value: unknown; at: number };
+
+const parseCbor = (buf: Uint8Array, pos: number, depth: number): CborItem => {
+  if (pos >= buf.length || depth > 12) return { value: undefined, at: pos };
+  const b = buf[pos] ?? 0; pos += 1;
+  const major = b >> 5;
+  const len = b & 0x1f;
+  if (len === 31) return { value: undefined, at: pos }; // indefinite: not in an mdoc
+  let val: number;
+  if (len < 24) val = len;
+  else if (len === 24) { val = 0; for (let i = 0; i < 1; i += 1) val = val * 256 + (buf[pos + i] ?? 0); pos += 1; }
+  else if (len === 25) { val = 0; for (let i = 0; i < 2; i += 1) val = val * 256 + (buf[pos + i] ?? 0); pos += 2; }
+  else if (len === 26) { val = 0; for (let i = 0; i < 4; i += 1) val = val * 256 + (buf[pos + i] ?? 0); pos += 4; }
+  else { val = 0; for (let i = 0; i < 8; i += 1) val = val * 256 + (buf[pos + i] ?? 0); pos += 8; }
+  if (major === 0 || major === 1) return { value: val, at: pos };
+  if (major === 2) return { value: { __bytes: buf.subarray(pos, pos + val) }, at: pos + val };
+  if (major === 3) return { value: new TextDecoder().decode(buf.subarray(pos, pos + val)), at: pos + val };
+  if (major === 4) {
+    const out: unknown[] = [];
+    for (let i = 0; i < val; i += 1) { const r = parseCbor(buf, pos, depth + 1); out.push(r.value); pos = r.at; }
+    return { value: out, at: pos };
+  }
+  if (major === 5) {
+    const out: Array<[unknown, unknown]> = [];
+    for (let i = 0; i < val; i += 1) {
+      const k = parseCbor(buf, pos, depth + 1);
+      const v = parseCbor(buf, k.at, depth + 1);
+      out.push([k.value, v.value]);
+      pos = v.at;
+    }
+    return { value: { __map: out }, at: pos };
+  }
+  if (major === 6) {
+    const inner = parseCbor(buf, pos, depth + 1);
+    // Tag 24 — encoded CBOR: the mdoc's per-element serialization. The
+    // byte string that follows is itself a CBOR item; parse it, don't box.
+    const boxed = inner.value as { __bytes?: Uint8Array } | undefined;
+    if (val === 24 && boxed && boxed.__bytes instanceof Uint8Array) {
+      const decoded = parseCbor(boxed.__bytes, 0, depth + 1);
+      return { value: decoded.value, at: inner.at };
+    }
+    return inner;
+  }
+  return { value: undefined, at: pos };
+};
+
+/** A map's value by key, null when either side is not the expected shape. */
+const cborMapGet = (node: unknown, key: string): unknown => {
+  const pairs = (node as { __map?: Array<[unknown, unknown]> } | undefined)?.__map;
+  if (!Array.isArray(pairs)) return null;
+  const hit = pairs.find(([k]) => k === key);
+  return hit ? hit[1] : null;
+};
+
+/**
+ * The credential document's own ssc — the 32-byte commitment carried as
+ * an element in its namespace (SHA256(secret_seed) == ssc is the very
+ * relation the receipt-time check validates). Null when the document
+ * does not decode or carries no ssc: the caller decides what that means.
+ */
+export function sscOf(credential: string): Uint8Array | null {
+  try {
+    const b64 = credential.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (credential.length % 4)) % 4);
+    const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const nameSpaces = cborMapGet(parseCbor(data, 0, 0).value, "nameSpaces");
+    const pairs = (nameSpaces as { __map?: Array<[unknown, unknown]> } | null)?.__map ?? null;
+    if (!pairs) return null;
+    for (const [, elements] of pairs) {
+      if (!Array.isArray(elements)) continue;
+      for (const element of elements) {
+        const id = cborMapGet(element, "elementIdentifier");
+        const value = cborMapGet(element, "elementValue") as { __bytes?: Uint8Array } | null;
+        if (id === "ssc" && value && value.__bytes instanceof Uint8Array && value.__bytes.length === 32) {
+          return value.__bytes;
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The credential's `secret_seed` from its stored metadata: the auxiliary
  * data v0.1 delivery whose path ends in `ssc` — the opening the issuer
@@ -583,6 +683,25 @@ export class ZkpPresenterPort {
           ? "the selected record is not in storage"
           : "the record has no presentation seed — an old record from before the seed metadata, or a plain delivery; reset-and-receive is the remedy",
       );
+    }
+    // #167: the seed must commit to THIS record's ssc — the receipt-time
+    // check (SHA256(opening) == ssc) re-run at present time. A seed that
+    // reaches the proving path from anywhere else — a stale one held in
+    // engine state from a record the replace semantics have since
+    // retired — builds an INVALID proof and the verifier answers
+    // 'invalid response'. The check judges only what it can read: a
+    // document whose ssc does not parse fails OPEN (exactly as the
+    // usable filter does) and the proving step validates the document
+    // itself; a READABLE ssc the seed does not commit to refuses.
+    const ssc = sscOf(credential);
+    if (ssc != null) {
+      const digest = await sha256(seed);
+      if (!digest.every((byte, i) => byte === ssc[i])) {
+        return this.#refusal(
+          "record-seed-mismatch",
+          "the record's seed does not commit to its own ssc — a stale seed from an earlier record; reset-and-receive is the remedy",
+        );
+      }
     }
 
     // The system: the request's own advertised circuits, else the option.
