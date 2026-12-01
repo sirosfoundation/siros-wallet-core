@@ -225,7 +225,22 @@ pub async fn evaluate_verifier_trust(
         // and verifies the request JWT against the resolved keys; the
         // matched key is what the PDP evaluates.
         ClientIdScheme::DecentralizedIdentifier => {
-            did_key_material(pdp, auth_req, client_metadata).await?
+            // The did:mls method (wmp-mls §9, wmp-openid4x §7.9 option
+            // 3 — the spec PR #49 line): a NAMING method —
+            // did:mls:<group_id>, the RFC 9420 GroupId base64url,
+            // untransformed. §9.3: no DID document, no resolution, no
+            // key material from the identifier — the verifier's
+            // authenticity is the request object's x5c signature
+            // (verified at the header, before any scheme processing)
+            // and the trust evaluation over the verified chain, the
+            // x.509 schemes' own shape. A wallet MUST NOT attempt
+            // resolution: the key material is the request's own, and
+            // the resolve port never runs for the method.
+            if auth_req.client_id.starts_with("did:mls:") {
+                best_effort_key_material(auth_req, client_metadata)
+            } else {
+                did_key_material(pdp, auth_req, client_metadata).await?
+            }
         }
         // The other schemes: the parser has verified the signatures;
         // the key material is the scheme's own.

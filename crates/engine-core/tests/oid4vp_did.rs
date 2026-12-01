@@ -403,3 +403,81 @@ async fn the_x509_schemes_carry_the_chain_as_their_key_material() {
         "the chain, as the header carried it"
     );
 }
+
+/// The did:mls method (wmp-mls §9, wmp-openid4x §7.9 option 3 — the spec
+/// PR #49 line): a NAMING method. §9.3 — the wallet MUST NOT attempt
+/// resolution; the verifier's authenticity is the request's own x5c
+/// signature (verified at the header) and the trust evaluation over the
+/// chain, the x.509 schemes' shape. The resolve port never runs for the
+/// method; the key material is the chain the header carried.
+#[tokio::test]
+async fn a_did_mls_request_never_resolves_the_identifier() {
+    // The acceptance round's own group id (the MLS group
+    // xPzzJwTm4g28zLkmC9ek-A, epoch 1, the erds-wb consignment) —
+    // the RFC 9420 GroupId base64url, untransformed, exactly as §9.1
+    // names it.
+    let pdp = RecordingPdp {
+        document: None,
+        resolve_error: None,
+        evaluations: Mutex::new(Vec::new()),
+        resolutions: Mutex::new(Vec::new()),
+    };
+    let mut request = did_request("did:mls:xPzzJwTm4g28zLkmC9ek-A", None);
+    request.x5c = Some(vec!["der-leaf".to_owned(), "der-intermediate".to_owned()]);
+
+    assert!(run(&pdp, &request).await.expect("the chain evaluates"));
+    assert!(
+        pdp.resolutions.lock().expect("lock").is_empty(),
+        "§9.3: the resolve port never runs for the did:mls method"
+    );
+    let evaluations = pdp.evaluations.lock().expect("lock");
+    let key_material: serde_json::Value =
+        serde_json::from_slice(&evaluations[0].key_material).expect("the chain");
+    assert_eq!(
+        key_material,
+        json!(["der-leaf", "der-intermediate"]),
+        "the chain the header carried, the x.509 schemes' own shape"
+    );
+    assert_eq!(
+        evaluations[0].subject, "did:mls:xPzzJwTm4g28zLkmC9ek-A",
+        "the group id itself is the evaluated subject — a name, never a resolved key"
+    );
+}
+
+/// The other did: methods keep the resolution path (gap A2 unchanged):
+/// did:mls is the one no-resolution method the spec names.
+#[tokio::test]
+async fn a_non_mls_did_method_still_resolves() {
+    let document = did_document(&serde_json::json!({"kty": "EC", "crv": "P-256"}));
+    let pdp = RecordingPdp {
+        document: Some(document),
+        resolve_error: None,
+        evaluations: Mutex::new(Vec::new()),
+        resolutions: Mutex::new(Vec::new()),
+    };
+    let payload = json!({
+        "response_uri": "https://verifier.example/response",
+        "nonce": "nonce-1",
+    });
+    let (jwt, jwk) = sign_request_object(&payload);
+    let request = did_request("did:key:z6Mk_someMethod", Some(jwt));
+    let mut verifier = VerifierInfo {
+        name: request.client_id.clone(),
+        client_id: request.client_id.clone(),
+        client_id_scheme: request.client_id_scheme.clone(),
+        domain: String::new(),
+        logo_uri: String::new(),
+        trusted: false,
+        framework: String::new(),
+        reason: String::new(),
+        trust_context: None,
+    };
+    let _ = evaluate_verifier_trust(&pdp, &request, None, &mut verifier).await;
+    let _ = jwk;
+
+    assert_eq!(
+        pdp.resolutions.lock().expect("lock").len(),
+        1,
+        "a non-mls did: method still resolves (the did_key_material path, gap A2)"
+    );
+}
