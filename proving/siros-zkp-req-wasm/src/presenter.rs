@@ -272,3 +272,59 @@ impl ZkpPresenter {
 fn now_unix() -> Option<DateTime> {
     DateTime::from_unix((js_sys::Date::now() / 1000.0) as i64)
 }
+
+/// Whether a credential can present at the current time (#161): the
+/// match's filter, so an expired credential never reaches the consent
+/// (the SDK's #451 parity). The same credential half `prepare` runs —
+/// the form, the issuer signature, the validity — without a query or a
+/// seed. Answers `{usable: true}` or `{usable: false, code}` with the
+/// refusal's stable code (`credential`, the failed test's class); an
+/// mdoc this crate cannot parse answers `code: "credential_form"` —
+/// fail-closed for the mdoc path (the presenter could never prove it),
+/// while the SEAM offers what it cannot judge (its rule, not this one).
+#[wasm_bindgen(js_name = credentialUsable)]
+pub fn credential_usable(credential_b64: &str) -> JsValue {
+    let answer = |usable: bool, code: &str| -> JsValue {
+        serde_wasm_bindgen::to_value(&UsableAnswer {
+            usable,
+            code: code.to_owned(),
+        })
+        .unwrap_or(JsValue::NULL)
+    };
+    let Some(now) = now_unix() else {
+        return answer(false, "clock_invalid");
+    };
+    let mdoc = match siros_mdoc::Mdoc::parse(credential_b64) {
+        Ok(mdoc) => mdoc,
+        Err(_) => return answer(false, "credential_form"),
+    };
+    match TestedAttestation::of(&mdoc, now) {
+        // The further half — the issuer admission — needs the query's
+        // authorities; the match has none, and `prepare` runs it when
+        // a real query arrives. The form, the signature and the
+        // validity are the match's question: can THIS credential ever
+        // present?
+        Ok(_) => answer(true, ""),
+        Err(siros_zkp_catalogues::attestation::Unusable::Fails(ref failures)) => {
+            // The FIRST failed test's own code (validity, the signature) —
+            // the diagnostic the host can show, not the collapsed class.
+            answer(
+                false,
+                failures
+                    .codes()
+                    .first()
+                    .map(|c| c.code())
+                    .unwrap_or("credential"),
+            )
+        }
+        Err(ref unusable) => answer(false, unusable.code()),
+    }
+}
+
+/// `credentialUsable`'s answer, serialized to the host.
+#[derive(serde::Serialize)]
+struct UsableAnswer {
+    usable: bool,
+    #[serde(rename = "code")]
+    code: String,
+}

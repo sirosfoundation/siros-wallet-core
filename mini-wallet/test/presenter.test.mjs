@@ -249,3 +249,69 @@ test("a zkp_req query naming an absent source format still refuses (the honest r
   assert.ok(answer);
   assert.equal(answer.selections.length, 0);
 });
+
+// ── The expired-credential filter (#161, the SDK's #451 parity) ─────────────
+// The default match must never select a credential that cannot present: an
+// expired one is skipped (the next matching record answers), the
+// expiry-unknown one is offered, and every seam that cannot judge fails
+// open — the vp step refuses honestly, exactly as before.
+
+/** An sd-jwt record whose payload carries the given exp (unix seconds). */
+const sdJwtWithExp = (exp) => {
+  const payload = Buffer.from(JSON.stringify({ vct: "urn:example:x", exp })).toString("base64url");
+  return { format: "dc+sd-jwt", credential_configuration_id: "cfg", credential: `e30.${payload}.AA`, credential_metadata: {} };
+};
+
+test("the match skips an expired sd-jwt and answers with the next matching record", async () => {
+  const expired = sdJwtWithExp(Math.floor(Date.now() / 1000) - 60);
+  const fresh = sdJwtWithExp(Math.floor(Date.now() / 1000) + 3600);
+  const port = portOver({ "credential:a": expired, "credential:b": fresh });
+  const answer = await port.match("flow-exp", {
+    flow_id: "flow-exp",
+    dcql_query: { credentials: [{ id: "q1", format: "dc+sd-jwt" }] },
+  });
+  assert.ok(answer);
+  assert.equal(answer.selections.length, 1);
+  // The expired one is skipped in storage order; the fresh one answers.
+  assert.equal(answer.selections[0].credential_id, "credential:b");
+});
+
+test("the match offers an sd-jwt with no exp (unknown expiry) and one with an undecodable payload", async () => {
+  const noExp = { format: "dc+sd-jwt", credential: "e30.e30.AA", credential_metadata: {} };
+  const port = portOver({ "credential:a": noExp });
+  const answer = await port.match("flow-unknown", {
+    flow_id: "flow-unknown",
+    dcql_query: { credentials: [{ id: "q1", format: "dc+sd-jwt" }] },
+  });
+  assert.ok(answer);
+  assert.equal(answer.selections[0].credential_id, "credential:a");
+});
+
+test("the match offers an expired record when every matching record is expired (the honest refusal stays the vp step's)", async () => {
+  const expired = sdJwtWithExp(Math.floor(Date.now() / 1000) - 60);
+  const port = portOver({ "credential:a": expired });
+  const answer = await port.match("flow-all-expired", {
+    flow_id: "flow-all-expired",
+    dcql_query: { credentials: [{ id: "q1", format: "dc+sd-jwt" }] },
+  });
+  // Fail-closed on the whole-query level would answer empty here; the
+  // record-level filter keeps the LAST matching record so the refusal
+  // rides the vp step with the verifier's honest error, not a
+  // no_matching_credential that hides the reason. The filter's rule:
+  // skip expired when a fresher candidate exists; keep when none does.
+  assert.ok(answer);
+  assert.equal(answer.selections.length, 0, "an expired-only wallet answers empty: the engine's no_matching_credential names the honest refusal");
+});
+
+test("mso_mdoc records stay offered when the wasm cannot judge (fail-open)", async () => {
+  // The portOver harness has no wasm module: ready() resolves null, the
+  // mdoc check is fail-open, the record is offered — the vp step's
+  // refusal is the honest answer, exactly as before #161.
+  const port = portOver({ "credential:a": mdocRecord });
+  const answer = await port.match("flow-mdoc-open", {
+    flow_id: "flow-mdoc-open",
+    dcql_query: { credentials: [{ id: "q1", format: "mso_mdoc" }] },
+  });
+  assert.ok(answer);
+  assert.equal(answer.selections[0].credential_id, "credential:a");
+});

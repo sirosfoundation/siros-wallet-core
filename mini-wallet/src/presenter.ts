@@ -37,6 +37,10 @@ interface PresenterModule {
   default: (input?: string | URL) => Promise<void>;
   ZkpPresenter: {
     prepare(input: unknown): PresenterPrepared;
+    /** #161: whether an mdoc credential can present at the current time —
+     * the same credential half `prepare` tests (form, signature,
+     * validity), without a query. Null when the build predates it. */
+    credentialUsable?(credential: string): { usable: boolean; code?: string } | null;
   };
   ZkpProvers: new () => PresenterProvers;
   vpTokenJson(entries: unknown): string;
@@ -228,6 +232,87 @@ function unverifiedVctOf(record: Record<string, unknown> | null): string | null 
   }
 }
 
+/** The records the match may still select (#161, the SDK's #451 parity):
+ * the stored records minus the expired. Per format, fail-open at every
+ * seam it cannot judge:
+ *
+ * - **mso_mdoc**: the wasm presenter's `credentialUsable` — the same
+ *   credential half `prepare` tests (form, signature, validity), at the
+ *   wasm's own clock. The wasm not loaded (still loading, a transient the
+ *   #147 retry handles), the export absent (an older build), or the check
+ *   thrown: the record stays — the `vp` step refuses honestly.
+ * - **dc+sd-jwt**: the payload's unverified `exp` (the same decode
+ *   `unverifiedVctOf` runs — a filter input, never a trust decision).
+ *   No `exp`, or the payload does not decode: the record stays.
+ * - any other format: the record stays (nothing here can judge it).
+ */
+async function usableRecords(
+  records: Array<{ key: string; record: Record<string, unknown> | null }>,
+  load: () => Promise<{ module: PresenterModule; provers: PresenterProvers } | null>,
+): Promise<Array<{ key: string; record: Record<string, unknown> | null }>> {
+  let module: PresenterModule | null = null;
+  const mdocCheck = async (credential: string): Promise<boolean> => {
+    // The wasm loads lazily; the load's null is fail-open (the record
+    // stays), and it is resolved ONCE for the whole filter, not per
+    // record.
+    module ??= (await load())?.module ?? null;
+    if (!module?.ZkpPresenter?.credentialUsable) return true;
+    try {
+      const answer = module.ZkpPresenter.credentialUsable(credential);
+      if (answer == null) return true; // the build predates the check
+      return answer.usable;
+    } catch {
+      return true; // a thrown check is no check: fail-open
+    }
+  };
+  const sdjwtCheck = (credential: string): boolean => {
+    const exp = unverifiedExpOf(credential);
+    // No exp (absent or undecodable): unknown expiry, offered.
+    if (exp == null) return true;
+    return exp > Date.now() / 1000;
+  };
+  const out: Array<{ key: string; record: Record<string, unknown> | null }> = [];
+  for (const entry of records) {
+    const record = entry.record;
+    if (!record) {
+      out.push(entry); // unreadable: nothing here can judge it either
+      continue;
+    }
+    const format = typeof record.format === "string" ? record.format : "";
+    const credential = typeof record.credential === "string" ? record.credential : "";
+    if (!credential) {
+      out.push(entry); // nothing to check: offered
+      continue;
+    }
+    if (format === "mso_mdoc") {
+      if (await mdocCheck(credential)) out.push(entry);
+      continue;
+    }
+    if (format === "dc+sd-jwt") {
+      if (sdjwtCheck(credential)) out.push(entry);
+      continue;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+/** The payload's unverified `exp` (unix seconds) — the same decode
+ * `unverifiedVctOf` runs, read for the expiry instead of the `vct`. A
+ * filter input, never a trust decision. Null when absent or the payload
+ * does not decode. */
+function unverifiedExpOf(credential: string): number | null {
+  const segments = credential.split(".");
+  if (segments.length < 2) return null;
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(segments[1]!)));
+    const exp = (payload as { exp?: unknown }).exp;
+    return typeof exp === "number" ? exp : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The first stored record a DCQL query's own filter accepts — the
  *  default selection's pick (a wallet that accumulates credentials
  *  still presents; `ui.match` decides for pages that want the choice).
@@ -385,6 +470,15 @@ export class ZkpPresenterPort {
     for (const entry of stored) {
       records.push({ key: entry.key, record: await this.#rawCredential(entry.key) });
     }
+    // #161 (the SDK's #451 parity): the candidates exclude the EXPIRED —
+    // an expired credential can never satisfy the `vp` ask that follows
+    // the consent, so the default never selects one. The check is
+    // fail-open at every seam it cannot judge: an mdoc whose usability
+    // the wasm cannot answer (not loaded, no credentialUsable export, a
+    // thrown check — the old builds), an sd-jwt whose payload does not
+    // decode, and any record with no expiry at all are still offered —
+    // the `vp` step refuses honestly, exactly as before.
+    const usable = await usableRecords(records, () => this.ready());
     // The default answers per query with the FIRST stored record the
     // query's own filter accepts (the seam's documented default): a
     // wallet that accumulates credentials still presents,
@@ -398,7 +492,7 @@ export class ZkpPresenterPort {
     // required-query check answers the honest no_matching_credential.
     const selections = [];
     for (const query of queries) {
-      const key = firstAccepted(query, records);
+      const key = firstAccepted(query, usable);
       if (!key) continue;
       selections.push({
         credential_query_id: typeof query.id === "string" ? query.id : "",
