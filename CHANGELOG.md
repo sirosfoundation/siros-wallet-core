@@ -3,6 +3,13 @@
 All notable changes to this workspace. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.0] — 2026-12-02
+
+### Added
+
+- **The `did:mls` method — the group as the audience identifier (#169, spec PR #60's self-resolving model)**: the wallet half of the CS-15 §13 acceptance model. A request whose `client_id` is `did:mls:<group_id>` (the RFC 9420 GroupId, base64url, untransformed) resolves **locally, in the did:key model**: the resolver constructs the DID document from the identifier — deterministic, identical for every resolver, fetched from nothing and no one; no port call, no network, no dependence on the KeyPackage publication path. The derived document is minimal and **empty by design** (id, empty `verificationMethod`, empty `authentication`) — the honest difference from did:key: its identifiers carry key bytes (self-certifying), `did:mls` carries the group *name* (self-resolving in the no-fetch sense, not self-certifying). The empty verification set routes the request's signature check to the **x5c chain** the JAR header carried (verified before any scheme processing): no DID key ever vouches for the verifier; the trust evaluation reads the chain. The KB's `aud` binds to the client_id per OpenID4VP 1.0 (`aud = did:mls:<group_id>` — the presentation is *for the group*, wmp-mls §9.2); the session correlation rides the `nonce` (§9.4, the proven pass-through). The did scheme's JWT-secured rule fires first: an unsigned `did:mls` request refuses — the chain is the entire signature story. Three tests: the acceptance round's own group id resolves locally (the resolve port never runs; the chain is the key material; the group id itself the evaluated subject), an unsigned request refuses, and a non-mls `did:` method still resolves (gap A2 unchanged). The verifier half needs no change (`caller_client_id`, verifier-core v0.3.0).
+- **The ssc fixture contract pin (#166)**: the issuer's delivered §4.1 entry — the vocabulary exactly, sha-256, the `[doctype, ssc]` path, the 16-byte opening — reads through `secretSeedOf` with the exact bytes back; the Kotlin SDK's `AuxiliaryDataV01` twin runs the same fixture (SDK #457), so drift on either side of the wire fails visibly in both readers.
+
 ## [0.7.8] — 2026-12-01
 
 ### Added
