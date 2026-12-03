@@ -9,11 +9,12 @@ use engine_adapter_headless::{Holder, HolderConfig};
 /// (no PDP, no relay): the routes under test need none of them.
 pub async fn serve_admin_api() -> String {
     let dir = tempfile::tempdir().expect("a temp dir");
-    let (store_path, wscd_path) = {
+    let (store_path, wscd_path, seal_path) = {
         let base = dir.keep();
         (
             base.join("store.json").to_string_lossy().into_owned(),
             base.join("wscd-keys.json").to_string_lossy().into_owned(),
+            base.join("store.seal").to_string_lossy().into_owned(),
         )
     };
     let config = HolderConfig {
@@ -28,6 +29,7 @@ pub async fn serve_admin_api() -> String {
         participant_id: "ebcore:iso6523:0007:5595421925".to_owned(),
         engine_pdp_url: String::new(),
         engine_pdp_token: String::new(),
+        seal_path,
     };
     let holder = Holder::assemble(config)
         .await
