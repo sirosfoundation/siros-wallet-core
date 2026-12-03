@@ -12,7 +12,13 @@ engine-adapter-server = { path = "../engine-adapter-server" }
 wmp-core = { path = "../wmp-core" }
 siros-sdjwt = { path = "../siros-sdjwt" }
 siros-dcql = { path = "../siros-dcql" }
-siros-wscd-manager = { git = "https://github.com/sirosfoundation/siros-wscd-manager", branch = "main" }
+# plugin-softkey-PURE, not plugin-softkey: the full feature pulls josekit,
+# whose serde_json/preserve_order unifies across the whole workspace and
+# flips every JSON object's iteration order (the display known-answer
+# test caught it; the error sizes followed). The softkey plugin's own
+# code uses no josekit — the pure feature compiles the identical signing
+# path, and the headless holder's own JWE seal rides jose-rs, not josekit.
+siros-wscd-manager = { git = "https://github.com/sirosfoundation/siros-wscd-manager", branch = "main", default-features = false, features = ["plugin-softkey-pure"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }

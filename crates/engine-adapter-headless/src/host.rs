@@ -98,7 +98,7 @@ impl Host for HeadlessHost {
         let matched: Vec<_> = records
             .into_iter()
             .filter(|r| r.format == want_format)
-            .filter(|r| vct_values.is_empty() || vct_values.iter().any(|v| *v == r.credential_type))
+            .filter(|r| vct_values.is_empty() || vct_values.contains(&r.credential_type))
             .collect();
         // The first match — the holder's own deterministic pick (the
         // design §4: no human chooses; the round's single-credential

@@ -102,6 +102,13 @@ rand_chacha = "0.9.0"
 # call them; each crate root denies them outside its tests.
 [workspace.lints.clippy]
 disallowed_methods = "allow"
+# The request-intake error enums are rich by design (every rule the
+# request breaks carries its diagnostic); the wscd-manager dependency
+# unified a transitive crate's features, which pushed the `Halt`
+# carrier past the 128-byte heuristic (168 bytes — the CODE is
+# unchanged from main). Boxing the variants would change the public
+# error surface for a style heuristic; the allow documents it.
+result_large_err = "allow"
 
 # Host and mobile builds. Unwinding, deliberately: UniFFI turns panics into
 # errors with `catch_unwind`, which cannot work without it — an aborting build
