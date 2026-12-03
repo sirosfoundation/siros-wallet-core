@@ -62,6 +62,7 @@ pub fn router(api: Api) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/status", get(status))
         .route("/keys/generate", post(generate_key))
+        .route("/keys/sign", post(sign))
         .route(
             "/store/credentials",
             get(list_credentials).post(put_credential),
@@ -93,6 +94,46 @@ async fn generate_key(State(api): State<Api>) -> Result<Json<serde_json::Value>,
         "kid": kid,
         "jwk": jwk,
         "note": "the credential issuance must bind cnf to THIS public JWK (kid names the WSCD-held key)",
+    })))
+}
+
+/// The signing surface: the raw ES256 over the given bytes with the named
+/// WSCD-held key (the keys never leave the plugin — the custodian's
+/// contract is signatures and public keys out). The external
+/// orchestration's OID4VCI client assembles the OpenID4VCI 1.0 §7.5.1
+/// proof JWT itself — the header naming the key, the issuer-bound payload
+/// — and needs exactly this one custodian operation: the signature over
+/// the TBS (`<b64url(header)>.<b64url(payload)>`). General by design:
+/// any external signing need rides it; the holder's own flows sign
+/// through the engine's Host port instead (the machine-grant issuance,
+/// when it lands, signs there).
+#[derive(Deserialize)]
+struct Sign {
+    kid: String,
+    /// The bytes to sign, base64url (unpadded, the JWS convention): for
+    /// a JWT proof, the `header.payload` ASCII.
+    data: String,
+}
+
+async fn sign(
+    State(api): State<Api>,
+    Json(body): Json<Sign>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let data = siros_codec::base64url::decode(&body.data).map_err(|e| {
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            format!("the data does not decode as base64url: {e}"),
+        )
+    })?;
+    let signature = api
+        .wscd
+        .sign(&body.kid, &data)
+        .await
+        .map_err(|e| internal(format!("the sign failed: {e}")))?;
+    Ok(Json(json!({
+        "kid": body.kid,
+        "alg": "ES256",
+        "signature": siros_codec::base64url::encode(&signature).into_string(),
     })))
 }
 

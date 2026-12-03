@@ -9,47 +9,9 @@
 //! replay the server's; this file guards the holder's wiring between
 //! them).
 
-use engine_adapter_headless::{Holder, HolderConfig};
-use serde_json::Value;
+mod support;
 
-/// Assembles a holder over temp paths and serves its admin API on an
-/// ephemeral port, answering the base URL to drive.
-async fn serve_admin_api() -> String {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let (store_path, wscd_path) = {
-        let base = dir.keep();
-        (
-            base.join("store.json").to_string_lossy().into_owned(),
-            base.join("wscd-keys.json").to_string_lossy().into_owned(),
-        )
-    };
-    let config = HolderConfig {
-        listen_addr: "127.0.0.1:0".to_owned(),
-        api_addr: "127.0.0.1:0".to_owned(),
-        store_path,
-        wscd_path,
-        pdp_url: String::new(),
-        pdp_token: String::new(),
-        relay_url: String::new(),
-        relay_token: String::new(),
-        participant_id: "ebcore:iso6523:0007:5595421925".to_owned(),
-        engine_pdp_url: String::new(),
-        engine_pdp_token: String::new(),
-    };
-    let holder = Holder::assemble(config)
-        .await
-        .expect("the holder assembles");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("an ephemeral port");
-    let addr = listener.local_addr().expect("the ephemeral address");
-    tokio::spawn(async move {
-        if let Err(err) = axum::serve(listener, holder.router).await {
-            eprintln!("the admin API ended: {err}");
-        }
-    });
-    format!("http://{addr}")
-}
+use serde_json::Value;
 
 /// The `flow <id>` the present's error text names (the orchestrator's
 /// events-route pointer).
@@ -61,7 +23,7 @@ fn flow_id_from(text: &str) -> String {
 
 #[tokio::test]
 async fn the_present_passes_the_capability_gate_and_its_events_replay() {
-    let base = serve_admin_api().await;
+    let base = support::serve_admin_api().await;
     let client = reqwest::Client::new();
 
     // A request URI nothing serves: the flow must get PAST the §10.3
