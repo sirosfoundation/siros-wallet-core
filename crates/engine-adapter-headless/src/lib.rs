@@ -173,6 +173,7 @@ impl Holder {
             participant_id: config.participant_id.clone(),
             relay_token: (!config.relay_token.is_empty()).then(|| config.relay_token.clone()),
             joined: Arc::new(tokio::sync::Mutex::new(None)),
+            session_id: Arc::new(tokio::sync::Mutex::new(None)),
         };
         let router = api::router(api);
         Ok(Self { server, router })
