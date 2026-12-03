@@ -253,6 +253,94 @@ impl EngineServer {
         }
     }
 
+    /// Builds the server over caller-provided stores AND a caller-provided
+    /// Host — the headless holder's injection point (the design's "policy
+    /// and an HSM in place of a screen"): the same peer, runtime, outbox
+    /// and invitation machinery as [`Self::with_stores`], but the engine's
+    /// asks (match, consent, the vp construction) answer IN-PROCESS through
+    /// the given host instead of riding child flows to a remote wallet
+    /// client. The host bridge is skipped — it exists to carry a
+    /// [`crate::ports::RemoteHost`]'s asks over the peer, which a local
+    /// host never needs.
+    pub fn with_stores_and_host(
+        config: config::Config,
+        store: Arc<dyn wmp_core::session::SessionStore>,
+        invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
+        host: Arc<dyn engine_ports::Host>,
+    ) -> Self {
+        let revocation = Arc::new(token::JtiBlacklist::default());
+        let validator = Arc::new(
+            token::TokenValidator::from_config(&config).with_revocation(revocation.clone()),
+        );
+        let outbox = Arc::new(Outbox::new());
+        let flows = crate::host_bridge::FlowSessions::new();
+        let ports = Arc::new(engine_core::Ports {
+            http: Arc::new(crate::ports::ServerHttpClient::new(&config)),
+            clock: Arc::new(crate::ports::SystemClock),
+            rng: Arc::new(crate::ports::OsRng),
+            host: host.clone(),
+            pdp: Arc::new(crate::ports::BackendProxyPdp::new(&config)),
+            kv: Arc::new(crate::ports::InMemoryKv::default()),
+            telemetry: Arc::new(crate::ports::NoopTelemetry),
+            consent_check: engine_ports::ConsentCheckMode::Warn,
+            require_authorization_response_issuer: config.require_authorization_response_issuer,
+            notifications: std::sync::Arc::new(
+                engine_core::oid4vci::notification::NotificationContexts::default(),
+            ),
+        });
+        let peer_store = store.clone();
+        let peer_config = config.clone();
+        let peer_outbox = outbox.clone();
+        let invitation_key = (!config.public_url.is_empty())
+            .then(|| {
+                crate::invitation::InvitationKey::generate()
+                    .map(Arc::new)
+                    .map_err(|err| {
+                        eprintln!("engine-server: {err}");
+                        err
+                    })
+                    .ok()
+            })
+            .flatten();
+        let (peer, runtime) = build_peer(
+            &peer_config,
+            &peer_store,
+            ports.clone(),
+            peer_outbox,
+            flows,
+            invitations.clone(),
+            invitation_key.as_ref(),
+        );
+        if !config.relay_mode {
+            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vci::Oid4vciFlow)) {
+                eprintln!("engine-server: register the oid4vci family: {err}");
+                std::process::exit(1);
+            }
+            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow)) {
+                eprintln!("engine-server: register the oid4vp family: {err}");
+                std::process::exit(1);
+            }
+            if let Err(err) = runtime.register(Arc::new(
+                engine_core::oid4vci::notification::CredentialNotificationFlow,
+            )) {
+                eprintln!("engine-server: register the credential_notification family: {err}");
+                std::process::exit(1);
+            }
+        }
+        Self {
+            peer,
+            store,
+            validator,
+            runtime,
+            outbox,
+            revocation,
+            invitations,
+            invitation_key,
+            participant_credential: crate::participant::from_config(&config),
+            config,
+        }
+    }
+
     /// Sets the participant's signing credential (issue #100): the
     /// injection point for deployments that assemble their own — a
     /// PKCS#11 token this build's feature set does not name, a KMS, a

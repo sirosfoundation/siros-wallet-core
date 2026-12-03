@@ -53,7 +53,7 @@ pub const METHOD_RELAY_REGISTER: &str = "wmp.relay.register";
 // --- Session ---
 
 /// The params of [`METHOD_SESSION_CREATE`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionCreateParams {
     /// The `wmp` envelope.
     pub wmp: Metadata,
