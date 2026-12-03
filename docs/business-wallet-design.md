@@ -79,7 +79,7 @@ rulebook layer) over a closed claim vocabulary; the ssc commitment/opening
 pair rides every rulebook-bound delivery (strictly gated, oracle-pinned);
 metadata is signed, optionally under its own key; trust is evaluated
 before anything stores. **Mode B** already embeds the verifier in-process
-for present-then-issue sequences — bw-core's composition precedent.
+for present-then-issue sequences — siros-flow-core's composition precedent.
 
 ### 2.4 The verifier (`siros-verifier-core`)
 
@@ -126,7 +126,7 @@ acceptance_confirmed`) reads from it. The gateway adds no trust of its
 own: it is a door with a lock (`GATE`), a view, and a typed tool surface
 over the components above. Through the orchestration lens (§2.5, P5) the
 agent behind these tools is a *second orchestration implementation* —
-the LLM composing the same WMP methods bw-core composes by rules.
+the LLM composing the same WMP methods siros-flow-core composes by rules.
 
 ---
 
@@ -276,7 +276,7 @@ replaceable part.
 
 *Provenance: siros-flow-core/docs/siros-flow-core-design.md §5–6; the pyFF/goFF precedent;
 issuer-core's rulebook layer as the in-family proof; the operator's
-design-note — bw-core and the MCP gateway + agent as two possible
+design-note — siros-flow-core and the MCP gateway + agent as two possible
 answers to how orchestration works, one rules/steps, one LLM.*
 
 ### P6 — Judge when you can; name it when you cannot
@@ -334,8 +334,8 @@ Cross-identity checks are math, not similarity: mandatory PID `id` +
 name/dob matching anywhere in the system — the binding vocabulary is
 the deterministic one ADR 002 already staked.
 
-*Provenance: WE BUILD ADR 002; bw-core §8 (the identity-match
-primitives).*
+*Provenance: WE BUILD ADR 002; siros-flow-core/docs/siros-flow-core-design.md
+§8 (the identity binding, bind primitives).*
 
 ### P10 — Sealed by default; subject data never transits in plaintext
 
@@ -345,7 +345,8 @@ beyond the step that needs it. Refusals and events carry codes and
 identifiers, not payloads. The private-data-at-rest line (S1) is the
 outstanding item this principle owns.
 
-*Provenance: bw-core §10; the headless sealed store; the
+*Provenance: siros-flow-core/docs/siros-flow-core-design.md §10 (security
+and PII); the headless sealed store; the
 assert-no-secret-in tests across the SDKs; S1 (parked on the
 siros-wallet-private-data release).*
 
@@ -385,14 +386,22 @@ After the overview (§1–§4) and the principles (§5) land, per component:
   asks); the flow-core composition (§8 of its design); the re-stage
   runbook.
 - **Issuer**: the rulebook/versioning story; the ssc guarantee's
-  conformance cross-checks; the Mode B composition surface for bw-core.
+  conformance cross-checks; the Mode B composition surface for siros-flow-core.
 - **Verifier**: the responder increment (WMP step 4) and its proof-out
   gate for the wallet-core `wmp-member` library move; the re-pin line.
-- **bw-core**: the flow language v1 closure over the four reference
-  flows; the primitive vocabulary freeze; **the orchestration contract
-  doc** — the pluggable seam (the primitive vocabulary + the WMP method
-  shapes + the evidence discipline) that lets bw-core, the agent line,
-  and any future orchestrator compose the same primitives; **the
+- **siros-flow-core**: [v0.1.0 is
+  out](https://github.com/sirosfoundation/siros-flow-core/releases/tag/v0.1.0)
+  — P-bw1 through P-bw3 (the language, the bind vocabulary, the
+  presentation/issuance/token/fetch/store/notify primitives, the
+  deep-link and DC API carriers, the embedded-issuer merge). The tag
+  sits three commits behind main, which carries the EUCC flow fix (#6)
+  and the test temp-race fix (#12) — cite the release, read main. What
+  remains: P-bw4 (the WMP carrier, the design doc §7/§13 — lands
+  against siros-wallet-headless on the shared wmp-core crate);
+  **the orchestration contract doc** — the pluggable seam (the primitive
+  vocabulary + the WMP method shapes + the evidence discipline) that
+  lets siros-flow-core, the agent line, and any future orchestrator
+  compose the same primitives; **the
   `wmp.user_signature` method definition** (P4's human ask: the ask,
   the answer, the attribution — a WMP method proposal on the wmp repo
   with the same review path as #59/#60).
