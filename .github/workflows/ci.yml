@@ -399,3 +399,25 @@ jobs:
           docker logs engine-probe
           docker rm -f engine-probe
           exit 1
+
+      # The headless holder's image (Dockerfile.headless): the
+      # organization's credential custodian — the engine with policy and
+      # a WSCD in place of a screen. A broken Dockerfile fails the pull
+      # request, not the round.
+      - name: Build the headless holder image
+        run: docker build -f Dockerfile.headless -t sirosfoundation/headless-holder:ci .
+      - name: The holder serves its health probes
+        run: |
+          docker run -d --name holder-probe -p 18781:8781 sirosfoundation/headless-holder:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18781/healthz > /dev/null 2>&1; then
+              echo "the holder answers its health probe"
+              docker rm -f holder-probe
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the holder never answered its health probe"
+          docker logs holder-probe
+          docker rm -f holder-probe
+          exit 1
