@@ -2,6 +2,21 @@
 //! The headless holder's binary: the engine's WMP surface on
 //! `HOLDER_LISTEN_ADDR`, the admin/presenter API on `HOLDER_API_ADDR`.
 
+// The workspace's zero-panic discipline, the server binary's own shape.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::panic,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::indexing_slicing,
+        clippy::disallowed_methods
+    )
+)]
+
 use engine_adapter_headless::Holder;
 
 #[tokio::main]

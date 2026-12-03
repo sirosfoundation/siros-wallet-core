@@ -8,6 +8,23 @@
 //! disclosure, an unheld key refuses every sign, and no ask is ever
 //! answered by a silent yes.
 
+// The workspace's zero-panic discipline (scripts/check_panic_sites.py
+// enforces the root deny on every crate — the fail-fast paths are the
+// binary's own main_entry's process exits).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::panic,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::indexing_slicing,
+        clippy::disallowed_methods
+    )
+)]
+
 pub mod api;
 pub mod host;
 pub mod policy;
