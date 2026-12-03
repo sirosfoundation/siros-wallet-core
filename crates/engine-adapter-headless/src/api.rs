@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -14,10 +14,22 @@ use engine_adapter_server::EngineServer;
 use wmp_core::context::RequestContext;
 use wmp_core::invitation::parse_invitation_uri;
 use wmp_core::methods::{FlowStartParams, SessionCreateParams};
+use wmp_core::principal::Principal;
+use wmp_core::session::{Session, SessionStore};
 use wmp_core::types::Metadata;
+use wmp_core::version::VERSION;
 
 use crate::store::{SealedStore, StoredRecord};
 use crate::wscd::Wscd;
+
+/// The handlers' refusal shape: a real status (a 200 text body is
+/// indistinguishable from success to an orchestrator driving this API),
+/// with the refusal's text.
+type ApiError = (axum::http::StatusCode, String);
+
+fn internal(text: String) -> ApiError {
+    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, text)
+}
 
 /// The shared state the routes see.
 #[derive(Clone)]
@@ -33,6 +45,16 @@ pub struct Api {
     pub relay_token: Option<String>,
     /// The join's result, surfaced by /status.
     pub joined: Arc<tokio::sync::Mutex<Option<serde_json::Value>>>,
+    /// The internal engine session the admin API's flows run under: the
+    /// flow-start capability gate reads the negotiated `flows` from the
+    /// request context's session (WMP core §10.3: with no session
+    /// resolvable, nothing counts as negotiated and the start fails
+    /// closed), and the flow's events — the progress, the completion
+    /// carrying OpenID4VP §14.2's `redirect_uri` + `response_code` — land
+    /// in the engine's outbox under the session, where the events route
+    /// reads them back. Created lazily by the first present (and
+    /// re-created after the session store sweeps an expired one).
+    pub session_id: Arc<tokio::sync::Mutex<Option<String>>>,
 }
 
 pub fn router(api: Api) -> Router {
@@ -46,20 +68,27 @@ pub fn router(api: Api) -> Router {
         )
         .route("/join", post(join))
         .route("/present", post(present))
+        .route("/flows/{flow_id}/events", get(flow_events))
         .with_state(api)
 }
 
 async fn status(State(api): State<Api>) -> Json<serde_json::Value> {
     let joined = api.joined.lock().await.clone();
+    let session_id = api.session_id.lock().await.clone();
     Json(json!({
         "participant_id": api.participant_id,
         "relay": api.relay_url,
         "joined": joined,
+        "session_id": session_id,
     }))
 }
 
-async fn generate_key(State(api): State<Api>) -> Result<Json<serde_json::Value>, String> {
-    let (kid, jwk) = api.wscd.generate_key().await.map_err(|e| e.to_string())?;
+async fn generate_key(State(api): State<Api>) -> Result<Json<serde_json::Value>, ApiError> {
+    let (kid, jwk) = api
+        .wscd
+        .generate_key()
+        .await
+        .map_err(|e| internal(e.to_string()))?;
     Ok(Json(json!({
         "kid": kid,
         "jwk": jwk,
@@ -67,10 +96,10 @@ async fn generate_key(State(api): State<Api>) -> Result<Json<serde_json::Value>,
     })))
 }
 
-async fn list_credentials(State(api): State<Api>) -> Result<Json<serde_json::Value>, String> {
-    let records = api.store.list().map_err(|e| e.to_string())?;
+async fn list_credentials(State(api): State<Api>) -> Result<Json<serde_json::Value>, ApiError> {
+    let records = api.store.list().map_err(|e| internal(e.to_string()))?;
     Ok(Json(
-        serde_json::to_value(records).map_err(|e| e.to_string())?,
+        serde_json::to_value(records).map_err(|e| internal(e.to_string()))?,
     ))
 }
 
@@ -90,7 +119,7 @@ struct PutCredential {
 async fn put_credential(
     State(api): State<Api>,
     Json(body): Json<PutCredential>,
-) -> Result<Json<serde_json::Value>, String> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let record = api
         .store
         .put(StoredRecord {
@@ -102,9 +131,9 @@ async fn put_credential(
             binding_kid: body.binding_kid,
             stored_at: 0,
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| internal(e.to_string()))?;
     Ok(Json(
-        serde_json::to_value(record).map_err(|e| e.to_string())?,
+        serde_json::to_value(record).map_err(|e| internal(e.to_string()))?,
     ))
 }
 
@@ -119,9 +148,9 @@ struct Join {
 async fn join(
     State(api): State<Api>,
     Json(body): Json<Join>,
-) -> Result<Json<serde_json::Value>, String> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let invitation = parse_invitation_uri(&body.invitation_uri)
-        .map_err(|e| format!("the invitation does not parse: {e}"))?;
+        .map_err(|e| internal(format!("the invitation does not parse: {e}")))?;
     // The minting backend the invitation names is where the session
     // lives; this holder's configured relay is the fallback when the
     // invite carries none.
@@ -148,14 +177,14 @@ async fn join(
     let response = request
         .send()
         .await
-        .map_err(|e| format!("the join's session.create failed: {e}"))?;
+        .map_err(|e| internal(format!("the join's session.create failed: {e}")))?;
     let status = response.status();
     let body: serde_json::Value = response
         .json()
         .await
-        .map_err(|e| format!("the join answer is unreadable: {e}"))?;
+        .map_err(|e| internal(format!("the join answer is unreadable: {e}")))?;
     if !status.is_success() {
-        return Err(format!("the join answered {status}: {body}"));
+        return Err(internal(format!("the join answered {status}: {body}")));
     }
     let answer = json!({
         "backend": backend,
@@ -174,10 +203,83 @@ struct Present {
     request_uri: String,
 }
 
+impl Api {
+    /// The internal engine session, (re)created on demand. The create is
+    /// the full contract path — version negotiation, capability
+    /// negotiation, the create hooks, the store — driven in-process
+    /// through the peer's own entry (`handle_request_sync`, the same one
+    /// the conformance harness uses), never a hand-rolled session record.
+    async fn engine_session(&self) -> Result<Session, ApiError> {
+        // The cached id first: the common path is one store read.
+        if let Some(id) = self.session_id.lock().await.clone() {
+            if let Some(session) = SessionStore::get(&*self.server.store, &id) {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or_default();
+                if !session.is_expired(now) {
+                    return Ok(session);
+                }
+            }
+        }
+        let principal = Principal::new("headless-holder", self.participant_id.clone())
+            .in_mode(self.server.config.principal_mode);
+        let ctx = RequestContext {
+            principal: Some(principal),
+            sender: self.participant_id.clone(),
+            ..RequestContext::default()
+        };
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": "headless-session",
+            "method": "wmp.session.create",
+            "params": SessionCreateParams {
+                wmp: Metadata {
+                    version: VERSION.to_string(),
+                    sender: self.participant_id.clone(),
+                    ..Metadata::default()
+                },
+                participants: vec![self.participant_id.clone()],
+                capabilities_offered: Some(
+                    serde_json::from_value(json!({ "flows": {} }))
+                        .map_err(|e| internal(format!("the capability offer does not parse: {e}")))?,
+                ),
+                ..SessionCreateParams::default()
+            },
+        });
+        let bytes = serde_json::to_vec(&body).map_err(|e| internal(e.to_string()))?;
+        let response = self
+            .server
+            .peer
+            .handle_request_sync(&ctx, &bytes)
+            .map_err(|e| internal(format!("the internal session create failed: {e}")))?
+            .ok_or_else(|| {
+                internal("the internal session create answered no response".to_owned())
+            })?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&response).map_err(|e| internal(e.to_string()))?;
+        if let Some(err) = value.get("error") {
+            return Err(internal(format!(
+                "the internal session create answered an error: {err}"
+            )));
+        }
+        let id = value
+            .pointer("/result/wmp/session_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                internal("the internal session create carried no session id".to_owned())
+            })?
+            .to_owned();
+        *self.session_id.lock().await = Some(id.clone());
+        SessionStore::get(&*self.server.store, &id)
+            .ok_or_else(|| internal("the internal session did not persist".to_owned()))
+    }
+}
+
 async fn present(
     State(api): State<Api>,
     Json(body): Json<Present>,
-) -> Result<Json<serde_json::Value>, String> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let flow_id = format!("headless-{}", crate::store::uuid_v4());
     let params = FlowStartParams {
         wmp: Metadata::default(),
@@ -187,12 +289,23 @@ async fn present(
             serde_json::value::RawValue::from_string(
                 json!({ "request_uri": body.request_uri }).to_string(),
             )
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| internal(e.to_string()))?,
         ),
         timeout: None,
     };
+    // WMP core §10.3: the flow type's capability must be negotiated on
+    // the session the start names — with no session resolvable, nothing
+    // counts as negotiated and the start fails closed. The internal
+    // session carries the negotiated `flows`; the flow's events land in
+    // the engine's outbox under the same session, where the events
+    // route reads them back.
+    let session = api.engine_session().await?;
     let ctx = RequestContext {
-        session: None,
+        principal: Some(
+            Principal::new("headless-holder", api.participant_id.clone())
+                .in_mode(api.server.config.principal_mode),
+        ),
+        session: Some(session),
         sender: api.participant_id.clone(),
         ..RequestContext::default()
     };
@@ -201,9 +314,57 @@ async fn present(
         .runtime
         .start_flow(&ctx, &params)
         .await
-        .map_err(|e| format!("the presentation flow refused to start: {e}"))?;
+        .map_err(|e| {
+            internal(format!(
+                "the presentation flow refused to start (flow {flow_id}): {e}"
+            ))
+        })?;
     Ok(Json(json!({
         "flow_id": flow_id,
         "started": serde_json::to_value(&result).unwrap_or(json!({})),
+    })))
+}
+
+/// The flow's events from the engine's outbox (the same log the WMP
+/// surface's SSE route replays): the progress steps and the terminal
+/// event. The `wmp.flow.complete` payload carries OpenID4VP §14.2's
+/// `redirect_uri` + `response_code` — the material the orchestrator's
+/// completion leg needs (the code is one-time, §14.2's cross-device
+/// surface; the direct_post answer's user-agent step is the wallet's to
+/// relay, and the headless holder has no browser to walk it).
+async fn flow_events(
+    State(api): State<Api>,
+    Path(flow_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let session_id = api
+        .session_id
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| internal("no engine session yet: present first".to_owned()))?;
+    let logged = api
+        .server
+        .outbox
+        .replay(&session_id, 0)
+        .map_err(|_| internal("the event log cannot replay from zero".to_owned()))?;
+    let events: Vec<serde_json::Value> = logged
+        .iter()
+        .filter_map(|event| {
+            let value: serde_json::Value = serde_json::from_slice(&event.data).ok()?;
+            let logged_flow = value.pointer("/params/flow_id")?.as_str()?;
+            if logged_flow != flow_id {
+                return None;
+            }
+            Some(json!({
+                "id": event.id,
+                "method": value.get("method"),
+                "params": value.get("params"),
+            }))
+        })
+        .collect();
+    Ok(Json(json!({
+        "flow_id": flow_id,
+        "session_id": session_id,
+        "events": events,
     })))
 }
