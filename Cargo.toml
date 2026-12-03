@@ -31,6 +31,7 @@ members = [
     "crates/engine-adapter-server",
     "crates/engine-adapter-wasm",
     "crates/engine-adapter-headless",
+    "crates/wmp-member",
     "crates/engine-conformance",
 ]
 

@@ -1,0 +1,33 @@
+[package]
+name = "wmp-member"
+version = "0.1.0"
+edition = "2021"
+description = "The WMP member machinery: the join gate, the responder core, the relay shapes — the transport-independent pieces every WMP member service needs (extracted from siros-verifier-core's service, issue #173)"
+license = "BSD-2-Clause"
+
+[lints]
+workspace = true
+
+[dependencies]
+wmp-core = { path = "../wmp-core" }
+wmp-mls = { path = "../wmp-mls", optional = true }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync"], optional = true }
+tracing = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"], optional = true }
+jose-rs = { version = "0.13.1", default-features = false, optional = true }
+x509-cert = "0.2"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["pkcs8", "rand_core"] }
+pem = "3"
+sha2 = "0.10"
+base64 = "0.22"
+url = "2"
+
+[features]
+default = ["pdp", "mls"]
+pdp = ["dep:reqwest", "dep:tokio"]
+mls = ["dep:wmp-mls"]
+responder = ["dep:jose-rs"]
