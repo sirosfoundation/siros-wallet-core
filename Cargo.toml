@@ -37,6 +37,7 @@ members = [
     "crates/engine-adapter-sdk",
     "crates/engine-adapter-server",
     "crates/engine-adapter-wasm",
+    "crates/wmp-member",
     "crates/engine-conformance",
     # The workspace's build gates (`cargo xtask`).
     "xtask",

@@ -7052,8 +7052,8 @@ siros-integration     the HAIP and WE BUILD builds end to end
 xtask                 the repository's build gates
 siros-zkp-req         the colleague's: the zkp_req protocol
 └── siros-zkp-catalogues   the colleague's: the nym_auth rulebook
-wmp-core, wmp-mls, engine-ports, engine-core, engine-adapter-sdk, engine-adapter-server,
-engine-adapter-wasm, engine-conformance     the colleague's: the WMP engine
+wmp-core, wmp-mls, wmp-member, engine-ports, engine-core, engine-adapter-sdk,
+engine-adapter-server, engine-adapter-wasm, engine-conformance     the colleague's: the WMP engine
 proving/              the colleague's: the proof backends and the browser presenter
 ```
 
@@ -7095,6 +7095,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | siros-zkp-catalogues | `credential`, `request`, `test-fixtures` | siros-openid4vp (`resolve`, `cbor`, `dc-api`, `uri`), siros-zkp-req, siros-mdoc, siros-trust |
 | wmp-core, engine-ports | their own | none |
 | wmp-mls | its own | wmp-core |
+| wmp-member | its own | wmp-core; `mls`: wmp-mls |
 | engine-core | its own | engine-ports, wmp-core; from milestone 9, siros-openid4vp and the plug-ins its builds register: siros-x509, siros-did, siros-attestation, siros-federation, siros-sdjwt, siros-mdoc |
 | engine-adapter-sdk, engine-adapter-server, engine-adapter-wasm, engine-conformance | their own | the engine crates |
 | `proving/`: siros-zkp-backend-longfellow, siros-zkp-backend-vega, siros-zkp-req-wasm, e2e | their own | siros-openid4vp, siros-zkp-req, siros-zkp-catalogues, siros-trust |
