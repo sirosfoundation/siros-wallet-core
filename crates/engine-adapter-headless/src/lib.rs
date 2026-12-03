@@ -93,7 +93,10 @@ impl HolderConfig {
             engine_pdp_token: env("ENGINE_PDP_TOKEN", ""),
             seal_path: env(
                 "HOLDER_SEAL_PATH",
-                &format!("{}.seal", env("HOLDER_STORE_PATH", "/data/holder/store.json")),
+                &format!(
+                    "{}.seal",
+                    env("HOLDER_STORE_PATH", "/data/holder/store.json")
+                ),
             ),
         }
     }
@@ -119,8 +122,9 @@ impl JweSeal {
     /// 0600 when it does not.
     pub fn open(path: &std::path::Path) -> Result<Self, StoreError> {
         let load = |text: String| -> Result<Self, StoreError> {
-            let key: serde_json::Value = serde_json::from_str(&text)
-                .map_err(|e| StoreError::Seal(format!("the sealing key file does not parse: {e}")))?;
+            let key: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+                StoreError::Seal(format!("the sealing key file does not parse: {e}"))
+            })?;
             Ok(Self { key })
         };
         match std::fs::read_to_string(path) {
@@ -149,7 +153,9 @@ impl JweSeal {
                             StoreError::Seal(format!("the sealing key file: {e}"))
                         })?);
                     }
-                    Err(err) => return Err(StoreError::Seal(format!("the sealing key file: {err}"))),
+                    Err(err) => {
+                        return Err(StoreError::Seal(format!("the sealing key file: {err}")))
+                    }
                 };
                 #[cfg(unix)]
                 {
@@ -168,9 +174,7 @@ impl JweSeal {
                 }
                 load(text)
             }
-            Err(err) => Err(StoreError::Seal(format!(
-                "the sealing key file: {err}"
-            ))),
+            Err(err) => Err(StoreError::Seal(format!("the sealing key file: {err}"))),
         }
     }
 
@@ -178,9 +182,9 @@ impl JweSeal {
     #[must_use]
     pub fn public_jwk(&self) -> serde_json::Value {
         let mut public = self.key.clone();
-        public.as_object_mut().map(|object| {
+        if let Some(object) = public.as_object_mut() {
             object.remove("d");
-        });
+        }
         public
     }
 }
@@ -216,7 +220,8 @@ pub struct Holder {
 impl Holder {
     pub async fn assemble(config: HolderConfig) -> Result<Self, String> {
         let wscd = Arc::new(Wscd::softkey(config.wscd_path.into()).map_err(|e| e.to_string())?);
-        let seal = JweSeal::open(std::path::Path::new(&config.seal_path)).map_err(|e| e.to_string())?;
+        let seal =
+            JweSeal::open(std::path::Path::new(&config.seal_path)).map_err(|e| e.to_string())?;
         let store = Arc::new(
             SealedStore::open(std::path::Path::new(&config.store_path), Arc::new(seal))
                 .map_err(|e| e.to_string())?,

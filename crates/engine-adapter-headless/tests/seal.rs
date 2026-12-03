@@ -62,9 +62,7 @@ fn the_seal_round_trips_and_survives_the_reboot() {
     );
 
     // The seal's public view carries no private half.
-    let public = JweSeal::open(&seal_path)
-        .expect("the seal")
-        .public_jwk();
+    let public = JweSeal::open(&seal_path).expect("the seal").public_jwk();
     assert!(
         public.get("d").is_none(),
         "the public view omits the private half: {public}"
