@@ -6,7 +6,9 @@
 use anyhow::{anyhow, Context as _, Result};
 use serde::Deserialize;
 
-use crate::authzen::{AuthZenRequest, Decision, SpocpPdp};
+#[cfg(feature = "pdp")]
+use crate::authzen::SpocpPdp;
+use crate::authzen::{AuthZenRequest, Decision};
 use crate::identity::{key_public, leaf_dns_names, leaf_public_key, PublicKey};
 use crate::invite::ParsedInvite;
 

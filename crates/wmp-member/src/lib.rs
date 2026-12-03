@@ -31,12 +31,17 @@ pub mod join;
 pub mod relay;
 pub mod responder;
 
-pub use authzen::{AuthZenEntity, AuthZenRequest, Decision, SpocpPdp};
+#[cfg(feature = "pdp")]
+pub use authzen::SpocpPdp;
+pub use authzen::{AuthZenEntity, AuthZenRequest, Decision};
 pub use identity::{key_public, leaf_dns_names, leaf_public_key, PublicKey};
 pub use invite::ParsedInvite;
+#[cfg(all(feature = "mls", feature = "pdp"))]
+pub use join::WmpSurface;
 pub use join::{
     JoinedGroup, WmpConfig, WmpCredential, WmpGroupDeclaration, WmpInvite, WmpRelayTarget,
-    WmpSurface,
 };
 pub use relay::{RelayConsignment, RelayTarget};
-pub use responder::{PresentationRequest, ResponderCore, VerifierCredential};
+#[cfg(feature = "pdp")]
+pub use responder::ResponderCore;
+pub use responder::{PresentationRequest, VerifierCredential};

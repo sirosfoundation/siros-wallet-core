@@ -5,7 +5,9 @@
 //! siros-verifier-core's wmp_responder.rs is the follow-up PR (the
 //! types are here so the crate compiles and the API shape is reviewable).
 
-use crate::authzen::{AuthZenRequest, Decision, SpocpPdp};
+#[cfg(feature = "pdp")]
+use crate::authzen::SpocpPdp;
+use crate::authzen::{AuthZenRequest, Decision};
 
 /// One held credential the responder draws from.
 #[derive(Debug, Clone)]
@@ -25,10 +27,12 @@ pub struct PresentationRequest {
 }
 
 /// The responder core: the PDP evaluation and the response construction.
+#[cfg(feature = "pdp")]
 pub struct ResponderCore {
     pdp: SpocpPdp,
 }
 
+#[cfg(feature = "pdp")]
 impl ResponderCore {
     pub fn new(pdp: SpocpPdp) -> Self {
         Self { pdp }
