@@ -1,0 +1,25 @@
+[package]
+name = "engine-host-match"
+version = "0.1.0"
+edition = "2021"
+description = "The engine Host port's match half, shared by the adapter hosts (the headless holder, the CLI wallet): MatchParams in, the presentation core's Matching over the wallet state, MatchResult out — the Sign effects never cross (they stay behind the WSCD/Host port)"
+license = "BSD-2-Clause"
+
+[dependencies]
+engine-ports = { path = "../engine-ports" }
+siros-codec = { path = "../siros-codec" }
+siros-credential = { path = "../siros-credential", features = ["chain"] }
+siros-dcql = { path = "../siros-dcql" }
+siros-oid4vp = { path = "../siros-oid4vp" }
+siros-presentation = { path = "../siros-presentation", features = ["wallet"] }
+siros-transaction-data = { path = "../siros-transaction-data" }
+siros-trust = { path = "../siros-trust" }
+siros-wallet-state = { path = "../siros-wallet-state" }
+siros-zkp-catalogues = { path = "../siros-zkp-catalogues" }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+siros-presentation = { path = "../siros-presentation", features = ["test-fixtures"] }
+siros-wallet-state = { path = "../siros-wallet-state" }
+serde_json = "1"
