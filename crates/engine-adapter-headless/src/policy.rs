@@ -1,0 +1,90 @@
+// Copyright 2026 SIROS Foundation. BSD 2-Clause License.
+//! The consent policy: the headless holder's answer to the engine's
+//! consent ask — AuthZEN to the PDP, fail-closed (the design §5: SPOCP
+//! rules where a human wallet asks its user; a transport error, an
+//! unconfigured PDP, or a denial are all refusals, never a silent yes).
+
+use engine_ports::{ConsentResult, HostError};
+use serde_json::json;
+
+/// The PDP's answer to a disclosure ask.
+pub struct ConsentPolicy {
+    client: reqwest::Client,
+    url: String,
+    token: Option<String>,
+}
+
+impl ConsentPolicy {
+    /// The policy endpoint (go-trust's `/v1/evaluate`, or the wallet
+    /// backend's proxy of it). An EMPTY URL is the unconfigured state —
+    /// every ask refuses (fail-closed), so a deployment that wants any
+    /// disclosure must name its policy.
+    pub fn new(url: &str, token: &str) -> Self {
+        Self {
+            client: reqwest::Client::builder()
+                .use_rustls_tls()
+                .build()
+                .unwrap_or_default(),
+            url: url.trim_end_matches('/').to_owned(),
+            token: (!token.is_empty()).then(|| token.to_owned()),
+        }
+    }
+
+    /// Whether the PDP is configured at all.
+    pub fn configured(&self) -> bool {
+        !self.url.is_empty()
+    }
+
+    /// The disclosure decision: the credential-verifier evaluation the
+    /// engine's trust side runs, mirrored for the consent — the subject
+    /// is the wallet's own disclosure action, the resource the claims.
+    pub async fn decide_disclosure(
+        &self,
+        flow_id: &str,
+        purpose: &str,
+        claims: &[String],
+    ) -> Result<ConsentResult, HostError> {
+        if !self.configured() {
+            return Err(HostError::Cannot(
+                "the headless holder's consent policy is not configured: every disclosure refuses (fail-closed)".to_owned(),
+            ));
+        }
+        let body = json!({
+            "subject": { "type": "key", "id": format!("headless-holder:{flow_id}") },
+            "resource": {
+                "type": "claims",
+                "id": "disclose",
+                "claims": claims,
+                "purpose": purpose,
+            },
+            "action": { "name": "disclose" },
+        });
+        let mut request = self
+            .client
+            .post(format!("{}/v1/evaluate", self.url))
+            .json(&body);
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(token);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| HostError::Cannot(format!("the consent policy is unreachable: {e}")))?;
+        if !response.status().is_success() {
+            return Err(HostError::Cannot(format!(
+                "the consent policy answered {}: a non-200 is a refusal",
+                response.status()
+            )));
+        }
+        let decision: serde_json::Value = response.json().await.map_err(|e| {
+            HostError::Cannot(format!("the consent policy's answer is unreadable: {e}"))
+        })?;
+        let allowed = decision
+            .get("decision")
+            .and_then(|d| d.get("decision"))
+            .and_then(serde_json::Value::as_str)
+            .map(|d| d.eq_ignore_ascii_case("allow"))
+            .unwrap_or(false);
+        Ok(ConsentResult { consented: allowed })
+    }
+}
