@@ -4,7 +4,7 @@
 > per the phased plan: the **overview** (§1–§4) and the **design
 > principles** (§5). The per-component elaboration and backlogs (§6,
 > stubbed) come after these land. The sibling design docs live in the
-> siros.org workspace (`siros-bw-core-design.md`,
+> siros.org workspace (`siros-flow-core/docs/siros-flow-core-design.md`,
 > `siros-wallet-headless-design.md`, `siros-issuer-core-design.md`);
 > §-numbers are this document's own. Everything below is grounded in
 > direction already staked out — the wmp specs, the shipped components,
@@ -92,7 +92,7 @@ fully in service: the nonce pass-through (`caller_nonce`), the
 consignment audience (`caller_client_id` → `did:mls:<group_id>`), the
 §14.2 one-time completion gate with non-consuming semantics.
 
-### 2.5 The orchestration layer — a pluggable role (`siros-bw-core` is one implementation)
+### 2.5 The orchestration layer — a pluggable role (`siros-flow-core` is one implementation)
 
 Orchestration is a **role with a contract**, not a fixed component. The
 contract: a closed vocabulary of primitives — request presentation,
@@ -100,7 +100,7 @@ verify, cross-check, derive subject data, issue, notify, **ask a human**
 (§5 P4) — each realized as a WMP method, with evidence recorded at every
 step. Two implementations already exist in the family:
 
-- **`siros-bw-core`, the deterministic implementation**: flows as data
+- **`siros-flow-core`, the deterministic implementation**: flows as data
   over the primitive vocabulary in a deliberately non-Turing-complete
   language (the pyFF precedent), interpreted by a fixed engine,
   embedding issuer-core and verifier-core as libraries. A new business
@@ -263,7 +263,7 @@ methods (`wmp.user_signature` the candidate name).*
 The orchestration layer's stable interface is the **primitive
 vocabulary** — each primitive a WMP method with evidence at every step.
 Implementations compose primitives differently, and the system is
-deliberately open to more than one: `siros-bw-core` composes them as
+deliberately open to more than one: `siros-flow-core` composes them as
 **data over a fixed, non-Turing-complete flow engine** (the pyFF
 precedent — a new flow is a definition plus at most a plugin, never an
 engine fork); an **agent** composes them through an LLM over the
@@ -274,7 +274,7 @@ regardless of who composes the steps. Cryptography stays in libraries;
 sequencing is the orchestrator's; the orchestrator itself is a
 replaceable part.
 
-*Provenance: siros-bw-core-design.md §5–6; the pyFF/goFF precedent;
+*Provenance: siros-flow-core/docs/siros-flow-core-design.md §5–6; the pyFF/goFF precedent;
 issuer-core's rulebook layer as the in-family proof; the operator's
 design-note — bw-core and the MCP gateway + agent as two possible
 answers to how orchestration works, one rules/steps, one LLM.*
