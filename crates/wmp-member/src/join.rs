@@ -129,7 +129,10 @@ impl WmpSurface {
                 config.identity
             ));
         };
-        if !leaf_dns_names(&chain_der[0])?.contains(&dns_name.to_string()) {
+        let leaf = chain_der
+            .first()
+            .ok_or_else(|| anyhow!("the identity chain carries no leaf certificate"))?;
+        if !leaf_dns_names(leaf)?.contains(&dns_name.to_string()) {
             return Err(anyhow!(
                 "the identity chain's leaf carries no SAN DNS {dns_name:?}"
             ));
@@ -154,8 +157,7 @@ impl WmpSurface {
             })?;
         let key_public = key_public(&key_der)
             .with_context(|| format!("the identity key {}", key_path.display()))?;
-        let leaf_public =
-            leaf_public_key(&chain_der[0]).with_context(|| "the chain leaf's public key")?;
+        let leaf_public = leaf_public_key(leaf).with_context(|| "the chain leaf's public key")?;
         if key_public != leaf_public {
             return Err(anyhow!(
                 "the identity key {} is not the chain leaf's key — the MLS credential's key must bind (RFC 9420 §5.3.1)",

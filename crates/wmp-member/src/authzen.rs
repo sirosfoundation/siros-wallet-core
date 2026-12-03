@@ -22,7 +22,9 @@ impl AuthZenEntity {
             "id": self.id,
         });
         if let Some(properties) = &self.properties {
-            value["properties"] = properties.clone();
+            if let serde_json::Value::Object(map) = &mut value {
+                map.insert("properties".to_string(), properties.clone());
+            }
         }
         value
     }
