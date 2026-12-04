@@ -80,13 +80,31 @@ impl Host for HeadlessHost {
             .store
             .list()
             .map_err(|e| HostError::Cannot(e.to_string()))?;
+        // The DCQL's FIRST credential query: the format, the id and the
+        // vct_values live at credentials[0] (OpenID4VP 1.0 §6.1), not at
+        // the document's top level — the top-level reads silently no-op'd
+        // the vct filter and, worse, the selection never named the query's
+        // id, so the engine's required-query check (§6.4.2) answered
+        // no_matching_credential on EVERY DCQL present regardless of the
+        // stored strings (the round's four refused runs, 2026-12-04 —
+        // the query id was the constant, the store theories the
+        // partials).
         let query = params.dcql_query.as_ref();
-        let want_format = query
-            .and_then(|q| q.get("format"))
+        let first = query
+            .and_then(|q| q.get("credentials"))
+            .and_then(|c| c.as_array())
+            .and_then(|c| c.first());
+        let query_id = first
+            .and_then(|c| c.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let want_format = first
+            .and_then(|c| c.get("format"))
             .and_then(|v| v.as_str())
             .unwrap_or("dc+sd-jwt");
-        let vct_values: Vec<String> = query
-            .and_then(|q| q.get("meta"))
+        let vct_values: Vec<String> = first
+            .and_then(|c| c.get("meta"))
             .and_then(|m| m.get("vct_values"))
             .and_then(|v| v.as_array())
             .map(|a| {
@@ -105,7 +123,9 @@ impl Host for HeadlessHost {
         // store makes the choice trivially).
         let selection = match matched.into_iter().next() {
             Some(record) => vec![VpSelection {
-                credential_query_id: String::new(),
+                // §6.4.2: the answer names the query it satisfies — the
+                // engine's required-query check reads exactly this.
+                credential_query_id: query_id.clone(),
                 credential_id: record.id,
                 disclosed_claims: Vec::new(), // the vp step reads the query itself
             }],
