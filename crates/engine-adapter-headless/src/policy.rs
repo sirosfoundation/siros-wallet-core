@@ -116,16 +116,14 @@ impl ConsentPolicy {
             .get("decision")
             .and_then(|d| match d {
                 serde_json::Value::Bool(allowed) => Some(*allowed),
-                serde_json::Value::String(text) => Some(
-                    text.eq_ignore_ascii_case("allow")
-                        || text.eq_ignore_ascii_case("permit"),
-                ),
+                serde_json::Value::String(text) => {
+                    Some(text.eq_ignore_ascii_case("allow") || text.eq_ignore_ascii_case("permit"))
+                }
                 serde_json::Value::Object(_) => d
                     .get("decision")
                     .and_then(serde_json::Value::as_str)
                     .map(|text| {
-                        text.eq_ignore_ascii_case("allow")
-                            || text.eq_ignore_ascii_case("permit")
+                        text.eq_ignore_ascii_case("allow") || text.eq_ignore_ascii_case("permit")
                     }),
                 _ => None,
             })
