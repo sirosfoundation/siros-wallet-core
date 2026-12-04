@@ -12,13 +12,10 @@
 //! trailing-tilde original, the stripped re-stores with the old type
 //! string, and the aligned vct-typed one — which must be the match).
 
-mod support;
-
 use engine_adapter_headless::host::HeadlessHost;
 use engine_adapter_headless::store::{SealedStore, StoredRecord};
 use engine_adapter_headless::JweSeal;
 use engine_ports::{Host as _, MatchParams, VerifierInfo};
-use serde_json::json;
 use std::sync::Arc;
 
 /// The round's verbatim DCQL: one credential query, the id `ebwoid`,
