@@ -607,6 +607,36 @@ impl FlowHandler for Oid4vpFlow {
 
         // Submit the response per the request's response mode. The
         // Clock port supplies the JARM `iat`/`exp`.
+        //
+        // The direct_post.jwt fallback (the round's live finding,
+        // 2026-12-04): a request naming the encrypted response mode
+        // whose client_metadata carries no usable verifier jwks cannot
+        // produce the JWE — the verifier would time out waiting for an
+        // encrypted response that never comes, reading the plain
+        // vp_token form it actually expects and finding nothing (the
+        // 677-byte JWE in the response= field where the endpoint reads
+        // vp_token=). The mode falls back to the plain direct_post:
+        // the verifier receives the unencrypted vp_token, and a
+        // verifier that NEEDS the encryption answers with its own
+        // refusal at the endpoint — visible, not silent.
+        if auth_req.response_mode == types::ResponseMode::DirectPostJwt {
+            let can_encrypt = auth_req
+                .client_metadata
+                .as_ref()
+                .and_then(|m| jarm::select_verifier_jwk(m).ok())
+                .is_some();
+            if !can_encrypt {
+                let _ = ctx
+                    .progress(
+                        "jarm_fallback_plain",
+                        &serde_json::json!({
+                            "reason": "no usable verifier jwks in client_metadata",
+                        }),
+                    )
+                    .await;
+                auth_req.response_mode = types::ResponseMode::DirectPost;
+            }
+        }
         let submission = response::submit_response(
             ctx.http().as_ref(),
             &auth_req,
