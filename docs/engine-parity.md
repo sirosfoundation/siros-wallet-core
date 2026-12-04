@@ -481,6 +481,29 @@ three refusals (unusable, required-without-proof-type, plain-secret).
    chain x5c > the metadata's jwks > the request JWT header's jwk).
    The parser retains the raw request JWT, the chain and the
    attestation on `AuthorizationRequest` for the evaluation.
+   **The registration certificate (issues #193/#194, 2026-12-05)**:
+   the eval-context map gains go-trust's client-suppliable keys
+   `wrprc` (the WRPRC the request's `verifier_info` carried — ETSI
+   TS 119 472-2 RO-13..16, the `data` member's base64url encoding
+   decoded once to the compact JWS, RO-16; a malformed element
+   refuses the request, exactly as go-trust's `extractWRPRC` denies a
+   present-but-invalid member) and `query` (the DCQL query, from
+   which go-trust reads the requested claims for its over-request
+   detection); `AuthorizationRequest` carries the parsed
+   `verifier_info` (the payload's, or the multisigned form's
+   qualifying-signature protected header, A.3.2.2). On top of it the
+   **registration policy mode** (#194): `RegistrationPolicyMode`
+   (off/notify/enforce, the default notify) on `Ports` — deployment
+   policy, tightened (never loosened) by a backend-supplied tenant
+   value in the evaluation response context (`registration_policy`);
+   notify records a typed `RegistrationFinding` (`unregistered`,
+   `not_evaluated`, `over_request` with go-trust's
+   `reason.over_request_warnings` verbatim) on `VerifierInfo` and the
+   additive `trust_evaluated` progress; enforce refuses before the
+   user is asked (`access_denied` to the verifier, the finding's code
+   as the completion's reason; over the DC API the error returns
+   through the browser). A certificate that failed evaluation denied
+   the request — the trust step refuses first, in both modes.
 9. **W9 — IN PROGRESS (the Rust half landed)**: **the strict offer
    decode** (the folded W4 remainder — see W4's entry); **the
    peer↔runtime cycle fixed at the root** — `FlowRuntime::set_peer`:

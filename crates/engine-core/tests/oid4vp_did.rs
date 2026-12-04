@@ -140,6 +140,7 @@ async fn run(pdp: &RecordingPdp, request: &AuthorizationRequest) -> Result<bool,
         framework: String::new(),
         reason: String::new(),
         trust_context: None,
+        registration: None,
     };
     evaluate_verifier_trust(pdp, request, None, &mut verifier).await?;
     Ok(verifier.trusted)
@@ -481,6 +482,7 @@ async fn an_unsigned_did_mls_request_refuses() {
         framework: String::new(),
         reason: String::new(),
         trust_context: None,
+        registration: None,
     };
     let err = evaluate_verifier_trust(&pdp, &request, None, &mut verifier).await;
     assert!(
@@ -517,6 +519,7 @@ async fn a_non_mls_did_method_still_resolves() {
         framework: String::new(),
         reason: String::new(),
         trust_context: None,
+        registration: None,
     };
     let _ = evaluate_verifier_trust(&pdp, &request, None, &mut verifier).await;
     let _ = jwk;

@@ -95,6 +95,7 @@ async fn the_placeholder_names_the_query_and_matches_the_vct_typed_record() {
                 framework: String::new(),
                 reason: String::new(),
                 trust_context: None,
+                registration: None,
             },
             transaction_data: Vec::new(),
             client_metadata: None,

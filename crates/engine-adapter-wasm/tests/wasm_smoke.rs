@@ -271,6 +271,7 @@ async fn the_host_asks_cross_as_plain_objects_never_maps() {
             framework: String::new(),
             reason: String::new(),
             trust_context: None,
+            registration: None,
         },
         transaction_data: Vec::new(),
         client_metadata: None,
