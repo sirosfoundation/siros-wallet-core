@@ -23,10 +23,17 @@ RUN rustup target add x86_64-unknown-linux-musl \
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
-RUN cargo build --release -p engine-adapter-headless --target x86_64-unknown-linux-musl
+RUN cargo build --release -p engine-adapter-headless --target x86_64-unknown-linux-musl \
+    && mkdir -p /build/holder-data
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/engine-adapter-headless /usr/local/bin/headless-holder
+# The store's directory, owned by the nonroot user (uid 65532): the
+# volumeless first boot — the CI probe, an ephemeral run — has no
+# /data/holder until the seal's open makes it, and distroless ships no
+# mkdir for the binary to call. The production volume overlays this
+# with its own ownership.
+COPY --from=builder --chown=65532:65532 /build/holder-data /data/holder
 
 EXPOSE 8780 8781
 ENV HOLDER_LISTEN_ADDR=0.0.0.0:8780
