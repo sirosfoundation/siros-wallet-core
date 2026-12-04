@@ -67,10 +67,10 @@
 use engine_ports::{MatchParams, MatchResult, VerifierInfo, VpSelection};
 use siros_credential::{Credential, Instance};
 use siros_dcql::{DcqlQuery, QueryId};
-use siros_oid4vp::{RequestSignature, TransactionDataItem};
+use siros_oid4vp::TransactionDataItem;
 use siros_presentation::{Answer, Asked, MatchRequest, Matching, Offer, Offers, Transactions};
-use siros_transaction_data::{Channel, TransactionDataError};
-use siros_trust::{ChainRefusal, TrustStore, Unadmitted};
+use siros_transaction_data::TransactionDataError;
+use siros_trust::{ChainRefusal, Unadmitted};
 use siros_wallet_state::{CredentialEntry, PresentationRecord};
 use siros_zkp_catalogues::policy::RequestRefusal;
 use siros_zkp_catalogues::system::NymAuthSystem;
