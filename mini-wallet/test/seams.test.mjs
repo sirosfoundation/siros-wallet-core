@@ -342,6 +342,102 @@ async function presenterHarness() {
   return { wallet, storage, ports, events };
 }
 
+// A minimal real mdoc for the ssc tests: the namespaces carrying one
+// tag-24-encoded element ({elementIdentifier, elementValue}), the same
+// per-element serialization the issuance writes (#167's walk reads it).
+const buildMdocWithSsc = async (seed) => {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", seed));
+  const head = (major, n) => (n < 24 ? [major * 32 + n] : [major * 32 + 24, n]); // the low bits carry short lengths
+  const text = (s) => { const b = Buffer.from(s, "utf8"); return [...head(3, b.length), ...b]; };
+  const bytes = (b) => [...head(2, b.length), ...b];
+  const map = (pairs) => { const flat = pairs.flatMap(([k, v]) => [...text(k), ...v]); return [...head(5, flat.length / 2), ...flat]; };
+  const arr = (items) => { const flat = items.flatMap((i) => i); return [...head(4, items.length), ...flat]; };
+  // element = tag(24, bstr(cbor({elementIdentifier: "ssc", elementValue: bstr(digest)})))
+  const element = [0xd8, 24, ...bytes(Uint8Array.from(map([["elementIdentifier", text("ssc")], ["elementValue", bytes(digest)]])))];
+  const elements = arr([element]);
+  const namespace = map([["eu.europa.ec.eudi.nym_auth.1", elements]]);
+  const doc = map([["nameSpaces", namespace]]);
+  return Buffer.from(doc).toString("base64url");
+};
+
+test("a seed that does not commit to the record's ssc refuses with the mismatch cause (#167)", async () => {
+  const { storage, ports, events } = await presenterHarness();
+  await ports.match({
+    flow_id: "flow-mismatch",
+    dcql_query: { credentials: [{ id: "q1", format: "zkp_req", meta: { source_format: "mso_mdoc" } }] },
+  });
+  // The credential commits to SHA256(other seed); the metadata delivers
+  // THIS seed — the stale-seed shape (an engine state from a replaced
+  // record would carry exactly this mismatch).
+  const seed = Buffer.alloc(16, 7);
+  const otherSeed = Buffer.alloc(16, 9);
+  await storage.put("credential:deadbeef", JSON.stringify({
+    format: "mso_mdoc",
+    credential: await buildMdocWithSsc(otherSeed),
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
+  }));
+  const answer = await ports.vp({
+    flow_id: "flow-mismatch",
+    audience: "https://verifier.example",
+    nonce: "n",
+    response_uri: "https://verifier.example/response",
+    selections: [{ credential_query_id: "q1", credential_id: "credential:deadbeef", disclosed_claims: [] }],
+  });
+  assert.deepEqual(answer, { refusal: { code: "SIGN_REFUSED" } }, "the engine's answer is the allowlisted code alone");
+  const refusals = events.filter((e) => e.type === "presenter-refusal");
+  assert.equal(refusals.length, 1, "exactly one presenter-refusal event");
+  assert.equal(refusals[0].cause, "record-seed-mismatch", "the cause names the mismatch class");
+  assert.match(refusals[0].message, /reset-and-receive/, "the message carries the remedy");
+});
+
+test("a seed committing to the record's ssc passes the check — the flow proceeds", async () => {
+  const { storage, ports, events } = await presenterHarness();
+  await ports.match({
+    flow_id: "flow-match-ok",
+    dcql_query: { credentials: [{ id: "q1", format: "zkp_req", meta: { source_format: "mso_mdoc" } }] },
+  });
+  const seed = Buffer.alloc(16, 7);
+  await storage.put("credential:deadbeef", JSON.stringify({
+    format: "mso_mdoc",
+    credential: await buildMdocWithSsc(seed),
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
+  }));
+  await ports.vp({
+    flow_id: "flow-match-ok",
+    audience: "https://verifier.example",
+    nonce: "n",
+    response_uri: "https://verifier.example/response",
+    selections: [{ credential_query_id: "q1", credential_id: "credential:deadbeef", disclosed_claims: [] }],
+  });
+  const mismatch = events.filter((e) => e.type === "presenter-refusal" && e.cause === "record-seed-mismatch");
+  assert.equal(mismatch.length, 0, "a committing seed never refuses the mismatch class");
+});
+
+test("a document whose ssc does not parse fails OPEN — the check judges only what it can read", async () => {
+  const { storage, ports, events } = await presenterHarness();
+  await ports.match({
+    flow_id: "flow-failopen",
+    dcql_query: { credentials: [{ id: "q1", format: "zkp_req", meta: { source_format: "mso_mdoc" } }] },
+  });
+  // The fake credential "AAECAw" decodes but is no mdoc: sscOf answers
+  // null and the flow proceeds (the proving step validates the document).
+  const seed = Buffer.alloc(16, 7);
+  await storage.put("credential:deadbeef", JSON.stringify({
+    format: "mso_mdoc",
+    credential: "AAECAw",
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
+  }));
+  await ports.vp({
+    flow_id: "flow-failopen",
+    audience: "https://verifier.example",
+    nonce: "n",
+    response_uri: "https://verifier.example/response",
+    selections: [{ credential_query_id: "q1", credential_id: "credential:deadbeef", disclosed_claims: [] }],
+  });
+  const mismatch = events.filter((e) => e.type === "presenter-refusal" && e.cause === "record-seed-mismatch");
+  assert.equal(mismatch.length, 0, "an unreadable ssc never refuses the mismatch class — fail open, as the usable filter does");
+});
+
 test("a seed-less record refuses the vp ask with its cause; the engine sees the code alone", async () => {
   const { storage, ports, events } = await presenterHarness();
   // The match ask captures the flow's context (the presenter's inputs).
