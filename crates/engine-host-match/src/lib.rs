@@ -81,9 +81,12 @@ use siros_zkp_catalogues::system::NymAuthSystem;
 // presentation stack.
 pub use siros_codec::date::DateTime;
 pub use siros_credential::UsableCredential;
+pub use siros_oid4vp::RequestSignature;
 pub use siros_presentation::{
     OfferIndex, Pick, PickFault, ProofChoice, TransactionSource, ZkpQuery,
 };
+pub use siros_transaction_data::Channel;
+pub use siros_trust::TrustStore;
 
 /// Why the match refused: the request's shape, a transaction-data entry
 /// that does not read, or no offer over the wallet state.
