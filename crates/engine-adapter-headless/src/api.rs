@@ -37,7 +37,9 @@ pub struct Api {
     pub server: Arc<EngineServer>,
     pub store: Arc<SealedStore>,
     pub wscd: Arc<Wscd>,
-    /// The relay the WMP client joins (the invite's own backend wins).
+    /// The relay the WMP client joins (the invite's own backend wins):
+    /// the full endpoint URL, as the invitation's relay field names its
+    /// own (wmp-invitation 2.2) — no path is appended to either.
     pub relay_url: String,
     /// The participant id this holder presents as (ebcore:iso6523:…).
     pub participant_id: String,
@@ -194,18 +196,44 @@ async fn join(
         .map_err(|e| internal(format!("the invitation does not parse: {e}")))?;
     // The minting backend the invitation names is where the session
     // lives; this holder's configured relay is the fallback when the
-    // invite carries none.
+    // invite carries none. BOTH name the full endpoint URL
+    // (wmp-invitation 2.2: the invitation's relay field IS the
+    // endpoint) — the round's live finding, 2026-12-04: appending
+    // /wmp to the invitation's own URL posted /wmp/wmp and the engine
+    // answered a 404 the holder then failed to parse.
     let backend = if invitation.relay.is_empty() {
         api.relay_url.clone()
     } else {
         invitation.relay.clone()
     };
+    // The join's create, in the shape the engine's negotiation contract
+    // accepts (the round's live finding, 2026-12-04: the bare default
+    // answered -32602 — the empty `wmp.version` is not a MAJOR.MINOR
+    // the engine can negotiate, and the create carries no capability
+    // the session's flows would ride). The proven reference: the
+    // relay's own joiner — the version, the participant, the flows
+    // capability (the holder presents through the session), the tls
+    // security mode.
     let params = SessionCreateParams {
+        wmp: Metadata {
+            version: wmp_core::version::VERSION.to_string(),
+            sender: api.participant_id.clone(),
+            ..Metadata::default()
+        },
+        participants: vec![api.participant_id.clone()],
+        capabilities_offered: Some(
+            serde_json::from_value(json!({ "flows": {} }))
+                .map_err(|e| internal(format!("the capability offer does not parse: {e}")))?,
+        ),
+        security: wmp_core::types::SecurityMode {
+            mode: "tls".to_owned(),
+            ..wmp_core::types::SecurityMode::default()
+        },
         invitation_nonce: invitation.nonce.clone(),
         ..SessionCreateParams::default()
     };
     let mut request = reqwest::Client::new()
-        .post(format!("{}/wmp", backend.trim_end_matches('/')))
+        .post(backend.trim_end_matches('/'))
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 1,
