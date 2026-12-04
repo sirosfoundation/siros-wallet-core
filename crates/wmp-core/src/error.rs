@@ -46,6 +46,9 @@ pub const ERR_POLICY_UNSUPPORTED: i32 = -31018;
 pub const ERR_PLAINTEXT_HASH_MISMATCH: i32 = -31019;
 /// The issuer is not entitled to the operation.
 pub const ERR_ISSUER_NOT_ENTITLED: i32 = -31020;
+/// The MLS group named by `group_id` is unknown to the relay, or the
+/// sender is not a member of it (core §3.8, PR #57).
+pub const ERR_GROUP_NOT_FOUND: i32 = -31022;
 
 /// JSON-RPC 2.0: the message is not valid JSON.
 pub const ERR_PARSE_ERROR: i32 = -32700;
@@ -83,6 +86,7 @@ pub fn error_message(code: i32) -> &'static str {
         ERR_POLICY_UNSUPPORTED => "Policy unsupported",
         ERR_PLAINTEXT_HASH_MISMATCH => "Plaintext hash mismatch",
         ERR_ISSUER_NOT_ENTITLED => "Issuer not entitled",
+        ERR_GROUP_NOT_FOUND => "Group not found",
         ERR_PARSE_ERROR => "Parse error",
         ERR_INVALID_REQUEST => "Invalid Request",
         ERR_METHOD_NOT_FOUND => "Method not found",

@@ -19,6 +19,10 @@ pub const EVIDENCE_RELAY_FAILED: &str = "relay_failed";
 pub const EVIDENCE_DELIVERED: &str = "delivered";
 /// Delivery failed.
 pub const EVIDENCE_DELIVERY_FAILED: &str = "delivery_failed";
+/// Why a delivery failed: the recipient could not decrypt the message
+/// (evidence §4.2.1's `decryption_failed` reason of `delivery_failed`,
+/// PR #62).
+pub const EVIDENCE_REASON_DECRYPTION_FAILED: &str = "decryption_failed";
 /// The evidence was retrieved.
 pub const EVIDENCE_RETRIEVED: &str = "retrieved";
 /// Retrieval failed.
