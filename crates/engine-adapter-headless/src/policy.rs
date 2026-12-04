@@ -99,11 +99,36 @@ impl ConsentPolicy {
         let decision: serde_json::Value = response.json().await.map_err(|e| {
             HostError::Cannot(format!("the consent policy's answer is unreadable: {e}"))
         })?;
+        // The AuthZEN decision, in every form the PDPs answer it: the
+        // boolean (go-trust's {decision: true} — the engine's own PDP
+        // client reads exactly this, ports.rs's EvaluationResponse),
+        // the string (the AuthZEN spec's {decision: "Permit"}), and
+        // the nested ({decision: {decision: "allow"}} — the shape this
+        // parser alone expected, the shape no PDP answers). The nested
+        // read alone — the original — returned false for EVERY flat
+        // answer: every consent in the acceptance round declined
+        // silently, the PDP allowing on its own log while the holder
+        // read it as a refusal (the fifth-cut finding, 2026-12-04:
+        // the flow terminal {declined: true} with the PDP's log
+        // reading 'trust decision: allow' — the root of the whole
+        // consent arc's refusal).
         let allowed = decision
             .get("decision")
-            .and_then(|d| d.get("decision"))
-            .and_then(serde_json::Value::as_str)
-            .map(|d| d.eq_ignore_ascii_case("allow"))
+            .and_then(|d| match d {
+                serde_json::Value::Bool(allowed) => Some(*allowed),
+                serde_json::Value::String(text) => Some(
+                    text.eq_ignore_ascii_case("allow")
+                        || text.eq_ignore_ascii_case("permit"),
+                ),
+                serde_json::Value::Object(_) => d
+                    .get("decision")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|text| {
+                        text.eq_ignore_ascii_case("allow")
+                            || text.eq_ignore_ascii_case("permit")
+                    }),
+                _ => None,
+            })
             .unwrap_or(false);
         Ok(ConsentResult { consented: allowed })
     }
