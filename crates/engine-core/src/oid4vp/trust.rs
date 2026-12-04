@@ -560,12 +560,15 @@ fn decode_base64url(encoded: &str) -> Option<Vec<u8>> {
 /// `client_id_scheme` (the claim's name), the `response_uri` and
 /// `redirect_uri` the request named, the `trust_chain` from the request
 /// object's JAR header (OID4VP §5.9.3.6 — a pre-supplied OIDF trust
-/// chain the PDP validates instead of resolving it from scratch), and
-/// the verifier attestation's `attestation_issuer`,
-/// `attestation_subject` and `attestation_jwt` (§5.9.3.4: the PDP
-/// verifies the whole attestation JWT — its signature, issuer chain,
-/// expiry and redirect_uris claims — not just the subject and key it
-/// asserts).
+/// chain the PDP validates instead of resolving it from scratch), the
+/// verifier attestation's `attestation_issuer`, `attestation_subject`
+/// and `attestation_jwt` (§5.9.3.4: the PDP verifies the whole
+/// attestation JWT — its signature, issuer chain, expiry and
+/// redirect_uris claims — not just the subject and key it asserts), the
+/// verifier's registration certificate `wrprc` and the DCQL `query`
+/// (issue #193: the go-trust client-suppliable context keys, from
+/// which the evaluator checks the registration and detects
+/// over-request).
 pub fn build_eval_context(auth_req: &AuthorizationRequest) -> serde_json::Value {
     let mut context = serde_json::json!({
         "client_id_scheme": auth_req.client_id_scheme.name(),
@@ -614,6 +617,26 @@ pub fn build_eval_context(auth_req: &AuthorizationRequest) -> serde_json::Value 
                 serde_json::Value::String(attestation_jwt),
             );
         }
+    }
+    // The verifier's registration certificate (issue #193, ETSI TS
+    // 119 472-2 RO-13..16): the WRPRC the request's `verifier_info`
+    // carried, decoded to its compact JWS — the go-trust context key
+    // `wrprc`, which the evaluator checks against the registrar's
+    // anchors and binds to the access certificate that signed the
+    // request, and whose parsed entitlements answer in
+    // `trust_metadata.wrprc`. The certificate's own verification is
+    // the PDP's, never the engine's.
+    if let Some(jws) = auth_req.registration_cert_jws() {
+        object.insert(
+            "wrprc".to_owned(),
+            serde_json::Value::String(jws.to_owned()),
+        );
+    }
+    // The DCQL query (issue #193): the go-trust context key `query`,
+    // from which the evaluator reads the requested claims for its
+    // over-request detection (the whole-credential shape included).
+    if let Some(query) = &auth_req.dcql_query {
+        object.insert("query".to_owned(), query.clone());
     }
     context
 }

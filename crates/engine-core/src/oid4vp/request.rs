@@ -4,7 +4,9 @@
 
 use engine_ports::{FetchPurpose, HttpClient, HttpRequest, RedirectPolicy};
 
-use super::types::{AuthorizationRequest, ClientIdScheme, RequestError, ResponseMode};
+use super::types::{
+    AuthorizationRequest, ClientIdScheme, RequestError, ResponseMode, VerifierInfoAttestation,
+};
 
 /// The maximum size of a request object fetched by reference: 256 KiB (per
 /// the P0.6-verified `fetchRequestFromURI` limit in the Go engine).
@@ -293,6 +295,11 @@ fn parse_general_jws(general: &serde_json::Value) -> Result<AuthorizationRequest
     // against it — the invalidated signature's claim never
     // authenticates anything.
     let mut verified_client_id: Option<String> = None;
+    // The first VERIFIED signature's `verifier_info` (A.3.2.2: the
+    // multisigned form carries it in each signature's protected
+    // header): the qualifying signature's is the request's (issue
+    // #193).
+    let mut verified_verifier_info: Option<serde_json::Value> = None;
     let mut verified_any = false;
     for signature in signatures {
         let protected = signature
@@ -349,6 +356,7 @@ fn parse_general_jws(general: &serde_json::Value) -> Result<AuthorizationRequest
                         .and_then(|v| v.as_str())
                         .filter(|jwt| !jwt.is_empty())
                         .map(str::to_owned);
+                    verified_verifier_info = header.get("verifier_info").cloned();
                 }
             }
             // A failing signature is skipped, not fatal: the others
@@ -381,6 +389,17 @@ fn parse_general_jws(general: &serde_json::Value) -> Result<AuthorizationRequest
                     "client_id".to_owned(),
                     serde_json::Value::String(header_client_id),
                 );
+            }
+        }
+    }
+    // The multisigned form carries `verifier_info` in each signature's
+    // protected header (A.3.2.2): the qualifying signature's is the
+    // request's — injected into the payload value the same way, so the
+    // shared parse below reads it (issue #193).
+    if value.get("verifier_info").is_none() {
+        if let Some(verifier_info) = verified_verifier_info {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("verifier_info".to_owned(), verifier_info);
             }
         }
     }
@@ -781,6 +800,12 @@ fn parse_request_value(
     // The DCQL query (raw JSON).
     let dcql_query = obj.get("dcql_query").cloned();
 
+    // The verifier_info attestations (§5.1, issue #193): the payload's
+    // own member, or — for the multisigned Digital Credentials API
+    // form — the qualifying signature's protected header, injected
+    // into the payload value before this parse.
+    let verifier_info = parse_verifier_info(obj.get("verifier_info"), dcql_query.as_ref())?;
+
     // The transaction_data (array of base64url strings).
     let transaction_data_raw: Vec<String> = obj
         .get("transaction_data")
@@ -845,7 +870,129 @@ fn parse_request_value(
         request_jwt: None,
         x5c: None,
         attestation_jwt: None,
+        verifier_info,
     })
+}
+
+// ─── The verifier_info attestations (§5.1, issue #193) ──────────────────────
+
+/// Parses the `verifier_info` attestations (OpenID4VP 1.0 §5.1), by
+/// the rules `siros-oid4vp`'s intake applies to the same member: a
+/// non-empty array of objects, each with a string `format`, a `data`
+/// object or string, and `credential_ids` that, when present, are a
+/// non-empty array naming Credential Queries of the request's DCQL
+/// query.
+///
+/// The `registration_cert` element (ETSI TS 119 472-2 RO-13..16) is
+/// decoded here: its `data` is the base64url encoding of the
+/// serialized RP registration certificate (RO-16), and a `data` that
+/// is not the encoding of a readable compact JWS is malformed and
+/// refuses the request.
+///
+/// `None` when the request carries no `verifier_info` member.
+fn parse_verifier_info(
+    value: Option<&serde_json::Value>,
+    dcql_query: Option<&serde_json::Value>,
+) -> Result<Option<Vec<VerifierInfoAttestation>>, RequestError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let refused = |reason: &str| RequestError::VerifierInfo(reason.to_owned());
+    let attestations = value
+        .as_array()
+        .ok_or_else(|| refused("must be an array"))?;
+    if attestations.is_empty() {
+        return Err(refused("must not be empty"));
+    }
+    let known_ids: Vec<&str> = dcql_query.map(credential_query_ids).unwrap_or_default();
+    let mut parsed = Vec::with_capacity(attestations.len());
+    for attestation in attestations {
+        let object = attestation
+            .as_object()
+            .ok_or_else(|| refused("each element must be an object"))?;
+        let format = object
+            .get("format")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| refused("each element must carry a string format"))?;
+        let data = object
+            .get("data")
+            .filter(|data| data.is_object() || data.is_string())
+            .ok_or_else(|| refused("each element must carry a data object or string"))?;
+        if let Some(ids) = object.get("credential_ids") {
+            let ids = ids
+                .as_array()
+                .filter(|ids| !ids.is_empty())
+                .ok_or_else(|| refused("credential_ids must be a non-empty array"))?;
+            for id in ids {
+                let id = id
+                    .as_str()
+                    .ok_or_else(|| refused("credential_ids must hold strings"))?;
+                if !known_ids.contains(&id) {
+                    return Err(refused(
+                        "credential_ids must name the request's Credential Queries",
+                    ));
+                }
+            }
+        }
+        parsed.push(match format {
+            "registration_cert" => VerifierInfoAttestation::RegistrationCert {
+                jws: registration_cert_jws(data)?,
+            },
+            _ => VerifierInfoAttestation::Other {
+                format: format.to_owned(),
+                data: data.clone(),
+            },
+        });
+    }
+    Ok(Some(parsed))
+}
+
+/// The registration certificate of a `registration_cert` element (ETSI
+/// TS 119 472-2 RO-16): `data` is the base64url encoding of the
+/// serialized certificate — a compact JWS (RFC 7515 §7.1: three
+/// non-empty, unpadded base64url segments). A `data` that is not the
+/// encoding of a readable compact JWS is malformed and refuses the
+/// request (issue #193); the certificate's own verification — the
+/// `typ` `rc-wrp+jwt`, the registrar's chain, the validity period, the
+/// binding to the access certificate — is the PDP's (go-trust's
+/// rpcert), never the parser's.
+fn registration_cert_jws(data: &serde_json::Value) -> Result<String, RequestError> {
+    let refused = |reason: &str| RequestError::VerifierInfo(reason.to_owned());
+    let encoded = data.as_str().ok_or_else(|| {
+        refused("registration_cert data must be the base64url encoding of the certificate (RO-16)")
+    })?;
+    let decoded = decode_base64url(encoded)
+        .ok_or_else(|| refused("registration_cert data does not base64url-decode (RO-16)"))?;
+    let jws = String::from_utf8(decoded)
+        .map_err(|_| refused("registration_cert data is not the encoding of a compact JWS"))?;
+    let segments: Vec<&str> = jws.split('.').collect();
+    if segments.len() != 3 || segments.iter().any(|segment| segment.is_empty()) {
+        return Err(refused(
+            "registration_cert data is not a compact JWS (RFC 7515 §7.1)",
+        ));
+    }
+    // Each segment is unpadded base64url (RFC 7515 §7.1): one that
+    // does not decode is not a readable JWS segment.
+    for segment in segments {
+        if decode_base64url(segment).is_none() {
+            return Err(refused(
+                "registration_cert data is not a compact JWS (RFC 7515 §7.1)",
+            ));
+        }
+    }
+    Ok(jws)
+}
+
+/// The ids of the Credential Queries of a DCQL query (OpenID4VP 1.0
+/// §6.1): `credentials[].id`, in the query's order.
+fn credential_query_ids(query: &serde_json::Value) -> Vec<&str> {
+    query
+        .get("credentials")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|credential| credential.get("id").and_then(serde_json::Value::as_str))
+        .collect()
 }
 
 /// Minimal base64url decoding.
