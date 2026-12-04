@@ -79,6 +79,38 @@ impl CredentialEntry {
         })
     }
 
+    /// The entry of the given members — the construction `parse` reads
+    /// from the state's JSON, public for the hosts that build entries
+    /// from their own stores (the headless holder's sealed records, the
+    /// CLI wallet's) rather than a parsed wallet state. The ids are the
+    /// caller's to assign; `key_id`, `issuer` and `configuration_id`
+    /// are `None` where the store does not know them.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)] // the state's own member set, the explicit context a bundle would hide behind a builder
+    pub fn of(
+        credential_id: CredentialId,
+        format: String,
+        data: String,
+        key_id: Option<KeyId>,
+        instance_id: InstanceId,
+        batch_id: BatchId,
+        issuer: Option<IssuerIdentifier>,
+        configuration_id: Option<ConfigurationId>,
+        metadata: Vec<MetadataEntry>,
+    ) -> Self {
+        Self {
+            credential_id,
+            format: FormatIdentifier::new(format),
+            data: CredentialData(data),
+            key_id,
+            instance_id,
+            batch_id,
+            issuer,
+            configuration_id,
+            metadata,
+        }
+    }
+
     /// `credentialId`.
     pub fn credential_id(&self) -> CredentialId {
         self.credential_id
