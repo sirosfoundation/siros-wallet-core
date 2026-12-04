@@ -1609,6 +1609,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-host-match"
+version = "0.1.0"
+dependencies = [
+ "engine-ports",
+ "serde_json",
+ "siros-codec",
+ "siros-credential",
+ "siros-dcql",
+ "siros-oid4vp",
+ "siros-presentation",
+ "siros-transaction-data",
+ "siros-trust",
+ "siros-wallet-state",
+ "siros-zkp-catalogues",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "engine-ports"
 version = "0.1.0"
 dependencies = [
