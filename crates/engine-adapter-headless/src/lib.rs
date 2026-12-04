@@ -68,6 +68,10 @@ pub struct HolderConfig {
     pub engine_pdp_url: String,
     /// The engine's PDP bearer.
     pub engine_pdp_token: String,
+    /// The seal's own key file (the ECDH-ES pair whose private half
+    /// opens the store). Default: the store's sibling, so one volume
+    /// carries both.
+    pub seal_path: String,
 }
 
 impl HolderConfig {
@@ -87,29 +91,110 @@ impl HolderConfig {
             participant_id: env("HOLDER_PARTICIPANT_ID", ""),
             engine_pdp_url: env("ENGINE_PDP_URL", ""),
             engine_pdp_token: env("ENGINE_PDP_TOKEN", ""),
+            seal_path: env(
+                "HOLDER_SEAL_PATH",
+                &format!(
+                    "{}.seal",
+                    env("HOLDER_STORE_PATH", "/data/holder/store.json")
+                ),
+            ),
         }
     }
 }
 
 /// The seal over the stored records: a JWE (ECDH-ES + A256GCM) to the
-/// holder's own sealing key — a dedicated softkey-held P-256 pair.
+/// holder's own sealing key — a dedicated P-256 pair the seal itself
+/// holds, NOT the WSCD's signing key. A sealing key is not a signing
+/// key: the WSCD's `public_key_jwk` is public-only (ECDH-ES decryption
+/// needs the private half) and carries no `alg` (jose-rs's one-shot
+/// encrypt refuses a key without one) — and its `generate_key` mints a
+/// fresh pair per call, so a seal over the WSCD's key would both fail
+/// to seal and orphan the store at every boot. The seal's pair lives in
+/// its own 0600 file (default: the store's sibling, so one volume
+/// carries both); the private half never leaves it.
 pub struct JweSeal {
     key: serde_json::Value,
 }
 
 impl JweSeal {
-    /// The sealing key: a fresh (or existing, when the keys file holds
-    /// it) softkey pair named `holder-seal`.
-    pub async fn in_wscd(wscd: &Wscd) -> Result<Self, StoreError> {
-        // Generate-or-reuse: the kid is deterministic per holder, so the
-        // first boot creates the seal key and every later boot unseals
-        // with the same one. The softkey's with_keys_file persists it.
-        let (kid, jwk) = wscd
-            .generate_key()
-            .await
-            .map_err(|e| StoreError::Seal(format!("the sealing key: {e}")))?;
-        let _ = kid;
-        Ok(Self { key: jwk })
+    /// The sealing pair at `path`: loaded when the file exists (the
+    /// first boot's key serves every later boot), generated and written
+    /// 0600 when it does not.
+    pub fn open(path: &std::path::Path) -> Result<Self, StoreError> {
+        let load = |text: String| -> Result<Self, StoreError> {
+            let key: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+                StoreError::Seal(format!("the sealing key file does not parse: {e}"))
+            })?;
+            Ok(Self { key })
+        };
+        match std::fs::read_to_string(path) {
+            Ok(text) => load(text),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // The key file's parent: the first boot of a fresh
+                // container has no /data/holder until something makes
+                // it (the CI probe's holder runs with no volume; the
+                // seal opens before the store, so the seal is the maker).
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        StoreError::Seal(format!("the sealing key file's directory: {e}"))
+                    })?;
+                }
+                let mut jwk = jose_rs::jwk::generate::generate_ec("P-256")
+                    .map_err(|e| StoreError::Seal(format!("the sealing pair: {e}")))?;
+                // The JWK's alg pin: jose-rs's one-shot encrypt reads
+                // the key management algorithm from the key (RFC 7518
+                // §4.6 ECDH-ES; the derived-key operation is the one
+                // `check_op` permits for an agreement algorithm).
+                jwk.alg = Some(jose_rs::algorithm::JweAlgorithm::EcdhEs.as_str().to_owned());
+                jwk.use_ = Some("enc".to_owned());
+                let text = serde_json::to_string(&jwk)
+                    .map_err(|e| StoreError::Seal(format!("the sealing pair: {e}")))?;
+                let mut file = match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                {
+                    Ok(file) => file,
+                    // A concurrent boot won the create: its key serves
+                    // this boot too (one holder, one pair).
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return load(std::fs::read_to_string(path).map_err(|e| {
+                            StoreError::Seal(format!("the sealing key file: {e}"))
+                        })?);
+                    }
+                    Err(err) => {
+                        return Err(StoreError::Seal(format!("the sealing key file: {err}")))
+                    }
+                };
+                #[cfg(unix)]
+                {
+                    use std::io::Write as _;
+                    use std::os::unix::fs::PermissionsExt as _;
+                    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                        .map_err(|e| StoreError::Seal(format!("the key file's mode: {e}")))?;
+                    file.write_all(text.as_bytes())
+                        .map_err(|e| StoreError::Seal(format!("the key file: {e}")))?;
+                }
+                #[cfg(not(unix))]
+                {
+                    return Err(StoreError::Seal(
+                        "the non-Unix holder does not persist the sealing key".to_owned(),
+                    ));
+                }
+                load(text)
+            }
+            Err(err) => Err(StoreError::Seal(format!("the sealing key file: {err}"))),
+        }
+    }
+
+    /// The sealing key's public half, for display and diagnostics.
+    #[must_use]
+    pub fn public_jwk(&self) -> serde_json::Value {
+        let mut public = self.key.clone();
+        if let Some(object) = public.as_object_mut() {
+            object.remove("d");
+        }
+        public
     }
 }
 
@@ -144,7 +229,8 @@ pub struct Holder {
 impl Holder {
     pub async fn assemble(config: HolderConfig) -> Result<Self, String> {
         let wscd = Arc::new(Wscd::softkey(config.wscd_path.into()).map_err(|e| e.to_string())?);
-        let seal = JweSeal::in_wscd(&wscd).await.map_err(|e| e.to_string())?;
+        let seal =
+            JweSeal::open(std::path::Path::new(&config.seal_path)).map_err(|e| e.to_string())?;
         let store = Arc::new(
             SealedStore::open(std::path::Path::new(&config.store_path), Arc::new(seal))
                 .map_err(|e| e.to_string())?,
