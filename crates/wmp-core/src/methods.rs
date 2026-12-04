@@ -91,6 +91,64 @@ pub struct SessionCreateParams {
         skip_serializing_if = "String::is_empty"
     )]
     pub invitation_nonce: String,
+    /// The initiator's nonce for mutual authentication (core §4.4.5,
+    /// PR #61): the responder signs it in its `auth` response, the
+    /// signature constructed as §4.4.3's — the nonce as `challenge`,
+    /// the responder's identifier as `sender`, the result's
+    /// `wmp.timestamp` as `timestamp`. Absent when the initiator does
+    /// not ask for the responder's authentication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+}
+
+/// The responder's own `auth` in the session create result (core
+/// §4.4.5, PR #61): the responder's certificate chain and the
+/// signature over the initiator's nonce.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResponderAuth {
+    /// The authentication type (`x5c`).
+    #[serde(default)]
+    pub r#type: String,
+    /// The responder's certificate chain, DER in base64, leaf first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub x5c: Vec<String>,
+    /// The §4.4.3 signature over the challenge payload.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub signature: String,
+    /// The challenge signed: the initiator's `nonce` from the create
+    /// params.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub challenge: String,
+}
+
+/// The payload the §4.4.3 `signed_challenge` signature covers, and the
+/// §4.4.5 responder authentication reuses (core §4.4.3, PR #61): the
+/// JCS-canonicalized form is the field order below.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChallengeSignaturePayload {
+    /// The challenge signed: the responder's challenge for §4.4.3, the
+    /// initiator's nonce for §4.4.5.
+    pub challenge: String,
+    /// The session the signed challenge binds to (the replay guard).
+    pub session_id: String,
+    /// The signer's WMP identity.
+    pub sender: String,
+    /// When the signature was made, RFC 3339.
+    pub timestamp: String,
+}
+
+impl ChallengeSignaturePayload {
+    /// The JCS-canonicalized JSON bytes of the payload (§4.4.3: the
+    /// UTF-8 encoding of the canonicalized object, the detached JWS's
+    /// payload).
+    ///
+    /// # Errors
+    ///
+    /// Never in practice: the payload is plain strings. The result
+    /// mirrors serde's own error for completeness.
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(self)
+    }
 }
 
 /// The result of [`METHOD_SESSION_CREATE`]. `capabilities` is always present
@@ -108,6 +166,11 @@ pub struct SessionCreateResult {
     /// The challenge for identity-assertion replay protection.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub challenge: String,
+    /// The responder's own authentication (core §4.4.5, PR #61):
+    /// present when the create carried a `nonce` and the responder
+    /// answers mutual authentication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<ResponderAuth>,
     /// The single-use resumption token.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub resumption_token: String,
@@ -219,6 +282,11 @@ pub struct MessageAckParams {
     pub message_ids: Vec<String>,
     /// The acknowledgement status.
     pub status: String,
+    /// Why a `failed` or `rejected` acknowledgment failed (core §5.3,
+    /// PR #62): an object with the fields of `event_reason`
+    /// (evidence §4.2.1). Absent on the other statuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<crate::evidence::EvidenceEventReason>,
 }
 
 /// Ack status: the message was received.
@@ -229,6 +297,9 @@ pub const ACK_READ: &str = "read";
 pub const ACK_PROCESSED: &str = "processed";
 /// Ack status: processing failed.
 pub const ACK_FAILED: &str = "failed";
+/// Ack status: the message was rejected (core §5.3's fifth status,
+/// PR #62).
+pub const ACK_REJECTED: &str = "rejected";
 
 /// The params of [`METHOD_MESSAGE_POLL`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -510,6 +581,9 @@ pub const RESOLVE_TYPE_TRUST: &str = "trust";
 pub const RESOLVE_TYPE_ENDPOINT: &str = "endpoint";
 /// Resolve type: an OpenID Federation entity.
 pub const RESOLVE_TYPE_OPENID_FEDERATION: &str = "openid_federation";
+/// Resolve type: an MLS KeyPackage set, published in-band through the
+/// generic metadata resolution (mls §2.3, PR #59).
+pub const RESOLVE_TYPE_MLS_KEY_PACKAGES: &str = "mls_key_packages";
 
 // --- Flow cancel ---
 
