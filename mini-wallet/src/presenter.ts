@@ -455,6 +455,49 @@ const cborMapGet = (node: unknown, key: string): unknown => {
   return hit ? hit[1] : null;
 };
 
+/** One parsed mdoc element: its identifier and its boxed or textual value. */
+interface MdocElement {
+  elementIdentifier: string | null;
+  elementValue: { __bytes?: Uint8Array } | string | null;
+}
+
+/**
+ * The credential document's parsed elements, every namespace flattened
+ * in document order — each element the tag-24 per-element serialization
+ * decoded to its {elementIdentifier, elementValue} map. Null when the
+ * document does not decode: the caller decides what that means (the
+ * seam's rule is to judge only what it can read).
+ */
+const mdocElements = (credential: string): Array<MdocElement> | null => {
+  try {
+    const b64 = credential.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (credential.length % 4)) % 4);
+    const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const nameSpaces = cborMapGet(parseCbor(data, 0, 0).value, "nameSpaces");
+    const pairs = (nameSpaces as { __map?: Array<[unknown, unknown]> } | null)?.__map ?? null;
+    if (!pairs) return null;
+    const out: Array<MdocElement> = [];
+    for (const [, elements] of pairs) {
+      if (!Array.isArray(elements)) continue;
+      for (const element of elements) {
+        const id = cborMapGet(element, "elementIdentifier");
+        const value = cborMapGet(element, "elementValue");
+        out.push({
+          elementIdentifier: typeof id === "string" ? id : null,
+          elementValue:
+            typeof value === "string"
+              ? value
+              : value && (value as { __bytes?: Uint8Array }).__bytes instanceof Uint8Array
+                ? (value as { __bytes?: Uint8Array })
+                : null,
+        });
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+};
+
 /**
  * The credential document's own ssc — the 32-byte commitment carried as
  * an element in its namespace (SHA256(secret_seed) == ssc is the very
@@ -462,26 +505,33 @@ const cborMapGet = (node: unknown, key: string): unknown => {
  * does not decode or carries no ssc: the caller decides what that means.
  */
 export function sscOf(credential: string): Uint8Array | null {
-  try {
-    const b64 = credential.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (credential.length % 4)) % 4);
-    const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    const nameSpaces = cborMapGet(parseCbor(data, 0, 0).value, "nameSpaces");
-    const pairs = (nameSpaces as { __map?: Array<[unknown, unknown]> } | null)?.__map ?? null;
-    if (!pairs) return null;
-    for (const [, elements] of pairs) {
-      if (!Array.isArray(elements)) continue;
-      for (const element of elements) {
-        const id = cborMapGet(element, "elementIdentifier");
-        const value = cborMapGet(element, "elementValue") as { __bytes?: Uint8Array } | null;
-        if (id === "ssc" && value && value.__bytes instanceof Uint8Array && value.__bytes.length === 32) {
-          return value.__bytes;
-        }
-      }
+  for (const element of mdocElements(credential) ?? []) {
+    if (element.elementIdentifier === "ssc" && element.elementValue && typeof element.elementValue !== "string") {
+      const bytes = (element.elementValue as { __bytes?: Uint8Array }).__bytes;
+      if (bytes instanceof Uint8Array && bytes.length === 32) return bytes;
     }
-    return null;
-  } catch {
-    return null;
   }
+  return null;
+}
+
+/**
+ * The credential document's textual claims, keyed by element identifier
+ * — the SDKs' CredentialUtils.extractClaims in miniature, the
+ * interpolation source the card's {{token}} fields substitute from. The
+ * byte-valued elements (the ssc commitment, the psc) are NOT claims:
+ * only the textual values ride, exactly as the receipt-side display
+ * treats them. An undecodable document answers an empty map — the
+ * template strips what it cannot interpolate, and the caller never
+ * infers presence from an absence.
+ */
+export function extractClaims(credential: string): Record<string, string> {
+  const out: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const element of mdocElements(credential) ?? []) {
+    if (typeof element.elementIdentifier === "string" && typeof element.elementValue === "string") {
+      out[element.elementIdentifier] = element.elementValue;
+    }
+  }
+  return out;
 }
 
 /**

@@ -14,6 +14,8 @@ import {
   AuthzenTrustPlugin,
   GoWalletBackendTarget,
   NullCipher,
+  extractClaims,
+  sscOf,
 } from "../dist/index.js";
 import { reviveTaggedBinary, stringifyWithTaggedBinary } from "../dist/adopt.js";
 
@@ -352,9 +354,11 @@ const buildMdocWithSsc = async (seed) => {
   const bytes = (b) => [...head(2, b.length), ...b];
   const map = (pairs) => { const flat = pairs.flatMap(([k, v]) => [...text(k), ...v]); return [...head(5, flat.length / 2), ...flat]; };
   const arr = (items) => { const flat = items.flatMap((i) => i); return [...head(4, items.length), ...flat]; };
-  // element = tag(24, bstr(cbor({elementIdentifier: "ssc", elementValue: bstr(digest)})))
-  const element = [0xd8, 24, ...bytes(Uint8Array.from(map([["elementIdentifier", text("ssc")], ["elementValue", bytes(digest)]])))];
-  const elements = arr([element]);
+  // element = tag(24, bstr(cbor({...}))) — the per-element serialization
+  const elementOf = (pairs) => [0xd8, 24, ...bytes(Uint8Array.from(map(pairs)))];
+  const sscElement = elementOf([["elementIdentifier", text("ssc")], ["elementValue", bytes(digest)]]);
+  const birthDateElement = elementOf([["elementIdentifier", text("birth_date")], ["elementValue", text("1994-06-06")]]);
+  const elements = arr([sscElement, birthDateElement]);
   const namespace = map([["eu.europa.ec.eudi.nym_auth.1", elements]]);
   const doc = map([["nameSpaces", namespace]]);
   return Buffer.from(doc).toString("base64url");
@@ -436,6 +440,33 @@ test("a document whose ssc does not parse fails OPEN — the check judges only w
   });
   const mismatch = events.filter((e) => e.type === "presenter-refusal" && e.cause === "record-seed-mismatch");
   assert.equal(mismatch.length, 0, "an unreadable ssc never refuses the mismatch class — fail open, as the usable filter does");
+});
+
+test("extractClaims answers the textual claims — the byte-valued commitments are not claims", async () => {
+  const seed = Buffer.alloc(16, 7);
+  const credential = await buildMdocWithSsc(seed);
+  const claims = extractClaims(credential);
+  assert.equal(claims.birth_date, "1994-06-06", "the textual element is a claim");
+  assert.equal("ssc" in claims, false, "the byte-valued ssc is not a claim");
+  assert.equal("psc" in claims, false, "absent elements are absent");
+});
+
+test("extractClaims fails safe on the undecodable — the empty map, never a throw", async () => {
+  // The map is prototype-less by design (a template token can never reach
+  // Object.prototype through it), so the comparison reads its entries.
+  for (const garbage of ["AAECAw", "", "not-base64-at-all!!!"]) {
+    const claims = extractClaims(garbage);
+    assert.deepEqual(Object.keys(claims), [], `"${garbage}" answers no claims`);
+  }
+});
+
+test("sscOf survives the shared-walk refactor — the #168 behavior unchanged", async () => {
+  const seed = Buffer.alloc(16, 7);
+  const otherSeed = Buffer.alloc(16, 9);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", seed));
+  const found = sscOf(await buildMdocWithSsc(seed));
+  assert.ok(found && Buffer.from(found).equals(Buffer.from(digest)), "the ssc reads, and commits to the seed");
+  assert.equal(sscOf(await buildMdocWithSsc(otherSeed)) != null, true, "a different record's ssc reads too");
 });
 
 test("a seed-less record refuses the vp ask with its cause; the engine sees the code alone", async () => {
