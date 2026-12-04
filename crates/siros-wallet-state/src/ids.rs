@@ -92,7 +92,7 @@ pub struct IssuerIdentifier(String);
 
 impl IssuerIdentifier {
     /// The identifier `text`; `None` for the empty string of an unknown one.
-    pub(crate) fn known(text: String) -> Option<Self> {
+    pub fn known(text: String) -> Option<Self> {
         known(text).map(Self)
     }
 
@@ -118,7 +118,7 @@ pub struct ConfigurationId(String);
 
 impl ConfigurationId {
     /// The identifier `text`; `None` for the empty string of an unknown one.
-    pub(crate) fn known(text: String) -> Option<Self> {
+    pub fn known(text: String) -> Option<Self> {
         known(text).map(Self)
     }
 
@@ -143,7 +143,7 @@ pub struct KeyId(String);
 
 impl KeyId {
     /// The identifier `text`; `None` for the empty string of an unknown one.
-    pub(crate) fn known(text: String) -> Option<Self> {
+    pub fn known(text: String) -> Option<Self> {
         known(text).map(Self)
     }
 

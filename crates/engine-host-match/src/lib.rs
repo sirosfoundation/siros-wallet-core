@@ -65,19 +65,25 @@
 )]
 
 use engine_ports::{MatchParams, MatchResult, VerifierInfo, VpSelection};
-use siros_codec::date::DateTime;
-use siros_credential::{Credential, Instance, UsableCredential};
-use siros_dcql::DcqlQuery;
+use siros_credential::{Credential, Instance};
+use siros_dcql::{DcqlQuery, QueryId};
 use siros_oid4vp::{RequestSignature, TransactionDataItem};
-use siros_presentation::{
-    Answer, Asked, MatchRequest, Matching, Offer, Offers, Pick, ProofChoice, TransactionSource,
-    Transactions, ZkpQuery,
-};
+use siros_presentation::{Answer, Asked, MatchRequest, Matching, Offer, Offers, Transactions};
 use siros_transaction_data::{Channel, TransactionDataError};
 use siros_trust::{ChainRefusal, TrustStore, Unadmitted};
 use siros_wallet_state::{CredentialEntry, PresentationRecord};
 use siros_zkp_catalogues::policy::RequestRefusal;
 use siros_zkp_catalogues::system::NymAuthSystem;
+
+// The consumer names every type of this crate's signatures through this
+// crate alone: the re-exports below are the cross-repo API's surface, so
+// a consumer's manifest lists engine-host-match and nothing else of the
+// presentation stack.
+pub use siros_codec::date::DateTime;
+pub use siros_credential::UsableCredential;
+pub use siros_presentation::{
+    OfferIndex, Pick, PickFault, ProofChoice, TransactionSource, ZkpQuery,
+};
 
 /// Why the match refused: the request's shape, a transaction-data entry
 /// that does not read, or no offer over the wallet state.
@@ -198,6 +204,53 @@ impl MatchRequest for EngineMatchRequest {
 pub type ProofChoiceFn<'a> =
     Box<dyn FnMut(&UsableCredential<'_>, &ZkpQuery) -> Result<ProofChoice, String> + 'a>;
 
+/// The wallet's now: the system clock as the matching's usability
+/// instant and proof date. `None` when the clock is before the epoch
+/// (the codec's own refusal, kept rather than guessed).
+///
+/// A host with its own clock passes its [`DateTime`] directly; this is
+/// the convenience for the hosts that read the wall clock.
+#[must_use]
+pub fn now() -> Option<DateTime> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    DateTime::from_unix(secs)
+}
+
+/// A transaction-data source that serves nothing: the honest answer for
+/// a request with no `transaction_data` (the pipeline never asks it)
+/// and the walking skeleton's stand-in until the host wires its real
+/// sources. A source that IS asked — a request that carried entries —
+/// refuses (the entries cannot be served, and a silent success would
+/// present without them).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoTransactions;
+
+impl TransactionSource<UsableCredential<'_>> for NoTransactions {
+    type Deferral = std::convert::Infallible;
+
+    fn first_match(
+        &self,
+        _entries: &[&siros_transaction_data::Entry],
+        _credential: &UsableCredential<'_>,
+    ) -> Result<siros_transaction_data::Selection, TransactionDataError> {
+        Err(TransactionDataError::TypeUnknown(
+            siros_transaction_data::EntryPosition::new(0),
+            Vec::new(),
+        ))
+    }
+
+    fn knows(
+        &self,
+        _entry: &siros_transaction_data::Entry,
+        _credential: &UsableCredential<'_>,
+    ) -> bool {
+        false
+    }
+}
+
 /// The match's configuration: everything the host provisions that the
 /// matching reads.
 pub struct MatchConfig<'a, S> {
@@ -247,9 +300,15 @@ struct CandidateData {
     query_id: String,
     /// The candidate's position among the query's candidates.
     candidate_index: usize,
-    /// The wallet credential's id, as the store and the `request_vp`
-    /// ask name it.
+    /// The wallet credential's id as the answer names it: the store's
+    /// own identifier on the store path, the state's numeric id on the
+    /// wallet-state path.
     credential_id: String,
+    /// The pick-side id on the store path: the numeric id the
+    /// projection assigned, the one the [`Pick`] carries. `None` on
+    /// the wallet-state path, where the credential id and the pick id
+    /// are the same.
+    pick_credential: Option<siros_wallet_state::CredentialId>,
     /// The claims the presentation discloses, each a full DCQL claim
     /// path as JSON — the convention the presenter's disclosure
     /// selection reads.
@@ -307,6 +366,43 @@ impl Match {
             .collect()
     }
 
+    /// The store-path pick: the Pick for the candidate the store names
+    /// by its own identifier — the numeric id the [`Pick`] carries never
+    /// reaches the store-path consumer, so the glue builds the Pick
+    /// itself. Feed the results to [`Match::pick`] with the other picks.
+    ///
+    /// # Errors
+    ///
+    /// [`PickError`] when no candidate of the offer answers `query`
+    /// under the store id.
+    pub fn pick_of(&self, offer: usize, query: &str, store_id: &str) -> Result<Pick, PickError> {
+        let offer_ref = self
+            .offers
+            .offers()
+            .get(offer)
+            .ok_or(PickError::Offer(offer))?;
+        for member in offer_ref.members() {
+            for candidate in member.candidates() {
+                let Some(data) = self.candidates.iter().find(|data| {
+                    data.query_index == member.query().value()
+                        && data.candidate_index == candidate.value()
+                }) else {
+                    continue;
+                };
+                if data.query_id != query || data.credential_id != store_id {
+                    continue;
+                }
+                let numeric = data
+                    .pick_credential
+                    .ok_or_else(|| PickError::Credential(store_id.to_owned()))?;
+                let query_id =
+                    QueryId::parse(query).map_err(|_| PickError::Query(query.to_owned()))?;
+                return Ok(Pick::new(OfferIndex::new(offer), query_id, numeric));
+            }
+        }
+        Err(PickError::Credential(store_id.to_owned()))
+    }
+
     /// The picks turned into the engine's answer: one `VpSelection` per
     /// answered query — the query it answers, the wallet credential to
     /// present, and the claims the presentation discloses.
@@ -344,7 +440,12 @@ impl Match {
                             && data.candidate_index == index.value()
                     })
                 })
-                .find(|data| data.credential_id == pick.credential().to_string())
+                .find(|data| match data.pick_credential {
+                    // The store path: the pick names the projection's
+                    // numeric id; the answer names the store's own.
+                    Some(numeric) => numeric == pick.credential(),
+                    None => data.credential_id == pick.credential().to_string(),
+                })
                 .ok_or_else(|| PickError::Credential(pick.credential().to_string()))?;
             // One selection per query: a repeated pick for the same
             // query replaces, never duplicates.
@@ -374,6 +475,90 @@ pub fn parse_entries(entries: &[CredentialEntry]) -> Vec<Credential> {
         .collect()
 }
 
+/// A credential as the wallet's own store holds it — the sealed store's
+/// record shape (the headless holder's, the CLI wallet's): the form the
+/// store projection reads. The store's own identifier is opaque — the
+/// id the `request_vp` ask and the [`VpSelection`] carry back — and the
+/// wallet state's numeric ids (which the projection assigns
+/// internally) never reach the caller.
+#[derive(Debug, Clone)]
+pub struct StoreCredential {
+    /// The store's identifier for the record: what the selection's
+    /// `credential_id` names and the presenter reads back.
+    pub store_id: String,
+    /// The format: `dc+sd-jwt` or `mso_mdoc`.
+    pub format: String,
+    /// The credential's bytes, in the format's own serialization.
+    pub data: String,
+    /// The binding key's id (the WSCD's `kid`), when the store
+    /// recorded one; a credential with none matches only the queries
+    /// that ask no holder binding.
+    pub binding_kid: Option<String>,
+}
+
+/// The store projection: the wallet's own records, matched as the
+/// wallet state. Each record becomes its own batch with one instance
+/// (the numeric ids the state's types carry, assigned by position and
+/// invisible to the caller); the picks resolve to the store's own
+/// [`StoreCredential::store_id`] strings, so the `request_vp` ask reads
+/// the presenter's store unchanged.
+///
+/// # Errors
+///
+/// [`MatchError`] as [`match_request`] answers it.
+pub fn match_store<S>(
+    request: &EngineMatchRequest,
+    store: &[StoreCredential],
+    config: MatchConfig<'_, S>,
+) -> Result<Match, MatchError>
+where
+    S: for<'c> TransactionSource<UsableCredential<'c>>,
+{
+    let entries: Vec<CredentialEntry> = store
+        .iter()
+        .enumerate()
+        .map(|(at, record)| {
+            let index = (at + 1) as u64;
+            CredentialEntry::of(
+                siros_wallet_state::CredentialId::new(index),
+                record.format.clone(),
+                record.data.clone(),
+                record
+                    .binding_kid
+                    .clone()
+                    .and_then(siros_wallet_state::KeyId::known),
+                siros_wallet_state::InstanceId::new(index),
+                siros_wallet_state::BatchId::new(index),
+                None,
+                None,
+                Vec::new(),
+            )
+        })
+        .collect();
+    let credentials = parse_entries(&entries);
+    let matched = match_request(request, &credentials, config)?;
+    Ok(matched.with_store_ids(store))
+}
+
+impl Match {
+    /// The store ids the projection assigned: each candidate's numeric
+    /// id (its position among the entries) becomes the store record's
+    /// own string, so the pick answers with what the presenter's store
+    /// reads. The wallet-state path never calls this.
+    fn with_store_ids(mut self, store: &[StoreCredential]) -> Self {
+        for data in &mut self.candidates {
+            let Ok(index) = data.credential_id.parse::<usize>() else {
+                continue;
+            };
+            if let Some(record) = store.get(index.wrapping_sub(1)) {
+                data.pick_credential = Some(siros_wallet_state::CredentialId::new(index as u64));
+                data.credential_id = record.store_id.clone();
+            }
+        }
+        self
+    }
+}
+
 /// The glue's entry: match the wallet state against the request.
 ///
 /// `credentials` are the parsed entries ([`parse_entries`]), valid at the
@@ -390,7 +575,7 @@ pub fn match_request<'a, S>(
     mut config: MatchConfig<'a, S>,
 ) -> Result<Match, MatchError>
 where
-    S: TransactionSource<UsableCredential<'a>>,
+    S: for<'c> TransactionSource<UsableCredential<'c>>,
 {
     // The wallet state, valid at the proof date: an expired or
     // not-yet-valid credential matches nothing.
@@ -443,6 +628,7 @@ where
                 query_id: answers.id().to_string(),
                 candidate_index,
                 credential_id: candidate.credential().entry().credential_id().to_string(),
+                pick_credential: None,
                 disclosed_claims,
             });
         }
