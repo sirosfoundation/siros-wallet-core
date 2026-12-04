@@ -49,20 +49,40 @@ impl ConsentPolicy {
                 "the headless holder's consent policy is not configured: every disclosure refuses (fail-closed)".to_owned(),
             ));
         }
+        // The PDP's own profile (the AuthZEN Trust Registry Profile,
+        // go-trust pkg/authzen/types.go): subject.id == resource.id on
+        // every evaluation surface. The consent's holder-vs-claims
+        // split was refused by the profile's validation itself (the
+        // round's live finding, 2026-12-04). The reshape: the subject
+        // IS the disclosing flow; the resource carries the same id
+        // under the claims type, the claims and the purpose as its
+        // members. The org's disclose policy (the always-trusted
+        // registry) allows the action, and the flow's own id binds
+        // the two sides.
+        let subject_id = format!("headless-holder:{flow_id}");
         let body = json!({
-            "subject": { "type": "key", "id": format!("headless-holder:{flow_id}") },
+            "subject": { "type": "key", "id": subject_id },
             "resource": {
                 "type": "claims",
-                "id": "disclose",
+                "id": subject_id,
                 "claims": claims,
                 "purpose": purpose,
             },
             "action": { "name": "disclose" },
         });
-        let mut request = self
-            .client
-            .post(format!("{}/v1/evaluate", self.url))
-            .json(&body);
+        let endpoint = self
+            .url
+            .split('#')
+            .next()
+            .unwrap_or(&self.url)
+            .trim_end_matches('/');
+        let path = match self.url.split('#').nth(1) {
+            Some(fragment) if !fragment.is_empty() => {
+                format!("/{}", fragment.trim_start_matches('/'))
+            }
+            _ => "/v1/evaluate".to_owned(),
+        };
+        let mut request = self.client.post(format!("{endpoint}{path}")).json(&body);
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
