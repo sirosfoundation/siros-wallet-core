@@ -67,10 +67,10 @@
 use engine_ports::{MatchParams, MatchResult, VerifierInfo, VpSelection};
 use siros_credential::{Credential, Instance};
 use siros_dcql::{DcqlQuery, QueryId};
-use siros_oid4vp::{RequestSignature, TransactionDataItem};
+use siros_oid4vp::TransactionDataItem;
 use siros_presentation::{Answer, Asked, MatchRequest, Matching, Offer, Offers, Transactions};
-use siros_transaction_data::{Channel, TransactionDataError};
-use siros_trust::{ChainRefusal, TrustStore, Unadmitted};
+use siros_transaction_data::TransactionDataError;
+use siros_trust::{ChainRefusal, Unadmitted};
 use siros_wallet_state::{CredentialEntry, PresentationRecord};
 use siros_zkp_catalogues::policy::RequestRefusal;
 use siros_zkp_catalogues::system::NymAuthSystem;
@@ -81,9 +81,12 @@ use siros_zkp_catalogues::system::NymAuthSystem;
 // presentation stack.
 pub use siros_codec::date::DateTime;
 pub use siros_credential::UsableCredential;
+pub use siros_oid4vp::RequestSignature;
 pub use siros_presentation::{
     OfferIndex, Pick, PickFault, ProofChoice, TransactionSource, ZkpQuery,
 };
+pub use siros_transaction_data::Channel;
+pub use siros_trust::TrustStore;
 
 /// Why the match refused: the request's shape, a transaction-data entry
 /// that does not read, or no offer over the wallet state.
