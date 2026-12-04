@@ -130,6 +130,15 @@ impl JweSeal {
         match std::fs::read_to_string(path) {
             Ok(text) => load(text),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // The key file's parent: the first boot of a fresh
+                // container has no /data/holder until something makes
+                // it (the CI probe's holder runs with no volume; the
+                // seal opens before the store, so the seal is the maker).
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        StoreError::Seal(format!("the sealing key file's directory: {e}"))
+                    })?;
+                }
                 let mut jwk = jose_rs::jwk::generate::generate_ec("P-256")
                     .map_err(|e| StoreError::Seal(format!("the sealing pair: {e}")))?;
                 // The JWK's alg pin: jose-rs's one-shot encrypt reads
