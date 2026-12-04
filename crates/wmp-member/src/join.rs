@@ -218,7 +218,7 @@ impl WmpSurface {
         use wmp_core::mls::MlsProvider as _;
         self.provider
             .generate_key_package(cipher_suite)
-            .map(|kp| kp.id)
+            .map(|kp| kp.key_package)
             .map_err(|e| anyhow!("the key package: {}", e.to_rpc()))
     }
 
