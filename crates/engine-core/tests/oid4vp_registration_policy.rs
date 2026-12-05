@@ -98,6 +98,27 @@ fn over_request_context(over_requested: &[&str]) -> Value {
     context
 }
 
+/// The PDP's intended-use report (go-trust's non-strict warn mode):
+/// the evaluated entitlements beside `reason.intended_use_warnings` —
+/// the intended use the request's registrar dataset named and the one
+/// the WRPRC describes.
+fn intended_use_context() -> Value {
+    let mut context = evaluated_context();
+    context
+        .as_object_mut()
+        .expect("the evaluated context is an object")
+        .insert(
+            "reason".to_owned(),
+            json!({
+                "intended_use_warnings": {
+                    "requested": "employment-verification",
+                    "wrprc": "age-check",
+                }
+            }),
+        );
+    context
+}
+
 /// The request params the flow starts with: the DCQL query, and the
 /// registration certificate when the verifier sent one.
 fn request_params(with_cert: bool, dc_api: bool) -> Value {
@@ -851,5 +872,120 @@ async fn the_dc_api_refusal_returns_through_the_browser() {
             .and_then(Value::as_str),
         Some("access_denied"),
         "the browser returns the error data to the verifier's page"
+    );
+}
+
+/// An intended-use mismatch is a registration finding like an
+/// over-request, under the same policy: notify records it and
+/// proceeds; enforce refuses before the user is asked; off compares
+/// nothing; the tenant's enforce tightens a notify deployment.
+#[tokio::test]
+async fn an_intended_use_mismatch_follows_the_registration_policy() {
+    // Notify: the typed finding with go-trust's report, and the flow
+    // proceeds.
+    let (host, _http, transport) = run(
+        RegistrationPolicyMode::Notify,
+        Some(intended_use_context()),
+        true,
+    )
+    .await;
+    {
+        let matches = host.matches.lock().expect("lock");
+        assert_eq!(matches.len(), 1, "notify proceeds to the match ask");
+        let registration = matches[0]
+            .verifier
+            .registration
+            .as_ref()
+            .expect("the finding rides the verifier info");
+        assert_eq!(
+            registration.code,
+            RegistrationFindingCode::IntendedUseMismatch
+        );
+        assert_eq!(
+            registration.intended_use,
+            Some(json!({"requested": "employment-verification", "wrprc": "age-check"})),
+            "go-trust's report rides the finding verbatim"
+        );
+        assert!(registration.over_request.is_none());
+    }
+    assert_eq!(
+        trust_reports(&transport)[0]
+            .pointer("/registration/code")
+            .and_then(Value::as_str),
+        Some("intended_use_mismatch"),
+    );
+    assert_eq!(*host.vps.lock().expect("lock"), 1, "notify presents");
+
+    // Enforce: refused before the user is asked, access_denied.
+    let (host, http, transport) = run(
+        RegistrationPolicyMode::Enforce,
+        Some(intended_use_context()),
+        true,
+    )
+    .await;
+    assert!(host.matches.lock().expect("lock").is_empty());
+    assert_eq!(*host.consents.lock().expect("lock"), 0);
+    assert_eq!(*host.vps.lock().expect("lock"), 0);
+    let body = String::from_utf8_lossy(&http.requests.lock().expect("lock")[0].body).into_owned();
+    assert!(body.contains("error=access_denied"), "the body: {body}");
+    let completed = completions(&transport);
+    assert_eq!(completed[0]["refused"], json!(true));
+    assert_eq!(completed[0]["reason"], json!("intended_use_mismatch"));
+
+    // Off: nothing compared, the flow proceeds without a finding.
+    let (host, _http, _transport) = run(
+        RegistrationPolicyMode::Off,
+        Some(intended_use_context()),
+        true,
+    )
+    .await;
+    let matches = host.matches.lock().expect("lock");
+    assert_eq!(matches.len(), 1);
+    assert!(matches[0].verifier.registration.is_none());
+    drop(matches);
+
+    // The tenant's enforce tightens a notify deployment.
+    let mut tightened = intended_use_context();
+    tightened
+        .as_object_mut()
+        .expect("the context is an object")
+        .insert("registration_policy".to_owned(), json!("enforce"));
+    let (host, _http, transport) = run(RegistrationPolicyMode::Notify, Some(tightened), true).await;
+    assert!(host.matches.lock().expect("lock").is_empty());
+    assert_eq!(
+        completions(&transport)[0]["reason"],
+        json!("intended_use_mismatch")
+    );
+}
+
+/// Both reports at once: the intended-use mismatch is the code — the
+/// request is not for the registered use, so its grants are not the
+/// measure — and the over-request report still rides the finding.
+#[tokio::test]
+async fn an_intended_use_mismatch_outranks_an_over_request() {
+    let mut context = over_request_context(&["family_name"]);
+    context["reason"]["intended_use_warnings"] =
+        json!({"requested": "employment-verification", "wrprc": ""});
+    let (host, _http, _transport) = run(RegistrationPolicyMode::Notify, Some(context), true).await;
+    let matches = host.matches.lock().expect("lock");
+    let registration = matches[0]
+        .verifier
+        .registration
+        .as_ref()
+        .expect("the finding rides the verifier info");
+    assert_eq!(
+        registration.code,
+        RegistrationFindingCode::IntendedUseMismatch
+    );
+    assert_eq!(
+        registration.intended_use,
+        Some(json!({"requested": "employment-verification", "wrprc": ""}))
+    );
+    assert_eq!(
+        registration
+            .over_request
+            .as_ref()
+            .and_then(|report| report.get("over_requested")),
+        Some(&json!(["family_name"]))
     );
 }

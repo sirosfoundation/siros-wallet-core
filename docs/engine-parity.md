@@ -498,7 +498,11 @@ three refusals (unusable, required-without-proof-type, plain-secret).
    value in the evaluation response context (`registration_policy`);
    notify records a typed `RegistrationFinding` (`unregistered`,
    `not_evaluated`, `over_request` with go-trust's
-   `reason.over_request_warnings` verbatim) on `VerifierInfo` and the
+   `reason.over_request_warnings` verbatim, `intended_use_mismatch`
+   with `reason.intended_use_warnings` verbatim — the registrar
+   dataset's `intendedUseIdentifier` goes to go-trust as
+   `intended_use_id` and must match the WRPRC's, TS 119 475 Table 9)
+   on `VerifierInfo` and the
    additive `trust_evaluated` progress; enforce refuses before the
    user is asked (`access_denied` to the verifier, the finding's code
    as the completion's reason; over the DC API the error returns

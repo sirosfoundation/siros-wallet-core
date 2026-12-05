@@ -439,6 +439,55 @@ fn the_eval_context_carries_no_wrprc_without_a_registration_cert() {
     assert!(context.get("query").is_none(), "no query, no query member");
 }
 
+/// The registrar dataset's `intendedUseIdentifier` (ETSI TS 119 472-2
+/// RO-06..12) reaches the PDP as `intended_use_id`, verbatim — a
+/// malformed value too, which go-trust denies rather than the engine
+/// guessing at it. No dataset, or a dataset without the member, sends
+/// no member: go-trust then has no intended use to check.
+#[test]
+fn the_eval_context_carries_the_intended_use_id() {
+    let dataset = |data: serde_json::Value| VerifierInfoAttestation::Other {
+        format: "registrar_dataset".to_owned(),
+        data,
+    };
+    let with = |attestations: Vec<VerifierInfoAttestation>| {
+        build_eval_context(&context_request(Some(attestations), None))
+    };
+    let cert = || VerifierInfoAttestation::RegistrationCert { jws: wrprc_jws() };
+
+    let context = with(vec![
+        cert(),
+        dataset(json!({"intendedUseIdentifier": "age-check", "registryURI": "https://r.example"})),
+    ]);
+    assert_eq!(context.get("intended_use_id"), Some(&json!("age-check")));
+
+    let context = with(vec![cert(), dataset(json!({"intendedUseIdentifier": 7}))]);
+    assert_eq!(
+        context.get("intended_use_id"),
+        Some(&json!(7)),
+        "a malformed value is the PDP's to deny"
+    );
+
+    let context = with(vec![
+        cert(),
+        dataset(json!({"registryURI": "https://r.example"})),
+    ]);
+    assert!(context.get("intended_use_id").is_none());
+
+    // Another format's member of the same name is not the dataset's.
+    let context = with(vec![
+        cert(),
+        VerifierInfoAttestation::Other {
+            format: "something_else".to_owned(),
+            data: json!({"intendedUseIdentifier": "age-check"}),
+        },
+    ]);
+    assert!(context.get("intended_use_id").is_none());
+
+    let context = build_eval_context(&context_request(None, None));
+    assert!(context.get("intended_use_id").is_none());
+}
+
 // ─── The flow end to end ─────────────────────────────────────────────────
 
 mod flow_tests {

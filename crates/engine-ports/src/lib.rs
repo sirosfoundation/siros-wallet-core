@@ -1189,6 +1189,11 @@ pub enum RegistrationFindingCode {
     /// The request carried a registration certificate, but the PDP's
     /// answer carries no `wrprc` block: nobody evaluated it.
     NotEvaluated,
+    /// The intended use the request's registrar dataset names is not
+    /// the one its registration certificate describes (ETSI TS 119 475
+    /// Table 9 `intended_use_id`), or the certificate names none: the
+    /// PDP reported the mismatch.
+    IntendedUseMismatch,
 }
 
 impl RegistrationFindingCode {
@@ -1199,6 +1204,7 @@ impl RegistrationFindingCode {
             Self::Unregistered => "unregistered",
             Self::OverRequest => "over_request",
             Self::NotEvaluated => "not_evaluated",
+            Self::IntendedUseMismatch => "intended_use_mismatch",
         }
     }
 }
@@ -1217,6 +1223,12 @@ pub struct RegistrationFinding {
     /// `allowed` and `requested` lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub over_request: Option<serde_json::Value>,
+    /// The PDP's intended-use report, when the code is
+    /// [`RegistrationFindingCode::IntendedUseMismatch`]: go-trust's
+    /// `reason.intended_use_warnings` verbatim — the `requested`
+    /// intended use and the `wrprc`'s own (empty when it names none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intended_use: Option<serde_json::Value>,
 }
 
 // ─── The credential configuration selection ─────────────────────────────

@@ -50,6 +50,7 @@ use super::types::AuthorizationRequest;
 /// |---|---|
 /// | No registration certificate | `unregistered` |
 /// | Certificate sent, no `wrprc` block in the PDP's answer | `not_evaluated` |
+/// | The request names an intended use the certificate does not describe (the PDP reported it) | `intended_use_mismatch`, with the report (and any over-request report) |
 /// | Over-request, or a whole credential requested without claims (the PDP reported it) | `over_request`, with the report |
 /// | Within the registration | none — the flow proceeds |
 pub fn decide(
@@ -81,6 +82,7 @@ pub fn decide(
         None => RegistrationFinding {
             code: RegistrationFindingCode::Unregistered,
             over_request: None,
+            intended_use: None,
         },
         // The certificate was sent (#193 carried it to the PDP as
         // `context.wrprc`): what the PDP's answer says about it.
@@ -112,17 +114,33 @@ fn evaluated_finding(context: Option<&serde_json::Value>) -> Option<Registration
         return Some(RegistrationFinding {
             code: RegistrationFindingCode::NotEvaluated,
             over_request: None,
+            intended_use: None,
         });
     }
-    // go-trust's non-strict report: the over-requested claims — a whole
-    // credential requested without claims included ("<the entire
-    // credential>").
-    context
-        .and_then(|context| context.pointer("/reason/over_request_warnings"))
-        .map(|report| RegistrationFinding {
-            code: RegistrationFindingCode::OverRequest,
-            over_request: Some(report.clone()),
-        })
+    // go-trust's non-strict reports: the over-requested claims — a
+    // whole credential requested without claims included ("<the entire
+    // credential>") — and the intended-use mismatch. The mismatch is
+    // the code when both are reported: the request is not for the
+    // registered use at all, so its grants are not the measure. The
+    // over-request report still rides along.
+    let report = |pointer: &str| {
+        context
+            .and_then(|context| context.pointer(pointer))
+            .cloned()
+    };
+    let over_request = report("/reason/over_request_warnings");
+    if let Some(intended_use) = report("/reason/intended_use_warnings") {
+        return Some(RegistrationFinding {
+            code: RegistrationFindingCode::IntendedUseMismatch,
+            over_request,
+            intended_use: Some(intended_use),
+        });
+    }
+    over_request.map(|report| RegistrationFinding {
+        code: RegistrationFindingCode::OverRequest,
+        over_request: Some(report),
+        intended_use: None,
+    })
 }
 
 /// The stricter of two modes: enforce over notify over off.
