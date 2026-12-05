@@ -35,7 +35,7 @@ use siros_zkp_catalogues::pattern::systems::SystemSpec;
 use siros_zkp_catalogues::pattern::verify as config_verify;
 use siros_zkp_catalogues::pattern::witness::{Tested as ConfigTested, Usable as ConfigUsable};
 use siros_zkp_catalogues::presenter::Answer;
-use siros_zkp_catalogues::prover::NymAuthProver;
+use siros_zkp_catalogues::prover::{ProofVerifier, Prover};
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::testing::{
@@ -139,8 +139,8 @@ fn reference_prepared(
 /// verifier — and the reference's Verifier accepts it too.
 fn run(
     system: NymAuthSystem,
-    prover: &dyn NymAuthProver,
-    verifier: &dyn siros_zkp_catalogues::prover::NymAuthProofVerifier,
+    prover: &dyn Prover<NymAuthRulebook>,
+    verifier: &dyn ProofVerifier<NymAuthSystem>,
 ) {
     let ds = Issuer::root(0x11, "Test Document Signer");
     let data = issue(&ds, &Spec::default());

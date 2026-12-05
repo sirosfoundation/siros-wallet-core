@@ -27,10 +27,10 @@ use std::time::Duration;
 
 use crate::presenter::Session;
 use crate::prover::{
-    NymAuthProofVerifier, NymAuthProver, ProofFailure, ProofJob, ProofOutput, ProverFailure,
-    Statement,
+    ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,
 };
 use crate::request_object::{check_request, Channel, Signing};
+use crate::rulebook::NymAuthRulebook;
 use crate::system::NymAuthSystem;
 use crate::verifier_id::{Intermediary, PseudonymValue, VerifierId};
 use der::asn1::{GeneralizedTime, UtcTime};
@@ -346,7 +346,7 @@ pub fn expected_pseudonym(seed: &[u8; 16], verifier_id: &str) -> [u8; 32] {
 
 /// A digest of every public value and the pseudonym: a test proof binds them as a real proof
 /// does, so a verifier with any other value refuses it.
-fn binding(statement: &Statement, pseudonym: &PseudonymValue) -> [u8; 32] {
+fn binding(statement: &Statement<NymAuthSystem>, pseudonym: &PseudonymValue) -> [u8; 32] {
     let date = |d: Option<siros_codec::date::Date>| d.map_or("-".to_owned(), |d| d.to_string());
     let mut h = Sha256::new();
     for part in [
@@ -380,8 +380,8 @@ pub struct TestProver {
     pub fail: Option<ProverFailure>,
 }
 
-impl NymAuthProver for TestProver {
-    fn prove(&self, job: &ProofJob) -> Result<ProofOutput, ProverFailure> {
+impl Prover<NymAuthRulebook> for TestProver {
+    fn prove(&self, job: &ProofJob<NymAuthRulebook>) -> Result<ProofOutput, ProverFailure> {
         if let Some(failure) = self.fail {
             return Err(failure);
         }
@@ -409,10 +409,10 @@ impl NymAuthProver for TestProver {
 /// The verifier of [`TestProver`]'s proofs.
 pub struct TestVerifier;
 
-impl NymAuthProofVerifier for TestVerifier {
+impl ProofVerifier<NymAuthSystem> for TestVerifier {
     fn verify(
         &self,
-        statement: &Statement,
+        statement: &Statement<NymAuthSystem>,
         pseudonym: &PseudonymValue,
         zk_proof: &ZkProof,
     ) -> Result<(), ProofFailure> {
