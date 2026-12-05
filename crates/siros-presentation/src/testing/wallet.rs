@@ -20,6 +20,7 @@ use siros_oid4vp::VerifiedRequest;
 use siros_transaction_data::{Amr, Configuration, Factor, HeldMetadata, Inherence, Possession};
 use siros_trust::TrustStore;
 use siros_wallet_state::{CredentialId, WalletState};
+use siros_zkp_catalogues::registry::Shape;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::testing::{self, Issuer, Spec, TestProver, SEED};
 use siros_zkp_catalogues::verifier_id::VerifierIdForm;
@@ -278,6 +279,9 @@ pub struct Wallet {
     pub card_wording: CardWording,
     pub configuration: Configuration,
     pub systems: Vec<NymAuthSystem>,
+    /// The rulebook registry entry the host selects (#198): the default (config) or the
+    /// native plugin.
+    pub rulebook: Shape,
     pub verifier_id: VerifierIdForm,
     pub background: Vec<CredentialId>,
     pub key_factors: Vec<(siros_wallet_state::KeyId, Amr)>,
@@ -360,6 +364,7 @@ impl Wallet {
             card_wording: card_wording(),
             configuration: Configuration::default(),
             systems: NymAuthSystem::ALL.to_vec(),
+            rulebook: Shape::DEFAULT,
             verifier_id: VerifierIdForm::X509SanDns,
             background: Vec::new(),
             key_factors,
@@ -396,6 +401,7 @@ impl Wallet {
             configuration: &self.configuration,
             held: &self.metadata,
             systems: &self.systems,
+            rulebook: self.rulebook,
             verifier_id: self.verifier_id,
             background: &self.background,
             key_factors: &self.key_factors,

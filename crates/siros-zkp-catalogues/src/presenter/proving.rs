@@ -196,6 +196,12 @@ impl Prepared {
         &self.statement
     }
 
+    /// The pseudonym the catalogue's derivation gives for the session.
+    #[must_use]
+    pub fn pseudonym(&self) -> &PseudonymValue {
+        &self.pseudonym
+    }
+
     /// The prover's job, once the device signature verifies under the MSO's device key.
     ///
     /// # Errors

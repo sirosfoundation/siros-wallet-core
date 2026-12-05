@@ -2,6 +2,12 @@
 //! Section 9 (N3). [`TestedAttestation`] is the credential that passes them at a proof time;
 //! [`UsableAttestation`] adds the admission of its Document Signer for one query; [`OpenedSeed`]
 //! is a delivered `secret_seed` that opens its `ssc` (privatedata, Section 5A.2).
+//!
+//! These modules — with [`crate::presenter`] and [`crate::verify`] — are the **native
+//! plugin** of the rulebook [`registry`](crate::registry): the `native nym_auth` entry, a
+//! rulebook implemented in Rust over the primitives (#198, the operator's design
+//! directive). The registry's native arm composes them; the standard pattern
+//! ([`crate::pattern`], the default entry) composes the same flow from the config.
 
 use std::fmt;
 

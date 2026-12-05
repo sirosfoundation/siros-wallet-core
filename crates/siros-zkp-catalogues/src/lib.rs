@@ -22,7 +22,8 @@
 | [`prover`] | The statement and the prover interface | System rulebooks, Sections 3, 4, 7 |
 | [`verify`] | The Verifier's checks | `zkp_req`, Section 4.1; system rulebooks, Section 9 |
 | [`pattern`] | The standard pattern: the parameterized flow a rulebook's config drives | #198, the architecture's second layer |
-| [`rulebook`] | The nym_auth rulebook as config + derivation closures | #198, the architecture's third layer |"
+| [`rulebook`] | The nym_auth rulebook as config + derivation closures | #198, the architecture's third layer |
+| [`registry`] | The rulebook registry: the selection of the config-driven and the native-code shapes, and the dispatch that composes either | #198, the operator's design directive (2026-12-05) |"
 )]
 #![cfg_attr(
     feature = "request",
@@ -80,6 +81,8 @@ pub mod pattern;
 pub mod presenter;
 #[cfg(feature = "credential")]
 pub mod prover;
+#[cfg(feature = "request")]
+pub mod registry;
 #[cfg(feature = "request")]
 pub mod request;
 #[cfg(feature = "credential")]

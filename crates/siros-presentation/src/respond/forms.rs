@@ -5,8 +5,8 @@ use siros_codec::base64url;
 use siros_mdoc::Disclosure;
 use siros_oid4vp::Presentation;
 use siros_sdjwt::KeyBinding;
-use siros_zkp_catalogues::presenter::Prepared as NymPrepared;
 use siros_zkp_catalogues::prover::NymAuthProver;
+use siros_zkp_catalogues::registry::Prepared as RegistryPrepared;
 
 use super::sign::{SignId, SigningInput, VerifiedSignature};
 use crate::error::PresentationError;
@@ -99,8 +99,9 @@ impl Unsigned for DeviceResponse<'_> {
     }
 }
 
-/// A nym_auth statement, whose device signature the prover's job needs.
-impl Unsigned for NymPrepared {
+/// A nym_auth statement, whose device signature the prover's job needs — either shape the
+/// rulebook registry selected (#198): the config-composed chain or the native plugin.
+impl Unsigned for RegistryPrepared {
     fn signing_input(&self) -> SigningInput {
         SigningInput::new(self.data_to_sign().as_bytes().to_vec())
     }

@@ -6,14 +6,14 @@
 //! steps in order. The real-proof e2e (`proving/e2e`, `--ignored`)
 //! remains the full validation with real artifacts.
 //!
-//! #198's cutover: the chain the surface wraps is the **config-composed**
-//! one — the standard pattern (`pattern`) driven by the nym_auth
-//! rulebook's config (`NymAuthRulebook`), which both entries (`prepare`,
-//! the default, and `prepareComposed`) compose after the three validation
-//! layers passed against the hand-written reference (still in the
-//! catalogues, the equivalence tests' oracle, until its own removal). The
-//! chain tests below drive that composition; the entry test pins the two
-//! wasm exports to it as the one path.
+//! #198's registry: the chain the surface wraps composes through the
+//! rulebook registry — the default entry (`config nym_auth`, the
+//! config-composed chain the #198 cutover validated live as the default)
+//! or the `native nym_auth` entry (the hand-written chain, the example
+//! native plugin) the input's optional `rulebook` member selects. The
+//! chain tests below drive the config composition (the default); the
+//! entry test pins the two wasm exports to the one path, and the
+//! rulebook-member test pins the selection surface.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -240,6 +240,112 @@ pub fn the_stale_seed_refuses_the_answer_never_proves() {
         }
         Err(other) => panic!("the wrong refusal: {other:?}"),
     }
+}
+
+/// The registry's selection at the entry surface (#198): the optional `rulebook` member of
+/// the prepare input selects the entry — `"config nym_auth"` (also what an absent member
+/// selects: the default, unchanged) or `"native nym_auth"` (the native plugin). Both
+/// entries prepare the same fixture to the same `dataToSign` (the chains are
+/// byte-identical — the equivalence tests' bar); a member the registry does not carry
+/// refuses with `unknown_rulebook`; and the native entry refuses the stale seed exactly
+/// as the default does. A wasm-bindgen test — the JsValue surface is the browser's.
+#[wasm_bindgen_test]
+pub fn the_rulebook_member_selects_the_entry() {
+    use serde_json::json;
+    use wasm_bindgen::JsValue;
+
+    let query = query(Some("18+"), true);
+    let data = issue(
+        &Issuer::root(0x11, "Test Document Signer"),
+        &Spec::default(),
+    );
+    let handover = session(&query, NONCE).handover.as_cbor().to_vec();
+    let input = |rulebook: Option<&str>, seed: [u8; 16]| {
+        let mut input = json!({
+            "system": NymAuthSystem::LongfellowV1.id().as_str(),
+            "query": query.to_string(),
+            "clientMetadata": client_metadata().to_string(),
+            "credential": data,
+            "seed": seed.to_vec(),
+            "handover": handover.clone(),
+            "verifierIdForm": "x509_san_dns",
+            "verifierId": CLIENT_ID,
+        });
+        if let Some(rulebook) = rulebook {
+            input["rulebook"] = json!(rulebook);
+        }
+        input
+    };
+    // The entry input, as the JSON the host would hand the surface.
+    let js = |value: serde_json::Value| js_sys::JSON::parse(&value.to_string()).expect("JSON");
+
+    // The absent member selects the default (config); both explicit entries — the config
+    // default and the native plugin — prepare the same fixture to the same dataToSign.
+    let absent = siros_zkp_req_wasm::ZkpPresenter::prepare(js(input(None, SEED)))
+        .expect("the absent member selects the default entry");
+    let config =
+        siros_zkp_req_wasm::ZkpPresenter::prepare(js(input(Some("config nym_auth"), SEED)))
+            .expect("the config entry prepares the fixture");
+    let native =
+        siros_zkp_req_wasm::ZkpPresenter::prepare(js(input(Some("native nym_auth"), SEED)))
+            .expect("the native entry prepares the fixture");
+    assert_eq!(
+        absent.data_to_sign(),
+        config.data_to_sign(),
+        "the default and the config entry are the one path"
+    );
+    assert_eq!(
+        native.data_to_sign(),
+        config.data_to_sign(),
+        "the native entry composes the same chain — byte-identical"
+    );
+
+    // A member the registry does not carry: both entries refuse with `unknown_rulebook`.
+    let unknown = |entry: &dyn Fn(JsValue) -> Result<siros_zkp_req_wasm::ZkpPresenter, JsValue>| {
+        let Err(refused) = entry(js(input(Some("config residence"), SEED))) else {
+            panic!("an unknown entry refuses")
+        };
+        js_sys::Reflect::get(&refused, &JsValue::from_str("code"))
+            .expect("the refusal carries a code")
+    };
+    assert_eq!(
+        unknown(&siros_zkp_req_wasm::ZkpPresenter::prepare),
+        JsValue::from_str("unknown_rulebook")
+    );
+    assert_eq!(
+        unknown(&siros_zkp_req_wasm::ZkpPresenter::prepare_composed),
+        JsValue::from_str("unknown_rulebook")
+    );
+
+    // The stale seed through the native entry: the same honest refusal as the default's —
+    // the answer refuses the seed that does not open the commitment, never a proof.
+    let stale = |entry: &dyn Fn(JsValue) -> Result<siros_zkp_req_wasm::ZkpPresenter, JsValue>,
+                 rulebook: Option<&str>| {
+        let Err(refused) = entry(js(input(rulebook, [0x5a; 16]))) else {
+            panic!("a stale seed must never prepare")
+        };
+        js_sys::Reflect::get(&refused, &JsValue::from_str("code"))
+            .expect("the refusal carries a code")
+    };
+    assert_eq!(
+        stale(
+            &siros_zkp_req_wasm::ZkpPresenter::prepare,
+            Some("native nym_auth")
+        ),
+        stale(&siros_zkp_req_wasm::ZkpPresenter::prepare, None),
+        "the native entry refuses the stale seed as the default does"
+    );
+    assert_eq!(
+        stale(
+            &siros_zkp_req_wasm::ZkpPresenter::prepare_composed,
+            Some("native nym_auth")
+        ),
+        stale(
+            &siros_zkp_req_wasm::ZkpPresenter::prepare_composed,
+            Some("config nym_auth")
+        ),
+        "both entries refuse the stale seed identically"
+    );
 }
 
 /// The cutover's entry-surface pin (#198): the two wasm exports are the

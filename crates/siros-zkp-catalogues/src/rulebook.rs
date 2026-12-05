@@ -2,14 +2,15 @@
 //! pattern ([`crate::pattern`]) composes — #198's target shape: a new rulebook arrives as
 //! this kind of module (circuits + config), not as hand-written flow code.
 //!
-//! Every value here is nym_auth's own, from the modules that stay the reference (the
-//! known-working implementation, still selected everywhere): the doctype
+//! Every value here is nym_auth's own, from the modules that are the **native plugin** —
+//! the `native nym_auth` entry of the [`registry`](crate::registry), the hand-written chain
+//! calling the primitives by hand: the doctype
 //! `eu.europa.ec.eudi.nym_auth.1`, the claims of the mdoc form, the `pseudonym` and
 //! `age_check` grammars, the seed's claim, the two systems with their pinned artifacts,
 //! the verifier-input and pseudonym derivations, and the assembly of the prover's job.
-//! `tests/config_equivalence.rs` proves the composed flow behaves identically to the
-//! reference over the same vectors and fixtures; the cutover and the reference's deletion
-//! are separate, later changes.
+//! `tests/config_equivalence.rs` proves the composed flow byte-identical to the native
+//! chain over the same vectors and fixtures; the registry selects between the two, with
+//! this one the default.
 
 use serde_json::Value;
 use siros_codec::date::Date;

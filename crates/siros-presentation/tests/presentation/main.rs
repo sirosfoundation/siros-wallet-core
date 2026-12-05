@@ -16,6 +16,7 @@ mod mdoc;
 mod nym_request;
 mod offers;
 mod refusals;
+mod rulebook;
 mod sd_jwt;
 mod seed;
 mod transactions;

@@ -7,11 +7,21 @@
 //! in the catalogues crate — this module only translates types at the
 //! boundary.
 //!
-//! The composition the chain runs: the standard pattern (`pattern`) driven
-//! by the nym_auth rulebook's config (`rulebook::NymAuthRulebook`) — #198's
-//! cutover. Both entries (`prepare`, `prepareComposed`) compose it; the
-//! hand-written reference chain the config was validated against stays in
-//! the catalogues until its own removal.
+//! The composition the chain runs: the **rulebook registry** (#198, the
+//! operator's design directive, 2026-12-05) — the selection layer where a
+//! rulebook's implementation shape is chosen. [`ZkpPresenter::prepare`] and
+//! [`ZkpPresenter::prepare_composed`] are the one entry (the #198 cutover
+//! pinned them to the one path); both compose through the registry with the
+//! **default** selection — `config nym_auth`, the config-composed chain (the
+//! standard pattern driven by the rulebook's config, validated live as the
+//! default at v0.12.0). The entry's optional `rulebook` input member selects
+//! the shape per call: `"config nym_auth"` (the default, also what an absent
+//! member selects) or `"native nym_auth"` — the hand-written chain (the
+//! former reference), packaged as the example **native plugin**: a rulebook
+//! implemented in Rust, calling the primitives by hand. Both entries produce
+//! byte-identical presentations; the refusal codes are the same either way
+//! (the catalogues' equivalence tests pin the chains, the registry tests pin
+//! the dispatch).
 //!
 //! The division of labor the architecture fixes (the same split as the
 //! Kotlin/Swift twins, transposed to the browser):
@@ -41,14 +51,8 @@ use siros_dcql::CredentialQuery;
 use siros_oid4vp::Handover;
 use siros_trust::{AdmittedIssuer, IssuerChain, QueryAuthorities, TrustStore};
 use siros_zkp_catalogues::attestation::{SecretSeed, TestedAttestation};
-use siros_zkp_catalogues::pattern::answer::Answer as ConfigAnswer;
-use siros_zkp_catalogues::pattern::grammar::Query as ConfigQuery;
-use siros_zkp_catalogues::pattern::present::Prepared as ConfigPrepared;
-use siros_zkp_catalogues::pattern::systems::SystemSpec;
-use siros_zkp_catalogues::pattern::witness::{Tested as ConfigTested, Usable as ConfigUsable};
 use siros_zkp_catalogues::presenter::Session;
-use siros_zkp_catalogues::rulebook::NymAuthRulebook;
-use siros_zkp_catalogues::system::NymAuthSystem;
+use siros_zkp_catalogues::registry::{self, Shape};
 use siros_zkp_catalogues::verifier_id::Intermediary as VerifierIdIntermediary;
 use siros_zkp_catalogues::verifier_id::{VerifierId, VerifierIdForm};
 use siros_zkp_req::{SystemId, ZkpFormats, ZkpReqQuery};
@@ -63,6 +67,10 @@ use crate::{from_js, host, JsProofJob, JsProofOutput};
 struct JsPrepareInput {
     /// The system to prove with (`urn:circuits:longfellow:nym_auth:v1`).
     system: String,
+    /// The rulebook registry entry to compose through: `"config nym_auth"` (the default,
+    /// also what an absent member selects) or `"native nym_auth"` — the native plugin (the
+    /// hand-written chain). #198's registry: both shapes behind one entry.
+    rulebook: Option<String>,
     /// The verifier's `zkp_req` credential query, as JSON text.
     query: String,
     /// The `client_metadata` the request carried, as JSON text — the
@@ -88,18 +96,16 @@ struct JsPrepareInput {
 /// selected pair, the attestation the seed opens, the prepared statement. Opaque to
 /// JavaScript.
 ///
-/// The composition #198 selected: the config-composed chain — the standard pattern
-/// (`siros-zkp-catalogues`'s `pattern`) driven by the nym_auth rulebook's config
-/// (`rulebook::NymAuthRulebook`). The three validation layers passed (the CI
-/// equivalence tests, the npm build, the live realeyes run through `prepareComposed`),
-/// and the cutover made it the default: [`Self::prepare`] composes through
-/// the config, and [`Self::prepare_composed`] — the entry the
-/// validation harness drove — is the same path. The hand-written reference chain stays
-/// in the catalogues (the oracle the equivalence tests check against) until its own
-/// removal, the last step, after this one has served as the selected implementation.
+/// The composition the registry selected (#198): the rulebook entry the `prepare` input's
+/// `rulebook` member names — `config nym_auth` (the standard pattern driven by the
+/// rulebook's config; the default, what an absent member selects, and the entry the live
+/// validation drove as the default at v0.12.0) or `native nym_auth` (the hand-written
+/// chain, the example native plugin). The hand-written modules stay in the catalogues —
+/// the `native nym_auth` entry, and the oracle the equivalence tests check the
+/// config-composed chain against.
 #[wasm_bindgen]
 pub struct ZkpPresenter {
-    prepared: ConfigPrepared<NymAuthRulebook>,
+    prepared: registry::Prepared,
 }
 
 #[wasm_bindgen]
@@ -107,11 +113,11 @@ impl ZkpPresenter {
     /// Prepares the credential's answer in the request's session: the
     /// first query option with a usable pair for `system`, the attestation
     /// the `seed` opens, the statement in the session — composed by the
-    /// standard pattern from the nym_auth rulebook's config (#198's
-    /// cutover: the default path routes through the config-composed chain,
-    /// after the three validation layers passed against the hand-written
-    /// reference, which stays in the catalogues as the equivalence tests'
-    /// oracle until its own removal). The next steps:
+    /// rulebook registry (#198) from the entry the input's `rulebook`
+    /// member names, `config nym_auth` by default: the config-composed
+    /// chain (the standard pattern over the rulebook's config — the
+    /// validated default) or the native plugin (the hand-written chain).
+    /// Both shapes give byte-identical presentations. The next steps:
     /// [`Self::data_to_sign`], the host's ES256 signature,
     /// [`Self::job`], [`crate::ZkpProvers::prove_job`],
     /// [`Self::assemble`].
@@ -121,74 +127,60 @@ impl ZkpPresenter {
     /// Throws the crate's refusal shape (`{error_code, kind, code}`): the
     /// §5 `access_denied` for data-dependent failures — a seed that does
     /// not open `ssc`, an issuer the query's `trusted_authorities` do not
-    /// admit, no usable pair for the system — and the host-kind codes for
-    /// inputs that do not parse.
+    /// admit, no usable pair for the system, a `rulebook` member the
+    /// registry does not carry — and the host-kind codes for inputs that
+    /// do not parse.
     #[wasm_bindgen(js_name = prepare)]
     pub fn prepare(input: JsValue) -> Result<ZkpPresenter, JsValue> {
         let (input, query, client_metadata, now) = parsed(input)?;
-        let spec =
-            SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(&SystemId::new(&input.system))
-                .ok_or_else(|| host("unknown_system"))?;
-
-        // The query, as the standard pattern reads it.
-        let credential_query = CredentialQuery::parse(&query).map_err(|e| host(e.code()))?;
-        let zkp_query = ZkpReqQuery::parse(&credential_query).map_err(|e| host(e.code()))?;
-        let config_query = match ConfigQuery::<NymAuthRulebook>::read(zkp_query) {
-            Ok(siros_zkp_catalogues::pattern::grammar::Read::Query(query)) => *query,
-            Ok(siros_zkp_catalogues::pattern::grammar::Read::OtherType) => {
-                return Err(host("not_a_nym_auth_query"));
-            }
-            Err(e) => return Err(host(e.code())),
+        // The registry entry the host selected: the default (config) for an
+        // absent member, `unknown_rulebook` for one the registry does not carry.
+        let rulebook = match input.rulebook.as_deref().map(Shape::of) {
+            None => Shape::DEFAULT,
+            Some(Some(shape)) => shape,
+            Some(None) => return Err(host("unknown_rulebook")),
         };
 
-        // The pair: the first option with a usable proof backend for the
-        // system, over the request's own advertised formats.
+        // The query and the formats, as the host serialized them.
+        let credential_query = CredentialQuery::parse(&query).map_err(|e| host(e.code()))?;
+        let zkp_query = ZkpReqQuery::parse(&credential_query).map_err(|e| host(e.code()))?;
         let formats =
             ZkpFormats::from_client_metadata(&client_metadata).map_err(|e| host(e.code()))?;
-        let date = now.date();
-        let (pairs, _refusals): (Vec<_>, Vec<_>) = config_query
-            .options()
-            .map(|option| option.pair(&formats, spec, date))
-            .partition(Result::is_ok);
-        let pair = pairs
-            .into_iter()
-            .find_map(Result::ok)
-            .ok_or_else(|| host("no_usable_pair"))?;
 
         // The attestation: the mdoc the seed opens, its issuer chain
         // admitted against the query's own trusted_authorities.
         let mdoc = siros_mdoc::Mdoc::parse(&input.credential).map_err(|e| host(e.code()))?;
-        let tested = ConfigTested::<NymAuthRulebook>::of(&mdoc, now).map_err(|e| host(e.code()))?;
         let issuer = admitted_issuer(&credential_query, &mdoc, now)?;
-        let usable = ConfigUsable::<NymAuthRulebook>::new(tested, issuer, &config_query)
-            .map_err(|e| host(e.code()))?;
 
         // The session, from the engine-verified facts.
         let session = session_of(&input)?;
 
-        // The answer: the attestation in the pair's session, the seed
-        // opening the commitment.
+        // The seed the attestation's `ssc` opens.
         let seed: [u8; 16] = input.seed.try_into().map_err(|_| host("seed_not_16"))?;
-        let answer = ConfigAnswer::<NymAuthRulebook>::new(
-            pair,
-            usable,
+
+        // The registry's composition: the selected chain's system lookup,
+        // query read, pair, credential tests, admission check, answer and
+        // statement — one refusal shape for every phase.
+        let prepared = registry::present(
+            rulebook,
+            &SystemId::new(&input.system),
+            &zkp_query,
+            &formats,
+            &mdoc,
+            &issuer,
             &SecretSeed::new(Zeroizing::new(seed)),
+            &session,
+            now,
         )
         .map_err(|e| host(e.code()))?;
-
-        let prepared = ConfigPrepared::<NymAuthRulebook>::in_session(answer, &session)
-            .map_err(|e| host(e.code()))?;
         Ok(Self { prepared })
     }
 
-    /// The same chain — the standard pattern composed from the nym_auth
-    /// rulebook's config. Before the cutover this was the entry that
-    /// selected the config-composed path beside the reference default
-    /// (`prepare`), and the validation harness drove it: the CI
-    /// equivalence tests, the npm build and the live realeyes run all
-    /// exercised the config path through this name. The cutover made
-    /// `prepare` compose through the config too, so the two entries are
-    /// the one path; this one stays callable for the hosts that name it.
+    /// The same chain, the same default — the name the validation harness
+    /// drove live at realeyes through the #198 cutover, and the entry the
+    /// hosts that name it keep calling. It delegates to
+    /// [`Self::prepare`]: the two entries are the one path, and both take
+    /// the same `rulebook` member.
     ///
     /// # Errors
     ///

@@ -16,6 +16,7 @@ use siros_transaction_data::{Amr, Configuration, HeldMetadata, TransactionDataEr
 use siros_trust::TrustStore;
 use siros_wallet_state::{CredentialId, KeyId, PresentationRecord};
 use siros_zkp_catalogues::policy::RequestRefusal;
+use siros_zkp_catalogues::registry::Shape;
 use siros_zkp_catalogues::request::NymAuthRequest;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::verifier_id::VerifierIdForm;
@@ -63,6 +64,12 @@ pub struct PlanInput<'a> {
     /// The nym_auth systems whose circuits the host loaded, in the wallet's order of
     /// preference.
     pub systems: &'a [NymAuthSystem],
+    /// The rulebook registry entry the host selects for the nym_auth composition (#198):
+    /// [`Shape::DEFAULT`] (`config nym_auth` — the config-composed chain, the validated
+    /// default) or [`Shape::Native`] (`native nym_auth` — the hand-written chain, the
+    /// example native plugin). The matching layer stays native-shaped (A2, the closed
+    /// enum — R-G8); the respond flow composes through the selection.
+    pub rulebook: Shape,
     /// The form of `verifier_id` the Verifier's trust framework fixes, for a nym_auth query.
     pub verifier_id: VerifierIdForm,
     /// The credentials the wallet declares presentable without its UI (A9).

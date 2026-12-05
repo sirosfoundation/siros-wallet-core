@@ -1,18 +1,26 @@
 //! The wallet's tests of a nym_auth candidate (A2; N3, N4): a usable attestation at the proof
-//! time, the `secret_seed` its issuer delivered, and an option it answers.
+//! time, the `secret_seed` its issuer delivered, and an option it answers. The respond
+//! flow's composition (phase 2) runs through the rulebook registry (#198): the selection
+//! on [`crate::PlanInput`] picks the chain — config or native — that composes the answer
+//! and its statement.
 
 use itertools::Itertools;
 use siros_codec::date::DateTime;
 use siros_credential::{Parsed, UsableCredential};
+use siros_mdoc::Mdoc;
 use siros_trust::AdmittedIssuer;
 use siros_zkp_catalogues::attestation::{
     OtherIssuer, SecretSeed, TestedAttestation, Unreadable, Unusable, UsableAttestation,
 };
 use siros_zkp_catalogues::outcome::CredentialCode;
 use siros_zkp_catalogues::presenter::{Answer as NymAnswer, Unanswerable};
+use siros_zkp_catalogues::registry::{self, Refusal, Shape};
+use siros_zkp_catalogues::request::NymAuthRequest;
 
 use super::seed::{self, NoSeed};
 use crate::error::PresentationError;
+use crate::ids::OptionIndex;
+use crate::inconsistency::Inconsistency;
 use crate::matching::{ChoiceError, ProofChoice, ZkpQuery};
 
 /// Why a nym_auth candidate answers no option of its query.
@@ -101,22 +109,85 @@ pub(super) fn first_answered(
         .ok_or(Unproven::Options(refusals))
 }
 
-/// The answer of `choice` by `credential`, whose issuer `issuer` admits, at `now`, which opens
-/// the attestation's `ssc` again for this use.
+/// The nym_auth presentation of `choice` by `credential`, whose issuer `issuer` admits, at
+/// `now` — the respond flow's composition **through the rulebook registry** (#198): the
+/// `rulebook` selection picks the chain that composes the attestation, the pair of the
+/// choice's option and system (the systems the host supplied, looked up in the spec table
+/// for the config shape — the matching policy #203 deferred to this port), the answer and
+/// the statement in the request's session. The default selection is the config-composed
+/// chain; the native plugin (`native nym_auth`) is the selectable example — both shapes
+/// give byte-identical presentations.
 ///
 /// # Errors
 ///
-/// [`PresentationError`]: the credential's failed tests or seed, a choice that gives no usable
-/// pair, or an item of the option that fails.
-pub(crate) fn nym_answer<'z>(
+/// [`PresentationError`]: the credential is no mdoc, its failed tests, its seed, a choice
+/// that gives no usable pair, an item of the option that fails, or a statement the session
+/// refuses.
+pub(crate) fn nym_answer(
     credential: &UsableCredential<'_>,
     issuer: &AdmittedIssuer,
-    zkp: &'z ZkpQuery,
+    zkp: &ZkpQuery,
     choice: &ProofChoice,
+    rulebook: Shape,
+    request: &NymAuthRequest<'_>,
     now: DateTime,
-) -> Result<NymAnswer<'z>, PresentationError> {
-    let (attestation, seed) = tested(credential, issuer, zkp, now)?;
-    Ok(NymAnswer::new(zkp.pair(choice)?, attestation, &seed)?)
+) -> Result<registry::Prepared, PresentationError> {
+    let mdoc = mdoc(credential)?;
+    let seed = seed::delivered(credential.credential()).map_err(Unproven::Seed)?;
+    let prepared = registry::prepare(
+        rulebook,
+        choice.system(),
+        choice.option().value(),
+        zkp.query().query(),
+        zkp.formats(),
+        mdoc,
+        issuer,
+        &seed,
+        request.session(),
+        now,
+    )
+    .map_err(|refusal| refused(choice.option(), refusal))?;
+    Ok(prepared)
+}
+
+/// The mdoc of `credential`, the form a nym_auth attestation takes.
+///
+/// # Errors
+///
+/// [`Unproven::NotAnMdoc`] for a credential of another form.
+fn mdoc<'c>(credential: &'c UsableCredential<'_>) -> Result<&'c Mdoc, Unproven> {
+    let Parsed::Mdoc(mdoc) = credential.credential().parsed() else {
+        return Err(Unproven::NotAnMdoc);
+    };
+    Ok(mdoc)
+}
+
+/// The registry's refusal of the respond composition, as the wallet reports it. The pair,
+/// the tests, the admission, the answer and the statement have the wallet's own refusals
+/// (the choice's, the credential's, the prove error's); the query-level refusals — the
+/// system, the read, the type — cannot happen here: the matching layer read the same query
+/// and chose the same system, so their refusal contradicts the plan, the core's own bug.
+fn refused(option: OptionIndex, refusal: Refusal) -> PresentationError {
+    match refusal {
+        Refusal::Pair(pair) => PresentationError::Choice(ChoiceError::Pair(pair)),
+        Refusal::OptionUnknown => PresentationError::Choice(ChoiceError::OptionUnknown(option)),
+        Refusal::Unusable(unusable) => PresentationError::Unproven(unproven(unusable)),
+        Refusal::Issuer(issuer) => PresentationError::Unproven(Unproven::Issuer(issuer)),
+        Refusal::Unanswerable(unanswerable) => PresentationError::Unanswerable(unanswerable),
+        Refusal::Prove(prove) => PresentationError::Prove(prove),
+        Refusal::UnknownSystem | Refusal::OtherType | Refusal::Rule(_) | Refusal::NoUsablePair => {
+            PresentationError::Inconsistent(Inconsistency::Rulebook)
+        }
+    }
+}
+
+/// The registry's credential-test refusal, as the wallet reports it.
+fn unproven(unusable: registry::Unusable) -> Unproven {
+    match unusable {
+        registry::Unusable::OtherDocType => Unproven::OtherDocType,
+        registry::Unusable::Unreadable(unreadable) => Unproven::Unreadable(unreadable),
+        registry::Unusable::Fails(codes) => Unproven::Fails(codes),
+    }
 }
 
 /// The attestation of `credential`'s mdoc tested at `now`, usable for `zkp` because `issuer`
