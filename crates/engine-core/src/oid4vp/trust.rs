@@ -235,7 +235,16 @@ pub async fn evaluate_verifier_trust(
 
     let response = pdp
         .evaluate(EvaluationRequest {
-            subject: auth_req.client_id.clone(),
+            // The did:mls group form (wmp-mls.md §9): the client_id names
+            // the consignment session's MLS group — the AUDIENCE the
+            // wallet's KB binds to, not the verifier. The PDP evaluates
+            // the VERIFIER (the JAR's signer), whose identity is the
+            // x509_hash of the request's leaf certificate (§5.2.3) — the
+            // same form the x509_hash scheme's own client_id carries. The
+            // engine derives it here so the PDP's whitelist check matches
+            // the verifier, not the group.
+            subject: did_mls_verifier_subject(auth_req)
+                .unwrap_or_else(|| auth_req.client_id.clone()),
             key_material,
             // The subject's role for the evaluator: the verifier side
             // of the presentation. The backend's proxy maps this to
@@ -845,4 +854,31 @@ pub fn untrusted_verifier_data(verifier: &str, detail: &str) -> serde_json::Valu
         "detail": detail,
         "retryable": false,
     })
+}
+
+/// The x509_hash identity of a did:mls request's VERIFIER (the JAR's
+/// signer), for the PDP evaluation's subject: the client_id names the
+/// MLS group (the audience), and the PDP's whitelist matches the
+/// signer's certificate hash, not the group id. `None` when the
+/// request is not a did:mls form, or the x5c leaf is unreadable (the
+/// caller falls back to the raw client_id, preserving the fail-closed
+/// rule: an unreadable leaf means the PDP cannot identify the verifier
+/// and denies).
+///
+/// The hash: OpenID4VP 1.0 §5.2.3 — the base64url-unpadded SHA-256 over
+/// the leaf DER, the same computation the x509_hash scheme's own
+/// validation runs (request.rs).
+fn did_mls_verifier_subject(auth_req: &AuthorizationRequest) -> Option<String> {
+    if !auth_req.client_id.starts_with("did:mls:") {
+        return None;
+    }
+    // The x5c entries are base64-encoded DER (RFC 7515 §4.1.6, the
+    // standard alphabet): the leaf is the first entry.
+    let cert = auth_req.x5c.as_ref()?.first()?.as_str();
+    let der = super::request::decode_base64(cert)?;
+    let digest = kryptering::digest::digest(kryptering::HashAlgorithm::Sha256, &der).ok()?;
+    Some(format!(
+        "x509_hash:{}",
+        wmp_core::token::base64url_unpadded(&digest)
+    ))
 }

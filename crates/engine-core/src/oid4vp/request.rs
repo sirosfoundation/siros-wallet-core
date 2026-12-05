@@ -1008,7 +1008,7 @@ fn credential_query_ids(query: &serde_json::Value) -> Vec<&str> {
 /// Minimal base64url decoding.
 /// Decodes a base64-encoded value (the standard alphabet, RFC 4648
 /// §4) — the x5c entries' DER (RFC 7515 §4.1.6), padding tolerated.
-fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
     fn value(b: u8) -> Option<u8> {
         match b {
             b'A'..=b'Z' => Some(b - b'A'),
