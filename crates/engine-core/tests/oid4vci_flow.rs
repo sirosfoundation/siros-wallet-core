@@ -259,6 +259,7 @@ mod auth_code_flow_tests {
                 kv: Arc::new(MemKv(Mutex::new(rustc_hash::FxHashMap::default()))),
                 telemetry: Arc::new(NoopTelemetry),
                 consent_check: engine_ports::ConsentCheckMode::Warn,
+                registration_policy: engine_ports::RegistrationPolicyMode::Notify,
                 require_authorization_response_issuer: require_iss,
                 notifications: std::sync::Arc::new(
                     engine_core::oid4vci::notification::NotificationContexts::default(),
@@ -856,6 +857,7 @@ mod renewal_flow_tests {
                 kv: Arc::new(MemKv(Mutex::new(rustc_hash::FxHashMap::default()))),
                 telemetry: Arc::new(NoTelemetry),
                 consent_check: engine_ports::ConsentCheckMode::Warn,
+                registration_policy: engine_ports::RegistrationPolicyMode::Notify,
                 notifications: std::sync::Arc::new(
                     engine_core::oid4vci::notification::NotificationContexts::default(),
                 ),

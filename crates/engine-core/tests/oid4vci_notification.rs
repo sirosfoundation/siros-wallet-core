@@ -326,6 +326,7 @@ fn test_context(
             kv: Arc::new(NoopKv),
             telemetry: Arc::new(NoopTelemetry),
             consent_check: engine_ports::ConsentCheckMode::Warn,
+            registration_policy: engine_ports::RegistrationPolicyMode::Notify,
             require_authorization_response_issuer: false,
             notifications: Arc::new(NotificationContexts::default()),
         }),

@@ -41,6 +41,7 @@ fn params(query: serde_json::Value) -> MatchParams {
             framework: String::new(),
             reason: String::new(),
             trust_context: None,
+            registration: None,
         },
         transaction_data: Vec::new(),
         client_metadata: None,

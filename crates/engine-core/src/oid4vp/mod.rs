@@ -5,6 +5,7 @@
 pub mod consent;
 pub mod dcql;
 pub mod jarm;
+pub mod registration;
 pub mod request;
 pub mod response;
 pub mod transaction_data;
@@ -140,19 +141,84 @@ impl FlowHandler for Oid4vpFlow {
             _ => HandlerError::Rpc(flow_error(err.to_string())),
         })?;
 
-        let _ = ctx
-            .progress(
-                "trust_evaluated",
-                &serde_json::json!({
-                    "verifier_trust_evaluated": true,
-                    "verifier": verifier.client_id,
-                    "verifier_name": verifier.name,
-                    "trusted": verifier.trusted,
-                    "framework": verifier.framework,
-                    "reason": verifier.reason,
-                }),
+        // The registration policy (#194), after the trust decision and
+        // before matching and consent: the typed finding on the
+        // verifier info (both notify and enforce), and the enforce-mode
+        // refusal — a certificate that failed evaluation denied the
+        // request above, so what remains is the unregistered, the
+        // unevaluated and the over-request.
+        let registration_refusal = registration::decide(&ctx.ports, &auth_req, &mut verifier);
+
+        // The registration finding rides the trust report (additive,
+        // like the issuer entitlement findings): typed, so the SDK
+        // consent screens render it without parsing go-trust's context.
+        let mut trust_report = serde_json::json!({
+            "verifier_trust_evaluated": true,
+            "verifier": verifier.client_id,
+            "verifier_name": verifier.name,
+            "trusted": verifier.trusted,
+            "framework": verifier.framework,
+            "reason": verifier.reason,
+        });
+        if let Some(finding) = &verifier.registration {
+            if let Some(object) = trust_report.as_object_mut() {
+                object.insert(
+                    "registration".to_owned(),
+                    serde_json::to_value(finding).unwrap_or_default(),
+                );
+            }
+        }
+        let _ = ctx.progress("trust_evaluated", &trust_report).await;
+
+        // The enforce-mode registration refusal (#194): the verifier is
+        // answered `access_denied` before the user is asked — the
+        // same public shape as every refusal, so it cannot be told from
+        // a decline or an empty wallet — and the flow ends with the
+        // finding's code as its reason class.
+        if let Some(finding) = registration_refusal {
+            if auth_req.response_mode.is_dc_api() {
+                // The Digital Credentials API channel: the error
+                // returns through the browser (the error data rides
+                // the completion, §8.4) — no HTTP POST from the wallet.
+                let _ = ctx
+                    .complete(&serde_json::json!({
+                        "refused": true,
+                        "reason": finding.code.as_str(),
+                        "dc_api_response": {
+                            "error": "access_denied",
+                            "error_description": "The wallet did not fulfil the request",
+                        },
+                    }))
+                    .await;
+                return Ok(FlowStartResult {
+                    wmp: wmp_core::types::Metadata::default(),
+                    flow_id: params.flow_id.clone(),
+                    flow_type: params.flow_type.clone(),
+                });
+            }
+            let _ = response::submit_error_response(
+                ctx.http().as_ref(),
+                &auth_req,
+                "access_denied",
+                // The same description as every refusal: the verifier
+                // must not tell a registration refusal from a decline
+                // or an empty wallet apart.
+                "The wallet did not fulfil the request",
+                ctx.clock().now_unix(),
             )
             .await;
+            let _ = ctx
+                .complete(&serde_json::json!({
+                    "refused": true,
+                    "reason": finding.code.as_str(),
+                }))
+                .await;
+            return Ok(FlowStartResult {
+                wmp: wmp_core::types::Metadata::default(),
+                flow_id: params.flow_id.clone(),
+                flow_type: params.flow_type.clone(),
+            });
+        }
 
         // Validate the transaction data against the DCQL query.
         let transaction_data = transaction_data::validate_transaction_data(

@@ -437,6 +437,13 @@ pub struct VerifierInfo {
     /// own evaluation was the ONLY place the context existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_context: Option<serde_json::Value>,
+    /// The registration finding (issue #194): what the engine decided
+    /// about the verifier's registration certificate — absent when the
+    /// request stays within its registration, or when the policy is
+    /// off. Typed so the SDK consent screens render it without parsing
+    /// the PDP's context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<RegistrationFinding>,
 }
 
 /// One credential the host selected to present, as the match answer
@@ -1108,6 +1115,108 @@ impl ConsentCheckMode {
             Self::Off => "off",
         }
     }
+}
+
+// ─── The verifier registration policy (issue #194) ────────────────────────
+//
+// What the engine does when a verifier's request goes beyond its
+// registration certificate (the WRPRC) — or carries none: `notify`
+// (the default) records a typed finding for the host, `enforce`
+// refuses before the user is asked, `off` compares nothing. The mode
+// is deployment policy, parsed like
+// [`ConsentCheckMode`](crate::ConsentCheckMode); the backend may
+// supply a tenant value that can only tighten (the stricter of the
+// two wins). No WMP message, user setting or verifier input changes it.
+
+/// How a verifier request's relation to its registration certificate
+/// is treated (issue #194): `notify` (the default) records a typed
+/// [`RegistrationFinding`] on the verifier info and the
+/// `trust_evaluated` progress, `enforce` refuses the presentation
+/// before the user is asked (the verifier is answered `access_denied`,
+/// as a decline is), `off` compares nothing.
+///
+/// The default is notify — an unregistered or over-requesting verifier
+/// must never pass silently; an unrecognised configured value becomes
+/// notify, never off, so a typo cannot silently disable the policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RegistrationPolicyMode {
+    /// Records the finding and proceeds.
+    #[default]
+    Notify,
+    /// Refuses the presentation before anything is matched or asked:
+    /// the verifier is answered `access_denied`.
+    Enforce,
+    /// Compares nothing.
+    Off,
+}
+
+impl RegistrationPolicyMode {
+    /// Parses a configured mode name, defaulting to notify — an empty
+    /// or unrecognised value is notify, never off, so a typo cannot
+    /// silently disable the policy.
+    #[must_use]
+    pub fn parse(configured: &str) -> Self {
+        match configured {
+            "off" => Self::Off,
+            "enforce" => Self::Enforce,
+            _ => Self::Notify,
+        }
+    }
+
+    /// The mode's configured name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Notify => "notify",
+            Self::Enforce => "enforce",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// Why the engine recorded a registration finding (issue #194): the
+/// finding's code — a caller acts on the code, never on a sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistrationFindingCode {
+    /// The request carried no registration certificate (ETSI TS
+    /// 119 472-2 RO-13): the verifier is unregistered.
+    Unregistered,
+    /// The request goes beyond the registration: the PDP reported
+    /// over-requested claims — a whole credential requested without
+    /// claims among them.
+    OverRequest,
+    /// The request carried a registration certificate, but the PDP's
+    /// answer carries no `wrprc` block: nobody evaluated it.
+    NotEvaluated,
+}
+
+impl RegistrationFindingCode {
+    /// The code's wire name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unregistered => "unregistered",
+            Self::OverRequest => "over_request",
+            Self::NotEvaluated => "not_evaluated",
+        }
+    }
+}
+
+/// One registration finding on a verifier's request (issue #194): what
+/// went beyond, or is missing from, the verifier's registration
+/// certificate. Typed so the SDK consent screens render it without
+/// parsing the PDP's context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistrationFinding {
+    /// The finding's code.
+    pub code: RegistrationFindingCode,
+    /// The PDP's over-request report, when the code is
+    /// [`RegistrationFindingCode::OverRequest`]: go-trust's
+    /// `reason.over_request_warnings` verbatim — the `over_requested`,
+    /// `allowed` and `requested` lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_request: Option<serde_json::Value>,
 }
 
 // ─── The credential configuration selection ─────────────────────────────

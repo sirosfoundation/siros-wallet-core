@@ -189,6 +189,7 @@ pub fn build_verifier_info(
         framework: String::new(),
         reason: String::new(),
         trust_context: None,
+        registration: None,
     };
     if let Some(metadata) = client_metadata {
         if !metadata.client_name.is_empty() {
