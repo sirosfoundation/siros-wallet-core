@@ -939,10 +939,11 @@ async fn an_intended_use_mismatch_follows_the_registration_policy() {
         true,
     )
     .await;
-    let matches = host.matches.lock().expect("lock");
-    assert_eq!(matches.len(), 1);
-    assert!(matches[0].verifier.registration.is_none());
-    drop(matches);
+    {
+        let matches = host.matches.lock().expect("lock");
+        assert_eq!(matches.len(), 1);
+        assert!(matches[0].verifier.registration.is_none());
+    }
 
     // The tenant's enforce tightens a notify deployment.
     let mut tightened = intended_use_context();
