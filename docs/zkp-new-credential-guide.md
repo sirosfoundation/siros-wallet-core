@@ -99,3 +99,11 @@ The verifier's request goes through `siros-zkp-req` unchanged; the wallet's matc
 5. **The new rulebook itself** — the work this section describes.
 
 Steps 1–4 are the generalization (one deliberate refactor); step 5 is the first new credential (the proof that the generalization worked).
+
+## The UX surface — what a new rulebook renders (G9)
+
+A new rulebook's SDK-side cost is **zero wording work** if it declares its vocabulary: per feature, locale-keyed descriptions of what the feature proves. The manifest entry carries the vocabulary; the engine's match/consent asks carry the descriptors; the SDKs render generically with locale fallback. The per-VCT resource wording remains for plain (non-ZK) disclosures only.
+
+## The general oracle — how a new rulebook proves itself (G7)
+
+Without a hand-written twin to diff against, a new rulebook's equivalence proofs are: the **conformance vectors** (generated per rulebook: the request/presentation/refusal tables), the **proving e2e** (the real circuits proving the chain, each system's Verifier cross-accepting), and the **live deployment run** (every gate; the per-credential stability of every derived value). CI proves the bytes; the build proves the composition; the deployment proves the truth.

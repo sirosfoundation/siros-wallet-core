@@ -608,3 +608,55 @@ except the statement-ownership decision, which BBS-CD forces anyway.
 
 **The rulebook as config**: the target is ~120 lines per rulebook (config + derivation closures + the circuit), with the library composing the flow. The escape hatch provides raw access to the primitives.
 
+
+## 9. The rulebook specification — the capability axes, the class, the versioning (2026-12-05)
+
+Seen as a general capability system (not just nym_auth), the specification fixes **six axes** — every rulebook instantiates all six, and the manifest dispatches them:
+
+| Axis | Where nym_auth fixes it | The general surface |
+|---|---|---|
+| The attestation form | `type Form` + `DOCTYPE` + `ISSUER_ALGORITHM`/`DIGEST_ALGORITHM` + `CLAIMS` | the form profile, the doctype, the algorithms, the claims table |
+| The claims grammar | `pattern/grammar.rs` + `form_of`/`read_config` | which query items the rulebook serves, with what parameters |
+| The commitment | `SEED_CLAIM` + the witness phase's seed opening | which claim the seed commits to, how it opens |
+| The pseudonym | `admits`/`verifier_input`/`pseudonym_value` | the verifier-scoped derivation and its policy |
+| The systems | `systems()` → `SystemSpec` + the artifact pins | which circuits prove it, pinned |
+| The proof | `job()` → `ProofJob` over the prover host seam | the statement, the witness instances, the proof |
+
+Plus the **dispatch** (the manifest, per the confirmed shape): one file, one entry per rulebook, each entry carrying its impl (config inline or a library reference) and its circuit references.
+
+### The class definition (G2, declared)
+
+The pattern's class is **pseudonymous mdoc rulebooks**: verifier-scoped pseudonyms and seed commitments are the *defining* capabilities, not incidental features. Non-pseudonymous proofs (plain selective disclosure, attribute equality) are a different pattern — out of scope until asked for. A rulebook that does not commit a seed or derive a pseudonym does not fit this pattern and belongs elsewhere.
+
+### The format boundary (G3, declared)
+
+The pattern is **mdoc-coupled by design** (`type Form` is the form *within* mdoc; the claims machinery reads mdoc namespaces). The priorities ladder governs the stretch: SD-JWT-based credentials arrive at the **witness phase** (`pattern/witness.rs`) — the seam where a second form-family slots in. BBS is not this pattern's concern (a different paradigm: signature-based, not circuit-based).
+
+### The versioning (G6, declared)
+
+The **urn version is the version axis**: `urn:circuits:<system>:nym_auth:v1` names a system+rulebook+version triple. A v2 circuit = a second `SystemRef` in the entry's circuit references. A v2 rulebook = a new entry id (`nym_auth` stays; `nym_auth@2` or a renamed entry lands beside it). Migration machinery (the re-derivation of a stable pseudonym across circuit versions) is deferred until a v2 exists to migrate between — the pins make `v1` immutable by construction.
+
+### The general oracle (G7, declared)
+
+nym_auth's config-vs-reference byte-equivalence was a luxury of being first: a second rulebook has no hand-written twin to diff against. The **general oracle** for any new rulebook (config or native): the **conformance vectors** (the request/presentation/refusal tables generated per rulebook), the **proving e2e** (the real circuits proving the chain, each system's Verifier cross-accepting), and the **live deployment** (the realeyes-class run — every gate, the per-credential stability of every derived value). Three layers, same as the original validation: CI proves the bytes, the build proves the composition, the deployment proves the truth.
+
+### The UX surface (G9 — the design declaration)
+
+The ZK consent wording is today **hardcoded per SDK** — three copies (Kotlin resources, Swift strings, the mini-wallet's TS), each enumerating nym_auth's strings ("a verifier-scoped pseudonym", "over 18"). That is the same anti-pattern the retirement killed for logic: per-platform copies of core-owned truth.
+
+The generalized shape:
+
+1. **The rulebook declares its presentation vocabulary** — per feature (see the feature library, G1), locale-keyed descriptions of what each feature proves ("a stable identifier unique to this verifier", "that you are at least {E}").
+2. **The manifest entry carries the vocabulary** beside the impl and the circuit references — the entry is the rulebook's complete public description.
+3. **The engine's ask surfaces carry the descriptors** — the match ask and the consent ask name the rulebook, its features, and their descriptions, so every consumer of the ask renders from the same source.
+4. **The SDKs become generic renderers** — locale fallback, the rulebook's vocabulary for ZK asks, the per-VCT resources for plain disclosures. A second rulebook lands and every SDK renders its asks with zero SDK-side wording work.
+
+One source, three renderers. The engine is the single implementation of the ZK capability; the manifest is the single declaration of its human surface.
+
+### The follow-up gaps and their order (G1/G4/G8)
+
+- **G4 — the prover interface is nym_auth-typed end to end** (`NymAuthProver`, `Statement { system: NymAuthSystem }`, `NymAuthProofVerifier`): a new circuit family cannot reach the host seam without nym_auth's types. The address: the job/statement types become rulebook-owned or opaque to the host; the hosts stay per-system libraries the manifest's `Impl::Library` references. **The algorithm-agility core.**
+- **G1 — the grammar is hardwired** (`pattern/grammar.rs`'s `Item` is `{Pseudonym, AgeCheck}`; `BIRTH_DATE_CLAIM` is forced on every rulebook): a second rulebook cannot express its own claims. The address: the grammar becomes **rulebook-declared features** — `pseudonym` and `age_check` become the first two entries of a feature library, each binding its claim rows + parameters + derivation + presentation vocabulary (G9). nym_auth is unaffected (it fits today's grammar exactly — the calibration).
+- **G8 — the issuance contract is unbound** (the rulebook's `SEED_CLAIM` and the issuer's auxiliary-data path `[doctype, claim]` must agree; nothing binds them — the #200 receipt check guards the store side only). The address: the manifest entry gains the seed-path field; the receipt check reads it.
+
+**The order: G5 (the registry PR, in flight) → G4 → G1 → G8 → G9** (G9 rides G1's vocabulary through the engine asks into the SDKs). G2/G3/G6/G7/G9's declarations are this section.
