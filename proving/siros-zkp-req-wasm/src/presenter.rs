@@ -7,6 +7,12 @@
 //! in the catalogues crate — this module only translates types at the
 //! boundary.
 //!
+//! The composition the chain runs: the standard pattern (`pattern`) driven
+//! by the nym_auth rulebook's config (`rulebook::NymAuthRulebook`) — #198's
+//! cutover. Both entries (`prepare`, `prepareComposed`) compose it; the
+//! hand-written reference chain the config was validated against stays in
+//! the catalogues until its own removal.
+//!
 //! The division of labor the architecture fixes (the same split as the
 //! Kotlin/Swift twins, transposed to the browser):
 //!
@@ -34,15 +40,12 @@ use siros_codec::signature::Es256Signature;
 use siros_dcql::CredentialQuery;
 use siros_oid4vp::Handover;
 use siros_trust::{AdmittedIssuer, IssuerChain, QueryAuthorities, TrustStore};
-use siros_zkp_catalogues::attestation::{SecretSeed, TestedAttestation, UsableAttestation};
-use siros_zkp_catalogues::catalogue::{Catalogued, NymAuthQuery};
+use siros_zkp_catalogues::attestation::{SecretSeed, TestedAttestation};
 use siros_zkp_catalogues::pattern::answer::Answer as ConfigAnswer;
 use siros_zkp_catalogues::pattern::grammar::Query as ConfigQuery;
 use siros_zkp_catalogues::pattern::present::Prepared as ConfigPrepared;
 use siros_zkp_catalogues::pattern::systems::SystemSpec;
 use siros_zkp_catalogues::pattern::witness::{Tested as ConfigTested, Usable as ConfigUsable};
-use siros_zkp_catalogues::presenter::Answer;
-use siros_zkp_catalogues::presenter::Prepared;
 use siros_zkp_catalogues::presenter::Session;
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
@@ -85,32 +88,30 @@ struct JsPrepareInput {
 /// selected pair, the attestation the seed opens, the prepared statement. Opaque to
 /// JavaScript.
 ///
-/// The two compositions #198 validates: the reference chain ([`prepare`], the default for
-/// every host) and the config-composed chain ([`prepare_composed`]) — the standard pattern
-/// driven by the nym_auth rulebook's config, selected per call by the host. The cutover
-/// makes `prepare` itself select the config path once the three validation layers pass;
-/// until then both arms carry the same surface and produce identical outputs
-/// (`siros-zkp-catalogues`'s `config_equivalence` tests are the CI layer's proof).
+/// The composition #198 selected: the config-composed chain — the standard pattern
+/// (`siros-zkp-catalogues`'s `pattern`) driven by the nym_auth rulebook's config
+/// (`rulebook::NymAuthRulebook`). The three validation layers passed (the CI
+/// equivalence tests, the npm build, the live realeyes run through `prepareComposed`),
+/// and the cutover made it the default: [`Self::prepare`] composes through
+/// the config, and [`Self::prepare_composed`] — the entry the
+/// validation harness drove — is the same path. The hand-written reference chain stays
+/// in the catalogues (the oracle the equivalence tests check against) until its own
+/// removal, the last step, after this one has served as the selected implementation.
 #[wasm_bindgen]
 pub struct ZkpPresenter {
-    prepared: Composed,
-}
-
-/// Which chain prepared the presentation: the hand-written reference, or the standard
-/// pattern composed from the rulebook's config.
-enum Composed {
-    /// The reference chain — the known-working implementation (#198's constraint: it
-    /// stays the default until the config path has passed the validation layers).
-    Reference(Box<Prepared>),
-    /// The config-composed chain — the standard pattern over `NymAuthRulebook`.
-    Config(Box<ConfigPrepared<NymAuthRulebook>>),
+    prepared: ConfigPrepared<NymAuthRulebook>,
 }
 
 #[wasm_bindgen]
 impl ZkpPresenter {
     /// Prepares the credential's answer in the request's session: the
     /// first query option with a usable pair for `system`, the attestation
-    /// the `seed` opens, the statement in the session. The next steps:
+    /// the `seed` opens, the statement in the session — composed by the
+    /// standard pattern from the nym_auth rulebook's config (#198's
+    /// cutover: the default path routes through the config-composed chain,
+    /// after the three validation layers passed against the hand-written
+    /// reference, which stays in the catalogues as the equivalence tests'
+    /// oracle until its own removal). The next steps:
     /// [`Self::data_to_sign`], the host's ES256 signature,
     /// [`Self::job`], [`crate::ZkpProvers::prove_job`],
     /// [`Self::assemble`].
@@ -124,69 +125,6 @@ impl ZkpPresenter {
     /// inputs that do not parse.
     #[wasm_bindgen(js_name = prepare)]
     pub fn prepare(input: JsValue) -> Result<ZkpPresenter, JsValue> {
-        let (input, query, client_metadata, now) = parsed(input)?;
-        let system = NymAuthSystem::from_id(&SystemId::new(&input.system))
-            .ok_or_else(|| host("unknown_system"))?;
-
-        // The query, as the catalogues read it.
-        let credential_query = CredentialQuery::parse(&query).map_err(|e| host(e.code()))?;
-        let zkp_query = ZkpReqQuery::parse(&credential_query).map_err(|e| host(e.code()))?;
-        let nym = match NymAuthQuery::from_query(zkp_query) {
-            Ok(Catalogued::NymAuth(nym)) => nym,
-            Ok(Catalogued::OtherType(_)) => return Err(host("not_a_nym_auth_query")),
-            Err(e) => return Err(host(e.code())),
-        };
-
-        // The pair: the first option with a usable proof backend for the
-        // system, over the request's own advertised formats.
-        let formats =
-            ZkpFormats::from_client_metadata(&client_metadata).map_err(|e| host(e.code()))?;
-        let date = now.date();
-        let (pairs, _refusals): (Vec<_>, Vec<_>) = nym
-            .options()
-            .map(|option| option.pair(&formats, system, date))
-            .partition(Result::is_ok);
-        let pair = pairs
-            .into_iter()
-            .find_map(Result::ok)
-            .ok_or_else(|| host("no_usable_pair"))?;
-
-        // The attestation: the mdoc the seed opens, its issuer chain
-        // admitted against the query's own trusted_authorities (the
-        // credential-side trust check, as the e2e chain runs it).
-        let mdoc = siros_mdoc::Mdoc::parse(&input.credential).map_err(|e| host(e.code()))?;
-        let tested = TestedAttestation::of(&mdoc, now).map_err(|e| host(e.code()))?;
-        let issuer = admitted_issuer(&credential_query, &mdoc, now)?;
-        let usable = UsableAttestation::new(tested, issuer, &nym).map_err(|e| host(e.code()))?;
-
-        // The session, from the engine-verified facts.
-        let session = session_of(&input)?;
-
-        // The answer: the attestation in the pair's session, the seed
-        // opening the ssc.
-        let seed: [u8; 16] = input.seed.try_into().map_err(|_| host("seed_not_16"))?;
-        let answer = Answer::new(pair, usable, &SecretSeed::new(Zeroizing::new(seed)))
-            .map_err(|e| host(e.code()))?;
-
-        let prepared = Prepared::in_session(answer, &session).map_err(|e| host(e.code()))?;
-        Ok(Self {
-            prepared: Composed::Reference(Box::new(prepared)),
-        })
-    }
-
-    /// The same chain, composed by the standard pattern from the nym_auth
-    /// rulebook's config (#198's selection seam) — for the validation hosts
-    /// that exercise the config-composed path beside the reference. The
-    /// outputs are the reference chain's; `siros-zkp-catalogues`'s
-    /// `config_equivalence` tests prove the two identical over the same
-    /// vectors, and this entry lets a build select the config path without
-    /// flipping the reference default for anyone else.
-    ///
-    /// # Errors
-    ///
-    /// Throws the same refusal shape as [`Self::prepare`].
-    #[wasm_bindgen(js_name = prepareComposed)]
-    pub fn prepare_composed(input: JsValue) -> Result<ZkpPresenter, JsValue> {
         let (input, query, client_metadata, now) = parsed(input)?;
         let spec =
             SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(&SystemId::new(&input.system))
@@ -222,8 +160,8 @@ impl ZkpPresenter {
         let mdoc = siros_mdoc::Mdoc::parse(&input.credential).map_err(|e| host(e.code()))?;
         let tested = ConfigTested::<NymAuthRulebook>::of(&mdoc, now).map_err(|e| host(e.code()))?;
         let issuer = admitted_issuer(&credential_query, &mdoc, now)?;
-        let usable =
-            ConfigUsable::new(tested, issuer, &config_query).map_err(|e| host(e.code()))?;
+        let usable = ConfigUsable::<NymAuthRulebook>::new(tested, issuer, &config_query)
+            .map_err(|e| host(e.code()))?;
 
         // The session, from the engine-verified facts.
         let session = session_of(&input)?;
@@ -231,13 +169,33 @@ impl ZkpPresenter {
         // The answer: the attestation in the pair's session, the seed
         // opening the commitment.
         let seed: [u8; 16] = input.seed.try_into().map_err(|_| host("seed_not_16"))?;
-        let answer = ConfigAnswer::new(pair, usable, &SecretSeed::new(Zeroizing::new(seed)))
-            .map_err(|e| host(e.code()))?;
+        let answer = ConfigAnswer::<NymAuthRulebook>::new(
+            pair,
+            usable,
+            &SecretSeed::new(Zeroizing::new(seed)),
+        )
+        .map_err(|e| host(e.code()))?;
 
-        let prepared = ConfigPrepared::in_session(answer, &session).map_err(|e| host(e.code()))?;
-        Ok(Self {
-            prepared: Composed::Config(Box::new(prepared)),
-        })
+        let prepared = ConfigPrepared::<NymAuthRulebook>::in_session(answer, &session)
+            .map_err(|e| host(e.code()))?;
+        Ok(Self { prepared })
+    }
+
+    /// The same chain — the standard pattern composed from the nym_auth
+    /// rulebook's config. Before the cutover this was the entry that
+    /// selected the config-composed path beside the reference default
+    /// (`prepare`), and the validation harness drove it: the CI
+    /// equivalence tests, the npm build and the live realeyes run all
+    /// exercised the config path through this name. The cutover made
+    /// `prepare` compose through the config too, so the two entries are
+    /// the one path; this one stays callable for the hosts that name it.
+    ///
+    /// # Errors
+    ///
+    /// Throws the same refusal shape as [`Self::prepare`].
+    #[wasm_bindgen(js_name = prepareComposed)]
+    pub fn prepare_composed(input: JsValue) -> Result<ZkpPresenter, JsValue> {
+        Self::prepare(input)
     }
 
     /// The bytes the device key signs — ES256 over these, host-side (the
@@ -245,10 +203,7 @@ impl ZkpPresenter {
     /// crosses the wasm boundary.
     #[wasm_bindgen(js_name = dataToSign)]
     pub fn data_to_sign(&self) -> Vec<u8> {
-        match &self.prepared {
-            Composed::Reference(prepared) => prepared.data_to_sign().as_bytes().to_vec(),
-            Composed::Config(prepared) => prepared.data_to_sign().as_bytes().to_vec(),
-        }
+        self.prepared.data_to_sign().as_bytes().to_vec()
     }
 
     /// The proof job the loaded provers take, from the device signature
@@ -262,11 +217,7 @@ impl ZkpPresenter {
     pub fn job(&self, device_signature: Vec<u8>) -> Result<JsProofJob, JsValue> {
         let signature = Es256Signature::parse(&device_signature)
             .map_err(|_| host("device_signature_invalid"))?;
-        let job = match &self.prepared {
-            Composed::Reference(prepared) => prepared.job(&signature),
-            Composed::Config(prepared) => prepared.job(&signature),
-        }
-        .map_err(|e| host(e.code()))?;
+        let job = self.prepared.job(&signature).map_err(|e| host(e.code()))?;
         Ok(JsProofJob(job))
     }
 
@@ -291,11 +242,10 @@ impl ZkpPresenter {
         use siros_codec::cbor::Value as Cbor;
         use siros_zkp_req::presentation::ProofEnvelope;
 
-        let presentation = match &self.prepared {
-            Composed::Reference(prepared) => prepared.assemble(&output.0),
-            Composed::Config(prepared) => prepared.assemble(&output.0),
-        }
-        .map_err(|e| host(e.code()))?;
+        let presentation = self
+            .prepared
+            .assemble(&output.0)
+            .map_err(|e| host(e.code()))?;
         // Decode the envelope to promote the verifier's top-level members.
         let envelope =
             ProofEnvelope::decode(&presentation.proof).map_err(|_| host("envelope_decode"))?;

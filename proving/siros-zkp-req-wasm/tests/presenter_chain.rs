@@ -5,6 +5,15 @@
 //! verifier_id), the answer from the fixture credential, the presenter's
 //! steps in order. The real-proof e2e (`proving/e2e`, `--ignored`)
 //! remains the full validation with real artifacts.
+//!
+//! #198's cutover: the chain the surface wraps is the **config-composed**
+//! one — the standard pattern (`pattern`) driven by the nym_auth
+//! rulebook's config (`NymAuthRulebook`), which both entries (`prepare`,
+//! the default, and `prepareComposed`) compose after the three validation
+//! layers passed against the hand-written reference (still in the
+//! catalogues, the equivalence tests' oracle, until its own removal). The
+//! chain tests below drive that composition; the entry test pins the two
+//! wasm exports to it as the one path.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -12,65 +21,92 @@ use wasm_bindgen_test::wasm_bindgen_test;
 
 use siros_codec::date::DateTime;
 use siros_codec::signature::Es256Signature;
-use siros_zkp_catalogues::attestation::{SecretSeed, TestedAttestation, UsableAttestation};
-use siros_zkp_catalogues::catalogue::{Catalogued, NymAuthQuery};
-use siros_zkp_catalogues::presenter::Answer;
-use siros_zkp_catalogues::presenter::Prepared;
+use siros_zkp_catalogues::attestation::SecretSeed;
+use siros_zkp_catalogues::pattern::answer::Answer as ConfigAnswer;
+use siros_zkp_catalogues::pattern::grammar::Query as ConfigQuery;
+use siros_zkp_catalogues::pattern::present::Prepared as ConfigPrepared;
+use siros_zkp_catalogues::pattern::systems::SystemSpec;
+use siros_zkp_catalogues::pattern::witness::{Tested as ConfigTested, Usable as ConfigUsable};
 use siros_zkp_catalogues::presenter::Unanswerable;
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::testing::{
-    client_metadata, device_signature, issue, query, session, Issuer, Spec, NOW, SEED,
+    client_metadata, device_signature, expected_pseudonym, issue, query, session, Issuer, Spec,
+    CLIENT_ID, NONCE, NOW, SEED,
 };
 use siros_zkp_req::{ZkpFormats, ZkpReqQuery};
 use zeroize::Zeroizing;
+
+/// The config-composed chain of `query` and `data` with `system`, in the session of
+/// [`NONCE`](siros_zkp_catalogues::testing::NONCE): the spec from the rulebook's systems
+/// table, the query the standard pattern reads, the pair, the attestation, the answer and
+/// the prepared statement — the composition both wasm entries run.
+fn config_prepared(
+    system: NymAuthSystem,
+    query: &serde_json::Value,
+    data: &str,
+    seed: &[u8; 16],
+    now: DateTime,
+) -> ConfigPrepared<NymAuthRulebook> {
+    // The pair: the request's client_metadata supplies the formats, the
+    // rulebook's systems table the spec.
+    let credential_query = siros_dcql::CredentialQuery::parse(query).unwrap();
+    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let config_query = match ConfigQuery::<NymAuthRulebook>::read(zkp_query).unwrap() {
+        siros_zkp_catalogues::pattern::grammar::Read::Query(query) => *query,
+        _ => panic!("a nym_auth query"),
+    };
+    let formats = ZkpFormats::from_client_metadata(&client_metadata()).unwrap();
+    let spec = SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(&system.id()).unwrap();
+    let pair = config_query
+        .options()
+        .map(|option| option.pair(&formats, spec, now.date()))
+        .find_map(Result::ok)
+        .unwrap();
+
+    // The attestation: the fixture credential, the same admission the wasm
+    // layer runs.
+    let mdoc = siros_mdoc::Mdoc::parse(data).unwrap();
+    let tested = ConfigTested::<NymAuthRulebook>::of(&mdoc, now).unwrap();
+    let authorities = siros_trust::QueryAuthorities::of(&credential_query).unwrap();
+    let chain = siros_trust::IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
+    let store = siros_trust::TrustStore::parse("[]").unwrap();
+    let issuer =
+        siros_trust::AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now).unwrap();
+    let usable = ConfigUsable::<NymAuthRulebook>::new(tested, issuer, &config_query).unwrap();
+
+    // The answer and the prepared statement — the wasm surface's `prepare`.
+    let answer =
+        ConfigAnswer::<NymAuthRulebook>::new(pair, usable, &SecretSeed::new(Zeroizing::new(*seed)))
+            .unwrap();
+    ConfigPrepared::<NymAuthRulebook>::in_session(answer, &session(query, NONCE)).unwrap()
+}
 
 /// The presenter chain the wasm surface exposes: the session from the
 /// host's facts, the pair over the request's formats, the attestation
 /// the seed opens with its issuer admitted, the prepared statement, the
 /// device signature, the job — and the statement's verifier input carries
-/// the session's verifier_id (the pseudonym scopes to it).
+/// the session's verifier_id (the pseudonym scopes to it), the pseudonym
+/// the rulebook config's derivation gives.
 #[wasm_bindgen_test]
 pub fn the_presenter_chain_the_js_surface_wraps() {
     let system = NymAuthSystem::LongfellowV1;
     let query = query(Some("18+"), true);
-
-    // The session — the facts the JS host passes.
-    let session = session(&query, "nonce-1");
     let now = DateTime::from_unix(NOW).expect("the testing NOW is a valid date");
 
-    // The pair: the request's client_metadata supplies the formats.
-    let credential_query = siros_dcql::CredentialQuery::parse(&query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
-    let nym = match NymAuthQuery::from_query(zkp_query).unwrap() {
-        Catalogued::NymAuth(nym) => nym,
-        _ => panic!("the fixture query is a nym_auth query"),
-    };
-    let formats = ZkpFormats::from_client_metadata(&client_metadata()).unwrap();
-    let pair = nym
-        .options()
-        .map(|option| option.pair(&formats, system, now.date()))
-        .find_map(Result::ok)
-        .expect("a usable pair for the fixture");
-
-    // The attestation: the fixture credential, the same admission the
-    // wasm layer runs.
     let data = issue(
         &Issuer::root(0x11, "Test Document Signer"),
         &Spec::default(),
     );
-    let mdoc = siros_mdoc::Mdoc::parse(&data).unwrap();
-    let tested = TestedAttestation::of(&mdoc, now).unwrap();
-    let authorities = siros_trust::QueryAuthorities::of(&credential_query).unwrap();
-    let chain = siros_trust::IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
-    let store = siros_trust::TrustStore::parse("[]").unwrap();
-    let issuer = siros_trust::AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now)
-        .expect("the fixture issuer admits");
-    let usable = UsableAttestation::new(tested, issuer, &nym).unwrap();
+    let prepared = config_prepared(system, &query, &data, &SEED, now);
 
-    // The answer and the prepared statement — the wasm surface's
-    // `prepare`.
-    let answer = Answer::new(pair, usable, &SecretSeed::new(Zeroizing::new(SEED))).unwrap();
-    let prepared = Prepared::in_session(answer, &session).unwrap();
+    // The derivation's known answer: the rulebook config's closure gives
+    // the fixture pseudonym (the one the reference gives too — the
+    // equivalence tests' bar).
+    assert_eq!(
+        prepared.pseudonym().as_bytes(),
+        &expected_pseudonym(&SEED, CLIENT_ID)
+    );
 
     // dataToSign → the host's ES256 → job: the steps the JS host drives.
     let to_sign = prepared.data_to_sign().as_bytes();
@@ -108,51 +144,21 @@ pub fn the_bound_form_age_check_runs_the_same_chain() {
             {"fn_id": "age_check", "return": "age-1", "params": {"le": "2008-11-20"}}
         ]
     });
-    let metadata = json!({
-        "jwks": {"keys": []},
-        "vp_formats_supported": {"zkp_req": {
-            "proof_backend_values": ["longfellow-libzk-v1"],
-            "system_id_values": ["urn:circuits:longfellow:nym_auth:v1"]
-        }}
-    });
 
-    // The catalogue reads it: the pair forms over the bound window.
-    let credential_query = siros_dcql::CredentialQuery::parse(&query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
-    let nym = match NymAuthQuery::from_query(zkp_query).unwrap() {
-        Catalogued::NymAuth(nym) => nym,
-        _ => panic!("the demo query is a nym_auth query"),
-    };
     let now = DateTime::from_unix(NOW).expect("the testing NOW is a valid date");
-    let formats = ZkpFormats::from_client_metadata(&metadata).unwrap();
-    let pair = nym
-        .options()
-        .map(|option| option.pair(&formats, system, now.date()))
-        .find_map(Result::ok)
-        .expect("a usable pair for the demo's bound window");
-
-    // The attestation the bound admits: the fixture credential (born
-    // 2000-01-01, inside [open, 2008-11-20]).
     let data = issue(
         &Issuer::root(0x11, "Test Document Signer"),
         &Spec::default(),
     );
-    let mdoc = siros_mdoc::Mdoc::parse(&data).unwrap();
-    let tested = TestedAttestation::of(&mdoc, now).unwrap();
-    let authorities = siros_trust::QueryAuthorities::of(&credential_query).unwrap();
-    let chain = siros_trust::IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
-    let store = siros_trust::TrustStore::parse("[]").unwrap();
-    let issuer = siros_trust::AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now)
-        .expect("the fixture issuer admits");
-    let usable = UsableAttestation::new(tested, issuer, &nym).unwrap();
 
-    // The answer builds against the bound window, the statement
-    // prepares, the job forms: the chain the JS host drives, end to
-    // end, over the verifier chains' own grammar.
-    let answer = Answer::new(pair, usable, &SecretSeed::new(Zeroizing::new(SEED)))
-        .expect("the bound window holds the fixture's birth date");
-    let session = session(&query, "nonce-1");
-    let prepared = Prepared::in_session(answer, &session).unwrap();
+    // The config-composed chain builds against the bound window, the
+    // statement prepares, the job forms: the chain the JS host drives,
+    // end to end, over the verifier chains' own grammar.
+    let prepared = config_prepared(system, &query, &data, &SEED, now);
+    assert_eq!(
+        prepared.pseudonym().as_bytes(),
+        &expected_pseudonym(&SEED, CLIENT_ID)
+    );
     let to_sign = prepared.data_to_sign().as_bytes();
     let signature: Es256Signature = device_signature(Spec::default().device, to_sign);
     let job = prepared.job(&signature).unwrap();
@@ -181,39 +187,45 @@ pub fn the_stale_seed_refuses_the_answer_never_proves() {
 
     // The pair and the attestation of the FRESH record — the chain the
     // honest test above drives.
-    let credential_query = siros_dcql::CredentialQuery::parse(&query).unwrap();
-    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
-    let nym = match NymAuthQuery::from_query(zkp_query).unwrap() {
-        Catalogued::NymAuth(nym) => nym,
-        _ => panic!("the fixture query is a nym_auth query"),
-    };
     let now = DateTime::from_unix(NOW).expect("the testing NOW is a valid date");
-    let formats = ZkpFormats::from_client_metadata(&client_metadata()).unwrap();
-    let pair = nym
-        .options()
-        .map(|option| option.pair(&formats, system, now.date()))
-        .find_map(Result::ok)
-        .expect("a usable pair for the fixture");
     let data = issue(
         &Issuer::root(0x11, "Test Document Signer"),
         &Spec::default(),
     );
-    let mdoc = siros_mdoc::Mdoc::parse(&data).unwrap();
-    let tested = TestedAttestation::of(&mdoc, now).unwrap();
-    let authorities = siros_trust::QueryAuthorities::of(&credential_query).unwrap();
-    let chain = siros_trust::IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
-    let store = siros_trust::TrustStore::parse("[]").unwrap();
-    let issuer = siros_trust::AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now)
-        .expect("the fixture issuer admits");
-    let usable = UsableAttestation::new(tested, issuer, &nym).unwrap();
 
     // The stale seed: an earlier record's opening — NOT the one this
     // record's ssc commits to. The answer refuses with the typed
     // `seed_mismatch` (the pseudonym's item), never a proof: whatever
     // the engine's record/seed state held, the proving path re-derives
     // the commitment relation itself.
+    let credential_query = siros_dcql::CredentialQuery::parse(&query).unwrap();
+    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let config_query = match ConfigQuery::<NymAuthRulebook>::read(zkp_query).unwrap() {
+        siros_zkp_catalogues::pattern::grammar::Read::Query(query) => *query,
+        _ => panic!("the fixture query is a nym_auth query"),
+    };
+    let formats = ZkpFormats::from_client_metadata(&client_metadata()).unwrap();
+    let spec = SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(&system.id()).unwrap();
+    let pair = config_query
+        .options()
+        .map(|option| option.pair(&formats, spec, now.date()))
+        .find_map(Result::ok)
+        .unwrap();
+    let mdoc = siros_mdoc::Mdoc::parse(&data).unwrap();
+    let tested = ConfigTested::<NymAuthRulebook>::of(&mdoc, now).unwrap();
+    let authorities = siros_trust::QueryAuthorities::of(&credential_query).unwrap();
+    let chain = siros_trust::IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
+    let store = siros_trust::TrustStore::parse("[]").unwrap();
+    let issuer =
+        siros_trust::AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now).unwrap();
+    let usable = ConfigUsable::<NymAuthRulebook>::new(tested, issuer, &config_query).unwrap();
+
     let stale = [0x5a_u8; 16];
-    match Answer::new(pair, usable, &SecretSeed::new(Zeroizing::new(stale))) {
+    match ConfigAnswer::<NymAuthRulebook>::new(
+        pair,
+        usable,
+        &SecretSeed::new(Zeroizing::new(stale)),
+    ) {
         Ok(_) => panic!("a stale seed must never answer — an invalid proof at the verifier"),
         Err(Unanswerable::Failed(failures)) => {
             assert_eq!(
@@ -228,4 +240,67 @@ pub fn the_stale_seed_refuses_the_answer_never_proves() {
         }
         Err(other) => panic!("the wrong refusal: {other:?}"),
     }
+}
+
+/// The cutover's entry-surface pin (#198): the two wasm exports are the
+/// one config-composed path. `prepare` — the default, the entry the
+/// deployed mini-wallet calls — composes through the config
+/// (`rulebook::NymAuthRulebook` over the standard pattern), and
+/// `prepareComposed` — the name the validation harness drove live at
+/// realeyes — is the same chain: the same input answers with the same
+/// `dataToSign`, and the same stale-seed input refuses with the same
+/// code. A wasm-bindgen test — the JsValue surface is the browser's.
+#[wasm_bindgen_test]
+pub fn the_two_entries_are_the_one_config_composed_path() {
+    use serde_json::json;
+    use wasm_bindgen::JsValue;
+
+    let query = query(Some("18+"), true);
+    let data = issue(
+        &Issuer::root(0x11, "Test Document Signer"),
+        &Spec::default(),
+    );
+    let handover = session(&query, NONCE).handover.as_cbor().to_vec();
+    let input = |seed: [u8; 16]| {
+        json!({
+            "system": NymAuthSystem::LongfellowV1.id().as_str(),
+            "query": query.to_string(),
+            "clientMetadata": client_metadata().to_string(),
+            "credential": data,
+            "seed": seed.to_vec(),
+            "handover": handover.clone(),
+            "verifierIdForm": "x509_san_dns",
+            "verifierId": CLIENT_ID,
+        })
+    };
+    // The entry input, as the JSON the host would hand the surface (the
+    // same round trip `WasmEngine::request` runs).
+    let js = |value: serde_json::Value| js_sys::JSON::parse(&value.to_string()).expect("JSON");
+
+    // The same input through both entries: the same prepared state.
+    let honest = js(input(SEED));
+    let default = siros_zkp_req_wasm::ZkpPresenter::prepare(honest.clone())
+        .expect("the default entry prepares the fixture");
+    let composed = siros_zkp_req_wasm::ZkpPresenter::prepare_composed(honest)
+        .expect("the composed entry prepares the fixture");
+    assert_eq!(
+        default.data_to_sign(),
+        composed.data_to_sign(),
+        "the two entries give the same dataToSign — the one path"
+    );
+
+    // A stale seed: both entries refuse with the same code.
+    let stale = js(input([0x5a; 16]));
+    let code = |entry: Result<siros_zkp_req_wasm::ZkpPresenter, JsValue>| match entry {
+        Ok(_) => panic!("a stale seed must never prepare"),
+        Err(ref err) => js_sys::Reflect::get(err, &JsValue::from_str("code"))
+            .expect("the refusal carries a code")
+            .as_string()
+            .expect("the refusal's code is a string"),
+    };
+    assert_eq!(
+        code(siros_zkp_req_wasm::ZkpPresenter::prepare(stale.clone())),
+        code(siros_zkp_req_wasm::ZkpPresenter::prepare_composed(stale)),
+        "the two entries refuse the stale seed identically"
+    );
 }
