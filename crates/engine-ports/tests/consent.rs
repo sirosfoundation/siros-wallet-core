@@ -79,6 +79,7 @@ fn the_registration_finding_carries_its_code_and_report() {
             "allowed": ["given_name"],
             "requested": ["given_name", "family_name"],
         })),
+        intended_use: None,
     };
     assert_eq!(
         serde_json::to_value(&over).expect("the finding serializes"),
@@ -103,6 +104,30 @@ fn the_registration_finding_carries_its_code_and_report() {
     assert_eq!(
         RegistrationFindingCode::NotEvaluated.as_str(),
         "not_evaluated"
+    );
+    assert_eq!(
+        RegistrationFindingCode::IntendedUseMismatch.as_str(),
+        "intended_use_mismatch"
+    );
+
+    // The intended-use finding carries go-trust's report verbatim, and
+    // serde's name for the code is the wire name.
+    let mismatch = RegistrationFinding {
+        code: RegistrationFindingCode::IntendedUseMismatch,
+        over_request: None,
+        intended_use: Some(json!({"requested": "employment", "wrprc": "age-check"})),
+    };
+    let wire = serde_json::to_value(&mismatch).expect("the finding serializes");
+    assert_eq!(
+        wire,
+        json!({
+            "code": "intended_use_mismatch",
+            "intended_use": {"requested": "employment", "wrprc": "age-check"},
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<RegistrationFinding>(wire).expect("the finding parses"),
+        mismatch
     );
 
     // No finding, no member on the verifier info.

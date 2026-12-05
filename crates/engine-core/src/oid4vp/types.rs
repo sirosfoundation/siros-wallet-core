@@ -188,6 +188,27 @@ impl AuthorizationRequest {
                 VerifierInfoAttestation::Other { .. } => None,
             })
     }
+
+    /// The intended use the request names: the `intendedUseIdentifier`
+    /// of the `registrar_dataset` element (ETSI TS 119 472-2 §6.3.2.2,
+    /// RO-06..12), verbatim. The trust evaluation forwards it as
+    /// `context.intended_use_id`; the PDP matches it against the
+    /// WRPRC's `intended_use_id` (ETSI TS 119 475 Table 9) and rejects
+    /// a malformed value, so it is passed on unchecked.
+    #[must_use]
+    pub fn intended_use_id(&self) -> Option<&serde_json::Value> {
+        self.verifier_info
+            .as_ref()?
+            .iter()
+            .find_map(|attestation| match attestation {
+                VerifierInfoAttestation::Other { format, data }
+                    if format == "registrar_dataset" =>
+                {
+                    data.get("intendedUseIdentifier")
+                }
+                _ => None,
+            })
+    }
 }
 
 /// Why an authorization request was refused.

@@ -633,6 +633,13 @@ pub fn build_eval_context(auth_req: &AuthorizationRequest) -> serde_json::Value 
             serde_json::Value::String(jws.to_owned()),
         );
     }
+    // The intended use the registrar dataset names: the go-trust
+    // context key `intended_use_id`, which the evaluator matches
+    // against the WRPRC's own `intended_use_id`. A mismatch comes back
+    // as `reason.intended_use_warnings` for the registration policy.
+    if let Some(intended_use) = auth_req.intended_use_id() {
+        object.insert("intended_use_id".to_owned(), intended_use.clone());
+    }
     // The DCQL query (issue #193): the go-trust context key `query`,
     // from which the evaluator reads the requested claims for its
     // over-request detection (the whole-credential shape included).
