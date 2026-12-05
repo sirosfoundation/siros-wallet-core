@@ -19,6 +19,10 @@ pub enum Inconsistency {
     ZkpQuery(QueryIndex),
     /// A proof answers a request the nym_auth policy refuses.
     NymAuthRequest,
+    /// A proof answers a query the rulebook registry refuses to read again: the respond
+    /// flow's composition (through the registry, #198) contradicts the plan's own
+    /// matching — a bug of the core, with no outside input behind it.
+    Rulebook,
 }
 
 impl Inconsistency {
@@ -30,6 +34,7 @@ impl Inconsistency {
             Self::Entry(_) => "plan_entry_unknown",
             Self::ZkpQuery(_) => "plan_zkp_query_missing",
             Self::NymAuthRequest => "plan_nym_auth_request_refused",
+            Self::Rulebook => "plan_rulebook_refused",
         }
     }
 }

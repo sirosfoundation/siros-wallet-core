@@ -12,10 +12,13 @@
 //!    expressed declaratively. A rulebook that fits the pattern lands as config; one that
 //!    does not implements its pieces by hand over the same primitives (the escape hatch).
 //!
-//! The hand-written modules stay the reference — the known-working implementation, selected
-//! everywhere — until the config-composed flow has passed the three validation layers (CI,
-//! the build, the live realeyes test; #198). `tests/config_equivalence.rs` is the CI
-//! layer: both paths over the same vectors and fixtures, the outputs asserted identical.
+//! The hand-written modules are the **native plugin** — the `native nym_auth` entry of the
+//! [`registry`](crate::registry), the escape-hatch form a rulebook that does not fit the
+//! pattern takes (#198, the operator's design directive, 2026-12-05): they stay in-tree,
+//! selectable beside the config-composed chain (the default, validated live as the default
+//! at v0.12.0), and remain the oracle the equivalence tests check the config against.
+//! `tests/config_equivalence.rs` is that CI layer: both shapes over the same vectors and
+//! fixtures, the outputs asserted identical; `tests/registry.rs` pins the dispatch.
 
 pub mod grammar;
 pub mod pair;

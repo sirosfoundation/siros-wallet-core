@@ -11,7 +11,6 @@ use siros_oid4vp::{Presentation, VerifiedRequest};
 use siros_sdjwt::{Audience, BeforeEpoch, KbNonce, NumericDate, SdJwt};
 use siros_transaction_data::{Amr, Binding, Jti, KbJwtInputs};
 use siros_wallet_state::{CredentialId, KeyId};
-use siros_zkp_catalogues::presenter::Prepared as NymPrepared;
 
 use super::forms::{DeviceResponse, Form};
 use super::selection::Chosen;
@@ -248,8 +247,10 @@ impl<'p, 'a> Chosen<'p, 'a> {
         Ok(Form::unsigned(DeviceResponse { disclosure, input }, id))
     }
 
-    /// The nym_auth statement of `choice` by `candidate`'s credential, admitted as the candidate
-    /// carries it, in the request's session.
+    /// The nym_auth presentation of `choice` by `candidate`'s credential, admitted as the
+    /// candidate carries it, in the request's session — composed **through the rulebook
+    /// registry** (#198): the plan's `rulebook` selection picks the chain (config or
+    /// native) that composes the answer and the statement.
     ///
     /// # Errors
     ///
@@ -272,14 +273,15 @@ impl<'p, 'a> Chosen<'p, 'a> {
             .answers
             .zkp()
             .ok_or(Inconsistency::ZkpQuery(member.query))?;
-        let answer = nym_answer(
+        let prepared = nym_answer(
             credential,
             candidate.admission(),
             zkp,
             choice,
+            self.planned.input.rulebook,
+            nym_auth,
             self.planned.input.now,
         )?;
-        let prepared = NymPrepared::new(answer, nym_auth)?;
         Ok(Form::unsigned(prepared, id))
     }
 }

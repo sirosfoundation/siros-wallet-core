@@ -21,6 +21,15 @@ The circuits are out of scope for the rulebook architecture. Everything else is 
 
 After the five gaps close (the dispatch seam, the witness split, the system-agnostic statements, the opened registry, the SDK retirement), adding a new mdoc credential is **one crate module + one circuit pipeline + one issuer + one verifier** — and **zero changes** to the protocol layer, the engine, the presentation matching, the SDKs, or the crate count.
 
+## The rulebook registry (#198, 2026-12-05)
+
+The rulebook lands in **`siros-zkp-catalogues`' registry** (`src/registry.rs`) in one of **two shapes**, and the registry's dispatch composes either behind the one selection:
+
+- **`config nym_auth`** — the standard pattern (`src/pattern/`) driven by the config + derivation closures (`src/rulebook.rs`): the 80% form, **the default** (validated live as the default, v0.12.0).
+- **`native nym_auth`** — the hand-written chain (`src/attestation.rs`, `src/presenter/`, `src/verify.rs`), calling the primitives by hand: the 20% form (the escape hatch), selectable, never the default. nym_auth's own hand-written modules are the **example native plugin** — the template a second native rulebook follows.
+
+A host selects by entry ID (`registry::Shape::of("native nym_auth")`; the wasm presenter takes an optional `rulebook` member of its `prepare` input); an unknown ID refuses. Both entries produce byte-identical presentations — `tests/config_equivalence.rs` pins the chains, `tests/registry.rs` pins the dispatch. A new rulebook registers as either shape: a config entry is another `Rulebook` implementation over the pattern; a native entry is another chain over the primitives.
+
 ## What is built (per new credential)
 
 ### 1. The rulebook module (in `siros-zkp-catalogues/src/<rulebook>/`)

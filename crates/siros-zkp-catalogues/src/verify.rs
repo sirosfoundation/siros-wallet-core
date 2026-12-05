@@ -2,6 +2,11 @@
 //! builds the statement from its own request, session, clock and trust configuration, takes
 //! only `req_set`, `results` and the prover-supplied values from the presentation, and hands
 //! the proof to a system's verifier.
+//!
+//! One half of the **native plugin** of the rulebook [`registry`](crate::registry) — the
+//! `native nym_auth` entry's verify path; [`crate::pattern::verify`] is the config-driven
+//! chain's (#198). The registry does not dispatch the verifier side: a verifier names its
+//! chain, as the verifier builds and the e2e differential drives both.
 
 use serde_json::Value;
 use siros_codec::cbor::Value as Cbor;
