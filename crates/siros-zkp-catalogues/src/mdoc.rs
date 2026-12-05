@@ -136,6 +136,43 @@ pub struct NymAuthMdoc {
 }
 
 impl NymAuthMdoc {
+    /// The additive instance seam of the standard pattern (#198): the rulebook config's
+    /// assembly closure builds the typed attestation from the pattern's read parts. Pure
+    /// field assembly — the pattern's reading ran every check this type's own reader runs.
+    #[allow(clippy::too_many_arguments)] // the attestation's own member set; the assembly seam takes what the type holds
+    pub(crate) fn from_parts(
+        issuer_signed: Vec<u8>,
+        sig_structure: SigStructure,
+        issuer_signature: Es256Signature,
+        device_key: P256Key,
+        valid_from: DateTime,
+        valid_until: DateTime,
+        birth_date: (Date, Vec<u8>),
+        ssc: ([u8; 32], Vec<u8>),
+        psc: Option<([u8; 32], Vec<u8>)>,
+    ) -> Self {
+        Self {
+            issuer_signed,
+            sig_structure,
+            issuer_signature,
+            device_key,
+            valid_from,
+            valid_until,
+            birth_date: SignedElement {
+                value: birth_date.0,
+                bytes: birth_date.1,
+            },
+            ssc: SignedElement {
+                value: Commitment(ssc.0),
+                bytes: ssc.1,
+            },
+            psc: psc.map(|(value, bytes)| SignedElement {
+                value: Commitment(value),
+                bytes,
+            }),
+        }
+    }
+
     /// The `IssuerSigned` structure, as issued.
     #[must_use]
     pub fn issuer_signed(&self) -> &[u8] {

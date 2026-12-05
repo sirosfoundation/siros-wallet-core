@@ -36,9 +36,15 @@ use siros_oid4vp::Handover;
 use siros_trust::{AdmittedIssuer, IssuerChain, QueryAuthorities, TrustStore};
 use siros_zkp_catalogues::attestation::{SecretSeed, TestedAttestation, UsableAttestation};
 use siros_zkp_catalogues::catalogue::{Catalogued, NymAuthQuery};
+use siros_zkp_catalogues::pattern::answer::Answer as ConfigAnswer;
+use siros_zkp_catalogues::pattern::grammar::Query as ConfigQuery;
+use siros_zkp_catalogues::pattern::present::Prepared as ConfigPrepared;
+use siros_zkp_catalogues::pattern::systems::SystemSpec;
+use siros_zkp_catalogues::pattern::witness::{Tested as ConfigTested, Usable as ConfigUsable};
 use siros_zkp_catalogues::presenter::Answer;
 use siros_zkp_catalogues::presenter::Prepared;
 use siros_zkp_catalogues::presenter::Session;
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::verifier_id::Intermediary as VerifierIdIntermediary;
 use siros_zkp_catalogues::verifier_id::{VerifierId, VerifierIdForm};
@@ -75,12 +81,29 @@ struct JsPrepareInput {
     verifier_id: String,
 }
 
-/// The presenter chain's prepared state, held for the host between calls:
-/// the query's selected pair, the attestation the seed opens, the prepared
-/// statement. Opaque to JavaScript.
+/// The presenter chain's prepared state, held for the host between calls: the query's
+/// selected pair, the attestation the seed opens, the prepared statement. Opaque to
+/// JavaScript.
+///
+/// The two compositions #198 validates: the reference chain ([`prepare`], the default for
+/// every host) and the config-composed chain ([`prepare_composed`]) — the standard pattern
+/// driven by the nym_auth rulebook's config, selected per call by the host. The cutover
+/// makes `prepare` itself select the config path once the three validation layers pass;
+/// until then both arms carry the same surface and produce identical outputs
+/// (`siros-zkp-catalogues`'s `config_equivalence` tests are the CI layer's proof).
 #[wasm_bindgen]
 pub struct ZkpPresenter {
-    prepared: Prepared,
+    prepared: Composed,
+}
+
+/// Which chain prepared the presentation: the hand-written reference, or the standard
+/// pattern composed from the rulebook's config.
+enum Composed {
+    /// The reference chain — the known-working implementation (#198's constraint: it
+    /// stays the default until the config path has passed the validation layers).
+    Reference(Box<Prepared>),
+    /// The config-composed chain — the standard pattern over `NymAuthRulebook`.
+    Config(Box<ConfigPrepared<NymAuthRulebook>>),
 }
 
 #[wasm_bindgen]
@@ -101,14 +124,9 @@ impl ZkpPresenter {
     /// inputs that do not parse.
     #[wasm_bindgen(js_name = prepare)]
     pub fn prepare(input: JsValue) -> Result<ZkpPresenter, JsValue> {
-        let input: JsPrepareInput = from_js(input, "prepare_input")?;
+        let (input, query, client_metadata, now) = parsed(input)?;
         let system = NymAuthSystem::from_id(&SystemId::new(&input.system))
             .ok_or_else(|| host("unknown_system"))?;
-        let query: serde_json::Value =
-            serde_json::from_str(&input.query).map_err(|_| host("query_not_json"))?;
-        let client_metadata: serde_json::Value = serde_json::from_str(&input.client_metadata)
-            .map_err(|_| host("client_metadata_not_json"))?;
-        let now = now_unix().ok_or_else(|| host("clock_invalid"))?;
 
         // The query, as the catalogues read it.
         let credential_query = CredentialQuery::parse(&query).map_err(|e| host(e.code()))?;
@@ -138,15 +156,11 @@ impl ZkpPresenter {
         // credential-side trust check, as the e2e chain runs it).
         let mdoc = siros_mdoc::Mdoc::parse(&input.credential).map_err(|e| host(e.code()))?;
         let tested = TestedAttestation::of(&mdoc, now).map_err(|e| host(e.code()))?;
-        let authorities = QueryAuthorities::of(&credential_query).map_err(|e| host(e.code()))?;
-        let chain = IssuerChain::parse(mdoc.issuer_auth().x5chain())
-            .map_err(|_| host("issuer_chain_invalid"))?;
-        let store = TrustStore::parse("[]").map_err(|_| host("trust_store"))?;
-        // Unadmitted carries the per-authority refusals with no stable code;
-        // the class is what the wallet reports.
-        let issuer = AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now)
-            .map_err(|_| host("issuer_unadmitted"))?;
+        let issuer = admitted_issuer(&credential_query, &mdoc, now)?;
         let usable = UsableAttestation::new(tested, issuer, &nym).map_err(|e| host(e.code()))?;
+
+        // The session, from the engine-verified facts.
+        let session = session_of(&input)?;
 
         // The answer: the attestation in the pair's session, the seed
         // opening the ssc.
@@ -154,34 +168,76 @@ impl ZkpPresenter {
         let answer = Answer::new(pair, usable, &SecretSeed::new(Zeroizing::new(seed)))
             .map_err(|e| host(e.code()))?;
 
-        // The session, from the engine-verified facts.
-        let handover =
-            Handover::from_cbor(&input.handover).map_err(|_| host("handover_invalid"))?;
-        let form = match input.verifier_id_form.as_str() {
-            "x509_san_dns" => VerifierIdForm::X509SanDns,
-            "semantic" => VerifierIdForm::Semantic,
-            _ => return Err(host("unknown_verifier_id_form")),
-        };
-        let verifier_id = match form {
-            VerifierIdForm::X509SanDns => {
-                let client_id = siros_oid4vp::ClientId::parse(&input.verifier_id)
-                    .map_err(|_| host("verifier_id_invalid"))?;
-                VerifierId::x509_san_dns(&client_id, VerifierIdIntermediary::Absent)
-                    .map_err(|_| host("verifier_id_invalid"))?
+        let prepared = Prepared::in_session(answer, &session).map_err(|e| host(e.code()))?;
+        Ok(Self {
+            prepared: Composed::Reference(Box::new(prepared)),
+        })
+    }
+
+    /// The same chain, composed by the standard pattern from the nym_auth
+    /// rulebook's config (#198's selection seam) — for the validation hosts
+    /// that exercise the config-composed path beside the reference. The
+    /// outputs are the reference chain's; `siros-zkp-catalogues`'s
+    /// `config_equivalence` tests prove the two identical over the same
+    /// vectors, and this entry lets a build select the config path without
+    /// flipping the reference default for anyone else.
+    ///
+    /// # Errors
+    ///
+    /// Throws the same refusal shape as [`Self::prepare`].
+    #[wasm_bindgen(js_name = prepareComposed)]
+    pub fn prepare_composed(input: JsValue) -> Result<ZkpPresenter, JsValue> {
+        let (input, query, client_metadata, now) = parsed(input)?;
+        let spec =
+            SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(&SystemId::new(&input.system))
+                .ok_or_else(|| host("unknown_system"))?;
+
+        // The query, as the standard pattern reads it.
+        let credential_query = CredentialQuery::parse(&query).map_err(|e| host(e.code()))?;
+        let zkp_query = ZkpReqQuery::parse(&credential_query).map_err(|e| host(e.code()))?;
+        let config_query = match ConfigQuery::<NymAuthRulebook>::read(zkp_query) {
+            Ok(siros_zkp_catalogues::pattern::grammar::Read::Query(query)) => *query,
+            Ok(siros_zkp_catalogues::pattern::grammar::Read::OtherType) => {
+                return Err(host("not_a_nym_auth_query"));
             }
-            VerifierIdForm::Semantic => {
-                let identifier = siros_oid4vp::SemanticIdentifier::parse_stated(&input.verifier_id)
-                    .map_err(|_| host("verifier_id_invalid"))?;
-                VerifierId::semantic(&identifier)
-            }
-        };
-        let session = Session {
-            handover,
-            verifier_id,
+            Err(e) => return Err(host(e.code())),
         };
 
-        let prepared = Prepared::in_session(answer, &session).map_err(|e| host(e.code()))?;
-        Ok(Self { prepared })
+        // The pair: the first option with a usable proof backend for the
+        // system, over the request's own advertised formats.
+        let formats =
+            ZkpFormats::from_client_metadata(&client_metadata).map_err(|e| host(e.code()))?;
+        let date = now.date();
+        let (pairs, _refusals): (Vec<_>, Vec<_>) = config_query
+            .options()
+            .map(|option| option.pair(&formats, spec, date))
+            .partition(Result::is_ok);
+        let pair = pairs
+            .into_iter()
+            .find_map(Result::ok)
+            .ok_or_else(|| host("no_usable_pair"))?;
+
+        // The attestation: the mdoc the seed opens, its issuer chain
+        // admitted against the query's own trusted_authorities.
+        let mdoc = siros_mdoc::Mdoc::parse(&input.credential).map_err(|e| host(e.code()))?;
+        let tested = ConfigTested::<NymAuthRulebook>::of(&mdoc, now).map_err(|e| host(e.code()))?;
+        let issuer = admitted_issuer(&credential_query, &mdoc, now)?;
+        let usable =
+            ConfigUsable::new(tested, issuer, &config_query).map_err(|e| host(e.code()))?;
+
+        // The session, from the engine-verified facts.
+        let session = session_of(&input)?;
+
+        // The answer: the attestation in the pair's session, the seed
+        // opening the commitment.
+        let seed: [u8; 16] = input.seed.try_into().map_err(|_| host("seed_not_16"))?;
+        let answer = ConfigAnswer::new(pair, usable, &SecretSeed::new(Zeroizing::new(seed)))
+            .map_err(|e| host(e.code()))?;
+
+        let prepared = ConfigPrepared::in_session(answer, &session).map_err(|e| host(e.code()))?;
+        Ok(Self {
+            prepared: Composed::Config(Box::new(prepared)),
+        })
     }
 
     /// The bytes the device key signs — ES256 over these, host-side (the
@@ -189,7 +245,10 @@ impl ZkpPresenter {
     /// crosses the wasm boundary.
     #[wasm_bindgen(js_name = dataToSign)]
     pub fn data_to_sign(&self) -> Vec<u8> {
-        self.prepared.data_to_sign().as_bytes().to_vec()
+        match &self.prepared {
+            Composed::Reference(prepared) => prepared.data_to_sign().as_bytes().to_vec(),
+            Composed::Config(prepared) => prepared.data_to_sign().as_bytes().to_vec(),
+        }
     }
 
     /// The proof job the loaded provers take, from the device signature
@@ -203,7 +262,11 @@ impl ZkpPresenter {
     pub fn job(&self, device_signature: Vec<u8>) -> Result<JsProofJob, JsValue> {
         let signature = Es256Signature::parse(&device_signature)
             .map_err(|_| host("device_signature_invalid"))?;
-        let job = self.prepared.job(&signature).map_err(|e| host(e.code()))?;
+        let job = match &self.prepared {
+            Composed::Reference(prepared) => prepared.job(&signature),
+            Composed::Config(prepared) => prepared.job(&signature),
+        }
+        .map_err(|e| host(e.code()))?;
         Ok(JsProofJob(job))
     }
 
@@ -228,10 +291,11 @@ impl ZkpPresenter {
         use siros_codec::cbor::Value as Cbor;
         use siros_zkp_req::presentation::ProofEnvelope;
 
-        let presentation = self
-            .prepared
-            .assemble(&output.0)
-            .map_err(|e| host(e.code()))?;
+        let presentation = match &self.prepared {
+            Composed::Reference(prepared) => prepared.assemble(&output.0),
+            Composed::Config(prepared) => prepared.assemble(&output.0),
+        }
+        .map_err(|e| host(e.code()))?;
         // Decode the envelope to promote the verifier's top-level members.
         let envelope =
             ProofEnvelope::decode(&presentation.proof).map_err(|_| host("envelope_decode"))?;
@@ -271,6 +335,72 @@ impl ZkpPresenter {
 /// honest answer — a broken clock is a broken flow).
 fn now_unix() -> Option<DateTime> {
     DateTime::from_unix((js_sys::Date::now() / 1000.0) as i64)
+}
+
+/// The parsed prepare input, its query and `client_metadata` as JSON, and the host's now.
+fn parsed(
+    input: JsValue,
+) -> Result<
+    (
+        JsPrepareInput,
+        serde_json::Value,
+        serde_json::Value,
+        DateTime,
+    ),
+    JsValue,
+> {
+    let input: JsPrepareInput = from_js(input, "prepare_input")?;
+    let query: serde_json::Value =
+        serde_json::from_str(&input.query).map_err(|_| host("query_not_json"))?;
+    let client_metadata: serde_json::Value = serde_json::from_str(&input.client_metadata)
+        .map_err(|_| host("client_metadata_not_json"))?;
+    let now = now_unix().ok_or_else(|| host("clock_invalid"))?;
+    Ok((input, query, client_metadata, now))
+}
+
+/// The session, from the engine-verified facts the host passes: the `Handover` of the
+/// channel the request arrived on, and the `verifier_id` in its form.
+fn session_of(input: &JsPrepareInput) -> Result<Session, JsValue> {
+    let handover = Handover::from_cbor(&input.handover).map_err(|_| host("handover_invalid"))?;
+    let form = match input.verifier_id_form.as_str() {
+        "x509_san_dns" => VerifierIdForm::X509SanDns,
+        "semantic" => VerifierIdForm::Semantic,
+        _ => return Err(host("unknown_verifier_id_form")),
+    };
+    let verifier_id = match form {
+        VerifierIdForm::X509SanDns => {
+            let client_id = siros_oid4vp::ClientId::parse(&input.verifier_id)
+                .map_err(|_| host("verifier_id_invalid"))?;
+            VerifierId::x509_san_dns(&client_id, VerifierIdIntermediary::Absent)
+                .map_err(|_| host("verifier_id_invalid"))?
+        }
+        VerifierIdForm::Semantic => {
+            let identifier = siros_oid4vp::SemanticIdentifier::parse_stated(&input.verifier_id)
+                .map_err(|_| host("verifier_id_invalid"))?;
+            VerifierId::semantic(&identifier)
+        }
+    };
+    Ok(Session {
+        handover,
+        verifier_id,
+    })
+}
+
+/// The credential's issuer chain, admitted against the query's own `trusted_authorities`
+/// (the credential-side trust check, as the e2e chain runs it).
+fn admitted_issuer(
+    credential_query: &CredentialQuery,
+    mdoc: &siros_mdoc::Mdoc,
+    now: DateTime,
+) -> Result<AdmittedIssuer, JsValue> {
+    let authorities = QueryAuthorities::of(credential_query).map_err(|e| host(e.code()))?;
+    let chain = IssuerChain::parse(mdoc.issuer_auth().x5chain())
+        .map_err(|_| host("issuer_chain_invalid"))?;
+    let store = TrustStore::parse("[]").map_err(|_| host("trust_store"))?;
+    // Unadmitted carries the per-authority refusals with no stable code;
+    // the class is what the wallet reports.
+    AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now)
+        .map_err(|_| host("issuer_unadmitted"))
 }
 
 /// Whether a credential can present at the current time (#161): the

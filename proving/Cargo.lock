@@ -1412,11 +1412,14 @@ version = "0.0.0"
 dependencies = [
  "serde_json",
  "siros-codec",
+ "siros-dcql",
+ "siros-mdoc",
  "siros-trust",
  "siros-zkp-backend-longfellow",
  "siros-zkp-backend-vega",
  "siros-zkp-catalogues",
  "siros-zkp-req",
+ "zeroize",
 ]
 
 [[package]]

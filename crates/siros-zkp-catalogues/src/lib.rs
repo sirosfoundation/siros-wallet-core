@@ -20,7 +20,9 @@
 | [`attestation`] | The tested attestation; the usable attestation, its Document Signer admitted for the query (N3); the opened seed | System rulebooks, Section 7 |
 | [`presenter`] | The answer of an option, then the statement, the prover's job and the presentation | `zkp_req`, Sections 3, 4 |
 | [`prover`] | The statement and the prover interface | System rulebooks, Sections 3, 4, 7 |
-| [`verify`] | The Verifier's checks | `zkp_req`, Section 4.1; system rulebooks, Section 9 |"
+| [`verify`] | The Verifier's checks | `zkp_req`, Section 4.1; system rulebooks, Section 9 |
+| [`pattern`] | The standard pattern: the parameterized flow a rulebook's config drives | #198, the architecture's second layer |
+| [`rulebook`] | The nym_auth rulebook as config + derivation closures | #198, the architecture's third layer |"
 )]
 #![cfg_attr(
     feature = "request",
@@ -73,6 +75,8 @@ pub mod attestation;
 #[cfg(feature = "credential")]
 pub mod mdoc;
 #[cfg(feature = "credential")]
+pub mod pattern;
+#[cfg(feature = "credential")]
 pub mod presenter;
 #[cfg(feature = "credential")]
 pub mod prover;
@@ -80,6 +84,8 @@ pub mod prover;
 pub mod request;
 #[cfg(feature = "credential")]
 pub mod request_object;
+#[cfg(feature = "credential")]
+pub mod rulebook;
 #[cfg(feature = "credential")]
 pub mod verify;
 
