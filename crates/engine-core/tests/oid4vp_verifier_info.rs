@@ -177,6 +177,37 @@ async fn the_registration_cert_decodes_to_its_compact_jws() {
     );
 }
 
+/// RO-16's other serialization: erds-wb carries the serialized
+/// certificate verbatim in `data` (the compact JWS itself — `.` is not
+/// in the base64url alphabet), not its base64url encoding. Both forms
+/// are the same certificate; the parser reads either (the live finding
+/// 2026-12-05: the QTSP's onboarding present refused to start on the
+/// v0.1.6 parse, `registration_cert data does not base64url-decode`).
+#[tokio::test]
+async fn the_registration_cert_parses_verbatim() {
+    let http = FakeHttp { body: Vec::new() };
+    let jws = wrprc_jws();
+    // The erds-wb form: `data` IS the compact JWS.
+    let params = request_params(json!([
+        {"format": "registration_cert", "data": jws},
+    ]));
+    let request = parse_request(&http, &params)
+        .await
+        .expect("the request parses the verbatim certificate");
+    assert_eq!(request.registration_cert_jws(), Some(jws.as_str()));
+    // Both serializations of the same certificate parse to it.
+    assert_eq!(
+        parse_request(
+            &http,
+            &request_params(json!([registration_cert_element(&jws),]))
+        )
+        .await
+        .expect("the wrapped form parses")
+        .registration_cert_jws(),
+        Some(jws.as_str())
+    );
+}
+
 /// A malformed `registration_cert` element refuses the request: the
 /// certificate is what the trust evaluation checks the verifier
 /// against, so an unreadable one is never reinterpreted as an absence
