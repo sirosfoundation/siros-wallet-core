@@ -23,8 +23,8 @@ use siros_zkp_req::{
 use crate::age::{Bounds, Unencodable};
 use crate::attestation::DocumentSigner;
 use crate::outcome::InvalidRequest;
-use crate::prover::{NymAuthProofVerifier, Statement};
-use crate::system::{NymAuthSystem, Unsupported};
+use crate::prover::{ProofVerifier, Statement};
+use crate::system::Unsupported;
 use crate::verifier_id::PseudonymValue;
 use crate::verify::{
     IssuerKeySetError, OwnQueryFault, ProofEncodingFault, ProofTimeError, Rejection, ResultsFault,
@@ -114,17 +114,18 @@ pub fn check_presentation<R: Rulebook + ?Sized>(
     })
 }
 
-/// Verifies a presentation for one query. The statement the rebuild constructs carries the
-/// prover interface's system tag — the statement-ownership question the review leaves to
-/// BBS-CD — so the phase takes the rulebook whose tag it is.
+/// Verifies a presentation for one query, for any rulebook: the statement the rebuild
+/// constructs carries the rulebook's own system tag, and the verifier the phase hands the
+/// proof to is the one for that tag — the generic interface's instantiation
+/// (`ProofVerifier<R::System>`; nym_auth's is `ProofVerifier<NymAuthSystem>`).
 ///
 /// # Errors
 ///
 /// [`Rejection`]: the first check that fails.
-pub fn verify<R: Rulebook<System = NymAuthSystem> + ?Sized>(
+pub fn verify<R: Rulebook + ?Sized>(
     input: &VerifyInput<'_>,
-    verifier: &dyn NymAuthProofVerifier,
-) -> Result<Verified, Rejection> {
+    verifier: &dyn ProofVerifier<R::System>,
+) -> Result<Verified<R::System>, Rejection> {
     let checked = check_presentation::<R>(input.query, input.client_metadata, input.presentation)?;
     if !input.tolerance.admits(input.now, checked.proof_time) {
         return Err(Rejection::ProofTime(ProofTimeError::Tolerance));

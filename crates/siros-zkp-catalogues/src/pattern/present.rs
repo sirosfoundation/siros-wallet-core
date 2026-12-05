@@ -7,7 +7,7 @@
 //! derivations ([`Rulebook::verifier_input`], [`Rulebook::pseudonym_value`]); the
 //! [`Rulebook::job`] closure assembles the prover interface's job from the rulebook's
 //! witness instances. The prover itself stays outside (a host implements
-//! [`NymAuthProver`]).
+//! [`Prover`](crate::prover::Prover) for the rulebook).
 
 use std::fmt;
 
@@ -22,8 +22,8 @@ use siros_zkp_req::{
 use crate::age::Unencodable;
 use crate::outcome::{CredentialCode, ZkpError};
 use crate::presenter::{ProveError, Session};
-use crate::prover::{NymAuthProver, ProofJob, ProofOutput, ProverFailure, Statement};
-use crate::system::{NymAuthSystem, Unsupported};
+use crate::prover::{ProofJob, ProofOutput, Prover, ProverFailure, Statement};
+use crate::system::Unsupported;
 use crate::verifier_id::PseudonymValue;
 
 use super::answer::Answer;
@@ -35,7 +35,7 @@ use super::Rulebook;
 /// A presentation ready for the device signature, then for the prover: the statement the
 /// derivation closures give, the data the device key signs, and the results.
 pub struct Prepared<R: Rulebook + ?Sized> {
-    statement: Statement,
+    statement: Statement<R::System>,
     attestation: Usable<R>,
     seed: Opened,
     data_to_sign: siros_mdoc::SigStructure,
@@ -63,10 +63,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
     /// # Errors
     ///
     /// [`ProveError::NotUsable`] for an `age_check` bound the system does not encode.
-    pub fn in_session(answer: Answer<'_, R>, session: &Session) -> Result<Self, ProveError>
-    where
-        R: Rulebook<System = NymAuthSystem>,
-    {
+    pub fn in_session(answer: Answer<'_, R>, session: &Session) -> Result<Self, ProveError> {
         let (pair, attestation, seed) = answer.into_parts();
         let pseudonym_item = pair.pseudonym();
         let session_transcript = SessionTranscript::new(session.handover.session_transcript());
@@ -117,7 +114,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
 
     /// The statement the proof establishes.
     #[must_use]
-    pub fn statement(&self) -> &Statement {
+    pub fn statement(&self) -> &Statement<R::System> {
         &self.statement
     }
 
@@ -128,13 +125,13 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
     }
 
     /// The prover's job, once the device signature verifies under the MSO's device key. The
-    /// rulebook's [`Rulebook::job`] closure assembles its witness instances — the usable
+    /// rulebook's [`Rulebook::job`] closure assembles its witness instances — its typed
     /// attestation and the opened seed — into the job the prover interface carries.
     ///
     /// # Errors
     ///
     /// `device_binding` for a signature that does not verify.
-    pub fn job(&self, device_signature: &Es256Signature) -> Result<ProofJob, ProveError> {
+    pub fn job(&self, device_signature: &Es256Signature) -> Result<ProofJob<R>, ProveError> {
         let device_key = self.attestation.tested().parts().device_key;
         if !es256_verifies(&device_key, self.data_to_sign.as_bytes(), device_signature) {
             return Err(ProveError::Rejected(vec![ZkpError::Credential(
@@ -143,9 +140,6 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
         }
         Ok(R::job(
             self.attestation.tested().attestation(),
-            self.attestation.tested().signer(),
-            self.attestation.tested().proof_time(),
-            self.attestation.issuer(),
             self.seed.secret_seed(),
             self.statement.clone(),
             *device_signature,
@@ -185,7 +179,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
             zk_proof: output.zk_proof.clone(),
         };
         Ok(ZkpPresentation {
-            system_id: self.statement.system.id(),
+            system_id: self.spec.id.clone(),
             proof_backend: self.statement.proof_backend.clone(),
             req_set: self.req_set,
             proof: envelope.encode(),
@@ -201,7 +195,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
     pub fn prove(
         &self,
         device_signature: &Es256Signature,
-        prover: &dyn NymAuthProver,
+        prover: &dyn Prover<R>,
     ) -> Result<ZkpPresentation, ProveError> {
         let job = self.job(device_signature)?;
         let output = prover.prove(&job).map_err(|failure| match failure {

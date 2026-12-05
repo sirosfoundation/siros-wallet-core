@@ -19,10 +19,11 @@ use crate::attestation::{OpenedSeed, UsableAttestation};
 use crate::catalogue::{nym_auth_doc_type, Item, NymAuthQuery};
 use crate::outcome::{CredentialCode, ZkpError};
 use crate::prover::{
-    NymAuthProver, ProofJob, ProofOutput, ProverFailure, Statement, ISSUER_KEY_SET, PROOF_TIME,
+    ProofJob, ProofOutput, Prover, ProverFailure, Statement, ISSUER_KEY_SET, PROOF_TIME,
 };
 use crate::request::NymAuthRequest;
-use crate::system::{pair_code, Unsupported};
+use crate::rulebook::NymAuthRulebook;
+use crate::system::{pair_code, NymAuthSystem, Unsupported};
 use crate::verifier_id::{pseudonym_sha256, verifier_input, ProverInput, PseudonymValue};
 
 /// Why no presentation was made.
@@ -80,7 +81,7 @@ impl From<Unanswerable> for ProveError {
 
 /// A presentation ready for the device signature, then for the prover.
 pub struct Prepared {
-    statement: Statement,
+    statement: Statement<NymAuthSystem>,
     attestation: UsableAttestation,
     seed: OpenedSeed,
     data_to_sign: SigStructure,
@@ -192,7 +193,7 @@ impl Prepared {
 
     /// The statement the proof establishes.
     #[must_use]
-    pub fn statement(&self) -> &Statement {
+    pub fn statement(&self) -> &Statement<NymAuthSystem> {
         &self.statement
     }
 
@@ -201,7 +202,10 @@ impl Prepared {
     /// # Errors
     ///
     /// `device_binding` for a signature that does not verify.
-    pub fn job(&self, device_signature: &Es256Signature) -> Result<ProofJob, ProveError> {
+    pub fn job(
+        &self,
+        device_signature: &Es256Signature,
+    ) -> Result<ProofJob<NymAuthRulebook>, ProveError> {
         let device_key = self.attestation.credential().mdoc().device_key();
         if !es256_verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
             return Err(ProveError::Rejected(vec![ZkpError::Credential(
@@ -210,7 +214,7 @@ impl Prepared {
         }
         Ok(ProofJob::new(
             self.statement.clone(),
-            self.attestation.clone(),
+            self.attestation.credential().mdoc().clone(),
             self.seed.clone(),
             *device_signature,
         ))
@@ -267,7 +271,7 @@ impl Prepared {
     pub fn prove(
         &self,
         device_signature: &Es256Signature,
-        prover: &dyn NymAuthProver,
+        prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<ZkpPresentation, ProveError> {
         let job = self.job(device_signature)?;
         let output = prover.prove(&job).map_err(|failure| match failure {

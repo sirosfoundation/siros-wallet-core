@@ -31,7 +31,7 @@ After the five gaps close (the dispatch seam, the witness split, the system-agno
 | The catalogue entry | The doctype, the form (mdoc), the systems that prove it, the artifact pins | `catalogue/mod.rs`: `MDOC_DOCTYPE = "eu.europa.ec.eudi.nym_auth.1"` |
 | The witness types | How the mdoc's claims map to the circuit's witnesses — the rulebook owns the types, not the prover | `attestation.rs`: the seed, the salt, the issuer key, the proof time |
 | The seed delivery | How the issuer delivers the seed/salt to the wallet — the `[doctype, claim]` path | `plan/seed.rs`: the `[MDOC_DOCTYPE, "ssc"]` auxiliary data path |
-| The prover implementation | The witness-to-proof mapping (if using an existing system: just the mapping; if a new system: the backend too) | `prover.rs`: the `NymAuthProver` |
+| The prover implementation | The witness-to-proof mapping (if using an existing system: just the mapping; if a new system: the backend too) | `prover.rs`: the generic `Prover<R>` at the rulebook's instantiation |
 | The verify check | The response-side verification of the proof | `verify.rs` |
 
 **Size estimate**: ~500–1,500 lines per rulebook module, depending on the claim count and the option complexity. nym_auth itself is the calibration: the full module is ~4,650 lines, but much of that is the systems' Rust backends and the testing fixtures — the rulebook proper (the grammar, the catalogue entry, the witness, the seed) is ~1,200.

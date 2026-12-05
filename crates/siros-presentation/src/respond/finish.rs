@@ -7,7 +7,8 @@ use siros_codec::signature::Es256Signature;
 use siros_dcql::QueryId;
 use siros_oid4vp::{Presentation, Submission};
 use siros_wallet_state::{CredentialId, PresentationId, PresentationRecord, TransactionId};
-use siros_zkp_catalogues::prover::NymAuthProver;
+use siros_zkp_catalogues::prover::Prover;
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 
 use super::prepare::{audience, PendingMember, Prepared};
 use super::sign::{verified, Sign, SignId, VerifiedSignature};
@@ -59,7 +60,7 @@ impl Prepared<'_, '_> {
     pub fn finish(
         self,
         signatures: Vec<(SignId, Es256Signature)>,
-        prover: &dyn NymAuthProver,
+        prover: &dyn Prover<NymAuthRulebook>,
         rng: &mut impl CryptoRngCore,
     ) -> Result<Response, PresentationError> {
         let signatures = verified(&self.signs, signatures)?;
@@ -90,7 +91,7 @@ impl Prepared<'_, '_> {
 fn presentations(
     member: PendingMember<'_>,
     signatures: &[VerifiedSignature],
-    prover: &dyn NymAuthProver,
+    prover: &dyn Prover<NymAuthRulebook>,
 ) -> Result<(QueryId, Vec<Presentation>), PresentationError> {
     let presentations = member
         .credentials
