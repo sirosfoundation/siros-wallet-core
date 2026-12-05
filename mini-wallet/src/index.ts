@@ -29,7 +29,7 @@ export {
   unwrapAuthorizationRequest,
 } from "./offer.js";
 export type { NormalizedOffer, OfferSource } from "./offer.js";
-export { ZkpPresenterPort, fromEngineJson, asRecord, openId4VpHandover, secretSeedOf, sscOf, extractClaims } from "./presenter.js";
+export { ZkpPresenterPort, fromEngineJson, asRecord, openId4VpHandover, secretSeedOf, sscOf, seedCommitsToRecordSsc, extractClaims } from "./presenter.js";
 export type { PresenterOptions, PresenterRefusal, PresenterRefusalCause, VpAskParams, MatchAskParams } from "./presenter.js";
 export type {
   MiniWalletEvent,
