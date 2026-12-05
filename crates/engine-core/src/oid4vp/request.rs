@@ -948,23 +948,33 @@ fn parse_verifier_info(
 }
 
 /// The registration certificate of a `registration_cert` element (ETSI
-/// TS 119 472-2 RO-16): `data` is the base64url encoding of the
-/// serialized certificate — a compact JWS (RFC 7515 §7.1: three
-/// non-empty, unpadded base64url segments). A `data` that is not the
-/// encoding of a readable compact JWS is malformed and refuses the
-/// request (issue #193); the certificate's own verification — the
-/// `typ` `rc-wrp+jwt`, the registrar's chain, the validity period, the
-/// binding to the access certificate — is the PDP's (go-trust's
-/// rpcert), never the parser's.
+/// TS 119 472-2 RO-16): `data` carries the serialized certificate — a
+/// compact JWS (RFC 7515 §7.1: three non-empty, unpadded base64url
+/// segments) — in **either serialization**: the compact JWS itself,
+/// verbatim (erds-wb's form: `.` is not in the base64url alphabet, so a
+/// `data` that splits into three decodable segments is the JWS), or its
+/// base64url encoding (the wrapped form). A `data` that is neither is
+/// malformed and refuses the request (issue #193); the certificate's
+/// own verification — the `typ` `rc-wrp+jwt`, the registrar's chain,
+/// the validity period, the binding to the access certificate — is the
+/// PDP's (go-trust's rpcert), never the parser's.
 fn registration_cert_jws(data: &serde_json::Value) -> Result<String, RequestError> {
     let refused = |reason: &str| RequestError::VerifierInfo(reason.to_owned());
     let encoded = data.as_str().ok_or_else(|| {
-        refused("registration_cert data must be the base64url encoding of the certificate (RO-16)")
+        refused("registration_cert data must carry the serialized certificate (RO-16)")
     })?;
-    let decoded = decode_base64url(encoded)
-        .ok_or_else(|| refused("registration_cert data does not base64url-decode (RO-16)"))?;
-    let jws = String::from_utf8(decoded)
-        .map_err(|_| refused("registration_cert data is not the encoding of a compact JWS"))?;
+    // RO-16's two serializations of the same certificate: a `data`
+    // carrying the JWS's `.` separators is the compact form itself
+    // (base64url excludes `.`); a `data` without them is the base64url
+    // encoding. Read either; verify neither.
+    let jws = if encoded.contains('.') {
+        encoded.to_owned()
+    } else {
+        let decoded = decode_base64url(encoded)
+            .ok_or_else(|| refused("registration_cert data does not base64url-decode (RO-16)"))?;
+        String::from_utf8(decoded)
+            .map_err(|_| refused("registration_cert data is not the encoding of a compact JWS"))?
+    };
     let segments: Vec<&str> = jws.split('.').collect();
     if segments.len() != 3 || segments.iter().any(|segment| segment.is_empty()) {
         return Err(refused(
