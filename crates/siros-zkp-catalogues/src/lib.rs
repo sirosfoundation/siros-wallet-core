@@ -81,7 +81,7 @@ pub mod pattern;
 pub mod presenter;
 #[cfg(feature = "credential")]
 pub mod prover;
-#[cfg(feature = "credential")]
+#[cfg(feature = "request")]
 pub mod registry;
 #[cfg(feature = "request")]
 pub mod request;
