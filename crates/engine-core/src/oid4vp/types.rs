@@ -60,6 +60,37 @@ impl ResponseMode {
     }
 }
 
+/// One parsed `verifier_info` attestation (OpenID4VP 1.0 §5.1): the
+/// verifier's own statement about itself, by its `format`.
+///
+/// The parse keeps the element the trust evaluation reads — the
+/// `registration_cert` (ETSI TS 119 472-2 RO-13..16) — in a form that
+/// can only hold a readable certificate; every other format is carried
+/// verbatim, interpreted by no one here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VerifierInfoAttestation {
+    /// The `registration_cert` element (ETSI TS 119 472-2 RO-13..16):
+    /// the RP registration certificate (the WRPRC, ETSI TS 119 475),
+    /// whose `data` member is the base64url encoding of the serialized
+    /// certificate (RO-16) — a compact JWS of `typ` `rc-wrp+jwt` —
+    /// decoded here. The trust evaluation forwards it as
+    /// `context.wrprc`; the PDP verifies it against the registrar's
+    /// anchors and binds it to the access certificate that signed the
+    /// request. Constructible only when `data` decodes to a compact
+    /// JWS: a malformed element refuses the request.
+    RegistrationCert {
+        /// The registration certificate's compact JWS.
+        jws: String,
+    },
+    /// Any other `format`, with its `data` verbatim.
+    Other {
+        /// The attestation's `format` (§5.1).
+        format: String,
+        /// The attestation's `data`: an object or a string (§5.1).
+        data: serde_json::Value,
+    },
+}
+
 /// The parsed authorization request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthorizationRequest {
@@ -132,6 +163,31 @@ pub struct AuthorizationRequest {
     /// subject and key it asserts.
     #[serde(default)]
     pub attestation_jwt: Option<String>,
+    /// The parsed `verifier_info` attestations (OpenID4VP 1.0 §5.1),
+    /// when the request object's payload carried the member — or, for
+    /// the multisigned Digital Credentials API form, the qualifying
+    /// signature's protected header did (A.3.2.2). `None` when the
+    /// request carries no `verifier_info`; a present member is a
+    /// non-empty array (issue #193).
+    #[serde(default)]
+    pub verifier_info: Option<Vec<VerifierInfoAttestation>>,
+}
+
+impl AuthorizationRequest {
+    /// The registration certificate's compact JWS (ETSI TS 119 472-2
+    /// RO-13..16, issue #193), when the request's `verifier_info`
+    /// carries a `registration_cert` element: the WRPRC (ETSI TS
+    /// 119 475) the trust evaluation forwards as `context.wrprc`.
+    #[must_use]
+    pub fn registration_cert_jws(&self) -> Option<&str> {
+        self.verifier_info
+            .as_ref()?
+            .iter()
+            .find_map(|attestation| match attestation {
+                VerifierInfoAttestation::RegistrationCert { jws } => Some(jws.as_str()),
+                VerifierInfoAttestation::Other { .. } => None,
+            })
+    }
 }
 
 /// Why an authorization request was refused.
@@ -246,6 +302,15 @@ pub enum RequestError {
     /// the request's expected_origins named (OpenID4VP 1.0 §8.4).
     #[error("oid4vp: the origin is not in expected_origins")]
     OriginMismatch,
+    /// The `verifier_info` parameter breaks a rule of OpenID4VP 1.0
+    /// §5.1 or ETSI TS 119 472-2 RO-13..16 (issue #193): not a
+    /// non-empty array of objects with a string `format` and a `data`
+    /// object or string, `credential_ids` that name no Credential Query
+    /// of the request's DCQL query, or a `registration_cert` element
+    /// whose `data` is not the base64url encoding of a readable
+    /// registration certificate.
+    #[error("oid4vp: verifier_info: {0}")]
+    VerifierInfo(String),
 }
 
 // ─── Transaction Data (OpenID4VP §5.1) ────────────────────────────────────
