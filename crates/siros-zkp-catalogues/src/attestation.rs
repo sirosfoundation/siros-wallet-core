@@ -194,21 +194,6 @@ pub struct TestedAttestation {
 }
 
 impl TestedAttestation {
-    /// The additive instance seam of the standard pattern (#198): the rulebook config's job
-    /// closure assembles the tested attestation from the pattern's tested parts. Pure field
-    /// assembly — the pattern's flow ran the credential tests.
-    #[cfg(feature = "request")]
-    pub(crate) fn from_parts(
-        mdoc: NymAuthMdoc,
-        signer: DocumentSigner,
-        proof_time: DateTime,
-    ) -> Self {
-        Self {
-            credential: Credential { mdoc, signer },
-            proof_time,
-        }
-    }
-
     /// Tests `mdoc` at `proof_time`.
     ///
     /// # Errors
@@ -291,14 +276,6 @@ pub struct UsableAttestation {
 }
 
 impl UsableAttestation {
-    /// The additive instance seam of the standard pattern (#198): the rulebook config's job
-    /// closure assembles the usable attestation. Pure field assembly — the pattern's flow
-    /// checked the admission against the query's authorities.
-    #[cfg(feature = "request")]
-    pub(crate) fn from_parts(tested: TestedAttestation, issuer: AdmittedIssuer) -> Self {
-        Self { tested, issuer }
-    }
-
     /// `tested`, usable for `query` because `issuer` admits its Document Signer.
     ///
     /// # Errors

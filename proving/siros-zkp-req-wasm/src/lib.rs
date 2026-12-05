@@ -2,7 +2,8 @@
 //! with `wasm-pack build --target web` and run in a Web Worker. It proves on one thread.
 //!
 //! `ZkpProvers` loads the circuit artifacts the host fetched and names the loaded systems; Rust
-//! code proves through it as a `NymAuthProver`. `vpTokenJson` writes the `vp_token`. A refusal
+//! code proves through it as a `Prover<NymAuthRulebook>` — the generic prover interface (G4)
+//! instantiated at the default nym_auth rulebook. `vpTokenJson` writes the `vp_token`. A refusal
 //! throws an object `{error_code, kind, code}`: `error_code` is what the wallet sends the
 //! verifier (`zkp_req`, Section 5).
 
@@ -29,7 +30,8 @@ use serde_bytes::ByteBuf;
 use siros_dcql::QueryId;
 use siros_zkp_backend_longfellow::{self as longfellow, LongfellowProver};
 use siros_zkp_backend_vega::{self as vega, VegaNymAuth};
-use siros_zkp_catalogues::prover::{NymAuthProver, ProofJob, ProofOutput, ProverFailure};
+use siros_zkp_catalogues::prover::{ProofJob, ProofOutput, Prover, ProverFailure};
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_req::{ErrorCode, ZkpPresentation};
 
@@ -40,7 +42,7 @@ pub use presenter::ZkpPresenter;
 /// The proof job [`ZkpPresenter::job`] returns: opaque to JavaScript, the
 /// value [`ZkpProvers::prove`] takes.
 #[wasm_bindgen::prelude::wasm_bindgen]
-pub struct JsProofJob(pub(crate) ProofJob);
+pub struct JsProofJob(pub(crate) ProofJob<NymAuthRulebook>);
 
 /// The proof output [`ZkpProvers::prove_job`] returns: the pseudonym and
 /// the ZK proof, the value [`ZkpPresenter::assemble`] consumes. Opaque to
@@ -163,7 +165,7 @@ impl ZkpProvers {
     /// the loaded artifacts cannot prove.
     #[wasm_bindgen(js_name = prove)]
     pub fn prove_job(&self, job: &JsProofJob) -> Result<JsProofOutput, JsValue> {
-        let output = NymAuthProver::prove(self, &job.0).map_err(thrown_prover)?;
+        let output = Prover::prove(self, &job.0).map_err(thrown_prover)?;
         Ok(JsProofOutput(output))
     }
 }
@@ -180,8 +182,8 @@ fn thrown_prover(e: ProverFailure) -> JsValue {
         .unwrap_or_else(|e| JsValue::from_str(&e.to_string()))
 }
 
-impl NymAuthProver for ZkpProvers {
-    fn prove(&self, job: &ProofJob) -> Result<ProofOutput, ProverFailure> {
+impl Prover<NymAuthRulebook> for ZkpProvers {
+    fn prove(&self, job: &ProofJob<NymAuthRulebook>) -> Result<ProofOutput, ProverFailure> {
         match job.statement().system {
             NymAuthSystem::LongfellowV1 => self.longfellow.as_ref().map(|p| p.prove(job)),
             NymAuthSystem::VegaV1 => self.vega.as_ref().map(|p| p.prove(job)),

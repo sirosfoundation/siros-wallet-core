@@ -32,8 +32,10 @@
 #![cfg_attr(
     feature = "credential",
     doc = "\
-The provers stay outside. A host implements [`prover::NymAuthProver`] and
-[`prover::NymAuthProofVerifier`] with a system's prover and verifier."
+The provers stay outside. A host implements [`prover::Prover`] and
+[`prover::ProofVerifier`] with a system's prover and verifier — the traits are generic over
+the rulebook (G4, #198); nym_auth's instantiation is `Prover<rulebook::NymAuthRulebook>` and
+`ProofVerifier<system::NymAuthSystem>`."
 )]
 //!
 //! Without the default feature `credential`, the crate holds the catalogue, the systems, the usable

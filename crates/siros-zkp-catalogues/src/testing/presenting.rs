@@ -36,8 +36,9 @@ use crate::attestation::{OtherIssuer, SecretSeed, TestedAttestation, Unusable, U
 use crate::catalogue::NymAuthQuery;
 use crate::policy::RequestRefusal;
 use crate::presenter::{Answer, Prepared, ProveError, Unanswerable};
-use crate::prover::NymAuthProver;
+use crate::prover::Prover;
 use crate::request::NymAuthRequest;
+use crate::rulebook::NymAuthRulebook;
 use crate::system::{NymAuthSystem, Unsupported};
 use crate::verifier_id::VerifierIdForm;
 
@@ -238,7 +239,7 @@ pub fn prepared(
 pub fn present(
     prepared: &Prepared,
     device: u8,
-    prover: &dyn NymAuthProver,
+    prover: &dyn Prover<NymAuthRulebook>,
 ) -> Result<ZkpPresentation, ProveError> {
     prepared.prove(
         &device_signature(device, prepared.data_to_sign().as_bytes()),

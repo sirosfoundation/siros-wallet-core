@@ -34,17 +34,11 @@ pub mod witness;
 
 use serde_json::Value;
 #[cfg(feature = "request")]
-use siros_codec::date::DateTime;
-#[cfg(feature = "request")]
 use siros_codec::signature::Es256Signature;
 use siros_mdoc::{CoseAlgorithm, DigestAlgorithm};
-#[cfg(feature = "request")]
-use siros_trust::AdmittedIssuer;
 use siros_zkp_req::{CredentialType, FnId, InputName};
 use std::fmt::Debug;
 
-#[cfg(feature = "request")]
-use crate::attestation::DocumentSigner;
 use crate::catalogue::{Config, Prf};
 use crate::outcome::InvalidRequest;
 #[cfg(feature = "request")]
@@ -200,17 +194,20 @@ pub trait Rulebook {
 
     // ===== The prover's instances =====
 
+    /// The credential's `IssuerSigned`, as issued: the attestation's public form — the
+    /// witness half of the prover's job, which the prover interface reads through
+    /// [`ProofJob::issuer_signed`](crate::prover::ProofJob::issuer_signed). The class is
+    /// mdoc-coupled (the review's §9, G3), so every rulebook's attestation has one.
+    fn issuer_signed(attestation: &Self::Attestation) -> &[u8];
+
     /// The prover's job of the flow's parts: the rulebook assembles its witness instances
-    /// — the usable attestation and the opened seed — into the job the prover interface
+    /// — its typed attestation and the opened seed — into the job the prover interface
     /// carries. The pattern ran every check; this closure only assembles.
     #[cfg(feature = "request")]
     fn job(
         attestation: &Self::Attestation,
-        signer: &DocumentSigner,
-        proof_time: DateTime,
-        issuer: &AdmittedIssuer,
         seed: &[u8; 16],
-        statement: Statement,
+        statement: Statement<Self::System>,
         device_signature: Es256Signature,
-    ) -> ProofJob;
+    ) -> ProofJob<Self>;
 }
