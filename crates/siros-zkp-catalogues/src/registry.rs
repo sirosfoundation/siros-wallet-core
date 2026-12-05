@@ -64,7 +64,7 @@ use crate::pattern::present::Prepared as ConfigPrepared;
 use crate::pattern::systems::SystemSpec;
 use crate::pattern::witness::{Tested as ConfigTested, Usable as ConfigUsable};
 use crate::presenter::{self, Answer as NativeAnswer, ProveError, Session};
-use crate::prover::{NymAuthProver, ProofJob, ProofOutput};
+use crate::prover::{ProofJob, ProofOutput, Prover, Statement};
 use crate::rulebook::NymAuthRulebook;
 use crate::system::{pair_code, NymAuthSystem, Unsupported};
 use crate::verifier_id::PseudonymValue;
@@ -270,7 +270,7 @@ impl Prepared {
 
     /// The statement the proof establishes.
     #[must_use]
-    pub fn statement(&self) -> &crate::prover::Statement {
+    pub fn statement(&self) -> &Statement<NymAuthSystem> {
         match self {
             Self::Config(prepared) => prepared.statement(),
             Self::Native(prepared) => prepared.statement(),
@@ -294,7 +294,7 @@ impl Prepared {
     pub fn job(
         &self,
         device_signature: &siros_codec::signature::Es256Signature,
-    ) -> Result<ProofJob, ProveError> {
+    ) -> Result<ProofJob<NymAuthRulebook>, ProveError> {
         match self {
             Self::Config(prepared) => prepared.job(device_signature),
             Self::Native(prepared) => prepared.job(device_signature),
@@ -325,7 +325,7 @@ impl Prepared {
     pub fn prove(
         &self,
         device_signature: &siros_codec::signature::Es256Signature,
-        prover: &dyn NymAuthProver,
+        prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<siros_zkp_req::ZkpPresentation, ProveError> {
         match self {
             Self::Config(prepared) => prepared.prove(device_signature, prover),

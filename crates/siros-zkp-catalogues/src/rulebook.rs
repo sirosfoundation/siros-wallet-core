@@ -15,18 +15,14 @@
 use serde_json::Value;
 use siros_codec::date::Date;
 #[cfg(feature = "request")]
-use siros_codec::date::DateTime;
-#[cfg(feature = "request")]
 use siros_codec::signature::Es256Signature;
 use siros_mdoc::{CoseAlgorithm, DigestAlgorithm};
-#[cfg(feature = "request")]
-use siros_trust::AdmittedIssuer;
 use siros_zkp_req::{CredentialType, FnId, InputName, ProofBackend, SystemId};
 #[cfg(feature = "request")]
 use zeroize::Zeroizing;
 
 #[cfg(feature = "request")]
-use crate::attestation::{DocumentSigner, OpenedSeed, TestedAttestation, UsableAttestation};
+use crate::attestation::OpenedSeed;
 use crate::catalogue::{
     CatalogueRule, Config, ContextFault, Form, ParamFault, Prf, VerifierContext, BBS_SCHEMA_ID,
     MDOC_DOCTYPE,
@@ -312,19 +308,24 @@ impl Rulebook for NymAuthRulebook {
         PROOF_TIME
     }
 
+    /// The credential's `IssuerSigned`, as issued: the typed attestation's public form —
+    /// the witness half of the prover's job.
+    fn issuer_signed(attestation: &NymAuthMdoc) -> &[u8] {
+        attestation.issuer_signed()
+    }
+
     #[cfg(feature = "request")]
     fn job(
         attestation: &NymAuthMdoc,
-        signer: &DocumentSigner,
-        proof_time: DateTime,
-        issuer: &AdmittedIssuer,
         seed: &[u8; 16],
-        statement: Statement,
+        statement: Statement<NymAuthSystem>,
         device_signature: Es256Signature,
-    ) -> ProofJob {
-        let tested = TestedAttestation::from_parts(attestation.clone(), signer.clone(), proof_time);
-        let usable = UsableAttestation::from_parts(tested, issuer.clone());
-        let opened = OpenedSeed::opened(Zeroizing::new(*seed));
-        ProofJob::new(statement, usable, opened, device_signature)
+    ) -> ProofJob<NymAuthRulebook> {
+        ProofJob::new(
+            statement,
+            attestation.clone(),
+            OpenedSeed::opened(Zeroizing::new(*seed)),
+            device_signature,
+        )
     }
 }

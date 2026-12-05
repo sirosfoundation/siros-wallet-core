@@ -53,7 +53,7 @@ fn verify_with(
     nonce: &str,
     bytes: &[u8],
     trust_anchors: &[Certificate],
-) -> Result<siros_zkp_catalogues::verify::Verified, Rejection> {
+) -> Result<siros_zkp_catalogues::verify::Verified<NymAuthSystem>, Rejection> {
     verify(
         &VerifyInput {
             query,

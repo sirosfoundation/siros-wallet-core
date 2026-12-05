@@ -5,8 +5,9 @@ use siros_codec::base64url;
 use siros_mdoc::Disclosure;
 use siros_oid4vp::Presentation;
 use siros_sdjwt::KeyBinding;
-use siros_zkp_catalogues::prover::NymAuthProver;
+use siros_zkp_catalogues::prover::Prover;
 use siros_zkp_catalogues::registry::Prepared as RegistryPrepared;
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 
 use super::sign::{SignId, SigningInput, VerifiedSignature};
 use crate::error::PresentationError;
@@ -21,7 +22,7 @@ pub(crate) trait Unsigned {
     fn present(
         self: Box<Self>,
         signature: &VerifiedSignature,
-        prover: &dyn NymAuthProver,
+        prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<Presentation, PresentationError>;
 }
 
@@ -48,7 +49,7 @@ impl<'p> Form<'p> {
     pub(crate) fn present(
         self,
         signatures: &[VerifiedSignature],
-        prover: &dyn NymAuthProver,
+        prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<Presentation, PresentationError> {
         match self {
             Self::Ready(presentation) => Ok(presentation),
@@ -71,7 +72,7 @@ impl Unsigned for KeyBinding {
     fn present(
         self: Box<Self>,
         signature: &VerifiedSignature,
-        _prover: &dyn NymAuthProver,
+        _prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<Presentation, PresentationError> {
         Ok(Presentation::text(self.assemble(signature.signature())))
     }
@@ -92,7 +93,7 @@ impl Unsigned for DeviceResponse<'_> {
     fn present(
         self: Box<Self>,
         signature: &VerifiedSignature,
-        _prover: &dyn NymAuthProver,
+        _prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<Presentation, PresentationError> {
         let response = self.disclosure.device_response(signature.signature());
         Ok(Presentation::text(base64url::encode(&response).into()))
@@ -109,7 +110,7 @@ impl Unsigned for RegistryPrepared {
     fn present(
         self: Box<Self>,
         signature: &VerifiedSignature,
-        prover: &dyn NymAuthProver,
+        prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<Presentation, PresentationError> {
         let proof = self.prove(signature.signature(), prover)?;
         Ok(Presentation::cbor_map(proof.encode())?)
