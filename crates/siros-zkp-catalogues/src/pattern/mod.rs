@@ -1,0 +1,216 @@
+//! The standard pattern: the parameterized flow of an mdoc + circuit rulebook, driven by its
+//! config and its derivation closures — the second layer of the three the architecture
+//! fixes (the operator's directive on #198, 2026-12-05).
+//!
+//! 1. **The primitives** — the crate's own modules: the mdoc form reading, the seed
+//!    extraction, the witness construction, the proof execution, the verification. Public,
+//!    composable.
+//! 2. **The standard pattern** — this module: the flow
+//!    claims → seed → derivation → witness → proof → verify, parameterized so a
+//!    [`Rulebook`]'s config and closures drive every phase.
+//! 3. **The rulebook** — the config: [`crate::rulebook::NymAuthRulebook`], nym_auth
+//!    expressed declaratively. A rulebook that fits the pattern lands as config; one that
+//!    does not implements its pieces by hand over the same primitives (the escape hatch).
+//!
+//! The hand-written modules stay the reference — the known-working implementation, selected
+//! everywhere — until the config-composed flow has passed the three validation layers (CI,
+//! the build, the live realeyes test; #198). `tests/config_equivalence.rs` is the CI
+//! layer: both paths over the same vectors and fixtures, the outputs asserted identical.
+
+pub mod grammar;
+pub mod pair;
+pub mod systems;
+
+#[cfg(feature = "request")]
+pub mod answer;
+#[cfg(feature = "credential")]
+pub mod mdoc_form;
+#[cfg(feature = "request")]
+pub mod present;
+#[cfg(feature = "credential")]
+pub mod verify;
+#[cfg(feature = "credential")]
+pub mod witness;
+
+use serde_json::Value;
+#[cfg(feature = "request")]
+use siros_codec::date::DateTime;
+#[cfg(feature = "request")]
+use siros_codec::signature::Es256Signature;
+use siros_mdoc::{CoseAlgorithm, DigestAlgorithm};
+#[cfg(feature = "request")]
+use siros_trust::AdmittedIssuer;
+use siros_zkp_req::{CredentialType, FnId, InputName};
+use std::fmt::Debug;
+
+#[cfg(feature = "request")]
+use crate::attestation::DocumentSigner;
+use crate::catalogue::{Config, Prf};
+use crate::outcome::InvalidRequest;
+#[cfg(feature = "request")]
+use crate::prover::{ProofJob, Statement};
+use crate::system::Unsupported;
+use crate::verifier_id::{PseudonymValue, VerifierId, VerifierInput};
+
+use self::grammar::{GrammarFault, Pseudonym};
+use self::mdoc_form::{ClaimSpec, Claims, FormFault, MdocParts};
+use self::systems::SystemSpec;
+
+/// A rulebook as the standard pattern reads it: the config and the derivation closures the
+/// flow composes. nym_auth's implementation is
+/// [`crate::rulebook::NymAuthRulebook`]; a second rulebook arrives as another
+/// implementation — the pattern's flows take it unchanged.
+///
+/// The sections follow the flow's phases: the attestation form (the mdoc profile), the
+/// claims grammar (`pseudonym`, `age_check`), the systems table, the derivations, the proof
+/// inputs and the prover's witness instances.
+pub trait Rulebook {
+    // ===== The attestation form =====
+
+    /// The form of the attestation a query asks for.
+    type Form: Copy + Debug + 'static;
+
+    /// The rulebook's form error: the vocabulary of the form's rules.
+    type FormError: Clone + Debug + 'static;
+
+    /// The rulebook's typed attestation: the instance its witness chain reads and the
+    /// prover's job carries.
+    type Attestation: Clone + Debug;
+
+    /// The `docType` of the attestation and of its namespace.
+    const DOCTYPE: &'static str;
+
+    /// The COSE algorithm the issuer signs with.
+    const ISSUER_ALGORITHM: CoseAlgorithm;
+
+    /// The MSO's digest algorithm.
+    const DIGEST_ALGORITHM: DigestAlgorithm;
+
+    /// The claims of the namespace, in the order [`Self::attestation_of`] reads them: one
+    /// row per element, with the closure that maps its fault to [`Self::FormError`].
+    const CLAIMS: &'static [ClaimSpec<Self::FormError>];
+
+    /// The row of [`Self::CLAIMS`] that carries the birth date — the claim the `age_check`
+    /// assertions hold for.
+    const BIRTH_DATE_CLAIM: usize;
+
+    /// The row of [`Self::CLAIMS`] the seed commits to.
+    const SEED_CLAIM: usize;
+
+    /// The form error of a [`FormFault`] the reading machinery reports.
+    fn form_error_of(fault: FormFault) -> Self::FormError;
+
+    /// The rulebook's typed attestation of the read parts and claims: the instance the
+    /// witness chain carries, assembled from the cells at its claims table's positions. The
+    /// read checked every required row; a cell the table mis-declares is the rulebook's
+    /// own error.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::FormError`]: a row the closure reads is not what the table declared.
+    fn attestation_of(
+        parts: &MdocParts,
+        claims: &Claims,
+    ) -> Result<Self::Attestation, Self::FormError>;
+
+    // ===== The claims grammar =====
+
+    /// The rulebook's query rule: the vocabulary the grammar's faults map to. For
+    /// nym_auth, [`CatalogueRule`](crate::catalogue::CatalogueRule) — the same values the
+    /// reference produces.
+    type Rule: Into<InvalidRequest>;
+
+    /// The `fn_id` of the `pseudonym` function.
+    const PSEUDONYM_FN: &'static str;
+
+    /// The `fn_id` of the `age_check` function.
+    const AGE_CHECK_FN: &'static str;
+
+    /// The rulebook's rule of a [`GrammarFault`] the grammar's machinery reports.
+    fn rule_of(fault: GrammarFault) -> Self::Rule;
+
+    /// The form of the attestation `credential_type` asks for; `None` for a type the
+    /// rulebook does not apply to.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::Rule`]: the credential type names the rulebook's profiled form without the
+    /// members its rule requires.
+    fn form_of(credential_type: &CredentialType) -> Result<Option<Self::Form>, Self::Rule>;
+
+    /// The named configuration `name`, with its `verifier_context`: the rulebook's
+    /// vocabulary of `pseudonym` configurations and their context rules.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigFault`](grammar::ConfigFault): `config` names none, or `verifier_context`
+    /// breaks its rule for the configuration.
+    fn read_config(name: &str, context: Option<&Value>) -> Result<Config, grammar::ConfigFault>;
+
+    /// The PRF the rulebook names `text`.
+    fn prf_of(text: &str) -> Option<Prf>;
+
+    /// Whether the rulebook defines `prf` for the form `form` and the configuration
+    /// `config`.
+    fn prf_defined_for(prf: Prf, form: Self::Form, config: &Config) -> bool;
+
+    /// Whether the function `fn_id` has a result (`zkp_req`, Section 3).
+    fn has_result(fn_id: &FnId) -> bool;
+
+    // ===== The systems =====
+
+    /// The rulebook's system instance — the tag the statement carries (systems are code,
+    /// versioned with the binary: N5, R-G8).
+    type System: Copy + Debug + 'static;
+
+    /// The systems table: one row per system, with its identifier, its proof backends, its
+    /// pinned circuit artifact and the limits its rulebook states.
+    fn systems() -> &'static [SystemSpec<Self::System>];
+
+    /// Whether a system supports the `pseudonym` parameters `pseudonym` (its rulebook,
+    /// Section 2): the configuration and the PRF. The pattern adds the option's bounds.
+    ///
+    /// # Errors
+    ///
+    /// [`Unsupported`]: the first rule the parameters break.
+    fn admits(pseudonym: &Pseudonym) -> Result<(), Unsupported>;
+
+    // ===== The derivations =====
+
+    /// `verifier_input` of a `pseudonym` item for the session's Verifier: the derivation
+    /// the configuration selects.
+    fn verifier_input(pseudonym: &Pseudonym, verifier_id: &VerifierId) -> VerifierInput;
+
+    /// The pseudonym of a `pseudonym` item: the rulebook's derivation over the seed and
+    /// `verifier_input`. Both sides compute it; the prover's output is checked against it
+    /// at `assemble`.
+    fn pseudonym_value(
+        pseudonym: &Pseudonym,
+        seed: &[u8; 16],
+        verifier_input: &VerifierInput,
+    ) -> PseudonymValue;
+
+    // ===== The proof inputs =====
+
+    /// `Proof.inputs.issuer_key_set` (system rulebooks, Section 3).
+    fn issuer_key_set() -> InputName;
+
+    /// `Proof.inputs.proof_time` (system rulebooks, Section 3).
+    fn proof_time_input() -> InputName;
+
+    // ===== The prover's instances =====
+
+    /// The prover's job of the flow's parts: the rulebook assembles its witness instances
+    /// — the usable attestation and the opened seed — into the job the prover interface
+    /// carries. The pattern ran every check; this closure only assembles.
+    #[cfg(feature = "request")]
+    fn job(
+        attestation: &Self::Attestation,
+        signer: &DocumentSigner,
+        proof_time: DateTime,
+        issuer: &AdmittedIssuer,
+        seed: &[u8; 16],
+        statement: Statement,
+        device_signature: Es256Signature,
+    ) -> ProofJob;
+}
