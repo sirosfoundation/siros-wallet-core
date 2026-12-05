@@ -171,6 +171,28 @@ metadata** — the nym_auth `ssc` opening rides it, and the zkp presenter
 reads it back through `wallet.rawCredential(key)` (the page's `ui.vp`
 implementation wires the presenter to it).
 
+The store is the engine's record/seed state, and two rules of the
+record-replace seam (#186, the engine-side half of #167/#168) keep a
+stale seed — one from an earlier record the receive-REPLACE semantics
+retired — from ever reaching the proving path:
+
+- **The receipt-time commitment check**: a delivered `ssc` opening that
+  does not commit to its own credential's `ssc`
+  (`SHA256(opening) == ssc`, the relation the auxiliary-data v0.1
+  shape validates at receipt, re-run at the store seam) never enters
+  the store — the record is refused with a `flow-error` naming the
+  reset-and-receive remedy. The check judges only what it can read: a
+  document whose `ssc` does not parse stores as delivered (the
+  proving step validates the document itself), and a record with no
+  opening stores as before (the presenter's honest
+  `record-seed-missing` refusal answers at present time).
+- **The retirement**: a re-receive of the same `credential_configuration_id`
+  replaces the stored records of that configuration — the superseded
+  record is deleted, its seed retiring with it (the record IS the
+  record/seed association). The accumulated wallet keeps records of
+  *different* configurations; a failed store never retires the record
+  it was replacing.
+
 ## The engine seam
 
 `MiniWallet` constructs the published `WasmEngine` with:

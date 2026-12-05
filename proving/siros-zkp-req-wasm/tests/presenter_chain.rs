@@ -16,6 +16,7 @@ use siros_zkp_catalogues::attestation::{SecretSeed, TestedAttestation, UsableAtt
 use siros_zkp_catalogues::catalogue::{Catalogued, NymAuthQuery};
 use siros_zkp_catalogues::presenter::Answer;
 use siros_zkp_catalogues::presenter::Prepared;
+use siros_zkp_catalogues::presenter::Unanswerable;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::testing::{
     client_metadata, device_signature, issue, query, session, Issuer, Spec, NOW, SEED,
@@ -160,4 +161,71 @@ pub fn the_bound_form_age_check_runs_the_same_chain() {
         32,
         "the verifier input is the 32-byte pseudonym input"
     );
+}
+
+/// #167's reproduction at the proving path (#186): a STALE seed — one
+/// from an earlier record the replace semantics have since retired —
+/// must never produce a proof. The engine hands the presenter the
+/// record's credential and its seed as independent inputs (whatever the
+/// host's record/seed state held); the presenter re-derives the
+/// commitment relation itself (privatedata §5A.2 — the seed is opened
+/// again, for this use) and refuses: the honest `seed_mismatch`, the
+/// same typed error the catalogues' refusal table pins, never an
+/// invalid proof at the verifier. A plain `#[test]`: the chain is pure
+/// Rust (no wasm-bindgen surface), so the proving workspace's host job
+/// runs it — the wasm-bindgen tests above stay the browser surface's.
+#[test]
+pub fn the_stale_seed_refuses_the_answer_never_proves() {
+    let system = NymAuthSystem::LongfellowV1;
+    let query = query(Some("18+"), true);
+
+    // The pair and the attestation of the FRESH record — the chain the
+    // honest test above drives.
+    let credential_query = siros_dcql::CredentialQuery::parse(&query).unwrap();
+    let zkp_query = ZkpReqQuery::parse(&credential_query).unwrap();
+    let nym = match NymAuthQuery::from_query(zkp_query).unwrap() {
+        Catalogued::NymAuth(nym) => nym,
+        _ => panic!("the fixture query is a nym_auth query"),
+    };
+    let now = DateTime::from_unix(NOW).expect("the testing NOW is a valid date");
+    let formats = ZkpFormats::from_client_metadata(&client_metadata()).unwrap();
+    let pair = nym
+        .options()
+        .map(|option| option.pair(&formats, system, now.date()))
+        .find_map(Result::ok)
+        .expect("a usable pair for the fixture");
+    let data = issue(
+        &Issuer::root(0x11, "Test Document Signer"),
+        &Spec::default(),
+    );
+    let mdoc = siros_mdoc::Mdoc::parse(&data).unwrap();
+    let tested = TestedAttestation::of(&mdoc, now).unwrap();
+    let authorities = siros_trust::QueryAuthorities::of(&credential_query).unwrap();
+    let chain = siros_trust::IssuerChain::parse(mdoc.issuer_auth().x5chain()).unwrap();
+    let store = siros_trust::TrustStore::parse("[]").unwrap();
+    let issuer = siros_trust::AdmittedIssuer::resolve(&authorities, Some(&chain), &store, now)
+        .expect("the fixture issuer admits");
+    let usable = UsableAttestation::new(tested, issuer, &nym).unwrap();
+
+    // The stale seed: an earlier record's opening — NOT the one this
+    // record's ssc commits to. The answer refuses with the typed
+    // `seed_mismatch` (the pseudonym's item), never a proof: whatever
+    // the engine's record/seed state held, the proving path re-derives
+    // the commitment relation itself.
+    let stale = [0x5a_u8; 16];
+    match Answer::new(pair, usable, &SecretSeed::new(Zeroizing::new(stale))) {
+        Ok(_) => panic!("a stale seed must never answer — an invalid proof at the verifier"),
+        Err(Unanswerable::Failed(failures)) => {
+            assert_eq!(
+                failures,
+                vec![siros_zkp_catalogues::outcome::ZkpError::Item {
+                    option: None,
+                    item: siros_zkp_req::ItemIndex::new(0),
+                    code: siros_zkp_catalogues::outcome::ItemCode::SeedMismatch,
+                }],
+                "the refusal is the seed_mismatch class, the honest typed error"
+            );
+        }
+        Err(other) => panic!("the wrong refusal: {other:?}"),
+    }
 }

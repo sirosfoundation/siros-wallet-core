@@ -11,7 +11,9 @@
 //     @smncd's private-data library (passkey + PRF-derived key) when it
 //     lands — via migrate(), with no onboarding required first.
 //   - nym_auth: the credential + its response metadata (the ssc opening
-//     the zkp proofs need) store together, verbatim.
+//     the zkp proofs need) store together, verbatim — a re-receive of
+//     the same configuration replaces the earlier record, its seed
+//     retiring with it (#186, the record-replace seam).
 //   - cross-device presentation: present(authorizationRequest) drives the
 //     oid4vp flow; the zkp_req proof path plugs in through ui.vp.
 
@@ -23,7 +25,7 @@ import { asPdp, AuthzenTrustPlugin } from "./trust.js";
 import type { TrustPlugin, TrustTokenProvider } from "./trust.js";
 import type { MiniWalletPdpOption } from "./types.js";
 import { GoWalletBackendTarget, NullCipher } from "./adopt.js";
-import { ZkpPresenterPort, fromEngineJson } from "./presenter.js";
+import { ZkpPresenterPort, fromEngineJson, secretSeedOf, seedCommitsToRecordSsc } from "./presenter.js";
 import type { PresenterOptions } from "./presenter.js";
 import type { AdoptReport, AdoptTarget, AdoptUi, PrivateDataCipher } from "./adopt.js";
 import type { AdoptModal } from "./types.js";
@@ -350,23 +352,70 @@ export class MiniWallet {
     // deep conversion. Convert ONCE, at the boundary.
     const result = fromEngineJson(rawResult) as Record<string, unknown>;
     const credentials = (result.credentials ?? []) as Array<Record<string, unknown>>;
+    // The record-replace seam's snapshot (#186): the wallet's records
+    // BEFORE this completion stores anything. A delivered credential
+    // replaces the stored records of its own configuration — the
+    // receive-REPLACE semantic the realeyes issuance runs (a fresh PAN,
+    // a fresh ssc, per issuance retires the person's earlier
+    // credential) — and the retirement runs AFTER every put landed, so
+    // a failed put never loses the record it was replacing, never
+    // touches a sibling of the same batch (#28's sets), and never the
+    // new record itself. The record IS the record/seed association:
+    // deleting it deletes the seed with it — #186's invariant, "where
+    // the replace semantics retire a record, its seed must retire with
+    // it". Without the retirement the accumulated store kept answering
+    // the match with the retired record, and its seed — still
+    // committing to the RETIRED record's own ssc, so #168's
+    // present-time check passes — kept reaching the proving path
+    // (#167's live invalid-response class).
+    const before = credentials.length ? await this.credentials() : [];
     // A1: the puts are AWAITED — a resolved receiveCredential means a
     // persisted credential, not a put still in flight that a reload in
     // the window would lose. The put's own failure names the loss as the
-    // flow-error below; the flow settles either way.
-    for (const entry of credentials) await this.#storeCredential(entry, flowId);
-    this.#opts.onEvent?.({
-      // "presented": a flow completing WITHOUT credentials — a verifier
-      // presentation, or an issuance that ended in a redirect alone
-      // (both are "nothing stored"; the flow type is not the event's
-      // business — the page distinguishes by context if it must).
-      type: credentials.length ? "credential-received" : "presented",
-      flowId,
-      configurationId:
-        typeof credentials[0]?.credential_configuration_id === "string"
-          ? (credentials[0].credential_configuration_id as string)
-          : undefined,
-    });
+    // flow-error below; the flow settles either way. A record the
+    // receipt check refused (#186, in #storeCredential) returns null: it
+    // is not the page's news as a "credential-received" — its
+    // flow-error already said the record was not stored.
+    const stored: StoredCredential[] = [];
+    for (const entry of credentials) {
+      const record = await this.#storeCredential(entry, flowId);
+      if (record) stored.push(record);
+    }
+    const received = stored[0] ?? null;
+    // The retirement: each landed record retires the snapshot's records
+    // of its own configuration — their seeds with them. Only a record
+    // the storage actually holds retires its predecessor (a put the
+    // storage refused keeps the superseded record in place — its
+    // flow-error already fired in #storeCredential — so a failed store
+    // never leaves the wallet without the old credential). Best-effort
+    // per key: a delete the storage refused leaves the superseded
+    // record (the seam's #168 present-time check still guards it) and
+    // names the loss as a flow-error.
+    for (const record of stored) {
+      if (typeof record.configurationId !== "string") continue;
+      if ((await this.#storage.get(record.key)) == null) continue;
+      for (const old of before) {
+        if (old.configurationId !== record.configurationId) continue;
+        await this.#storage.del(old.key).catch(() => {
+          this.#opts.onEvent?.({
+            type: "flow-error",
+            flowId,
+            message: `the superseded record did not retire: ${old.key}`,
+          });
+        });
+      }
+    }
+    if (received || credentials.length === 0) {
+      this.#opts.onEvent?.({
+        // "presented": a flow completing WITHOUT credentials — a verifier
+        // presentation, or an issuance that ended in a redirect alone
+        // (both are "nothing stored"; the flow type is not the event's
+        // business — the page distinguishes by context if it must).
+        type: received ? "credential-received" : "presented",
+        flowId,
+        configurationId: received?.configurationId,
+      });
+    }
     return result;
   }
 
@@ -521,8 +570,24 @@ export class MiniWallet {
 
   /** Store one delivered credential — the value plus its format and
    *  configuration, and the response-level metadata verbatim (the
-   *  nym_auth ssc opening rides it; the zkp proofs read it back). */
-  async #storeCredential(entry: Record<string, unknown>, flowId: string): Promise<StoredCredential> {
+   *  nym_auth ssc opening rides it; the zkp proofs read it back).
+   *
+   *  #186, the record-replace seam's other half — the receipt-time
+   *  commitment check: the engine's record/seed state never HOLDS a
+   *  seed that does not commit to its own record's ssc, so it can never
+   *  supply one to a proving flow. The same relation the
+   *  auxiliary-data v0.1 shape validates at receipt (the #168
+   *  present-time check's twin — the Kotlin SDK's
+   *  DeliveredCredentialMetadata receipt check is the native twin): a
+   *  delivered opening that does not commit refuses the store — the
+   *  record is not held, the flow-error names the loss and the remedy.
+   *  The check judges only what it can read: a document whose ssc
+   *  does not parse fails OPEN (the proving step validates the
+   *  document itself), and a record with no opening stores as before
+   *  (the honest record-seed-missing refusal answers at present time).
+   *  Returns null when the record was refused — #complete counts only
+   *  what the wallet actually took. */
+  async #storeCredential(entry: Record<string, unknown>, flowId: string): Promise<StoredCredential | null> {
     const id = crypto.randomUUID();
     const record = {
       format: entry.format,
@@ -533,6 +598,21 @@ export class MiniWallet {
       credential_metadata: entry.credential_metadata,
       received_at_unix: Math.floor(Date.now() / 1000),
     };
+    // The receipt-time commitment check (#186): a seed that does not
+    // commit to THIS record's own ssc — the stale-seed shape (#167's
+    // live class: an opening from an earlier, replaced record) — never
+    // enters the engine's record/seed state.
+    const seed = secretSeedOf(record.credential_metadata);
+    if (seed && typeof record.credential === "string") {
+      if ((await seedCommitsToRecordSsc(seed, record.credential)) === false) {
+        this.#opts.onEvent?.({
+          type: "flow-error",
+          flowId,
+          message: "the delivered record's seed does not commit to its own ssc — the record was not stored; reset-and-receive is the remedy",
+        });
+        return null;
+      }
+    }
     const key = `${CREDENTIAL_PREFIX}${id}`;
     // A rejected put is the page's storage failing: name the loss as a
     // flow-error (the credential-received event alone would lie). The

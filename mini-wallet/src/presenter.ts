@@ -515,6 +515,24 @@ export function sscOf(credential: string): Uint8Array | null {
 }
 
 /**
+ * Whether `seed` commits to the `ssc` of `credential`'s OWN document —
+ * SHA256(seed) == ssc, the relation the auxiliary-data v0.1 shape
+ * validates at receipt (#167 re-runs it at present time; #186 runs it
+ * at the store seam, so the engine's record/seed state never holds a
+ * stale seed in the first place). Null when the document's ssc does
+ * not read: the check judges only what it can read, and the caller
+ * decides what that means — the seam fails open (the proving step
+ * validates the document itself), the store takes the record as
+ * delivered.
+ */
+export async function seedCommitsToRecordSsc(seed: Uint8Array, credential: string): Promise<boolean | null> {
+  const ssc = sscOf(credential);
+  if (ssc == null) return null;
+  const digest = await sha256(seed);
+  return digest.every((byte, i) => byte === ssc[i]);
+}
+
+/**
  * The credential document's textual claims, keyed by element identifier
  * — the SDKs' CredentialUtils.extractClaims in miniature, the
  * interpolation source the card's {{token}} fields substitute from. The
@@ -743,15 +761,11 @@ export class ZkpPresenterPort {
     // document whose ssc does not parse fails OPEN (exactly as the
     // usable filter does) and the proving step validates the document
     // itself; a READABLE ssc the seed does not commit to refuses.
-    const ssc = sscOf(credential);
-    if (ssc != null) {
-      const digest = await sha256(seed);
-      if (!digest.every((byte, i) => byte === ssc[i])) {
-        return this.#refusal(
-          "record-seed-mismatch",
-          "the record's seed does not commit to its own ssc — a stale seed from an earlier record; reset-and-receive is the remedy",
-        );
-      }
+    if ((await seedCommitsToRecordSsc(seed, credential)) === false) {
+      return this.#refusal(
+        "record-seed-mismatch",
+        "the record's seed does not commit to its own ssc — a stale seed from an earlier record; reset-and-receive is the remedy",
+      );
     }
 
     // The system: the request's own advertised circuits, else the option.

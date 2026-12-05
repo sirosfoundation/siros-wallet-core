@@ -469,6 +469,186 @@ test("sscOf survives the shared-walk refactor — the #168 behavior unchanged", 
   assert.equal(sscOf(await buildMdocWithSsc(otherSeed)) != null, true, "a different record's ssc reads too");
 });
 
+// ── The record-replace seam (#186, #167's engine-side follow-up) ─────────
+//
+// The engine's record/seed state is the stored record — the credential
+// and its `credential_metadata` (the ssc opening) store together, and the
+// match/vp seam reads the seed back at present time. The invariant: the
+// seed bound to a record's presentation MUST be the seed that record's
+// ssc commits to, at every point the engine hands it to a flow. Two
+// halves hold it at the store seam, where #168's present-time check
+// cannot: the receipt-time commitment check (a delivered opening that
+// does not commit to its own record's ssc — the stale-seed shape —
+// never enters the state) and the retirement (a re-receive of the same
+// configuration deletes the superseded record, its seed with it).
+
+/** A receive harness over ONE wallet: each `receive` call runs one
+ *  issuance flow whose start answer carries the synchronous completion
+ *  (the shape #runFlow resolves as the flow's result) — the store seam
+ *  runs on the entries before the promise resolves. Returns the
+ *  wallet, its storage, the events the page saw, and the `receive`
+ *  driver for re-receives on the SAME wallet (the engine instance is
+ *  the wallet's own: the second flow is a second start on it). */
+async function receiveHarness() {
+  const events = [];
+  const storage = new MemoryWalletStorage();
+  let entries = [];
+  class FakeEngine {
+    async request(method, params) {
+      if (method === "wmp.session.create") return { wmp: { session_id: "ses-test" } };
+      if (method === "wmp.flow.start") {
+        // The synchronous completion: no bare started envelope — the
+        // answer IS the flow's result, and #complete stores it.
+        void params;
+        return { credentials: entries };
+      }
+      throw new Error(`unexpected engine call: ${method}`);
+    }
+  }
+  const wallet = new MiniWallet({
+    storage,
+    pdp: new AlwaysTrustedPlugin(),
+    engine: { init: async () => {}, WasmEngine: FakeEngine },
+    onEvent: (e) => events.push(e),
+  });
+  const receive = (next) => {
+    entries = next;
+    return wallet.receiveCredential({
+      credential_issuer: "https://issuer.example",
+      credential_configuration_ids: ["nym_auth"],
+      grants: {},
+    });
+  };
+  return { wallet, storage, events, receive };
+}
+
+test("a delivered seed that does not commit to the record's ssc never stores (#186)", async () => {
+  // The stale-seed shape at the door: the credential commits to
+  // SHA256(other seed) — an earlier, replaced record's ssc — while the
+  // metadata delivers THIS seed. The receipt check refuses the record:
+  // the engine's record/seed state never holds the stale seed, so it can
+  // never supply one to a proving flow.
+  const seed = Buffer.alloc(16, 7);
+  const otherSeed = Buffer.alloc(16, 9);
+  const { wallet, events, receive } = await receiveHarness();
+  await receive([{
+    format: "mso_mdoc",
+    credential_configuration_id: "nym_auth",
+    credential: await buildMdocWithSsc(otherSeed),
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
+  }]);
+  assert.equal((await wallet.credentials()).length, 0, "the record was not stored");
+  const losses = events.filter((e) => e.type === "flow-error");
+  assert.equal(losses.length, 1, "exactly one flow-error names the refusal");
+  assert.match(losses[0].message, /does not commit/, "the message names the commitment relation");
+  assert.match(losses[0].message, /reset-and-receive/, "the message carries the remedy");
+  assert.equal(events.filter((e) => e.type === "credential-received").length, 0,
+    "no credential-received event — the wallet holds nothing");
+});
+
+test("a delivered seed committing to the record's ssc stores (#186's receipt check)", async () => {
+  const seed = Buffer.alloc(16, 7);
+  const { wallet, events, receive } = await receiveHarness();
+  await receive([{
+    format: "mso_mdoc",
+    credential_configuration_id: "nym_auth",
+    credential: await buildMdocWithSsc(seed),
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
+  }]);
+  const held = await wallet.credentials();
+  assert.equal(held.length, 1, "the committing record stores");
+  assert.equal(held[0].configurationId, "nym_auth");
+  assert.equal(events.filter((e) => e.type === "flow-error").length, 0, "no loss named");
+  assert.equal(events.filter((e) => e.type === "credential-received").length, 1, "the page hears the record");
+});
+
+test("a delivery whose ssc does not read stores fail-open — the receipt check judges only what it can read", async () => {
+  // The credential "AAECAw" decodes but is no mdoc: the receipt check
+  // fails OPEN exactly as #168's present-time check does — the proving
+  // step validates the document itself.
+  const seed = Buffer.alloc(16, 7);
+  const { wallet, events, receive } = await receiveHarness();
+  await receive([{
+    format: "mso_mdoc",
+    credential_configuration_id: "nym_auth",
+    credential: "AAECAw",
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
+  }]);
+  assert.equal((await wallet.credentials()).length, 1, "the unreadable-ssc record stores as delivered");
+  assert.equal(events.filter((e) => e.type === "flow-error").length, 0, "no loss named");
+});
+
+test("a delivery with no seed stores as before — the record class answers at present time", async () => {
+  const { wallet, events, receive } = await receiveHarness();
+  await receive([{
+    format: "mso_mdoc",
+    credential_configuration_id: "nym_auth",
+    credential: "AAECAw",
+    credential_metadata: { auxiliary_data: [] },
+  }]);
+  assert.equal((await wallet.credentials()).length, 1, "a plain delivery stores");
+  assert.equal(events.filter((e) => e.type === "credential-received").length, 1);
+});
+
+test("a re-receive of the same configuration retires the superseded record — its seed with it (#186)", async () => {
+  // The receive-REPLACE semantic the realeyes issuance runs: a fresh PAN
+  // (a fresh ssc) per issuance retires the person's earlier credential.
+  // The superseded record is deleted, its seed retiring with it — the
+  // record IS the record/seed association — so the engine state can
+  // never again supply the retired record's seed to a proving flow
+  // (#167's live class: the match kept selecting the retired record).
+  const oldSeed = Buffer.alloc(16, 1);
+  const newSeed = Buffer.alloc(16, 2);
+  const { wallet, storage, receive } = await receiveHarness();
+  await receive([{
+    format: "mso_mdoc",
+    credential_configuration_id: "nym_auth",
+    credential: await buildMdocWithSsc(oldSeed),
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: oldSeed.toString("base64url") }] },
+  }]);
+  const first = (await wallet.credentials())[0];
+  assert.ok(first, "the first issuance stores");
+  // The re-receive: the same configuration, a fresh credential.
+  await receive([{
+    format: "mso_mdoc",
+    credential_configuration_id: "nym_auth",
+    credential: await buildMdocWithSsc(newSeed),
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: newSeed.toString("base64url") }] },
+  }]);
+  const held = await wallet.credentials();
+  assert.equal(held.length, 1, "exactly one record of the configuration — the replacement");
+  assert.notEqual(held[0].key, first.key, "the held record is the new one");
+  assert.equal(await storage.get(first.key), null, "the superseded record is gone");
+  assert.equal(await wallet.rawCredential(first.key), null, "its seed retired with it — nothing reads back");
+});
+
+test("a different configuration's record is never retired by the replace seam", async () => {
+  const seed = Buffer.alloc(16, 7);
+  const other = Buffer.alloc(16, 3);
+  const { wallet, receive } = await receiveHarness();
+  await receive([{
+    format: "mso_mdoc",
+    credential_configuration_id: "nym_auth",
+    credential: await buildMdocWithSsc(seed),
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
+  }]);
+  const nym = (await wallet.credentials())[0];
+  // A DIFFERENT configuration arrives — the accumulated wallet keeps
+  // both (#142): the replace seam retires only what the delivery
+  // supersedes, its own configuration's records.
+  await receive([{
+    format: "mso_mdoc",
+    credential_configuration_id: "other_config",
+    credential: await buildMdocWithSsc(other),
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: other.toString("base64url") }] },
+  }]);
+  const held = await wallet.credentials();
+  assert.equal(held.length, 2, "both configurations' records are held");
+  assert.ok(held.some((c) => c.key === nym.key), "the untouched configuration's record survives");
+});
+
+
+
 test("a seed-less record refuses the vp ask with its cause; the engine sees the code alone", async () => {
   const { storage, ports, events } = await presenterHarness();
   // The match ask captures the flow's context (the presenter's inputs).
@@ -499,6 +679,42 @@ test("a seed-less record refuses the vp ask with its cause; the engine sees the 
   assert.equal(refusals[0].flowId, "flow-1");
   assert.equal(refusals[0].code, "SIGN_REFUSED");
   assert.match(refusals[0].message, /seed/, "the message carries the remedy story");
+});
+
+test("the #167 reproduction: the stripped record, the engine state, a fresh request — the honest refusal, never a stale seed (#186)", async () => {
+  const { storage, ports, events } = await presenterHarness();
+  // The engine state a live demo wallet carries: the flow stash keys
+  // (the persisted proving state #167's repro cleared by hand) — planted
+  // here to pin that the seam NEVER reads a seed out of them. The
+  // stored record's credential_metadata is STRIPPED (the auxiliary-data
+  // opening gone — an old Map-era record).
+  await storage.put("stash:oid4vci:auth-code:flow-earlier", "the persisted flow state");
+  await storage.put("credential:deadbeef", JSON.stringify({
+    format: "mso_mdoc",
+    credential: await buildMdocWithSsc(Buffer.alloc(16, 7)),
+  }));
+  await ports.match({
+    flow_id: "flow-repro",
+    dcql_query: { credentials: [{ id: "q1", format: "zkp_req", meta: { source_format: "mso_mdoc" } }] },
+  });
+  const answer = await ports.vp({
+    flow_id: "flow-repro",
+    audience: "https://verifier.example",
+    nonce: "n",
+    response_uri: "https://verifier.example/response",
+    selections: [{ credential_query_id: "q1", credential_id: "credential:deadbeef", disclosed_claims: [] }],
+  });
+  // The honest refusal fires — and it is the RECORD class, the first of
+  // the honest checks: a seed that reached the presenter would have
+  // carried the flow past this refusal to the load class (the wasm urls
+  // are nonexistent — the LAST honest check). The cause pins the order:
+  // no seed reached the proving path, from the stash or anywhere else.
+  assert.deepEqual(answer, { refusal: { code: "SIGN_REFUSED" } }, "the engine's answer is the allowlisted code alone");
+  const refusals = events.filter((e) => e.type === "presenter-refusal");
+  assert.equal(refusals.length, 1, "exactly one presenter-refusal event");
+  assert.equal(refusals[0].cause, "record-seed-missing",
+    "the record-seed-missing refusal fires — not the load class, so no seed crossed to the presenter");
+  assert.match(refusals[0].message, /reset-and-receive/, "the message carries the remedy");
 });
 
 test("an unverified request refuses with its own cause, distinct from the record class", async () => {
