@@ -1308,12 +1308,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "siros-credential"
+version = "0.11.0"
+dependencies = [
+ "rustc-hash",
+ "serde_json",
+ "siros-codec",
+ "siros-dcql",
+ "siros-mdoc",
+ "siros-sdjwt",
+ "siros-wallet-state",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "siros-dcql"
 version = "0.12.0"
 dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "siros-display"
+version = "0.11.0"
+dependencies = [
+ "rustc-hash",
+ "serde_json",
+ "siros-codec",
+ "siros-credential",
+ "siros-dcql",
+ "siros-zkp-req",
  "thiserror 2.0.21",
 ]
 
@@ -1349,6 +1376,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "siros-sdjwt"
+version = "0.11.0"
+dependencies = [
+ "rustc-hash",
+ "serde_json",
+ "sha2",
+ "siros-codec",
+ "siros-dcql",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "siros-trust"
 version = "0.11.0"
 dependencies = [
@@ -1359,6 +1398,17 @@ dependencies = [
  "siros-dcql",
  "thiserror 2.0.21",
  "x509-cert",
+]
+
+[[package]]
+name = "siros-wallet-state"
+version = "0.11.0"
+dependencies = [
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "siros-codec",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1397,6 +1447,7 @@ dependencies = [
  "sha2",
  "siros-codec",
  "siros-dcql",
+ "siros-display",
  "siros-mdoc",
  "siros-oid4vp",
  "siros-trust",
