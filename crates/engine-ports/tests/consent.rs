@@ -257,6 +257,7 @@ fn the_handle_rides_the_wire_as_an_absent_member_when_there_is_none() {
         verifier_jwk_thumbprint: String::new(),
         verifier_session_id: String::new(),
         transaction_data: Vec::new(),
+        dcql_query: None,
         origin: String::new(),
         selection_handle: answer.handle,
         verified_request: None,
@@ -341,6 +342,7 @@ fn the_verified_request_carries_the_wallets_gate_members() {
         verifier_jwk_thumbprint: "thumbprint".to_owned(),
         verifier_session_id: String::new(),
         transaction_data: Vec::new(),
+        dcql_query: None,
         origin: String::new(),
         selection_handle: None,
         verified_request: Some(engine_ports::VpVerifiedRequest {

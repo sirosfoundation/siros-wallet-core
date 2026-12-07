@@ -224,10 +224,9 @@ pub(crate) fn ts12_payment_entry() -> String {
 pub(crate) const SPEC_EXAMPLE_ENTRY: &str = "eyJ0eXBlIjoidXJuOmV1ZGk6c2NhOnBheW1lbnQ6MSIsImNyZWRlbnRpYWxfaWRzIjpbInBheSJdLCJwYXlsb2FkIjp7InRyYW5zYWN0aW9uX2lkIjoidHgtMDAwMSJ9fQ";
 
 /// The engine's allow-listed payment type
-/// (`KNOWN_TRANSACTION_DATA_TYPES`, engine-core/src/oid4vp/types.rs): the
-/// one transaction type the engine's gate admits today, in the §4.2 entry
-/// shape without the per-entry alg (OpenID4VP B.3.3.1's default sha-256
-/// then governs the hash).
+/// (`KNOWN_TRANSACTION_DATA_TYPES`, engine-core/src/oid4vp/types.rs),
+/// in the §4.2 entry shape without the per-entry alg (OpenID4VP
+/// B.3.3.1's default sha-256 then governs the hash).
 pub(crate) fn owf_payment_entry() -> String {
     owf_payment_entry_of_tx("tx-0002")
 }

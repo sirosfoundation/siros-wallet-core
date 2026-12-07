@@ -12,6 +12,13 @@ engine-adapter-server = { path = "../engine-adapter-server" }
 wmp-core = { path = "../wmp-core" }
 siros-sdjwt = { path = "../siros-sdjwt" }
 siros-dcql = { path = "../siros-dcql" }
+# The transaction-data binding rule (T7; EC TS12 v1.0.1 §3.6): the entry
+# parse, the rulebook and the KB-JWT claims the presenter binds — the
+# rule's only implementation, linked, never copied. The workspace pins it
+# without the default features: the presenter needs no wallet selection.
+siros-transaction-data = { workspace = true }
+# The binding rule's wire types (the raw entry item, the response mode).
+siros-oid4vp = { workspace = true }
 # plugin-softkey-PURE, not plugin-softkey: the full feature pulls josekit,
 # whose serde_json/preserve_order unifies across the whole workspace and
 # flips every JSON object's iteration order (the display known-answer
@@ -31,3 +38,11 @@ thiserror = "2"
 
 [dev-dependencies]
 tempfile = "3"
+# The verifier's own digest crate (siros-verifier-core src/sdjwt.rs hashes
+# with sha2): the presenter tests compute the KB's expected
+# `transaction_data_hashes` by the verifier's implementation, not the
+# wallet's, so the composition is checked across the two sides.
+sha2 = "0.11"
+# The verifier's own base64 alphabet (siros-verifier-core src/sdjwt.rs:
+# base64url without padding), for the same reason as sha2.
+base64 = "0.23"

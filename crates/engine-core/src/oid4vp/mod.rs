@@ -482,6 +482,12 @@ impl FlowHandler for Oid4vpFlow {
                 verifier_session_id: trust::query_param(&outer_request_uri, "sessionId")
                     .unwrap_or_default(),
                 transaction_data: auth_req.transaction_data_raw.clone(),
+                // The DCQL query the entries name (wmp-openid4x
+                // §3.2.5): the presenter's transaction-data binding
+                // validates each entry's credential_ids against it —
+                // the entries an ask carries ride beside the query
+                // that admits them.
+                dcql_query: auth_req.dcql_query.clone(),
                 // The Digital Credentials API channel's actual origin:
                 // the transport's caller, validated against the
                 // expected_origins at the parse (empty otherwise).
