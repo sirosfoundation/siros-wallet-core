@@ -215,7 +215,7 @@ pub fn lookup<'a, T: Localized>(language: &Locale, entries: &'a [T]) -> Option<&
 
 impl Locale {
     /// The language ranges RFC 4647 Lookup tries for this tag, longest first (Section 3.4).
-    fn lookup_ranges(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn lookup_ranges(&self) -> impl Iterator<Item = &str> {
         let tag = self.0.as_str();
         let mut next = Some(tag);
         std::iter::from_fn(move || {

@@ -38,6 +38,7 @@ test-fixtures = [
 
 [dependencies]
 siros-codec = { workspace = true }
+siros-display = { workspace = true, default-features = false }
 siros-dcql = { workspace = true }
 siros-oid4vp = { workspace = true }
 siros-zkp-req = { workspace = true }

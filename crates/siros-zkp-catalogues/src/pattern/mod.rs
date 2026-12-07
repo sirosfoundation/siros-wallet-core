@@ -56,6 +56,7 @@ use self::features::Feature;
 use self::grammar::{GrammarFault, Pseudonym};
 use self::mdoc_form::{ClaimSpec, Claims, FormFault, MdocParts};
 use self::systems::SystemSpec;
+use siros_display::proof::Wording;
 
 /// A rulebook as the standard pattern reads it: the config and the derivation closures the
 /// flow composes. nym_auth's implementation is
@@ -138,6 +139,15 @@ pub trait Rulebook {
     /// rulebook needing a function they do not express implements its flow by
     /// hand (the native-plugin form, the module docs' escape hatch).
     const FEATURES: &'static [Feature];
+
+    /// The rulebook's presentation vocabulary (G9): per feature, locale-keyed,
+    /// what each function proves — the wording the ask rows carry and every
+    /// renderer (the SDKs, the mini-wallet) shows. One entry per function,
+    /// keyed by its `fn_id`; a feature the table does not word falls back to
+    /// the `fn_id` as its label, never a caller's own text. The entries'
+    /// `fn_id`s are the [`FEATURES`](Self::FEATURES) table's own — a stale
+    /// key words nothing.
+    const VOCABULARY: &'static [(&'static str, &'static [Wording])];
 
     /// The named configuration `name`, with its `verifier_context`: the rulebook's
     /// vocabulary of `pseudonym` configurations and their context rules.

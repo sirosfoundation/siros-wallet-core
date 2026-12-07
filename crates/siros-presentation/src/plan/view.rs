@@ -8,6 +8,8 @@ use siros_display::{purpose, Card, CardWording, ClaimRow, DisplayCache, Field, L
 use siros_oid4vp::VerifierView;
 use siros_transaction_data::{EntryPosition, TransactionView};
 use siros_wallet_state::CredentialId;
+use siros_zkp_catalogues::pattern::Rulebook as _;
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 
 use super::digest::PlanDigest;
 use super::transactions::{Offered, Wallet};
@@ -412,9 +414,19 @@ fn shown(
                 .zkp()
                 .ok_or(Inconsistency::ZkpQuery(member.query))?;
             let (query, option) = (zkp.query().query(), zkp.option(choice)?);
+            // G9 (#198): the rulebook's presentation vocabulary words the
+            // rows — the single-rulebook reality reads the default
+            // rulebook's declaration; a second rulebook routes by its
+            // doctype here.
+            let vocabulary = |fn_id: &str| {
+                NymAuthRulebook::VOCABULARY
+                    .iter()
+                    .find(|(id, _)| *id == fn_id)
+                    .map(|(_, wordings)| *wordings)
+            };
             (
-                Shown::Proof(verified_rows(query, option)?),
-                proof::rows(query, option)?,
+                Shown::Proof(verified_rows(query, option, sources.language, &vocabulary)?),
+                proof::rows(query, option, sources.language, &vocabulary)?,
             )
         }
     })
