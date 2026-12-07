@@ -571,27 +571,18 @@ pub fn first_selection<H: siros_openid4vp::plugins::Build>(
     env: &Env,
     context: &Context,
 ) -> Result<Vec<String>, String> {
-    use siros_openid4vp::matching::{Accepted, Consent, Match, Views, display, offer};
+    use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views};
     let accepted = Accepted::new(request, registry).map_err(|e| e.to_string())?;
     let matched = Match::run(&accepted, wallet, env, context).map_err(|e| e.to_string())?;
     let consent = Consent::of(&matched).ok_or("the wallet cannot meet the request")?;
     let views = Views::of(&matched, env, context).map_err(|e| e.to_string())?;
-    let sets = offer(&matched, &consent, env.choice());
-    let shown = display(&sets, &views, &[]).map_err(|e| e.to_string())?;
-    let first = shown.sets().first().ok_or("no set")?;
-    let ids: Vec<&str> = first
-        .iter()
-        .map(|slot| {
-            slot.first()
-                .map(|choice| choice.id().as_str())
-                .ok_or("an empty slot")
-        })
-        .collect::<Result<_, _>>()?;
-    let chosen = shown
-        .set(0)
-        .and_then(|set| set.select(&ids))
-        .map_err(|e| e.to_string())?;
-    Ok(chosen.ids().into_iter().map(str::to_owned).collect())
+    let plans = ConsentPlans::of(&matched, &views, &consent, env).map_err(|e| e.to_string())?;
+    Ok(plans
+        .default_plan()
+        .selected_ids()
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The VP Token of the response to [`first_selection`], the request's envelope authenticated

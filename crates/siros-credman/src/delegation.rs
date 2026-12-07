@@ -6,10 +6,10 @@
 
 use siros_explain::Explain;
 use siros_openid4vp::ids::CredentialId;
-use siros_openid4vp::matching::Choice;
 use siros_openid4vp::refusal::ErrorCode;
 use siros_openid4vp::request::Request;
 
+use crate::display::Choice;
 use crate::entry::{CredmanEntry, PaymentEntry, StandardEntry};
 use crate::field::{Extent, Field, NoName};
 
@@ -119,19 +119,24 @@ impl SetFacts {
     ) -> Result<Self, NoName> {
         let entries = || {
             set.iter().flatten().filter_map(|choice| match choice {
-                Choice::Entry(view) => Some(*view),
+                Choice::Option {
+                    option,
+                    transaction,
+                } => Some((*option, *transaction)),
                 Choice::Static(_) | Choice::Nothing => None,
             })
         };
         let mut whole = true;
-        for view in entries() {
+        for (option, transaction) in entries() {
             let (CredmanEntry::Standard(StandardEntry { items, .. })
-            | CredmanEntry::Payment(PaymentEntry { items, .. })) = CredmanEntry::of(&view.entry);
+            | CredmanEntry::Payment(PaymentEntry { items, .. })) =
+                CredmanEntry::of_option(&option, transaction);
             let fields = Field::flatten(&items)?;
             whole &= fields.iter().all(|field| field.extent() == Extent::Whole);
         }
         Ok(Self {
-            presentable: entries().all(|view| presentable.0.contains(view.record.credential())),
+            presentable: entries()
+                .all(|(option, _)| presentable.0.contains(option.credential_id())),
             transactions,
             settled: set.iter().all(|slot| slot.len() == 1),
             whole,

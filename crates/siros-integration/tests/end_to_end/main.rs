@@ -28,7 +28,7 @@ use siros_openid4vp::host::{
 };
 use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::json::Node;
-use siros_openid4vp::matching::{Accepted, Consent, Match, Views, display, offer};
+use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views};
 use siros_openid4vp::request::Request;
 use siros_openid4vp::resolve::{Delivery, Prepared};
 use siros_openid4vp::rows::{Choice, Env};
@@ -135,17 +135,8 @@ fn answer(
     let matched = Match::run(&accepted, &wallet, &env, context).expect("no fault");
     let consent = Consent::of(&matched).expect("the wallet meets the request");
     let views = Views::of(&matched, &env, context).expect("no fault");
-    let sets = offer(&matched, &consent, Choice::First);
-    let shown = display(&sets, &views, &[]).expect("no fault");
-    let ids: Vec<&str> = shown.sets()[0]
-        .iter()
-        .map(|slot| slot[0].id().as_str())
-        .collect();
-    let selection = shown
-        .set(0)
-        .and_then(|set| set.select(&ids))
-        .expect("the defaults are a selection");
-    let chosen = selection.ids();
+    let plans = ConsentPlans::of(&matched, &views, &consent, &env).expect("consent plans");
+    let chosen = plans.default_plan().selected_ids();
     let entry = views
         .by_id(chosen[0])
         .expect("the chosen entry")

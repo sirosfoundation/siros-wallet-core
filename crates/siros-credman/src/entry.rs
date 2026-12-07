@@ -2,9 +2,13 @@
 //! transaction with a payment header becomes a Payment entry.
 
 use siros_i18n::Text;
-use siros_openid4vp::consent::{CardVisual, ConsentEntry, PaymentHeader, UiLabels};
-use siros_openid4vp::matching::StaticEntry;
+use siros_openid4vp::consent::{
+    CardVisual, ConsentEntry, CredentialOption, DrawnCard, PaymentHeader, TransactionBlock,
+    UiLabels,
+};
 use siros_openid4vp::rows::{DisplayItem, Icon, ImageMedia};
+
+use crate::display::StaticEntry;
 
 /// An icon of a media type Credential Manager draws. Only [`EntryIcon::of`] makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,12 +83,26 @@ pub enum CredmanEntry {
 }
 
 impl CredmanEntry {
+    /// Builds a Credential Manager entry from a common [`CredentialOption`] and its slot's
+    /// optional [`TransactionBlock`].
+    #[must_use]
+    pub fn of_option(
+        option: &CredentialOption<'_>,
+        transaction: Option<&TransactionBlock>,
+    ) -> Self {
+        Self::compose(option.drawn(), transaction)
+    }
+
     /// The card alone, or with the transaction's items before the card's and its `security_hint`.
     /// A transaction with a payment header becomes a Payment entry, whose merchant and amount are
     /// the texts of the header's items. The card stays the entry's identity.
     #[must_use]
     pub fn of(entry: &ConsentEntry) -> Self {
-        let drawn = entry.drawn();
+        Self::compose(entry.drawn(), entry.transaction())
+    }
+
+    /// Shared layout from a drawn card and an optional transaction block.
+    fn compose(drawn: &DrawnCard, transaction: Option<&TransactionBlock>) -> Self {
         let CardVisual {
             icon,
             title,
@@ -92,7 +110,7 @@ impl CredmanEntry {
             ..
         } = &drawn.card;
         let (icon, title, subtitle) = (EntryIcon::of(&icon.icon), title.clone(), subtitle.clone());
-        let Some(transaction) = entry.transaction() else {
+        let Some(transaction) = transaction else {
             return Self::Standard(StandardEntry {
                 icon,
                 title,

@@ -1,165 +1,24 @@
-//! The consent's sets for the wallet's choices, and the choices inside a candidate, as the
-//! DCQL examples, PaSO Core §7.4.1 and zkp_req §2.1 state them.
+//! Candidate option factoring (`answer_slots`, `option_of`, `option_items`), `RecordId` wire
+//! round-trip, `ShownDigest` injectivity and style-independence, and transaction binding through
+//! `ConsentPlans` into Phase 2.
 
 mod common;
 
 use siros_openid4vp::claims::Foreign;
-use siros_openid4vp::ids::LocaleTag;
+use siros_openid4vp::consent::{CardVisual, ConsentPlans, DrawnCard, TransactionBlock, UiLabels};
+use siros_openid4vp::ids::{CredentialId, FormatId};
 use siros_openid4vp::matching::{
-    Accepted, Consent, Match, Offered, answer_slots, offer, option_items, option_of,
+    Accepted, Consent, Match, Record, ReturnedRecord, ShownDigest, Views, answer_slots,
+    option_items, option_of,
 };
-use siros_openid4vp::plugins::{AttestedName, AttestedText, OptionItems, Options};
+use siros_openid4vp::plugins::{Attested, AttestedName, AttestedText, OptionItems, Options};
 use siros_openid4vp::request::{Item, ItemSet, Request};
-use siros_openid4vp::rows::{Choice, Env};
+use siros_openid4vp::resolve::{Delivery, Prepared};
+use siros_openid4vp::rows::{CardImage, DisplayItem, DisplayValue, Icon, WalletText};
 use siros_openid4vp::wallet::Wallet;
-use siros_testkit::Binds;
+use siros_testkit::{Binds, Published, TestHost};
 
-use common::{Held, PASO_A5, env, parameters, registry, request_of, unsigned, vector};
-
-/// The sets a wallet configured with the choice offers, as (query, credential, option) or
-/// "none".
-fn sets(text: &str, held: &[Held], choice: Choice) -> Vec<Vec<Vec<String>>> {
-    let received = unsigned(text).expect("received");
-    let request = request_of(&received).expect("request");
-    let registry = registry(Binds::First);
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
-    let env = Env::new(
-        vec![LocaleTag::parse("en").expect("tag")],
-        Vec::new(),
-        choice,
-    )
-    .expect("env");
-    let accepted = Accepted::new(&request, &registry).expect("accepted");
-    let context = siros_testkit::render::Language::English
-        .shared()
-        .expect("the test app");
-    let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
-    let consent = Consent::of(&matched).expect("consent");
-    offer(&matched, &consent, env.choice())
-        .iter()
-        .map(|set| {
-            set.iter()
-                .map(|slot| {
-                    slot.iter()
-                        .map(|offered| match offered {
-                            Offered::Nothing => "none".to_owned(),
-                            Offered::Pick(p) => format!(
-                                "{}/{}/{}",
-                                request.query(p.query).expect("query").id(),
-                                matched
-                                    .candidate(p.query, p.candidate)
-                                    .expect("candidate")
-                                    .credential
-                                    .id,
-                                p.option.position()
-                            ),
-                        })
-                        .collect()
-                })
-                .collect()
-        })
-        .collect()
-}
-
-fn texts(sets: &[&[&[&str]]]) -> Vec<Vec<Vec<String>>> {
-    sets.iter()
-        .map(|set| {
-            set.iter()
-                .map(|slot| slot.iter().map(|e| (*e).to_owned()).collect())
-                .collect()
-        })
-        .collect()
-}
-
-#[test]
-fn credential_manager_sets_follow_the_requests_order() {
-    let a5 = parameters(&PASO_A5.replace("dc+sd-jwt", "test"), "");
-    let held = [
-        Held::answering("card", &["sca_card"], &[]),
-        Held::answering("account", &["sca_account"], &[]),
-        Held::answering("pid", &["pid"], &[]),
-    ];
-    assert_eq!(
-        sets(&a5, &held, Choice::First),
-        texts(&[&[
-            &["sca_card/card/0", "sca_account/account/0"],
-            &["pid/pid/0", "none"]
-        ]])
-    );
-    // Letting the user choose: the request's alternatives, in its order.
-    assert_eq!(
-        sets(&a5, &held, Choice::LetChoose),
-        texts(&[
-            &[&["sca_card/card/0"], &["pid/pid/0"]],
-            &[&["sca_card/card/0"], &["none"]],
-            &[&["sca_account/account/0"], &["pid/pid/0"]],
-            &[&["sca_account/account/0"], &["none"]],
-        ])
-    );
-    // credentials_alternatives: the coupled option is its own set with two slots.
-    let alternatives = parameters(
-        &vector("credentials_alternatives").replace("dc+sd-jwt", "test"),
-        "",
-    );
-    let ids = [
-        "pid",
-        "other_pid",
-        "pid_reduced_cred_1",
-        "pid_reduced_cred_2",
-        "nice_to_have",
-    ];
-    let held: Vec<Held> = ids
-        .iter()
-        .map(|id| Held::answering(id, &[id], &[]))
-        .collect();
-    assert_eq!(
-        sets(&alternatives, &held, Choice::First),
-        texts(&[
-            &[
-                &["pid/pid/0", "other_pid/other_pid/0"],
-                &["nice_to_have/nice_to_have/0", "none"]
-            ],
-            &[
-                &["pid_reduced_cred_1/pid_reduced_cred_1/0"],
-                &["pid_reduced_cred_2/pid_reduced_cred_2/0"],
-                &["nice_to_have/nice_to_have/0", "none"]
-            ],
-        ])
-    );
-    // The alternatives [c, b], [a, d], [c, d], [a, b] factor into the slots {c, a} and {b, d}; the
-    // wallet holds no b. Each slot in the request's order, its default the first alternative's
-    // selection the wallet holds, else the next (PaSO Core §7.4.1; OpenID4VP §6.4.2).
-    let coupled = parameters(
-        r#"{"credentials": [{"id": "a", "format": "test"}, {"id": "b", "format": "test"}, {"id": "c", "format": "test"}, {"id": "d", "format": "test"}],
-            "credential_sets": [{"options": [["c", "b"], ["a", "d"], ["c", "d"], ["a", "b"]]}]}"#,
-        "",
-    );
-    let held: Vec<Held> = ["a", "c", "d"]
-        .iter()
-        .map(|id| Held::answering(id, &[id], &[]))
-        .collect();
-    assert_eq!(
-        sets(&coupled, &held, Choice::First),
-        texts(&[&[&["c/c/0", "a/a/0"], &["d/d/0"]]])
-    );
-    // multiple: every non-empty subset once, by its first member; the first set holds every candidate.
-    let multiple = parameters(
-        r#"{"credentials": [{"id": "m", "format": "test", "multiple": true}]}"#,
-        "",
-    );
-    let held: Vec<Held> = ["x0", "x1", "x2"]
-        .iter()
-        .map(|id| Held::answering(id, &["m"], &[]))
-        .collect();
-    assert_eq!(
-        sets(&multiple, &held, Choice::First),
-        texts(&[
-            &[&["m/x0/0"], &["m/x1/0", "none"], &["m/x2/0", "none"]],
-            &[&["m/x1/0"], &["m/x2/0", "none"]],
-            &[&["m/x2/0"]]
-        ])
-    );
-}
+use common::{Held, env, parameters, registry, request_of, unsigned};
 
 fn items(numbers: &[usize]) -> ItemSet {
     ItemSet::of(numbers.iter().map(|n| Item::new(*n).expect("item")))
@@ -247,21 +106,6 @@ fn a_candidates_options_factor_like_the_credential_sets() {
             );
         },
     );
-    // Item 1 in or out gives two entries of the credential in one slot.
-    let member = parameters(
-        r#"{"credentials": [{"id": "member", "format": "test", "options": [[0, 1], [0]]}]}"#,
-        "",
-    );
-    let mut stale = Held::answering("stale", &["member"], &[]);
-    stale.view = r#"{"answers": ["member"], "answerable": {"member": [1]}, "alg": "A"}"#.to_owned();
-    assert_eq!(
-        sets(
-            &member,
-            &[Held::answering("both", &["member"], &[]), stale],
-            Choice::First
-        ),
-        texts(&[&[&["member/both/0", "member/both/1", "member/stale/1"]]])
-    );
     // A system missing one combination couples the choices; a complete
     // one leaves two independent choices.
     let mut partial = Held::answering("partial", &["q"], &[]);
@@ -292,11 +136,6 @@ fn a_candidates_options_factor_like_the_credential_sets() {
 
 #[test]
 fn a_record_id_reads_back_as_the_json_of_its_fields() {
-    use siros_openid4vp::consent::{CardVisual, DrawnCard};
-    use siros_openid4vp::ids::{CredentialId, FormatId};
-    use siros_openid4vp::matching::{Record, ReturnedRecord, ShownDigest};
-    use siros_openid4vp::plugins::Attested;
-    use siros_openid4vp::rows::{CardImage, Icon, WalletText};
     let text = parameters(
         &common::test_queries(&["q"]),
         &format!(
@@ -389,12 +228,7 @@ impl siros_i18n::Message for Own {
 #[test]
 fn a_shown_digest_tells_apart_texts_that_share_their_characters_and_leaves_out_styles() {
     use siros_openid4vp::claims::Concrete;
-    use siros_openid4vp::consent::{
-        CardVisual, DrawnCard, HeaderItem, PaymentHeader, TransactionBlock, UiLabels,
-    };
-    use siros_openid4vp::ids::FormatId;
-    use siros_openid4vp::matching::ShownDigest;
-    use siros_openid4vp::rows::{CardImage, DisplayItem, DisplayValue, Icon};
+    use siros_openid4vp::consent::{HeaderItem, PaymentHeader};
     let context = siros_i18n::Context::builder()
         .bidi(siros_i18n::Bidi::None)
         .build()
@@ -518,9 +352,6 @@ fn a_shown_digest_tells_apart_texts_that_share_their_characters_and_leaves_out_s
 
 #[test]
 fn a_transaction_binds_its_entry_through_the_record_into_the_response() {
-    use siros_openid4vp::matching::{Views, display};
-    use siros_openid4vp::resolve::{Delivery, Prepared};
-    use siros_testkit::{Published, TestHost};
     let text = parameters(
         &common::test_queries(&["q"]),
         &format!(
@@ -541,18 +372,16 @@ fn a_transaction_binds_its_entry_through_the_record_into_the_response() {
     let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
     let consent = Consent::of(&matched).expect("consent");
     let views = Views::of(&matched, &env, context).expect("views");
-    let sets = offer(&matched, &consent, Choice::First);
-    let shown = display(&sets, &views, &[]).expect("display");
-    let id = shown.sets()[0][0][0].id().as_str().to_owned();
-    let selection = shown
-        .set(0)
-        .and_then(|set| set.select(&[&id]))
-        .expect("selection");
+    let plans = ConsentPlans::of(&matched, &views, &consent, &env).expect("plans");
+    let plan = plans.default_plan();
+    let id = plan.selected_ids()[0].to_owned();
+    let validated = plan.select_ids(&[&id]).expect("selection");
+    assert_eq!(validated[0].as_str(), id);
     // The record names the entry and attests what the profile attests; the transaction block holds
     // the transaction's UI labels.
     assert!(id.contains(r#",[0],{"entries":"0"},"#), "{id}");
     assert_eq!(
-        selection
+        plan.slots()[0]
             .transaction()
             .map(|tx| tx.ui_labels.title())
             .expect("a transaction block")
@@ -582,120 +411,4 @@ fn a_transaction_binds_its_entry_through_the_record_into_the_response() {
     let data: serde_json::Value = serde_json::from_str(data.as_str()).expect("data");
     assert_eq!(data.as_object().map(serde_json::Map::len), Some(1));
     assert_eq!(data["vp_token"]["q"][0]["proof"]["binding"], "0");
-}
-
-#[test]
-fn multiple_offers_one_transaction_bearing_credential_per_selection() {
-    // A query transaction data names binds every candidate: each fill holds one of them, so the
-    // consent offers them as one slot of alternatives.
-    let text = parameters(
-        r#"{"credentials": [{"id": "m", "format": "test", "multiple": true}]}"#,
-        &format!(
-            r#""transaction_data":["{}"]"#,
-            common::entry(r#"{"type": "t1", "credential_ids": ["m"]}"#)
-        ),
-    );
-    let held: Vec<Held> = ["b1", "b2"]
-        .iter()
-        .map(|id| Held::answering(id, &["m"], &["t1"]))
-        .collect();
-    assert_eq!(
-        sets(&text, &held, Choice::First),
-        texts(&[&[&["m/b1/0", "m/b2/0"]]])
-    );
-    assert_eq!(
-        sets(&text, &held, Choice::LetChoose),
-        texts(&[&[&["m/b1/0"]], &[&["m/b2/0"]]])
-    );
-}
-
-#[test]
-fn a_selection_is_read_back_only_from_its_sets_entries() {
-    use siros_openid4vp::matching::{Pick, SelectionError, Views, display};
-    let text = parameters(&common::test_queries(&["q", "r"]), "");
-    let received = unsigned(&text).expect("received");
-    let request = request_of(&received).expect("request");
-    let registry = registry(Binds::First);
-    let held = [
-        Held::answering("c", &["q"], &[]),
-        Held::answering("d", &["r"], &[]),
-    ];
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
-    let env = env("en");
-    let accepted = Accepted::new(&request, &registry).expect("accepted");
-    let context = siros_testkit::render::Language::English
-        .shared()
-        .expect("the test app");
-    let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
-    let consent = Consent::of(&matched).expect("consent");
-    let views = Views::of(&matched, &env, context).expect("views");
-    let sets = offer(&matched, &consent, Choice::First);
-    let shown = display(&sets, &views, &[]).expect("display");
-    let ids: Vec<&str> = shown.sets()[0]
-        .iter()
-        .map(|slot| slot[0].id().as_str())
-        .collect();
-    let set = shown.set(0).expect("the set");
-    assert_eq!(set.select(&ids).expect("selection").ids(), ids);
-    assert_eq!(
-        shown.set(1).err(),
-        Some(SelectionError::NoSet { set: 1, sets: 1 })
-    );
-    assert_eq!(
-        set.select(&ids[..1]).err(),
-        Some(SelectionError::Length {
-            set: set.index(),
-            ids: 1,
-            slots: 2
-        })
-    );
-    let swapped = [ids[1], ids[0]];
-    assert!(matches!(
-        set.select(&swapped),
-        Err(SelectionError::NotAChoice { slot: 0, .. })
-    ));
-    // One confirmation carries one transaction: a display offering two transaction-bearing
-    // entries in one set, which no offer makes, refuses choosing both.
-    let text = parameters(
-        r#"{"credentials": [{"id": "m", "format": "test", "multiple": true}]}"#,
-        &format!(
-            r#""transaction_data":["{}"]"#,
-            common::entry(r#"{"type": "t1", "credential_ids": ["m"]}"#)
-        ),
-    );
-    let received = unsigned(&text).expect("received");
-    let request = request_of(&received).expect("request");
-    let held = [
-        Held::answering("b1", &["m"], &["t1"]),
-        Held::answering("b2", &["m"], &["t1"]),
-    ];
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
-    let accepted = Accepted::new(&request, &registry).expect("accepted");
-    let context = siros_testkit::render::Language::English
-        .shared()
-        .expect("the test app");
-    let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
-    let views = Views::of(&matched, &env, context).expect("views");
-    let m = request.indexed_queries().next().expect("m").0;
-    let option = matched.candidates(m)[0].options[0];
-    let picks: Vec<Offered> = matched
-        .indexed_candidates(m)
-        .map(|(candidate, _)| {
-            Offered::Pick(Pick {
-                query: m,
-                candidate,
-                option,
-            })
-        })
-        .collect();
-    let both = [vec![vec![picks[0]], vec![picks[1]]]];
-    let shown = display(&both, &views, &[]).expect("display");
-    let ids: Vec<&str> = shown.sets()[0]
-        .iter()
-        .map(|slot| slot[0].id().as_str())
-        .collect();
-    assert_eq!(
-        shown.set(0).and_then(|set| set.select(&ids)).err(),
-        Some(SelectionError::TwoTransactions)
-    );
 }

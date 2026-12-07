@@ -7,13 +7,13 @@
 
 use siros_credman::{
     Delegation, Emission, Fulfilment, HostDisplay, NoName, NotEmitted, Presentable, SetFacts,
-    TransactionData, Unshown, WalletDisplay, emit,
+    StaticEntry, TransactionData, Unshown, WalletDisplay, display, emit,
 };
 use siros_i18n::{Bidi, Context, Text};
 use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::consent::CardVisual;
 use siros_openid4vp::ids::{CredentialId, TransactionType};
-use siros_openid4vp::matching::{Accepted, Consent, Match, StaticEntry, Views, display, offer};
+use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views};
 use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::refusal::ErrorCode;
 use siros_openid4vp::rows::{CardImage, ClaimText, DisplayItem, Icon};
@@ -80,7 +80,7 @@ fn judged(
     let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
     let consent = Consent::of(&matched).expect("consent");
     let views = Views::of(&matched, &env, context).expect("views");
-    let sets = offer(&matched, &consent, env.choice());
+    let plans = ConsentPlans::of(&matched, &views, &consent, &env).expect("plans");
     let statics = [StaticEntry {
         id: siros_openid4vp::ids::StaticEntryId::parse("notice").expect("an id"),
         card: CardVisual {
@@ -97,7 +97,7 @@ fn judged(
             written(context, "n".repeat(PARAGRAPH)),
         )],
     }];
-    let shown = display(&sets, &views, &statics).expect("display");
+    let shown = display(&plans, env.choice(), &statics);
     let presentable: Vec<CredentialId<'_>> = presentable
         .iter()
         .map(|id| CredentialId::parse(*id).expect("id"))

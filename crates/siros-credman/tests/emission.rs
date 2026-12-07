@@ -5,15 +5,14 @@
 
 use siros_credman::register::write;
 use siros_credman::{
-    Base, CredmanEntry, Emission, Emitted, NotEmitted, Registration, Unshown, emit,
+    Base, CredmanEntry, Emission, Emitted, NotEmitted, Registration, StaticEntry, Unshown, display,
+    emit,
 };
 use siros_i18n::{Bidi, Context, LocaleTag, Message, ReadAt, ResolveError, Text};
 use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::consent::CardVisual;
 use siros_openid4vp::ids::{StaticEntryId, TransactionType};
-use siros_openid4vp::matching::{
-    Accepted, Consent, Match, StaticEntry, Views, display, offer, statements,
-};
+use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views, statements};
 use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::rows::{
     CardImage, ClaimText, DisplayItem, DisplayValue, Env, Icon, IconReference, ImageMedia,
@@ -112,9 +111,9 @@ impl Case {
         let matched = Match::run(&accepted, &wallet, env, context).expect("match");
         let consent = Consent::of(&matched).expect("consent");
         let views = Views::of(&matched, env, context).expect("views");
-        let sets = offer(&matched, &consent, env.choice());
+        let plans = ConsentPlans::of(&matched, &views, &consent, env).expect("plans");
         let statics = statics(context);
-        let shown = display(&sets, &views, &statics).expect("display");
+        let shown = display(&plans, env.choice(), &statics);
         let ids = shown
             .sets()
             .iter()

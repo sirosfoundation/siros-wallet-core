@@ -6,12 +6,10 @@
 
 use serde_json::{Value, json};
 use siros_credman::register::write;
-use siros_credman::{Base, Emission, Emitted, Registration, Shown, emit};
+use siros_credman::{Base, Display, Emission, Emitted, Registration, Shown, display, emit};
 use siros_i18n::{Bidi, Context, LocaleTag, Message, ReadAt};
 use siros_openid4vp::consent::ConsentEntry;
-use siros_openid4vp::matching::{
-    Accepted, Consent, Display, Match, Views, display, offer, statements,
-};
+use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views, statements};
 use siros_openid4vp::request::Request;
 use siros_openid4vp::rows::{Choice, Env};
 use siros_openid4vp::wallet::Wallet;
@@ -39,8 +37,8 @@ pub fn shown<T>(
     let matched = Match::run(&accepted, wallet, env, context).expect("no fault");
     let consent = Consent::of(&matched).expect("the wallet meets the request");
     let views = Views::of(&matched, env, context).expect("no fault");
-    let sets = offer(&matched, &consent, Choice::First);
-    let display = display(&sets, &views, &[]).expect("no fault");
+    let plans = ConsentPlans::of(&matched, &views, &consent, env).expect("no fault");
+    let display = display(&plans, Choice::First, &[]);
     then(&views, &display)
 }
 

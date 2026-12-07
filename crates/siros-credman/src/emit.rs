@@ -6,9 +6,9 @@
 
 use siros_explain::Explain;
 use siros_i18n::{Context, ResolveError, Text};
-use siros_openid4vp::matching::{Choice, Display};
 use siros_openid4vp::rows::{Icon, WalletText};
 
+use crate::display::{Choice, Display};
 use crate::entry::{CredmanEntry, EntryIcon, PaymentEntry, StandardEntry};
 use crate::field::{Field, NoName};
 
@@ -182,7 +182,10 @@ fn emitted(choice: &Choice<'_>, context: &Context) -> Result<Emitted, Unshown> {
             });
         }
         Choice::Static(entry) => CredmanEntry::of_static(entry),
-        Choice::Entry(view) => CredmanEntry::of(&view.entry),
+        Choice::Option {
+            option,
+            transaction,
+        } => CredmanEntry::of_option(option, *transaction),
     };
     Ok(Emitted::Entry {
         id,

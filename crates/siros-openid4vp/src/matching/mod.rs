@@ -7,17 +7,12 @@
 
 mod consent;
 mod display;
-mod offer;
 mod plan;
 mod record;
 mod rules;
 
 pub use consent::{Consent, Slot, answer_slots, option_of};
-pub use display::{
-    Choice, ChoiceId, Display, DisplaySet, EntryView, Selection, SelectionError, SetIndex,
-    StaticEntry, Views, display, option_items,
-};
-pub use offer::{OfferSet, Offered, each, fills, flatten, offer, ways};
+pub use display::{EntryView, Views, option_items};
 pub use plan::{
     ConsentPlan, ConsentPlans, ConsentSlot, CredentialOption, HandoffError, MAX_PLANS,
     PlanSelectionError, TooManyPlans, Unplanned,
