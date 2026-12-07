@@ -32,6 +32,8 @@ pub mod mdoc_form;
 #[cfg(feature = "request")]
 pub mod present;
 #[cfg(feature = "credential")]
+pub mod receipt;
+#[cfg(feature = "credential")]
 pub mod verify;
 #[cfg(feature = "credential")]
 pub mod witness;
