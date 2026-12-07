@@ -8,9 +8,11 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use siros_explain::Explain;
 use siros_openid4vp::consent::{TransactionBlock, UiLabels};
+use siros_openid4vp::json::Node;
 use siros_openid4vp::matching::{Accepted, CoreRule, Match};
 use siros_openid4vp::plugins::ProfileFinding;
 use siros_openid4vp::resolve::{Finding, Outcome};
+use siros_openid4vp::rows::{NumberLiteral, RawValue};
 use siros_openid4vp::wallet::Holder;
 use siros_qes::{CLAIM, DocumentHref, FailedDocuments, Fetched, NAMESPACE, QesProfile, TYPE};
 
@@ -55,19 +57,22 @@ fn row(
     )
 }
 
-/// A transaction block's UI labels: (title, confirm, cancel).
-fn texts(transaction: &TransactionBlock) -> Option<(String, String, String)> {
+/// A transaction block's UI labels: (title, confirm, optional cancel).
+fn texts(transaction: &TransactionBlock) -> Option<(String, String, Option<String>)> {
     let labels = &transaction.ui_labels;
     Some((
         labels.get(UiLabels::TRANSACTION_TITLE)?.to_string(),
         labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL)?.to_string(),
-        labels.get(UiLabels::DENIAL_ACTION_LABEL)?.to_string(),
+        labels
+            .get(UiLabels::DENIAL_ACTION_LABEL)
+            .map(ToString::to_string),
     ))
 }
 
-/// The texts of the consent header of an approval with that title, in the test app's English.
-fn header(title: &str) -> Option<(String, String, String)> {
-    Some((title.to_owned(), "Approve".to_owned(), "Cancel".to_owned()))
+/// The texts of the consent header of an approval with that title, in the test app's English:
+/// QES defines title and affirmative action alone; cancel inherits the wallet root default.
+fn header(title: &str) -> Option<(String, String, Option<String>)> {
+    Some((title.to_owned(), "Approve".to_owned(), None))
 }
 
 /// The attestation approving signatures, as an mdoc.
@@ -186,6 +191,28 @@ fn csc_7_1_2_is_rendered_by_6_4() {
         "no security hint"
     );
     assert_eq!(texts(transaction), header("Approve qualified signatures"));
+    assert_eq!(transaction.items[0].value_type, Some("label_only"));
+    assert_eq!(transaction.items[0].raw, None);
+    assert_eq!(transaction.items[1].value_type, Some("integer"));
+    // §7.1.2's `numSignatures`, as JSON writes it.
+    let Ok(Node::Number(two)) = Node::parse("2") else {
+        panic!("a JSON number");
+    };
+    assert_eq!(
+        transaction.items[1].raw,
+        Some(RawValue::Number(NumberLiteral::of(&two)))
+    );
+    let doc1 = &transaction.items[2];
+    assert_eq!(doc1.items[2].value_type, Some("url"));
+    assert_eq!(
+        doc1.items[2].raw,
+        Some(RawValue::String(HREFS[0].to_owned()))
+    );
+    assert_eq!(doc1.items[3].value_type, Some("qes:integrity"));
+    assert_eq!(
+        doc1.items[3].raw,
+        Some(RawValue::String("unverified".to_owned()))
+    );
 }
 
 #[test]

@@ -269,12 +269,41 @@ fn metadata_that_breaks_proof_metadata_section_3_makes_the_type_unsupported() {
             ..
         })
     );
-    // Proof Metadata §3.2: an identifier the wallet does not recognise is ignored.
-    assert!(
+    // Proof Metadata §3.2-3.3: rulebook-defined ui_labels keys are validated as display arrays
+    // (100-grapheme default cap) and rendered into the open ui_labels map.
+    decided!(
         render(
             &format!(
                 r#"{{"claims": [{{"path": ["transaction_id"]}}, {}], "ui_labels": {{"x": 5}}}}"#,
                 n("")
+            ),
+            payload
+        ),
+        Outcome::Unsupported(Unsupported::EmptyArray { .. })
+    );
+    decided!(
+        render(
+            &format!(
+                r#"{{"claims": [{{"path": ["transaction_id"]}}, {}], "ui_labels": {{"rulebook_banner": [{{"locale": "en", "value": "{}"}}]}}}}"#,
+                n(""),
+                "b".repeat(101)
+            ),
+            payload
+        ),
+        Outcome::Unsupported(Unsupported::UiLabel {
+            violation: LabelViolation::TooLong {
+                clusters: 101,
+                max: 100
+            },
+            ..
+        })
+    );
+    assert!(
+        render(
+            &format!(
+                r#"{{"claims": [{{"path": ["transaction_id"]}}, {}], "ui_labels": {{"rulebook_banner": [{{"locale": "en", "value": "{}"}}]}}}}"#,
+                n(""),
+                "b".repeat(100)
             ),
             payload
         )

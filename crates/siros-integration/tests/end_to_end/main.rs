@@ -343,10 +343,14 @@ fn assert_core_a4(answered: &Answered) {
             labels
                 .get(UiLabels::AFFIRMATIVE_ACTION_LABEL)
                 .expect("confirm"),
-            labels.get(UiLabels::DENIAL_ACTION_LABEL).expect("cancel"),
         ]
         .map(ToString::to_string),
-        ["Payment Confirmation", "Pay", "Cancel"]
+        ["Payment Confirmation", "Pay"]
+    );
+    assert_eq!(
+        labels.get(UiLabels::DENIAL_ACTION_LABEL),
+        None,
+        "Core A.1 omits denial_action_label; the wallet uses root ui_labels"
     );
     let header = transaction.payment.as_ref().expect("a payment's header");
     assert_eq!(

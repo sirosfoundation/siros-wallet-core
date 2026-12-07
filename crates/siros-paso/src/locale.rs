@@ -8,15 +8,15 @@ use rustc_hash::FxHashSet;
 use siros_openid4vp::ids::LocaleTag;
 
 use crate::conform::ClaimIndex;
-use crate::metadata::{DisplayArray, EntryLocale, LabelForm, Localized, UiKey};
+use crate::metadata::{DisplayArray, EntryLocale, LabelForm, Localized};
 
 /// A display array by what it labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ArrayKey {
     /// A claim's `display`.
     Claim(ClaimIndex),
-    /// A UI label's entries.
-    Ui(UiKey),
+    /// A UI label's entries, by its position in `Metadata::ui`.
+    Ui(usize),
 }
 
 /// The entries a template whose claim is absent discards (View §3 template).

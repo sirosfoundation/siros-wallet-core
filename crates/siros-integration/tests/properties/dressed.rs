@@ -633,21 +633,9 @@ fn boxes(
             .expect("the bound entry renders");
         let t = &rendered.view;
         let transaction = view.entry.transaction().expect("a transaction block");
-        let labels = &transaction.ui_labels;
-        assert_eq!(
-            (
-                labels.get(UiLabels::TRANSACTION_TITLE),
-                labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL),
-                labels.get(UiLabels::DENIAL_ACTION_LABEL),
-            ),
-            (
-                Some(&t.title),
-                Some(&t.actions.confirm),
-                Some(&t.actions.deny),
-            ),
-            "P-header"
-        );
+        assert_eq!(transaction.ui_labels, t.ui_labels, "P-header");
         let shown = t.items();
+        let hint = t.ui_labels.get(UiLabels::SECURITY_HINT);
         match CredmanEntry::of(&view.entry) {
             CredmanEntry::Payment(payment) => {
                 // View §2: merchant and amount show once, in the payment entry; every other
@@ -685,7 +673,8 @@ fn boxes(
                     "P-payment method"
                 );
                 assert_eq!(
-                    payment.additional_info, t.actions.hint,
+                    payment.additional_info.as_ref(),
+                    hint,
                     "P-hint on the entry"
                 );
                 tally.add("payment boxes");
@@ -705,11 +694,11 @@ fn boxes(
                     ),
                     "P-card is the identity"
                 );
-                assert_eq!(standard.warning, t.actions.hint, "P-hint on the entry");
+                assert_eq!(standard.warning.as_ref(), hint, "P-hint on the entry");
                 tally.add("PaSO standard boxes");
             }
         }
-        if t.actions.hint.is_some() {
+        if hint.is_some() {
             tally.add("hints on entries");
         }
     }

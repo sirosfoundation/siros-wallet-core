@@ -9,7 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use siros_i18n::Text;
 use siros_openid4vp::claims::Concrete;
-use siros_openid4vp::consent::{HeaderItem, PaymentHeader, UiLabels};
+use siros_openid4vp::consent::{HeaderItem, PaymentHeader};
 use siros_openid4vp::plugins::{
     AttestedName, AttestedText, Binding, Carriage, NoCandidate, Profile,
 };
@@ -245,20 +245,7 @@ pub fn case(case: &Case, tally: &mut Tally) {
     };
     tally.add("bound");
     let view = &rendered.view;
-    let labels = &bound.transaction.ui_labels;
-    assert_eq!(
-        (
-            labels.get(UiLabels::TRANSACTION_TITLE),
-            labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL),
-            labels.get(UiLabels::DENIAL_ACTION_LABEL),
-        ),
-        (
-            Some(&view.title),
-            Some(&view.actions.confirm),
-            Some(&view.actions.deny),
-        ),
-        "P-header"
-    );
+    assert_eq!(bound.transaction.ui_labels, view.ui_labels, "P-ui_labels");
     // Generic §3.2, Mandate §2.2: a row of a section shows under a group headed by the section.
     // A payment header holds its two rows' items, and the other items leave them out.
     let grouped: Vec<(Option<&Text>, &DisplayItem)> = bound
@@ -307,11 +294,6 @@ pub fn case(case: &Case, tally: &mut Tally) {
         assert_eq!(bound.transaction.payment, None, "P-standard box");
         tally.add("standard boxes");
     }
-    assert_eq!(
-        labels.get(UiLabels::SECURITY_HINT),
-        view.actions.hint.as_ref(),
-        "P-hint on the entry"
-    );
     // What the response attests: the locale shown (Core §7.2), the stored metadata's integrity.
     let mut attested = vec![(
         AttestedName::new("display_locale"),

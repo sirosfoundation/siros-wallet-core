@@ -7,6 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use siros_i18n::{Context, Text};
 use siros_openid4vp::claims::Concrete;
+use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::rows::Env;
 use siros_paso::Rendered;
 use siros_paso::mandate::MandateLabel;
@@ -243,15 +244,26 @@ pub fn check(
             .and_then(|u| u.get(key))
             .and_then(Value::as_array)
     };
-    let mut labels = vec![("security_hint", view.actions.hint.as_ref().map(shown))];
+    let mut labels = vec![(
+        "security_hint",
+        view.ui_labels.get(UiLabels::SECURITY_HINT).map(shown),
+    )];
     if !mandate {
         labels.extend([
-            ("transaction_title", Some(shown(&view.title))),
+            (
+                "transaction_title",
+                view.ui_labels.get(UiLabels::TRANSACTION_TITLE).map(shown),
+            ),
             (
                 "affirmative_action_label",
-                Some(shown(&view.actions.confirm)),
+                view.ui_labels
+                    .get(UiLabels::AFFIRMATIVE_ACTION_LABEL)
+                    .map(shown),
             ),
-            ("denial_action_label", Some(shown(&view.actions.deny))),
+            (
+                "denial_action_label",
+                view.ui_labels.get(UiLabels::DENIAL_ACTION_LABEL).map(shown),
+            ),
         ]);
     }
     for (key, got) in labels {
@@ -263,23 +275,25 @@ pub fn check(
                 "P-locale ui label {key}"
             );
             tally.add("ui labels checked for locale");
+        } else if key == "denial_action_label" && ui_array(key).is_none() {
+            assert!(
+                got.is_none(),
+                "P-no wallet denial fallback in transaction ui_labels"
+            );
         }
     }
     // View §2: the security_hint shows exactly when the metadata populates it.
     assert_eq!(
-        view.actions.hint.is_some(),
+        view.ui_labels.get(UiLabels::SECURITY_HINT).is_some(),
         ui_array("security_hint").is_some(),
         "P-hint"
     );
     // The Payment rulebook alone presents as a payment, its merchant and amount shown.
-    if view.payment.is_some() {
-        let (merchant, amount) = view
-            .payment_texts()
-            .expect("P-payment: the rows show texts");
+    if kind == "urn:paso:sca:global:payment:1"
+        && let Some((merchant, amount)) = view.payment_texts()
+    {
         assert!(
-            kind == "urn:paso:sca:global:payment:1"
-                && !shown(merchant).trim().is_empty()
-                && !shown(amount).trim().is_empty(),
+            !shown(merchant).trim().is_empty() && !shown(amount).trim().is_empty(),
             "P-payment {view:?}"
         );
     }

@@ -111,7 +111,7 @@ use std::error::Error;
 
 use siros_explain::Explain;
 use siros_i18n::Context;
-use siros_openid4vp::consent::{TransactionBlock, UiLabels};
+use siros_openid4vp::consent::TransactionBlock;
 use siros_openid4vp::detail;
 #[cfg(all(feature = "resolve", feature = "sealed-signals"))]
 use siros_openid4vp::host::Slot;
@@ -658,8 +658,7 @@ fn attested(locale: &LocaleTag, source: Source) -> Result<Attested, Fault> {
 }
 
 /// What a rendering gives the core: `entries`, which it authorizes, `attested`, and the
-/// transaction. The transaction holds the title, the actions and the hint as UI labels, and the
-/// rows as [`laid_out`] lays them out.
+/// transaction. The transaction holds the UI labels, and the rows as [`laid_out`] lays them out.
 ///
 /// # Errors
 ///
@@ -671,17 +670,12 @@ fn bound(
     entries: BoundEntries,
 ) -> Result<Bound, Fault> {
     let TransactionView {
-        title,
+        ui_labels,
         rows,
-        actions,
         payment,
         ..
     } = view;
     let (items, payment) = laid_out(rows, payment)?;
-    let mut ui_labels = UiLabels::of(title, actions.confirm, actions.deny);
-    if let Some(hint) = actions.hint {
-        ui_labels.insert(UiLabels::SECURITY_HINT, hint);
-    }
     Ok(Bound {
         entries,
         attested,

@@ -8,6 +8,7 @@ use std::num::NonZeroUsize;
 use siros_explain::Explain;
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::refusal::ReprOption;
+use siros_openid4vp::rows::NumberLiteral;
 
 use crate::binding::ApprovalHash;
 
@@ -116,9 +117,9 @@ impl fmt::Display for DocumentNumber {
     }
 }
 
-/// `numSignatures`: a positive integer, as its digits.
+/// `numSignatures`: a positive integer, as the request writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SignatureCount(String);
+pub(crate) struct SignatureCount(NumberLiteral);
 
 impl SignatureCount {
     /// A JSON integer above zero; JSON writes it without sign or leading zero.
@@ -127,7 +128,7 @@ impl SignatureCount {
             Node::Number(number)
                 if number.text() != "0" && number.text().bytes().all(|b| b.is_ascii_digit()) =>
             {
-                Some(Self(number.text().to_owned()))
+                Some(Self(NumberLiteral::of(number)))
             }
             _ => None,
         }
@@ -135,6 +136,11 @@ impl SignatureCount {
 
     /// The count's digits.
     pub(crate) fn digits(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// The count as the request writes it.
+    pub(crate) const fn literal(&self) -> &NumberLiteral {
         &self.0
     }
 }

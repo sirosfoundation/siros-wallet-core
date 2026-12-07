@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use siros_i18n::{Context, Text};
+use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::ids::{CredentialId, DocumentKey, FormatId, LocaleTag};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Exclude;
@@ -327,13 +328,21 @@ pub fn rows(view: &TransactionView) -> Vec<Shown> {
     view.rows.iter().map(row).collect()
 }
 
-/// A rendering's title, confirm and deny actions, and hint.
-pub fn actions(view: &TransactionView) -> (String, String, String, Option<String>) {
+/// A rendering's title, confirm action, optional deny action, and optional hint.
+pub fn actions(view: &TransactionView) -> (String, String, Option<String>, Option<String>) {
     (
-        plain(&view.title),
-        plain(&view.actions.confirm),
-        plain(&view.actions.deny),
-        view.actions.hint.as_ref().map(plain),
+        plain(
+            view.ui_labels
+                .get(UiLabels::TRANSACTION_TITLE)
+                .expect("transaction_title"),
+        ),
+        plain(
+            view.ui_labels
+                .get(UiLabels::AFFIRMATIVE_ACTION_LABEL)
+                .expect("affirmative_action_label"),
+        ),
+        view.ui_labels.get(UiLabels::DENIAL_ACTION_LABEL).map(plain),
+        view.ui_labels.get(UiLabels::SECURITY_HINT).map(plain),
     )
 }
 
@@ -352,8 +361,8 @@ impl std::ops::Deref for Seen {
 }
 
 impl Seen {
-    /// The title, the confirm and deny actions, the hint.
-    pub fn text(&self) -> (String, String, String, Option<String>) {
+    /// The title, the confirm action, the optional deny action, and the optional hint.
+    pub fn text(&self) -> (String, String, Option<String>, Option<String>) {
         actions(&self.rendered.view)
     }
 

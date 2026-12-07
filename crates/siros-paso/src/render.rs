@@ -16,7 +16,7 @@ use std::num::NonZeroUsize;
 use siros_explain::Explain;
 use siros_i18n::{Context, Message, Text, TextWriter};
 use siros_openid4vp::claims::{Concrete, ConcretePath};
-use siros_openid4vp::consent::{HeaderItem, PaymentHeader};
+use siros_openid4vp::consent::{HeaderItem, PaymentHeader, UiLabels};
 use siros_openid4vp::detail;
 use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::json::Node;
@@ -32,7 +32,7 @@ use crate::labels::{self, Directional, LabelLimits, LabelSlot};
 use crate::locale::{ArrayKey, Discarded, matched, select};
 use crate::mandate;
 use crate::markdown;
-use crate::metadata::{DisplayArray, Displayed, LabelForm, Localized, Metadata, RESERVED, UiKey};
+use crate::metadata::{DisplayArray, Displayed, LabelForm, Localized, Metadata, RESERVED};
 use crate::outcome::{Excluded, NotCompatible, Outcome, RenderedAt, Stop, Unsupported};
 use crate::path::{at, concrete_text};
 use crate::rulebook::{Family, GenericSubtype, MandateSubtype, PasoType, PaymentClaims, Rulebook};
@@ -94,17 +94,6 @@ pub struct ViewRow {
     pub claim: ClaimIndex,
 }
 
-/// The consent's actions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Actions {
-    /// The confirm action.
-    pub confirm: Text,
-    /// The denial action: the metadata's, else the wallet's own (Proof Metadata §3.2).
-    pub deny: Text,
-    /// The `security_hint`: plain text, shown exactly.
-    pub hint: Option<Text>,
-}
-
 /// The rows a payment presentation's header shows: its counterparty's and its amount's, both with
 /// a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,12 +133,13 @@ impl PaymentRows {
 pub struct TransactionView {
     /// The locale View §4 selected, which the response reports (Core §7.2).
     pub locale: LocaleTag,
-    /// The transaction title.
-    pub title: Text,
-    /// The rows, in the rulebook's order.
+    /// Open map of UI labels strictly from this transaction: every rendered metadata `ui_labels`
+    /// entry, plus the rulebook's `transaction_title` and `affirmative_action_label` when absent
+    /// from metadata. `denial_action_label` is present only when supplied by the metadata
+    /// (otherwise the wallet uses its own root default).
+    pub ui_labels: UiLabels,
+    /// The flat rendered claim rows, in the rulebook's order.
     pub rows: Vec<ViewRow>,
-    /// The actions.
-    pub actions: Actions,
     /// For a type that presents as a payment, the rows its header shows.
     pub payment: Option<PaymentRows>,
 }
@@ -393,50 +383,69 @@ impl<'r> Request<'r> {
             let position = taken(key, &shown.instance.display.names)?;
             rows.push(self.row(reads, rulebook, position, shown)?);
         }
-        let ui = |key: UiKey| -> Result<Option<Text>, Stop> {
-            let Some(label) = metadata.ui.iter().find(|label| label.key == key) else {
-                return Ok(None);
-            };
-            let position = taken(ArrayKey::Ui(key), &label.entries)?;
+        let mut given: Vec<(String, Text)> = Vec::with_capacity(metadata.ui.len());
+        for (idx, label) in metadata.ui.iter().enumerate() {
+            let position = taken(ArrayKey::Ui(idx), &label.entries)?;
             let placed = Placed {
                 entries: &label.entries,
                 position,
-                limit: self.typed.limits.of(key.slot()),
-                at: RenderedAt::Ui { key },
+                limit: self.typed.limits.of(label.key.slot()),
+                at: RenderedAt::Ui {
+                    key: label.key.clone(),
+                },
             };
-            self.label(reads, &NullIndices::default(), placed).map(Some)
-        };
-        let title = ui(UiKey::TransactionTitle)?;
-        let confirm = ui(UiKey::AffirmativeActionLabel)?;
-        let deny = ui(UiKey::DenialActionLabel)?;
-        let hint = ui(UiKey::SecurityHint)?;
-        // The claim instances (View §2), then the title, the confirm and deny actions and the hint
-        // (Proof Metadata §3.2).
-        let items = rows.len() + 3 + usize::from(hint.is_some());
-        if items > self.bound.get() {
+            let text = self.label(reads, &NullIndices::default(), placed)?;
+            given.push((label.key.name().to_owned(), text));
+        }
+        let extra_ui = given
+            .iter()
+            .filter(|(key, _)| {
+                !matches!(
+                    key.as_str(),
+                    UiLabels::TRANSACTION_TITLE
+                        | UiLabels::AFFIRMATIVE_ACTION_LABEL
+                        | UiLabels::DENIAL_ACTION_LABEL
+                )
+            })
+            .count();
+        let item_count = rows.len() + 3 + extra_ui;
+        if item_count > self.bound.get() {
             return Err(NotCompatible::TooManyItems {
-                items,
+                items: item_count,
                 bound: self.bound,
             }
             .into());
         }
-        let or_own = |label: Option<Text>, own: &dyn Message| match label {
-            Some(label) => Ok(label),
-            None => resolved(self.context, own),
+        let take = |key: &str| {
+            given
+                .iter()
+                .find(|(known, _)| known == key)
+                .map(|(_, text)| text.clone())
         };
+        let title = match take(UiLabels::TRANSACTION_TITLE) {
+            Some(title) => title,
+            None => resolved(self.context, &rulebook.title())?,
+        };
+        let confirm = match take(UiLabels::AFFIRMATIVE_ACTION_LABEL) {
+            Some(confirm) => confirm,
+            None => resolved(self.context, &rulebook.confirm())?,
+        };
+        let deny = match take(UiLabels::DENIAL_ACTION_LABEL) {
+            Some(deny) => deny,
+            None => resolved(self.context, &WalletText::Deny)?,
+        };
+        let mut ui_labels = UiLabels::of(title, confirm, deny);
+        for (key, text) in given {
+            ui_labels.insert(key, text);
+        }
         let payment = match rulebook {
             Rulebook::Payment(claims) => payment_rows(&rows, *claims),
             _ => None,
         };
         Ok(TransactionView {
             locale,
-            title: or_own(title, &rulebook.title())?,
+            ui_labels,
             rows,
-            actions: Actions {
-                confirm: or_own(confirm, &rulebook.confirm())?,
-                deny: or_own(deny, &WalletText::Deny)?,
-                hint,
-            },
             payment,
         })
     }
@@ -570,7 +579,8 @@ impl<'r> Request<'r> {
         }
     }
 
-    /// One instance's row: its label in the presentation's language, its value, its section.
+    /// One instance's row: its label in the presentation's language, its typed value, and its
+    /// machine literal.
     fn row(
         &self,
         reads: Reads<'_, '_>,
@@ -587,13 +597,24 @@ impl<'r> Request<'r> {
             at: RenderedAt::Claim { claim: claim() },
         };
         let label = self.label(reads, &instance.nulls, placed)?;
-        let (kind, value) = match content {
-            Content::Alone => (None, None),
-            Content::Image(image) => (Some(ValueKind::Image), Some(DisplayValue::Image(image))),
-            Content::Formatted(kind, parsed) => (
-                Some(ValueKind::Formatted(kind)),
-                Some(DisplayValue::Text(self.value_text(parsed)?)),
+        let (kind, value, value_type, raw) = match content {
+            Content::Alone => (None, None, Some("label_only"), None),
+            Content::Image(image) => (
+                Some(ValueKind::Image),
+                Some(DisplayValue::Image(image)),
+                Some("image"),
+                None,
             ),
+            Content::Formatted(kind, parsed) => {
+                let raw = parsed.raw(kind);
+                let value_type = kind.wire_name();
+                (
+                    Some(ValueKind::Formatted(kind)),
+                    Some(DisplayValue::Text(self.value_text(parsed)?)),
+                    value_type,
+                    raw,
+                )
+            }
             Content::Template(Some(marked)) => (
                 Some(ValueKind::Formatted(FormattedKind::MiniMarkdown)),
                 Some(DisplayValue::Text(self.interpolated(
@@ -601,6 +622,8 @@ impl<'r> Request<'r> {
                     marked.slot,
                     marked.values,
                 )?)),
+                Some("mini_markdown"),
+                None,
             ),
             Content::Template(None) => {
                 return Err(
@@ -635,8 +658,8 @@ impl<'r> Request<'r> {
                 id: owned(&instance.path),
                 label,
                 value,
-                value_type: None,
-                raw: None,
+                value_type,
+                raw,
                 items: Vec::new(),
             },
             section,
@@ -684,12 +707,12 @@ fn discarded(
             }
         }
     }
-    for label in &metadata.ui {
+    for (idx, label) in metadata.ui.iter().enumerate() {
         for (position, entry) in label.entries.entries().iter().enumerate() {
             if let LabelForm::Template(template) = &entry.label
                 && template.resolve(reads, &NullIndices::default())?.is_none()
             {
-                discarded.discard(ArrayKey::Ui(label.key), position);
+                discarded.discard(ArrayKey::Ui(idx), position);
             }
         }
     }
@@ -744,7 +767,8 @@ pub(crate) fn arrays<'a, 'm>(metadata: &'a Metadata<'m>) -> Vec<(ArrayKey, &'a D
             metadata
                 .ui
                 .iter()
-                .map(|label| (ArrayKey::Ui(label.key), &label.entries)),
+                .enumerate()
+                .map(|(idx, label)| (ArrayKey::Ui(idx), &label.entries)),
         )
         .collect()
 }

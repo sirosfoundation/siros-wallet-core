@@ -12,7 +12,7 @@ use siros_explain::Explain;
 use siros_i18n::{CatalogError, Message, Named, Schemas, Text};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::refusal::ReprItem;
-use siros_openid4vp::rows::{BooleanText, ClaimText, HttpsUrl};
+use siros_openid4vp::rows::{BooleanText, ClaimText, HttpsUrl, RawValue};
 use siros_syntax::Value;
 
 use crate::frequency::Frequency;
@@ -35,6 +35,15 @@ impl ValueKind {
         match self {
             Self::Image => "image",
             Self::Formatted(kind) => kind.as_str(),
+        }
+    }
+
+    /// The normative PaSO View §3 `value_type` wire string; `None` for plain text.
+    #[must_use]
+    pub const fn wire_name(self) -> Option<&'static str> {
+        match self {
+            Self::Image => Some("image"),
+            Self::Formatted(kind) => kind.wire_name(),
         }
     }
 }
@@ -85,6 +94,23 @@ impl FormattedKind {
             Self::CurrencyAmount => "currency_amount",
             Self::MiniMarkdown => "mini_markdown",
             Self::Url => "url",
+        }
+    }
+
+    /// The normative PaSO View §3 `value_type` wire string; `None` for plain text.
+    #[must_use]
+    pub const fn wire_name(self) -> Option<&'static str> {
+        match self {
+            Self::Text => None,
+            Self::Boolean => Some("boolean"),
+            Self::Frequency => Some("frequency"),
+            Self::Date => Some("iso_date"),
+            Self::Time => Some("iso_time"),
+            Self::DateTime => Some("iso_date_time"),
+            Self::Currency => Some("iso_currency"),
+            Self::CurrencyAmount => Some("iso_currency_amount"),
+            Self::MiniMarkdown => Some("mini_markdown"),
+            Self::Url => Some("url"),
         }
     }
 }
@@ -269,6 +295,27 @@ pub enum Shown {
 }
 
 impl Parsed {
+    /// The machine-readable literal carried on a typed [`siros_openid4vp::rows::DisplayItem`];
+    /// `None` for plain text and `mini_markdown`.
+    #[must_use]
+    pub fn raw(&self, kind: FormattedKind) -> Option<RawValue> {
+        match (kind, self) {
+            (FormattedKind::Text | FormattedKind::MiniMarkdown, _) => None,
+            (FormattedKind::Url, Self::Text(url)) => Some(RawValue::String(url.clone())),
+            (_, Self::Boolean(value)) => Some(RawValue::Bool(*value)),
+            (_, Self::Frequency(frequency)) => Some(RawValue::String(frequency.code().to_owned())),
+            (
+                _,
+                Self::Date(value)
+                | Self::Time(value)
+                | Self::DateTime(value)
+                | Self::Currency(value)
+                | Self::Amount(value),
+            ) => Some(RawValue::String(value.text().to_owned())),
+            (_, Self::Text(_) | Self::Markdown(_)) => None,
+        }
+    }
+
     /// How the value shows alone: siros-openid4vp's [`ClaimText`] for a text, a date and a date
     /// and time, [`BooleanText`] for a boolean, the crate's [`Frequency`] and [`ValueText`] for
     /// the other kinds; a `mini_markdown` text its spans.
