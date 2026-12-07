@@ -412,6 +412,10 @@ pub struct VpParams {
     pub verifier_session_id: String,
     /// The transaction data entries, raw — the KB-JWT hashes.
     pub transaction_data: Vec<String>,
+    /// The DCQL query as raw JSON text, when the request carried one —
+    /// the presenter's transaction-data binding validates the entries'
+    /// credential_ids against it (wmp-openid4x §3.2.5).
+    pub dcql_query: Option<String>,
     /// The transport's selection handle, as the match answer carried
     /// it (WMP OpenID4x 3.2.3.1): passed through unchanged.
     pub selection_handle: Option<String>,
@@ -472,6 +476,7 @@ impl From<engine_ports::VpParams> for VpParams {
             verifier_jwk_thumbprint: p.verifier_jwk_thumbprint,
             verifier_session_id: p.verifier_session_id,
             transaction_data: p.transaction_data,
+            dcql_query: p.dcql_query.and_then(|q| serde_json::to_string(&q).ok()),
             selection_handle: p.selection_handle,
             verified_request: p.verified_request.map(Into::into),
             response_encryption: p.response_encryption.map(Into::into),

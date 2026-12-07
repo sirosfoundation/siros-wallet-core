@@ -608,6 +608,15 @@ pub struct VpParams {
     /// the KB-JWT (TS12).
     #[serde(default)]
     pub transaction_data: Vec<String>,
+    /// The DCQL query, raw — the presenter's transaction-data binding
+    /// validates the entries against the query they name
+    /// (wmp-openid4x §3.2.5's `credential_ids`: the DCQL credential
+    /// query ids the entry is bound to). Absent when the request
+    /// carried none, and then [`VpParams::transaction_data`] is empty
+    /// too — an entry the request's own query does not carry is
+    /// refused before the ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dcql_query: Option<serde_json::Value>,
     /// The Digital Credentials API channel's origin (OpenID4VP 1.0
     /// §8.4): the request's `expected_origins` first entry — the
     /// KB-JWT's `aud` and the mdoc DCAPIHandover origin (B.2.6.2).
