@@ -20,6 +20,7 @@
 //! `tests/config_equivalence.rs` is that CI layer: both shapes over the same vectors and
 //! fixtures, the outputs asserted identical; `tests/registry.rs` pins the dispatch.
 
+pub mod features;
 pub mod grammar;
 pub mod pair;
 pub mod systems;
@@ -39,7 +40,7 @@ use serde_json::Value;
 #[cfg(feature = "request")]
 use siros_codec::signature::Es256Signature;
 use siros_mdoc::{CoseAlgorithm, DigestAlgorithm};
-use siros_zkp_req::{CredentialType, FnId, InputName};
+use siros_zkp_req::{CredentialType, InputName};
 use std::fmt::Debug;
 
 use crate::catalogue::{Config, Prf};
@@ -49,6 +50,7 @@ use crate::prover::{ProofJob, Statement};
 use crate::system::Unsupported;
 use crate::verifier_id::{PseudonymValue, VerifierId, VerifierInput};
 
+use self::features::Feature;
 use self::grammar::{GrammarFault, Pseudonym};
 use self::mdoc_form::{ClaimSpec, Claims, FormFault, MdocParts};
 use self::systems::SystemSpec;
@@ -87,10 +89,6 @@ pub trait Rulebook {
     /// row per element, with the closure that maps its fault to [`Self::FormError`].
     const CLAIMS: &'static [ClaimSpec<Self::FormError>];
 
-    /// The row of [`Self::CLAIMS`] that carries the birth date — the claim the `age_check`
-    /// assertions hold for.
-    const BIRTH_DATE_CLAIM: usize;
-
     /// The row of [`Self::CLAIMS`] the seed commits to.
     const SEED_CLAIM: usize;
 
@@ -117,12 +115,6 @@ pub trait Rulebook {
     /// reference produces.
     type Rule: Into<InvalidRequest>;
 
-    /// The `fn_id` of the `pseudonym` function.
-    const PSEUDONYM_FN: &'static str;
-
-    /// The `fn_id` of the `age_check` function.
-    const AGE_CHECK_FN: &'static str;
-
     /// The rulebook's rule of a [`GrammarFault`] the grammar's machinery reports.
     fn rule_of(fault: GrammarFault) -> Self::Rule;
 
@@ -134,6 +126,16 @@ pub trait Rulebook {
     /// [`Self::Rule`]: the credential type names the rulebook's profiled form without the
     /// members its rule requires.
     fn form_of(credential_type: &CredentialType) -> Result<Option<Self::Form>, Self::Rule>;
+
+    /// The rulebook's feature library: the functions a query can ask of it, one
+    /// entry per function, each binding its `fn_id`, its claim rows, its
+    /// parameters and its result rule. The pattern's readers dispatch a query's
+    /// items over this table; a function no entry names is not the rulebook's
+    /// ([`Feature::of`]). The two standard features are the first entries —
+    /// `pseudonym` and `age_check`, the ones the pattern types natively; a
+    /// rulebook needing a function they do not express implements its flow by
+    /// hand (the native-plugin form, the module docs' escape hatch).
+    const FEATURES: &'static [Feature];
 
     /// The named configuration `name`, with its `verifier_context`: the rulebook's
     /// vocabulary of `pseudonym` configurations and their context rules.
@@ -150,9 +152,6 @@ pub trait Rulebook {
     /// Whether the rulebook defines `prf` for the form `form` and the configuration
     /// `config`.
     fn prf_defined_for(prf: Prf, form: Self::Form, config: &Config) -> bool;
-
-    /// Whether the function `fn_id` has a result (`zkp_req`, Section 3).
-    fn has_result(fn_id: &FnId) -> bool;
 
     // ===== The systems =====
 

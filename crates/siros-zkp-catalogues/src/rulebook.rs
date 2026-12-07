@@ -17,7 +17,7 @@ use siros_codec::date::Date;
 #[cfg(feature = "request")]
 use siros_codec::signature::Es256Signature;
 use siros_mdoc::{CoseAlgorithm, DigestAlgorithm};
-use siros_zkp_req::{CredentialType, FnId, InputName, ProofBackend, SystemId};
+use siros_zkp_req::{CredentialType, InputName, ProofBackend, SystemId};
 #[cfg(feature = "request")]
 use zeroize::Zeroizing;
 
@@ -28,6 +28,7 @@ use crate::catalogue::{
     MDOC_DOCTYPE,
 };
 use crate::mdoc::{FormError, NymAuthMdoc};
+use crate::pattern::features::Feature;
 use crate::pattern::grammar::{ConfigFault, GrammarFault, Pseudonym};
 use crate::pattern::mdoc_form::{ClaimForm, ClaimSpec, Claims, FormFault, MdocParts};
 use crate::pattern::systems::SystemSpec;
@@ -64,6 +65,17 @@ const CLAIMS: &[ClaimSpec<FormError>] = &[
     ClaimSpec {
         identifier: "psc",
         form: ClaimForm::OptionalCommitment(FormError::Psc),
+    },
+];
+
+/// The feature library of the nym_auth grammar: the two standard entries, with the
+/// function identifiers of the catalogue and the claim row the `age_check`
+/// assertions hold for.
+const FEATURES: &[Feature] = &[
+    Feature::Pseudonym { fn_id: "pseudonym" },
+    Feature::AgeCheck {
+        fn_id: "age_check",
+        claim: BIRTH_DATE,
     },
 ];
 
@@ -147,9 +159,9 @@ impl Rulebook for NymAuthRulebook {
 
     const CLAIMS: &'static [ClaimSpec<FormError>] = CLAIMS;
 
-    const BIRTH_DATE_CLAIM: usize = BIRTH_DATE;
-
     const SEED_CLAIM: usize = SEED;
+
+    const FEATURES: &'static [Feature] = FEATURES;
 
     fn form_error_of(fault: FormFault) -> FormError {
         match fault {
@@ -181,10 +193,6 @@ impl Rulebook for NymAuthRulebook {
             _ => Err(FormError::NameSpace),
         }
     }
-
-    const PSEUDONYM_FN: &'static str = "pseudonym";
-
-    const AGE_CHECK_FN: &'static str = "age_check";
 
     fn rule_of(fault: GrammarFault) -> CatalogueRule {
         match fault {
@@ -268,10 +276,6 @@ impl Rulebook for NymAuthRulebook {
             (Prf::HashdhBls12381G1, Form::BbsCd) => *config == Config::KnownOffenderMatchingSsc,
             (Prf::Sha256, Form::BbsCd) | (Prf::HashdhBls12381G1, Form::Mdoc) => false,
         }
-    }
-
-    fn has_result(fn_id: &FnId) -> bool {
-        fn_id.as_str() == Self::PSEUDONYM_FN
     }
 
     fn systems() -> &'static [SystemSpec<NymAuthSystem>] {

@@ -31,6 +31,7 @@ use crate::verify::{
     Verified, VerifyInput,
 };
 
+use super::features::Feature;
 use super::grammar::{PseudonymItem, Query, Read};
 use super::systems::{supports, SystemRef, SystemSpec};
 use super::Rulebook;
@@ -81,7 +82,7 @@ pub fn check_presentation<R: Rulebook + ?Sized>(
         &formats,
         &presentation,
         |id| SystemSpec::<R::System>::find::<R>(id).map(|spec| SystemRef::<R>::of(spec)),
-        |item| R::has_result(item.fn_id()),
+        |item| Feature::has_result(R::FEATURES, item.fn_id().as_str()),
     )
     .map_err(Rejection::Structure)?;
     let option = option.clone();
