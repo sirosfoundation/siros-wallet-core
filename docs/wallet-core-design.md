@@ -1999,7 +1999,7 @@ parameter A.2 lists, and the wallet ignores it (reading 12): the scope queries, 
 `RegistryBuilder::scope` sit under `uri`, and a DC API build holds an empty `Scopes`. HAIP and
 WE BUILD define no scope value, so their builds register none.
 
-#### Consent entries (`consent.rs`, `match`)
+#### Consent entries & common consent plans (`consent.rs`, `rows`, `matching`, `match`)
 
 The core composes a consent entry as platform-neutral data. A format plug-in draws a credential's
 `DrawnCard`. A profile binds a `TransactionBlock` for the query's transaction data. Every text in an
@@ -2239,6 +2239,13 @@ picks. Either shape offers each selection that the plans accept exactly once.
 `DisplaySet::select` reads the ids that Credential Manager returns, and it refuses ids that do not
 fit the set (`SelectionError`). `Selection::ids` gives the record ids for `with_handoff` or
 `Prepared::prepare`. A set shows one plan, so a selection holds one transaction at most (C3).
+
+- **`siros-consent-ui`** (Wallet UI only; forbidden in every matcher build in `xtask/builds.json`):
+  wraps the exact same `ConsentPlans` with an authenticated `VerifierBlock` (from `Authenticated`)
+  into `WalletConsent { verifier, ui_labels, slots }` (or `WalletConsent::from_handoff` from
+  Credential Manager's returned `RecordId`s), validates selections into `WalletConsentSelection`
+  for `Prepared::prepare`, and serializes the JSON wire contract (UTF-16 `RichText` spans,
+  plain-text `security_hint`, exact RFC 8259 numeric literals).
 
 #### The core's vocabulary (`json`, `cbor`, `ids`, `plugins`, `wallet`, `claims::kit`)
 
@@ -3497,6 +3504,7 @@ siros-openid4vp     the core: a request in, a response built               match
 │   └── siros-ts12  TS12's PaSO metadata, settings and phase 2              transaction-data; siros-paso's scheme
 ├── siros-qes       CSC's QES transaction data                              sri; default resolve, sha3: its SHA-3 approval hashes
 ├── siros-credman   Credential Manager's sets and entries; the entry emission; the registration; register: its writer   match
+├── siros-consent-ui Wallet consent UI over ConsentPlans; VerifierBlock; UTF-16 JSON wire contract   resolve; default styled
 ├── siros-webuild   WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer     signed, uri
 └── siros-zkp-req   zkp_req's existing format, until the zkp_req proposal   resolve, cbor
 siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats; catalogs   derive | check | load | write | schemas | styled
@@ -3520,6 +3528,7 @@ siros-matcher       siros-dc-matcher: the core and the plug-ins without resolve,
 | siros-paso | the core; siros-explain; siros-syntax; siros-i18n with `derive`; siros-x509 under `resolve` | the traits it implements; PaSO View's values, read by its schemas `SCHEMAS` over siros-syntax's `ISO`; its statements, which show each value through the wallet's `:date`, `:time`, `:datetime` and `:currency` (section 4.14); under `styled`, siros-i18n's `styled`; an ad-hoc metadata JWT's `x5c` chain, its leaf's key and subject (Proof Metadata §5.3) |
 | siros-ts12 | the core; siros-paso; siros-explain; siros-syntax; siros-i18n under `resolve` | siros-paso's `scheme` renders TS12's entries (section 4.10.3); the error contract (section 4.13); `Keyed` and `AllOf`; the `Context` `Profile::bind` renders through |
 | siros-credman | the core; siros-explain; siros-syntax; siros-i18n | the consent plans it shows and the drawn cards it maps; its errors' contract; the registration's `AllOf` and `Keyed`; the registration's catalogs and the matcher's `Context`, which `Context::open` reads from them over the build's formatters, and under `register` siros-i18n's `write`, which compiles them (section 4.14) |
+| siros-consent-ui | the core (`resolve`); siros-explain; siros-i18n (`styled` default) | `WalletConsent` and `VerifierBlock` projection over the same `ConsentPlans`, DC-API picker handoff (`from_handoff`), selection validation, and UTF-16 `RichText` JSON wire serialization; forbidden in every matcher build |
 | siros-i18n | siros-explain; siros-syntax; siros-i18n-derive under `derive` | its errors' contract; the source reader and the schemas its modules' `[tables]`, `[schemas.<name>]` and `[formats.<name>]` sections load into (section 4.14); `#[derive(Message)]` |
 | siros-i18n-formats | siros-i18n; siros-syntax | the `Formatter` trait `Numbers` implements; the numbers it writes and the conditions its plural rules load into (`Number`, `Conditions`) |
 | siros-syntax | siros-explain | the contract of its errors `Malformed`, `SchemaError` and `Repeated` |
@@ -5603,11 +5612,14 @@ Phase 1, inside Credential Manager (feature `match`):
    registered DC API mode (`dc_api` or `dc_api.jwt`).
 4. Core: `Request::parse(&envelope)` (C0, DCQL, N1), over the registry the envelope holds.
 5. Core: `Accepted::new(&request, &registry)` (C1 to C8; the mode's rules, C7 for `dc_api.jwt`),
-   `Match::run`, `Views`, over the matcher's `Context`, the registration's wording
-   (`Registration::context`), through which siros-paso renders stored and ad-hoc metadata alike.
-   Records commit to
-   `received.digest()` and to each entry's `shown`; siros-credman's `emit` lays the entries out, the
-   matcher writes them and hides a refused request.
+   `Match::run`, `Consent::of`, `Views::of`, and `ConsentPlans::of(&matched, &views, &consent, context)`,
+   over the matcher's `Context`, the registration's wording (`Registration::context`), through which
+   siros-paso renders stored and ad-hoc metadata alike. Records commit to `received.digest()` and
+   to each entry's `shown` (plain-text `ShownDigest`); siros-credman's `display` and `emit` project
+   the common `ConsentPlans` into Credential Manager sets (`PaymentMapping` → `PaymentShown` /
+   `StandardShown`), and the matcher writes them and hides a refused request. When a set needs the
+   wallet's display (A9), the wallet app opens `siros_consent_ui::WalletConsent::from_handoff` over
+   the exact same `ConsentPlans` with the matcher's returned `RecordId`s.
 
 Phase 2, in the wallet app, after Credential Manager returns the chosen ids:
 

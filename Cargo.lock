@@ -3312,6 +3312,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "siros-consent-ui"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "siros-credman",
+ "siros-explain",
+ "siros-i18n",
+ "siros-openid4vp",
+ "siros-testkit",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "siros-credman"
 version = "0.1.0"
 dependencies = [
@@ -3418,6 +3432,7 @@ dependencies = [
  "serde_urlencoded",
  "sha2 0.11.1",
  "sha3 0.12.0",
+ "siros-consent-ui",
  "siros-credman",
  "siros-explain",
  "siros-i18n",

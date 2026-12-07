@@ -511,6 +511,29 @@ pub enum VerifierId<'r> {
     Client(ClientId<'r>),
 }
 
+impl VerifierId<'_> {
+    /// The Verifier identifier's kind: `"origin"` for an unsigned DC API Origin (OpenID4VP 1.0
+    /// §5.9.3), or the Client Identifier Prefix before `:` (e.g. `"x509_san_dns"`, `"x509_hash"`).
+    #[must_use]
+    pub fn kind(&self) -> &str {
+        match self {
+            Self::Origin(_) => "origin",
+            Self::Client(client_id) => client_id
+                .prefixed()
+                .map_or("pre_registered", |(prefix, _)| prefix),
+        }
+    }
+
+    /// The Verifier's full identifier string (`origin` or `client_id`).
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Origin(origin) => origin.as_str(),
+            Self::Client(client_id) => client_id.as_str(),
+        }
+    }
+}
+
 /// The authenticated Verifier: who, how the framework names it, its metadata, its endpoint. Only
 /// [`Pending::authenticate`] makes one, inside the [`Authenticated`] it returns.
 #[derive(Debug, Clone)]

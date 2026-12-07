@@ -7,6 +7,7 @@ siros_i18n::scope!("integration");
 
 #[path = "../common/mod.rs"]
 mod common;
+mod consent_ui;
 mod csc;
 mod dates;
 mod flows;

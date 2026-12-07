@@ -21,6 +21,7 @@ siros-mdoc = { path = "../siros-mdoc", features = ["test-util", "register"] }
 siros-paso = { path = "../siros-paso", features = ["test-util", "sealed-signals"] }
 siros-qes = { path = "../siros-qes" }
 siros-credman = { workspace = true, features = ["register"] }
+siros-consent-ui = { workspace = true }
 siros-webuild = { workspace = true }
 siros-ts12 = { workspace = true }
 siros-x509 = { path = "../siros-x509" }
