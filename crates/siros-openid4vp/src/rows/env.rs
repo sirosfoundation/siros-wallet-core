@@ -337,13 +337,20 @@ impl Env {
         &self.priority
     }
 
+    /// A resolved image from issuance (such as a card's logo, background image, or verifier logo);
+    /// `None` when `uri` is absent, empty, or was not resolved at issuance.
+    #[must_use]
+    pub fn resolved_icon(&self, uri: Option<&str>) -> Option<&Icon> {
+        uri.filter(|uri| !uri.is_empty())
+            .and_then(|uri| self.icons.iter().find(|(known, _)| known == uri))
+            .map(|(_, icon)| icon)
+    }
+
     /// The card's icon: the logo resolved at issuance, else the wallet's default (Credential
     /// Manager drops an entry without an icon).
     #[must_use]
     pub fn icon(&self, logo: Option<&str>) -> &Icon {
-        logo.filter(|uri| !uri.is_empty())
-            .and_then(|uri| self.icons.iter().find(|(known, _)| known == uri))
-            .map_or(&Icon::DEFAULT, |(_, icon)| icon)
+        self.resolved_icon(logo).unwrap_or(&Icon::DEFAULT)
     }
 
     /// The offer shape.

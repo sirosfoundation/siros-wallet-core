@@ -9,7 +9,7 @@ mod common;
 use common::{Card, PAY, Seen, Shown, annex, en, entry, env, member, png, shown, sri};
 use siros_i18n::Context;
 use siros_openid4vp::media::MediaType;
-use siros_openid4vp::rows::{Env, HttpsUrl, Image, ImageRef, Value};
+use siros_openid4vp::rows::{DisplayValue, Env, HttpsUrl, Image, ImageRef};
 use siros_paso::image::ImageFailure;
 use siros_paso::outcome::{NotCompatible, Outcome, Unsupported};
 use siros_paso::{Fetch, PasoProfile};
@@ -128,8 +128,8 @@ fn payment_a1_renders_as_its_screen_with_a_logo_that_verifies() {
         ]
     );
     assert_eq!(
-        rendered.view.rows[2].row.value,
-        Some(Value::Image(Image::Embedded(ImageRef::new(
+        rendered.view.rows[2].item.value,
+        Some(DisplayValue::Image(Image::Embedded(ImageRef::new(
             siros_openid4vp::rows::ImageSource::Url(Box::new(
                 HttpsUrl::parse(url).expect("an https URL"),
             )),
@@ -139,7 +139,7 @@ fn payment_a1_renders_as_its_screen_with_a_logo_that_verifies() {
         ))))
     );
     assert_eq!(
-        common::plain(&rendered.view.rows[2].row.label),
+        common::plain(&rendered.view.rows[2].item.label),
         "Payee logo"
     );
     assert_eq!(rendered.payment(), paid("Acme Store", "€49.99"));
@@ -454,8 +454,8 @@ fn mandate_a2_draws_the_agents_logo_under_its_name_and_keeps_list_markers_litera
         ]
     );
     assert_eq!(
-        rendered.view.rows[2].row.value,
-        Some(Value::Image(Image::Embedded(ImageRef::new(
+        rendered.view.rows[2].item.value,
+        Some(DisplayValue::Image(Image::Embedded(ImageRef::new(
             siros_openid4vp::rows::ImageSource::Url(Box::new(
                 HttpsUrl::parse(url).expect("an https URL"),
             )),

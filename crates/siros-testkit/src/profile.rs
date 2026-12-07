@@ -5,7 +5,7 @@
 //! [entries phase 2 finds no longer hold]}`.
 
 use siros_i18n::Context;
-use siros_openid4vp::consent::{Header, Overlay, TransactionHeader};
+use siros_openid4vp::consent::{TransactionBlock, UiLabels};
 use siros_openid4vp::detail;
 use siros_openid4vp::hash;
 use siros_openid4vp::host::{Authentication, AuthenticationNeed, ProfileHost};
@@ -16,7 +16,9 @@ use siros_openid4vp::plugins::{
 };
 use siros_openid4vp::refusal::Refusal;
 use siros_openid4vp::request::{Entry, EntryIndex, Request};
-use siros_openid4vp::rows::{Env, HttpsUrl, Image, ImageRef, Row, Value, WalletText};
+use siros_openid4vp::rows::{
+    DisplayItem, DisplayValue, Env, HttpsUrl, Image, ImageRef, PathStep, WalletText,
+};
 use siros_openid4vp::wallet::Credential;
 
 use crate::format::{DoubleText, resolve};
@@ -156,7 +158,8 @@ impl Profile for TestProfile {
         let (Some((_, head)), Carriage::Carried) = (fit.first(), binding.carriage) else {
             return Err(Exclude::new(Excluded::NoEntry).into());
         };
-        let t2 = head.kind().as_str() == "t2";
+        let head_kind = head.kind().as_str().to_owned();
+        let t2 = head_kind == "t2";
         let chosen = match self.binds {
             Binds::Every => fit,
             Binds::First => fit.into_iter().take(1).collect(),
@@ -178,53 +181,82 @@ impl Profile for TestProfile {
         let entries = BoundEntries::select(binding.entries, chosen)
             .map_err(|e| caused(detail!("bound entries"), e))?;
         let section = resolve(context, &DoubleText::Section)?;
-        let rows = vec![
-            Row::new(
+        let section_children = vec![
+            DisplayItem::leaf(
+                vec![PathStep::key("section"), PathStep::key("reference")],
                 resolve(context, &DoubleText::Reference)?,
-                Value::Text(resolve(context, &DoubleText::written(reference.as_str()))?),
-            )
-            .in_section(section.clone()),
-            Row::new(
+                DisplayValue::Text(resolve(context, &DoubleText::written(reference.as_str()))?),
+            ),
+            DisplayItem::leaf(
+                vec![PathStep::key("section"), PathStep::key("logo")],
                 resolve(context, &DoubleText::Logo)?,
-                Value::Image(Image::Embedded(ImageRef::new(
+                DisplayValue::Image(Image::Embedded(ImageRef::new(
                     siros_openid4vp::rows::ImageSource::Data,
                     siros_openid4vp::rows::ImageMedia::PNG,
                     siros_openid4vp::rows::ImageWidth::new(1),
                     siros_openid4vp::rows::ImageHeight::new(1),
                 ))),
             )
-            .in_section(section),
+            .with_type("image"),
         ];
-        let transaction = if t2 {
-            Some(TransactionHeader {
-                counterparty: resolve(context, &DoubleText::Merchant)?,
-                amount: resolve(context, &DoubleText::written("1.00 EUR"))?,
-                rows: Vec::new(),
-            })
-        } else {
-            None
-        };
+        let mut items = vec![DisplayItem::group(
+            vec![PathStep::key("section")],
+            section,
+            section_children,
+        )];
+        if t2 {
+            items.push(DisplayItem::leaf(
+                vec![PathStep::key("payee"), PathStep::key("name")],
+                resolve(context, &DoubleText::Merchant)?,
+                DisplayValue::Text(resolve(context, &DoubleText::Merchant)?),
+            ));
+            items.push(
+                DisplayItem::leaf(
+                    vec![PathStep::key("amount")],
+                    resolve(context, &DoubleText::written("amount"))?,
+                    DisplayValue::Text(resolve(context, &DoubleText::written("1.00 EUR"))?),
+                )
+                .with_type("iso_currency_amount"),
+            );
+        }
+        let mut ui_labels = UiLabels::new();
+        ui_labels.insert(
+            UiLabels::TRANSACTION_TITLE,
+            resolve(
+                context,
+                &DoubleText::Entries {
+                    reference: reference.clone(),
+                },
+            )?,
+        );
+        ui_labels.insert(
+            UiLabels::AFFIRMATIVE_ACTION_LABEL,
+            resolve(context, &DoubleText::Confirm)?,
+        );
+        ui_labels.insert(
+            UiLabels::DENIAL_ACTION_LABEL,
+            resolve(context, &WalletText::Deny)?,
+        );
+        ui_labels.insert(
+            UiLabels::SECURITY_HINT,
+            resolve(
+                context,
+                &DoubleText::Hint {
+                    reference: reference.clone(),
+                },
+            )?,
+        );
         Ok(Bound {
             entries,
-            header: Header {
-                title: resolve(
-                    context,
-                    &DoubleText::Entries {
-                        reference: reference.clone(),
-                    },
-                )?,
-                confirm: resolve(context, &DoubleText::Confirm)?,
-                cancel: resolve(context, &WalletText::Deny)?,
-            },
             attested: Attested::new(vec![(
                 AttestedName::new("entries"),
-                AttestedText::new(reference.clone()),
+                AttestedText::new(reference),
             )])
             .map_err(|e| caused(detail!("attested"), e))?,
-            overlay: Overlay {
-                rows,
-                header: transaction,
-                hint: Some(resolve(context, &DoubleText::Hint { reference })?),
+            transaction: TransactionBlock {
+                r#type: head_kind,
+                ui_labels: Some(ui_labels),
+                items,
             },
         })
     }

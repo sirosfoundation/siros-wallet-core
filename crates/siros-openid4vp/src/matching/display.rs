@@ -1,35 +1,21 @@
-//! The consent display every platform lays out: each entry's record, consent entry and header,
+//! The consent display every platform lays out: each entry's record and consent entry,
 //! the sets of slots of choices, and the selection read back from the ids the platform returns.
 
 use std::fmt;
 
 use rustc_hash::FxHashMap;
 use siros_explain::Explain;
-use siros_i18n::{Context, ResolveError};
+use siros_i18n::Context;
 
 use super::{Match, OfferSet, Offered, Pick, Record, ShownDigest};
 use crate::claims::Foreign;
-use crate::consent::{Card, ConsentEntry, Header};
+use crate::consent::{CardVisual, ConsentEntry, TransactionBlock};
 use crate::detail;
 use crate::ids::StaticEntryId;
 use crate::plugins::{Fault, OptionIndex, Options, Shown};
 use crate::plugins::{caused, fault};
 use crate::request::Item;
-use crate::rows::{Env, WalletText};
-
-/// The header of a request without a transaction: the wallet's own, resolved by `context`.
-///
-/// # Errors
-///
-/// `context` resolves no text for one of [`WalletText::RequestTitle`], [`WalletText::Share`] and
-/// [`WalletText::Deny`].
-pub fn wallet_header(context: &Context) -> Result<Header, ResolveError> {
-    Ok(Header {
-        title: context.resolve(&WalletText::RequestTitle)?,
-        confirm: context.resolve(&WalletText::Share)?,
-        cancel: context.resolve(&WalletText::Deny)?,
-    })
-}
+use crate::rows::{DisplayItem, Env};
 
 /// The option's items in every option the candidate answers, then those this option adds.
 ///
@@ -56,17 +42,16 @@ pub fn option_items(
     Ok((everyone, chosen))
 }
 
-/// One consent entry: its pick, its record, what it shows, and its transaction's header.
+/// One consent entry: its pick, its record, and what it shows (drawn card + optional transaction).
 #[derive(Debug, Clone)]
 pub struct EntryView<'m> {
     /// The pick.
     pub pick: Pick,
     /// The record.
     pub record: Record<'m>,
-    /// What it shows: the format's card, with the profile's overlay for a transaction.
+    /// What it shows: the query's format, the format's drawn card, and the profile's transaction
+    /// block when present.
     pub entry: ConsentEntry,
-    /// The transaction's header.
-    pub header: Option<&'m Header>,
 }
 
 /// Every consent entry: one per query, candidate and answerable option.
@@ -77,9 +62,8 @@ pub struct Views<'m> {
 }
 
 impl<'m> Views<'m> {
-    /// Every (query, candidate, answerable option): its record, its consent entry, and the
-    /// header of the transaction it authorizes. `context` resolves the cards' texts, which the
-    /// records commit to.
+    /// Every (query, candidate, answerable option): its record and its consent entry. `context`
+    /// resolves the cards' texts, which the records commit to.
     ///
     /// # Errors
     ///
@@ -96,6 +80,7 @@ impl<'m> Views<'m> {
             let Some(formatted) = plan.formatted.as_ref() else {
                 continue;
             };
+            let format = query.format().clone().into_owned();
             let options = formatted.query.options();
             for (at, candidate) in matched.indexed_candidates(index) {
                 let bound = candidate.bound.as_ref().map(|binding| &binding.bound);
@@ -103,7 +88,7 @@ impl<'m> Views<'m> {
                     let (everyone, chosen) = option_items(options, &candidate.options, *option)
                         .map_err(|foreign| caused(detail!("a candidate's option"), foreign))?;
                     let entries = bound.map_or(&[][..], |bound| bound.entries.entries());
-                    let card = formatted.query.draw(
+                    let drawn = formatted.query.draw(
                         candidate.credential,
                         Shown {
                             everyone: &everyone,
@@ -112,8 +97,7 @@ impl<'m> Views<'m> {
                         env,
                         context,
                     )?;
-                    let header = bound.map(|bound| &bound.header);
-                    let overlay = bound.map(|bound| &bound.overlay);
+                    let transaction = bound.map(|bound| &bound.transaction);
                     let record = Record::new(
                         query.id(),
                         &candidate.credential.id,
@@ -121,7 +105,7 @@ impl<'m> Views<'m> {
                         entries,
                         bound.map(|b| &b.attested),
                         digest,
-                        ShownDigest::of(&card, header, overlay),
+                        ShownDigest::of(&format, &drawn, transaction),
                     );
                     views.push(EntryView {
                         pick: Pick {
@@ -130,8 +114,7 @@ impl<'m> Views<'m> {
                             option: *option,
                         },
                         record,
-                        entry: ConsentEntry::new(card, overlay.cloned()),
-                        header,
+                        entry: ConsentEntry::new(format.clone(), drawn, transaction.cloned()),
                     });
                 }
             }
@@ -169,8 +152,10 @@ impl<'m> Views<'m> {
 pub struct StaticEntry {
     /// Its id, which the platform returns when the End-User picks it.
     pub id: StaticEntryId<'static>,
-    /// What it shows.
-    pub card: Card,
+    /// The card visual metadata.
+    pub card: CardVisual,
+    /// Items shown on the static entry.
+    pub items: Vec<DisplayItem>,
 }
 
 /// One choice of a slot.
@@ -385,7 +370,12 @@ impl<'v> DisplaySet<'_, 'v> {
                 }
             }
         }
-        if chosen.iter().filter(|view| view.header.is_some()).count() > 1 {
+        if chosen
+            .iter()
+            .filter(|view| view.entry.transaction().is_some())
+            .count()
+            > 1
+        {
             return Err(SelectionError::TwoTransactions);
         }
         Ok(Selection { chosen })
@@ -408,16 +398,9 @@ impl<'v> Selection<'v> {
             .collect()
     }
 
-    /// The header for the selection: the transaction's, else the wallet's own, resolved by
-    /// `context`.
-    ///
-    /// # Errors
-    ///
-    /// `context` resolves no text for one of the wallet's header's statements.
-    pub fn header(&self, context: &Context) -> Result<Header, ResolveError> {
-        match self.chosen.iter().find_map(|view| view.header) {
-            Some(header) => Ok(header.clone()),
-            None => wallet_header(context),
-        }
+    /// The transaction block of the selection, when one chosen entry carries a transaction.
+    #[must_use]
+    pub fn transaction(&self) -> Option<&'v TransactionBlock> {
+        self.chosen.iter().find_map(|view| view.entry.transaction())
     }
 }

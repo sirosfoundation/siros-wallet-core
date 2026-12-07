@@ -233,19 +233,40 @@ fn the_profile_keeps_the_properties_the_model_states() {
         let [view] = views.as_slice() else {
             panic!("case {at}: one entry")
         };
-        let overlay = view.entry.overlay().expect("the approval's overlay");
-        let rows: Vec<_> = view.entry.rows().collect();
+        let transaction = view
+            .entry
+            .transaction()
+            .expect("the approval's transaction");
         let title = if case.qualifier == "eu_eidas_qes" {
             "Approve qualified signatures"
         } else {
             "Approve qualified seals"
         };
         assert!(
-            overlay.header.is_none()
-                && overlay.hint.is_none()
-                && rows.first().is_some_and(|row| row.value.is_none())
-                && rows.last().map(|row| row.label.to_string()).as_deref() == Some("userName")
-                && view.header.as_ref().map(|h| h.title.to_string()).as_deref() == Some(title),
+            transaction
+                .ui_labels
+                .as_ref()
+                .and_then(|u| u.get(siros_openid4vp::consent::UiLabels::SECURITY_HINT))
+                .is_none()
+                && transaction
+                    .items
+                    .first()
+                    .is_some_and(|item| item.value.is_none())
+                && view
+                    .entry
+                    .drawn()
+                    .items
+                    .last()
+                    .map(|item| item.label.to_string())
+                    .as_deref()
+                    == Some("userName")
+                && transaction
+                    .ui_labels
+                    .as_ref()
+                    .and_then(|u| u.get(siros_openid4vp::consent::UiLabels::TRANSACTION_TITLE))
+                    .map(ToString::to_string)
+                    .as_deref()
+                    == Some(title),
             "case {at}: {:?}",
             view.entry
         );

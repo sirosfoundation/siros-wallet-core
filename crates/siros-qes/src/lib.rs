@@ -45,7 +45,7 @@ use std::error::Error;
 use rustc_hash::FxHashMap;
 use siros_explain::Explain;
 use siros_i18n::Context;
-use siros_openid4vp::consent::Overlay;
+use siros_openid4vp::consent::TransactionBlock;
 use siros_openid4vp::detail;
 use siros_openid4vp::ids::{InvalidId, TransactionType};
 use siros_openid4vp::plugins::{
@@ -276,12 +276,11 @@ impl Profile for QesProfile {
             .map_err(|e| caused(detail!("QES bound entries"), e))?;
         Ok(Bound {
             entries,
-            header: rendered.header,
             attested: Attested::default(),
-            overlay: Overlay {
-                rows: rendered.rows,
-                header: None,
-                hint: None,
+            transaction: TransactionBlock {
+                r#type: TYPE.to_owned(),
+                ui_labels: (!rendered.ui_labels.is_empty()).then_some(rendered.ui_labels),
+                items: rendered.items,
             },
         })
     }

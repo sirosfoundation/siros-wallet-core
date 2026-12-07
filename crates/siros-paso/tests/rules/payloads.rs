@@ -606,6 +606,6 @@ fn view_4_selects_by_rfc_4647_lookup_and_the_default_entry() {
         };
         let view = rendered.expect("renders").view;
         assert_eq!(view.locale.as_str(), locale, "{display} over {priority:?}");
-        assert_eq!(plain(&view.rows[0].row.label), label, "{display}");
+        assert_eq!(plain(&view.rows[0].item.label), label, "{display}");
     }
 }

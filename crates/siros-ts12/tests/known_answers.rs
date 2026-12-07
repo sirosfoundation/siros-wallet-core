@@ -7,8 +7,9 @@
 mod common;
 
 use common::{CS12_IBAN, CS12_USER, TESTBED_IBAN, bound_entry};
+use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::plugins::{Bound, NoCandidate};
-use siros_openid4vp::rows::Value;
+use siros_openid4vp::rows::{DisplayItem, DisplayValue};
 use siros_paso::outcome::Excluded;
 
 const CS12_PAYMENT: &str = r#"{"type": "urn:eudi:sca:payment:1", "credential_ids": ["sca"],
@@ -30,20 +31,41 @@ const TESTBED_PAYMENT: &str = r#"{"type": "urn:eudi:sca:payment:1", "credential_
     "payee": {"name": "Demo Merchant", "id": "merchant-001"},
     "currency": "EUR", "amount": 42.5}}"#;
 
-/// The rows' labels and values, as plain text.
+/// The items' labels and values, as plain text.
 fn rows(bound: &Bound) -> Vec<(String, String)> {
     bound
-        .overlay
-        .rows
+        .transaction
+        .items
         .iter()
-        .map(|row| {
-            let value = match row.value.as_ref().expect("a value") {
-                Value::Text(text) => text.to_string(),
+        .map(|item| {
+            let value = match item.value.as_ref().expect("a value") {
+                DisplayValue::Text(text) => text.to_string(),
                 other => panic!("a text value: {other:?}"),
             };
-            (row.label.to_string(), value)
+            (item.label.to_string(), value)
         })
         .collect()
+}
+
+/// The plain-text value of the item at `keys` inside `bound.transaction.items`.
+fn item_text(bound: &Bound, keys: &[&str]) -> String {
+    let item = DisplayItem::find_by_keys(&bound.transaction.items, keys)
+        .unwrap_or_else(|| panic!("missing item {keys:?}: {:?}", bound.transaction.items));
+    match item.value.as_ref().expect("a value") {
+        DisplayValue::Text(text) => text.to_string(),
+        other => panic!("a text value at {keys:?}: {other:?}"),
+    }
+}
+
+/// A UI label on `bound.transaction`, as plain text.
+fn ui_label(bound: &Bound, key: &str) -> String {
+    bound
+        .transaction
+        .ui_labels
+        .as_ref()
+        .and_then(|labels| labels.get(key))
+        .unwrap_or_else(|| panic!("missing ui_label {key}"))
+        .to_string()
 }
 
 fn pair(label: &str, value: &str) -> (String, String) {
@@ -51,21 +73,33 @@ fn pair(label: &str, value: &str) -> (String, String) {
 }
 
 /// KA21: CS-12 §8.1's payment, its `amount` the JSON number 129.95 (TS12 §4.3.1), shows its
-/// payee and its amount with its currency in the header.
+/// payee and its amount with its currency, and its confirm and cancel labels.
 #[test]
 fn ka21_cs12s_payment_presents_its_header_and_action() {
     let bound = bound_entry(CS12_IBAN, CS12_PAYMENT, &["en-GB", "en"]).expect("offered");
-    let header = bound.overlay.header.as_ref().expect("the payment's header");
-    assert_eq!(header.counterparty.to_string(), "Example Merchant B.V.");
-    assert_eq!(header.amount.to_string(), "129.95 EUR");
-    assert_eq!(bound.header.confirm.to_string(), "Confirm Payment");
-    assert_eq!(bound.header.cancel.to_string(), "Cancel Payment");
+    assert_eq!(bound.transaction.r#type, "urn:eudi:sca:payment:1");
+    assert_eq!(
+        item_text(&bound, &["payee", "name"]),
+        "Example Merchant B.V."
+    );
+    assert_eq!(item_text(&bound, &["amount"]), "129.95 EUR");
+    assert_eq!(
+        ui_label(&bound, UiLabels::AFFIRMATIVE_ACTION_LABEL),
+        "Confirm Payment"
+    );
+    assert_eq!(
+        ui_label(&bound, UiLabels::DENIAL_ACTION_LABEL),
+        "Cancel Payment"
+    );
 }
 
 #[test]
 fn ka22_cs12s_login_presents_its_rows() {
     let bound = bound_entry(CS12_USER, CS12_LOGIN, &["en-GB", "en"]).expect("offered");
-    assert!(bound.overlay.header.is_none());
+    assert_eq!(
+        bound.transaction.r#type,
+        "urn:eudi:sca:login_risk_transaction:1"
+    );
     assert_eq!(
         rows(&bound),
         [
@@ -80,15 +114,20 @@ fn ka22_cs12s_login_presents_its_rows() {
 #[test]
 fn ka23_the_test_beds_payment_hides_its_internal_fields() {
     let bound = bound_entry(TESTBED_IBAN, TESTBED_PAYMENT, &["en-GB", "en"]).expect("offered");
-    let header = bound.overlay.header.as_ref().expect("the payment's header");
-    assert_eq!(header.counterparty.to_string(), "Demo Merchant");
-    assert_eq!(header.amount.to_string(), "42.50 EUR");
+    assert_eq!(item_text(&bound, &["payee", "name"]), "Demo Merchant");
+    assert_eq!(item_text(&bound, &["amount"]), "42.50 EUR");
     // Level 4's `transaction_id`, and `date_time` and `payee.id` without metadata, show nowhere;
-    // `currency` at level 2 stays beside the header.
+    // `payee.name`, `amount`, and `currency` (at level 2) stay in `transaction.items`.
     let shown = rows(&bound);
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    assert_eq!(shown[0].0, "Currency");
-    assert_eq!(bound.header.confirm.to_string(), "Confirm payment");
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert!(
+        shown.iter().any(|(label, _)| label == "Currency"),
+        "{shown:?}"
+    );
+    assert_eq!(
+        ui_label(&bound, UiLabels::AFFIRMATIVE_ACTION_LABEL),
+        "Confirm payment"
+    );
 }
 
 /// TS12 §4.3.1's `amount`, a JSON number, shows its exact decimal value with its currency's minor
@@ -119,10 +158,7 @@ fn an_amount_shows_its_exact_decimal_value_in_its_currencys_minor_digits() {
                 &format!(r#""currency": "{currency}""#),
             );
         let read = match bound_entry(TESTBED_IBAN, &payment, &["en"]) {
-            Ok(bound) => {
-                let header = bound.overlay.header.as_ref().expect("the payment's header");
-                Some(header.amount.to_string())
-            }
+            Ok(bound) => Some(item_text(&bound, &["amount"])),
             Err(NoCandidate::Excluded(_)) => None,
             Err(fault) => panic!("{amount} {currency}: {fault:?}"),
         };
@@ -136,9 +172,8 @@ fn an_amount_shows_its_exact_decimal_value_in_its_currencys_minor_digits() {
 fn level_4_leaves_the_fields_a_type_always_shows_on_screen() {
     let own = TESTBED_IBAN.replace(r#""visualisation": 1"#, r#""visualisation": 4"#);
     let bound = bound_entry(&own, TESTBED_PAYMENT, &["en"]).expect("offered");
-    let header = bound.overlay.header.as_ref().expect("the payment's header");
-    assert_eq!(header.counterparty.to_string(), "Demo Merchant");
-    assert_eq!(header.amount.to_string(), "42.50 EUR");
+    assert_eq!(item_text(&bound, &["payee", "name"]), "Demo Merchant");
+    assert_eq!(item_text(&bound, &["amount"]), "42.50 EUR");
     let own = CS12_USER.replace(r#""visualisation": 1"#, r#""visualisation": 4"#);
     let bound = bound_entry(&own, CS12_LOGIN, &["en"]).expect("offered");
     assert_eq!(
@@ -250,7 +285,11 @@ fn i33_the_test_beds_english_reaches_every_list_holding_english() {
         &["en"][..],
     ] {
         let bound = bound_entry(&british(), CS12_LOGIN, locales).expect("offered");
-        assert_eq!(bound.header.confirm.to_string(), "Confirm", "{locales:?}");
+        assert_eq!(
+            ui_label(&bound, UiLabels::AFFIRMATIVE_ACTION_LABEL),
+            "Confirm",
+            "{locales:?}"
+        );
     }
     let refused = bound_entry(&british(), CS12_LOGIN, &["de"]).expect_err("no English");
     let NoCandidate::Excluded(excluded) = refused else {
@@ -280,7 +319,11 @@ fn i33_a_tag_standing_alone_answers_its_generic_tag() {
         match bound_entry(&own, CS12_LOGIN, &[list]) {
             Ok(bound) => {
                 assert!(answers, "{written} under {list}");
-                assert_eq!(bound.header.confirm.to_string(), "Confirm", "{written}");
+                assert_eq!(
+                    ui_label(&bound, UiLabels::AFFIRMATIVE_ACTION_LABEL),
+                    "Confirm",
+                    "{written}"
+                );
             }
             Err(NoCandidate::Excluded(excluded)) => {
                 let rule: &dyn std::error::Error = excluded.rule();
@@ -306,7 +349,7 @@ fn i33_one_entry_takes_the_generic_tag() {
     };
     let confirm = |own: &str, tag: &'static str| {
         let bound = bound_entry(own, CS12_LOGIN, &[tag]).expect("offered");
-        bound.header.confirm.to_string()
+        ui_label(&bound, UiLabels::AFFIRMATIVE_ACTION_LABEL)
     };
     let regions = beside("en-US", "Approve");
     assert_eq!(confirm(&regions, "en-GB"), "Confirm");

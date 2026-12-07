@@ -159,7 +159,7 @@ fn the_openid4vci_example_draws_its_card() {
             let items: Vec<Item> = (0..4).map(|k| Item::new(k).expect("item")).collect();
             let card = |locales: &[&'static str]| {
                 let env = env(locales, vec![icon(logo, 800).expect("icon")]).expect("env");
-                let card = query
+                let drawn = query
                     .draw(
                         &held.credential().expect("credential"),
                         Shown {
@@ -170,17 +170,18 @@ fn the_openid4vci_example_draws_its_card() {
                         english(),
                     )
                     .expect("card");
-                let rows: Vec<(String, String)> = card
-                    .rows
+                assert_eq!(drawn.credential_type, "org.iso.18013.5.1.mDL");
+                let rows: Vec<(String, String)> = drawn
+                    .items
                     .iter()
-                    .map(|row| {
-                        let value = row.value.as_ref().and_then(|v| v.text()).expect("value");
-                        (row.label.to_string(), value.to_string())
+                    .map(|item| {
+                        let value = item.value.as_ref().and_then(|v| v.text()).expect("value");
+                        (item.label.to_string(), value.to_string())
                     })
                     .collect();
                 (
-                    card.title.to_string(),
-                    card.icon.reference.as_str().to_owned(),
+                    drawn.card.title.to_string(),
+                    drawn.card.icon.icon.reference.as_str().to_owned(),
                     rows,
                 )
             };
@@ -219,6 +220,79 @@ fn the_openid4vci_example_draws_its_card() {
         },
     )
     .expect("the query");
+}
+
+#[test]
+fn openid4vci_display_metadata_extracts_card_visual_styling() {
+    const LOGO: &str = "https://state.example.org/public/mdl-logo.png";
+    const BG: &str = "https://state.example.org/public/mdl-bg.png";
+    let metadata = format!(
+        r##"{{
+            "display": [{{
+                "locale": "en-US",
+                "name": "Mobile Driving License",
+                "description": "State-issued digital license",
+                "logo": {{ "uri": "{LOGO}", "alt_text": "State seal" }},
+                "background_image": {{ "uri": "{BG}", "alt_text": "License watermark" }},
+                "background_color": "#12107C",
+                "text_color": "#FFFFFF"
+            }}]
+        }}"##
+    );
+    let held = Held::new(
+        "mdl",
+        "mso_mdoc",
+        format!(
+            r#"{{"type": "org.iso.18013.5.1.mDL", "metadata": {metadata}, "values": {{"org.iso.18013.5.1": {{"given_name": "Erika"}}}}}}"#
+        ),
+    );
+    let text = parameters(
+        r#"{"credentials": [{"id": "mdl", "format": "mso_mdoc", "meta": {"doctype_value": "org.iso.18013.5.1.mDL"}, "claims": [{"path": ["org.iso.18013.5.1", "given_name"]}]}]}"#,
+        "",
+    );
+    siros_testkit::unsigned_request!(let request = &text);
+    read_parsed(
+        &request,
+        &request.queries()[0],
+        Mdoc::new().expect("format"),
+        move |query| {
+            let env = env(
+                &["en-US"],
+                vec![icon(LOGO, 800).expect("logo"), icon(BG, 1600).expect("bg")],
+            )
+            .expect("env");
+            let items = [Item::new(0).expect("item")];
+            let drawn = query
+                .draw(
+                    &held.credential().expect("credential"),
+                    Shown {
+                        everyone: &items,
+                        chosen: &[],
+                    },
+                    &env,
+                    english(),
+                )
+                .expect("drawn");
+            assert_eq!(drawn.credential_type, "org.iso.18013.5.1.mDL");
+            assert_eq!(drawn.card.title.to_string(), "Mobile Driving License");
+            assert_eq!(
+                drawn.card.description.as_ref().map(ToString::to_string),
+                Some("State-issued digital license".to_owned())
+            );
+            assert_eq!(drawn.card.icon.icon.reference.as_str(), LOGO);
+            assert_eq!(drawn.card.icon.alt_text.as_deref(), Some("State seal"));
+            assert_eq!(drawn.card.background_color.as_deref(), Some("#12107C"));
+            assert_eq!(drawn.card.text_color.as_deref(), Some("#FFFFFF"));
+            let bg = drawn
+                .card
+                .background_image
+                .as_ref()
+                .expect("resolved background image");
+            assert_eq!(bg.icon.reference.as_str(), BG);
+            assert_eq!(bg.alt_text.as_deref(), Some("License watermark"));
+        },
+    )
+    .expect("query");
 }
 
 /// A rule of the format, or of the kit under it.

@@ -161,7 +161,7 @@ pub fn check(
                 .find(|claim| claim.displayed && json!(claim.path) == json!(path))
                 .expect("a displayed Mandate claim");
             // The Mandate rulebook's labels are the wallet's own texts.
-            assert!(own.contains(&shown(&row.row.label)), "P-label own {row:?}");
+            assert!(own.contains(&shown(&row.item.label)), "P-label own {row:?}");
             claim.value_type.clone()
         } else {
             let claim = &claims[row.claim.get()];
@@ -170,7 +170,7 @@ pub fn check(
             // Proof Metadata §3.3: a mini_markdown label shows its text without its markers.
             if let Some(want) = preferred(display, locale, "display_type") {
                 assert_eq!(
-                    shown(&row.row.label),
+                    shown(&row.item.label),
                     written(want, want["name"].as_str().expect("name"), "display_type"),
                     "P-locale label"
                 );
@@ -180,7 +180,7 @@ pub fn check(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         };
-        match &row.row.value {
+        match &row.item.value {
             Some(_) => {
                 // View §3: a value shows its value type's kind.
                 assert_eq!(

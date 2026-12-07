@@ -111,7 +111,7 @@ use std::error::Error;
 
 use siros_explain::Explain;
 use siros_i18n::Context;
-use siros_openid4vp::consent::{Header, Overlay, TransactionHeader};
+use siros_openid4vp::consent::{TransactionBlock, UiLabels};
 use siros_openid4vp::detail;
 #[cfg(all(feature = "resolve", feature = "sealed-signals"))]
 use siros_openid4vp::host::Slot;
@@ -140,7 +140,7 @@ use crate::entry::{PasoEntry, Payload};
 use crate::image::Resolution;
 use crate::labels::LabelLimits;
 use crate::outcome::{NotCompatible, Outcome, Unsupported};
-use crate::render::{ItemBound, RowPosition, TransactionView, Typed};
+use crate::render::{ItemBound, TransactionView, Typed};
 use crate::risk::{Catalogue, Effective, Sealing};
 use crate::rulebook::{PASO, PasoType};
 use crate::rules::BindExcluded;
@@ -598,7 +598,7 @@ pub(crate) fn first_match(
             Ok((view, attested)) => {
                 let entries = BoundEntries::select(binding.entries, vec![*index])
                     .map_err(|e| caused(detail!("the bound entry"), e))?;
-                return Ok(bound(view, attested, entries)?);
+                return Ok(bound(entry.kind().as_str(), view, attested, entries));
             }
             Err(Outcome::Excluded(excluded)) => {
                 return Err(Exclude::new(excluded).into());
@@ -657,62 +657,31 @@ fn attested(locale: &LocaleTag, source: Source) -> Result<Attested, Fault> {
     Attested::new(attested).map_err(|e| caused(detail!("the attested display"), e))
 }
 
-/// What a rendering gives the core: `entries`, which it authorizes, the header, `attested`, and
-/// the overlay: the transaction's rows before the card's, the hint, and for a payment its
-/// transaction header, whose payee and amount rows leave the entry's rows.
-///
-/// # Errors
-///
-/// The rendering's payment rows name rows it lacks.
-fn bound(view: TransactionView, attested: Attested, entries: BoundEntries) -> Result<Bound, Fault> {
-    let payment = view
-        .payment_texts()
-        .map(|(merchant, amount)| (merchant.clone(), amount.clone()));
+/// What a rendering gives the core: `entries`, which it authorizes, `attested`, and the
+/// [`TransactionBlock`] carrying its type, UI labels, and rendered items in canonical order.
+fn bound(kind: &str, view: TransactionView, attested: Attested, entries: BoundEntries) -> Bound {
     let TransactionView {
         title,
         rows,
         actions,
-        payment: payment_rows,
         ..
     } = view;
-    let overlay = match (payment_rows, payment) {
-        (Some(heads), Some((merchant, amount))) => {
-            let at = |position: RowPosition| rows.get(position.get()).map(|row| row.row.clone());
-            let header_rows = [at(heads.merchant()), at(heads.amount())]
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| fault(detail!("payment rows the rendering lacks")))?;
-            Overlay {
-                rows: rows
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(k, _)| *k != heads.merchant().get() && *k != heads.amount().get())
-                    .map(|(_, row)| row.row)
-                    .collect(),
-                header: Some(TransactionHeader {
-                    counterparty: merchant,
-                    amount,
-                    rows: header_rows,
-                }),
-                hint: actions.hint,
-            }
-        }
-        _ => Overlay {
-            rows: rows.into_iter().map(|row| row.row).collect(),
-            header: None,
-            hint: actions.hint,
-        },
-    };
-    Ok(Bound {
+    let mut ui_labels = UiLabels::new();
+    ui_labels.insert(UiLabels::TRANSACTION_TITLE, title);
+    ui_labels.insert(UiLabels::AFFIRMATIVE_ACTION_LABEL, actions.confirm);
+    ui_labels.insert(UiLabels::DENIAL_ACTION_LABEL, actions.deny);
+    if let Some(hint) = actions.hint {
+        ui_labels.insert(UiLabels::SECURITY_HINT, hint);
+    }
+    Bound {
         entries,
-        header: Header {
-            title,
-            confirm: actions.confirm,
-            cancel: actions.deny,
-        },
         attested,
-        overlay,
-    })
+        transaction: TransactionBlock {
+            r#type: kind.to_owned(),
+            ui_labels: (!ui_labels.is_empty()).then_some(ui_labels),
+            items: rows.into_iter().map(|row| row.item).collect(),
+        },
+    }
 }
 
 impl Profile for PasoProfile {

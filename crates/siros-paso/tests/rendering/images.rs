@@ -3,7 +3,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE};
 use siros_openid4vp::media::MediaType;
-use siros_openid4vp::rows::{Image, Value};
+use siros_openid4vp::rows::{DisplayValue, Image};
 use siros_paso::image::ImageFailure;
 use siros_paso::outcome::{NotCompatible, Outcome};
 use siros_paso::{Fetch, PasoProfile};
@@ -67,8 +67,8 @@ pub(super) fn image(value: &str, profile: &PasoProfile) -> ImageShown {
         )
         .expect("no fault")
     {
-        Ok(rendered) => match &rendered.view.rows[0].row.value {
-            Some(Value::Image(Image::Embedded(shown))) => {
+        Ok(rendered) => match &rendered.view.rows[0].item.value {
+            Some(DisplayValue::Image(Image::Embedded(shown))) => {
                 Ok((shown.width().get(), shown.height().get()))
             }
             other => panic!("an image row: {other:?}"),
@@ -337,7 +337,7 @@ pub(super) fn image_headers_give_the_dimensions_view_section_3_bounds() {
         .expect("no fault")
         .expect("renders");
     assert!(matches!(
-        &rendered.view.rows[0].row.value,
-        Some(Value::Image(Image::Embedded(shown))) if (shown.width().get(), shown.height().get()) == (1, 1)
+        &rendered.view.rows[0].item.value,
+        Some(DisplayValue::Image(Image::Embedded(shown))) if (shown.width().get(), shown.height().get()) == (1, 1)
     ));
 }

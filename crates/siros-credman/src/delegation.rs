@@ -118,9 +118,15 @@ impl SetFacts {
                 Choice::Static(_) | Choice::Nothing => None,
             })
         };
-        let whole = entries()
-            .flat_map(|view| view.entry.rows())
-            .all(|row| Field::of(&row).is_ok_and(|field| field.extent() == Extent::Whole));
+        let whole = entries().all(|view| {
+            let tx_ok = view.entry.transaction().is_none_or(|tx| {
+                Field::flatten(&tx.items)
+                    .is_ok_and(|fields| fields.iter().all(|field| field.extent() == Extent::Whole))
+            });
+            let card_ok = Field::flatten(&view.entry.drawn().items)
+                .is_ok_and(|fields| fields.iter().all(|field| field.extent() == Extent::Whole));
+            tx_ok && card_ok
+        });
         Self {
             presentable: entries().all(|view| presentable.0.contains(view.record.credential())),
             transactions,

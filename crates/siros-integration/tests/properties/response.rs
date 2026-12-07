@@ -124,7 +124,12 @@ impl Fields {
                 })
                 .unwrap_or_default(),
             request: record.request().as_str().to_owned(),
-            shown: ShownDigest::of(view.entry.card(), view.header, view.entry.overlay()).hex(),
+            shown: ShownDigest::of(
+                view.entry.format(),
+                view.entry.drawn(),
+                view.entry.transaction(),
+            )
+            .hex(),
         }
     }
 

@@ -5,10 +5,12 @@ use rand_chacha::ChaCha8Rng;
 use serde_json::{Value, json};
 use siros_i18n::{Context, Text};
 use siros_openid4vp::arrival::{DcApiProtocol, Received};
-use siros_openid4vp::consent::Card;
+use siros_openid4vp::consent::CardVisual;
 use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::matching::StaticEntry;
-use siros_openid4vp::rows::{Choice, ClaimText, Env, Icon, ImageMedia, Row};
+use siros_openid4vp::rows::{
+    CardImage, Choice, ClaimText, DisplayItem, Env, Icon, ImageMedia, PathStep,
+};
 use siros_openid4vp::wallet::Holder;
 use siros_testkit::fixtures::{self, Held, ORIGIN, with_generic_forms};
 use siros_testkit::verifier::{self, ISSUER};
@@ -220,21 +222,25 @@ pub(super) fn static_entry(context: &Context, k: usize) -> StaticEntry {
     StaticEntry {
         id: siros_openid4vp::ids::StaticEntryId::parse(format!("static:{k}"))
             .expect("a static entry id"),
-        card: Card {
-            icon: Icon {
+        card: CardVisual {
+            title: written(context, format!("Notice {k}")),
+            subtitle: None,
+            description: None,
+            icon: CardImage::new(Icon {
                 reference: siros_openid4vp::rows::IconReference::Asset(Cow::Borrowed(
                     "wallet:warning",
                 )),
                 media: ImageMedia::PNG,
                 size: NonZeroU32::new(1024).expect("a size"),
-            },
-            title: written(context, format!("Notice {k}")),
-            subtitle: None,
-            rows: vec![Row::full_text(written(
-                context,
-                format!("Wallet notice {k}"),
-            ))],
+            }),
+            background_color: None,
+            text_color: None,
+            background_image: None,
         },
+        items: vec![DisplayItem::label_only(
+            vec![PathStep::key("notice")],
+            written(context, format!("Wallet notice {k}")),
+        )],
     }
 }
 

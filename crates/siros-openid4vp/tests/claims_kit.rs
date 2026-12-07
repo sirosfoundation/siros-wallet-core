@@ -19,7 +19,8 @@ use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::{Member, OptionIndex, Shown};
 use siros_openid4vp::request::Item;
 use siros_openid4vp::rows::{
-    BooleanText, Choice, Env, Icon, IconReference, ImageMedia, Value, WalletText,
+    BooleanText, Choice, DisplayValue, Env, Icon, IconReference, ImageMedia, PathStep, RawValue,
+    WalletText,
 };
 use siros_openid4vp::text::TextError;
 use siros_syntax::{ISO, Schemas};
@@ -99,18 +100,19 @@ fn the_card_and_its_rows_follow_the_openid4vci_mdoc_example() {
             everyone: &items,
             chosen: &[],
         };
-        let card = query
-            .card(&MDOC, &view, shown, &env, english())
+        let drawn = query
+            .draw(&MDOC, &view, shown, &env, english())
             .expect("card");
-        let rows: Vec<(String, Option<String>)> = card
-            .rows
+        assert_eq!(drawn.credential_type, "org.iso.18013.5.1.mDL");
+        let rows: Vec<(String, Option<String>)> = drawn
+            .items
             .iter()
-            .map(|row| {
-                let value = row.value.as_ref().and_then(Value::text);
-                (row.label.to_string(), value.map(ToString::to_string))
+            .map(|item| {
+                let value = item.value.as_ref().and_then(DisplayValue::text);
+                (item.label.to_string(), value.map(ToString::to_string))
             })
             .collect();
-        (card.title.to_string(), card.icon, rows)
+        (drawn.card.title.to_string(), drawn.card.icon.icon, rows)
     };
     let yes = worded(&BooleanText::Yes);
     let values = ["Erika", "Mustermann", "1971-09-01", yes.as_str()];
@@ -483,8 +485,8 @@ fn claim_metadata_labels_the_elements_its_path_selects() {
     let query = ClaimsQuery::parse(&format, &request.queries()[0], None).expect("query");
     let env = env_in("en");
     let items: Vec<Item> = (0..3).map(|k| Item::new(k).expect("item")).collect();
-    let card = query
-        .card(
+    let drawn = query
+        .draw(
             &format,
             &view,
             Shown {
@@ -495,15 +497,15 @@ fn claim_metadata_labels_the_elements_its_path_selects() {
             english(),
         )
         .expect("card");
-    let rows: Vec<(String, Option<String>)> = card
-        .rows
+    let rows: Vec<(String, Option<String>)> = drawn
+        .items
         .iter()
-        .map(|row| {
+        .map(|item| {
             (
-                row.label.to_string(),
-                row.value
+                item.label.to_string(),
+                item.value
                     .as_ref()
-                    .and_then(Value::text)
+                    .and_then(DisplayValue::text)
                     .map(ToString::to_string),
             )
         })
@@ -636,16 +638,18 @@ fn a_json_number_shows_as_the_value_it_writes() {
             everyone: &items,
             chosen: &[],
         };
-        let card = query
-            .card(&format, &view, shown, &env, &marked)
+        let drawn = query
+            .draw(&format, &view, shown, &env, &marked)
             .expect("card");
-        let [row] = card.rows.as_slice() else {
-            panic!("one row for {written}: {:?}", card.rows)
+        let [item] = drawn.items.as_slice() else {
+            panic!("one item for {written}: {:?}", drawn.items)
         };
-        let shown = row
+        assert_eq!(item.value_type.as_deref(), Some("number"), "{written}");
+        assert!(item.raw.is_some(), "{written}");
+        let shown = item
             .value
             .as_ref()
-            .and_then(Value::text)
+            .and_then(DisplayValue::text)
             .map(ToString::to_string);
         assert_eq!(shown.as_deref(), Some(expected.as_str()), "{written}");
     }
@@ -670,7 +674,7 @@ fn a_card_the_context_words_none_of_fails_with_its_cause() {
         everyone: &items,
         chosen: &[],
     };
-    let drawn = query.card(&format, &view, shown, &env_in("en"), &Context::new());
+    let drawn = query.draw(&format, &view, shown, &env_in("en"), &Context::new());
     assert!(
         matches!(
             drawn,
@@ -784,15 +788,124 @@ fn what_could_be_shown_reads_through_the_rule_of_display_text() {
         assert!(read(view).is_ok(), "{case}");
         let credential = viewed(view);
         let view = ClaimsView::read(&credential).expect("view");
-        let card = query
-            .card(&format, &view, shown, &env, english())
+        let drawn = query
+            .draw(&format, &view, shown, &env, english())
             .expect(case);
-        assert_eq!(card.title.to_string(), title, "{case}");
+        assert_eq!(drawn.card.title.to_string(), title, "{case}");
         assert_eq!(
-            card.subtitle.as_ref().map(ToString::to_string),
+            drawn.card.subtitle.as_ref().map(ToString::to_string),
             subtitle,
             "{case}"
         );
-        assert_eq!(card.rows[0].label.to_string(), label, "{case}");
+        assert_eq!(drawn.items[0].label.to_string(), label, "{case}");
     }
+}
+
+#[test]
+fn drawn_items_carry_canonical_paths_typed_raw_values_and_nested_groups() {
+    let format = ClaimsTest {
+        member: "vct",
+        label: "label",
+    };
+    let view_json = r#"{
+        "type": "https://example.org/pid/1",
+        "metadata": {
+            "claims": [
+                { "path": ["age_over_18"], "display": [{ "locale": "en", "label": "Over 18" }] },
+                { "path": ["birth_date"], "display": [{ "locale": "en", "label": "Date of birth" }] },
+                { "path": ["visits"], "display": [{ "locale": "en", "label": "Visits" }] },
+                { "path": ["address"], "display": [{ "locale": "en", "label": "Address" }] },
+                { "path": ["address", "city"], "display": [{ "locale": "en", "label": "City" }] },
+                { "path": ["tags"], "display": [{ "locale": "en", "label": "Tags" }] }
+            ]
+        },
+        "values": {
+            "age_over_18": true,
+            "birth_date": "1990-05-15",
+            "visits": 42,
+            "address": { "city": "Berlin" },
+            "tags": ["a", "b"]
+        },
+        "dates": [
+            { "path": ["birth_date"], "date": "1990-05-15" }
+        ]
+    }"#;
+    let claims = r#"[
+        {"path": ["age_over_18"]},
+        {"path": ["birth_date"]},
+        {"path": ["visits"]},
+        {"path": ["address"]},
+        {"path": ["tags"]}
+    ]"#;
+    let text = query_text(claims, "vct", r#""https://example.org/pid/1""#);
+    let received = unsigned(&text).expect("received");
+    let request = request_of(&received).expect("request");
+    let query = ClaimsQuery::parse(&format, &request.queries()[0], None).expect("query");
+    let credential = viewed(view_json);
+    let view = ClaimsView::read(&credential).expect("view");
+    let items: Vec<Item> = (0..5).map(|k| Item::new(k).expect("item")).collect();
+    let drawn = query
+        .draw(
+            &format,
+            &view,
+            Shown {
+                everyone: &items,
+                chosen: &[],
+            },
+            &env_in("en"),
+            english(),
+        )
+        .expect("drawn");
+
+    assert_eq!(drawn.credential_type, "https://example.org/pid/1");
+    assert_eq!(drawn.items.len(), 6);
+
+    // Boolean leaf with value_type and RawValue::Bool.
+    assert_eq!(drawn.items[0].id, [PathStep::key("age_over_18")]);
+    assert_eq!(drawn.items[0].value_type.as_deref(), Some("boolean"));
+    assert_eq!(drawn.items[0].raw, Some(RawValue::Bool(true)));
+
+    // Typed date leaf with value_type and RawValue::String.
+    assert_eq!(drawn.items[1].id, [PathStep::key("birth_date")]);
+    assert_eq!(drawn.items[1].value_type.as_deref(), Some("iso_date"));
+    assert_eq!(
+        drawn.items[1].raw,
+        Some(RawValue::String("1990-05-15".to_owned()))
+    );
+
+    // Numeric leaf with value_type "number" and RawValue::Unsigned.
+    assert_eq!(drawn.items[2].id, [PathStep::key("visits")]);
+    assert_eq!(drawn.items[2].value_type.as_deref(), Some("number"));
+    assert_eq!(drawn.items[2].raw, Some(RawValue::Unsigned(42)));
+
+    // Nested object group preserves parent id and child id path.
+    assert_eq!(drawn.items[3].id, [PathStep::key("address")]);
+    assert!(drawn.items[3].value.is_none());
+    assert_eq!(drawn.items[3].items.len(), 1);
+    assert_eq!(
+        drawn.items[3].items[0].id,
+        [PathStep::key("address"), PathStep::key("city")]
+    );
+    assert_eq!(drawn.items[3].items[0].label.to_string(), "City");
+    assert_eq!(
+        drawn.items[3].items[0]
+            .value
+            .as_ref()
+            .and_then(DisplayValue::text)
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("Berlin")
+    );
+
+    // Scalar array emits indexed leaves inheriting the array's label.
+    assert_eq!(
+        drawn.items[4].id,
+        [PathStep::key("tags"), PathStep::index(0)]
+    );
+    assert_eq!(drawn.items[4].label.to_string(), "Tags");
+    assert_eq!(
+        drawn.items[5].id,
+        [PathStep::key("tags"), PathStep::index(1)]
+    );
+    assert_eq!(drawn.items[5].label.to_string(), "Tags");
 }

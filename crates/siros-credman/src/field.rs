@@ -2,7 +2,7 @@
 //! whether a text was cut to fit, which A9 reads.
 
 use siros_explain::Explain;
-use siros_openid4vp::rows::{Row, Value};
+use siros_openid4vp::rows::{DisplayItem, DisplayValue};
 use siros_openid4vp::text::DisplayText;
 
 use crate::cluster::Clusters;
@@ -128,21 +128,33 @@ impl FieldName {
 }
 
 impl Field {
-    /// The field of a row, its label's and its value's texts plain, their styles dropped:
-    /// Credential Manager draws plain text. A full-text row shows its label alone; an image shows
-    /// clipped, as a field holds text alone.
+    /// The field of a display item, its label's and its value's texts plain, their styles dropped:
+    /// Credential Manager draws plain text. A label-only or group heading item shows its label
+    /// alone; an image shows clipped, as a field holds text alone.
     ///
     /// # Errors
     ///
     /// [`NoName`]: the label holds no visible character.
-    pub fn of(row: &Row) -> Result<Self, NoName> {
-        let name = FieldName::fit(&row.label.to_string())?;
-        let value = match &row.value {
+    pub fn of(item: &DisplayItem) -> Result<Self, NoName> {
+        let name = FieldName::fit(&item.label.to_string())?;
+        let value = match &item.value {
             None => None,
-            Some(Value::Image(_)) => Some(FieldText::partial("")),
-            Some(Value::Text(text)) => Some(FieldText::fit(&text.to_string())),
+            Some(DisplayValue::Image(_)) => Some(FieldText::partial("")),
+            Some(DisplayValue::Text(text)) => Some(FieldText::fit(&text.to_string())),
         };
         Ok(Self { name, value })
+    }
+
+    /// Flattens a slice of recursive [`DisplayItem`] trees into Credential Manager [`Field`]s in
+    /// pre-order: a group emits a heading field for its label, followed by its flattened children.
+    ///
+    /// # Errors
+    ///
+    /// [`NoName`]: any item's label holds no visible character.
+    pub fn flatten(items: &[DisplayItem]) -> Result<Vec<Self>, NoName> {
+        let mut out = Vec::new();
+        flatten_into(items, &mut out)?;
+        Ok(out)
     }
 
     /// The label.
@@ -169,6 +181,15 @@ impl Field {
             Extent::Whole
         }
     }
+}
+
+/// Appends flattened fields for `items` in pre-order.
+fn flatten_into(items: &[DisplayItem], out: &mut Vec<Field>) -> Result<(), NoName> {
+    for item in items {
+        out.push(Field::of(item)?);
+        flatten_into(&item.items, out)?;
+    }
+    Ok(())
 }
 
 /// A prefix of a text that ends where [`Clusters`] allows a cut.

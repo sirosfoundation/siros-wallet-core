@@ -204,7 +204,7 @@ impl siros_openid4vp::plugins::FormatQuery for ScriptedQuery<'_> {
         shown: siros_openid4vp::plugins::Shown<'_>,
         env: &siros_openid4vp::rows::Env,
         context: &Context,
-    ) -> Result<siros_openid4vp::consent::Card, siros_openid4vp::plugins::Fault> {
+    ) -> Result<siros_openid4vp::consent::DrawnCard, siros_openid4vp::plugins::Fault> {
         match self.1 {
             Script::DrawFails => Err(siros_testkit::fault(detail!("the format draws no card"))),
             Script::WhenProvided | Script::OutOfRange => {

@@ -9,12 +9,12 @@ use siros_credman::{
     WalletDisplayNeeded,
 };
 use siros_i18n::{Context, Text};
-use siros_openid4vp::consent::Card;
+use siros_openid4vp::consent::CardVisual;
 use siros_openid4vp::ids::{CredentialId, TransactionType};
 use siros_openid4vp::matching::{Accepted, Consent, Match, StaticEntry, Views, display, offer};
 use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::refusal::ErrorCode;
-use siros_openid4vp::rows::{ClaimText, Icon, Row};
+use siros_openid4vp::rows::{CardImage, ClaimText, DisplayItem, Icon, PathStep};
 use siros_openid4vp::wallet::Wallet;
 use siros_testkit::fixtures::{Held, env, parameters, request_of, unsigned};
 use siros_testkit::render::Language;
@@ -82,12 +82,19 @@ fn judged(
     let sets = offer(&matched, &consent, env.choice());
     let statics = [StaticEntry {
         id: siros_openid4vp::ids::StaticEntryId::parse("notice").expect("an id"),
-        card: Card {
-            icon: Icon::DEFAULT,
+        card: CardVisual {
             title: written(context, "Notice".to_owned()),
             subtitle: None,
-            rows: vec![Row::full_text(written(context, "n".repeat(PARAGRAPH)))],
+            description: None,
+            icon: CardImage::new(Icon::DEFAULT),
+            background_color: None,
+            text_color: None,
+            background_image: None,
         },
+        items: vec![DisplayItem::label_only(
+            vec![PathStep::key("notice")],
+            written(context, "n".repeat(PARAGRAPH)),
+        )],
     }];
     let shown = display(&sets, &views, &statics).expect("display");
     let presentable: Vec<CredentialId<'_>> = presentable

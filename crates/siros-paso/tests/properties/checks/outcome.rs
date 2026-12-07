@@ -97,14 +97,14 @@ pub(super) fn outcome(
                 .iter()
                 .map(|label| context.resolve(label).expect("the test app words it"))
                 .collect();
-            assert!(own.contains(&row.row.label), "P-label own {row:?}");
+            assert!(own.contains(&row.item.label), "P-label own {row:?}");
             claim.value_type.clone()
         } else {
             let claim = &claims[row.claim.get()];
             let want = replay
                 .entry(Array::Claim(row.claim.get()), locale)
                 .expect("P-replay: the claim's array matches");
-            let shown = plain(&row.row.label);
+            let shown = plain(&row.item.label);
             let (shows, template) = matches(&shown, want, "name", "display_type");
             assert!(shows, "P-replayed label {shown:?} against {want}");
             if template {
@@ -115,7 +115,7 @@ pub(super) fn outcome(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         };
-        match &row.row.value {
+        match &row.item.value {
             Some(_) => assert_eq!(
                 row.kind.map_or("<none>", |kind| kind.as_str()),
                 kind_of(value_type.as_deref()),

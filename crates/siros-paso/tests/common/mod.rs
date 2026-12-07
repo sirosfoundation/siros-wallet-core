@@ -15,7 +15,7 @@ use siros_openid4vp::ids::{CredentialId, DocumentKey, FormatId, LocaleTag};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Exclude;
 use siros_openid4vp::request::Entry;
-use siros_openid4vp::rows::{Choice, Env, Row, Value};
+use siros_openid4vp::rows::{Choice, DisplayItem, DisplayValue, Env};
 use siros_openid4vp::wallet::{Credential, Document, Facts, Holder};
 use siros_paso::Rendered;
 use siros_paso::outcome::Excluded;
@@ -309,16 +309,16 @@ pub fn plain(text: &Text) -> String {
 
 /// A row as [`Shown`] reads it; an image's value text is `<image>`.
 pub fn row(row: &ViewRow) -> Shown {
-    let value = row.row.value.as_ref().map(|value| {
+    let value = row.item.value.as_ref().map(|value| {
         (
             row.kind.map_or("<none>", ValueKind::as_str),
             value.text().map_or_else(|| "<image>".to_owned(), plain),
         )
     });
     (
-        plain(&row.row.label),
+        plain(&row.item.label),
         value,
-        row.row.section.as_ref().map(plain),
+        row.section.as_ref().map(plain),
     )
 }
 
@@ -374,9 +374,9 @@ impl Seen {
     }
 }
 
-/// The value of a row, when it shows one.
-pub fn value(row: &Row) -> Option<&Value> {
-    row.value.as_ref()
+/// The value of an item, when it shows one.
+pub fn value(item: &DisplayItem) -> Option<&DisplayValue> {
+    item.value.as_ref()
 }
 
 /// The closure's result over the record phase 2 revalidates for the card's first selection: a

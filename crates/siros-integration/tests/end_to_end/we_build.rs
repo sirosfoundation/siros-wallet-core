@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use siros_credman::{Emitted, Shown, emit};
+use siros_credman::{Emitted, PaymentMapping, Shown, emit};
 use siros_openid4vp::arrival::{DcApiProtocols, Received};
 use siros_openid4vp::authenticate::Unauthenticated;
 use siros_openid4vp::envelope::Envelope;
@@ -414,7 +414,12 @@ fn a_ts12_payment_emits_a_payment_entry() {
         let views = Views::of(matched, &env, context).expect("the views");
         let sets = offer(matched, &consent, Choice::First);
         let display = display(&sets, &views, &[]).expect("the display");
-        let emission = emit(&display, context).expect("every choice emits");
+        let payments = [PaymentMapping {
+            transaction_type: "urn:eudi:sca:payment:1",
+            counterparty: &["payee", "name"],
+            amount: &["amount"],
+        }];
+        let emission = emit(&display, &payments, context).expect("every choice emits");
         let shown: Vec<&Shown> = emission
             .sets()
             .iter()

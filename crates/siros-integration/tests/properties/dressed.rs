@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use crate::common::HaipHost;
 use serde_json::Value;
-use siros_credman::{CredmanEntry, EntryIcon, StandardEntry};
+use siros_credman::{CredmanEntry, EntryIcon, PaymentMapping, StandardEntry};
 use siros_i18n::Context;
-use siros_openid4vp::consent::Card;
+use siros_openid4vp::consent::{DrawnCard, UiLabels};
 use siros_openid4vp::ids::FormatId;
 use siros_openid4vp::matching::{Accepted, Candidate, Match, StaticEntry, Views, option_items};
 use siros_openid4vp::plugins::{
@@ -17,7 +17,7 @@ use siros_openid4vp::plugins::{
 use siros_openid4vp::request::{
     ClientMetadata, EntryIndex, HolderBinding, Item, Query, QueryIndex, Request,
 };
-use siros_openid4vp::rows::{Env, Row};
+use siros_openid4vp::rows::{DisplayItem, Env};
 use siros_openid4vp::wallet::{Credential, Holder, Wallet};
 use siros_paso::outcome::Outcome;
 use siros_paso::{PasoProfile, Rendered};
@@ -133,7 +133,7 @@ impl Parsed<'_> {
         credential: &Credential<'_>,
         everyone: &[Item],
         chosen: &[Item],
-    ) -> Result<Card, Fault> {
+    ) -> Result<DrawnCard, Fault> {
         let (everyone, chosen) = (everyone.to_vec(), chosen.to_vec());
         self.read(credential, move |parsed, credential, env, context, _| {
             let shown = Shown {
@@ -572,23 +572,31 @@ fn boxes(
         )
         .expect("the candidate's options are the query's");
         // The format's card shows the items in every answerable option, then the option's own.
-        let card: Card = parsed
+        let drawn: DrawnCard = parsed
             .draw(candidate.credential, &everyone, &chosen)
             .expect("no fault");
+        let payments = [PaymentMapping {
+            transaction_type: "urn:paso:sca:global:payment:1",
+            counterparty: &["payee", "name"],
+            amount: &["amount"],
+        }];
         let Some(bound) = candidate.bound.as_ref().map(|binding| &binding.bound) else {
             assert!(view.record.entries().is_empty(), "P-record without entries");
             assert_eq!(
-                CredmanEntry::of(&view.entry),
+                CredmanEntry::of(&view.entry, &payments),
                 CredmanEntry::Standard(StandardEntry {
-                    icon: EntryIcon::of(&card.icon),
-                    title: card.title,
-                    subtitle: card.subtitle,
+                    icon: EntryIcon::of(&drawn.card.icon.icon),
+                    title: drawn.card.title,
+                    subtitle: drawn.card.subtitle,
                     warning: None,
-                    rows: card.rows,
+                    items: drawn.items,
                 }),
                 "P-no transaction is the format's box"
             );
-            assert!(view.header.is_none(), "P-no transaction, no header");
+            assert!(
+                view.entry.transaction().is_none(),
+                "P-no transaction, no block"
+            );
             tally.add("format boxes");
             continue;
         };
@@ -596,29 +604,29 @@ fn boxes(
         let first = bound.entries.entries()[0];
         let entry = case.request.entry(first).expect("the bound entry");
         if entry.kind().as_str() == siros_qes::TYPE {
-            // CSC §6.4: the approval's rows, its statement first as a full-text row, then the
-            // card's; no warning; the approval's header.
-            let mut rows: Vec<Row> = bound.overlay.rows.clone();
-            rows.extend(card.rows.iter().cloned());
+            // CSC §6.4: the approval's items, its statement first as a label-only item, then the
+            // card's; no warning; the approval's UI labels.
+            let mut items: Vec<DisplayItem> = bound.transaction.items.clone();
+            items.extend(drawn.items.iter().cloned());
             assert_eq!(
-                CredmanEntry::of(&view.entry),
+                CredmanEntry::of(&view.entry, &payments),
                 CredmanEntry::Standard(StandardEntry {
-                    icon: EntryIcon::of(&card.icon),
-                    title: card.title,
-                    subtitle: card.subtitle,
+                    icon: EntryIcon::of(&drawn.card.icon.icon),
+                    title: drawn.card.title,
+                    subtitle: drawn.card.subtitle,
                     warning: None,
-                    rows,
+                    items,
                 }),
                 "P-QES box"
             );
             assert!(
-                view.header == Some(&bound.header)
+                view.entry.transaction() == Some(&bound.transaction)
                     && bound
-                        .overlay
-                        .rows
+                        .transaction
+                        .items
                         .first()
-                        .is_some_and(|row| row.value.is_none()),
-                "P-QES header and statement"
+                        .is_some_and(|item| item.value.is_none()),
+                "P-QES transaction and statement"
             );
             tally.add("QES boxes");
             continue;
@@ -629,17 +637,29 @@ fn boxes(
             .as_ref()
             .expect("the bound entry renders");
         let t = &rendered.view;
-        let header = view.header.expect("a transaction's header");
+        let transaction = view.entry.transaction().expect("a transaction block");
+        let labels = transaction
+            .ui_labels
+            .as_ref()
+            .expect("transaction ui_labels");
         assert_eq!(
-            (&header.title, &header.confirm, &header.cancel),
-            (&t.title, &t.actions.confirm, &t.actions.deny),
+            (
+                labels.get(UiLabels::TRANSACTION_TITLE),
+                labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL),
+                labels.get(UiLabels::DENIAL_ACTION_LABEL),
+            ),
+            (
+                Some(&t.title),
+                Some(&t.actions.confirm),
+                Some(&t.actions.deny),
+            ),
             "P-header"
         );
-        let shown: Vec<Row> = t.rows.iter().map(|row| row.row.clone()).collect();
-        match CredmanEntry::of(&view.entry) {
+        let shown: Vec<DisplayItem> = t.rows.iter().map(|row| row.item.clone()).collect();
+        match CredmanEntry::of(&view.entry, &payments) {
             CredmanEntry::Payment(payment) => {
                 // View §2: merchant and amount show once, in the payment entry; every other
-                // transaction row stays a row, then the card's; the hint is the additional
+                // transaction item stays an item, then the card's; the hint is the additional
                 // information.
                 let heads = t.payment.expect("P-payment rows");
                 let (merchant, amount) = t.payment_texts().expect("P-payment rows");
@@ -647,12 +667,12 @@ fn boxes(
                     .iter()
                     .enumerate()
                     .filter(|(k, _)| *k != heads.merchant().get() && *k != heads.amount().get())
-                    .map(|(_, row)| row.clone())
+                    .map(|(_, item)| item.clone())
                     .collect();
                 assert_eq!(rest.len() + 2, shown.len(), "P-proxy rows");
                 let mut want = rest;
-                want.extend(card.rows.iter().cloned());
-                assert_eq!(payment.rows, want, "P-proxy rows");
+                want.extend(drawn.items.iter().cloned());
+                assert_eq!(payment.items, want, "P-proxy rows");
                 assert_eq!(
                     (&payment.merchant, &payment.amount),
                     (merchant, amount),
@@ -664,7 +684,11 @@ fn boxes(
                         &payment.method_subtitle,
                         payment.method_icon.icon()
                     ),
-                    (&card.title, &card.subtitle, &card.icon),
+                    (
+                        &drawn.card.title,
+                        &drawn.card.subtitle,
+                        &drawn.card.icon.icon
+                    ),
                     "P-payment method"
                 );
                 assert_eq!(
@@ -674,14 +698,18 @@ fn boxes(
                 tally.add("payment boxes");
             }
             CredmanEntry::Standard(standard) => {
-                // The card stays the box's identity; the transaction's rows come first.
+                // The card stays the box's identity; the transaction's items come first.
                 assert!(t.payment_texts().is_none(), "P-standard box");
                 let mut want = shown;
-                want.extend(card.rows.iter().cloned());
-                assert_eq!(standard.rows, want, "P-proxy rows");
+                want.extend(drawn.items.iter().cloned());
+                assert_eq!(standard.items, want, "P-proxy rows");
                 assert_eq!(
                     (standard.icon.icon(), &standard.title, &standard.subtitle),
-                    (&card.icon, &card.title, &card.subtitle),
+                    (
+                        &drawn.card.icon.icon,
+                        &drawn.card.title,
+                        &drawn.card.subtitle
+                    ),
                     "P-card is the identity"
                 );
                 assert_eq!(standard.warning, t.actions.hint, "P-hint on the entry");
