@@ -9,6 +9,10 @@ use siros_i18n::{Context, ResolveError, Text};
 
 use crate::claims::ConcretePath;
 use crate::ids::FormatId;
+#[cfg(feature = "match")]
+pub use crate::matching::{
+    ConsentPlan, ConsentPlans, ConsentSlot, CredentialOption, HandoffError, PlanSelectionError,
+};
 use crate::rows::{CardImage, Colour, DisplayItem, DisplayValue, RawValue, WalletText};
 
 /// The labels a consent shows, by their UI element identifier (PaSO Proof Metadata §3.2). A set
