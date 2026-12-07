@@ -72,6 +72,13 @@ pub struct HolderConfig {
     /// opens the store). Default: the store's sibling, so one volume
     /// carries both.
     pub seal_path: String,
+    /// The standing amr policy (EC TS12 v1.0.1 §3.6):
+    /// comma-separated `category:method` pairs naming the factors the
+    /// deployment's custody and policy posture back — a TS12
+    /// presentation claims them in its KB-JWT. Empty (the default) is
+    /// the unconfigured state: every TS12 presentation refuses
+    /// (fail-closed — the holder claims no factor it cannot back).
+    pub amr_factors: String,
 }
 
 impl HolderConfig {
@@ -98,6 +105,7 @@ impl HolderConfig {
                     env("HOLDER_STORE_PATH", "/data/holder/store.json")
                 ),
             ),
+            amr_factors: env("HOLDER_AMR_FACTORS", ""),
         }
     }
 }
@@ -236,7 +244,16 @@ impl Holder {
                 .map_err(|e| e.to_string())?,
         );
         let policy = Arc::new(ConsentPolicy::new(&config.pdp_url, &config.pdp_token));
-        let host = Arc::new(HeadlessHost::new(store.clone(), wscd.clone(), policy));
+        // The standing amr policy parses at load: a malformed factor
+        // list refuses the boot (the design §4.4), never a runtime
+        // surprise mid-presentation.
+        let amr = host::parse_amr_factors(&config.amr_factors)?;
+        let host = Arc::new(HeadlessHost::with_amr(
+            store.clone(),
+            wscd.clone(),
+            policy,
+            amr,
+        ));
 
         let mut server_config = ServerConfig::from_env();
         server_config.listen_addr = config.listen_addr.clone();

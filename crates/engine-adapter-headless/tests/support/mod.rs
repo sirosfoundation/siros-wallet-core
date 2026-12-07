@@ -30,6 +30,7 @@ pub async fn serve_admin_api() -> String {
         engine_pdp_url: String::new(),
         engine_pdp_token: String::new(),
         seal_path,
+        amr_factors: String::new(),
     };
     let holder = Holder::assemble(config)
         .await
