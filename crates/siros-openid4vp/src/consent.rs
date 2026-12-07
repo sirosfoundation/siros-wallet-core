@@ -11,6 +11,10 @@ use rustc_hash::FxHashMap;
 use siros_i18n::{Context, ResolveError, Text};
 
 use crate::ids::FormatId;
+#[cfg(feature = "match")]
+pub use crate::matching::{
+    ConsentPlan, ConsentPlans, ConsentSlot, CredentialOption, HandoffError, PlanSelectionError,
+};
 use crate::rows::{CardImage, DisplayItem, WalletText};
 
 /// Open map of UI element identifiers to localized text (PaSO Proof Metadata §3.2):

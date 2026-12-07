@@ -8,6 +8,7 @@
 mod consent;
 mod display;
 mod offer;
+mod plan;
 mod record;
 mod rules;
 
@@ -17,6 +18,9 @@ pub use display::{
     StaticEntry, Views, display, option_items,
 };
 pub use offer::{OfferSet, Offered, each, fills, flatten, offer, ways};
+pub use plan::{
+    ConsentPlan, ConsentPlans, ConsentSlot, CredentialOption, HandoffError, PlanSelectionError,
+};
 pub use record::{Record, RecordError, RecordId, ReturnedRecord, ShownDigest};
 pub use rules::{Accepted, CoreRule, Transaction};
 
