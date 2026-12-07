@@ -16,11 +16,12 @@ use std::num::NonZeroUsize;
 use siros_explain::Explain;
 use siros_i18n::{Context, Message, Text, TextWriter};
 use siros_openid4vp::claims::{Concrete, ConcretePath};
+use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::detail;
 use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Fault;
-use siros_openid4vp::rows::{DisplayItem, DisplayValue, Env, Image, PathStep, WalletText};
+use siros_openid4vp::rows::{DisplayItem, DisplayValue, Env, Image, PathStep};
 
 use crate::conform::{
     ClaimIndex, Conformed, Instance, Marked, NullIndices, Placement, Read, conform, instances,
@@ -31,10 +32,10 @@ use crate::labels::{self, Directional, LabelLimits, LabelSlot};
 use crate::locale::{ArrayKey, Discarded, matched, select};
 use crate::mandate;
 use crate::markdown;
-use crate::metadata::{DisplayArray, Displayed, LabelForm, Localized, Metadata, RESERVED, UiKey};
+use crate::metadata::{DisplayArray, Displayed, LabelForm, Localized, Metadata, RESERVED};
 use crate::outcome::{Excluded, NotCompatible, Outcome, RenderedAt, Stop, Unsupported};
 use crate::path::{at, concrete_text};
-use crate::rulebook::{Family, GenericSubtype, MandateSubtype, PasoType, PaymentClaims, Rulebook};
+use crate::rulebook::{Family, GenericSubtype, MandateSubtype, PasoType, Rulebook};
 use crate::template::{Reads, Template};
 use crate::value::{FormattedKind, Kinds, Parsed, Shown as ValueShown, ValueKind};
 use crate::{caused, fault};
@@ -78,14 +79,15 @@ impl fmt::Display for ItemBound {
     }
 }
 
-/// A row with what it shows: the claim, the payload element, its display item, its optional
-/// section heading, and its value's kind.
+/// A row with what it shows: the claim, the payload element, its typed display item, its
+/// placement, and its value's kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewRow {
-    /// The display item, carrying its canonical path and formatted value.
+    /// The display item, carrying its canonical path, formatted value, `value_type`, and `raw`.
     pub item: DisplayItem,
-    /// The title of the delimited section the item sits in (Generic §3.2, Mandate §2.2).
-    pub section: Option<Text>,
+    /// Whether this item sits in the main transaction or an embedded `payment_payload` section
+    /// (Generic §3.2, Mandate §2.2).
+    pub placement: Placement,
     /// The kind of value it shows, by its claim's value type; `None` for a label alone.
     pub kind: Option<ValueKind>,
     /// The claim.
@@ -94,81 +96,22 @@ pub struct ViewRow {
     pub path: ConcretePath<'static>,
 }
 
-/// The consent's actions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Actions {
-    /// The confirm action.
-    pub confirm: Text,
-    /// The denial action: the metadata's, else the wallet's own (Proof Metadata §3.2).
-    pub deny: Text,
-    /// The `security_hint`: plain text, shown exactly.
-    pub hint: Option<Text>,
-}
-
-/// The rows a payment presentation's header shows: its counterparty's and its amount's, both with
-/// a text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PaymentRows {
-    merchant: RowPosition,
-    amount: RowPosition,
-}
-
-/// A row's position among a rendering's rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RowPosition(usize);
-
-impl RowPosition {
-    /// The position.
-    #[must_use]
-    pub const fn get(self) -> usize {
-        self.0
-    }
-}
-
-impl PaymentRows {
-    /// The merchant's row's position among the rows.
-    #[must_use]
-    pub const fn merchant(self) -> RowPosition {
-        self.merchant
-    }
-
-    /// The amount's row's position among the rows.
-    #[must_use]
-    pub const fn amount(self) -> RowPosition {
-        self.amount
-    }
-}
-
 /// An entry rendered for a credential.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionView {
     /// The locale View §4 selected, which the response reports (Core §7.2).
     pub locale: LocaleTag,
-    /// The transaction title.
-    pub title: Text,
-    /// The rows, in the rulebook's order.
+    /// Open map of UI labels strictly from this transaction: every rendered metadata `ui_labels`
+    /// entry, plus the rulebook's `transaction_title` and `affirmative_action_label` when absent
+    /// from metadata. `denial_action_label` is present only when supplied by the metadata
+    /// (otherwise the wallet uses its own root default).
+    pub ui_labels: UiLabels,
+    /// The flat rendered claim rows, in the rulebook's order.
     pub rows: Vec<ViewRow>,
-    /// The actions.
-    pub actions: Actions,
-    /// For a type that presents as a payment, the rows its header shows.
-    pub payment: Option<PaymentRows>,
-}
-
-impl TransactionView {
-    /// The text of the row at a position.
-    fn text(&self, position: RowPosition) -> Option<&Text> {
-        self.rows
-            .get(position.get())
-            .and_then(|row| row.item.value.as_ref())
-            .and_then(DisplayValue::text)
-    }
-
-    /// The payment's merchant and amount texts.
-    #[must_use]
-    pub fn payment_texts(&self) -> Option<(&Text, &Text)> {
-        let rows = self.payment?;
-        Some((self.text(rows.merchant)?, self.text(rows.amount)?))
-    }
+    /// The canonical [`DisplayItem`] tree for [`siros_openid4vp::consent::TransactionBlock`],
+    /// with contiguous embedded `payment_payload` rows grouped under a `["payment_payload"]`
+    /// section node (Generic §3.2, Mandate §2.2).
+    pub items: Vec<DisplayItem>,
 }
 
 /// A transaction type's metadata parsed for rendering (Proof Metadata §3), with the rulebook that
@@ -330,51 +273,60 @@ impl<'r> Request<'r> {
         for shown in shown {
             let key = ArrayKey::Claim(shown.instance.claim);
             let position = taken(key, &shown.instance.display.names)?;
-            rows.push(self.row(reads, rulebook, position, shown)?);
+            rows.push(self.row(reads, position, shown)?);
         }
-        let ui = |key: UiKey| -> Result<Option<Text>, Stop> {
-            let Some(label) = metadata.ui.iter().find(|label| label.key == key) else {
-                return Ok(None);
-            };
-            let position = taken(ArrayKey::Ui(key), &label.entries)?;
+        let mut ui_labels = UiLabels::new();
+        for (idx, label) in metadata.ui.iter().enumerate() {
+            let position = taken(ArrayKey::Ui(idx), &label.entries)?;
             let placed = Placed {
                 entries: &label.entries,
                 position,
-                limit: self.typed.limits.of(key.slot()),
-                at: RenderedAt::Ui { key },
+                limit: self.typed.limits.of(label.key.slot()),
+                at: RenderedAt::Ui {
+                    key: label.key.clone(),
+                },
             };
-            self.label(reads, &NullIndices::default(), placed).map(Some)
-        };
-        let title = ui(UiKey::TransactionTitle)?;
-        let confirm = ui(UiKey::AffirmativeActionLabel)?;
-        let deny = ui(UiKey::DenialActionLabel)?;
-        let hint = ui(UiKey::SecurityHint)?;
-        let items = rows.len() + 3 + usize::from(hint.is_some());
-        if items > self.bound.get() {
+            let text = self.label(reads, &NullIndices::default(), placed)?;
+            ui_labels.insert(label.key.name(), text);
+        }
+        let extra_ui = ui_labels
+            .iter_sorted()
+            .into_iter()
+            .filter(|(key, _)| {
+                !matches!(
+                    *key,
+                    UiLabels::TRANSACTION_TITLE
+                        | UiLabels::AFFIRMATIVE_ACTION_LABEL
+                        | UiLabels::DENIAL_ACTION_LABEL
+                )
+            })
+            .count();
+        let item_count = rows.len() + 3 + extra_ui;
+        if item_count > self.bound.get() {
             return Err(NotCompatible::TooManyItems {
-                items,
+                items: item_count,
                 bound: self.bound,
             }
             .into());
         }
-        let or_own = |label: Option<Text>, own: &dyn Message| match label {
-            Some(label) => Ok(label),
-            None => resolved(self.context, own),
-        };
-        let payment = match rulebook {
-            Rulebook::Payment(claims) => payment_rows(&rows, *claims),
-            _ => None,
-        };
+        if ui_labels.get(UiLabels::TRANSACTION_TITLE).is_none() {
+            ui_labels.insert(
+                UiLabels::TRANSACTION_TITLE,
+                resolved(self.context, &rulebook.title())?,
+            );
+        }
+        if ui_labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL).is_none() {
+            ui_labels.insert(
+                UiLabels::AFFIRMATIVE_ACTION_LABEL,
+                resolved(self.context, &rulebook.confirm())?,
+            );
+        }
+        let items = group_sections(&rows, rulebook, self.context)?;
         Ok(TransactionView {
             locale,
-            title: or_own(title, &rulebook.title())?,
+            ui_labels,
             rows,
-            actions: Actions {
-                confirm: or_own(confirm, &rulebook.confirm())?,
-                deny: or_own(deny, &WalletText::Deny)?,
-                hint,
-            },
-            payment,
+            items,
         })
     }
 
@@ -507,11 +459,11 @@ impl<'r> Request<'r> {
         }
     }
 
-    /// One instance's row: its label in the presentation's language, its value, its section.
+    /// One instance's row: its label in the presentation's language, its typed value, and its
+    /// machine literal.
     fn row(
         &self,
         reads: Reads<'_, '_>,
-        rulebook: &Rulebook,
         position: usize,
         shown: Shown<'_>,
     ) -> Result<ViewRow, Stop> {
@@ -524,13 +476,24 @@ impl<'r> Request<'r> {
             at: RenderedAt::Claim { claim: claim() },
         };
         let label = self.label(reads, &instance.nulls, placed)?;
-        let (kind, value) = match content {
-            Content::Alone => (None, None),
-            Content::Image(image) => (Some(ValueKind::Image), Some(DisplayValue::Image(image))),
-            Content::Formatted(kind, parsed) => (
-                Some(ValueKind::Formatted(kind)),
-                Some(DisplayValue::Text(self.value_text(parsed)?)),
+        let (kind, value, value_type, raw) = match content {
+            Content::Alone => (None, None, Some(Cow::Borrowed("label_only")), None),
+            Content::Image(image) => (
+                Some(ValueKind::Image),
+                Some(DisplayValue::Image(image)),
+                Some(Cow::Borrowed("image")),
+                None,
             ),
+            Content::Formatted(kind, parsed) => {
+                let raw = parsed.raw(kind);
+                let value_type = kind.wire_name().map(Cow::Borrowed);
+                (
+                    Some(ValueKind::Formatted(kind)),
+                    Some(DisplayValue::Text(self.value_text(parsed)?)),
+                    value_type,
+                    raw,
+                )
+            }
             Content::Template(Some(marked)) => (
                 Some(ValueKind::Formatted(FormattedKind::MiniMarkdown)),
                 Some(DisplayValue::Text(self.interpolated(
@@ -538,6 +501,8 @@ impl<'r> Request<'r> {
                     marked.slot,
                     marked.values,
                 )?)),
+                Some(Cow::Borrowed("mini_markdown")),
+                None,
             ),
             Content::Template(None) => {
                 return Err(
@@ -556,26 +521,19 @@ impl<'r> Request<'r> {
             }
             .into());
         }
-        let section = match instance.placement {
-            Placement::Main => None,
-            Placement::Embedded => rulebook
-                .section()
-                .map(|section| resolved(self.context, &section))
-                .transpose()?,
-        };
         let path = owned(&instance.path);
         let id = path.iter().map(PathStep::from).collect();
         let item = DisplayItem {
             id,
             label,
             value,
-            value_type: None,
-            raw: None,
+            value_type,
+            raw,
             items: Vec::new(),
         };
         Ok(ViewRow {
             item,
-            section,
+            placement: instance.placement,
             kind,
             claim: instance.claim,
             path,
@@ -621,12 +579,12 @@ fn discarded(
             }
         }
     }
-    for label in &metadata.ui {
+    for (idx, label) in metadata.ui.iter().enumerate() {
         for (position, entry) in label.entries.entries().iter().enumerate() {
             if let LabelForm::Template(template) = &entry.label
                 && template.resolve(reads, &NullIndices::default())?.is_none()
             {
-                discarded.discard(ArrayKey::Ui(label.key), position);
+                discarded.discard(ArrayKey::Ui(idx), position);
             }
         }
     }
@@ -686,32 +644,49 @@ pub(crate) fn arrays<'a, 'm>(metadata: &'a Metadata<'m>) -> Vec<(ArrayKey, &'a D
             metadata
                 .ui
                 .iter()
-                .map(|label| (ArrayKey::Ui(label.key), &label.entries)),
+                .enumerate()
+                .map(|(idx, label)| (ArrayKey::Ui(idx), &label.entries)),
         )
         .collect()
 }
 
-/// A payment's header rows: the last rows at its counterparty and amount claims, when both show a
-/// text.
-fn payment_rows(rows: &[ViewRow], claims: PaymentClaims) -> Option<PaymentRows> {
-    let at_path = |keys: &[&str]| {
-        rows.iter().rposition(|row| {
-            row.path.len() == keys.len()
-                && row
-                    .path
-                    .iter()
-                    .zip(keys)
-                    .all(|(part, key)| matches!(part, Concrete::Key(name) if name == key))
-        })
-    };
-    let texted = |position: usize| {
-        rows.get(position)
-            .is_some_and(|row| matches!(row.item.value, Some(DisplayValue::Text(_))))
-    };
-    let merchant = at_path(claims.counterparty)?;
-    let amount = at_path(claims.amount)?;
-    (texted(merchant) && texted(amount)).then_some(PaymentRows {
-        merchant: RowPosition(merchant),
-        amount: RowPosition(amount),
-    })
+/// Groups contiguous [`Placement::Embedded`] rows under a `["payment_payload"]` section node
+/// titled by the rulebook's section heading (Generic §3.2, Mandate §2.2).
+fn group_sections(
+    rows: &[ViewRow],
+    rulebook: &Rulebook,
+    context: &Context,
+) -> Result<Vec<DisplayItem>, Fault> {
+    let mut items = Vec::with_capacity(rows.len());
+    let mut embedded: Vec<DisplayItem> = Vec::new();
+    let flush =
+        |embedded: &mut Vec<DisplayItem>, items: &mut Vec<DisplayItem>| -> Result<(), Fault> {
+            if embedded.is_empty() {
+                return Ok(());
+            }
+            let children = std::mem::take(embedded);
+            match rulebook.section() {
+                Some(section) => {
+                    let heading = resolved(context, &section)?;
+                    items.push(DisplayItem::group(
+                        vec![PathStep::key("payment_payload")],
+                        heading,
+                        children,
+                    ));
+                }
+                None => items.extend(children),
+            }
+            Ok(())
+        };
+    for row in rows {
+        match row.placement {
+            Placement::Main => {
+                flush(&mut embedded, &mut items)?;
+                items.push(row.item.clone());
+            }
+            Placement::Embedded => embedded.push(row.item.clone()),
+        }
+    }
+    flush(&mut embedded, &mut items)?;
+    Ok(items)
 }

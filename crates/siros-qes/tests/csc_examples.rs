@@ -11,6 +11,7 @@ use siros_openid4vp::consent::{TransactionBlock, UiLabels};
 use siros_openid4vp::matching::{Accepted, CoreRule, Match};
 use siros_openid4vp::plugins::ProfileFinding;
 use siros_openid4vp::resolve::{Finding, Outcome};
+use siros_openid4vp::rows::RawValue;
 use siros_openid4vp::wallet::Holder;
 use siros_qes::{CLAIM, DocumentHref, FailedDocuments, Fetched, NAMESPACE, QesProfile, TYPE};
 
@@ -55,19 +56,22 @@ fn row(
     )
 }
 
-/// A transaction block's UI labels: (title, confirm, cancel).
-fn texts(transaction: &TransactionBlock) -> Option<(String, String, String)> {
+/// A transaction block's UI labels: (title, confirm, optional cancel).
+fn texts(transaction: &TransactionBlock) -> Option<(String, String, Option<String>)> {
     let labels = transaction.ui_labels.as_ref()?;
     Some((
         labels.get(UiLabels::TRANSACTION_TITLE)?.to_string(),
         labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL)?.to_string(),
-        labels.get(UiLabels::DENIAL_ACTION_LABEL)?.to_string(),
+        labels
+            .get(UiLabels::DENIAL_ACTION_LABEL)
+            .map(ToString::to_string),
     ))
 }
 
-/// The texts of the consent header of an approval with that title, in the test app's English.
-fn header(title: &str) -> Option<(String, String, String)> {
-    Some((title.to_owned(), "Approve".to_owned(), "Cancel".to_owned()))
+/// The texts of the consent header of an approval with that title, in the test app's English:
+/// QES defines title and affirmative action alone; cancel inherits the wallet root default.
+fn header(title: &str) -> Option<(String, String, Option<String>)> {
+    Some((title.to_owned(), "Approve".to_owned(), None))
 }
 
 /// The attestation approving signatures, as an mdoc.
@@ -190,6 +194,24 @@ fn csc_7_1_2_is_rendered_by_6_4() {
         "no security hint"
     );
     assert_eq!(texts(transaction), header("Approve qualified signatures"));
+    assert_eq!(
+        transaction.items[0].value_type.as_deref(),
+        Some("label_only")
+    );
+    assert_eq!(transaction.items[0].raw, None);
+    assert_eq!(transaction.items[1].value_type.as_deref(), Some("integer"));
+    assert_eq!(transaction.items[1].raw, Some(RawValue::Unsigned(2)));
+    let doc1 = &transaction.items[2];
+    assert_eq!(doc1.items[2].value_type.as_deref(), Some("url"));
+    assert_eq!(
+        doc1.items[2].raw,
+        Some(RawValue::String(HREFS[0].to_owned()))
+    );
+    assert_eq!(doc1.items[3].value_type.as_deref(), Some("qes:integrity"));
+    assert_eq!(
+        doc1.items[3].raw,
+        Some(RawValue::String("unverified".to_owned()))
+    );
 }
 
 #[test]

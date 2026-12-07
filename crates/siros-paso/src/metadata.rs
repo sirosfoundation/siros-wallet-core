@@ -21,8 +21,9 @@ use crate::path::claim_text;
 use crate::template::{Referent, Referents, Template, nulls};
 use crate::value::{FormattedKind, ValueKind};
 
-/// A UI element identifier the wallet recognises (Proof Metadata §3.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// A UI element identifier (Proof Metadata §3.2): the four standard identifiers plus any
+/// additional rulebook-defined key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum UiKey {
     /// `transaction_title`.
     TransactionTitle,
@@ -30,43 +31,46 @@ pub enum UiKey {
     AffirmativeActionLabel,
     /// `denial_action_label`.
     DenialActionLabel,
-    /// `security_hint`.
+    /// `security_hint` (strictly plain text, shown verbatim).
     SecurityHint,
+    /// Any additional rulebook-defined UI element identifier.
+    Other(String),
 }
 
 impl UiKey {
-    const ALL: [Self; 4] = [
-        Self::TransactionTitle,
-        Self::AffirmativeActionLabel,
-        Self::DenialActionLabel,
-        Self::SecurityHint,
-    ];
-
     /// The identifier.
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             Self::TransactionTitle => "transaction_title",
             Self::AffirmativeActionLabel => "affirmative_action_label",
             Self::DenialActionLabel => "denial_action_label",
             Self::SecurityHint => "security_hint",
+            Self::Other(name) => name.as_str(),
         }
     }
 
-    /// The UI element of an identifier the wallet recognises.
+    /// Parses a UI element identifier into a standard variant or [`Self::Other`].
     #[must_use]
-    pub fn of(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|key| key.name() == name)
+    pub fn parse(name: &str) -> Self {
+        match name {
+            "transaction_title" => Self::TransactionTitle,
+            "affirmative_action_label" => Self::AffirmativeActionLabel,
+            "denial_action_label" => Self::DenialActionLabel,
+            "security_hint" => Self::SecurityHint,
+            other => Self::Other(other.to_owned()),
+        }
     }
 
     /// Where its labels show.
     #[must_use]
-    pub const fn slot(self) -> LabelSlot {
+    pub const fn slot(&self) -> LabelSlot {
         match self {
             Self::TransactionTitle => LabelSlot::Title,
             Self::AffirmativeActionLabel => LabelSlot::Affirmative,
             Self::DenialActionLabel => LabelSlot::Denial,
             Self::SecurityHint => LabelSlot::Hint,
+            Self::Other(_) => LabelSlot::Other,
         }
     }
 }
@@ -113,7 +117,7 @@ impl ArrayAt {
                 violation,
             },
             Self::Ui { key } => Unsupported::UiLabel {
-                key: *key,
+                key: key.clone(),
                 violation,
             },
         }
@@ -661,8 +665,8 @@ fn value_type(
 }
 
 impl<'m> UiLabel<'m> {
-    /// The recognised UI labels of a `ui_labels` object, in the order written, each template
-    /// against the claims of `referents`.
+    /// Every UI label of a `ui_labels` object (Proof Metadata §3.2), in the order written, each
+    /// validated under §3.3 and each template checked against the claims of `referents`.
     fn parse_all(
         node: &'m Node<'m>,
         limits: LabelLimits,
@@ -672,8 +676,7 @@ impl<'m> UiLabel<'m> {
         object
             .members()
             .iter()
-            .filter_map(|member| UiKey::of(&member.name).map(|key| (key, &member.value)))
-            .map(|(key, value)| Self::parse(key, value, limits, referents))
+            .map(|member| Self::parse(UiKey::parse(&member.name), &member.value, limits, referents))
             .collect()
     }
 
@@ -689,14 +692,15 @@ impl<'m> UiLabel<'m> {
         } else {
             Typing::Text
         };
+        let limit = limits.of(key.slot());
         let entries = DisplayArray::parse(
             node,
             &ArrayShape {
                 text: "value",
                 typed_by: "value_type",
                 typing,
-                limit: limits.of(key.slot()),
-                at: ArrayAt::Ui { key },
+                limit,
+                at: ArrayAt::Ui { key: key.clone() },
             },
             Referents {
                 claims: referents,

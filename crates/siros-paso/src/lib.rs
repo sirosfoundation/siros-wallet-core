@@ -111,7 +111,7 @@ use std::error::Error;
 
 use siros_explain::Explain;
 use siros_i18n::Context;
-use siros_openid4vp::consent::{TransactionBlock, UiLabels};
+use siros_openid4vp::consent::TransactionBlock;
 use siros_openid4vp::detail;
 #[cfg(all(feature = "resolve", feature = "sealed-signals"))]
 use siros_openid4vp::host::Slot;
@@ -658,28 +658,18 @@ fn attested(locale: &LocaleTag, source: Source) -> Result<Attested, Fault> {
 }
 
 /// What a rendering gives the core: `entries`, which it authorizes, `attested`, and the
-/// [`TransactionBlock`] carrying its type, UI labels, and rendered items in canonical order.
+/// [`TransactionBlock`] carrying its type, UI labels, and grouped display items.
 fn bound(kind: &str, view: TransactionView, attested: Attested, entries: BoundEntries) -> Bound {
     let TransactionView {
-        title,
-        rows,
-        actions,
-        ..
+        ui_labels, items, ..
     } = view;
-    let mut ui_labels = UiLabels::new();
-    ui_labels.insert(UiLabels::TRANSACTION_TITLE, title);
-    ui_labels.insert(UiLabels::AFFIRMATIVE_ACTION_LABEL, actions.confirm);
-    ui_labels.insert(UiLabels::DENIAL_ACTION_LABEL, actions.deny);
-    if let Some(hint) = actions.hint {
-        ui_labels.insert(UiLabels::SECURITY_HINT, hint);
-    }
     Bound {
         entries,
         attested,
         transaction: TransactionBlock {
             r#type: kind.to_owned(),
             ui_labels: (!ui_labels.is_empty()).then_some(ui_labels),
-            items: rows.into_iter().map(|row| row.item).collect(),
+            items,
         },
     }
 }

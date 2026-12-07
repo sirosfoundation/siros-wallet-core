@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use siros_i18n::{Context, Text};
+use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::ids::{CredentialId, DocumentKey, FormatId, LocaleTag};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Exclude;
@@ -307,33 +308,58 @@ pub fn plain(text: &Text) -> String {
     text.to_string()
 }
 
-/// A row as [`Shown`] reads it; an image's value text is `<image>`.
-pub fn row(row: &ViewRow) -> Shown {
-    let value = row.item.value.as_ref().map(|value| {
-        (
-            row.kind.map_or("<none>", ValueKind::as_str),
-            value.text().map_or_else(|| "<image>".to_owned(), plain),
-        )
-    });
-    (
-        plain(&row.item.label),
-        value,
-        row.section.as_ref().map(plain),
-    )
-}
-
-/// The rows of a rendering, as [`Shown`] reads them.
+/// Flatten a rendering's `items` tree into [`Shown`] rows, matching each leaf against `view.rows`.
 pub fn rows(view: &TransactionView) -> Vec<Shown> {
-    view.rows.iter().map(row).collect()
+    fn collect(
+        item: &DisplayItem,
+        section: Option<&str>,
+        flat: &mut std::slice::Iter<'_, ViewRow>,
+        out: &mut Vec<Shown>,
+    ) {
+        if !item.items.is_empty() {
+            let heading = plain(&item.label);
+            for child in &item.items {
+                collect(child, Some(&heading), flat, out);
+            }
+            return;
+        }
+        let row = flat.next().expect("view.rows covers every leaf item");
+        assert_eq!(&row.item, item, "leaf matches view.rows");
+        let value = item.value.as_ref().map(|value| {
+            (
+                row.kind.map_or("<none>", ValueKind::as_str),
+                value.text().map_or_else(|| "<image>".to_owned(), plain),
+            )
+        });
+        out.push((plain(&item.label), value, section.map(str::to_owned)));
+    }
+    let mut flat = view.rows.iter();
+    let mut out = Vec::with_capacity(view.rows.len());
+    for item in &view.items {
+        collect(item, None, &mut flat, &mut out);
+    }
+    assert!(
+        flat.next().is_none(),
+        "every view.row appears in view.items"
+    );
+    out
 }
 
-/// A rendering's title, confirm and deny actions, and hint.
-pub fn actions(view: &TransactionView) -> (String, String, String, Option<String>) {
+/// A rendering's title, confirm action, optional deny action, and optional hint.
+pub fn actions(view: &TransactionView) -> (String, String, Option<String>, Option<String>) {
     (
-        plain(&view.title),
-        plain(&view.actions.confirm),
-        plain(&view.actions.deny),
-        view.actions.hint.as_ref().map(plain),
+        plain(
+            view.ui_labels
+                .get(UiLabels::TRANSACTION_TITLE)
+                .expect("transaction_title"),
+        ),
+        plain(
+            view.ui_labels
+                .get(UiLabels::AFFIRMATIVE_ACTION_LABEL)
+                .expect("affirmative_action_label"),
+        ),
+        view.ui_labels.get(UiLabels::DENIAL_ACTION_LABEL).map(plain),
+        view.ui_labels.get(UiLabels::SECURITY_HINT).map(plain),
     )
 }
 
@@ -352,8 +378,8 @@ impl std::ops::Deref for Seen {
 }
 
 impl Seen {
-    /// The title, the confirm and deny actions, the hint.
-    pub fn text(&self) -> (String, String, String, Option<String>) {
+    /// The title, the confirm action, the optional deny action, and the optional hint.
+    pub fn text(&self) -> (String, String, Option<String>, Option<String>) {
         actions(&self.rendered.view)
     }
 
@@ -362,9 +388,16 @@ impl Seen {
         rows(&self.rendered.view)
     }
 
-    /// The payment's merchant and amount.
+    /// The payment's merchant and amount, read from the canonical `payee.name` and `amount` items.
     pub fn payment(&self) -> Option<(String, String)> {
-        let (merchant, amount) = self.view.payment_texts()?;
+        let merchant = DisplayItem::find_by_keys(&self.view.items, &["payee", "name"])?
+            .value
+            .as_ref()?
+            .text()?;
+        let amount = DisplayItem::find_by_keys(&self.view.items, &["amount"])?
+            .value
+            .as_ref()?
+            .text()?;
         Some((plain(merchant), plain(amount)))
     }
 

@@ -9,9 +9,9 @@ mod common;
 use common::{CUSTOM, Card, PAY, Seen, en, entry, env, plain, png, shown, sri};
 #[cfg(feature = "styled")]
 use siros_i18n::{Style, Styles};
-use siros_openid4vp::claims::Concrete;
+use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::media::MediaType;
-use siros_openid4vp::rows::{DisplayValue, Image, RemoteImage};
+use siros_openid4vp::rows::{DisplayItem, DisplayValue, Image, PathStep, RawValue, RemoteImage};
 use siros_paso::outcome::Outcome;
 use siros_paso::rulebook::{Family, PAYMENT_CLAIMS, PasoType};
 use siros_paso::value::{FormattedKind, ValueKind};
@@ -64,7 +64,16 @@ fn templates_interpolate_in_one_pass_and_discard_a_locale_entry_whose_claim_is_a
         r#"{"transaction_id": "t", "amount": "1.00 EUR", "who": "x {1} y"}"#,
     )
     .expect("renders");
-    assert_eq!(plain(&rendered.view.title), "Pay x {1} y €1.00");
+    assert_eq!(
+        plain(
+            rendered
+                .view
+                .ui_labels
+                .get(UiLabels::TRANSACTION_TITLE)
+                .expect("title")
+        ),
+        "Pay x {1} y €1.00"
+    );
     // An index past the claims stays literal, as does a brace no digits and `}` close.
     assert_eq!(
         labels(&render(
@@ -199,39 +208,86 @@ fn templates_interpolate_in_one_pass_and_discard_a_locale_entry_whose_claim_is_a
     }
 }
 
-/// Each `value_type` of View §3 reaches its value's kind through the metadata.
+/// Each `value_type` of View §3 reaches its value's kind, normative `value_type` wire name, and
+/// machine-readable `raw` literal through the metadata.
 #[test]
 fn each_value_type_view_section_3_names_renders_a_value() {
-    let table = [
-        ("boolean", "true", FormattedKind::Boolean),
-        ("frequency", r#""MNTH""#, FormattedKind::Frequency),
-        ("iso_date", r#""2026-09-02""#, FormattedKind::Date),
-        ("iso_time", r#""10:15:30Z""#, FormattedKind::Time),
+    let table: [(&str, &str, FormattedKind, Option<RawValue>); 9] = [
+        (
+            "boolean",
+            "true",
+            FormattedKind::Boolean,
+            Some(RawValue::Bool(true)),
+        ),
+        (
+            "frequency",
+            r#""MNTH""#,
+            FormattedKind::Frequency,
+            Some(RawValue::String("MNTH".to_owned())),
+        ),
+        (
+            "iso_date",
+            r#""2026-09-02""#,
+            FormattedKind::Date,
+            Some(RawValue::String("2026-09-02".to_owned())),
+        ),
+        (
+            "iso_time",
+            r#""10:15:30Z""#,
+            FormattedKind::Time,
+            Some(RawValue::String("10:15:30Z".to_owned())),
+        ),
         (
             "iso_date_time",
             r#""2026-06-02T10:15:30+02:00""#,
             FormattedKind::DateTime,
+            Some(RawValue::String("2026-06-02T10:15:30+02:00".to_owned())),
         ),
-        ("iso_currency", r#""EUR""#, FormattedKind::Currency),
+        (
+            "iso_currency",
+            r#""EUR""#,
+            FormattedKind::Currency,
+            Some(RawValue::String("EUR".to_owned())),
+        ),
         (
             "iso_currency_amount",
             r#""100 JPY""#,
             FormattedKind::CurrencyAmount,
+            Some(RawValue::String("100 JPY".to_owned())),
         ),
-        ("mini_markdown", r#""*a*""#, FormattedKind::MiniMarkdown),
-        ("url", r#""https://shop.example/x""#, FormattedKind::Url),
+        (
+            "mini_markdown",
+            r#""*a*""#,
+            FormattedKind::MiniMarkdown,
+            None,
+        ),
+        (
+            "url",
+            r#""https://shop.example/x""#,
+            FormattedKind::Url,
+            Some(RawValue::String("https://shop.example/x".to_owned())),
+        ),
     ];
-    for (value_type, raw, kind) in table {
+    for (value_type, raw_json, kind, expected_raw) in table {
         let meta = claims(&format!(
             r#"{{"path": ["v"], "display": [{{"locale": "en", "name": "V"}}], "value_type": "{value_type}"}}"#
         ));
-        let rendered =
-            render(&meta, &format!(r#"{{"transaction_id": "t", "v": {raw}}}"#)).expect(value_type);
+        let rendered = render(
+            &meta,
+            &format!(r#"{{"transaction_id": "t", "v": {raw_json}}}"#),
+        )
+        .expect(value_type);
         assert_eq!(
             rendered.view.rows[0].kind,
             Some(ValueKind::Formatted(kind)),
             "{value_type}"
         );
+        assert_eq!(
+            rendered.view.items[0].value_type.as_deref(),
+            Some(value_type),
+            "{value_type}"
+        );
+        assert_eq!(rendered.view.items[0].raw, expected_raw, "{value_type}");
         assert!(rendered.rows()[0].1.is_some(), "{value_type}");
     }
 }
@@ -246,6 +302,11 @@ fn label_only_shows_the_label_alone_whatever_the_value() {
         rendered.rows(),
         [shown("This is a recurring payment", None)]
     );
+    assert_eq!(
+        rendered.view.items[0].value_type.as_deref(),
+        Some("label_only")
+    );
+    assert_eq!(rendered.view.items[0].raw, None);
 }
 
 #[test]
@@ -380,25 +441,13 @@ fn a_payment_header_shows_the_payee_and_the_amount_wherever_the_claims_put_them(
         rendered.payment(),
         Some(("Shop".to_owned(), "€1.00".to_owned()))
     );
-    let view = &rendered.view;
-    let heads = view.payment.as_ref().copied().expect("a payment header");
-    let path = |position: usize| -> Vec<String> {
-        view.rows[position]
-            .path
-            .iter()
-            .map(|part| match part {
-                Concrete::Key(key) => key.to_string(),
-                Concrete::Index(index) => index.to_string(),
-            })
-            .collect()
-    };
-    assert_eq!(
-        (path(heads.merchant().get()), path(heads.amount().get())),
-        (
-            vec!["payee".to_owned(), "name".to_owned()],
-            vec!["amount".to_owned()]
-        )
-    );
+    let payee = DisplayItem::find_by_keys(&rendered.view.items, &["payee", "name"])
+        .expect("payee.name item");
+    let amount = DisplayItem::find_by_keys(&rendered.view.items, &["amount"]).expect("amount item");
+    assert_eq!(payee.id, [PathStep::key("payee"), PathStep::key("name")]);
+    assert_eq!(amount.id, [PathStep::key("amount")]);
+    assert_eq!(amount.value_type.as_deref(), Some("iso_currency_amount"));
+    assert_eq!(amount.raw, Some(RawValue::String("1.00 EUR".to_owned())));
     // A merchant row without a text gives no payment header.
     let rendered = render_typed(
         PAY,
@@ -407,7 +456,44 @@ fn a_payment_header_shows_the_payee_and_the_amount_wherever_the_claims_put_them(
         &["en"],
     )
     .expect("renders");
-    assert_eq!(rendered.view.payment, None);
+    assert_eq!(rendered.payment(), None);
+}
+
+#[test]
+fn open_ui_labels_render_and_participate_in_locale_selection() {
+    let meta = claims(
+        r#"{"path": ["n"], "display": [{"locale": "en", "name": "N"}, {"locale": "de", "name": "N"}]}"#,
+    );
+    let with_extra = format!(
+        r#"{}, "ui_labels": {{"custom_notice": [{{"locale": "de", "value": "Hinweis {{0}}", "value_type": "template:mini_markdown"}}]}}}} "#,
+        meta.strip_suffix('}').expect("object")
+    );
+    // Only German matches `custom_notice`, so `["en", "de"]` selects German and renders it.
+    let rendered = render_typed(
+        CUSTOM,
+        &with_extra,
+        r#"{"transaction_id": "t-7", "n": "a"}"#,
+        &["en", "de"],
+    )
+    .expect("renders");
+    assert_eq!(rendered.view.locale.as_str(), "de");
+    assert_eq!(
+        rendered
+            .view
+            .ui_labels
+            .get("custom_notice")
+            .map(plain)
+            .as_deref(),
+        Some("Hinweis t-7")
+    );
+    // `denial_action_label` was not provided by metadata, so it is absent (wallet root default).
+    assert!(
+        rendered
+            .view
+            .ui_labels
+            .get(UiLabels::DENIAL_ACTION_LABEL)
+            .is_none()
+    );
 }
 
 #[test]

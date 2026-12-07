@@ -55,6 +55,8 @@ pub enum LabelSlot {
     Denial,
     /// `security_hint`.
     Hint,
+    /// Any additional rulebook-defined `ui_labels` key (Proof Metadata §3.2-3.3).
+    Other,
 }
 
 /// A label limit the code fixes, one or more, as a [`NonZeroUsize`]: zero fails the build.
@@ -87,6 +89,8 @@ pub struct LabelLimits {
     pub denial: NonZeroUsize,
     /// `security_hint`.
     pub hint: NonZeroUsize,
+    /// Any additional rulebook-defined `ui_labels` key.
+    pub other: NonZeroUsize,
 }
 
 impl LabelLimits {
@@ -97,6 +101,7 @@ impl LabelLimits {
         affirmative: label_limit!(40),
         denial: label_limit!(40),
         hint: label_limit!(160),
+        other: label_limit!(100),
     };
 
     /// The limit of a slot.
@@ -108,6 +113,7 @@ impl LabelLimits {
             LabelSlot::Affirmative => self.affirmative,
             LabelSlot::Denial => self.denial,
             LabelSlot::Hint => self.hint,
+            LabelSlot::Other => self.other,
         }
     }
 }

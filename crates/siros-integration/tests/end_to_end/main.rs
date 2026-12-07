@@ -342,6 +342,14 @@ fn assert_core_a4(answered: &Answered) {
             .is_some(),
         "root wallet ui_labels are present"
     );
+    assert_eq!(
+        answered
+            .ui_labels
+            .get(UiLabels::DENIAL_ACTION_LABEL)
+            .expect("root wallet default cancel")
+            .to_string(),
+        "Cancel"
+    );
     let transaction = answered
         .entry
         .transaction()
@@ -356,10 +364,14 @@ fn assert_core_a4(answered: &Answered) {
             labels
                 .get(UiLabels::AFFIRMATIVE_ACTION_LABEL)
                 .expect("confirm"),
-            labels.get(UiLabels::DENIAL_ACTION_LABEL).expect("cancel"),
         ]
         .map(ToString::to_string),
-        ["Payment Confirmation", "Pay", "Cancel"]
+        ["Payment Confirmation", "Pay"]
+    );
+    assert_eq!(
+        labels.get(UiLabels::DENIAL_ACTION_LABEL),
+        None,
+        "Core A.1 omits denial_action_label; the wallet uses root ui_labels"
     );
     let counterparty = DisplayItem::find_by_keys(&transaction.items, &["payee", "name"])
         .and_then(|item| item.value.as_ref())

@@ -8,7 +8,6 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use siros_openid4vp::claims::Concrete;
-use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::plugins::{
     AttestedName, AttestedText, Binding, Carriage, NoCandidate, Profile,
 };
@@ -17,7 +16,7 @@ use siros_paso::outcome::Outcome;
 use siros_paso::{PasoProfile, Source};
 use siros_testkit::verifier::ISSUER;
 
-use crate::common::{Card, ExcludedBy, env, one_query, parameters, section, tables};
+use crate::common::{Card, ExcludedBy, PAY, env, one_query, parameters, section, tables};
 use crate::generate::Case;
 
 mod members;
@@ -243,44 +242,25 @@ pub fn case(case: &Case, tally: &mut Tally) {
     };
     tally.add("bound");
     let view = &rendered.view;
-    let labels = bound.transaction.ui_labels.as_ref().expect("P-ui_labels");
     assert_eq!(
-        (
-            labels.get(UiLabels::TRANSACTION_TITLE),
-            labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL),
-            labels.get(UiLabels::DENIAL_ACTION_LABEL),
-        ),
-        (
-            Some(&view.title),
-            Some(&view.actions.confirm),
-            Some(&view.actions.deny),
-        ),
-        "P-header"
+        bound.transaction.ui_labels.as_ref(),
+        Some(&view.ui_labels),
+        "P-ui_labels"
     );
-    let items: Vec<DisplayItem> = view.rows.iter().map(|row| row.item.clone()).collect();
-    assert_eq!(bound.transaction.items, items, "P-proxy rows");
-    if let Some(heads) = view.payment {
-        let texts = view.payment_texts().expect("P-payment rows");
-        let merchant = DisplayItem::find_by_keys(&bound.transaction.items, &["payee", "name"])
+    assert_eq!(bound.transaction.items, view.items, "P-proxy rows");
+    let has_payment_pair = DisplayItem::find_by_keys(&bound.transaction.items, &["payee", "name"])
+        .and_then(|item| item.value.as_ref())
+        .and_then(DisplayValue::text)
+        .is_some()
+        && DisplayItem::find_by_keys(&bound.transaction.items, &["amount"])
             .and_then(|item| item.value.as_ref())
             .and_then(DisplayValue::text)
-            .expect("P-payment merchant");
-        let amount = DisplayItem::find_by_keys(&bound.transaction.items, &["amount"])
-            .and_then(|item| item.value.as_ref())
-            .and_then(DisplayValue::text)
-            .expect("P-payment amount");
-        assert_eq!((merchant, amount), texts, "P-payment header");
-        assert!(heads.merchant().get() < items.len() && heads.amount().get() < items.len());
+            .is_some();
+    if bound.transaction.r#type == PAY && has_payment_pair {
         tally.add("payment boxes");
     } else {
-        assert!(view.payment_texts().is_none(), "P-standard box");
         tally.add("standard boxes");
     }
-    assert_eq!(
-        labels.get(UiLabels::SECURITY_HINT),
-        view.actions.hint.as_ref(),
-        "P-hint on the entry"
-    );
     // What the response attests: the locale shown (Core §7.2), the stored metadata's integrity.
     let mut attested = vec![(
         AttestedName::new("display_locale"),

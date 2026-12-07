@@ -17,7 +17,7 @@ use siros_openid4vp::plugins::{
 use siros_openid4vp::request::{
     ClientMetadata, EntryIndex, HolderBinding, Item, Query, QueryIndex, Request,
 };
-use siros_openid4vp::rows::{DisplayItem, Env};
+use siros_openid4vp::rows::{DisplayItem, DisplayValue, Env};
 use siros_openid4vp::wallet::{Credential, Holder, Wallet};
 use siros_paso::outcome::Outcome;
 use siros_paso::{PasoProfile, Rendered};
@@ -638,38 +638,35 @@ fn boxes(
             .expect("the bound entry renders");
         let t = &rendered.view;
         let transaction = view.entry.transaction().expect("a transaction block");
-        let labels = transaction
-            .ui_labels
-            .as_ref()
-            .expect("transaction ui_labels");
         assert_eq!(
-            (
-                labels.get(UiLabels::TRANSACTION_TITLE),
-                labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL),
-                labels.get(UiLabels::DENIAL_ACTION_LABEL),
-            ),
-            (
-                Some(&t.title),
-                Some(&t.actions.confirm),
-                Some(&t.actions.deny),
-            ),
+            transaction.ui_labels.as_ref(),
+            Some(&t.ui_labels),
             "P-header"
         );
-        let shown: Vec<DisplayItem> = t.rows.iter().map(|row| row.item.clone()).collect();
+        assert_eq!(transaction.items, t.items, "P-items");
+        let hint = t.ui_labels.get(UiLabels::SECURITY_HINT);
         match CredmanEntry::of(&view.entry, &payments) {
             CredmanEntry::Payment(payment) => {
                 // View §2: merchant and amount show once, in the payment entry; every other
                 // transaction item stays an item, then the card's; the hint is the additional
                 // information.
-                let heads = t.payment.expect("P-payment rows");
-                let (merchant, amount) = t.payment_texts().expect("P-payment rows");
-                let rest: Vec<_> = shown
+                let merchant = DisplayItem::find_by_keys(&t.items, &["payee", "name"])
+                    .and_then(|item| item.value.as_ref())
+                    .and_then(DisplayValue::text)
+                    .expect("P-payment merchant");
+                let amount = DisplayItem::find_by_keys(&t.items, &["amount"])
+                    .and_then(|item| item.value.as_ref())
+                    .and_then(DisplayValue::text)
+                    .expect("P-payment amount");
+                let rest: Vec<_> = t
+                    .items
                     .iter()
-                    .enumerate()
-                    .filter(|(k, _)| *k != heads.merchant().get() && *k != heads.amount().get())
-                    .map(|(_, item)| item.clone())
+                    .filter(|item| {
+                        !item.matches_keys(&["payee", "name"]) && !item.matches_keys(&["amount"])
+                    })
+                    .cloned()
                     .collect();
-                assert_eq!(rest.len() + 2, shown.len(), "P-proxy rows");
+                assert_eq!(rest.len() + 2, t.items.len(), "P-proxy rows");
                 let mut want = rest;
                 want.extend(drawn.items.iter().cloned());
                 assert_eq!(payment.items, want, "P-proxy rows");
@@ -692,15 +689,15 @@ fn boxes(
                     "P-payment method"
                 );
                 assert_eq!(
-                    payment.additional_info, t.actions.hint,
+                    payment.additional_info.as_ref(),
+                    hint,
                     "P-hint on the entry"
                 );
                 tally.add("payment boxes");
             }
             CredmanEntry::Standard(standard) => {
                 // The card stays the box's identity; the transaction's items come first.
-                assert!(t.payment_texts().is_none(), "P-standard box");
-                let mut want = shown;
+                let mut want = t.items.clone();
                 want.extend(drawn.items.iter().cloned());
                 assert_eq!(standard.items, want, "P-proxy rows");
                 assert_eq!(
@@ -712,11 +709,11 @@ fn boxes(
                     ),
                     "P-card is the identity"
                 );
-                assert_eq!(standard.warning, t.actions.hint, "P-hint on the entry");
+                assert_eq!(standard.warning.as_ref(), hint, "P-hint on the entry");
                 tally.add("PaSO standard boxes");
             }
         }
-        if t.actions.hint.is_some() {
+        if hint.is_some() {
             tally.add("hints on entries");
         }
     }

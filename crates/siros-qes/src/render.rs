@@ -11,7 +11,7 @@ use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::detail;
 use siros_openid4vp::plugins::{Exclude, Fault, NoCandidate};
 use siros_openid4vp::rows::{
-    ClaimText, DisplayItem, DisplayValue, HttpsUrl, NotHttpsUrl, PathStep, WalletText,
+    ClaimText, DisplayItem, DisplayValue, HttpsUrl, NotHttpsUrl, PathStep, RawValue,
 };
 
 use crate::approval::{
@@ -141,6 +141,14 @@ impl Integrity {
             Self::Unverified => QesText::Unverified,
         }
     }
+
+    /// Its canonical machine-readable status string.
+    const fn raw(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Unverified => "unverified",
+        }
+    }
 }
 
 /// The text `context` words for a message; the profile's fault, caused by the
@@ -182,11 +190,16 @@ pub(crate) fn render(
         .collect::<Result<Vec<_>, NoCandidate>>()?;
     let text = |message: &dyn Message| resolve(context, message);
     let qualifier = approval.qualifier;
+    let raw_count = approval.count.digits().parse::<u64>().map_or_else(
+        |_| RawValue::Number(approval.count.digits().to_owned()),
+        RawValue::Unsigned,
+    );
     let mut items = vec![
         DisplayItem::label_only(
             vec![PathStep::key("creates")],
             text(&QesText::creates(qualifier))?,
-        ),
+        )
+        .with_type("label_only"),
         DisplayItem::leaf(
             vec![PathStep::key("count")],
             text(&QesText::Count)?,
@@ -194,7 +207,9 @@ pub(crate) fn render(
                 &ClaimText::number(context.schemas(), approval.count.digits())
                     .map_err(|e| crate::caused(detail!("the signature count's number"), e))?,
             )?),
-        ),
+        )
+        .with_type("integer")
+        .with_raw(raw_count),
     ];
     for (idx, (n, document, linked)) in documents.into_iter().enumerate() {
         let section = text(&QesText::Section { document: n })?;
@@ -211,7 +226,6 @@ pub(crate) fn render(
         UiLabels::AFFIRMATIVE_ACTION_LABEL,
         text(&QesTitle::Confirm)?,
     );
-    ui_labels.insert(UiLabels::DENIAL_ACTION_LABEL, text(&WalletText::Deny)?);
     Ok(Rendered { items, ui_labels })
 }
 
@@ -262,7 +276,9 @@ fn document_items(
         Some(label) => {
             DisplayItem::leaf(at("label"), text(&QesText::Name)?, written(context, label)?)
         }
-        None => DisplayItem::label_only(at("label"), text(&QesText::NoName)?),
+        None => {
+            DisplayItem::label_only(at("label"), text(&QesText::NoName)?).with_type("label_only")
+        }
     }];
     if let Some(password) = document.one_time_password {
         items.push(DisplayItem::leaf(
@@ -274,17 +290,31 @@ fn document_items(
     let Some(Linked { target, integrity }) = linked else {
         return Ok(items);
     };
-    let link = match target {
-        Target::Url(url) => written(context, url.ascii())?,
-        Target::Embedded => DisplayValue::Text(text(&QesText::Embedded)?),
+    let link_item = match target {
+        Target::Url(url) => DisplayItem::leaf(
+            at("link"),
+            text(&QesText::Link)?,
+            written(context, url.ascii())?,
+        )
+        .with_type("url")
+        .with_raw(RawValue::String(url.ascii().to_owned())),
+        Target::Embedded => DisplayItem::leaf(
+            at("link"),
+            text(&QesText::Link)?,
+            DisplayValue::Text(text(&QesText::Embedded)?),
+        ),
     };
-    items.push(DisplayItem::leaf(at("link"), text(&QesText::Link)?, link));
+    items.push(link_item);
     if let Some(integrity) = integrity {
-        items.push(DisplayItem::leaf(
-            at("integrity"),
-            text(&QesText::Integrity)?,
-            DisplayValue::Text(text(&integrity.text())?),
-        ));
+        items.push(
+            DisplayItem::leaf(
+                at("integrity"),
+                text(&QesText::Integrity)?,
+                DisplayValue::Text(text(&integrity.text())?),
+            )
+            .with_type("qes:integrity")
+            .with_raw(RawValue::String(integrity.raw().to_owned())),
+        );
     }
     Ok(items)
 }

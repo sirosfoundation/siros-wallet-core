@@ -9,7 +9,7 @@ mod common;
 use common::{CS12_IBAN, CS12_USER, TESTBED_IBAN, bound_entry};
 use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::plugins::{Bound, NoCandidate};
-use siros_openid4vp::rows::{DisplayItem, DisplayValue};
+use siros_openid4vp::rows::{DisplayItem, DisplayValue, RawValue};
 use siros_paso::outcome::Excluded;
 
 const CS12_PAYMENT: &str = r#"{"type": "urn:eudi:sca:payment:1", "credential_ids": ["sca"],
@@ -83,6 +83,9 @@ fn ka21_cs12s_payment_presents_its_header_and_action() {
         "Example Merchant B.V."
     );
     assert_eq!(item_text(&bound, &["amount"]), "129.95 EUR");
+    let amount = DisplayItem::find_by_keys(&bound.transaction.items, &["amount"]).expect("amount");
+    assert_eq!(amount.value_type.as_deref(), Some("iso_currency_amount"));
+    assert_eq!(amount.raw, Some(RawValue::String("129.95 EUR".to_owned())));
     assert_eq!(
         ui_label(&bound, UiLabels::AFFIRMATIVE_ACTION_LABEL),
         "Confirm Payment"
