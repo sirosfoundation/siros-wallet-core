@@ -236,8 +236,11 @@ pub enum RequestError {
         mode: String,
     },
     /// The transaction_data is malformed or unsupported.
-    #[error("oid4vp: {0}")]
-    TransactionData(String),
+    ///
+    /// The typed rule's own message carries the engine's `oid4vp:`
+    /// prefix, so the template adds none.
+    #[error("{0}")]
+    TransactionData(#[from] TransactionDataError),
     /// The request object fetch failed.
     #[error("oid4vp: request object fetch failed: {0}")]
     Fetch(String),
@@ -381,7 +384,20 @@ pub enum TransactionDataError {
 /// The allow-listed transaction data types (the Go engine has one; the spec
 /// allows type authors to define their own, but the engine checks against
 /// what it knows).
-pub const KNOWN_TRANSACTION_DATA_TYPES: &[&str] = &["owf_payment_initiation"];
+///
+/// The four types of EC TS12 v1.0.1 §4.3 — the SCA rulebooks whose payloads,
+/// KB-JWT claims and type metadata this wallet's own stack implements
+/// (`siros-transaction-data`, `Ts12Type`) — ride beside the OWF's payment
+/// initiation. The engine's gate checks the TYPE only (the P0.6 nuance:
+/// type support is the client's judgement); the rulebooks themselves live
+/// behind the host port.
+pub const KNOWN_TRANSACTION_DATA_TYPES: &[&str] = &[
+    "owf_payment_initiation",
+    "urn:eudi:sca:payment:1",
+    "urn:eudi:sca:login_risk_transaction:1",
+    "urn:eudi:sca:account_access:1",
+    "urn:eudi:sca:emandate:1",
+];
 
 // ─── Response submission ──────────────────────────────────────────────────
 

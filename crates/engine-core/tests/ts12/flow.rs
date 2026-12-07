@@ -33,9 +33,8 @@ fn verifier_answer() -> (String, engine_ports::HttpResponse) {
 /// verification applies to the presentation — accepts the KB.
 ///
 /// The entry is the engine's allow-listed payment type
-/// (`owf_payment_initiation`): the one transaction type the gate admits
-/// today. The TS12-typed happy path is the finding the gate module
-/// carries.
+/// (`owf_payment_initiation`); the TS12-typed happy path is the flow
+/// module's own `the_verifiers_ts12_payment_request_presents_and_binds`.
 #[tokio::test]
 async fn the_verifiers_transaction_data_request_presents_and_binds() {
     let entries = vec![owf_payment_entry()];
@@ -83,16 +82,12 @@ async fn the_verifiers_transaction_data_request_presents_and_binds() {
 }
 
 /// The TS12 happy path — the verifier's `urn:eudi:sca:payment:1` entry
-/// (EC TS12 v1.0.1 §4.3.1) presented and bound.
-///
-/// FINDING (reported, not forced): the engine's type gate refuses the
-/// entry today — `KNOWN_TRANSACTION_DATA_TYPES` names only
-/// `owf_payment_initiation` — so the flow ends in a refusal before the
-/// wallet's TS12 stack (which implements all four §4.3 rulebooks) ever
-/// runs. Un-ignored, this passes the day the allow-list carries the TS12
-/// types; the binding modules already prove the hash composition for
-/// these entries.
-#[ignore = "the engine's KNOWN_TRANSACTION_DATA_TYPES lists no EC TS12 type — see the PR's report"]
+/// (EC TS12 v1.0.1 §4.3.1) presented and bound: the engine's type gate
+/// admits the TS12 types (`KNOWN_TRANSACTION_DATA_TYPES` carries §4.3's
+/// four), so the flow runs to the wallet's TS12 stack, which implements
+/// all four rulebooks. The finding this test pinned (the gate refusing
+/// every TS12-typed entry) is fixed; the binding modules prove the
+/// hash composition for these entries.
 #[tokio::test]
 async fn the_verifiers_ts12_payment_request_presents_and_binds() {
     let entries = vec![ts12_payment_entry()];

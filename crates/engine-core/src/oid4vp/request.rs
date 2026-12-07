@@ -806,7 +806,14 @@ fn parse_request_value(
     // into the payload value before this parse.
     let verifier_info = parse_verifier_info(obj.get("verifier_info"), dcql_query.as_ref())?;
 
-    // The transaction_data (array of base64url strings).
+    // The transaction_data (array of base64url strings). JSON `null` is a
+    // TYPE error, not an absent member (the P0.6-verified fail-closed rule —
+    // `TransactionDataError::Null`): the parse calls the rule, so a request
+    // carrying `"transaction_data": null` is refused here, never read as
+    // an empty array and presented without binding anything.
+    if let Some(member) = obj.get("transaction_data") {
+        super::transaction_data::reject_null(member)?;
+    }
     let transaction_data_raw: Vec<String> = obj
         .get("transaction_data")
         .and_then(|v| v.as_array())

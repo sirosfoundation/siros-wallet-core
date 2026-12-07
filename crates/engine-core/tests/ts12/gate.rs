@@ -92,16 +92,14 @@ async fn an_entry_of_an_unlisted_type_fails_the_sub_flow() {
     );
 }
 
-/// FINDING (reported, not forced): the four types of EC TS12 v1.0.1
-/// §4.3 — the types the verifier's TS12 deployments arm and this
-/// wallet's own rulebooks implement (`siros-transaction-data`,
-/// `Ts12Type::ALL`) — are refused by the engine's
-/// `KNOWN_TRANSACTION_DATA_TYPES` allow-list, which names only
-/// `owf_payment_initiation`. The flow never reaches the wallet's TS12
-/// stack: the composition between siros-verifier-core's request and this
-/// wallet's engine is blocked at the gate for every TS12-typed entry.
-/// Un-ignored, this passes the day the allow-list carries §4.3's types.
-#[ignore = "the engine's KNOWN_TRANSACTION_DATA_TYPES lists no EC TS12 type — see the PR's report"]
+/// The four types of EC TS12 v1.0.1 §4.3 — the types the verifier's
+/// TS12 deployments arms and this wallet's own rulebooks implement
+/// (`siros-transaction-data`, `Ts12Type::ALL`) — pass the engine's
+/// `KNOWN_TRANSACTION_DATA_TYPES` allow-list, and the flow presents:
+/// the composition between siros-verifier-core's request and this
+/// wallet's engine reaches the wallet's TS12 stack for every
+/// TS12-typed entry (the finding this test pinned is fixed: the
+/// allow-list carried no EC TS12 type).
 #[tokio::test]
 async fn the_ts12_types_pass_the_engines_type_gate() {
     for ty in TS12_TYPES {
@@ -116,7 +114,18 @@ async fn the_ts12_types_pass_the_engines_type_gate() {
             .as_bytes(),
         );
         let host = Arc::new(WalletHost::binding());
-        let http = Arc::new(ScriptedHttp::new(Vec::new()));
+        // The verifier's §14.2-style completion answer, as the flow
+        // module's success paths script it: the gate's focus is the
+        // type allow-list, but the flow runs to the submission once the
+        // gate passes, so the response_uri must answer.
+        let http = Arc::new(ScriptedHttp::new(vec![(
+            "https://verifier.example/response".to_owned(),
+            engine_ports::HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: br#"{"redirect_uri":"https://verifier.example/done"}"#.to_vec(),
+            },
+        )]));
         let ctx = test_context(host, http);
         let params = flow_params(&[entry], &sca_dcql_query());
         start(&ctx, &params)
@@ -125,14 +134,14 @@ async fn the_ts12_types_pass_the_engines_type_gate() {
     }
 }
 
-/// FINDING (reported, not forced): the module's own fail-closed rule —
-/// "JSON `null` is a type error (the fail-closed rule), not an absent
-/// value" (engine-core/src/oid4vp/transaction_data.rs, the P0.6-verified
-/// behaviour; `TransactionDataError::Null`) — is not wired into the
+/// The engine's own fail-closed rule — "JSON `null` is a type error
+/// (the fail-closed rule), not an absent value"
+/// (engine-core/src/oid4vp/transaction_data.rs, the P0.6-verified
+/// behaviour; `TransactionDataError::Null`) — is wired into the
 /// request parse: a request object carrying `"transaction_data": null`
-/// reads as an empty array and the flow presents without binding
-/// anything. Un-ignored, this passes the day the parse calls the rule.
-#[ignore = "transaction_data: null reads as empty — reject_null is never called by the flow"]
+/// is refused, never read as an empty array and presented without
+/// binding anything (the finding this test pinned is fixed: the parse
+/// calls the rule).
 #[tokio::test]
 async fn a_transaction_data_null_fails_the_sub_flow() {
     let host = Arc::new(WalletHost::binding());
