@@ -40,6 +40,7 @@ use crate::system::{ArtifactPin, CircuitArtifact, NymAuthSystem, Unsupported};
 use crate::verifier_id::{
     pseudonym_sha256, verifier_input, ProverInput, PseudonymValue, VerifierId, VerifierInput,
 };
+use siros_display::proof::Wording;
 
 /// The nym_auth rulebook: the config and derivation closures the standard pattern composes.
 pub struct NymAuthRulebook;
@@ -77,6 +78,28 @@ const FEATURES: &[Feature] = &[
         fn_id: "age_check",
         claim: BIRTH_DATE,
     },
+];
+
+/// nym_auth's presentation vocabulary (G9, the operator's declared wording):
+/// what each function proves, per locale — the one source the ask rows carry
+/// and every renderer shows. The slots fill from the item's parameters.
+const VOCABULARY: &[(&str, &[Wording])] = &[
+    (
+        "pseudonym",
+        &[Wording {
+            tag: "en",
+            label: "Pseudonym",
+            proves: "a stable identifier unique to this verifier",
+        }],
+    ),
+    (
+        "age_check",
+        &[Wording {
+            tag: "en",
+            label: "Age check",
+            proves: "that you are at least {range}",
+        }],
+    ),
 ];
 
 /// Longfellow's pinned circuit artifact (the system rulebook's Section 8).
@@ -162,6 +185,8 @@ impl Rulebook for NymAuthRulebook {
     const SEED_CLAIM: usize = SEED;
 
     const FEATURES: &'static [Feature] = FEATURES;
+
+    const VOCABULARY: &'static [(&'static str, &'static [Wording])] = VOCABULARY;
 
     fn form_error_of(fault: FormFault) -> FormError {
         match fault {
