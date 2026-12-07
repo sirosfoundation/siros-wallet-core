@@ -6,6 +6,7 @@ use crate::attestation::SecretSeed;
 use crate::outcome::{ItemCode, ZkpError};
 use crate::presenter::Unanswerable;
 
+use super::features::Feature;
 use super::pair::Pair;
 use super::witness::{Opened, Usable};
 use super::Rulebook;
@@ -89,10 +90,8 @@ fn opened_seed<R: Rulebook + ?Sized>(
     secret_seed: &SecretSeed,
 ) -> Result<Opened, Vec<ZkpError>> {
     let option = pair.option();
-    let birth_date = attestation
-        .tested()
-        .claims()
-        .date(R::BIRTH_DATE_CLAIM)
+    let birth_date = Feature::age_check_claim(R::FEATURES)
+        .and_then(|claim| attestation.tested().claims().date(claim))
         .map(|element| element.value);
     let assertions = failed_assertions(pair, birth_date);
     match Opened::open(attestation, secret_seed) {

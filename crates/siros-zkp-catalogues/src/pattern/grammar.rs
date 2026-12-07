@@ -18,6 +18,7 @@ use siros_zkp_req::{ItemIndex, QueryOption, ReqItem, ReqSetIndex, ReturnHandle, 
 use crate::age::{AgeRange, Bounds, RangeError};
 use crate::catalogue::{AgeCheck, Config, ContextFault, ParamFault, Prf};
 
+use super::features::Feature;
 use super::Rulebook;
 
 /// The parameters of a `pseudonym` item: a named configuration and a PRF. Its `ver` is 1,
@@ -296,28 +297,30 @@ impl<R: Rulebook + ?Sized> Query<R> {
     }
 }
 
-/// One `_req` item, read by the function it names.
+/// One `_req` item, read by the function it names: the rulebook's
+/// [`FEATURES`](crate::pattern::Rulebook::FEATURES) entry the `fn_id` resolves to.
 fn read_item<R: Rulebook + ?Sized>(
     index: ItemIndex,
     item: &ReqItem,
     form: R::Form,
 ) -> Result<Item, R::Rule> {
-    let fn_id = item.fn_id().as_str();
-    if fn_id == R::PSEUDONYM_FN {
-        let ret = item
-            .ret()
-            .cloned()
-            .ok_or_else(|| R::rule_of(GrammarFault::PseudonymReturnMissing { item: index }))?;
-        let pseudonym = read_pseudonym::<R>(index, item.params(), form)?;
-        Ok(Item::Pseudonym { pseudonym, ret })
-    } else if fn_id == R::AGE_CHECK_FN {
-        let check = read_age_check::<R>(index, item.params())?;
-        Ok(Item::AgeCheck {
-            check,
-            ret: item.ret().cloned(),
-        })
-    } else {
-        Err(R::rule_of(GrammarFault::FunctionUnknown { item: index }))
+    match Feature::of(R::FEATURES, item.fn_id().as_str()) {
+        Some(Feature::Pseudonym { .. }) => {
+            let ret = item
+                .ret()
+                .cloned()
+                .ok_or_else(|| R::rule_of(GrammarFault::PseudonymReturnMissing { item: index }))?;
+            let pseudonym = read_pseudonym::<R>(index, item.params(), form)?;
+            Ok(Item::Pseudonym { pseudonym, ret })
+        }
+        Some(Feature::AgeCheck { .. }) => {
+            let check = read_age_check::<R>(index, item.params())?;
+            Ok(Item::AgeCheck {
+                check,
+                ret: item.ret().cloned(),
+            })
+        }
+        None => Err(R::rule_of(GrammarFault::FunctionUnknown { item: index })),
     }
 }
 
