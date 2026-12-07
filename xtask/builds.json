@@ -105,7 +105,8 @@
           "siros-sdjwt/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled"
+          "siros-paso/styled",
+          "siros-consent-ui"
         ],
         "exact": [
           {
@@ -216,7 +217,8 @@
           "siros-mdoc/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled"
+          "siros-paso/styled",
+          "siros-consent-ui"
         ],
         "exact": [
           {
@@ -325,7 +327,8 @@
           "siros-sdjwt/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled"
+          "siros-paso/styled",
+          "siros-consent-ui"
         ],
         "exact": [
           {
@@ -358,6 +361,12 @@
           "name": "siros-paso",
           "features": [
             "resolve",
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-consent-ui",
+          "features": [
             "styled"
           ]
         },
@@ -448,7 +457,8 @@
           "siros-sdjwt/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled"
+          "siros-paso/styled",
+          "siros-consent-ui"
         ],
         "exact": [
           {
@@ -486,6 +496,12 @@
         {
           "name": "siros-x509",
           "features": []
+        },
+        {
+          "name": "siros-consent-ui",
+          "features": [
+            "styled"
+          ]
         },
         {
           "name": "siros-i18n",
@@ -564,7 +580,8 @@
           "siros-mdoc/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled"
+          "siros-paso/styled",
+          "siros-consent-ui"
         ],
         "exact": [
           {
@@ -615,6 +632,12 @@
         {
           "name": "siros-webuild",
           "features": []
+        },
+        {
+          "name": "siros-consent-ui",
+          "features": [
+            "styled"
+          ]
         },
         {
           "name": "siros-i18n",
@@ -701,7 +724,8 @@
           "siros-sdjwt/register",
           "siros-i18n/load",
           "siros-i18n/styled",
-          "siros-paso/styled"
+          "siros-paso/styled",
+          "siros-consent-ui"
         ],
         "exact": [
           {
@@ -789,6 +813,18 @@
     },
     {
       "name": "siros-credman",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-consent-ui",
       "names": [
         "siros-openid4vp",
         "siros-i18n",

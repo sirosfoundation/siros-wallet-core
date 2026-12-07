@@ -288,23 +288,26 @@ impl ConsentPlan {
         self.slots.iter().find_map(|slot| slot.transaction.as_ref())
     }
 
-    /// Validates per-slot option indices and returns the selected [`RecordId`]s in slot order,
-    /// ready to pass to `Prepared::prepare`.
+    /// Validates per-slot option indices against `slots` and returns the selected [`RecordId`]s in
+    /// slot order, ready to pass to `Prepared::prepare`.
     ///
     /// # Errors
     ///
     /// [`PlanSelectionError`] if `chosen` breaks slot count, range, required, multiplicity,
     /// distinct-credential, or C3 single-transaction rules.
-    pub fn select(&self, chosen: &[Vec<usize>]) -> Result<Vec<&RecordId>, PlanSelectionError> {
-        if chosen.len() != self.slots.len() {
+    pub fn select_slots<'s>(
+        slots: &'s [ConsentSlot],
+        chosen: &[Vec<usize>],
+    ) -> Result<Vec<&'s RecordId>, PlanSelectionError> {
+        if chosen.len() != slots.len() {
             return Err(PlanSelectionError::SlotCount {
                 got: chosen.len(),
-                expected: self.slots.len(),
+                expected: slots.len(),
             });
         }
         let mut selected_ids = Vec::new();
         let mut tx_slots = 0usize;
-        for (slot_index, (slot, picks)) in self.slots.iter().zip(chosen).enumerate() {
+        for (slot_index, (slot, picks)) in slots.iter().zip(chosen).enumerate() {
             if slot.required && picks.is_empty() {
                 return Err(PlanSelectionError::RequiredSlotEmpty { slot: slot_index });
             }
@@ -349,6 +352,32 @@ impl ConsentPlan {
         Ok(selected_ids)
     }
 
+    /// Validates per-slot option indices and returns the selected [`RecordId`]s in slot order,
+    /// ready to pass to `Prepared::prepare`.
+    ///
+    /// # Errors
+    ///
+    /// [`PlanSelectionError`] if `chosen` breaks slot count, range, required, multiplicity,
+    /// distinct-credential, or C3 single-transaction rules.
+    pub fn select(&self, chosen: &[Vec<usize>]) -> Result<Vec<&RecordId>, PlanSelectionError> {
+        Self::select_slots(&self.slots, chosen)
+    }
+
+    /// Validates a flat slice of chosen record ids against `slots` and returns the validated
+    /// [`RecordId`]s in canonical slot order, ready for `Prepared::prepare`.
+    ///
+    /// # Errors
+    ///
+    /// [`PlanSelectionError`] if any id is duplicated, unknown to `slots`, or violates slot
+    /// constraints.
+    pub fn select_slot_ids<'s>(
+        slots: &'s [ConsentSlot],
+        ids: &[&str],
+    ) -> Result<Vec<&'s RecordId>, PlanSelectionError> {
+        let chosen = locate_slot_ids(slots, ids)?;
+        Self::select_slots(slots, &chosen)
+    }
+
     /// Validates a flat slice of chosen record ids against this plan and returns the validated
     /// [`RecordId`]s in canonical slot order, ready for `Prepared::prepare`.
     ///
@@ -357,40 +386,47 @@ impl ConsentPlan {
     /// [`PlanSelectionError`] if any id is duplicated, unknown to this plan, or violates slot
     /// constraints.
     pub fn select_ids(&self, ids: &[&str]) -> Result<Vec<&RecordId>, PlanSelectionError> {
-        let chosen = self.locate_ids(ids)?;
-        self.select(&chosen)
+        Self::select_slot_ids(&self.slots, ids)
     }
 
     /// Maps each record id in `ids` to its `(slot_index, option_index)` in this plan.
     fn locate_ids(&self, ids: &[&str]) -> Result<Vec<Vec<usize>>, PlanSelectionError> {
-        let mut seen = FxHashSet::default();
-        let mut chosen: Vec<Vec<usize>> = vec![Vec::new(); self.slots.len()];
-        for id in ids {
-            if !seen.insert(*id) {
-                return Err(PlanSelectionError::DuplicateId {
-                    id: (*id).to_owned(),
-                });
-            }
-            let found = self.slots.iter().enumerate().find_map(|(s_idx, slot)| {
-                slot.options
-                    .iter()
-                    .position(|option| option.id.as_str() == *id)
-                    .map(|o_idx| (s_idx, o_idx))
-            });
-            let Some((s_idx, o_idx)) = found else {
-                return Err(PlanSelectionError::UnknownOption {
-                    id: (*id).to_owned(),
-                });
-            };
-            if let Some(bucket) = chosen.get_mut(s_idx) {
-                bucket.push(o_idx);
-            }
-        }
-        for bucket in &mut chosen {
-            bucket.sort_unstable();
-        }
-        Ok(chosen)
+        locate_slot_ids(&self.slots, ids)
     }
+}
+
+/// Maps each record id in `ids` to its `(slot_index, option_index)` across `slots`.
+fn locate_slot_ids(
+    slots: &[ConsentSlot],
+    ids: &[&str],
+) -> Result<Vec<Vec<usize>>, PlanSelectionError> {
+    let mut seen = FxHashSet::default();
+    let mut chosen: Vec<Vec<usize>> = vec![Vec::new(); slots.len()];
+    for id in ids {
+        if !seen.insert(*id) {
+            return Err(PlanSelectionError::DuplicateId {
+                id: (*id).to_owned(),
+            });
+        }
+        let found = slots.iter().enumerate().find_map(|(s_idx, slot)| {
+            slot.options
+                .iter()
+                .position(|option| option.id.as_str() == *id)
+                .map(|o_idx| (s_idx, o_idx))
+        });
+        let Some((s_idx, o_idx)) = found else {
+            return Err(PlanSelectionError::UnknownOption {
+                id: (*id).to_owned(),
+            });
+        };
+        if let Some(bucket) = chosen.get_mut(s_idx) {
+            bucket.push(o_idx);
+        }
+    }
+    for bucket in &mut chosen {
+        bucket.sort_unstable();
+    }
+    Ok(chosen)
 }
 
 /// The queries of a `QuerySet` in the order they first appear across the request's alternatives.

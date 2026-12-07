@@ -1998,59 +1998,79 @@ parameter A.2 lists, and the wallet ignores it (reading 12): the scope queries, 
 `RegistryBuilder::scope` sit under `uri`, and a DC API build holds an empty `Scopes`. HAIP and
 WE BUILD define no scope value, so their builds register none.
 
-#### Consent entries (`consent.rs`, `match`)
+#### Consent entries & common consent plans (`consent.rs`, `rows`, `matching`, `match`)
 
-The core composes a consent entry as platform-neutral data: a format's `Card` and a profile's
-`Overlay`, whose `TransactionHeader` holds the counterparty and the amount a transaction asks the
-End-User to confirm (PSD2 RTS Art. 5(1)(a)). Every text in an entry is a `siros_i18n::Text` the
-wallet's `Context` resolved (section 4.14). siros-credman maps an entry to Android Credential
-Manager's Standard and Payment entries for the matcher; the wallet UI lays out the same entry.
+The core composes consent data in a PaSO-style, platform-neutral display IR where every container
+is identified by its `type` alone and every rendered node is a recursive `DisplayItem` carrying a
+structured path (`id: Vec<PathStep>`), resolved `label`, optional formatted `DisplayValue`
+(`Text` or `Image`), optional semantic `value_type`, optional exact machine `RawValue`, and child
+`items` for sections or nested groups. Every text is a `siros_i18n::Text` the wallet's `Context`
+resolved (section 4.14).
 
 ```rust
-pub struct Card { pub icon: Icon, pub title: Text, pub subtitle: Option<Text>, pub rows: Vec<Row> }
-/// A label, its value and its section; a full-width text holds no value.
-pub struct Row { pub label: Text, pub value: Option<Value>, pub section: Option<Text> }
-pub enum Value { Image(Image), Text(Text) }
+/// One segment of a `DisplayItem`'s canonical path (`["payee", "name"]`, `["documents", 0]`).
+pub enum PathStep { Key(String), Index(usize) }
+/// Exact JSON machine literal without floating-point rounding (`no ryu`).
+pub enum RawValue {
+    Null, Bool(bool), Integer(i64), Unsigned(u64), Number(String),
+    String(String), Array(Vec<RawValue>), Object(Vec<(String, RawValue)>),
+}
+pub enum DisplayValue { Image(Image), Text(Text) }
 pub enum Image { Embedded(ImageRef), Remote(RemoteImage) }
-pub struct Overlay { pub rows: Vec<Row>, pub header: Option<TransactionHeader>,
-                     pub hint: Option<Text> }
-pub struct TransactionHeader { pub counterparty: Text, pub amount: Text, pub rows: Vec<Row> }
-/// Only the core's display step makes one; `card()` and `overlay()` read it, and `rows()` gives
-/// the overlay's rows, then the card's, a transaction header's left out.
-pub struct ConsentEntry { card: Card, overlay: Option<Overlay> }
-/// An entry the wallet adds to every set, one per slot, first in every set (`matching`).
-pub struct StaticEntry { pub id: StaticEntryId<'static>, pub card: Card }
-/// An icon of at least one byte, a wallet asset or a card's logo, with its image media type
-/// (`rows`).
-pub struct Icon { pub reference: IconReference, pub media: ImageMedia, pub size: NonZeroU32 }
-/// What an icon names: a wallet asset or a card's logo URI (`rows`).
-pub enum IconReference { Asset(Cow<'static, str>), Logo(Cow<'static, str>) }
-/// The essence of any media type of top-level type `image` (RFC 6838 §4.2.3), read through the
-/// core's `MediaType` (`media`, ungated; `effects` re-exports it); `NotImageMedia` refuses
-/// another (`Media`, `Type`).
-pub struct ImageMedia(Cow<'static, str>);
+pub struct DisplayItem {
+    pub id: Vec<PathStep>, pub label: Text, pub value: Option<DisplayValue>,
+    pub value_type: Option<Cow<'static, str>>, pub raw: Option<RawValue>,
+    pub items: Vec<DisplayItem>,
+}
+/// Open map of UI element identifiers to localized text (PaSO Proof Metadata §3.2):
+/// `transaction_title`, `affirmative_action_label`, `denial_action_label`, `security_hint`
+/// (always plain text), plus rulebook-defined keys.
+pub struct UiLabels(FxHashMap<String, Text>);
+pub struct CardImage { pub icon: Icon, pub alt_text: Option<String> }
+pub struct CardVisual {
+    pub title: Text, pub subtitle: Option<Text>, pub description: Option<Text>,
+    pub icon: CardImage, pub background_color: Option<String>,
+    pub text_color: Option<String>, pub background_image: Option<CardImage>,
+}
+pub struct DrawnCard { pub credential_type: String, pub card: CardVisual, pub items: Vec<DisplayItem> }
+pub struct TransactionBlock {
+    pub r#type: String, pub ui_labels: Option<UiLabels>, pub items: Vec<DisplayItem>,
+}
+/// Common consent structure shared by BOTH DC-API (`siros-credman`) and Wallet UI (`siros-consent-ui`).
+pub struct ConsentPlans { pub ui_labels: UiLabels, pub plans: Vec<ConsentPlan> }
+pub struct ConsentPlan { pub slots: Vec<ConsentSlot> }
+pub struct ConsentSlot {
+    pub required: bool, pub multiple: bool, pub selected: Vec<usize>,
+    pub transaction: Option<TransactionBlock>, pub options: Vec<CredentialOption>,
+}
+pub struct CredentialOption {
+    pub id: RecordId, pub credential_id: CredentialId<'static>, pub format: FormatId<'static>,
+    pub r#type: String, pub card: CardVisual, pub items: Vec<DisplayItem>,
+}
 ```
 
-siros-credman lays a `StaticEntry` out with `CredmanEntry::of_static`. It draws the icons Credential
-Manager decodes: `EntryIcon` holds the card's icon when its media is PNG or JPEG
-(android-credman-sys ABI.md §5), and `Icon::DEFAULT` otherwise, as Credential Manager drops an entry
-without an icon; `StandardEntry::icon` and `PaymentEntry::method_icon` are `EntryIcon`s.
-siros-credman also judges A9 over a set of the core's `Display`: a set needs no wallet display, and
-the matcher sends `Full` delegation (K4), when `SetFacts` all hold and Credential Manager showed
-everything. `SetFacts { presentable, transactions, settled, whole }`: every entry's credential
-presentable from the background service (`Presentable`); the request carries no `transaction_data`
-(`TransactionData::of(&Request)`); every slot one choice; every row a whole field. A field is plain
-text (styles dropped), its label and value at most `FIELD_MAX` (80) characters, siros-credman's own
-bound. A field's text is cut at the longest extended-grapheme-cluster boundary that keeps the text,
-a closer for each bidi isolate or embedding the cut leaves open, and the ellipsis within 80
-characters. An image shows clipped. A visible character is one that is neither White_Space nor
-Default_Ignorable_Code_Point. A label, a card text and a Credential Manager field name each need
-one. siros-openid4vp's text module defines it (`DisplayText::visible`). A row's label holds one
-where its text enters: the claims kit takes its next choice for a label without one, siros-paso
-refuses such a label (`LabelViolation::Invisible`), and siros-qes labels its rows with the wallet's
-texts. A field's name starts at its label's first character other than white space. A row whose
-label holds no visible character makes no field (`NoName`). Static entries disclose nothing and
-stay out of the facts.
+Root `ConsentPlans.ui_labels` holds strictly the wallet's default page display (`wallet_ui_labels`),
+while `TransactionBlock.ui_labels` holds strictly that transaction's own labels (never synthesizing
+`WalletText::Deny`). `ConsentPlans::of(&matched, &views, &consent, context)` is the single common
+consent path consumed by both projection crates before converting to platform-specific components:
+
+- **`siros-credman`** (DC-API / Android Credential Manager, linked into WASM matchers):
+  `siros_credman::display(&plans, choice, &statics)` flattens `ConsentPlans` into Credential Manager
+  sets of single-choice slots, expanding `multiple` slots into distinct-credential subsets and
+  `required: false` slots with `Choice::Nothing`. `siros_credman::emit` maps each option to
+  `StandardShown` or `PaymentShown` using caller-supplied `PaymentMapping`s (identifying
+  counterparty and amount by `DisplayItem::id` path rather than profile-coupled `TransactionHeader`
+  stripping), draws PNG/JPEG icons via `EntryIcon` (falling back to `Icon::DEFAULT`, ABI.md §5),
+  flattens recursive `DisplayItem` trees into 80-character `Field`s (preserving UAX #29 clusters and
+  UAX #9 bidi closers; images clip; invisible labels fail with `NoName`), and judges A9/K4
+  (`SetFacts`, `WalletDisplay`, `Delegation`, `Fulfilment`). Static entries (`siros_credman::StaticEntry`)
+  disclose nothing and stay out of A9 facts.
+- **`siros-consent-ui`** (Wallet UI only; forbidden in every matcher build in `xtask/builds.json`):
+  wraps the exact same `ConsentPlans` with an authenticated `VerifierBlock` (from `Authenticated`)
+  into `WalletConsent { verifier, ui_labels, slots }` (or `WalletConsent::from_handoff` from
+  Credential Manager's returned `RecordId`s), validates selections into `WalletConsentSelection`
+  for `Prepared::prepare`, and serializes the JSON wire contract (UTF-16 `RichText` spans,
+  plain-text `security_hint`, exact RFC 8259 numeric literals).
 
 #### The core's vocabulary (`json`, `cbor`, `ids`, `plugins`, `wallet`, `claims::kit`)
 
@@ -3308,7 +3328,8 @@ siros-openid4vp     the core: a request in, a response built               match
 ├── siros-paso      PaSO's transaction data; modules Paso, RandomIds, CoseEncrypt   transaction-data, sri; sealed-signals: cbor; scheme; default styled
 │   └── siros-ts12  TS12's PaSO metadata, settings and phase 2              transaction-data; siros-paso's scheme
 ├── siros-qes       CSC's QES transaction data                              sri; default resolve, sha3: its SHA-3 approval hashes
-├── siros-credman   Credential Manager's entries; the entry emission; the registration; register: its writer   match
+├── siros-credman   Credential Manager projection over ConsentPlans; entry emission; A9/K4; registration   match
+├── siros-consent-ui Wallet consent UI over ConsentPlans; VerifierBlock; UTF-16 JSON wire contract   resolve; default styled
 ├── siros-webuild   WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer     signed, uri
 └── siros-zkp-req   zkp_req's existing format, until the zkp_req proposal   resolve, cbor
 siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats; catalogs   derive | check | load | write | schemas | styled
@@ -3331,7 +3352,8 @@ siros-matcher       siros-dc-matcher: the core and the plug-ins without resolve,
 | siros-sdjwt | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract, `checked!` and `AllOf` |
 | siros-paso | the core; siros-explain; siros-syntax; siros-i18n with `derive`; siros-x509 under `resolve` | the traits it implements; PaSO View's values, read by its schemas `SCHEMAS` over siros-syntax's `ISO`; its statements, which show each value through the wallet's `:date`, `:time`, `:datetime` and `:currency` (section 4.14); under `styled`, siros-i18n's `styled`; an ad-hoc metadata JWT's `x5c` chain, its leaf's key and subject (Proof Metadata §5.3) |
 | siros-ts12 | the core; siros-paso; siros-explain; siros-syntax; siros-i18n under `resolve` | siros-paso's `scheme` renders TS12's entries (section 4.10.3); the error contract (section 4.13); `Keyed` and `AllOf`; the `Context` `Profile::bind` renders through |
-| siros-credman | the core; siros-explain; siros-syntax; siros-i18n | the consent entry it maps; its errors' contract; the registration's `AllOf` and `Keyed`; the registration's catalogs and the matcher's `Context`, which `Context::open` reads from them over the build's formatters, and under `register` siros-i18n's `write`, which compiles them (section 4.14) |
+| siros-credman | the core; siros-explain; siros-syntax; siros-i18n | `ConsentPlans` projection to Credential Manager sets, `PaymentMapping`, A9/K4; its errors' contract; the registration's `AllOf` and `Keyed`; the registration's catalogs and the matcher's `Context`, which `Context::open` reads from them over the build's formatters, and under `register` siros-i18n's `write`, which compiles them (section 4.14) |
+| siros-consent-ui | the core (`resolve`); siros-explain; siros-i18n (`styled` default) | `WalletConsent` and `VerifierBlock` projection over the same `ConsentPlans`, DC-API picker handoff (`from_handoff`), selection validation, and UTF-16 `RichText` JSON wire serialization; forbidden in every matcher build |
 | siros-i18n | siros-explain; siros-syntax; siros-i18n-derive under `derive` | its errors' contract; the source reader and the schemas its modules' `[tables]`, `[schemas.<name>]` and `[formats.<name>]` sections load into (section 4.14); `#[derive(Message)]` |
 | siros-i18n-formats | siros-i18n; siros-syntax | the `Formatter` trait `Numbers` implements; the numbers it writes and the conditions its plural rules load into (`Number`, `Conditions`) |
 | siros-syntax | siros-explain | the contract of its errors `Malformed`, `SchemaError` and `Repeated` |
@@ -5393,11 +5415,14 @@ Phase 1, inside Credential Manager (feature `match`):
    registered DC API mode (`dc_api` or `dc_api.jwt`).
 4. Core: `Request::parse(&envelope)` (C0, DCQL, N1), over the registry the envelope holds.
 5. Core: `Accepted::new(&request, &registry)` (C1 to C8; the mode's rules, C7 for `dc_api.jwt`),
-   `Match::run`, `Views`, over the matcher's `Context`, the registration's wording
-   (`Registration::context`), through which siros-paso renders stored and ad-hoc metadata alike.
-   Records commit to
-   `received.digest()` and to each entry's `shown`; siros-credman's `emit` lays the entries out, the
-   matcher writes them and hides a refused request.
+   `Match::run`, `Consent::of`, `Views::of`, and `ConsentPlans::of(&matched, &views, &consent, context)`,
+   over the matcher's `Context`, the registration's wording (`Registration::context`), through which
+   siros-paso renders stored and ad-hoc metadata alike. Records commit to `received.digest()` and
+   to each entry's `shown` (plain-text `ShownDigest`); siros-credman's `display` and `emit` project
+   the common `ConsentPlans` into Credential Manager sets (`PaymentMapping` → `PaymentShown` /
+   `StandardShown`), and the matcher writes them and hides a refused request. When a set needs the
+   wallet's display (A9), the wallet app opens `siros_consent_ui::WalletConsent::from_handoff` over
+   the exact same `ConsentPlans` with the matcher's returned `RecordId`s.
 
 Phase 2, in the wallet app, after Credential Manager returns the chosen ids:
 

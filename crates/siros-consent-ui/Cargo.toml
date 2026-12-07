@@ -1,0 +1,31 @@
+[package]
+name = "siros-consent-ui"
+version = "0.1.0"
+description = "Wallet consent UI projection over siros-openid4vp's common ConsentPlans: VerifierBlock, WalletConsent, picker handoff, selection validation, and JSON wire serialization"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+publish = false
+
+[features]
+default = ["styled"]
+# Styled RichText spans (UTF-16 code-unit offsets) from siros-i18n/styled.
+styled = ["siros-i18n/styled"]
+
+[dependencies]
+siros-openid4vp = { workspace = true, features = ["resolve"] }
+siros-i18n = { workspace = true }
+siros-explain = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+siros-credman = { workspace = true }
+siros-testkit = { workspace = true }
+
+[lints]
+workspace = true

@@ -16,9 +16,7 @@ use siros_openid4vp::plugins::{
 };
 use siros_openid4vp::refusal::Refusal;
 use siros_openid4vp::request::{Entry, EntryIndex, Request};
-use siros_openid4vp::rows::{
-    DisplayItem, DisplayValue, Env, HttpsUrl, Image, ImageRef, PathStep, WalletText,
-};
+use siros_openid4vp::rows::{DisplayItem, DisplayValue, Env, HttpsUrl, Image, ImageRef, PathStep};
 use siros_openid4vp::wallet::Credential;
 
 use crate::format::{DoubleText, resolve};
@@ -232,10 +230,6 @@ impl Profile for TestProfile {
         ui_labels.insert(
             UiLabels::AFFIRMATIVE_ACTION_LABEL,
             resolve(context, &DoubleText::Confirm)?,
-        );
-        ui_labels.insert(
-            UiLabels::DENIAL_ACTION_LABEL,
-            resolve(context, &WalletText::Deny)?,
         );
         ui_labels.insert(
             UiLabels::SECURITY_HINT,
