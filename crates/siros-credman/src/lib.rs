@@ -21,6 +21,7 @@ siros_explain::scope!("credman");
 
 mod cluster;
 mod delegation;
+mod display;
 mod emit;
 mod entry;
 mod field;
@@ -32,6 +33,10 @@ mod registration;
 pub use delegation::{
     Delegation, Fulfilment, HostDisplay, Presentable, SetFacts, TransactionData, WalletDisplay,
     WalletDisplayNeeded,
+};
+pub use display::{
+    Choice, ChoiceId, Display, DisplaySet, Selection, SelectionError, SetIndex, StaticEntry,
+    display,
 };
 pub use emit::{
     Emission, Emitted, EntryId, NotEmitted, PaymentShown, Shown, StandardShown, Unshown, emit,

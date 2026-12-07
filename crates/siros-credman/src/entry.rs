@@ -2,9 +2,12 @@
 //! using caller-supplied [`PaymentMapping`]s.
 
 use siros_i18n::Text;
-use siros_openid4vp::consent::{CardVisual, ConsentEntry, UiLabels};
-use siros_openid4vp::matching::StaticEntry;
+use siros_openid4vp::consent::{
+    CardVisual, ConsentEntry, CredentialOption, TransactionBlock, UiLabels,
+};
 use siros_openid4vp::rows::{DisplayItem, DisplayValue, Icon, ImageMedia};
+
+use crate::display::StaticEntry;
 
 /// Maps a transaction type to Android Credential Manager's `PaymentEntry`
 /// (`AddPaymentEntryToSetV2`) by locating its counterparty and amount items by their
@@ -131,26 +134,51 @@ fn payment_texts<'a>(
 }
 
 impl CredmanEntry {
+    /// Builds a Credential Manager entry from a common [`CredentialOption`] and its slot's
+    /// optional [`TransactionBlock`].
+    #[must_use]
+    pub fn of_option(
+        option: &CredentialOption,
+        transaction: Option<&TransactionBlock>,
+        payments: &[PaymentMapping],
+    ) -> Self {
+        Self::compose(&option.card, &option.items, transaction, payments)
+    }
+
     /// The card alone, or with the transaction's items before the card's, its `security_hint`,
     /// and for a transaction matching `payments` a Payment entry whose merchant and amount items
     /// leave the field list. The card stays the entry's identity.
     #[must_use]
     pub fn of(entry: &ConsentEntry, payments: &[PaymentMapping]) -> Self {
+        Self::compose(
+            entry.card(),
+            &entry.drawn().items,
+            entry.transaction(),
+            payments,
+        )
+    }
+
+    /// Shared layout from a card, its items, and an optional transaction block.
+    fn compose(
+        card: &CardVisual,
+        card_items: &[DisplayItem],
+        transaction: Option<&TransactionBlock>,
+        payments: &[PaymentMapping],
+    ) -> Self {
         let CardVisual {
             icon,
             title,
             subtitle,
             ..
-        } = entry.card().clone();
+        } = card.clone();
         let icon = EntryIcon::of(&icon.icon);
-        let card_items = &entry.drawn().items;
-        let Some(transaction) = entry.transaction() else {
+        let Some(transaction) = transaction else {
             return Self::Standard(StandardEntry {
                 icon,
                 title,
                 subtitle,
                 warning: None,
-                items: card_items.clone(),
+                items: card_items.to_vec(),
             });
         };
         let hint = transaction

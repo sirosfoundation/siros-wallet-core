@@ -15,11 +15,11 @@ use sha2::{Digest, Sha256, Sha512};
 use sha3::Sha3_256;
 use siros_openid4vp::hash::{Blake2, HashAlgorithm, K12, Sha2, Sha3};
 use siros_openid4vp::host::CoreHost;
-use siros_openid4vp::matching::{Accepted, Consent, Match, Views, display, offer};
+use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views};
 use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::request::Request;
 use siros_openid4vp::resolve::{Delivery, Prepared};
-use siros_openid4vp::rows::{Choice, Env, SriMetadata};
+use siros_openid4vp::rows::{Env, SriMetadata};
 use siros_openid4vp::sri;
 use siros_openid4vp::wallet::Wallet;
 use siros_testkit::{Binds, Published, TestHost};
@@ -204,17 +204,8 @@ fn answer<'a, H: CoreHost + Default>(
     let matched = Match::run(&accepted, wallet, env, context).expect("match");
     let consent = Consent::of(&matched).expect("consent");
     let views = Views::of(&matched, env, context).expect("views");
-    let sets = offer(&matched, &consent, Choice::First);
-    let shown = display(&sets, &views, &[]).expect("display");
-    let first: Vec<&str> = shown.sets()[0]
-        .iter()
-        .map(|slot| slot[0].id().as_str())
-        .collect();
-    let ids = shown
-        .set(0)
-        .and_then(|set| set.select(&first))
-        .expect("selection")
-        .ids();
+    let plans = ConsentPlans::of(&matched, &views, &consent, context).expect("plans");
+    let ids = plans.default_plan().expect("plan").selected_ids();
     let host = H::default();
     let authenticated =
         siros_testkit::fixtures::authenticate(request.envelope(), registry, context, &host)
@@ -369,17 +360,8 @@ fn a_hash_algorithms_digest_holds_the_octets_it_states() {
         let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
         let consent = Consent::of(&matched).expect("consent");
         let views = Views::of(&matched, &env, context).expect("views");
-        let sets = offer(&matched, &consent, Choice::First);
-        let shown = display(&sets, &views, &[]).expect("display");
-        let first: Vec<&str> = shown.sets()[0]
-            .iter()
-            .map(|slot| slot[0].id().as_str())
-            .collect();
-        let ids = shown
-            .set(0)
-            .and_then(|set| set.select(&first))
-            .expect("selection")
-            .ids();
+        let plans = ConsentPlans::of(&matched, &views, &consent, context).expect("plans");
+        let ids = plans.default_plan().expect("plan").selected_ids();
         let host = TestHost::default();
         let authenticated =
             siros_testkit::fixtures::authenticate(request.envelope(), &registry, context, &host)

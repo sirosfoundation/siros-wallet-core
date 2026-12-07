@@ -19,12 +19,11 @@ use siros_openid4vp::host::{
 };
 use siros_openid4vp::ids::{FormatId, TransactionType};
 use siros_openid4vp::json::Node;
-use siros_openid4vp::matching::{Accepted, Consent, Match, Views, display, offer};
+use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views};
 use siros_openid4vp::plugins::{Format, FormatQuery, HostedProfile, Member, MemberValue, Registry};
 use siros_openid4vp::refusal::Refusal;
 use siros_openid4vp::request::{Query, Request};
 use siros_openid4vp::resolve::{Outcome as Phase2, Prepared};
-use siros_openid4vp::rows::Choice;
 use siros_openid4vp::wallet::Wallet;
 use siros_paso::outcome::{NotCompatible, Outcome};
 use siros_paso::risk::{
@@ -169,13 +168,9 @@ fn answer<H: CoreHost>(
     let accepted = Accepted::new(request, registry).expect("accepted");
     let matched = Match::run(&accepted, &wallet, &env, matcher).expect("match");
     let consent = Consent::of(&matched).expect("the wallet meets the request");
-    let sets = offer(&matched, &consent, Choice::First);
     let views = Views::of(&matched, &env, matcher).expect("views");
-    let shown = display(&sets, &views, &[]).expect("display");
-    let ids: Vec<&str> = shown.sets()[0]
-        .iter()
-        .map(|slot| slot[0].id().as_str())
-        .collect();
+    let plans = ConsentPlans::of(&matched, &views, &consent, matcher).expect("plans");
+    let ids = plans.default_plan().expect("plan").selected_ids();
     let authenticated = siros_testkit::fixtures::authenticate(
         request.envelope(),
         registry,

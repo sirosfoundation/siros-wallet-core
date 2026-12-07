@@ -17,7 +17,7 @@ use siros_openid4vp::host::{
 use siros_openid4vp::ids::{CredentialId, TransactionType};
 use siros_openid4vp::jose::JwsAlgorithms;
 use siros_openid4vp::jose::{Signed, VerificationKey};
-use siros_openid4vp::matching::{Accepted, Consent, Match, Views, display, offer};
+use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views};
 use siros_openid4vp::plugins::{
     Answered, Binding, Bound, Fault, FetchedRecord, InformError, Member, MemberValue, Members,
     NoCandidate, Profile, Registry,
@@ -25,7 +25,7 @@ use siros_openid4vp::plugins::{
 use siros_openid4vp::refusal::Refusal;
 use siros_openid4vp::request::{AgreeableKey, Agreements, ContentEncryption, EntryIndex, Request};
 use siros_openid4vp::resolve::{Delivery, Finding, Outcome, Prepared, Rejection, UndeclaredMember};
-use siros_openid4vp::rows::{Choice, Env, HttpsUrl};
+use siros_openid4vp::rows::{Env, HttpsUrl};
 use siros_openid4vp::wallet::Wallet;
 use siros_syntax::AllOf;
 use siros_testkit::{
@@ -88,12 +88,16 @@ fn offered_in<H: siros_openid4vp::plugins::Build>(
     let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
     let consent = Consent::of(&matched).expect("consent");
     let views = Views::of(&matched, &env, context).expect("views");
-    let sets = offer(&matched, &consent, Choice::LetChoose);
-    let shown = display(&sets, &views, &[]).expect("display");
+    let plans = ConsentPlans::of(&matched, &views, &consent, context).expect("plans");
     let mut ids: Vec<String> = Vec::new();
-    for choice in shown.sets().iter().flatten().flatten() {
-        if !ids.iter().any(|id| id == choice.id().as_str()) && choice.id().as_str() != "none" {
-            ids.push(choice.id().as_str().to_owned());
+    for option in plans
+        .plans
+        .iter()
+        .flat_map(|plan| &plan.slots)
+        .flat_map(|slot| &slot.options)
+    {
+        if !ids.iter().any(|id| id == option.id.as_str()) {
+            ids.push(option.id.as_str().to_owned());
         }
     }
     ids

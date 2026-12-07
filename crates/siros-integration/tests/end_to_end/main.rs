@@ -19,7 +19,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use siros_openid4vp::consent::{ConsentEntry, UiLabels, wallet_ui_labels};
+use siros_openid4vp::consent::{ConsentEntry, UiLabels};
 use std::num::NonZeroU32;
 
 use siros_openid4vp::host::{
@@ -28,7 +28,7 @@ use siros_openid4vp::host::{
 };
 use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::json::Node;
-use siros_openid4vp::matching::{Accepted, Consent, Match, Views, display, offer};
+use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views};
 use siros_openid4vp::request::Request;
 use siros_openid4vp::resolve::{Delivery, Prepared};
 use siros_openid4vp::rows::{Choice, DisplayItem, DisplayValue, Env};
@@ -136,18 +136,10 @@ fn answer(
     let matched = Match::run(&accepted, &wallet, &env, context).expect("no fault");
     let consent = Consent::of(&matched).expect("the wallet meets the request");
     let views = Views::of(&matched, &env, context).expect("no fault");
-    let sets = offer(&matched, &consent, Choice::First);
-    let shown = display(&sets, &views, &[]).expect("no fault");
-    let ids: Vec<&str> = shown.sets()[0]
-        .iter()
-        .map(|slot| slot[0].id().as_str())
-        .collect();
-    let selection = shown
-        .set(0)
-        .and_then(|set| set.select(&ids))
-        .expect("the defaults are a selection");
-    let ui_labels = wallet_ui_labels(context).expect("the wallet's default labels resolve");
-    let chosen = selection.ids();
+    let plans = ConsentPlans::of(&matched, &views, &consent, context).expect("consent plans");
+    let plan = plans.default_plan().expect("default plan");
+    let ui_labels = plans.ui_labels.clone();
+    let chosen = plan.selected_ids();
     let entry = views
         .by_id(chosen[0])
         .expect("the chosen entry")

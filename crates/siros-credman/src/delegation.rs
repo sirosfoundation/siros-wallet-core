@@ -6,10 +6,10 @@
 
 use siros_explain::Explain;
 use siros_openid4vp::ids::CredentialId;
-use siros_openid4vp::matching::Choice;
 use siros_openid4vp::refusal::ErrorCode;
 use siros_openid4vp::request::Request;
 
+use crate::display::Choice;
 use crate::field::{Extent, Field};
 
 /// The credentials the app declares presentable without the wallet's UI: each key signs without
@@ -114,21 +114,24 @@ impl SetFacts {
     ) -> Self {
         let entries = || {
             set.iter().flatten().filter_map(|choice| match choice {
-                Choice::Entry(view) => Some(*view),
+                Choice::Option {
+                    option,
+                    transaction,
+                } => Some((*option, *transaction)),
                 Choice::Static(_) | Choice::Nothing => None,
             })
         };
-        let whole = entries().all(|view| {
-            let tx_ok = view.entry.transaction().is_none_or(|tx| {
+        let whole = entries().all(|(option, transaction)| {
+            let tx_ok = transaction.is_none_or(|tx| {
                 Field::flatten(&tx.items)
                     .is_ok_and(|fields| fields.iter().all(|field| field.extent() == Extent::Whole))
             });
-            let card_ok = Field::flatten(&view.entry.drawn().items)
+            let card_ok = Field::flatten(&option.items)
                 .is_ok_and(|fields| fields.iter().all(|field| field.extent() == Extent::Whole));
             tx_ok && card_ok
         });
         Self {
-            presentable: entries().all(|view| presentable.0.contains(view.record.credential())),
+            presentable: entries().all(|(option, _)| presentable.0.contains(&option.credential_id)),
             transactions,
             settled: set.iter().all(|slot| slot.len() == 1),
             whole,

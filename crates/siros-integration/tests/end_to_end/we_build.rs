@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use siros_credman::{Emitted, PaymentMapping, Shown, emit};
+use siros_credman::{Emitted, PaymentMapping, Shown, display, emit};
 use siros_openid4vp::arrival::{DcApiProtocols, Received};
 use siros_openid4vp::authenticate::Unauthenticated;
 use siros_openid4vp::envelope::Envelope;
@@ -22,7 +22,7 @@ use siros_openid4vp::host::{
 use siros_openid4vp::ids::Origin;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::matching::{
-    Accepted, Consent, ExcludedBy, Match, ReservedCredential, Views, display, offer,
+    Accepted, Consent, ConsentPlans, ExcludedBy, Match, ReservedCredential, Views,
 };
 use siros_openid4vp::media::MediaType;
 use siros_openid4vp::plugins::Registry;
@@ -412,8 +412,8 @@ fn a_ts12_payment_emits_a_payment_entry() {
         let context = own_modules(&env, AMOUNTS);
         let consent = Consent::of(matched).expect("the wallet meets the request");
         let views = Views::of(matched, &env, context).expect("the views");
-        let sets = offer(matched, &consent, Choice::First);
-        let display = display(&sets, &views, &[]).expect("the display");
+        let plans = ConsentPlans::of(matched, &views, &consent, context).expect("the plans");
+        let display = display(&plans, Choice::First, &[]);
         let payments = [PaymentMapping {
             transaction_type: "urn:eudi:sca:payment:1",
             counterparty: &["payee", "name"],

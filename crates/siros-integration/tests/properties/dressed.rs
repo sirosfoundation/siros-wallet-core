@@ -6,11 +6,11 @@ use std::rc::Rc;
 
 use crate::common::HaipHost;
 use serde_json::Value;
-use siros_credman::{CredmanEntry, EntryIcon, PaymentMapping, StandardEntry};
+use siros_credman::{CredmanEntry, EntryIcon, PaymentMapping, StandardEntry, StaticEntry};
 use siros_i18n::Context;
 use siros_openid4vp::consent::{DrawnCard, UiLabels};
 use siros_openid4vp::ids::FormatId;
-use siros_openid4vp::matching::{Accepted, Candidate, Match, StaticEntry, Views, option_items};
+use siros_openid4vp::matching::{Accepted, Candidate, Match, Views, option_items};
 use siros_openid4vp::plugins::{
     Carriage, Fault, FormatQuery, Member, NoCandidate, OptionIndex, Profile, Registry, Shown,
 };
