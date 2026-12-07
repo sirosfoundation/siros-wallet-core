@@ -800,3 +800,56 @@ test("a load that fails even after the retry refuses as the load class — the p
   assert.equal(refusals[0].cause, "presenter-load-failed");
   assert.match(refusals[0].message, /load/);
 });
+
+// ── G8 (#198): the receipt check reads the rulebook's declared seed-path ─
+//
+// The store seam's commitment check (#186) goes through the presenter port
+// when one is configured: the presenter's own `seedCommits` answers first —
+// the RULEBOOK's check (the claim row its table declares, on the wasm side)
+// — with this module's `ssc` walk as the fallback for a build without the
+// export. The delegation test makes the two DISAGREE on purpose: the fake
+// module's export answers what the walk would not, proving the export's
+// answer is the one taken; the old-build fake omits the export and the walk
+// answers — the calibration (the two agree for nym_auth is the equivalence
+// the wasm's own tests pin, not this seam's to prove).
+
+test("the port's receipt check delegates to the presenter's seedCommits when the build has it (G8)", async () => {
+  const { ZkpPresenterPort } = await import("../dist/index.js");
+  const seed = Buffer.alloc(16, 7);
+  const credential = await buildMdocWithSsc(seed); // the walk's answer for THIS seed is true
+  const moduleText = `export default async () => {};
+export const ZkpPresenter = {
+  prepare() {},
+  seedCommits(_credential, _seed) { return { commits: false }; },
+};
+export class ZkpProvers { loadLongfellow() {} }
+export const vpTokenJson = () => "{}";`;
+  const port = new ZkpPresenterPort(
+    {
+      wasmUrl: `data:text/javascript;base64,${Buffer.from(moduleText).toString("base64")}`,
+      circuitsUrl: "data:application/octet-stream,AAAA",
+    },
+    { sign: async (b) => b, rawCredential: async () => null, credentials: async () => [] },
+  );
+  assert.equal(await port.seedCommitsToRecordSsc(seed, credential), false, "the export's answer wins over the walk's");
+});
+
+test("an old-build presenter (no seedCommits) falls back to the walk — the answer the #186 tests pin", async () => {
+  const { ZkpPresenterPort } = await import("../dist/index.js");
+  const seed = Buffer.alloc(16, 7);
+  const credential = await buildMdocWithSsc(seed);
+  const moduleText = `export default async () => {};
+export const ZkpPresenter = { prepare() {} };
+export class ZkpProvers { loadLongfellow() {} }
+export const vpTokenJson = () => "{}";`;
+  const port = new ZkpPresenterPort(
+    {
+      wasmUrl: `data:text/javascript;base64,${Buffer.from(moduleText).toString("base64")}`,
+      circuitsUrl: "data:application/octet-stream,AAAA",
+    },
+    { sign: async (b) => b, rawCredential: async () => null, credentials: async () => [] },
+  );
+  assert.equal(await port.seedCommitsToRecordSsc(seed, credential), true, "the walk answers for the committing seed");
+  assert.equal(await port.seedCommitsToRecordSsc(Buffer.alloc(16, 9), credential), false, "and refuses a foreign seed");
+  assert.equal(await port.seedCommitsToRecordSsc(seed, "AAECAw"), null, "garbage stays fail-open");
+});

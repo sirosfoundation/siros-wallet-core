@@ -41,6 +41,13 @@ interface PresenterModule {
      * the same credential half `prepare` tests (form, signature,
      * validity), without a query. Null when the build predates it. */
     credentialUsable?(credential: string): { usable: boolean; code?: string } | null;
+    /** G8 (#198): whether a delivered seed commits to the credential's
+     * own seed commitment — the receipt-time check, read through the
+     * rulebook's declared seed-path (the claim row, not a hardwired
+     * name). Null when the build predates it or the check cannot judge
+     * (another doctype, a form it cannot read); the caller decides what
+     * that means. */
+    seedCommits?(credential: string, seed: Uint8Array): { commits: boolean } | null;
   };
   ZkpProvers: new () => PresenterProvers;
   vpTokenJson(entries: unknown): string;
@@ -524,6 +531,14 @@ export function sscOf(credential: string): Uint8Array | null {
  * decides what that means — the seam fails open (the proving step
  * validates the document itself), the store takes the record as
  * delivered.
+ *
+ * G8 (#198): this module's `ssc` walk is the FALLBACK — the
+ * [`ZkpPresenterPort.seedCommitsToRecordSsc`]'s first answer is the
+ * presenter's own `seedCommits` (the rulebook's declared seed-path:
+ * the claim row its table carries, not a hardwired name), with this
+ * walk kept for a presenter build that predates the export. The two
+ * agree for nym_auth (the calibration: the same relation, the same
+ * claim), so mixed deployments judge identically.
  */
 export async function seedCommitsToRecordSsc(seed: Uint8Array, credential: string): Promise<boolean | null> {
   const ssc = sscOf(credential);
@@ -636,6 +651,22 @@ export class ZkpPresenterPort {
       }
     })();
     return this.#loaded;
+  }
+
+  /** The receipt-time commitment check (#186's class), G8-read (#198):
+   * the presenter's own `seedCommits` answers first — the rulebook's
+   * declared seed-path (the claim row its table carries), not a
+   * hardwired name — and this module's `ssc` walk is the fallback for a
+   * presenter build that predates the export or a load that failed (a
+   * failed import is not a verdict; the walk judges what it can read).
+   * Null when nothing can judge: the seam fails open, the store takes
+   * the record as delivered, the proving step validates the document.
+   */
+  async seedCommitsToRecordSsc(seed: Uint8Array, credential: string): Promise<boolean | null> {
+    const loaded = await this.ready();
+    const answered = loaded?.module.ZkpPresenter.seedCommits?.(credential, seed);
+    if (answered != null) return answered.commits;
+    return seedCommitsToRecordSsc(seed, credential);
   }
 
   /** Captures the match ask (the query + the client metadata — the

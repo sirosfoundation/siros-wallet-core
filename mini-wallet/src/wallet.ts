@@ -601,10 +601,15 @@ export class MiniWallet {
     // The receipt-time commitment check (#186): a seed that does not
     // commit to THIS record's own ssc — the stale-seed shape (#167's
     // live class: an opening from an earlier, replaced record) — never
-    // enters the engine's record/seed state.
+    // enters the engine's record/seed state. G8 (#198): through the
+    // presenter port when one is configured — the rulebook's declared
+    // seed-path — with the module's own walk as the no-port fallback.
     const seed = secretSeedOf(record.credential_metadata);
     if (seed && typeof record.credential === "string") {
-      if ((await seedCommitsToRecordSsc(seed, record.credential)) === false) {
+      const commitsOf = this.#presenter
+        ? (s: Uint8Array, c: string) => this.#presenter!.seedCommitsToRecordSsc(s, c)
+        : seedCommitsToRecordSsc;
+      if ((await commitsOf(seed, record.credential)) === false) {
         this.#opts.onEvent?.({
           type: "flow-error",
           flowId,
