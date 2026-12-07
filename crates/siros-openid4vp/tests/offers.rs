@@ -292,11 +292,11 @@ fn a_candidates_options_factor_like_the_credential_sets() {
 
 #[test]
 fn a_record_id_reads_back_as_the_json_of_its_fields() {
-    use siros_openid4vp::consent::Card;
-    use siros_openid4vp::ids::CredentialId;
+    use siros_openid4vp::consent::{CardVisual, DrawnCard};
+    use siros_openid4vp::ids::{CredentialId, FormatId};
     use siros_openid4vp::matching::{Record, ReturnedRecord, ShownDigest};
     use siros_openid4vp::plugins::Attested;
-    use siros_openid4vp::rows::{Icon, WalletText};
+    use siros_openid4vp::rows::{CardImage, Icon, WalletText};
     let text = parameters(
         &common::test_queries(&["q"]),
         &format!(
@@ -324,15 +324,23 @@ fn a_record_id_reads_back_as_the_json_of_its_fields() {
     let context = siros_testkit::render::Language::English
         .shared()
         .expect("the test app");
-    let card = Card {
-        icon: Icon::DEFAULT,
-        title: context
-            .resolve(&WalletText::Credential)
-            .expect("the test app words the title"),
-        subtitle: None,
-        rows: Vec::new(),
+    let format = FormatId::parse("test").expect("format");
+    let drawn = DrawnCard {
+        credential_type: "test".to_owned(),
+        card: CardVisual {
+            icon: CardImage::new(Icon::DEFAULT),
+            title: context
+                .resolve(&WalletText::Credential)
+                .expect("the test app words the title"),
+            subtitle: None,
+            description: None,
+            background_color: None,
+            text_color: None,
+            background_image: None,
+        },
+        items: Vec::new(),
     };
-    let shown = ShownDigest::of(&card, None, None);
+    let shown = ShownDigest::of(&format, &drawn, None);
     let options = Options::new(vec![OptionItems::new(Vec::new()); 3]);
     let (third, _) = options.indexed().nth(2).expect("three options");
     let record = Record::new(
@@ -380,9 +388,10 @@ impl siros_i18n::Message for Own {
 
 #[test]
 fn a_shown_digest_tells_apart_texts_that_share_their_characters_and_leaves_out_styles() {
-    use siros_openid4vp::consent::{Card, Header};
+    use siros_openid4vp::consent::{CardVisual, DrawnCard, TransactionBlock, UiLabels};
+    use siros_openid4vp::ids::FormatId;
     use siros_openid4vp::matching::ShownDigest;
-    use siros_openid4vp::rows::{Icon, Row, Value};
+    use siros_openid4vp::rows::{CardImage, DisplayItem, DisplayValue, Icon, PathStep};
     let context = siros_i18n::Context::builder()
         .bidi(siros_i18n::Bidi::None)
         .build()
@@ -393,67 +402,84 @@ fn a_shown_digest_tells_apart_texts_that_share_their_characters_and_leaves_out_s
         )
         .expect("the test's wording");
     let text = |id| context.resolve(&Own(id)).expect("worded");
-    let card = |title, subtitle: Option<&'static str>, rows: Vec<Row>| Card {
-        icon: Icon::DEFAULT,
-        title: text(title),
-        subtitle: subtitle.map(text),
-        rows,
+    let format = FormatId::parse("test").expect("format");
+    let drawn = |title, subtitle: Option<&'static str>, items: Vec<DisplayItem>| DrawnCard {
+        credential_type: "test".to_owned(),
+        card: CardVisual {
+            icon: CardImage::new(Icon::DEFAULT),
+            title: text(title),
+            subtitle: subtitle.map(text),
+            description: None,
+            background_color: None,
+            text_color: None,
+            background_image: None,
+        },
+        items,
     };
-    let header = Header {
-        title: text("t.a"),
-        confirm: text("t.b"),
-        cancel: text("t.c"),
+    let mut tx_labels = UiLabels::new();
+    tx_labels.insert(UiLabels::TRANSACTION_TITLE, text("t.a"));
+    tx_labels.insert(UiLabels::AFFIRMATIVE_ACTION_LABEL, text("t.b"));
+    tx_labels.insert(UiLabels::DENIAL_ACTION_LABEL, text("t.c"));
+    let transaction = TransactionBlock {
+        r#type: "tx".to_owned(),
+        ui_labels: Some(tx_labels),
+        items: Vec::new(),
     };
+    let leaf = |k: &str, l: &'static str, v: &'static str| {
+        DisplayItem::leaf(vec![PathStep::key(k)], text(l), DisplayValue::Text(text(v)))
+    };
+    let label_only =
+        |k: &str, l: &'static str| DisplayItem::label_only(vec![PathStep::key(k)], text(l));
     // Each case's letters, read in order, are another case's: a hash of the letters alone
     // merges them.
     let shown = [
-        ShownDigest::of(&card("t.abc", None, vec![]), None, None),
-        ShownDigest::of(&card("t.ab", Some("t.c"), vec![]), None, None),
-        ShownDigest::of(&card("t.a", Some("t.bc"), vec![]), None, None),
+        ShownDigest::of(&format, &drawn("t.abc", None, vec![]), None),
+        ShownDigest::of(&format, &drawn("t.ab", Some("t.c"), vec![]), None),
+        ShownDigest::of(&format, &drawn("t.a", Some("t.bc"), vec![]), None),
         ShownDigest::of(
-            &card(
+            &format,
+            &drawn("t.a", None, vec![leaf("x", "t.b", "t.c")]),
+            None,
+        ),
+        ShownDigest::of(
+            &format,
+            &drawn("t.a", None, vec![label_only("x", "t.bc")]),
+            None,
+        ),
+        ShownDigest::of(
+            &format,
+            &drawn(
                 "t.a",
                 None,
-                vec![Row::new(text("t.b"), Value::Text(text("t.c")))],
+                vec![label_only("x", "t.b"), label_only("y", "t.c")],
             ),
             None,
-            None,
         ),
         ShownDigest::of(
-            &card("t.a", None, vec![Row::full_text(text("t.bc"))]),
-            None,
-            None,
-        ),
-        ShownDigest::of(
-            &card(
+            &format,
+            &drawn(
                 "t.a",
                 None,
-                vec![Row::full_text(text("t.b")), Row::full_text(text("t.c"))],
+                vec![DisplayItem::group(
+                    vec![PathStep::key("s")],
+                    text("t.c"),
+                    vec![label_only("x", "t.b")],
+                )],
             ),
             None,
-            None,
         ),
+        ShownDigest::of(&format, &drawn("t.a", None, vec![]), Some(&transaction)),
         ShownDigest::of(
-            &card(
-                "t.a",
-                None,
-                vec![Row::full_text(text("t.b")).in_section(text("t.c"))],
-            ),
-            None,
-            None,
-        ),
-        ShownDigest::of(&card("t.a", None, vec![]), Some(&header), None),
-        ShownDigest::of(
-            &card(
+            &format,
+            &drawn(
                 "t.a",
                 None,
                 vec![
-                    Row::full_text(text("t.a")),
-                    Row::full_text(text("t.b")),
-                    Row::full_text(text("t.c")),
+                    label_only("a", "t.a"),
+                    label_only("b", "t.b"),
+                    label_only("c", "t.c"),
                 ],
             ),
-            None,
             None,
         ),
     ];
@@ -464,7 +490,7 @@ fn a_shown_digest_tells_apart_texts_that_share_their_characters_and_leaves_out_s
     // A matcher draws plain text and a wallet styled text: one digest for both.
     for styled in ["t.split", "t.late", "t.stressed"] {
         assert_eq!(
-            ShownDigest::of(&card(styled, None, vec![]), None, None),
+            ShownDigest::of(&format, &drawn(styled, None, vec![]), None),
             shown[0],
             "{styled}"
         );
@@ -503,14 +529,15 @@ fn a_transaction_binds_its_entry_through_the_record_into_the_response() {
         .set(0)
         .and_then(|set| set.select(&[&id]))
         .expect("selection");
-    // The record names the entry and attests what the profile attests; the header is the
-    // transaction's.
+    // The record names the entry and attests what the profile attests; the transaction block holds
+    // the transaction's UI labels.
     assert!(id.contains(r#",[0],{"entries":"0"},"#), "{id}");
     assert_eq!(
         selection
-            .header(context)
-            .expect("the test app words the header")
-            .title
+            .transaction()
+            .and_then(|tx| tx.ui_labels.as_ref())
+            .and_then(|labels| labels.get(siros_openid4vp::consent::UiLabels::TRANSACTION_TITLE))
+            .expect("the test app words the title")
             .to_string(),
         "entries 0"
     );

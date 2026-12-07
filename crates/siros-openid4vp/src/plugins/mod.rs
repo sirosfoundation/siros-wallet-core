@@ -46,7 +46,7 @@ pub use registry::{
 pub use registry::{FindingData, InformError, ProfileFinding};
 
 use crate::claims::Foreign;
-use crate::consent::{Card, Header, Overlay};
+use crate::consent::{DrawnCard, TransactionBlock};
 use crate::ids::{CredentialType, FormatId};
 use crate::json::Node;
 use crate::refusal::Refusal;
@@ -488,7 +488,7 @@ pub trait FormatQuery {
         env: &Env,
     ) -> Result<(), NoCandidate>;
 
-    /// The credential's card showing the items, each text resolved by `context`, which holds the
+    /// The credential's card and disclosed items, each text resolved by `context`, which holds the
     /// wallet's wording; the format reads the credential's metadata as data.
     ///
     /// # Errors
@@ -501,7 +501,7 @@ pub trait FormatQuery {
         shown: Shown<'_>,
         env: &Env,
         context: &Context,
-    ) -> Result<Card, Fault>;
+    ) -> Result<DrawnCard, Fault>;
 }
 
 /// The `transaction_data` entries a credential authorizes for a query: a non-empty ascending
@@ -621,12 +621,10 @@ impl Attested {
 pub struct Bound {
     /// The entries the credential authorizes for the query.
     pub entries: BoundEntries,
-    /// The consent header for a selection holding this credential.
-    pub header: Header,
     /// What the response attests of the display.
     pub attested: Attested,
-    /// What the profile draws over the format's card.
-    pub overlay: Overlay,
+    /// The transaction block the profile rendered for the bound entries.
+    pub transaction: TransactionBlock,
 }
 
 /// Whether the credential's presentation can carry the profile's response members.

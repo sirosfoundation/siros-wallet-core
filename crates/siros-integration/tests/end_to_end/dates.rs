@@ -15,7 +15,7 @@ use siros_mdoc::stored::Curve;
 use siros_openid4vp::cbor::{self, Value as Cbor};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::request::Request;
-use siros_openid4vp::rows::{Choice, Env, Row};
+use siros_openid4vp::rows::{Choice, DisplayItem, DisplayValue, Env};
 use siros_openid4vp::wallet::Wallet;
 use siros_syntax::Value;
 use siros_testkit::fixtures::{Held, ORIGIN, parameters};
@@ -85,21 +85,36 @@ fn tagged(element: &str, value: &Node<'_>) -> Result<Cbor, IssueError> {
     }
 }
 
-/// The value of the row labelled `label`, as shown.
-fn value_of(rows: &[Row], label: &str) -> String {
-    rows.iter()
-        .find(|row| row.label.to_string() == label)
-        .and_then(|row| row.value.as_ref())
-        .and_then(siros_openid4vp::rows::Value::text)
-        .map(ToString::to_string)
-        .unwrap_or_else(|| panic!("the row {label}"))
+/// Finds the text value of the first item labelled `label` in a display tree.
+fn find_value(items: &[DisplayItem], label: &str) -> Option<String> {
+    for item in items {
+        if item.label.to_string() == label
+            && let Some(text) = item.value.as_ref().and_then(DisplayValue::text)
+        {
+            return Some(text.to_string());
+        }
+        if let Some(found) = find_value(&item.items, label) {
+            return Some(found);
+        }
+    }
+    None
 }
 
-/// The card's rows of the request's one entry, matched in `context`, which Credential Manager
+/// The value of the item labelled `label`, as shown.
+fn value_of(items: &[DisplayItem], label: &str) -> String {
+    find_value(items, label).unwrap_or_else(|| panic!("the item {label}"))
+}
+
+/// The card's items of the request's one entry, matched in `context`, which Credential Manager
 /// draws as a Standard entry.
-fn card_rows(request: &Request<'_>, wallet: &Wallet<'_>, env: &Env, context: &Context) -> Vec<Row> {
+fn card_rows(
+    request: &Request<'_>,
+    wallet: &Wallet<'_>,
+    env: &Env,
+    context: &Context,
+) -> Vec<DisplayItem> {
     shown(request, wallet, env, context, |views, display| {
-        let emission = emit(display, context).expect("every choice emits");
+        let emission = emit(display, &[], context).expect("every choice emits");
         let drawn = emission.sets().iter().flatten().flatten().any(|emitted| {
             matches!(
                 emitted,
@@ -111,7 +126,7 @@ fn card_rows(request: &Request<'_>, wallet: &Wallet<'_>, env: &Env, context: &Co
         });
         assert!(drawn, "the credential's Standard entry");
         let view = views.iter().next().expect("the credential's entry");
-        view.entry.card().rows.clone()
+        view.entry.drawn().items.clone()
     })
 }
 

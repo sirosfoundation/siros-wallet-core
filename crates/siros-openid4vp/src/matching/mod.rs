@@ -14,7 +14,7 @@ mod rules;
 pub use consent::{Consent, Slot, answer_slots, option_of};
 pub use display::{
     Choice, ChoiceId, Display, DisplaySet, EntryView, Selection, SelectionError, SetIndex,
-    StaticEntry, Views, display, option_items, wallet_header,
+    StaticEntry, Views, display, option_items,
 };
 pub use offer::{OfferSet, Offered, each, fills, flatten, offer, ways};
 pub use record::{Record, RecordError, RecordId, ReturnedRecord, ShownDigest};
@@ -298,7 +298,6 @@ impl<'m> Match<'m> {
 }
 
 /// What matching a credential against a query gives.
-#[expect(clippy::large_enum_variant, reason = "consumed where it is returned")]
 enum Considered<'m> {
     /// A candidate.
     Candidate(Candidate<'m>),

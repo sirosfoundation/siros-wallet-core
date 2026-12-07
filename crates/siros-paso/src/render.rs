@@ -20,7 +20,7 @@ use siros_openid4vp::detail;
 use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Fault;
-use siros_openid4vp::rows::{Env, Image, Row, Value, WalletText};
+use siros_openid4vp::rows::{DisplayItem, DisplayValue, Env, Image, PathStep, WalletText};
 
 use crate::conform::{
     ClaimIndex, Conformed, Instance, Marked, NullIndices, Placement, Read, conform, instances,
@@ -78,11 +78,14 @@ impl fmt::Display for ItemBound {
     }
 }
 
-/// A row with what it shows: the claim, the payload element, and its value's kind.
+/// A row with what it shows: the claim, the payload element, its display item, its optional
+/// section heading, and its value's kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewRow {
-    /// The row, a transaction overlay's.
-    pub row: Row,
+    /// The display item, carrying its canonical path and formatted value.
+    pub item: DisplayItem,
+    /// The title of the delimited section the item sits in (Generic §3.2, Mandate §2.2).
+    pub section: Option<Text>,
     /// The kind of value it shows, by its claim's value type; `None` for a label alone.
     pub kind: Option<ValueKind>,
     /// The claim.
@@ -156,8 +159,8 @@ impl TransactionView {
     fn text(&self, position: RowPosition) -> Option<&Text> {
         self.rows
             .get(position.get())
-            .and_then(|row| row.row.value.as_ref())
-            .and_then(Value::text)
+            .and_then(|row| row.item.value.as_ref())
+            .and_then(DisplayValue::text)
     }
 
     /// The payment's merchant and amount texts.
@@ -523,14 +526,14 @@ impl<'r> Request<'r> {
         let label = self.label(reads, &instance.nulls, placed)?;
         let (kind, value) = match content {
             Content::Alone => (None, None),
-            Content::Image(image) => (Some(ValueKind::Image), Some(Value::Image(image))),
+            Content::Image(image) => (Some(ValueKind::Image), Some(DisplayValue::Image(image))),
             Content::Formatted(kind, parsed) => (
                 Some(ValueKind::Formatted(kind)),
-                Some(Value::Text(self.value_text(parsed)?)),
+                Some(DisplayValue::Text(self.value_text(parsed)?)),
             ),
             Content::Template(Some(marked)) => (
                 Some(ValueKind::Formatted(FormattedKind::MiniMarkdown)),
-                Some(Value::Text(self.interpolated(
+                Some(DisplayValue::Text(self.interpolated(
                     &marked.template,
                     marked.slot,
                     marked.values,
@@ -544,7 +547,7 @@ impl<'r> Request<'r> {
         };
         if let Some(violation) = value
             .as_ref()
-            .and_then(Value::text)
+            .and_then(DisplayValue::text)
             .and_then(|text| Directional::find(&text.to_string()))
         {
             return Err(NotCompatible::FormattedDirectional {
@@ -560,15 +563,22 @@ impl<'r> Request<'r> {
                 .map(|section| resolved(self.context, &section))
                 .transpose()?,
         };
+        let path = owned(&instance.path);
+        let id = path.iter().map(PathStep::from).collect();
+        let item = DisplayItem {
+            id,
+            label,
+            value,
+            value_type: None,
+            raw: None,
+            items: Vec::new(),
+        };
         Ok(ViewRow {
-            row: Row {
-                label,
-                value,
-                section,
-            },
+            item,
+            section,
             kind,
             claim: instance.claim,
-            path: owned(&instance.path),
+            path,
         })
     }
 }
@@ -696,7 +706,7 @@ fn payment_rows(rows: &[ViewRow], claims: PaymentClaims) -> Option<PaymentRows> 
     };
     let texted = |position: usize| {
         rows.get(position)
-            .is_some_and(|row| matches!(row.row.value, Some(Value::Text(_))))
+            .is_some_and(|row| matches!(row.item.value, Some(DisplayValue::Text(_))))
     };
     let merchant = at_path(claims.counterparty)?;
     let amount = at_path(claims.amount)?;

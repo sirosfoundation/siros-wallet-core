@@ -4,10 +4,11 @@
 
 use siros_i18n::Context;
 use siros_openid4vp::claims::kit::IssuedMetadata;
-use siros_openid4vp::consent::Card;
+use siros_openid4vp::consent::DrawnCard;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Shown;
 use siros_openid4vp::request::Item;
+use siros_openid4vp::rows::DisplayItem;
 use siros_sdjwt::{Registered, Resolved, SdJwtVc};
 use siros_testkit::fixtures::{Held, env, icon, parameters, request_of, unsigned};
 use siros_testkit::probe::read_parsed;
@@ -23,35 +24,38 @@ fn english() -> &'static Context<'static> {
     Language::English.shared().expect("the test app")
 }
 
+/// Pre-order flattens a [`DisplayItem`] tree into `(label, optional_text_value)` pairs.
+fn flatten_pairs(items: &[DisplayItem], out: &mut Vec<(String, Option<String>)>) {
+    for item in items {
+        out.push((
+            item.label.to_string(),
+            item.value
+                .as_ref()
+                .and_then(|v| v.text())
+                .map(ToString::to_string),
+        ));
+        flatten_pairs(&item.items, out);
+    }
+}
+
 /// The card the plug-in draws for a credential of the view, every claim of the query shown:
-/// its title, its icon's reference, and its rows as (label, value), in English.
+/// its title, its icon's reference, and its flattened items as (label, value), in English.
 fn card(
     view: &str,
     paths: &[&str],
     locales: &[&'static str],
 ) -> (String, String, Vec<(String, Option<String>)>) {
-    let card = drawn(view, paths, locales);
-    let rows = card
-        .rows
-        .iter()
-        .map(|row| {
-            (
-                row.label.to_string(),
-                row.value
-                    .as_ref()
-                    .and_then(|v| v.text())
-                    .map(ToString::to_string),
-            )
-        })
-        .collect();
+    let drawn = drawn(view, paths, locales);
+    let mut rows = Vec::new();
+    flatten_pairs(&drawn.items, &mut rows);
     (
-        card.title.to_string(),
-        card.icon.reference.as_str().to_owned(),
+        drawn.card.title.to_string(),
+        drawn.card.icon.icon.reference.as_str().to_owned(),
         rows,
     )
 }
 
-fn drawn(view: &str, paths: &[&str], locales: &[&'static str]) -> Card {
+fn drawn(view: &str, paths: &[&str], locales: &[&'static str]) -> DrawnCard {
     let kind = Node::parse(view).expect("view");
     let kind = kind.get("type").and_then(Node::as_str).expect("type");
     let claims: Vec<String> = paths
@@ -297,6 +301,7 @@ fn the_format_display_comes_before_openid4vci_per_language() {
     // credential does not state.
     let subtitle = |document: &str, locales| {
         drawn(&view(document), &paths, locales)
+            .card
             .subtitle
             .as_ref()
             .map(ToString::to_string)
@@ -309,4 +314,76 @@ fn the_format_display_comes_before_openid4vci_per_language() {
     // A document merged into `metadata` cannot state the Credential Issuer's name.
     let claiming = r#"{"vct": "t", "issuer_display": [{"name": "Spoof", "locale": "de"}]}"#;
     assert_eq!(subtitle(claiming, &["de"]), None);
+}
+
+#[test]
+fn rendering_simple_extracts_card_visual_styling_and_background_image() {
+    const BG: &str = "https://betelgeuse.example.com/public/card-bg.png";
+    let metadata = format!(
+        r##"{{
+            "display": [{{
+                "locale": "en-US",
+                "name": "Galaxy ID",
+                "description": "Official citizen credential",
+                "rendering": {{
+                    "simple": {{
+                        "logo": {{ "uri": "{LOGO}", "alt_text": "Galaxy emblem" }},
+                        "background_image": {{ "uri": "{BG}", "alt_text": "Starfield background" }},
+                        "background_color": "#0F172A",
+                        "text_color": "#F8FAFC"
+                    }}
+                }}
+            }}]
+        }}"##
+    );
+    let view = format!(
+        r#"{{"type": "https://betelgeuse.example.com/id/v1", "metadata": {metadata}, "values": {{"name": "Arthur"}}}}"#
+    );
+    let dcql = r#"{"credentials": [{"id": "edu", "format": "dc+sd-jwt", "meta": {"vct_values": ["https://betelgeuse.example.com/id/v1"]}, "claims": [{"path": ["name"]}]}]}"#;
+    let text = parameters(dcql, "");
+    let received = unsigned(&text).expect("received");
+    let request = request_of(&received).expect("request");
+    let card = read_parsed(
+        &request,
+        &request.queries()[0],
+        SdJwtVc::new().expect("format"),
+        move |query| {
+            let held = Held::new("edu", "dc+sd-jwt", view);
+            let icons = [icon(LOGO, 1000), icon(BG, 2000)]
+                .into_iter()
+                .map(|item| item.expect("icon"))
+                .collect();
+            let env = env(&["en-US"], icons).expect("env");
+            let items = [Item::new(0).expect("item")];
+            query
+                .draw(
+                    &held.credential().expect("credential"),
+                    Shown {
+                        everyone: &items,
+                        chosen: &[],
+                    },
+                    &env,
+                    english(),
+                )
+                .expect("drawn")
+        },
+    )
+    .expect("query");
+    assert_eq!(card.credential_type, "https://betelgeuse.example.com/id/v1");
+    assert_eq!(card.card.title.to_string(), "Galaxy ID");
+    assert_eq!(
+        card.card.description.as_ref().map(ToString::to_string),
+        Some("Official citizen credential".to_owned())
+    );
+    assert_eq!(card.card.icon.icon.reference.as_str(), LOGO);
+    assert_eq!(card.card.icon.alt_text.as_deref(), Some("Galaxy emblem"));
+    assert_eq!(card.card.background_color.as_deref(), Some("#0F172A"));
+    assert_eq!(card.card.text_color.as_deref(), Some("#F8FAFC"));
+    let bg = card
+        .card
+        .background_image
+        .as_ref()
+        .expect("resolved background image");
+    assert_eq!(bg.icon.reference.as_str(), BG);
+    assert_eq!(bg.alt_text.as_deref(), Some("Starfield background"));
 }

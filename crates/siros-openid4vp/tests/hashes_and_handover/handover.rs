@@ -6,7 +6,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::Value as Json;
 use siros_i18n::Context;
 use siros_openid4vp::authenticate::PrefixName;
-use siros_openid4vp::consent::Card;
+use siros_openid4vp::consent::DrawnCard;
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
     AnsweredContext, AnsweredOption, AnsweredQuery, FormatHost, PresentError, Presentation, Usable,
@@ -133,7 +133,7 @@ impl<H> FormatQuery for RecorderQuery<'_, H> {
         shown: Shown<'_>,
         env: &Env,
         context: &Context,
-    ) -> Result<Card, Fault> {
+    ) -> Result<DrawnCard, Fault> {
         self.0.draw(credential, shown, env, context)
     }
 }

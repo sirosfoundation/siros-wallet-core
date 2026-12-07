@@ -5,12 +5,12 @@ use sha2::{Digest, Sha256};
 use siros_explain::Explain;
 use siros_i18n::Text;
 
-use crate::consent::{Card, Header, Overlay};
-use crate::ids::{CredentialId, QueryId};
+use crate::consent::{DrawnCard, TransactionBlock, UiLabels};
+use crate::ids::{CredentialId, FormatId, QueryId};
 use crate::json::{JsonError, Node, quote};
 use crate::plugins::{Attested, OptionIndex};
 use crate::request::{EntryIndex, RequestDigest};
-use crate::rows::{Row, Value};
+use crate::rows::{DisplayItem, DisplayValue, PathStep, RawValue};
 
 /// A record's id: the JSON array `[query, credential, option, entries, attested, request,
 /// shown]`, `shown` the hexadecimal [`ShownDigest`] of the entry's texts.
@@ -27,42 +27,37 @@ impl RecordId {
     }
 }
 
-/// The SHA-256 of the texts an entry shows, so a record commits to what the End-User read. A
-/// matcher that shows plain text and a wallet that shows styled text derive the same digest.
+/// The SHA-256 of what an entry shows, so a record commits to what the End-User read. A matcher
+/// that shows plain text and a wallet that shows styled text derive the same digest.
 ///
-/// The hashed bytes encode, in this order, the card (its title, its subtitle, its rows), the
-/// transaction's header when there is one (its title, its confirm and cancel actions) and the
-/// transaction's overlay when there is one (its rows, its header when there is one, with its
-/// counterparty, its amount and its rows, then its hint). Each part is written as follows; every
-/// count and length is 8 bytes big-endian, so the encoding is injective:
-/// - a part that may be absent: `0` when absent, else `1` and the part;
-/// - a text: its UTF-8 length and its UTF-8 bytes, its styles left out;
-/// - rows: their count, then per row its label, its value (`0` for none, `1` for an image, `2`
-///   and the text for a text) and its section as a part that may be absent.
+/// The hashed bytes encode, in order: the format identifier, the drawn card (`credential_type`,
+/// `title`, `subtitle`, `description`, recursive `items`), and the transaction block when present
+/// (`type`, canonically key-sorted `ui_labels`, recursive `items`). Every count and length is 8
+/// bytes big-endian, every optional part starts with `0` or `1`, every variant carries a tag byte,
+/// and every [`Text`] writes its UTF-8 plain text with styles stripped, so the encoding is
+/// injective and independent of `siros-i18n/styled`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ShownDigest([u8; 32]);
 
 impl ShownDigest {
-    /// The digest of the texts of a card, its transaction's header and its overlay.
+    /// The digest of a drawn card and its optional bound transaction block.
     #[must_use]
-    pub fn of(card: &Card, header: Option<&Header>, overlay: Option<&Overlay>) -> Self {
+    pub fn of(
+        format: &FormatId<'_>,
+        drawn: &DrawnCard,
+        transaction: Option<&TransactionBlock>,
+    ) -> Self {
         let mut shown = Shown(Sha256::new());
-        shown.text(&card.title);
-        shown.optional(card.subtitle.as_ref(), Shown::text);
-        shown.rows(&card.rows);
-        shown.optional(header, |shown, header| {
-            shown.text(&header.title);
-            shown.text(&header.confirm);
-            shown.text(&header.cancel);
-        });
-        shown.optional(overlay, |shown, overlay| {
-            shown.rows(&overlay.rows);
-            shown.optional(overlay.header.as_ref(), |shown, header| {
-                shown.text(&header.counterparty);
-                shown.text(&header.amount);
-                shown.rows(&header.rows);
-            });
-            shown.optional(overlay.hint.as_ref(), Shown::text);
+        shown.str(format.as_str());
+        shown.str(&drawn.credential_type);
+        shown.text(&drawn.card.title);
+        shown.optional(drawn.card.subtitle.as_ref(), Shown::text);
+        shown.optional(drawn.card.description.as_ref(), Shown::text);
+        shown.items(&drawn.items);
+        shown.optional(transaction, |shown, tx| {
+            shown.str(&tx.r#type);
+            shown.optional(tx.ui_labels.as_ref(), Shown::ui_labels);
+            shown.items(&tx.items);
         });
         Self(shown.0.finalize().into())
     }
@@ -82,6 +77,11 @@ impl Shown {
         self.0.update((count as u64).to_be_bytes());
     }
 
+    fn str(&mut self, text: &str) {
+        self.count(text.len());
+        self.0.update(text.as_bytes());
+    }
+
     fn optional<T>(&mut self, part: Option<T>, write: impl FnOnce(&mut Self, T)) {
         match part {
             None => self.0.update([0]),
@@ -94,23 +94,88 @@ impl Shown {
 
     fn text(&mut self, text: &Text) {
         let text = text.to_string();
-        self.count(text.len());
-        self.0.update(text.as_bytes());
+        self.str(&text);
     }
 
-    fn rows(&mut self, rows: &[Row]) {
-        self.count(rows.len());
-        for row in rows {
-            self.text(&row.label);
-            match &row.value {
+    fn ui_labels(&mut self, labels: &UiLabels) {
+        let sorted = labels.iter_sorted();
+        self.count(sorted.len());
+        for (key, value) in sorted {
+            self.str(key);
+            self.text(value);
+        }
+    }
+
+    fn path(&mut self, steps: &[PathStep]) {
+        self.count(steps.len());
+        for step in steps {
+            match step {
+                PathStep::Key(name) => {
+                    self.0.update([0]);
+                    self.str(name);
+                }
+                PathStep::Index(index) => {
+                    self.0.update([1]);
+                    self.count(*index);
+                }
+            }
+        }
+    }
+
+    fn raw(&mut self, value: &RawValue) {
+        match value {
+            RawValue::Null => self.0.update([0]),
+            RawValue::Bool(b) => self.0.update([1, u8::from(*b)]),
+            RawValue::Integer(n) => {
+                self.0.update([2]);
+                self.0.update(n.to_be_bytes());
+            }
+            RawValue::Unsigned(n) => {
+                self.0.update([3]);
+                self.0.update(n.to_be_bytes());
+            }
+            RawValue::Number(text) => {
+                self.0.update([4]);
+                self.str(text);
+            }
+            RawValue::String(text) => {
+                self.0.update([5]);
+                self.str(text);
+            }
+            RawValue::Array(items) => {
+                self.0.update([6]);
+                self.count(items.len());
+                for item in items {
+                    self.raw(item);
+                }
+            }
+            RawValue::Object(members) => {
+                self.0.update([7]);
+                self.count(members.len());
+                for (name, val) in members {
+                    self.str(name);
+                    self.raw(val);
+                }
+            }
+        }
+    }
+
+    fn items(&mut self, items: &[DisplayItem]) {
+        self.count(items.len());
+        for item in items {
+            self.path(&item.id);
+            self.text(&item.label);
+            match &item.value {
                 None => self.0.update([0]),
-                Some(Value::Image(_)) => self.0.update([1]),
-                Some(Value::Text(text)) => {
+                Some(DisplayValue::Image(_)) => self.0.update([1]),
+                Some(DisplayValue::Text(text)) => {
                     self.0.update([2]);
                     self.text(text);
                 }
             }
-            self.optional(row.section.as_ref(), Shown::text);
+            self.optional(item.value_type.as_deref(), Shown::str);
+            self.optional(item.raw.as_ref(), Shown::raw);
+            self.items(&item.items);
         }
     }
 }

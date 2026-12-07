@@ -8,10 +8,11 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use siros_openid4vp::claims::Concrete;
+use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::plugins::{
     AttestedName, AttestedText, Binding, Carriage, NoCandidate, Profile,
 };
-use siros_openid4vp::rows::Row;
+use siros_openid4vp::rows::{DisplayItem, DisplayValue};
 use siros_paso::outcome::Outcome;
 use siros_paso::{PasoProfile, Source};
 use siros_testkit::verifier::ISSUER;
@@ -242,52 +243,44 @@ pub fn case(case: &Case, tally: &mut Tally) {
     };
     tally.add("bound");
     let view = &rendered.view;
+    let labels = bound.transaction.ui_labels.as_ref().expect("P-ui_labels");
     assert_eq!(
         (
-            &bound.header.title,
-            &bound.header.confirm,
-            &bound.header.cancel
+            labels.get(UiLabels::TRANSACTION_TITLE),
+            labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL),
+            labels.get(UiLabels::DENIAL_ACTION_LABEL),
         ),
-        (&view.title, &view.actions.confirm, &view.actions.deny),
+        (
+            Some(&view.title),
+            Some(&view.actions.confirm),
+            Some(&view.actions.deny),
+        ),
         "P-header"
     );
-    let rows: Vec<Row> = view.rows.iter().map(|row| row.row.clone()).collect();
-    match &bound.overlay.header {
-        Some(header) => {
-            // Merchant and amount show once, in the transaction header; every other row stays
-            // an overlay row.
-            let heads = view.payment.expect("P-payment rows");
-            let texts = view.payment_texts().expect("P-payment rows");
-            let rest: Vec<Row> = rows
-                .iter()
-                .enumerate()
-                .filter(|(k, _)| *k != heads.merchant().get() && *k != heads.amount().get())
-                .map(|(_, row)| row.clone())
-                .collect();
-            assert_eq!(rest.len() + 2, rows.len(), "P-proxy rows");
-            assert_eq!(bound.overlay.rows, rest, "P-proxy rows");
-            assert_eq!(
-                (&header.counterparty, &header.amount),
-                texts,
-                "P-payment header"
-            );
-            assert_eq!(
-                header.rows,
-                [
-                    rows[heads.merchant().get()].clone(),
-                    rows[heads.amount().get()].clone()
-                ],
-                "P-payment header rows"
-            );
-            tally.add("payment boxes");
-        }
-        None => {
-            assert!(view.payment_texts().is_none(), "P-standard box");
-            assert_eq!(bound.overlay.rows, rows, "P-proxy rows");
-            tally.add("standard boxes");
-        }
+    let items: Vec<DisplayItem> = view.rows.iter().map(|row| row.item.clone()).collect();
+    assert_eq!(bound.transaction.items, items, "P-proxy rows");
+    if let Some(heads) = view.payment {
+        let texts = view.payment_texts().expect("P-payment rows");
+        let merchant = DisplayItem::find_by_keys(&bound.transaction.items, &["payee", "name"])
+            .and_then(|item| item.value.as_ref())
+            .and_then(DisplayValue::text)
+            .expect("P-payment merchant");
+        let amount = DisplayItem::find_by_keys(&bound.transaction.items, &["amount"])
+            .and_then(|item| item.value.as_ref())
+            .and_then(DisplayValue::text)
+            .expect("P-payment amount");
+        assert_eq!((merchant, amount), texts, "P-payment header");
+        assert!(heads.merchant().get() < items.len() && heads.amount().get() < items.len());
+        tally.add("payment boxes");
+    } else {
+        assert!(view.payment_texts().is_none(), "P-standard box");
+        tally.add("standard boxes");
     }
-    assert_eq!(bound.overlay.hint, view.actions.hint, "P-hint on the entry");
+    assert_eq!(
+        labels.get(UiLabels::SECURITY_HINT),
+        view.actions.hint.as_ref(),
+        "P-hint on the entry"
+    );
     // What the response attests: the locale shown (Core §7.2), the stored metadata's integrity.
     let mut attested = vec![(
         AttestedName::new("display_locale"),

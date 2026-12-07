@@ -123,9 +123,9 @@ fn a_byte_string_shows_by_its_length() {
                 )
                 .unwrap();
             let values: Vec<String> = card
-                .rows
+                .items
                 .iter()
-                .filter_map(|row| row.value.as_ref().and_then(|value| value.text()))
+                .filter_map(|item| item.value.as_ref().and_then(|value| value.text()))
                 .map(ToString::to_string)
                 .collect();
             assert_eq!(values, ["bytes 1042", "text Doe"]);

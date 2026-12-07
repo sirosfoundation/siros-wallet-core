@@ -8,7 +8,7 @@ pub mod fixtures;
 
 use serde_json::Value as Json;
 use siros_i18n::{Context, Text};
-use siros_openid4vp::consent::{Card, ConsentEntry, Header};
+use siros_openid4vp::consent::{CardVisual, ConsentEntry, DrawnCard};
 use siros_openid4vp::detail;
 use siros_openid4vp::effects::{Fetch, MediaType, Resource};
 use siros_openid4vp::envelope::Envelope;
@@ -25,7 +25,9 @@ use siros_openid4vp::plugins::{
 use siros_openid4vp::refusal::{Refusal, Refused};
 use siros_openid4vp::request::{AgreeableKey, Query, Request};
 use siros_openid4vp::resolve::{Outcome, Prepared};
-use siros_openid4vp::rows::{Choice, Env, HttpsUrl, Row, Value};
+use siros_openid4vp::rows::{
+    CardImage, Choice, DisplayItem, DisplayValue, Env, HttpsUrl, PathStep,
+};
 use siros_openid4vp::session::Session;
 use siros_openid4vp::wallet::{Credential, Document, Facts, Holder, Wallet};
 use siros_qes::QesProfile;
@@ -319,9 +321,9 @@ impl FormatQuery for StandInQuery {
         _shown: Shown<'_>,
         env: &Env,
         context: &Context,
-    ) -> Result<Card, Fault> {
+    ) -> Result<DrawnCard, Fault> {
         let view = view(credential)?;
-        let rows = view
+        let items = view
             .get("rows")
             .and_then(Node::as_array)
             .unwrap_or(&[])
@@ -333,17 +335,25 @@ impl FormatQuery for StandInQuery {
                         .and_then(Node::as_str)
                         .unwrap_or("")
                 };
-                Ok(Row::new(
+                Ok(DisplayItem::leaf(
+                    vec![PathStep::key(cell(0))],
                     written(context, cell(0))?,
-                    Value::Text(written(context, cell(1))?),
+                    DisplayValue::Text(written(context, cell(1))?),
                 ))
             })
             .collect::<Result<_, Fault>>()?;
-        Ok(Card {
-            icon: env.icon(None).clone(),
-            title: written(context, credential.id.as_str())?,
-            subtitle: None,
-            rows,
+        Ok(DrawnCard {
+            credential_type: credential.format.as_str().to_owned(),
+            card: CardVisual {
+                title: written(context, credential.id.as_str())?,
+                subtitle: None,
+                description: None,
+                icon: CardImage::new(env.icon(None).clone()),
+                background_color: None,
+                text_color: None,
+                background_image: None,
+            },
+            items,
         })
     }
 }
@@ -496,24 +506,43 @@ pub fn english() -> &'static Context<'static> {
 /// A row as (section, label, value kind: an image or a text, value text).
 pub type ShownRow = (Option<String>, String, Option<&'static str>, Option<String>);
 
-/// The rows of an entry, each text as the test app words it.
-pub fn shown<'r>(rows: impl IntoIterator<Item = &'r Row>) -> Vec<ShownRow> {
-    rows.into_iter()
-        .map(|row| {
-            (
-                row.section.as_ref().map(ToString::to_string),
-                row.label.to_string(),
-                row.value.as_ref().map(|value| match value {
-                    Value::Image(_) => "image",
-                    Value::Text(_) => "text",
+/// Flattens display items into `(section, label, kind, text)` rows, recording a group's label
+/// as the section heading for its children.
+fn push_shown(items: &[DisplayItem], section: Option<&str>, out: &mut Vec<ShownRow>) {
+    for item in items {
+        if item.value.is_none() && !item.items.is_empty() {
+            let heading = item.label.to_string();
+            push_shown(&item.items, Some(&heading), out);
+        } else {
+            out.push((
+                section.map(str::to_owned),
+                item.label.to_string(),
+                item.value.as_ref().map(|value| match value {
+                    DisplayValue::Image(_) => "image",
+                    DisplayValue::Text(_) => "text",
                 }),
-                row.value
+                item.value
                     .as_ref()
-                    .and_then(|value| value.text())
+                    .and_then(DisplayValue::text)
                     .map(ToString::to_string),
-            )
-        })
-        .collect()
+            ));
+            if !item.items.is_empty() {
+                let heading = item.label.to_string();
+                push_shown(&item.items, Some(&heading), out);
+            }
+        }
+    }
+}
+
+/// The rows of an entry (its transaction's items followed by its card's), each text as the test
+/// app words it.
+pub fn shown(entry: &ConsentEntry) -> Vec<ShownRow> {
+    let mut out = Vec::new();
+    if let Some(transaction) = entry.transaction() {
+        push_shown(&transaction.items, None, &mut out);
+    }
+    push_shown(&entry.drawn().items, None, &mut out);
+    out
 }
 
 /// A query's matching: per candidate its credential and bound entries, per exclusion its
@@ -526,13 +555,11 @@ pub struct Matched {
     pub excluded: Vec<(String, String)>,
 }
 
-/// One entry of the consent: what it shows, its header and record id.
+/// One entry of the consent: what it shows and its record id.
 #[derive(Debug, Clone)]
 pub struct Viewed {
     /// What it shows.
     pub entry: ConsentEntry,
-    /// The transaction's header.
-    pub header: Option<Header>,
     /// The record's id.
     pub record: String,
 }
@@ -591,7 +618,6 @@ pub fn phase_one(
         .iter()
         .map(|view| Viewed {
             entry: view.entry.clone(),
-            header: view.header.cloned(),
             record: view.record.id().as_str().to_owned(),
         })
         .collect();

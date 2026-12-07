@@ -11,7 +11,7 @@ use common::{CUSTOM, Card, PAY, Seen, en, entry, env, plain, png, shown, sri};
 use siros_i18n::{Style, Styles};
 use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::media::MediaType;
-use siros_openid4vp::rows::{Image, RemoteImage, Value};
+use siros_openid4vp::rows::{DisplayValue, Image, RemoteImage};
 use siros_paso::outcome::Outcome;
 use siros_paso::rulebook::{Family, PAYMENT_CLAIMS, PasoType};
 use siros_paso::value::{FormattedKind, ValueKind};
@@ -163,10 +163,10 @@ fn templates_interpolate_in_one_pass_and_discard_a_locale_entry_whose_claim_is_a
     #[cfg(feature = "styled")]
     {
         let strong = rendered.view.rows[1]
-            .row
+            .item
             .value
             .as_ref()
-            .and_then(Value::text)
+            .and_then(DisplayValue::text)
             .and_then(|text| {
                 text.spans()
                     .iter()
@@ -189,7 +189,7 @@ fn templates_interpolate_in_one_pass_and_discard_a_locale_entry_whose_claim_is_a
     #[cfg(feature = "styled")]
     {
         let strong = rendered.view.rows[1]
-            .row
+            .item
             .label
             .spans()
             .iter()
@@ -262,8 +262,8 @@ fn an_integrity_companion_is_covered_and_an_unfetched_image_renders_pending() {
     // The matcher has not fetched it: the row holds the pending image phase 2 fetches.
     let pending = render(&meta, &payload).expect("renders");
     assert_eq!(
-        pending.view.rows[1].row.value,
-        Some(Value::Image(Image::Remote(RemoteImage::new(
+        pending.view.rows[1].item.value,
+        Some(DisplayValue::Image(Image::Remote(RemoteImage::new(
             siros_openid4vp::rows::HttpsUrl::parse(url).expect("an https URL"),
             siros_openid4vp::rows::SriMetadata::written(sri(&logo)),
         ))))
@@ -290,7 +290,7 @@ fn an_integrity_companion_is_covered_and_an_unfetched_image_renders_pending() {
         .expect("no fault")
         .expect("renders");
     assert!(
-        matches!(&rendered.view.rows[1].row.value, Some(Value::Image(Image::Embedded(image))) if image.width().get() == 32)
+        matches!(&rendered.view.rows[1].item.value, Some(DisplayValue::Image(Image::Embedded(image))) if image.width().get() == 32)
     );
 }
 
@@ -334,7 +334,7 @@ fn claims_order_rules_the_view_and_payload_order_the_generic_rulebook() {
         .map(|(label, section)| (label.to_owned(), section.map(str::to_owned)))
     );
     assert_eq!(
-        rendered.view.rows[3].row.value, None,
+        rendered.view.rows[3].item.value, None,
         "a null custom claim shows its label alone"
     );
     // The same claims under another type keep claims order, without a section.
@@ -435,7 +435,7 @@ fn a_labels_kind_is_its_display_type() {
             .rows
             .iter()
             .map(|row| {
-                row.row
+                row.item
                     .label
                     .spans()
                     .iter()

@@ -298,7 +298,7 @@ fn a_held_field_without_claim_metadata_ceases() {
     let refused = bound_entry(&login(&["action"], YES), &held, &["en"]);
     assert!(no_entry(&refused), "{refused:?}");
     let bound = bound_entry(&login(&["action", "service"], YES), &held, &["en"]).expect("offered");
-    assert_eq!(bound.overlay.rows.len(), 2);
+    assert_eq!(bound.transaction.items.len(), 2);
     let dated = entry(
         LOGIN,
         r#""sca""#,
@@ -306,14 +306,14 @@ fn a_held_field_without_claim_metadata_ceases() {
         r#", "payload": {"transaction_id": "t", "date_time": "2026-10-01T12:30:15.123Z", "action": "A"}"#,
     );
     let bound = bound_entry(&login(&["action"], YES), &dated, &["en"]).expect("offered");
-    assert_eq!(bound.overlay.rows.len(), 1);
+    assert_eq!(bound.transaction.items.len(), 1);
     let hidden = login(&["action"], YES).replacen(
         r#""claims": ["#,
         r#""claims": [{"path": ["payload", "service"], "visualisation": 4, "display": [{"lang": "en", "label": "S"}]},"#,
         1,
     );
     let bound = bound_entry(&hidden, &held, &["en"]).expect("offered");
-    assert_eq!(bound.overlay.rows.len(), 1);
+    assert_eq!(bound.transaction.items.len(), 1);
 }
 
 /// Whether the profile bound no entry for the credential.

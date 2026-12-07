@@ -26,7 +26,7 @@ pub const DOCUMENT: &str = "dc+sd-jwt";
 
 /// The members of an OpenID4VCI display entry that SD-JWT VC §8.1.1.1 holds under
 /// `rendering.simple`.
-const SIMPLE_RENDERING: [&str; 3] = ["logo", "background_color", "text_color"];
+const SIMPLE_RENDERING: [&str; 4] = ["logo", "background_color", "text_color", "background_image"];
 
 /// What the wallet resolved beside the issued SD-JWT.
 #[derive(Debug, Clone, Default)]

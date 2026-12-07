@@ -22,7 +22,7 @@ use siros_syntax::AllOf;
 
 pub use display::format_entry;
 use display::{
-    Literal, Located, Said, SaidRow, date_of, label_text, length_of, metadata_texts, value_rows,
+    Literal, Located, Said, SaidItem, date_of, label_text, length_of, metadata_texts, value_items,
 };
 pub use merge::{IssuedMetadata, IssuedShape, MergeError, merge_metadata};
 pub use plugin::{ClaimsPlugin, additions, query};
@@ -34,7 +34,7 @@ pub use rules::{
 };
 
 use super::{Claim, ClaimPath, Claims, ConcretePath, Foreign};
-use crate::consent::Card;
+use crate::consent::{CardVisual, DrawnCard};
 use crate::detail;
 use crate::ids::{CredentialType, FormatName, LocaleTag, QueryId};
 use crate::json::Node;
@@ -44,8 +44,8 @@ use crate::refusal::{Refusal, ReprList};
 use crate::request::{Item, Query};
 #[cfg(feature = "register")]
 use crate::rows::ValueError;
-use crate::rows::{ClaimText, Env, Row, Value, WalletText};
-use crate::text::TextError;
+use crate::rows::{CardImage, ClaimText, DisplayItem, DisplayValue, Env, WalletText};
+use crate::text::{DisplayText, TextError};
 use crate::wallet::Credential;
 
 /// What sets one claims format apart from another.
@@ -60,6 +60,26 @@ pub trait ClaimsFormat {
     fn is_algorithm(&self, value: &Node<'_>) -> bool;
     /// The logo URI of a display entry.
     fn logo<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str>;
+    /// The logo's alternative text of a display entry, when present.
+    fn logo_alt_text<'n>(&self, _entry: &'n Node<'n>) -> Option<&'n str> {
+        None
+    }
+    /// The card's background color of a display entry, when present.
+    fn background_color<'n>(&self, _entry: &'n Node<'n>) -> Option<&'n str> {
+        None
+    }
+    /// The card's text color of a display entry, when present.
+    fn text_color<'n>(&self, _entry: &'n Node<'n>) -> Option<&'n str> {
+        None
+    }
+    /// The card's background image URI of a display entry, when present.
+    fn background_image<'n>(&self, _entry: &'n Node<'n>) -> Option<&'n str> {
+        None
+    }
+    /// The card's background image alternative text of a display entry, when present.
+    fn background_image_alt_text<'n>(&self, _entry: &'n Node<'n>) -> Option<&'n str> {
+        None
+    }
     /// The query's `meta` as the format accepts it, or the format's rule it breaks.
     ///
     /// # Errors
@@ -127,14 +147,23 @@ fn resolve(said: Said, context: &Context) -> Result<siros_i18n::Text, DrawError>
     })
 }
 
-/// The rows `context` resolves for `said`.
-fn resolve_rows(said: Vec<SaidRow>, context: &Context) -> Result<Vec<Row>, DrawError> {
+/// The items `context` resolves for `said`.
+fn resolve_items(said: Vec<SaidItem>, context: &Context) -> Result<Vec<DisplayItem>, DrawError> {
     said.into_iter()
-        .map(|row| {
-            let label = resolve(row.label, context)?;
-            Ok(match row.value {
-                Some(value) => Row::new(label, Value::Text(resolve(value, context)?)),
-                None => Row::full_text(label),
+        .map(|item| {
+            let label = resolve(item.label, context)?;
+            let value = item
+                .value
+                .map(|value| Ok::<_, DrawError>(DisplayValue::Text(resolve(value, context)?)))
+                .transpose()?;
+            let items = resolve_items(item.items, context)?;
+            Ok(DisplayItem {
+                id: item.id,
+                label,
+                value,
+                value_type: item.value_type,
+                raw: item.raw,
+                items,
             })
         })
         .collect()
@@ -325,7 +354,7 @@ impl<'q> ClaimsQuery<'q> {
     }
 
     /// Reads what the End-User could be shown of a credential answering `options` through
-    /// [`DisplayText`](crate::text::DisplayText): every metadata text, the `issuer`, and the
+    /// [`DisplayText`]: every metadata text, the `issuer`, and the
     /// labels of the options' rows, which a member name may stand in for.
     ///
     /// # Errors
@@ -350,30 +379,30 @@ impl<'q> ClaimsQuery<'q> {
         let display = Display::of(view, env.priority());
         for option in options {
             let items = self.claims.items(*option)?;
-            drop(self.claim_rows(format, items, view, display)?);
+            drop(self.claim_items(format, items, view, display)?);
         }
         Ok(())
     }
 
-    /// The credential's card, its texts resolved by `context`: the display entry's name, else
-    /// [`WalletText::Credential`]; as subtitle the name of the Credential Issuer's display entry,
-    /// else the `issuer`, a text without a visible character showing none; the logo resolved at
-    /// issuance, else the wallet's default icon; the rows of the items shown. A display entry's
-    /// name, a claim's label and the subtitle show as written, through [`ClaimText::Label`].
+    /// The credential's card and disclosed items, its texts resolved by `context`: the display
+    /// entry's name, else [`WalletText::Credential`]; as subtitle the name of the Credential
+    /// Issuer's display entry, else the `issuer`, a text without a visible character showing none;
+    /// optional description, colors, logo and background image from display metadata; and the
+    /// hierarchical [`DisplayItem`] tree of the disclosed claims.
     ///
     /// # Errors
     ///
     /// [`DrawError`]: a pointer that selects nothing, a text that breaks the rule of display
     /// text, another query's item, a statement `context` resolves no text for, or a literal its
     /// schemas read no value of.
-    pub fn card(
+    pub fn draw(
         &self,
         format: &impl ClaimsFormat,
         view: &ClaimsView<'_>,
         shown: Shown<'_>,
         env: &Env,
         context: &Context,
-    ) -> Result<Card, DrawError> {
+    ) -> Result<DrawnCard, DrawError> {
         let locales = env.priority();
         let display = Display::of(view, locales);
         let entry = format_entry(&view.display, locales);
@@ -397,28 +426,69 @@ impl<'q> ClaimsQuery<'q> {
                 .map_or(Ok(None), label_text)
                 .map_err(CardError::Text)?,
         };
-        let icon = env.icon(entry.and_then(|entry| format.logo(entry))).clone();
-        let mut rows = self.claim_rows(format, shown.everyone, view, display)?;
-        rows.extend(self.claim_rows(format, shown.chosen, view, display)?);
-        Ok(Card {
-            icon,
-            title: resolve(title, context)?,
-            subtitle: subtitle
-                .map(|label| context.resolve(&ClaimText::Label { label }))
-                .transpose()?,
-            rows: resolve_rows(rows, context)?,
+        let description = entry
+            .and_then(|entry| entry.get("description"))
+            .and_then(Node::as_str)
+            .map(description_text)
+            .transpose()
+            .map_err(CardError::Text)?
+            .flatten();
+        let icon_alt_text = entry
+            .and_then(|entry| format.logo_alt_text(entry))
+            .map(label_text)
+            .transpose()
+            .map_err(CardError::Text)?
+            .flatten();
+        let icon = CardImage::new(env.icon(entry.and_then(|entry| format.logo(entry))).clone())
+            .with_alt_text(icon_alt_text);
+        let background_image_alt_text = entry
+            .and_then(|entry| format.background_image_alt_text(entry))
+            .map(label_text)
+            .transpose()
+            .map_err(CardError::Text)?
+            .flatten();
+        let background_image = env
+            .resolved_icon(entry.and_then(|entry| format.background_image(entry)))
+            .cloned()
+            .map(|resolved| CardImage::new(resolved).with_alt_text(background_image_alt_text));
+        let background_color = entry
+            .and_then(|entry| format.background_color(entry))
+            .filter(|color| !color.is_empty())
+            .map(str::to_owned);
+        let text_color = entry
+            .and_then(|entry| format.text_color(entry))
+            .filter(|color| !color.is_empty())
+            .map(str::to_owned);
+        let mut items = self.claim_items(format, shown.everyone, view, display)?;
+        items.extend(self.claim_items(format, shown.chosen, view, display)?);
+        Ok(DrawnCard {
+            credential_type: view.credential_type.clone(),
+            card: CardVisual {
+                title: resolve(title, context)?,
+                subtitle: subtitle
+                    .map(|label| context.resolve(&ClaimText::Label { label }))
+                    .transpose()?,
+                description: description
+                    .map(|value| context.resolve(&ClaimText::Text { value }))
+                    .transpose()?,
+                icon,
+                background_color,
+                text_color,
+                background_image,
+            },
+            items: resolve_items(items, context)?,
         })
     }
 
-    /// Rows for the requested claims: the metadata's `claims` order (OpenID4VCI B.2), then
+    /// Items for the requested claims: the metadata's `claims` order (OpenID4VCI B.2), then
     /// claims without metadata in request order.
-    fn claim_rows(
+    fn claim_items(
         &self,
         format: &impl ClaimsFormat,
         items: &[Item],
         view: &ClaimsView<'_>,
         display: Display<'_>,
-    ) -> Result<Vec<SaidRow>, CardError> {
+    ) -> Result<Vec<SaidItem>, CardError> {
         let described = &view.claims;
         let rank = |claim: &Claim<'_>| {
             described
@@ -433,17 +503,17 @@ impl<'q> ClaimsQuery<'q> {
             .collect::<Result<Vec<_>, Foreign>>()?;
         ordered.sort_by_key(|(item, claim)| (rank(claim), first(*item)));
         let values = &view.values;
-        let mut rows = Vec::new();
+        let mut out = Vec::new();
         for (_, claim) in ordered {
             let selected = claim
                 .path
                 .select_held(values, |element| format.withheld(element))
                 .map_err(CardError::Path)?;
             for (path, value) in selected {
-                rows.extend(value_rows(format, &path, value, described, display, None)?);
+                out.extend(value_items(format, &path, value, described, display, None)?);
             }
         }
-        Ok(rows)
+        Ok(out)
     }
 
     /// The elements the option discloses, each once, in claim order; a claim naming a member the
@@ -479,11 +549,33 @@ impl<'q> ClaimsQuery<'q> {
     }
 }
 
+/// A card description text read through [`DisplayText::value`]; `None` when it holds no visible
+/// character.
+fn description_text(text: &str) -> Result<Option<String>, TextError> {
+    let value = DisplayText::value(text)?;
+    Ok(value
+        .as_str()
+        .chars()
+        .any(DisplayText::visible)
+        .then(|| value.into_string()))
+}
+
+/// Collects every [`Said`] statement from a tree of [`SaidItem`]s depth-first.
+#[cfg(feature = "register")]
+fn collect_said(items: Vec<SaidItem>, out: &mut Vec<Said>) {
+    for item in items {
+        out.push(item.label);
+        out.extend(item.value);
+        collect_said(item.items, out);
+    }
+}
+
 /// `Statements::statements` of a claims format (feature `register`): every statement a card of
-/// the credential can show under `env`, each once, as [`ClaimsQuery::card`] says it. The card's
-/// title and subtitle; then the rows of each value the credential holds, selected alone, as a
-/// claim whose pointer selects it shows them. A literal reads by `schemas`. A text the card refuses, and a
-/// literal `schemas` read no value of, give no statement: a card that shows one fails alike.
+/// the credential can show under `env`, each once, as [`ClaimsQuery::draw`] says it. The card's
+/// title, subtitle, and description; then the items of each value the credential holds, selected
+/// alone, as a claim whose pointer selects it shows them. A literal reads by `schemas`. A text
+/// the card refuses, and a literal `schemas` read no value of, give no statement: a card that
+/// shows one fails alike.
 ///
 /// # Errors
 ///
@@ -507,6 +599,13 @@ pub fn statements(
     if let Ok(title) = title {
         said.push(title.unwrap_or(Said::Wallet(WalletText::Credential)));
     }
+    if let Some(Ok(Some(value))) = entry
+        .and_then(|entry| entry.get("description"))
+        .and_then(Node::as_str)
+        .map(description_text)
+    {
+        said.push(Said::Claim(ClaimText::Text { value }));
+    }
     let issuer = view.json.get("issuer").and_then(Node::as_str);
     let named = format_entry(&view.issuer_display, locales)
         .and_then(|entry| entry.get("name"))
@@ -519,13 +618,10 @@ pub fn statements(
     let mut nodes: Vec<(ConcretePath<'_>, &Node<'_>)> = Vec::new();
     held_nodes(format, Vec::new(), &view.values, &mut nodes);
     for (path, value) in nodes {
-        let Ok(rows) = value_rows(format, &path, value, &view.claims, display, None) else {
+        let Ok(items) = value_items(format, &path, value, &view.claims, display, None) else {
             continue;
         };
-        for row in rows {
-            said.push(row.label);
-            said.extend(row.value);
-        }
+        collect_said(items, &mut said);
     }
     let mut distinct: Vec<Said> = Vec::with_capacity(said.len());
     for said in said {
@@ -625,6 +721,7 @@ pub fn vp_formats_refusal(
 #[derive(Debug, Clone)]
 pub struct ClaimsView<'v> {
     credential: &'v Credential<'v>,
+    credential_type: String,
     json: Node<'v>,
     values: Node<'v>,
     metadata: Node<'v>,
@@ -713,12 +810,13 @@ impl<'v> ClaimsView<'v> {
         let issuer_display = listed(object.take(merge::ISSUER_DISPLAY))?;
         let byte_strings = located(object.take("byte_strings"), length_of)?;
         let dates = located(object.take("dates"), date_of)?;
-        let typed = object.get("type").and_then(Node::as_str).is_some();
+        let credential_type = object.get("type").and_then(Node::as_str)?.to_owned();
         let issuer = object
             .get("issuer")
             .is_none_or(|issuer| matches!(issuer, Node::Null | Node::String(_)));
-        (typed && issuer).then_some(Self {
+        issuer.then_some(Self {
             credential,
+            credential_type,
             json: Node::Object(object),
             values,
             metadata: Node::Object(metadata),

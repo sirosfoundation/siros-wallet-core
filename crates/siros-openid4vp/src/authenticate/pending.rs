@@ -146,6 +146,12 @@ impl<'e> Authenticated<'e> {
             Err(e) => Err(e),
         }
     }
+
+    /// The Verifier's parsed `client_metadata` JSON object when present and well-formed.
+    #[must_use]
+    pub fn client_metadata_object(&self) -> Option<&Object<'e>> {
+        Some(self.envelope.client_metadata().ok()?.object())
+    }
 }
 
 impl<'e> Envelope<'e> {

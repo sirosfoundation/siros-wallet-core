@@ -3,7 +3,9 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value as Json, json};
+use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::plugins::{Binding, Carriage, NoCandidate, Profile};
+use siros_openid4vp::rows::{DisplayItem, DisplayValue};
 use siros_paso::PasoProfile;
 use siros_paso::Reading;
 use siros_paso::risk::DEFAULT_PROFILE;
@@ -172,24 +174,37 @@ pub(super) fn a_payment_entry_shows_the_security_hint_exactly_as_its_additional_
             crate::common::context(&en()),
         )
         .expect("binds");
-    let payment = bound.overlay.header.as_ref().expect("a payment");
+    assert_eq!(bound.transaction.r#type, PAY);
+    let counterparty = DisplayItem::find_by_keys(&bound.transaction.items, &["payee", "name"])
+        .and_then(|item| item.value.as_ref())
+        .and_then(DisplayValue::text)
+        .expect("payee.name");
+    let amount = DisplayItem::find_by_keys(&bound.transaction.items, &["amount"])
+        .and_then(|item| item.value.as_ref())
+        .and_then(DisplayValue::text)
+        .expect("amount");
     assert_eq!(
-        (plain(&payment.counterparty), plain(&payment.amount)),
+        (plain(counterparty), plain(amount)),
         ("Shop Inc.".to_owned(), "€49.99".to_owned())
     );
     assert_eq!(
-        bound.overlay.hint.as_ref().map(plain),
+        bound
+            .transaction
+            .ui_labels
+            .as_ref()
+            .and_then(|labels| labels.get(UiLabels::SECURITY_HINT))
+            .map(plain),
         Some(hint.to_owned())
     );
-    // The header shows merchant and amount: the overlay's rows leave them out.
-    assert!(bound.overlay.rows.is_empty());
+    // All rendered payment items remain inside `transaction.items` (unstripped).
     assert_eq!(
-        payment
-            .rows
+        bound
+            .transaction
+            .items
             .iter()
             .map(|r| plain(&r.label))
             .collect::<Vec<_>>(),
-        ["Payee", "Amount"]
+        ["Amount", "Payee"]
     );
 }
 

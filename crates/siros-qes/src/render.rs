@@ -7,10 +7,12 @@
 
 use rustc_hash::FxHashMap;
 use siros_i18n::{Context, Message, Text};
-use siros_openid4vp::consent::Header;
+use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::detail;
 use siros_openid4vp::plugins::{Exclude, Fault, NoCandidate};
-use siros_openid4vp::rows::{ClaimText, HttpsUrl, NotHttpsUrl, Row, Value, WalletText};
+use siros_openid4vp::rows::{
+    ClaimText, DisplayItem, DisplayValue, HttpsUrl, NotHttpsUrl, PathStep, WalletText,
+};
 
 use crate::approval::{
     ApprovalRequest, Creation, DocumentInfo, DocumentNumber, Framework, Link, SignatureQualifier,
@@ -96,13 +98,13 @@ impl QesText {
     }
 }
 
-/// The rows the approval shows and its consent header.
+/// The items the approval shows and its UI labels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Rendered {
-    /// The rows, shown before the credential's.
-    pub(crate) rows: Vec<Row>,
-    /// The header.
-    pub(crate) header: Header,
+    /// The items shown for the approval.
+    pub(crate) items: Vec<DisplayItem>,
+    /// The UI labels.
+    pub(crate) ui_labels: UiLabels,
 }
 
 /// A linked document's link as the approval shows it, and with a checksum whether its integrity
@@ -150,17 +152,17 @@ fn resolve(context: &Context, message: &dyn Message) -> Result<Text, Fault> {
 }
 
 /// A value the request wrote, shown as written.
-fn written(context: &Context, text: &str) -> Result<Value, Fault> {
+fn written(context: &Context, text: &str) -> Result<DisplayValue, Fault> {
     resolve(
         context,
         &ClaimText::Text {
             value: text.to_owned(),
         },
     )
-    .map(Value::Text)
+    .map(DisplayValue::Text)
 }
 
-/// The approval's rows and header, each text resolved by `context`. Excluded when a linked
+/// The approval's items and UI labels, each text resolved by `context`. Excluded when a linked
 /// document the wallet holds fails its checksum (§6.3, abort): the first such document in array
 /// order, decided before any text resolves.
 pub(crate) fn render(
@@ -180,30 +182,37 @@ pub(crate) fn render(
         .collect::<Result<Vec<_>, NoCandidate>>()?;
     let text = |message: &dyn Message| resolve(context, message);
     let qualifier = approval.qualifier;
-    let mut rows = vec![
-        Row::full_text(text(&QesText::creates(qualifier))?),
-        Row::new(
+    let mut items = vec![
+        DisplayItem::label_only(
+            vec![PathStep::key("creates")],
+            text(&QesText::creates(qualifier))?,
+        ),
+        DisplayItem::leaf(
+            vec![PathStep::key("count")],
             text(&QesText::Count)?,
-            Value::Text(text(
+            DisplayValue::Text(text(
                 &ClaimText::number(context.schemas(), approval.count.digits())
                     .map_err(|e| crate::caused(detail!("the signature count's number"), e))?,
             )?),
         ),
     ];
-    for (n, document, linked) in documents {
+    for (idx, (n, document, linked)) in documents.into_iter().enumerate() {
         let section = text(&QesText::Section { document: n })?;
-        for row in document_rows(document, linked, context)? {
-            rows.push(row.in_section(section.clone()));
-        }
+        let children = document_items(idx, document, linked, context)?;
+        items.push(DisplayItem::group(
+            vec![PathStep::key("documents"), PathStep::index(idx)],
+            section,
+            children,
+        ));
     }
-    Ok(Rendered {
-        rows,
-        header: Header {
-            title: text(&QesTitle::of(qualifier))?,
-            confirm: text(&QesTitle::Confirm)?,
-            cancel: text(&WalletText::Deny)?,
-        },
-    })
+    let mut ui_labels = UiLabels::new();
+    ui_labels.insert(UiLabels::TRANSACTION_TITLE, text(&QesTitle::of(qualifier))?);
+    ui_labels.insert(
+        UiLabels::AFFIRMATIVE_ACTION_LABEL,
+        text(&QesTitle::Confirm)?,
+    );
+    ui_labels.insert(UiLabels::DENIAL_ACTION_LABEL, text(&WalletText::Deny)?);
+    Ok(Rendered { items, ui_labels })
 }
 
 /// Document `n`'s link as the approval shows it. Excluded when the wallet holds the document and
@@ -233,37 +242,49 @@ fn linked(
     Ok(Linked { target, integrity })
 }
 
-/// The rows of a document: its label or that it has none, its one-time password, its link, and
+/// The items of a document: its label or that it has none, its one-time password, its link, and
 /// with a checksum whether its integrity was checked.
-fn document_rows(
+fn document_items(
+    idx: usize,
     document: &DocumentInfo<'_>,
     linked: Option<Linked>,
     context: &Context,
-) -> Result<Vec<Row>, Fault> {
+) -> Result<Vec<DisplayItem>, Fault> {
     let text = |message: &dyn Message| resolve(context, message);
-    let mut rows = vec![match document.label {
-        Some(label) => Row::new(text(&QesText::Name)?, written(context, label)?),
-        None => Row::full_text(text(&QesText::NoName)?),
+    let at = |field: &str| {
+        vec![
+            PathStep::key("documents"),
+            PathStep::index(idx),
+            PathStep::key(field),
+        ]
+    };
+    let mut items = vec![match document.label {
+        Some(label) => {
+            DisplayItem::leaf(at("label"), text(&QesText::Name)?, written(context, label)?)
+        }
+        None => DisplayItem::label_only(at("label"), text(&QesText::NoName)?),
     }];
     if let Some(password) = document.one_time_password {
-        rows.push(Row::new(
+        items.push(DisplayItem::leaf(
+            at("one_time_password"),
             text(&QesText::OneTimePassword)?,
             written(context, password)?,
         ));
     }
     let Some(Linked { target, integrity }) = linked else {
-        return Ok(rows);
+        return Ok(items);
     };
     let link = match target {
         Target::Url(url) => written(context, url.ascii())?,
-        Target::Embedded => Value::Text(text(&QesText::Embedded)?),
+        Target::Embedded => DisplayValue::Text(text(&QesText::Embedded)?),
     };
-    rows.push(Row::new(text(&QesText::Link)?, link));
+    items.push(DisplayItem::leaf(at("link"), text(&QesText::Link)?, link));
     if let Some(integrity) = integrity {
-        rows.push(Row::new(
+        items.push(DisplayItem::leaf(
+            at("integrity"),
             text(&QesText::Integrity)?,
-            Value::Text(text(&integrity.text())?),
+            DisplayValue::Text(text(&integrity.text())?),
         ));
     }
-    Ok(rows)
+    Ok(items)
 }

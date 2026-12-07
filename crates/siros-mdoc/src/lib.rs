@@ -216,6 +216,31 @@ impl ClaimsFormat for Mdoc {
         entry.get("logo")?.get("uri")?.as_str()
     }
 
+    /// OpenID4VCI §12.2.4: the display entry's `logo.alt_text`.
+    fn logo_alt_text<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
+        entry.get("logo")?.get("alt_text")?.as_str()
+    }
+
+    /// OpenID4VCI §12.2.4: the display entry's `background_color`.
+    fn background_color<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
+        entry.get("background_color")?.as_str()
+    }
+
+    /// OpenID4VCI §12.2.4: the display entry's `text_color`.
+    fn text_color<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
+        entry.get("text_color")?.as_str()
+    }
+
+    /// OpenID4VCI §12.2.4: the display entry's `background_image.uri`.
+    fn background_image<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
+        entry.get("background_image")?.get("uri")?.as_str()
+    }
+
+    /// OpenID4VCI §12.2.4: the display entry's `background_image.alt_text`.
+    fn background_image_alt_text<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
+        entry.get("background_image")?.get("alt_text")?.as_str()
+    }
+
     /// B.2.3: `meta.doctype_value` is a string.
     fn read_meta<'n, 'm>(
         &self,

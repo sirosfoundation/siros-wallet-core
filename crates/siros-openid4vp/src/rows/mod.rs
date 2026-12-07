@@ -1,10 +1,20 @@
-//! The row vocabulary every plug-in draws into. A row is a label and an optional value, each a
-//! [`Text`] a `siros_i18n::Context` resolved; a row without a value is a full-text row.
+//! The PaSO-style display vocabulary every plug-in draws into.
+//!
+//! Every node is a [`DisplayItem`] carrying a canonical path (`id: Vec<PathStep>`), a resolved
+//! `label`, an optional formatted [`DisplayValue`] (`Text` or `Image`), an optional semantic
+//! `value_type`, an optional machine [`RawValue`], and recursive child `items` for sections or
+//! nested groups. A generic renderer draws any tree; a type-aware renderer locates known nodes by
+//! `id` and `value_type`.
 
 mod env;
 mod https_url;
 
+use std::borrow::Cow;
+
 use siros_i18n::Text;
+
+use crate::claims::Concrete;
+use crate::json::{Node, Number};
 
 pub use env::{
     BooleanText, Choice, ClaimText, Env, EnvError, Icon, IconReference, ImageMedia, NotImageMedia,
@@ -12,7 +22,7 @@ pub use env::{
 };
 pub use https_url::{HttpsUrl, NotHttpsUrl};
 
-/// An image a row shows.
+/// An image a display item shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Image {
     /// An image the matcher holds and verified.
@@ -175,16 +185,138 @@ impl RemoteImage {
     }
 }
 
-/// A row's value.
+/// A resolved card image (card icon or background image) with optional accessibility alt text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Value {
+pub struct CardImage {
+    /// The resolved icon asset or issuance logo.
+    pub icon: Icon,
+    /// Optional alternative text for accessibility (SD-JWT VC §7.1.1.1 / OpenID4VCI §12.2.4).
+    pub alt_text: Option<String>,
+}
+
+impl CardImage {
+    /// A card image without alt text.
+    #[must_use]
+    pub const fn new(icon: Icon) -> Self {
+        Self {
+            icon,
+            alt_text: None,
+        }
+    }
+
+    /// Attaches alternative text to the card image.
+    #[must_use]
+    pub fn with_alt_text(mut self, alt_text: Option<String>) -> Self {
+        self.alt_text = alt_text;
+        self
+    }
+}
+
+/// One step in a [`DisplayItem`]'s canonical path (OpenID4VP §7.1 / PaSO Proof Metadata §3.1).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PathStep {
+    /// An object member name (e.g. `"payee"`, `"name"`, `"amount"`).
+    Key(String),
+    /// A zero-based array index (e.g. `0` in `["documents", 0]`).
+    Index(usize),
+}
+
+impl PathStep {
+    /// An object member step.
+    #[must_use]
+    pub fn key(name: impl Into<String>) -> Self {
+        Self::Key(name.into())
+    }
+
+    /// An array index step.
+    #[must_use]
+    pub const fn index(position: usize) -> Self {
+        Self::Index(position)
+    }
+
+    /// Whether this step equals a member name `name`.
+    #[must_use]
+    pub fn is_key(&self, name: &str) -> bool {
+        matches!(self, Self::Key(k) if k == name)
+    }
+}
+
+impl From<&Concrete<'_>> for PathStep {
+    fn from(step: &Concrete<'_>) -> Self {
+        match step {
+            Concrete::Key(name) => Self::Key(name.as_ref().to_owned()),
+            Concrete::Index(index) => Self::Index(index.position()),
+        }
+    }
+}
+
+/// A machine-readable JSON literal carried alongside a formatted [`DisplayItem`] value.
+///
+/// Numbers are stored as exact integers or RFC 8259 lexical text so [`RawValue`] implements [`Eq`]
+/// and preserves exact precision without floating-point formatting crates (`ryu`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawValue {
+    /// JSON `null`.
+    Null,
+    /// JSON boolean.
+    Bool(bool),
+    /// Signed 64-bit integer.
+    Integer(i64),
+    /// Unsigned 64-bit integer.
+    Unsigned(u64),
+    /// Exact RFC 8259 number literal (decimals, large integers, or exponents).
+    Number(String),
+    /// JSON string.
+    String(String),
+    /// JSON array.
+    Array(Vec<RawValue>),
+    /// JSON object (distinct member names, in insertion order).
+    Object(Vec<(String, RawValue)>),
+}
+
+impl RawValue {
+    /// Converts a JSON [`Number`] into its exact [`RawValue`].
+    #[must_use]
+    pub fn from_number(number: &Number<'_>) -> Self {
+        if let Some(u) = number.as_u64() {
+            return Self::Unsigned(u);
+        }
+        if let Ok(i) = number.text().parse::<i64>() {
+            return Self::Integer(i);
+        }
+        Self::Number(number.text().to_owned())
+    }
+
+    /// Converts a parsed JSON [`Node`] into an owned [`RawValue`].
+    #[must_use]
+    pub fn from_node(node: &Node<'_>) -> Self {
+        match node {
+            Node::Null => Self::Null,
+            Node::Bool(b) => Self::Bool(*b),
+            Node::Number(n) => Self::from_number(n),
+            Node::String(s) => Self::String(s.as_ref().to_owned()),
+            Node::Array(items) => Self::Array(items.iter().map(Self::from_node).collect()),
+            Node::Object(object) => Self::Object(
+                object
+                    .members()
+                    .iter()
+                    .map(|m| (m.name.as_ref().to_owned(), Self::from_node(&m.value)))
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// A [`DisplayItem`]'s formatted value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DisplayValue {
     /// An image, which has no text.
     Image(Image),
-    /// A text.
+    /// Localized text (styled spans under `siros-i18n/styled`, plain text without).
     Text(Text),
 }
 
-impl Value {
+impl DisplayValue {
     /// The text; an image has none.
     #[must_use]
     pub const fn text(&self) -> Option<&Text> {
@@ -195,44 +327,100 @@ impl Value {
     }
 }
 
-/// One row of a box.
+/// One identified node in a transaction, credential disclosure, or verifier display tree.
+///
+/// Generic renderers walk `label`, `value`, and `items` directly; custom renderers inspect `id`,
+/// `value_type`, and `raw`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Row {
-    /// The label.
+pub struct DisplayItem {
+    /// Canonical path identifying this item (e.g. `["payee", "name"]`, `["documents", 0]`).
+    pub id: Vec<PathStep>,
+    /// Localized label for this item or section heading.
     pub label: Text,
-    /// The value; `None` makes a full-text row.
-    pub value: Option<Value>,
-    /// The title of the delimited section the row sits in.
-    pub section: Option<Text>,
+    /// Formatted display value; `None` for label-only statements or section/group containers.
+    pub value: Option<DisplayValue>,
+    /// Semantic value type identifier (e.g. `"iso_currency_amount"`, `"iso_date"`, `"boolean"`,
+    /// `"url"`, `"image"`, `"label_only"`).
+    pub value_type: Option<Cow<'static, str>>,
+    /// Machine-readable literal when typed (e.g. `"49.99 EUR"`, `"2026-12-02"`, `true`, `1`).
+    pub raw: Option<RawValue>,
+    /// Child items when this node is a section or nested group; empty for leaf items.
+    pub items: Vec<DisplayItem>,
 }
 
-impl Row {
-    /// A row showing a value.
+impl DisplayItem {
+    /// A leaf item with a label and a formatted value.
     #[must_use]
-    pub const fn new(label: Text, value: Value) -> Self {
+    pub const fn leaf(id: Vec<PathStep>, label: Text, value: DisplayValue) -> Self {
         Self {
+            id,
             label,
             value: Some(value),
-            section: None,
+            value_type: None,
+            raw: None,
+            items: Vec::new(),
         }
     }
 
-    /// A full-text row: its label alone.
+    /// A label-only item (no associated value and no children).
     #[must_use]
-    pub const fn full_text(label: Text) -> Self {
+    pub const fn label_only(id: Vec<PathStep>, label: Text) -> Self {
         Self {
+            id,
             label,
             value: None,
-            section: None,
+            value_type: None,
+            raw: None,
+            items: Vec::new(),
         }
     }
 
-    /// The row placed in a delimited section.
+    /// A section or nested group holding child items.
     #[must_use]
-    pub fn in_section(self, section: Text) -> Self {
+    pub const fn group(id: Vec<PathStep>, label: Text, items: Vec<DisplayItem>) -> Self {
         Self {
-            section: Some(section),
-            ..self
+            id,
+            label,
+            value: None,
+            value_type: None,
+            raw: None,
+            items,
         }
+    }
+
+    /// Attaches a semantic `value_type` identifier.
+    #[must_use]
+    pub fn with_type(mut self, value_type: impl Into<Cow<'static, str>>) -> Self {
+        self.value_type = Some(value_type.into());
+        self
+    }
+
+    /// Attaches a machine-readable [`RawValue`].
+    #[must_use]
+    pub fn with_raw(mut self, raw: RawValue) -> Self {
+        self.raw = Some(raw);
+        self
+    }
+
+    /// Whether this item's `id` equals the sequence of object member keys `keys`.
+    #[must_use]
+    pub fn matches_keys(&self, keys: &[&str]) -> bool {
+        self.id.len() == keys.len() && self.id.iter().zip(keys).all(|(step, key)| step.is_key(key))
+    }
+
+    /// Finds the last item matching `keys` (depth-first search across a slice of items), matching
+    /// PaSO's last-row rule for payment headers.
+    #[must_use]
+    pub fn find_by_keys<'a>(items: &'a [DisplayItem], keys: &[&str]) -> Option<&'a DisplayItem> {
+        let mut found = None;
+        for item in items {
+            if item.matches_keys(keys) {
+                found = Some(item);
+            }
+            if let Some(child) = Self::find_by_keys(&item.items, keys) {
+                found = Some(child);
+            }
+        }
+        found
     }
 }

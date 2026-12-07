@@ -8,7 +8,7 @@ use siros_syntax::AllOf;
 #[cfg(feature = "resolve")]
 use super::super::ConcretePath;
 use super::{CardError, ClaimsFormat, ClaimsQuery, ClaimsView, Constraint, RefusedText};
-use crate::consent::Card;
+use crate::consent::DrawnCard;
 use crate::detail;
 use crate::ids::CredentialType;
 use crate::json::Node;
@@ -263,10 +263,10 @@ impl<P: ClaimsPlugin> FormatQuery for PluginQuery<'_, P> {
         shown: Shown<'_>,
         env: &Env,
         context: &Context,
-    ) -> Result<Card, Fault> {
+    ) -> Result<DrawnCard, Fault> {
         let view = ClaimsView::read(credential)?;
         self.claims
-            .card(self.plugin, &view, shown, env, context)
+            .draw(self.plugin, &view, shown, env, context)
             .map_err(|error| caused(detail!("{id}: card", id = credential.id.to_string()), error))
     }
 }

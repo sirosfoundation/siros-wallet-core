@@ -19,7 +19,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use siros_openid4vp::consent::{ConsentEntry, Header};
+use siros_openid4vp::consent::{ConsentEntry, UiLabels, wallet_ui_labels};
 use std::num::NonZeroU32;
 
 use siros_openid4vp::host::{
@@ -31,7 +31,7 @@ use siros_openid4vp::json::Node;
 use siros_openid4vp::matching::{Accepted, Consent, Match, Views, display, offer};
 use siros_openid4vp::request::Request;
 use siros_openid4vp::resolve::{Delivery, Prepared};
-use siros_openid4vp::rows::{Choice, Env};
+use siros_openid4vp::rows::{Choice, DisplayItem, DisplayValue, Env};
 use siros_openid4vp::wallet::Wallet;
 use siros_syntax::AllOf;
 use siros_testkit::Published;
@@ -107,7 +107,7 @@ pub(crate) const AMOUNTS: Amounts = Amounts::Written;
 /// What the user saw and what the wallet answered for the first selection the consent offers:
 /// each slot's default.
 struct Answered {
-    header: Header,
+    ui_labels: UiLabels,
     entry: ConsentEntry,
     vp_token: String,
     delivery: Delivery,
@@ -146,7 +146,7 @@ fn answer(
         .set(0)
         .and_then(|set| set.select(&ids))
         .expect("the defaults are a selection");
-    let header = selection.header(context).expect("the header resolves");
+    let ui_labels = wallet_ui_labels(context).expect("the wallet's default labels resolve");
     let chosen = selection.ids();
     let entry = views
         .by_id(chosen[0])
@@ -168,7 +168,7 @@ fn answer(
     .and_then(|prepared| prepared.respond(|resource| published.answer(resource), host))
     .expect("the wallet answers");
     Answered {
-        header,
+        ui_labels,
         entry,
         vp_token: built.response().vp_token().json(),
         delivery: built.delivery().clone(),
@@ -335,18 +335,42 @@ fn a2_envelopes(a2: &Value) -> Value {
 
 /// Core A.4: the payment screen of A.1's transaction in English.
 fn assert_core_a4(answered: &Answered) {
-    let header = &answered.header;
+    assert!(
+        answered
+            .ui_labels
+            .get(UiLabels::TRANSACTION_TITLE)
+            .is_some(),
+        "root wallet ui_labels are present"
+    );
+    let transaction = answered
+        .entry
+        .transaction()
+        .expect("a payment's transaction block");
+    let labels = transaction
+        .ui_labels
+        .as_ref()
+        .expect("a payment's UI labels");
     assert_eq!(
-        [&header.title, &header.confirm, &header.cancel].map(ToString::to_string),
+        [
+            labels.get(UiLabels::TRANSACTION_TITLE).expect("title"),
+            labels
+                .get(UiLabels::AFFIRMATIVE_ACTION_LABEL)
+                .expect("confirm"),
+            labels.get(UiLabels::DENIAL_ACTION_LABEL).expect("cancel"),
+        ]
+        .map(ToString::to_string),
         ["Payment Confirmation", "Pay", "Cancel"]
     );
-    let payment = answered
-        .entry
-        .overlay()
-        .and_then(|overlay| overlay.header.as_ref())
-        .expect("a payment's transaction header");
+    let counterparty = DisplayItem::find_by_keys(&transaction.items, &["payee", "name"])
+        .and_then(|item| item.value.as_ref())
+        .and_then(DisplayValue::text)
+        .expect("payee.name");
+    let amount = DisplayItem::find_by_keys(&transaction.items, &["amount"])
+        .and_then(|item| item.value.as_ref())
+        .and_then(DisplayValue::text)
+        .expect("amount");
     assert_eq!(
-        [&payment.counterparty, &payment.amount].map(ToString::to_string),
+        [counterparty, amount].map(ToString::to_string),
         ["Shop Inc.", "49.99 EUR"]
     );
 }

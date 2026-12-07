@@ -3,9 +3,10 @@
 //! Manager's ids, holds one transaction at most and shows its header, else the wallet's; foreign
 //! ids are refused. Each selection of the preselecting shape gets its response.
 
+use siros_openid4vp::consent::wallet_ui_labels;
 use siros_openid4vp::matching::{
     Choice as Shown, Consent, EntryView, Match, Offered, Pick, SelectionError, Views, display,
-    offer, wallet_header,
+    offer,
 };
 use siros_openid4vp::rows::Choice;
 
@@ -101,20 +102,24 @@ pub fn check(case: &Case<'_>, matched: &Match<'_>, views: &Views<'_>, tally: &mu
                     .map(|view| view.record.id().as_str())
                     .collect();
                 assert_eq!(selection.ids(), records, "P-selection parses back");
-                let applying: Vec<_> = entries.iter().filter_map(|view| view.header).collect();
+                let applying: Vec<_> = entries
+                    .iter()
+                    .filter_map(|view| view.entry.transaction())
+                    .collect();
                 assert!(applying.len() <= 1, "P-one transaction per selection");
-                // The selection's header is its transaction's, else the wallet's own.
-                let header = selection
-                    .header(case.context)
-                    .expect("the wallet words its header");
+                assert_eq!(
+                    selection.transaction(),
+                    applying.first().copied(),
+                    "P-transaction of the selection"
+                );
                 match applying.first() {
-                    Some(transaction) => {
-                        assert_eq!(&header, *transaction, "P-header of the selection");
+                    Some(_) => {
                         tally.add("selections with a transaction");
                     }
                     None => {
-                        let own = wallet_header(case.context).expect("the wallet words its header");
-                        assert_eq!(header, own, "P-wallet header");
+                        let own =
+                            wallet_ui_labels(case.context).expect("the wallet words its defaults");
+                        assert!(own.len() >= 3, "P-wallet ui_labels");
                         tally.add("selections with the wallet's header");
                     }
                 }

@@ -1,5 +1,7 @@
 //! A credential's card from its display metadata: the display entry for the wallet's locales and
-//! the rows of its claims.
+//! the hierarchical typed items of its disclosed claims.
+
+use std::borrow::Cow;
 
 use siros_i18n::Schemas;
 
@@ -7,7 +9,7 @@ use super::super::{ArrayIndex, Concrete};
 use super::{CardError, ClaimEntry, ClaimsFormat, Display};
 use crate::ids::LocaleTag;
 use crate::json::Node;
-use crate::rows::{BooleanText, ClaimText, ValueError, WalletText};
+use crate::rows::{BooleanText, ClaimText, PathStep, RawValue, ValueError, WalletText};
 use crate::text::{DisplayText, TextError, lookup};
 
 /// A display array's entry for the wallet's locales, which SD-JWT VC §7 and §8.2 and
@@ -182,20 +184,26 @@ impl Literal {
     }
 }
 
-/// A row of a card whose texts the context resolves: a label and an optional value.
+/// An item of a card whose texts the context resolves: its canonical path, label, optional typed
+/// value, optional machine literal, and child items for objects/nested arrays.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SaidRow {
+pub(crate) struct SaidItem {
+    /// Canonical path identifying the disclosed claim.
+    pub(crate) id: Vec<PathStep>,
     /// The label.
     pub(crate) label: Said,
-    /// The value; `None` for a full-text row.
+    /// The value; `None` for a group container.
     pub(crate) value: Option<Said>,
+    /// Semantic `value_type` identifier when typed.
+    pub(crate) value_type: Option<Cow<'static, str>>,
+    /// Machine-readable literal when typed.
+    pub(crate) raw: Option<RawValue>,
+    /// Nested child items when this node represents an object or nested array.
+    pub(crate) items: Vec<SaidItem>,
 }
 
-impl SaidRow {
-    /// A row of the label alone.
-    const fn full_text(label: Said) -> Self {
-        Self { label, value: None }
-    }
+fn path_steps(path: &[Concrete<'_>]) -> Vec<PathStep> {
+    path.iter().map(PathStep::from).collect()
 }
 
 fn label_of(
@@ -258,27 +266,28 @@ fn fallback_label(path: &[Concrete<'_>]) -> Result<Said, TextError> {
         }))
 }
 
-/// An object is a heading row then its members; an array of values gives each element the
-/// array's label; an array holding objects or arrays is a heading row then its elements. A claim
-/// without a label in the metadata shows its last member name, or the wallet's word for a claim
-/// when its path names no member. A scalar value shows by its type: a boolean as the wallet's yes
-/// or no, `null` as the wallet's text for no value, a number as an exact decimal and past an `i32`
-/// exponent as the JSON text the credential wrote, a byte string by its length, a date of the
-/// view's `dates` by its literal, which the context's schemas read and the wallet's wording
-/// formats. The labels and names read
-/// through [`DisplayText`]; the credential's other strings show as written.
+/// Builds hierarchical [`SaidItem`] nodes for `value` at `path`.
+///
+/// - An object with a label becomes one group item whose `items` hold its members; an unlabeled
+///   object yields its members directly at their full paths.
+/// - An array holding objects or arrays becomes a group item when labeled, else yields its
+///   elements directly; a scalar array yields one indexed leaf per element, inheriting the array's
+///   label when an element carries no metadata label of its own.
+/// - Typed scalars carry both `value_type` and `raw`: booleans (`"boolean"`), `null` (`"null"`),
+///   numbers (`"number"`), byte strings (`"bytes"`), `full-date` (`"iso_date"`), and `tdate`
+///   (`"iso_date_time"`). Plain strings carry `value_type: None` and `raw: None`.
 ///
 /// # Errors
 ///
 /// [`CardError`]: a label that breaks the rule of display text.
-pub(super) fn value_rows(
+pub(super) fn value_items(
     format: &impl ClaimsFormat,
     path: &[Concrete<'_>],
     value: &Node<'_>,
     described: &[ClaimEntry<'_>],
     display: Display<'_>,
     inherited: Option<&Said>,
-) -> Result<Vec<SaidRow>, CardError> {
+) -> Result<Vec<SaidItem>, CardError> {
     let label = label_of(format, path, described, display)
         .map_err(CardError::Text)?
         .or_else(|| inherited.cloned());
@@ -288,12 +297,12 @@ pub(super) fn value_rows(
             .chain(std::iter::once(step.to_owned_step()))
             .collect()
     };
-    let text = match value {
+    match value {
         Node::Object(object) => {
-            let mut rows: Vec<SaidRow> = label.map(SaidRow::full_text).into_iter().collect();
+            let mut children = Vec::new();
             for member in object.members() {
                 let step = child(Concrete::Key(member.name.clone()));
-                rows.extend(value_rows(
+                children.extend(value_items(
                     format,
                     &step,
                     &member.value,
@@ -302,7 +311,17 @@ pub(super) fn value_rows(
                     None,
                 )?);
             }
-            return Ok(rows);
+            return Ok(match label {
+                Some(label) => vec![SaidItem {
+                    id: path_steps(path),
+                    label,
+                    value: None,
+                    value_type: None,
+                    raw: None,
+                    items: children,
+                }],
+                None => children,
+            });
         }
         Node::Array(items) => {
             let shown: Vec<(usize, &Node<'_>)> = items
@@ -313,11 +332,25 @@ pub(super) fn value_rows(
             let nested = shown
                 .iter()
                 .any(|(_, item)| matches!(item, Node::Object(_) | Node::Array(_)));
-            let mut rows = Vec::new();
-            let passed = if nested {
-                rows.extend(label.map(SaidRow::full_text));
-                None
-            } else if shown.is_empty() {
+            if nested {
+                let mut children = Vec::new();
+                for (at, item) in shown {
+                    let step = child(Concrete::Index(ArrayIndex::new(at)));
+                    children.extend(value_items(format, &step, item, described, display, None)?);
+                }
+                return Ok(match label {
+                    Some(label) => vec![SaidItem {
+                        id: path_steps(path),
+                        label,
+                        value: None,
+                        value_type: None,
+                        raw: None,
+                        items: children,
+                    }],
+                    None => children,
+                });
+            }
+            let passed = if shown.is_empty() {
                 label
             } else {
                 Some(
@@ -326,9 +359,10 @@ pub(super) fn value_rows(
                         .map_err(CardError::Text)?,
                 )
             };
+            let mut leaves = Vec::new();
             for (at, item) in shown {
                 let step = child(Concrete::Index(ArrayIndex::new(at)));
-                rows.extend(value_rows(
+                leaves.extend(value_items(
                     format,
                     &step,
                     item,
@@ -337,40 +371,88 @@ pub(super) fn value_rows(
                     passed.as_ref(),
                 )?);
             }
-            return Ok(rows);
+            return Ok(leaves);
         }
-        Node::Bool(true) => Said::Boolean(BooleanText::Yes),
-        Node::Bool(false) => Said::Boolean(BooleanText::No),
-        Node::Null => Said::Wallet(WalletText::Null),
-        Node::Number(number) => match number.decimal() {
-            Some(decimal) => Said::Literal(Literal::Number(decimal.literal())),
-            None => Said::Claim(ClaimText::Text {
-                value: number.text().to_owned(),
-            }),
-        },
+        _ => {}
+    }
+
+    let (text, value_type, raw) = match value {
+        Node::Bool(true) => (
+            Said::Boolean(BooleanText::Yes),
+            Some(Cow::Borrowed("boolean")),
+            Some(RawValue::Bool(true)),
+        ),
+        Node::Bool(false) => (
+            Said::Boolean(BooleanText::No),
+            Some(Cow::Borrowed("boolean")),
+            Some(RawValue::Bool(false)),
+        ),
+        Node::Null => (
+            Said::Wallet(WalletText::Null),
+            Some(Cow::Borrowed("null")),
+            Some(RawValue::Null),
+        ),
+        Node::Number(number) => {
+            let said = match number.decimal() {
+                Some(decimal) => Said::Literal(Literal::Number(decimal.literal())),
+                None => Said::Claim(ClaimText::Text {
+                    value: number.text().to_owned(),
+                }),
+            };
+            (
+                said,
+                Some(Cow::Borrowed("number")),
+                Some(RawValue::from_number(number)),
+            )
+        }
         Node::String(written) => match (
             entry_at(display.byte_strings, path),
             entry_at(display.dates, path),
         ) {
-            (Some(length), _) => Said::Claim(ClaimText::Bytes { length: *length }),
-            (None, Some(date)) => Said::Literal(date.clone()),
-            (None, None) => Said::Claim(ClaimText::Text {
-                value: written.to_string(),
-            }),
+            (Some(length), _) => (
+                Said::Claim(ClaimText::Bytes { length: *length }),
+                Some(Cow::Borrowed("bytes")),
+                Some(RawValue::Unsigned(*length)),
+            ),
+            (None, Some(date)) => {
+                let (kind, raw_text) = match date {
+                    Literal::Date(text) => ("iso_date", text.clone()),
+                    Literal::DateTime(text) => ("iso_date_time", text.clone()),
+                    Literal::Number(text) => ("number", text.clone()),
+                };
+                (
+                    Said::Literal(date.clone()),
+                    Some(Cow::Borrowed(kind)),
+                    Some(RawValue::String(raw_text)),
+                )
+            }
+            (None, None) => (
+                Said::Claim(ClaimText::Text {
+                    value: written.to_string(),
+                }),
+                None,
+                None,
+            ),
         },
+        Node::Object(_) | Node::Array(_) => return Ok(Vec::new()),
     };
-    Ok(vec![SaidRow {
+
+    Ok(vec![SaidItem {
+        id: path_steps(path),
         label: label
             .map_or_else(|| fallback_label(path), Ok)
             .map_err(CardError::Text)?,
         value: Some(text),
+        value_type,
+        raw,
+        items: Vec::new(),
     }])
 }
 
 impl Concrete<'_> {
     fn to_owned_step(&self) -> Concrete<'static> {
         match self {
-            Concrete::Key(key) => Concrete::Key(std::borrow::Cow::Owned(key.to_string())),
+            Concrete::Key(key) => Concrete::Key(Cow::Owned(key.to_string())),
             Concrete::Index(at) => Concrete::Index(*at),
         }
     }

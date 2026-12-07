@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 use siros_credman::register::write;
-use siros_credman::{Base, Emission, Emitted, Registration, Shown, emit};
+use siros_credman::{Base, Emission, Emitted, PaymentMapping, Registration, Shown, emit};
 use siros_i18n::{Bidi, Context, LocaleTag, Message, ReadAt};
 use siros_openid4vp::consent::ConsentEntry;
 use siros_openid4vp::matching::{
@@ -72,6 +72,13 @@ pub fn opened(blob: &dyn ReadAt) -> Registration<'_> {
     Registration::open(blob, render::functions()).expect("the matcher reads it")
 }
 
+/// Payment mapping for PaSO payments emitted to Credential Manager.
+const PASO_PAYMENT: PaymentMapping = PaymentMapping {
+    transaction_type: PAY,
+    counterparty: &["payee", "name"],
+    amount: &["amount"],
+};
+
 /// What the End-User sees of a request: each view's record id, which commits to its texts, and
 /// its entry, then the display as Credential Manager draws it.
 fn seen(
@@ -85,7 +92,10 @@ fn seen(
             .iter()
             .map(|view| (view.record.id().as_str().to_owned(), view.entry.clone()))
             .collect();
-        (entries, emit(display, context).expect("every choice emits"))
+        (
+            entries,
+            emit(display, &[PASO_PAYMENT], context).expect("every choice emits"),
+        )
     })
 }
 

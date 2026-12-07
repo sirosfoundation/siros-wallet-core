@@ -7,7 +7,7 @@ mod common;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use siros_explain::Explain;
-use siros_openid4vp::consent::Header;
+use siros_openid4vp::consent::{TransactionBlock, UiLabels};
 use siros_openid4vp::matching::{Accepted, CoreRule, Match};
 use siros_openid4vp::plugins::ProfileFinding;
 use siros_openid4vp::resolve::{Finding, Outcome};
@@ -55,13 +55,14 @@ fn row(
     )
 }
 
-/// A consent header's texts: (title, confirm, cancel).
-fn texts(header: &Header) -> (String, String, String) {
-    (
-        header.title.to_string(),
-        header.confirm.to_string(),
-        header.cancel.to_string(),
-    )
+/// A transaction block's UI labels: (title, confirm, cancel).
+fn texts(transaction: &TransactionBlock) -> Option<(String, String, String)> {
+    let labels = transaction.ui_labels.as_ref()?;
+    Some((
+        labels.get(UiLabels::TRANSACTION_TITLE)?.to_string(),
+        labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL)?.to_string(),
+        labels.get(UiLabels::DENIAL_ACTION_LABEL)?.to_string(),
+    ))
 }
 
 /// The texts of the consent header of an approval with that title, in the test app's English.
@@ -147,7 +148,7 @@ fn csc_7_1_2_is_rendered_by_6_4() {
     let doc = |n: u8| format!("Document {n}");
     let (d1, d2, d3) = (doc(1), doc(2), doc(3));
     assert_eq!(
-        shown(view.entry.rows().collect::<Vec<_>>().iter()),
+        shown(&view.entry),
         [
             row(
                 None,
@@ -175,16 +176,20 @@ fn csc_7_1_2_is_rendered_by_6_4() {
             row(None, "userName", Some("text"), Some("willeke")),
         ]
     );
-    let overlay = view.entry.overlay().expect("the approval's overlay");
-    assert_eq!(
-        (&overlay.header, &overlay.hint),
-        (&None, &None),
-        "no transaction header, no hint"
+    let transaction = view
+        .entry
+        .transaction()
+        .expect("the approval's transaction");
+    assert_eq!(transaction.r#type, TYPE);
+    assert!(
+        transaction
+            .ui_labels
+            .as_ref()
+            .and_then(|u| u.get(UiLabels::SECURITY_HINT))
+            .is_none(),
+        "no security hint"
     );
-    assert_eq!(
-        view.header.as_ref().map(texts),
-        header("Approve qualified signatures")
-    );
+    assert_eq!(texts(transaction), header("Approve qualified signatures"));
 }
 
 #[test]
@@ -198,7 +203,7 @@ fn a_seal_a_nameless_document_and_an_embedded_link_are_rendered_by_6_4() {
     let view = viewed(&seal, &held, QesProfile::default(), "en");
     let (d1, d2) = (Some("Document 1"), Some("Document 2"));
     assert_eq!(
-        shown(view.entry.rows().collect::<Vec<_>>().iter()),
+        shown(&view.entry),
         [
             row(
                 None,
@@ -225,7 +230,7 @@ fn a_seal_a_nameless_document_and_an_embedded_link_are_rendered_by_6_4() {
         ]
     );
     assert_eq!(
-        view.header.as_ref().map(texts),
+        view.entry.transaction().and_then(texts),
         header("Approve qualified seals")
     );
 }
@@ -239,16 +244,13 @@ fn a_held_document_is_checked_against_its_checksum() {
         |href: &str, fetched: Fetched| QesProfile::new([(DocumentHref::new(href), fetched)]);
     let contract = || Fetched::Content(CONTRACT.to_vec());
     let rows = shown(
-        viewed(
+        &viewed(
             &with_documents(&[terms(true)]),
             &attestation(),
             holding(HREFS[1], contract()),
             "en",
         )
-        .entry
-        .rows()
-        .collect::<Vec<_>>()
-        .iter(),
+        .entry,
     );
     assert_eq!(
         rows.get(rows.len() - 2),
@@ -286,7 +288,7 @@ fn a_held_document_is_checked_against_its_checksum() {
         "en",
     );
     assert_eq!(
-        shown(nameless.entry.rows().collect::<Vec<_>>().iter()).get(2),
+        shown(&nameless.entry).get(2),
         Some(&row(
             Some("Document 1"),
             "This document has no name",

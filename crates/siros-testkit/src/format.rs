@@ -6,7 +6,7 @@
 //! `vp_formats_supported` value for "test": `{"algs"?: [...]}`.
 
 use siros_i18n::{CatalogError, Context, Message, Schemas, Text};
-use siros_openid4vp::consent::Card;
+use siros_openid4vp::consent::{CardVisual, DrawnCard};
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
     AnsweredContext, AnsweredOption, AnsweredQuery, FormatHost, PresentError, Presentation, Usable,
@@ -19,7 +19,7 @@ use siros_openid4vp::plugins::{
 };
 use siros_openid4vp::refusal::{Quoted, Refusal};
 use siros_openid4vp::request::{AgreeableKey, Item, Query};
-use siros_openid4vp::rows::{BooleanText, Env, Row, Value as RowValue};
+use siros_openid4vp::rows::{BooleanText, CardImage, DisplayItem, DisplayValue, Env, PathStep};
 use siros_openid4vp::session::Session;
 use siros_openid4vp::wallet::Credential;
 use siros_openid4vp::wallet_metadata::Placement;
@@ -447,7 +447,7 @@ impl FormatQuery for TestQuery<'_> {
         Ok(())
     }
 
-    /// The query's id beside the credential's, a full-text row, and a row of each typed value;
+    /// The query's id beside the credential's, a label-only item, and an item of each typed value;
     /// the credential's id as the title.
     fn draw(
         &self,
@@ -455,28 +455,40 @@ impl FormatQuery for TestQuery<'_> {
         _shown: Shown<'_>,
         env: &Env,
         context: &Context,
-    ) -> Result<Card, Fault> {
+    ) -> Result<DrawnCard, Fault> {
         let view = view(credential)?;
         let written = |text: &str| resolve(context, &DoubleText::written(text));
-        let mut rows = vec![
-            Row::new(
+        let mut items = vec![
+            DisplayItem::leaf(
+                vec![PathStep::key(self.id.as_str())],
                 written(self.id.as_str())?,
-                RowValue::Text(written(credential.id.as_str())?),
+                DisplayValue::Text(written(credential.id.as_str())?),
             ),
-            Row::full_text(written("statement")?),
+            DisplayItem::label_only(vec![PathStep::key("statement")], written("statement")?),
         ];
         let typed = typed(context.schemas()).map_err(|e| caused(detail!("a test value"), e))?;
         for row in typed {
-            rows.push(Row::new(
-                written(row.kind)?,
-                RowValue::Text(resolve(context, &*row.value)?),
-            ));
+            items.push(
+                DisplayItem::leaf(
+                    vec![PathStep::key(row.kind)],
+                    written(row.kind)?,
+                    DisplayValue::Text(resolve(context, &*row.value)?),
+                )
+                .with_type(row.kind),
+            );
         }
-        Ok(Card {
-            icon: env.icon(view.get("logo").and_then(Node::as_str)).clone(),
-            title: written(credential.id.as_str())?,
-            subtitle: None,
-            rows,
+        Ok(DrawnCard {
+            credential_type: "test".to_owned(),
+            card: CardVisual {
+                icon: CardImage::new(env.icon(view.get("logo").and_then(Node::as_str)).clone()),
+                title: written(credential.id.as_str())?,
+                subtitle: None,
+                description: None,
+                background_color: None,
+                text_color: None,
+                background_image: None,
+            },
+            items,
         })
     }
 }

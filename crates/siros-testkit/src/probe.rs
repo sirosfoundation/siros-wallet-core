@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use siros_i18n::Context;
 use siros_openid4vp::arrival::Received;
-use siros_openid4vp::consent::Card;
+use siros_openid4vp::consent::{CardVisual, DrawnCard};
 use siros_openid4vp::detail;
 use siros_openid4vp::effects::{Fetch, Resource};
 use siros_openid4vp::envelope::Envelope;
@@ -35,7 +35,7 @@ use siros_openid4vp::refusal::Refusal;
 use siros_openid4vp::request::{AgreeableKey, ContentEncryption, EntryIndex, Query, Request};
 use siros_openid4vp::resolve::{Prepared, Route};
 use siros_openid4vp::routing::{ChannelKind, ModeName, QueryContext, VpToken};
-use siros_openid4vp::rows::{Env, HttpsUrl};
+use siros_openid4vp::rows::{CardImage, Env, HttpsUrl};
 use siros_openid4vp::session::Session;
 use siros_openid4vp::uri::{Fetch as UriFetch, FetchAnswer};
 use siros_openid4vp::wallet::{Credential, Wallet};
@@ -272,12 +272,19 @@ impl FormatQuery for ProbeQuery {
         _shown: Shown<'_>,
         env: &Env,
         context: &Context,
-    ) -> Result<Card, Fault> {
-        Ok(Card {
-            icon: env.icon(None).clone(),
-            title: resolve(context, &DoubleText::written(credential.id.as_str()))?,
-            subtitle: None,
-            rows: Vec::new(),
+    ) -> Result<DrawnCard, Fault> {
+        Ok(DrawnCard {
+            credential_type: "probe".to_owned(),
+            card: CardVisual {
+                icon: CardImage::new(env.icon(None).clone()),
+                title: resolve(context, &DoubleText::written(credential.id.as_str()))?,
+                subtitle: None,
+                description: None,
+                background_color: None,
+                text_color: None,
+                background_image: None,
+            },
+            items: Vec::new(),
         })
     }
 }
@@ -330,7 +337,7 @@ impl FormatQuery for Answering<'_> {
         shown: Shown<'_>,
         env: &Env,
         context: &Context,
-    ) -> Result<Card, Fault> {
+    ) -> Result<DrawnCard, Fault> {
         self.reading.draw(credential, shown, env, context)
     }
 }
