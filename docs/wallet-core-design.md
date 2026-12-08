@@ -470,8 +470,10 @@ impl<H: Build> RegistryBuilder<H> {
 }
 ```
 
-**The query.** `AuthorizationUri::parse` reads the query with serde_urlencoded (section 4.7)
-into `QueryRead`, whose `Deserialize` visits the pairs. A name given twice, known or unknown,
+**The query.** `AuthorizationUri::parse` refuses a URI longer than `json::MAX_TEXT`, 8 MiB,
+before it reads a byte (`UriError::TooLong`, U3). RFC 3986 sets no length. The reading then asks
+for at most `uri::HEAP_PER_BYTE` heap bytes per byte, 53 on a 64-bit target. It reads the query
+with serde_urlencoded (section 4.7) into `QueryRead`, whose `Deserialize` visits the pairs. A name given twice, known or unknown,
 stops the read (U4). A parameter without a value counts as omitted (RFC 6749 §3.1).
 `client_id`, `request_uri`, `request_uri_method` and `request` are kept, and every other name is
 ignored (§5). serde_urlencoded's error holds a message alone, so the repetition travels as the
@@ -2428,7 +2430,7 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | :-- | :-- | :-- | :-- | :-- |
 | U1 | A DC API protocol other than A.1's, or outside the configured `DcApiProtocols` | `invalid_request` | DC API alone | A.1, CS-07 WU-DC-01 |
 | U2 | `data` without its protocol's shape | `invalid_request` | DC API alone | A.3 |
-| U3 | Parameters that are no JSON object with unique member names at every level; a URI fluent-uri refuses, or one without a query; a `client_id` outside RFC 6749 Appendix A.1's `*VSCHAR`, U+FFFD included | `invalid_request` | End-User | RFC 8259 §4, RFC 3986 §3, RFC 6749 App. A.1, App. B |
+| U3 | Parameters that are no JSON object with unique member names at every level; a URI longer than `json::MAX_TEXT`, one fluent-uri refuses, or one without a query; a `client_id` outside RFC 6749 Appendix A.1's `*VSCHAR`, U+FFFD included | `invalid_request` | End-User | RFC 8259 §4, RFC 3986 §3, RFC 6749 App. A.1, App. B |
 | U4 | A URI parameter given twice, known or unknown; one without a value counts as omitted | `invalid_request` | End-User | RFC 6749 §3.1 |
 | U5 | A URI without `client_id` | `invalid_request` | End-User | RFC 9101 §5 |
 | U6 | `request` and `request_uri` together | `invalid_request` | End-User | RFC 9101 §5 |
@@ -6039,8 +6041,8 @@ code) and the member its text names, so a crash or another rule fails it.
 | siros-ts12, writer | `MetadataError::{Affirmative, ClaimsForm, CatalogueForm, Labels, NoClaimPath, ClaimPath, Level, ClaimLabels, UiLabels}`; `ComposeError::{Types, Both, UriForm, Unfetched}`; no document without SCA's `category` or a configured type | 15 |
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
-| Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `CoseShape::Layout` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 11 |
-| **Total** | | **164** |
+| Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `CoseShape::Layout` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 12 |
+| **Total** | | **165** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing

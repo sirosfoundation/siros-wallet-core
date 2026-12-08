@@ -106,6 +106,10 @@ pub enum UriError {
     #[error("the query: {0}")]
     #[explain(id = "uri.form")]
     Form(#[explain(skip)] String),
+    /// A URI longer than [`MAX_TEXT`](crate::json::MAX_TEXT) bytes.
+    #[error("the URI is longer than {} bytes", crate::json::MAX_TEXT)]
+    #[explain(id = "uri.too_long")]
+    TooLong,
 }
 
 /// An HTTP status code other than 200, from 100 to 599 (RFC 9110 §15).

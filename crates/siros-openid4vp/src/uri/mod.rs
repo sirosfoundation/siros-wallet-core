@@ -23,6 +23,8 @@ use siros_explain::Explain;
 #[cfg(feature = "uri")]
 use crate::arrival::{Unreadable, UriError};
 use crate::ids::ClientId;
+#[cfg(feature = "uri")]
+use crate::json::MAX_TEXT;
 
 pub use crate::arrival::{FailedStatus, FetchFailure};
 #[cfg(feature = "uri")]
@@ -53,6 +55,30 @@ pub struct EncryptedRequests;
 #[cfg(feature = "uri")]
 use query::QueryRead;
 
+/// The most heap bytes [`AuthorizationUri::parse`] asks for per byte of its URI, on an allocator
+/// that never frees: 53 on a 64-bit target and 33 on wasm32. The URI is [`MAX_TEXT`] bytes at
+/// most.
+///
+/// - The reading keeps each name whose value is not empty. A kept name, its value and its
+///   separator take 3 bytes at least.
+/// - A kept name takes at most four slots of a vector of `Cow<str>`, which grows by doubling from
+///   four slots. The names sorted to find a repeat take one `(&str, usize)` each. On a 64-bit
+///   target, the two take 120 bytes per name: 40.
+/// - A name or a value that holds `+` or an escape decodes into new buffers: 11.
+///   - The copy with `+` replaced takes 1.
+///   - The escapes' octets take 5, in a vector that grows by doubling from the unchanged prefix.
+///   - The octets read as UTF-8 take 5, in a string that grows by doubling. An escaped octet that
+///     is no UTF-8 becomes U+FFFD's 3 bytes, which its escape's 3 bytes cover.
+/// - `request_uri` and a refused `client_id` copy their values: 2.
+#[cfg(feature = "uri")]
+pub const HEAP_PER_BYTE: usize =
+    (4 * size_of::<std::borrow::Cow<'static, str>>() + size_of::<(&str, usize)>()).div_ceil(3)
+        + 11
+        + 2;
+
+#[cfg(feature = "uri")]
+const _: () = assert!(MAX_TEXT <= isize::MAX as usize / HEAP_PER_BYTE);
+
 /// The `https` scheme, compared without regard to case (RFC 3986 §3.1).
 const HTTPS: &Scheme = Scheme::new_or_panic("https");
 
@@ -73,14 +99,18 @@ pub struct AuthorizationUri<'a> {
 
 impl<'a> AuthorizationUri<'a> {
     /// Parses the URI and reads its query (feature `uri`); refused per U3 to U8, U18 and U19, in
-    /// this order: U3
-    /// (the URI, its query), U4 while reading, then U5, U3 (`client_id`), U6, U19, U18, U7, U8.
+    /// this order: U3 (the URI's length, the URI, its query), U4 while reading, then U5, U3
+    /// (`client_id`), U6, U19, U18, U7, U8. A URI longer than [`MAX_TEXT`] is refused before a
+    /// byte of it is read. The reading asks for at most [`HEAP_PER_BYTE`] heap bytes per byte.
     ///
     /// # Errors
     ///
     /// The U rule the URI breaks.
     #[cfg(feature = "uri")]
     pub fn parse(text: &'a str) -> Result<Self, Unreadable> {
+        if text.len() > MAX_TEXT {
+            return Err(Unreadable::Uri(UriError::TooLong));
+        }
         let uri = Uri::parse(text).map_err(|e| Unreadable::Uri(UriError::Syntax(e.to_string())))?;
         let query = uri
             .query()

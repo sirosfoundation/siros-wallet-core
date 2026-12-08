@@ -7,7 +7,7 @@ mod common;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use siros_openid4vp::arrival::Unreadable;
+use siros_openid4vp::arrival::{Unreadable, UriError};
 use siros_openid4vp::cbor::cose::{CoseShape, read_sign1};
 use siros_openid4vp::cbor::{self, CborError};
 use siros_openid4vp::claims::{Claims, ClaimsError, MAX_OPTIONS};
@@ -19,6 +19,7 @@ use siros_openid4vp::request::{
     Alternative, DcqlRule, HEAP_BASE, HEAP_PER_BYTE, MAX_ALTERNATIVES, MetadataError, QueryIndex,
     QuerySet, factor,
 };
+use siros_openid4vp::uri::{self, AuthorizationUri};
 
 use common::{parameters, request_of, test_queries, unsigned};
 use siros_testkit::fixtures::{FixtureError, signed, signed_data, signed_parameters};
@@ -192,6 +193,39 @@ fn a_text_past_max_text_is_refused_before_it_is_read() {
         "{heap:?} for {} bytes",
         hostile.len()
     );
+}
+
+/// An Authorization Request URI of `length` bytes whose query asks for the most heap per byte:
+/// empty names, each with the value `+`.
+fn heaviest_uri(length: usize) -> String {
+    let head = "openid4vp://?";
+    let pairs = (length - head.len()) / 3;
+    let rest = length - head.len() - 3 * pairs;
+    format!("{head}{}{}", "=+&".repeat(pairs), "a".repeat(rest))
+}
+
+/// RFC 3986 sets no length on a URI, and the wallet bounds an Authorization Request URI at
+/// [`MAX_TEXT`]. The heaviest URI found at the bound is read within [`uri::HEAP_PER_BYTE`] bytes
+/// per byte, and refused for its repeated name (U4). A URI one byte longer is refused before a
+/// byte of it is read.
+#[test]
+fn an_authorization_request_uri_past_max_text_is_refused_before_it_is_read() {
+    let at_bound = heaviest_uri(MAX_TEXT);
+    assert_eq!(at_bound.len(), MAX_TEXT);
+    let (read, heap) = measured(|| AuthorizationUri::parse(&at_bound).map(drop));
+    assert!(matches!(read, Err(Unreadable::Repeated { .. })), "{read:?}");
+    assert!(
+        heap.bytes <= uri::HEAP_PER_BYTE * at_bound.len(),
+        "{heap:?} for {} bytes",
+        at_bound.len()
+    );
+    let hostile = heaviest_uri(MAX_TEXT + 1);
+    let (read, heap) = measured(|| AuthorizationUri::parse(&hostile).map(drop));
+    assert!(
+        matches!(read, Err(Unreadable::Uri(UriError::TooLong))),
+        "{read:?}"
+    );
+    assert_eq!(heap.bytes, 0);
 }
 
 /// A request of [`MAX_TEXT`] bytes whose items ask for the most heap per byte: a `response_mode`
