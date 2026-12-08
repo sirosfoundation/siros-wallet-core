@@ -91,9 +91,8 @@ pub struct JoinedGroup {
 /// the parsed invites, the joined groups.
 #[cfg(all(feature = "mls", feature = "pdp"))]
 pub struct WmpSurface {
-    /// Held for the responder and the relay.
-    #[allow(dead_code)]
-    config: WmpConfig,
+    /// The held credentials that the responder draws from.
+    credentials: Vec<WmpCredential>,
     provider: wmp_mls::OpenMlsProvider,
     served_suite: i64,
     pdp: SpocpPdp,
@@ -186,14 +185,13 @@ impl WmpSurface {
             .with_context(|| "the [wmp] invites: a config-declared invite refused the parse")?;
         let pdp = SpocpPdp::new(&config.join_pdp_url, config.allow_insecure_pdp)
             .with_context(|| "the [wmp] join_pdp_url")?;
-        let config_groups = config.groups.clone();
         Ok(Self {
-            config,
+            credentials: config.credentials,
             provider,
             served_suite,
             pdp,
             config_invites,
-            config_groups,
+            config_groups: config.groups,
             joined: tokio::sync::Mutex::new(Vec::new()),
         })
     }
@@ -307,6 +305,6 @@ impl WmpSurface {
 
     /// The held credentials (the responder's draw).
     pub fn credentials(&self) -> &[WmpCredential] {
-        &self.config.credentials
+        &self.credentials
     }
 }
