@@ -263,8 +263,13 @@ impl wmp_core::invitation::InvitationStore for DownInvitations {
     ) -> Result<(), wmp_core::invitation::InvitationError> {
         Err(invitations_down())
     }
-    fn consume(&self, _now: i64, _nonce: &str) -> Option<wmp_core::invitation::Invitation> {
-        None
+    fn consume(
+        &self,
+        _now: i64,
+        _nonce: &str,
+    ) -> Result<Option<wmp_core::invitation::Invitation>, wmp_core::invitation::InvitationError>
+    {
+        Err(invitations_down())
     }
     fn cleanup(&self, _now: i64) -> Result<usize, wmp_core::invitation::InvitationError> {
         Err(invitations_down())

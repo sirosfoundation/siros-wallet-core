@@ -5,8 +5,9 @@ use std::sync::Mutex;
 
 use rustc_hash::FxHashMap;
 
-use crate::error::{RpcError, ERR_NOT_AUTHORIZED};
+use crate::error::{RpcError, ERR_INTERNAL_ERROR, ERR_NOT_AUTHORIZED};
 use crate::handler::HandlerError;
+use crate::persistence::Edit;
 use crate::token::base64url_unpadded;
 use crate::types::Capabilities;
 use serde::{Deserialize, Serialize};
@@ -269,7 +270,13 @@ pub trait InvitationStore: Send + Sync {
 
     /// Atomically removes a nonce and answers its invitation, at `now`:
     /// `None` when the nonce is unknown or expired.
-    fn consume(&self, now: i64, nonce: &str) -> Option<Invitation>;
+    ///
+    /// # Errors
+    ///
+    /// [`InvitationError::Nonce`] when the store cannot make the removal
+    /// durable. The caller then grants nothing: wmp-invitation §2.4 deletes
+    /// a nonce once its session exists, so a restart must not find it.
+    fn consume(&self, now: i64, nonce: &str) -> Result<Option<Invitation>, InvitationError>;
 
     /// Removes expired nonces and answers how many.
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError>;
@@ -318,15 +325,11 @@ impl InvitationStore for MemoryInvitationStore {
         Ok(())
     }
 
-    fn consume(&self, now: i64, nonce: &str) -> Option<Invitation> {
+    fn consume(&self, now: i64, nonce: &str) -> Result<Option<Invitation>, InvitationError> {
         let Ok(mut nonces) = self.nonces.lock() else {
-            return None;
+            return Err(InvitationError::Nonce("store unavailable".to_owned()));
         };
-        let inv = nonces.remove(nonce)?;
-        if inv.is_expired(now) {
-            return None;
-        }
-        Some(inv)
+        Ok(nonces.remove(nonce).filter(|inv| !inv.is_expired(now)))
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError> {
@@ -363,7 +366,10 @@ pub fn validate_invitation_nonce(
         )
         .into());
     }
-    let Some(inv) = store.consume(now, nonce) else {
+    let consumed = store
+        .consume(now, nonce)
+        .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
+    let Some(inv) = consumed else {
         return Err(RpcError::new(
             ERR_NOT_AUTHORIZED,
             Some(serde_json::json!({ "reason": "invalid_invitation_nonce" })),
@@ -492,14 +498,34 @@ impl FileInvitationStore {
         })
     }
 
-    /// Atomically writes the nonces (tmp + rename).
-    fn flush(&self, nonces: &FxHashMap<String, Invitation>) -> Result<(), InvitationError> {
-        let bytes = serde_json::to_vec(nonces)
-            .map_err(|_| InvitationError::Nonce("serialize".to_owned()))?;
-        let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, bytes)
-            .and_then(|_| std::fs::rename(&tmp, &self.path))
-            .map_err(|e| InvitationError::Nonce(format!("write: {e}")))
+    /// Runs `body` on a copy of the nonces under the lock. A changed copy
+    /// replaces the nonces once the file holds it, so the memory never
+    /// holds a state that the file lacks.
+    fn commit<T>(
+        &self,
+        body: impl FnOnce(&mut FxHashMap<String, Invitation>) -> Result<Edit<T>, InvitationError>,
+    ) -> Result<T, InvitationError> {
+        let mut nonces = self
+            .nonces
+            .lock()
+            .map_err(|_| InvitationError::Nonce("store unavailable".to_owned()))?;
+        let mut next = nonces.clone();
+        let answer = match body(&mut next)? {
+            Edit::Unchanged(answer) => return Ok(answer),
+            Edit::Changed(answer) => answer,
+        };
+        match crate::persistence::write_map(&self.path, &next) {
+            Ok(()) => {
+                *nonces = next;
+                Ok(answer)
+            }
+            Err(err) => {
+                if err.replaced() {
+                    *nonces = next;
+                }
+                Err(InvitationError::Nonce(format!("write: {err}")))
+            }
+        }
     }
 }
 
@@ -514,44 +540,33 @@ impl InvitationStore for FileInvitationStore {
     }
 
     fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
-        let Ok(mut nonces) = self.nonces.lock() else {
-            return Err(InvitationError::Nonce("store unavailable".to_owned()));
-        };
-        if nonces.contains_key(nonce) {
-            return Err(InvitationError::Nonce(format!(
-                "nonce {nonce:?} already exists"
-            )));
-        }
-        nonces.insert(nonce.to_owned(), inv.clone());
-        self.flush(&nonces)?;
-        Ok(())
+        self.commit(|nonces| {
+            if nonces.contains_key(nonce) {
+                return Err(InvitationError::Nonce(format!(
+                    "nonce {nonce:?} already exists"
+                )));
+            }
+            nonces.insert(nonce.to_owned(), inv.clone());
+            Ok(Edit::Changed(()))
+        })
     }
 
-    fn consume(&self, now: i64, nonce: &str) -> Option<Invitation> {
-        let mut nonces = self.nonces.lock().ok()?;
-        let inv = nonces.remove(nonce)?;
-        let _ = self.flush(&nonces);
-        if inv.is_expired(now) {
-            return None;
-        }
-        Some(inv)
+    /// A removal that does not reach the file leaves the nonce in place.
+    /// An unknown nonce writes nothing.
+    fn consume(&self, now: i64, nonce: &str) -> Result<Option<Invitation>, InvitationError> {
+        self.commit(|nonces| {
+            Ok(match nonces.remove(nonce) {
+                Some(inv) => Edit::Changed(Some(inv).filter(|inv| !inv.is_expired(now))),
+                None => Edit::Unchanged(None),
+            })
+        })
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError> {
-        let mut nonces = self
-            .nonces
-            .lock()
-            .map_err(|_| InvitationError::Nonce("store unavailable".to_owned()))?;
-        let expired: Vec<String> = nonces
-            .iter()
-            .filter(|(_, inv)| inv.is_expired(now))
-            .map(|(nonce, _)| nonce.clone())
-            .collect();
-        let count = expired.len();
-        for nonce in &expired {
-            nonces.remove(nonce);
-        }
-        self.flush(&nonces)?;
-        Ok(count)
+        self.commit(|nonces| {
+            let before = nonces.len();
+            nonces.retain(|_, inv| !inv.is_expired(now));
+            Ok(Edit::of(before - nonces.len()))
+        })
     }
 }

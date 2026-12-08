@@ -5,6 +5,7 @@ use std::sync::RwLock;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
+use crate::persistence::Edit;
 use crate::token::tokens_equal;
 use crate::types::{Capabilities, OrderedMap, SecurityMode};
 
@@ -416,21 +417,39 @@ impl FileSessionStore {
         })
     }
 
-    /// Atomically writes the sessions (tmp + rename).
-    fn flush(&self, sessions: &FxHashMap<String, Session>) -> Result<(), StoreError> {
-        let bytes =
-            serde_json::to_vec(sessions).map_err(|err| StoreError::Backend(err.to_string()))?;
-        let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, bytes)
-            .and_then(|()| std::fs::rename(&tmp, &self.path))
-            .map_err(|err| StoreError::Backend(format!("{}: {err}", self.path.display())))
+    /// Runs `body` on a copy of the sessions under the write lock. A changed
+    /// copy replaces the sessions once the file holds it, so the memory
+    /// never holds a state that the file lacks.
+    fn commit<T>(
+        &self,
+        body: impl FnOnce(&mut FxHashMap<String, Session>) -> Result<Edit<T>, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
+        let mut next = sessions.clone();
+        let answer = match body(&mut next)? {
+            Edit::Unchanged(answer) => return Ok(answer),
+            Edit::Changed(answer) => answer,
+        };
+        match crate::persistence::write_map(&self.path, &next) {
+            Ok(()) => {
+                *sessions = next;
+                Ok(answer)
+            }
+            Err(err) => {
+                if err.replaced() {
+                    *sessions = next;
+                }
+                Err(StoreError::Backend(err.to_string()))
+            }
+        }
     }
 
-    /// Runs `body` with the write lock, then flushes.
+    /// Runs `body`, which changes the sessions, through [`Self::commit`].
     fn mutate(&self, body: impl FnOnce(&mut FxHashMap<String, Session>)) -> Result<(), StoreError> {
-        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
-        body(&mut sessions);
-        self.flush(&sessions)
+        self.commit(|sessions| {
+            body(sessions);
+            Ok(Edit::Changed(()))
+        })
     }
 }
 
@@ -488,40 +507,25 @@ impl SessionStore for FileSessionStore {
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, StoreError> {
-        let expired: Vec<String> = {
-            let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
-            sessions
-                .iter()
-                .filter(|(_, sess)| sess.is_expired(now))
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
-        let count = expired.len();
-        if count > 0 {
-            self.mutate(|map| {
-                for id in &expired {
-                    map.remove(id);
-                }
-            })?;
-        }
-        Ok(count)
+        self.commit(|sessions| {
+            let before = sessions.len();
+            sessions.retain(|_, sess| !sess.is_expired(now));
+            Ok(Edit::of(before - sessions.len()))
+        })
     }
 
-    /// Flushes under the write lock. A failed flush restores the previous
-    /// session, so the old token stays the one the file holds.
+    /// Rotates under the write lock. A failed write keeps the old token,
+    /// the one that the file holds.
     fn rotate_resumption_token(
         &self,
         id: &str,
         rotation: &Rotation<'_>,
     ) -> Result<Session, StoreError> {
-        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
-        let session = sessions.get_mut(id).ok_or(StoreError::NoSuchSession)?;
-        let updated = rotation.apply(session)?;
-        let previous = std::mem::replace(session, updated.clone());
-        if let Err(err) = self.flush(&sessions) {
-            sessions.insert(id.to_owned(), previous);
-            return Err(err);
-        }
-        Ok(updated)
+        self.commit(|sessions| {
+            let session = sessions.get_mut(id).ok_or(StoreError::NoSuchSession)?;
+            let updated = rotation.apply(session)?;
+            *session = updated.clone();
+            Ok(Edit::Changed(updated))
+        })
     }
 }

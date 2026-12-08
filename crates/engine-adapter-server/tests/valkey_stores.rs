@@ -166,7 +166,10 @@ fn a_taken_session_id_or_nonce_refuses_the_second_write() {
         };
         let refusal = store.put(&nonce, &second).expect_err("the nonce is taken");
         assert!(refusal.to_string().ends_with("already exists"), "{refusal}");
-        let consumed = store.consume(now(), &nonce).expect("the first invitation");
+        let consumed = store
+            .consume(now(), &nonce)
+            .expect("the consume")
+            .expect("the first invitation");
         assert_eq!(consumed.sender, "first");
     }
 }

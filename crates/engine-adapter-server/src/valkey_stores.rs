@@ -376,18 +376,19 @@ impl InvitationStore for ValkeyInvitationStore {
         }
     }
 
-    fn consume(&self, now: i64, nonce: &str) -> Option<Invitation> {
+    fn consume(&self, now: i64, nonce: &str) -> Result<Option<Invitation>, InvitationError> {
         let key = Self::key(nonce);
         // GETDEL: the atomic single-use consume.
         let value: Option<Vec<u8>> = self
             .valkey
             .run(async { self.valkey.client.getdel(key).await })
-            .ok()?;
-        let inv: Invitation = serde_json::from_slice(&value?).ok()?;
-        if inv.is_expired(now) {
-            return None;
-        }
-        Some(inv)
+            .map_err(|e| InvitationError::Nonce(format!("getdel: {e}")))?;
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        let inv: Invitation = serde_json::from_slice(&value)
+            .map_err(|e| InvitationError::Nonce(format!("decode: {e}")))?;
+        Ok(Some(inv).filter(|inv| !inv.is_expired(now)))
     }
 
     /// Answers 0: each key expires at its invitation's expiry, and

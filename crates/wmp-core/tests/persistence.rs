@@ -79,11 +79,13 @@ fn invitations_survive_a_restart() {
     let reopened = FileInvitationStore::open(&path).expect("the store reopens");
     let inv = reopened
         .consume(999_999_999_999, "nonce-persist-1")
+        .expect("the consume")
         .expect("the invitation survived the restart");
     assert_eq!(inv.nonce, "nonce-persist-1");
     assert!(
         reopened
             .consume(999_999_999_999, "nonce-persist-1")
+            .expect("the consume")
             .is_none(),
         "the consume was single-use"
     );
@@ -115,4 +117,102 @@ fn a_store_file_that_does_not_load_refuses_the_open() {
             Ok(_) => panic!("invitations at {}: the store opened", path.display()),
         }
     }
+}
+
+/// A consume whose removal does not reach the file refuses, and the nonce
+/// stays (wmp-invitation §2.4). A restart must not find a nonce that
+/// already granted a session.
+#[cfg(unix)]
+#[test]
+fn a_consume_that_does_not_persist_refuses_and_keeps_the_nonce() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("wmp-core-consume-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the scratch directory");
+    let store = FileInvitationStore::open(dir.join("invitations.json")).expect("the store opens");
+    let invitation = Invitation {
+        nonce: "nonce-durable".to_owned(),
+        ..Default::default()
+    };
+    store.put("nonce-durable", &invitation).expect("the put");
+
+    let mode = |bits| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits));
+    mode(0o555).expect("the directory turns read-only");
+    let probe = std::fs::write(dir.join("probe"), b"");
+    let refused = store.consume(0, "nonce-durable");
+    mode(0o755).expect("the directory turns writable");
+    assert!(probe.is_err(), "the read-only directory refuses a write");
+    match refused {
+        Err(InvitationError::Nonce(reason)) => assert!(reason.starts_with("write: "), "{reason}"),
+        other => panic!("the consume answered {other:?}"),
+    }
+    let consumed = store.consume(0, "nonce-durable").expect("the consume");
+    assert_eq!(
+        consumed.map(|inv| inv.nonce).as_deref(),
+        Some("nonce-durable")
+    );
+}
+
+/// A close whose removal does not reach the file refuses, and the session
+/// stays in memory as in the file. A restart then finds what the store
+/// answered before it. A removal that the rename put in place, before a
+/// directory sync failed, refuses too, and the memory follows the file.
+#[cfg(unix)]
+#[test]
+fn a_delete_that_does_not_persist_refuses_and_keeps_the_session() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("wmp-core-delete-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the scratch directory");
+    let path = dir.join("sessions.json");
+    let store = FileSessionStore::open(&path).expect("the store opens");
+    store
+        .create(Session {
+            id: "ses-durable".to_owned(),
+            ..Default::default()
+        })
+        .expect("the create");
+
+    let mode = |bits| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits));
+    mode(0o555).expect("the directory turns read-only");
+    let probe = std::fs::write(dir.join("probe"), b"");
+    let refused = store.delete("ses-durable");
+    mode(0o755).expect("the directory turns writable");
+    assert!(probe.is_err(), "the read-only directory refuses a write");
+    assert!(
+        matches!(refused, Err(StoreError::Backend(_))),
+        "the delete answered {refused:?}"
+    );
+    assert!(
+        store.get("ses-durable").expect("get").is_some(),
+        "the session stays in memory"
+    );
+    assert!(
+        FileSessionStore::open(&path)
+            .expect("the store reopens")
+            .get("ses-durable")
+            .expect("get")
+            .is_some(),
+        "the file holds the session"
+    );
+
+    // Write and search, and no read: the rename works, and the directory
+    // does not open for its sync.
+    mode(0o300).expect("the directory turns unreadable");
+    let unsynced = store.delete("ses-durable");
+    mode(0o755).expect("the directory turns readable");
+    assert!(
+        matches!(&unsynced, Err(StoreError::Backend(reason)) if reason.starts_with("sync the directory")),
+        "the delete answered {unsynced:?}"
+    );
+    assert!(
+        FileSessionStore::open(&path)
+            .expect("the store reopens")
+            .get("ses-durable")
+            .expect("get")
+            .is_none(),
+        "the file lacks the session"
+    );
+    assert!(
+        store.get("ses-durable").expect("get").is_none(),
+        "the memory follows the file"
+    );
 }

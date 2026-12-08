@@ -765,6 +765,9 @@ All notable changes to this workspace. The format follows
   file that does not read or parse. An absent file is the empty store. The server stops its start
   on that error, on a persistence directory it cannot create, and on an invitation key that does
   not generate.
+- `InvitationStore::consume` answers `Result<Option<Invitation>, InvitationError>`. The file store
+  keeps the nonce when its removal does not reach the file, and the Valkey store answers a failed
+  `GETDEL` or an undecodable record. `validate_invitation_nonce` answers `-32603` for either.
 - `Profile::on_session_close` runs after `wmp.session.close` closed the session. A refused close
   runs no hook.
 - A flow id is scoped to its session (wmp-core §6.2). The engine runtime keys its flows, its KV
@@ -918,6 +921,10 @@ All notable changes to this workspace. The format follows
 - wmp-mls writes each certificate length of the X.509 credential as RFC 9420 §2.1.2's
   variable-size integer: one byte to 63, two to 16383, four beyond. A length from 64 to 127 took
   one byte, and a length beyond 16383 was clamped. The provider refuses an empty chain.
+- `FileSessionStore` and `FileInvitationStore` survive a power loss. Each write syncs the temporary
+  file, renames it over the store file and, on unix, syncs the directory. The store answers only
+  after that. A write that fails leaves the memory as the file holds it: the old records, or the
+  new ones when only the directory sync failed. An edit that changes nothing writes nothing.
 
 ## [0.1.2] — 2026-11-06
 
