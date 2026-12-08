@@ -140,7 +140,7 @@ use crate::entry::{PasoEntry, Payload};
 use crate::image::Resolution;
 use crate::labels::LabelLimits;
 use crate::outcome::{NotCompatible, Outcome, Unsupported};
-use crate::render::{ItemBound, TransactionView, Typed};
+use crate::render::{ItemBound, TransactionView, Typed, laid_out};
 use crate::risk::{Catalogue, Effective, Sealing};
 use crate::rulebook::{PASO, PasoType};
 use crate::rules::BindExcluded;
@@ -598,7 +598,7 @@ pub(crate) fn first_match(
             Ok((view, attested)) => {
                 let entries = BoundEntries::select(binding.entries, vec![*index])
                     .map_err(|e| caused(detail!("the bound entry"), e))?;
-                return Ok(bound(entry.kind().as_str(), view, attested, entries));
+                return Ok(bound(entry.kind().as_str(), view, attested, entries)?);
             }
             Err(Outcome::Excluded(excluded)) => {
                 return Err(Exclude::new(excluded).into());
@@ -658,30 +658,40 @@ fn attested(locale: &LocaleTag, source: Source) -> Result<Attested, Fault> {
 }
 
 /// What a rendering gives the core: `entries`, which it authorizes, `attested`, and the
-/// [`TransactionBlock`] carrying its type, UI labels, and rendered items in canonical order.
-fn bound(kind: &str, view: TransactionView, attested: Attested, entries: BoundEntries) -> Bound {
+/// transaction. The transaction holds the title, the actions and the hint as UI labels, and the
+/// rows as [`laid_out`] lays them out.
+///
+/// # Errors
+///
+/// A payment row the rendering lacks, or one that shows no text.
+fn bound(
+    kind: &str,
+    view: TransactionView,
+    attested: Attested,
+    entries: BoundEntries,
+) -> Result<Bound, Fault> {
     let TransactionView {
         title,
         rows,
         actions,
+        payment,
         ..
     } = view;
-    let mut ui_labels = UiLabels::new();
-    ui_labels.insert(UiLabels::TRANSACTION_TITLE, title);
-    ui_labels.insert(UiLabels::AFFIRMATIVE_ACTION_LABEL, actions.confirm);
-    ui_labels.insert(UiLabels::DENIAL_ACTION_LABEL, actions.deny);
+    let (items, payment) = laid_out(rows, payment)?;
+    let mut ui_labels = UiLabels::of(title, actions.confirm, actions.deny);
     if let Some(hint) = actions.hint {
         ui_labels.insert(UiLabels::SECURITY_HINT, hint);
     }
-    Bound {
+    Ok(Bound {
         entries,
         attested,
         transaction: TransactionBlock {
             r#type: kind.to_owned(),
-            ui_labels: (!ui_labels.is_empty()).then_some(ui_labels),
-            items: rows.into_iter().map(|row| row.item).collect(),
+            ui_labels,
+            items,
+            payment,
         },
-    }
+    })
 }
 
 impl Profile for PasoProfile {

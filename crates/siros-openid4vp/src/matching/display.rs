@@ -42,15 +42,14 @@ pub fn option_items(
     Ok((everyone, chosen))
 }
 
-/// One consent entry: its pick, its record, and what it shows (drawn card + optional transaction).
+/// One consent entry: its pick, its record, and what it shows.
 #[derive(Debug, Clone)]
 pub struct EntryView<'m> {
     /// The pick.
     pub pick: Pick,
     /// The record.
     pub record: Record<'m>,
-    /// What it shows: the query's format, the format's drawn card, and the profile's transaction
-    /// block when present.
+    /// What it shows: the format's card, with the profile's transaction for a transaction.
     pub entry: ConsentEntry,
 }
 
@@ -152,9 +151,9 @@ impl<'m> Views<'m> {
 pub struct StaticEntry {
     /// Its id, which the platform returns when the End-User picks it.
     pub id: StaticEntryId<'static>,
-    /// The card visual metadata.
+    /// The card.
     pub card: CardVisual,
-    /// Items shown on the static entry.
+    /// The items it shows.
     pub items: Vec<DisplayItem>,
 }
 
@@ -398,7 +397,7 @@ impl<'v> Selection<'v> {
             .collect()
     }
 
-    /// The transaction block of the selection, when one chosen entry carries a transaction.
+    /// The transaction of the selection's one entry that authorizes one.
     #[must_use]
     pub fn transaction(&self) -> Option<&'v TransactionBlock> {
         self.chosen.iter().find_map(|view| view.entry.transaction())

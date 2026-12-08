@@ -14,7 +14,7 @@ use siros_openid4vp::matching::{Accepted, Match};
 use siros_openid4vp::plugins::{Member, Registry, Shown};
 use siros_openid4vp::refusal::{ErrorCode, Refusal};
 use siros_openid4vp::request::{Item, Request};
-use siros_openid4vp::rows::BooleanText;
+use siros_openid4vp::rows::{BooleanText, Colour};
 use siros_openid4vp::wallet::Wallet;
 use siros_testkit::fixtures::{Held, env, icon, parameters};
 use siros_testkit::probe::read_parsed;
@@ -170,18 +170,21 @@ fn the_openid4vci_example_draws_its_card() {
                         english(),
                     )
                     .expect("card");
-                assert_eq!(drawn.credential_type, "org.iso.18013.5.1.mDL");
                 let rows: Vec<(String, String)> = drawn
                     .items
                     .iter()
                     .map(|item| {
-                        let value = item.value.as_ref().and_then(|v| v.text()).expect("value");
+                        let value = item.text().expect("value");
                         (item.label.to_string(), value.to_string())
                     })
                     .collect();
+                let rgba = |c: Colour| (c.red(), c.green(), c.blue(), c.alpha());
                 (
                     drawn.card.title.to_string(),
                     drawn.card.icon.icon.reference.as_str().to_owned(),
+                    drawn.card.icon.alt_text.clone(),
+                    drawn.card.background_color.map(rgba),
+                    drawn.card.text_color.map(rgba),
                     rows,
                 )
             };
@@ -196,20 +199,24 @@ fn the_openid4vci_example_draws_its_card() {
                     .map(|(label, value)| ((*label).to_owned(), value.to_owned()))
                     .collect()
             };
-            // en-US: the card's name and logo; a claim's `name`; a claim without display shows its data
-            // element identifier; a boolean the wallet's yes.
+            // en-US: the card's name, logo, logo's alternative text and colours; a claim's `name`;
+            // a claim without display shows its data element identifier; a boolean the wallet's
+            // yes.
             assert_eq!(
                 card(&["en-US"]),
                 (
                     "Mobile Driving License".to_owned(),
                     logo.to_owned(),
+                    Some("state mobile driving license".to_owned()),
+                    Some((0x12, 0x10, 0x7c, 0xff)),
+                    Some((0xff, 0xff, 0xff, 0xff)),
                     rows(["Given Name", "Surname", "birth_date", "organ_donor"])
                 )
             );
             // de, then ja-JP: no entry for de, the card's and given_name's for ja-JP; family_name
             // has neither and shows its data element identifier. The wallet's own texts are its
             // context's.
-            let (title, _, ja) = card(&["de", "ja-JP"]);
+            let (title, _, _, _, _, ja) = card(&["de", "ja-JP"]);
             assert_eq!(
                 (title.as_str(), ja),
                 (
@@ -220,79 +227,6 @@ fn the_openid4vci_example_draws_its_card() {
         },
     )
     .expect("the query");
-}
-
-#[test]
-fn openid4vci_display_metadata_extracts_card_visual_styling() {
-    const LOGO: &str = "https://state.example.org/public/mdl-logo.png";
-    const BG: &str = "https://state.example.org/public/mdl-bg.png";
-    let metadata = format!(
-        r##"{{
-            "display": [{{
-                "locale": "en-US",
-                "name": "Mobile Driving License",
-                "description": "State-issued digital license",
-                "logo": {{ "uri": "{LOGO}", "alt_text": "State seal" }},
-                "background_image": {{ "uri": "{BG}", "alt_text": "License watermark" }},
-                "background_color": "#12107C",
-                "text_color": "#FFFFFF"
-            }}]
-        }}"##
-    );
-    let held = Held::new(
-        "mdl",
-        "mso_mdoc",
-        format!(
-            r#"{{"type": "org.iso.18013.5.1.mDL", "metadata": {metadata}, "values": {{"org.iso.18013.5.1": {{"given_name": "Erika"}}}}}}"#
-        ),
-    );
-    let text = parameters(
-        r#"{"credentials": [{"id": "mdl", "format": "mso_mdoc", "meta": {"doctype_value": "org.iso.18013.5.1.mDL"}, "claims": [{"path": ["org.iso.18013.5.1", "given_name"]}]}]}"#,
-        "",
-    );
-    siros_testkit::unsigned_request!(let request = &text);
-    read_parsed(
-        &request,
-        &request.queries()[0],
-        Mdoc::new().expect("format"),
-        move |query| {
-            let env = env(
-                &["en-US"],
-                vec![icon(LOGO, 800).expect("logo"), icon(BG, 1600).expect("bg")],
-            )
-            .expect("env");
-            let items = [Item::new(0).expect("item")];
-            let drawn = query
-                .draw(
-                    &held.credential().expect("credential"),
-                    Shown {
-                        everyone: &items,
-                        chosen: &[],
-                    },
-                    &env,
-                    english(),
-                )
-                .expect("drawn");
-            assert_eq!(drawn.credential_type, "org.iso.18013.5.1.mDL");
-            assert_eq!(drawn.card.title.to_string(), "Mobile Driving License");
-            assert_eq!(
-                drawn.card.description.as_ref().map(ToString::to_string),
-                Some("State-issued digital license".to_owned())
-            );
-            assert_eq!(drawn.card.icon.icon.reference.as_str(), LOGO);
-            assert_eq!(drawn.card.icon.alt_text.as_deref(), Some("State seal"));
-            assert_eq!(drawn.card.background_color.as_deref(), Some("#12107C"));
-            assert_eq!(drawn.card.text_color.as_deref(), Some("#FFFFFF"));
-            let bg = drawn
-                .card
-                .background_image
-                .as_ref()
-                .expect("resolved background image");
-            assert_eq!(bg.icon.reference.as_str(), BG);
-            assert_eq!(bg.alt_text.as_deref(), Some("License watermark"));
-        },
-    )
-    .expect("query");
 }
 
 /// A rule of the format, or of the kit under it.

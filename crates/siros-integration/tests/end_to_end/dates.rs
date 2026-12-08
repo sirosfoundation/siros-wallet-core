@@ -15,7 +15,7 @@ use siros_mdoc::stored::Curve;
 use siros_openid4vp::cbor::{self, Value as Cbor};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::request::Request;
-use siros_openid4vp::rows::{Choice, DisplayItem, DisplayValue, Env};
+use siros_openid4vp::rows::{Choice, DisplayItem, Env};
 use siros_openid4vp::wallet::Wallet;
 use siros_syntax::Value;
 use siros_testkit::fixtures::{Held, ORIGIN, parameters};
@@ -89,7 +89,7 @@ fn tagged(element: &str, value: &Node<'_>) -> Result<Cbor, IssueError> {
 fn find_value(items: &[DisplayItem], label: &str) -> Option<String> {
     for item in items {
         if item.label.to_string() == label
-            && let Some(text) = item.value.as_ref().and_then(DisplayValue::text)
+            && let Some(text) = item.text()
         {
             return Some(text.to_string());
         }
@@ -114,7 +114,7 @@ fn card_rows(
     context: &Context,
 ) -> Vec<DisplayItem> {
     shown(request, wallet, env, context, |views, display| {
-        let emission = emit(display, &[], context).expect("every choice emits");
+        let emission = emit(display, context).expect("every choice emits");
         let drawn = emission.sets().iter().flatten().flatten().any(|emitted| {
             matches!(
                 emitted,

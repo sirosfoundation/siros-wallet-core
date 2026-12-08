@@ -11,6 +11,7 @@ use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Shown;
 use siros_openid4vp::request::Item;
+use siros_openid4vp::rows::DisplayItem;
 use siros_testkit::fixtures::{Held, env, parameters};
 use siros_testkit::probe::read_parsed;
 
@@ -125,7 +126,7 @@ fn a_byte_string_shows_by_its_length() {
             let values: Vec<String> = card
                 .items
                 .iter()
-                .filter_map(|item| item.value.as_ref().and_then(|value| value.text()))
+                .filter_map(DisplayItem::text)
                 .map(ToString::to_string)
                 .collect();
             assert_eq!(values, ["bytes 1042", "text Doe"]);

@@ -24,7 +24,7 @@ use crate::tree::{ClaimValue, Element, IssuedClaim, Object};
 /// §3.2.1).
 pub const DOCUMENT: &str = "dc+sd-jwt";
 
-/// The members of an OpenID4VCI display entry that SD-JWT VC §8.1.1.1 holds under
+/// The members of an OpenID4VCI display entry that SD-JWT VC §8.1.1 holds under
 /// `rendering.simple`.
 const SIMPLE_RENDERING: [&str; 4] = ["logo", "background_color", "text_color", "background_image"];
 

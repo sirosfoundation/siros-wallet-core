@@ -244,62 +244,10 @@ impl ClaimsFormat for SdJwtVc {
         value.as_str().is_some()
     }
 
-    /// SD-JWT VC §7.1.1.1: the display entry's `rendering.simple.logo.uri`.
-    fn logo<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
-        entry
-            .get("rendering")?
-            .get("simple")?
-            .get("logo")?
-            .get("uri")?
-            .as_str()
-    }
-
-    /// SD-JWT VC §7.1.1.1: the display entry's `rendering.simple.logo.alt_text`.
-    fn logo_alt_text<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
-        entry
-            .get("rendering")?
-            .get("simple")?
-            .get("logo")?
-            .get("alt_text")?
-            .as_str()
-    }
-
-    /// SD-JWT VC §7.1.1.1: the display entry's `rendering.simple.background_color`.
-    fn background_color<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
-        entry
-            .get("rendering")?
-            .get("simple")?
-            .get("background_color")?
-            .as_str()
-    }
-
-    /// SD-JWT VC §7.1.1.1: the display entry's `rendering.simple.text_color`.
-    fn text_color<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
-        entry
-            .get("rendering")?
-            .get("simple")?
-            .get("text_color")?
-            .as_str()
-    }
-
-    /// SD-JWT VC §7.1.1.1: the display entry's `rendering.simple.background_image.uri`.
-    fn background_image<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
-        entry
-            .get("rendering")?
-            .get("simple")?
-            .get("background_image")?
-            .get("uri")?
-            .as_str()
-    }
-
-    /// SD-JWT VC §7.1.1.1: the display entry's `rendering.simple.background_image.alt_text`.
-    fn background_image_alt_text<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
-        entry
-            .get("rendering")?
-            .get("simple")?
-            .get("background_image")?
-            .get("alt_text")?
-            .as_str()
+    /// SD-JWT VC §8.1.1: a display entry holds its logo, background image and colours under
+    /// `rendering.simple`.
+    fn rendering<'n>(&self, entry: &'n Node<'n>) -> Option<&'n Node<'n>> {
+        entry.get("rendering")?.get("simple")
     }
 
     /// B.3.5: `meta.vct_values` is a non-empty array of strings.

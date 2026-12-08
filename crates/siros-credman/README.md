@@ -16,12 +16,13 @@ each set (A9, K4).
   against the blob's size; a registration that breaks a rule of its format is a [`Malformed`]
   naming the rule.
 - [`emit`]: each choice of the core's display as Credential Manager draws it, a Standard or a
-  Payment entry ([`CredmanEntry`]), each row a [`Field`] of at most [`FIELD_MAX`] characters, and
-  the empty choice's title. The first choice that does not emit fails the emission
-  ([`NotEmitted`]).
+  Payment entry ([`CredmanEntry`]), each item a [`Field`] of at most [`FIELD_MAX`] characters, and
+  the empty choice's title. A transaction with a payment header becomes a Payment entry. The first
+  choice that does not emit fails the emission ([`NotEmitted`]).
 - [`WalletDisplay::of`] (A9) and [`Delegation::of`] (K4): whether a set needs the wallet's
-  display, and the delegation the matcher sends for its entries. [`Fulfilment::check`]: the
-  wallet refuses a background fulfilment of a set that needs its display with `access_denied`.
+  display, and the delegation the matcher sends for its entries. [`SetFacts::of`] reads a set's
+  facts. [`Fulfilment::check`]: the wallet refuses a background fulfilment of a set that needs its
+  display with `access_denied`.
 
 ## Usage
 

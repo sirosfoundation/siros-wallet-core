@@ -57,7 +57,7 @@ fn row(
 
 /// A transaction block's UI labels: (title, confirm, cancel).
 fn texts(transaction: &TransactionBlock) -> Option<(String, String, String)> {
-    let labels = transaction.ui_labels.as_ref()?;
+    let labels = &transaction.ui_labels;
     Some((
         labels.get(UiLabels::TRANSACTION_TITLE)?.to_string(),
         labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL)?.to_string(),
@@ -137,8 +137,8 @@ fn csc_7_3_binds_once_its_credential_ids_name_its_query() {
 fn csc_7_1_2_is_rendered_by_6_4() {
     // Catches a §6.4 rendering that differs from the model's: the statement of what the
     // approval creates and under which framework, each document's label, one-time password,
-    // link and integrity in its section, the approval's header, no warning, the overlay before
-    // the credential's rows.
+    // link and integrity in its section, the approval's labels, no warning, the transaction's
+    // items before the credential's.
     let view = viewed(
         &approval().json(),
         &attestation(),
@@ -182,11 +182,7 @@ fn csc_7_1_2_is_rendered_by_6_4() {
         .expect("the approval's transaction");
     assert_eq!(transaction.r#type, TYPE);
     assert!(
-        transaction
-            .ui_labels
-            .as_ref()
-            .and_then(|u| u.get(UiLabels::SECURITY_HINT))
-            .is_none(),
+        transaction.ui_labels.get(UiLabels::SECURITY_HINT).is_none(),
         "no security hint"
     );
     assert_eq!(texts(transaction), header("Approve qualified signatures"));

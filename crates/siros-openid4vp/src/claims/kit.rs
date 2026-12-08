@@ -22,15 +22,15 @@ use siros_syntax::AllOf;
 
 pub use display::format_entry;
 use display::{
-    Literal, Located, Said, SaidItem, date_of, label_text, length_of, metadata_texts, value_items,
+    Dated, Located, Said, SaidItem, date_of, label_text, length_of, read_metadata, value_items,
 };
 pub use merge::{IssuedMetadata, IssuedShape, MergeError, merge_metadata};
 pub use plugin::{ClaimsPlugin, additions, query};
 #[cfg(feature = "resolve")]
 pub use plugin::{ClaimsPresent, Presenting, Revalidating, answer};
 pub use rules::{
-    CardError, DiscloseError, DrawError, KitRule, NoAlgorithm, QueryRule, RefusedText,
-    VpFormatsMember,
+    CardError, DiscloseError, DrawError, KitRule, NoAlgorithm, QueryRule, RefusedColour,
+    RefusedText, VpFormatsMember,
 };
 
 use super::{Claim, ClaimPath, Claims, ConcretePath, Foreign};
@@ -44,7 +44,7 @@ use crate::refusal::{Refusal, ReprList};
 use crate::request::{Item, Query};
 #[cfg(feature = "register")]
 use crate::rows::ValueError;
-use crate::rows::{CardImage, ClaimText, DisplayItem, DisplayValue, Env, WalletText};
+use crate::rows::{CardImage, ClaimText, Colour, DisplayItem, DisplayValue, Env, WalletText};
 use crate::text::{DisplayText, TextError};
 use crate::wallet::Credential;
 
@@ -58,27 +58,10 @@ pub trait ClaimsFormat {
     fn vp_formats_clause(&self) -> Clause;
     /// Whether a JSON value is an algorithm identifier of the format's `vp_formats_supported`.
     fn is_algorithm(&self, value: &Node<'_>) -> bool;
-    /// The logo URI of a display entry.
-    fn logo<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str>;
-    /// The logo's alternative text of a display entry, when present.
-    fn logo_alt_text<'n>(&self, _entry: &'n Node<'n>) -> Option<&'n str> {
-        None
-    }
-    /// The card's background color of a display entry, when present.
-    fn background_color<'n>(&self, _entry: &'n Node<'n>) -> Option<&'n str> {
-        None
-    }
-    /// The card's text color of a display entry, when present.
-    fn text_color<'n>(&self, _entry: &'n Node<'n>) -> Option<&'n str> {
-        None
-    }
-    /// The card's background image URI of a display entry, when present.
-    fn background_image<'n>(&self, _entry: &'n Node<'n>) -> Option<&'n str> {
-        None
-    }
-    /// The card's background image alternative text of a display entry, when present.
-    fn background_image_alt_text<'n>(&self, _entry: &'n Node<'n>) -> Option<&'n str> {
-        None
+    /// The object of a display entry holding its `logo`, `background_image`, `background_color`
+    /// and `text_color`: the entry itself, as OpenID4VCI 1.0 §12.2.4 writes it.
+    fn rendering<'n>(&self, entry: &'n Node<'n>) -> Option<&'n Node<'n>> {
+        Some(entry)
     }
     /// The query's `meta` as the format accepts it, or the format's rule it breaks.
     ///
@@ -116,7 +99,7 @@ pub trait ClaimsFormat {
 pub(crate) struct Display<'d> {
     pub(crate) locales: &'d [LocaleTag],
     pub(crate) byte_strings: &'d [Located<'d, u64>],
-    pub(crate) dates: &'d [Located<'d, Literal>],
+    pub(crate) dates: &'d [Located<'d, Dated>],
 }
 
 impl<'d> Display<'d> {
@@ -353,14 +336,15 @@ impl<'q> ClaimsQuery<'q> {
         Ok(answered)
     }
 
-    /// Reads what the End-User could be shown of a credential answering `options` through
-    /// [`DisplayText`]: every metadata text, the `issuer`, and the
-    /// labels of the options' rows, which a member name may stand in for.
+    /// Reads what the End-User could be shown of a credential answering `options`. Every
+    /// metadata text, the `issuer`, and the labels of the options' items read through
+    /// [`DisplayText`]; a member name may stand in for a label. Every metadata colour reads as a
+    /// CSS colour.
     ///
     /// # Errors
     ///
-    /// [`CardError`]: a text that breaks the rule of display text, a pointer that selects
-    /// nothing, or another query's option or item.
+    /// [`CardError`]: a text that breaks the rule of display text, a colour that is no CSS colour,
+    /// a pointer that selects nothing, or another query's option or item.
     pub fn displayable(
         &self,
         format: &impl ClaimsFormat,
@@ -368,7 +352,7 @@ impl<'q> ClaimsQuery<'q> {
         options: &[OptionIndex],
         env: &Env,
     ) -> Result<(), CardError> {
-        view.metadata_texts(format).map_err(CardError::Text)?;
+        view.read_metadata(format)?;
         drop(
             view.json
                 .get("issuer")
@@ -384,17 +368,19 @@ impl<'q> ClaimsQuery<'q> {
         Ok(())
     }
 
-    /// The credential's card and disclosed items, its texts resolved by `context`: the display
-    /// entry's name, else [`WalletText::Credential`]; as subtitle the name of the Credential
-    /// Issuer's display entry, else the `issuer`, a text without a visible character showing none;
-    /// optional description, colors, logo and background image from display metadata; and the
-    /// hierarchical [`DisplayItem`] tree of the disclosed claims.
+    /// The credential's card, its texts resolved by `context`. The title is the display entry's
+    /// name, else [`WalletText::Credential`]. The subtitle is the name of the Credential Issuer's
+    /// display entry, else the `issuer`; a text without a visible character shows none. The
+    /// display entry gives the description, and its [`ClaimsFormat::rendering`] the logo, the
+    /// background image, their alternative texts and the colours. The items are those of the
+    /// options' claims. A display entry's name, a claim's label and the subtitle show as written,
+    /// through [`ClaimText::Label`].
     ///
     /// # Errors
     ///
     /// [`DrawError`]: a pointer that selects nothing, a text that breaks the rule of display
-    /// text, another query's item, a statement `context` resolves no text for, or a literal its
-    /// schemas read no value of.
+    /// text, a colour that is no CSS colour, another query's item, a statement `context` resolves
+    /// no text for, or a literal its schemas read no value of.
     pub fn draw(
         &self,
         format: &impl ClaimsFormat,
@@ -433,32 +419,38 @@ impl<'q> ClaimsQuery<'q> {
             .transpose()
             .map_err(CardError::Text)?
             .flatten();
-        let icon_alt_text = entry
-            .and_then(|entry| format.logo_alt_text(entry))
-            .map(label_text)
-            .transpose()
-            .map_err(CardError::Text)?
-            .flatten();
-        let icon = CardImage::new(env.icon(entry.and_then(|entry| format.logo(entry))).clone())
-            .with_alt_text(icon_alt_text);
-        let background_image_alt_text = entry
-            .and_then(|entry| format.background_image_alt_text(entry))
-            .map(label_text)
-            .transpose()
-            .map_err(CardError::Text)?
-            .flatten();
-        let background_image = env
-            .resolved_icon(entry.and_then(|entry| format.background_image(entry)))
-            .cloned()
-            .map(|resolved| CardImage::new(resolved).with_alt_text(background_image_alt_text));
-        let background_color = entry
-            .and_then(|entry| format.background_color(entry))
-            .filter(|color| !color.is_empty())
-            .map(str::to_owned);
-        let text_color = entry
-            .and_then(|entry| format.text_color(entry))
-            .filter(|color| !color.is_empty())
-            .map(str::to_owned);
+        let rendering = entry.and_then(|entry| format.rendering(entry));
+        let member = |name: &str| rendering.and_then(|rendering| rendering.get(name));
+        let image = |name: &str| {
+            let image = member(name);
+            let uri = image
+                .and_then(|image| image.get("uri"))
+                .and_then(Node::as_str);
+            let alt_text = image
+                .and_then(|image| image.get("alt_text"))
+                .and_then(Node::as_str)
+                .map_or(Ok(None), label_text)
+                .map_err(CardError::Text)?;
+            Ok::<_, CardError>((uri, alt_text))
+        };
+        let colour = |name: &str| {
+            member(name)
+                .map(Colour::of)
+                .transpose()
+                .map_err(CardError::Colour)
+        };
+        let (logo, alt_text) = image("logo")?;
+        let icon = CardImage {
+            icon: env.icon(logo).clone(),
+            alt_text,
+        };
+        let (background, alt_text) = image("background_image")?;
+        let background_image = env.resolved_icon(background).map(|icon| CardImage {
+            icon: icon.clone(),
+            alt_text,
+        });
+        let background_color = colour("background_color")?;
+        let text_color = colour("text_color")?;
         let mut items = self.claim_items(format, shown.everyone, view, display)?;
         items.extend(self.claim_items(format, shown.chosen, view, display)?);
         Ok(DrawnCard {
@@ -729,7 +721,7 @@ pub struct ClaimsView<'v> {
     claims: Vec<ClaimEntry<'v>>,
     issuer_display: Vec<Node<'v>>,
     byte_strings: Vec<Located<'v, u64>>,
-    dates: Vec<Located<'v, Literal>>,
+    dates: Vec<Located<'v, Dated>>,
 }
 
 /// An entry of the metadata's `claims`: its claims path pointer, its other members, and its
@@ -828,8 +820,8 @@ impl<'v> ClaimsView<'v> {
         })
     }
 
-    /// Reads each text of the view's `metadata` and `issuer_display` through [`metadata_texts`].
-    fn metadata_texts(&self, format: &impl ClaimsFormat) -> Result<(), TextError> {
+    /// Reads the view's `metadata` and `issuer_display` through [`read_metadata`].
+    fn read_metadata(&self, format: &impl ClaimsFormat) -> Result<(), CardError> {
         let claims = self
             .claims
             .iter()
@@ -838,7 +830,7 @@ impl<'v> ClaimsView<'v> {
             .chain(&self.display)
             .chain(claims)
             .chain(&self.issuer_display)
-            .try_for_each(|node| metadata_texts(format, node))
+            .try_for_each(|node| read_metadata(format, node))
     }
 
     /// The credential.

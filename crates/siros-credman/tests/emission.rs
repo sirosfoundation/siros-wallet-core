@@ -5,10 +5,10 @@
 
 use siros_credman::register::write;
 use siros_credman::{
-    Base, CredmanEntry, Emission, Emitted, NotEmitted, PaymentMapping, Registration, Shown,
-    Unshown, emit,
+    Base, CredmanEntry, Emission, Emitted, NotEmitted, Registration, Unshown, emit,
 };
 use siros_i18n::{Bidi, Context, LocaleTag, Message, ReadAt, ResolveError, Text};
+use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::consent::CardVisual;
 use siros_openid4vp::ids::{StaticEntryId, TransactionType};
 use siros_openid4vp::matching::{
@@ -16,7 +16,7 @@ use siros_openid4vp::matching::{
 };
 use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::rows::{
-    CardImage, ClaimText, DisplayItem, DisplayValue, Env, Icon, IconReference, ImageMedia, PathStep,
+    CardImage, ClaimText, DisplayItem, DisplayValue, Env, Icon, IconReference, ImageMedia,
 };
 use siros_openid4vp::wallet::Wallet;
 use siros_syntax::AllOf;
@@ -126,7 +126,7 @@ impl Case {
             .collect();
         Emitting {
             ids,
-            emission: emit(&shown, &[], context),
+            emission: emit(&shown, context),
         }
     }
 }
@@ -179,7 +179,7 @@ fn notice(context: &Context<'_>) -> Vec<StaticEntry> {
             background_image: None,
         },
         items: vec![DisplayItem::leaf(
-            vec![PathStep::key("kind")],
+            vec![Concrete::Key("kind".into())],
             written(context, "Kind"),
             DisplayValue::Text(written(context, "notice")),
         )],
@@ -334,86 +334,4 @@ fn an_icon_credential_manager_does_not_draw_gives_way_to_the_wallets() {
         let want = if drawn { logo } else { Icon::DEFAULT };
         assert_eq!(*entry.icon().icon(), want, "{media}");
     }
-}
-
-/// A transaction matching a caller-supplied [`PaymentMapping`] emits a `PaymentShown` whose
-/// merchant and amount leave the field list and whose `security_hint` maps to `additional_info`;
-/// without a mapping the same transaction emits a `StandardShown` whose `security_hint` maps to
-/// `warning` and whose merchant and amount stay in the field list.
-#[test]
-fn a_payment_mapping_projects_a_payment_entry_and_strips_its_header_items() {
-    let context = Language::English.shared().expect("the test app");
-    let mut builder = Registry::<TestHost>::builder();
-    siros_testkit::fixtures::openid4vp(&mut builder);
-    builder.format(TestFormat::new().expect("test format"));
-    let profile = builder.profile(TestProfile::new(Binds::First));
-    builder.exact(TransactionType::parse("t2").expect("type"), profile);
-    let registry = builder.build().expect("registry");
-
-    let mut held = Held::new("c", "test", r#"{"answers":["q"],"alg":"A"}"#);
-    held.documents.push((
-        "test".to_owned(),
-        br#"{"supports":["t2"],"nonconforming":[]}"#.to_vec(),
-    ));
-    let entry_b64 =
-        siros_testkit::verifier::encode(r#"{"type":"t2","credential_ids":["q"]}"#).expect("entry");
-    let params = parameters(QUERY, &format!(r#""transaction_data":["{entry_b64}"]"#));
-    let received = unsigned(&params).expect("received");
-    let request = request_of(&received).expect("request");
-    let wallet = Wallet::new(vec![held.credential().expect("cred")]).expect("wallet");
-    let env = env();
-    let accepted = Accepted::new(&request, &registry).expect("accepted");
-    let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
-    let consent = Consent::of(&matched).expect("consent");
-    let views = Views::of(&matched, &env, context).expect("views");
-    let sets = offer(&matched, &consent, env.choice());
-    let shown = display(&sets, &views, &[]).expect("display");
-
-    let t2_mapping = [PaymentMapping {
-        transaction_type: "t2",
-        counterparty: &["payee", "name"],
-        amount: &["amount"],
-    }];
-    let mapped = emit(&shown, &t2_mapping, context).expect("emit mapped");
-    let Emitted::Entry {
-        shown: Shown::Payment(payment),
-        ..
-    } = &mapped.sets()[0][0][0]
-    else {
-        panic!("expected PaymentShown: {:?}", mapped.sets()[0][0][0]);
-    };
-    assert_eq!(payment.merchant, "Merchant");
-    assert_eq!(payment.amount, "1.00 EUR");
-    assert!(payment.additional_info.is_some());
-    assert!(
-        payment
-            .fields
-            .iter()
-            .all(|f| f.name().as_str() != "Merchant" && f.name().as_str() != "amount"),
-        "header items must be stripped from payment fields: {:?}",
-        payment.fields
-    );
-
-    let unmapped = emit(&shown, &[], context).expect("emit unmapped");
-    let Emitted::Entry {
-        shown: Shown::Standard(standard),
-        ..
-    } = &unmapped.sets()[0][0][0]
-    else {
-        panic!("expected StandardShown: {:?}", unmapped.sets()[0][0][0]);
-    };
-    assert_eq!(standard.warning, payment.additional_info);
-    assert!(
-        standard
-            .fields
-            .iter()
-            .any(|f| f.name().as_str() == "Merchant")
-            && standard
-                .fields
-                .iter()
-                .any(|f| f.name().as_str() == "amount"),
-        "unmapped transaction keeps Merchant and amount in fields: {:?}",
-        standard.fields
-    );
-    assert_eq!(standard.fields.len(), payment.fields.len() + 2);
 }

@@ -4,8 +4,11 @@
 //! A credential's `test` document: `{"supports": [types], "nonconforming": [entries], "stale"?:
 //! [entries phase 2 finds no longer hold]}`.
 
+use std::borrow::Cow;
+
 use siros_i18n::Context;
-use siros_openid4vp::consent::{TransactionBlock, UiLabels};
+use siros_openid4vp::claims::Concrete;
+use siros_openid4vp::consent::{HeaderItem, PaymentHeader, TransactionBlock, UiLabels};
 use siros_openid4vp::detail;
 use siros_openid4vp::hash;
 use siros_openid4vp::host::{Authentication, AuthenticationNeed, ProfileHost};
@@ -17,7 +20,7 @@ use siros_openid4vp::plugins::{
 use siros_openid4vp::refusal::Refusal;
 use siros_openid4vp::request::{Entry, EntryIndex, Request};
 use siros_openid4vp::rows::{
-    DisplayItem, DisplayValue, Env, HttpsUrl, Image, ImageRef, PathStep, WalletText,
+    DisplayItem, DisplayValue, Env, HttpsUrl, Image, ImageRef, WalletText,
 };
 use siros_openid4vp::wallet::Credential;
 
@@ -183,12 +186,12 @@ impl Profile for TestProfile {
         let section = resolve(context, &DoubleText::Section)?;
         let section_children = vec![
             DisplayItem::leaf(
-                vec![PathStep::key("section"), PathStep::key("reference")],
+                vec![key("section"), key("reference")],
                 resolve(context, &DoubleText::Reference)?,
                 DisplayValue::Text(resolve(context, &DoubleText::written(reference.as_str()))?),
             ),
             DisplayItem::leaf(
-                vec![PathStep::key("section"), PathStep::key("logo")],
+                vec![key("section"), key("logo")],
                 resolve(context, &DoubleText::Logo)?,
                 DisplayValue::Image(Image::Embedded(ImageRef::new(
                     siros_openid4vp::rows::ImageSource::Data,
@@ -199,42 +202,39 @@ impl Profile for TestProfile {
             )
             .with_type("image"),
         ];
-        let mut items = vec![DisplayItem::group(
-            vec![PathStep::key("section")],
+        let items = vec![DisplayItem::group(
+            vec![key("section")],
             section,
             section_children,
         )];
-        if t2 {
-            items.push(DisplayItem::leaf(
-                vec![PathStep::key("payee"), PathStep::key("name")],
-                resolve(context, &DoubleText::Merchant)?,
-                DisplayValue::Text(resolve(context, &DoubleText::Merchant)?),
-            ));
-            items.push(
-                DisplayItem::leaf(
-                    vec![PathStep::key("amount")],
-                    resolve(context, &DoubleText::written("amount"))?,
-                    DisplayValue::Text(resolve(context, &DoubleText::written("1.00 EUR"))?),
-                )
-                .with_type("iso_currency_amount"),
-            );
-        }
-        let mut ui_labels = UiLabels::new();
-        ui_labels.insert(
-            UiLabels::TRANSACTION_TITLE,
+        let payment = if t2 {
+            Some(PaymentHeader {
+                counterparty: HeaderItem {
+                    id: vec![key("payee"), key("name")],
+                    label: resolve(context, &DoubleText::Merchant)?,
+                    value: resolve(context, &DoubleText::Merchant)?,
+                    value_type: None,
+                    raw: None,
+                },
+                amount: HeaderItem {
+                    id: vec![key("amount")],
+                    label: resolve(context, &DoubleText::written("amount"))?,
+                    value: resolve(context, &DoubleText::written("1.00 EUR"))?,
+                    value_type: Some("iso_currency_amount"),
+                    raw: None,
+                },
+            })
+        } else {
+            None
+        };
+        let mut ui_labels = UiLabels::of(
             resolve(
                 context,
                 &DoubleText::Entries {
                     reference: reference.clone(),
                 },
             )?,
-        );
-        ui_labels.insert(
-            UiLabels::AFFIRMATIVE_ACTION_LABEL,
             resolve(context, &DoubleText::Confirm)?,
-        );
-        ui_labels.insert(
-            UiLabels::DENIAL_ACTION_LABEL,
             resolve(context, &WalletText::Deny)?,
         );
         ui_labels.insert(
@@ -255,8 +255,9 @@ impl Profile for TestProfile {
             .map_err(|e| caused(detail!("attested"), e))?,
             transaction: TransactionBlock {
                 r#type: head_kind,
-                ui_labels: Some(ui_labels),
+                ui_labels,
                 items,
+                payment,
             },
         })
     }
@@ -342,4 +343,9 @@ impl<H> ProfileHost<H> for TestProfile {
             }
         }
     }
+}
+
+/// The id step of a member name.
+const fn key(name: &'static str) -> Concrete<'static> {
+    Concrete::Key(Cow::Borrowed(name))
 }

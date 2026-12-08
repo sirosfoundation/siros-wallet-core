@@ -1,15 +1,13 @@
 //! A credential's card from its display metadata: the display entry for the wallet's locales and
-//! the hierarchical typed items of its disclosed claims.
-
-use std::borrow::Cow;
+//! the items of its claims.
 
 use siros_i18n::Schemas;
 
-use super::super::{ArrayIndex, Concrete};
+use super::super::{ArrayIndex, Concrete, ConcretePath};
 use super::{CardError, ClaimEntry, ClaimsFormat, Display};
 use crate::ids::LocaleTag;
 use crate::json::Node;
-use crate::rows::{BooleanText, ClaimText, PathStep, RawValue, ValueError, WalletText};
+use crate::rows::{BooleanText, ClaimText, Colour, RawValue, ValueError, WalletText};
 use crate::text::{DisplayText, TextError, lookup};
 
 /// A display array's entry for the wallet's locales, which SD-JWT VC §7 and §8.2 and
@@ -112,13 +110,39 @@ fn tdate(text: &str) -> bool {
     }
 }
 
-/// The literal of an entry of the view's `dates`: its `date`, a `full-date` or a `tdate`.
-pub(super) fn date_of(entry: &Node<'_>) -> Option<Literal> {
+/// A date of the view's `dates`: a `full-date` or a `tdate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Dated {
+    /// A `full-date`, of the schema `date`.
+    Date(String),
+    /// A `tdate`, of the schema `date_time`.
+    DateTime(String),
+}
+
+impl Dated {
+    /// The literal the context's schemas read, and its kind of value.
+    fn literal(&self) -> (Literal, &'static str) {
+        match self {
+            Self::Date(text) => (Literal::Date(text.clone()), "iso_date"),
+            Self::DateTime(text) => (Literal::DateTime(text.clone()), "iso_date_time"),
+        }
+    }
+
+    /// The date as written.
+    fn text(&self) -> &str {
+        match self {
+            Self::Date(text) | Self::DateTime(text) => text,
+        }
+    }
+}
+
+/// The date of an entry of the view's `dates`: its `date`, a `full-date` or a `tdate`.
+pub(super) fn date_of(entry: &Node<'_>) -> Option<Dated> {
     let text = entry.get("date")?.as_str()?;
     if full_date(text) {
-        Some(Literal::Date(text.to_owned()))
+        Some(Dated::Date(text.to_owned()))
     } else if tdate(text) {
-        Some(Literal::DateTime(text.to_owned()))
+        Some(Dated::DateTime(text.to_owned()))
     } else {
         None
     }
@@ -184,26 +208,21 @@ impl Literal {
     }
 }
 
-/// An item of a card whose texts the context resolves: its canonical path, label, optional typed
-/// value, optional machine literal, and child items for objects/nested arrays.
+/// An item of a card whose texts the context resolves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SaidItem {
-    /// Canonical path identifying the disclosed claim.
-    pub(crate) id: Vec<PathStep>,
+    /// The concrete path of the element it shows.
+    pub(crate) id: ConcretePath<'static>,
     /// The label.
     pub(crate) label: Said,
-    /// The value; `None` for a group container.
+    /// The value; `None` for a group.
     pub(crate) value: Option<Said>,
-    /// Semantic `value_type` identifier when typed.
-    pub(crate) value_type: Option<Cow<'static, str>>,
-    /// Machine-readable literal when typed.
+    /// The kind of value.
+    pub(crate) value_type: Option<&'static str>,
+    /// The JSON value it shows.
     pub(crate) raw: Option<RawValue>,
-    /// Nested child items when this node represents an object or nested array.
+    /// The items of a group.
     pub(crate) items: Vec<SaidItem>,
-}
-
-fn path_steps(path: &[Concrete<'_>]) -> Vec<PathStep> {
-    path.iter().map(PathStep::from).collect()
 }
 
 fn label_of(
@@ -232,22 +251,29 @@ pub(super) fn label_text(text: &str) -> Result<Option<String>, TextError> {
     }
 }
 
-/// Reads each text under a view's `metadata` through [`DisplayText`], whatever its language: the
-/// members `name`, `alt_text` and the format's label as labels, `description` as a value. The
-/// other members are no text the End-User reads.
-pub(super) fn metadata_texts(format: &impl ClaimsFormat, node: &Node<'_>) -> Result<(), TextError> {
+/// Reads each value the End-User could be shown under a view's `metadata`, whatever its language.
+/// The members `name`, `alt_text` and the format's label read as labels through [`DisplayText`],
+/// and `description` as a value. `background_color` and `text_color` read as CSS colours
+/// (OpenID4VCI 1.0 §12.2.4). The other members show nothing.
+pub(super) fn read_metadata(format: &impl ClaimsFormat, node: &Node<'_>) -> Result<(), CardError> {
     match node {
         Node::Object(object) => object.members().iter().try_for_each(|member| {
+            let text = |read: Result<(), TextError>| read.map_err(CardError::Text);
             match (member.name.as_ref(), member.value.as_str()) {
-                ("description", Some(text)) => DisplayText::value(text).map(drop),
-                ("name" | "alt_text", Some(text)) => label_text(text).map(drop),
-                (name, Some(text)) if name == format.label_key() => label_text(text).map(drop),
-                _ => metadata_texts(format, &member.value),
+                ("description", Some(value)) => text(DisplayText::value(value).map(drop)),
+                ("name" | "alt_text", Some(label)) => text(label_text(label).map(drop)),
+                ("background_color" | "text_color", _) => Colour::of(&member.value)
+                    .map(drop)
+                    .map_err(CardError::Colour),
+                (name, Some(label)) if name == format.label_key() => {
+                    text(label_text(label).map(drop))
+                }
+                _ => read_metadata(format, &member.value),
             }
         }),
         Node::Array(items) => items
             .iter()
-            .try_for_each(|item| metadata_texts(format, item)),
+            .try_for_each(|item| read_metadata(format, item)),
         _ => Ok(()),
     }
 }
@@ -266,16 +292,16 @@ fn fallback_label(path: &[Concrete<'_>]) -> Result<Said, TextError> {
         }))
 }
 
-/// Builds hierarchical [`SaidItem`] nodes for `value` at `path`.
-///
-/// - An object with a label becomes one group item whose `items` hold its members; an unlabeled
-///   object yields its members directly at their full paths.
-/// - An array holding objects or arrays becomes a group item when labeled, else yields its
-///   elements directly; a scalar array yields one indexed leaf per element, inheriting the array's
-///   label when an element carries no metadata label of its own.
-/// - Typed scalars carry both `value_type` and `raw`: booleans (`"boolean"`), `null` (`"null"`),
-///   numbers (`"number"`), byte strings (`"bytes"`), `full-date` (`"iso_date"`), and `tdate`
-///   (`"iso_date_time"`). Plain strings carry `value_type: None` and `raw: None`.
+/// An object is a group of its members; an array of values gives each element the array's label;
+/// an array holding objects or arrays is a group of its elements. A group without a label in the
+/// metadata shows its items alone. A claim without a label in the metadata shows its last member
+/// name, or the wallet's word for a claim when its path names no member. A scalar value shows by
+/// its type: a boolean as the wallet's yes or no, `null` as the wallet's text for no value, a
+/// number as an exact decimal and past an `i32` exponent as the JSON text the credential wrote, a
+/// byte string by its length, a date of the view's `dates` by its literal, which the context's
+/// schemas read and the wallet's wording formats. The labels and names read through
+/// [`DisplayText`]; the credential's other strings show as written. A scalar but a string or a
+/// byte string carries its JSON value: a date is its string, a number its literal (RFC 8259 §6).
 ///
 /// # Errors
 ///
@@ -291,18 +317,33 @@ pub(super) fn value_items(
     let label = label_of(format, path, described, display)
         .map_err(CardError::Text)?
         .or_else(|| inherited.cloned());
-    let child = |step: Concrete<'_>| -> Vec<Concrete<'_>> {
+    let id = || {
         path.iter()
-            .map(Concrete::to_owned_step)
-            .chain(std::iter::once(step.to_owned_step()))
-            .collect()
+            .map(Concrete::owned)
+            .collect::<ConcretePath<'static>>()
     };
-    match value {
+    let child = |step: Concrete<'_>| -> ConcretePath<'static> {
+        let mut child = id();
+        child.push(step.owned());
+        child
+    };
+    let grouped = |label: Option<Said>, items: Vec<SaidItem>| match label {
+        Some(label) => vec![SaidItem {
+            id: id(),
+            label,
+            value: None,
+            value_type: None,
+            raw: None,
+            items,
+        }],
+        None => items,
+    };
+    let (text, value_type, raw) = match value {
         Node::Object(object) => {
-            let mut children = Vec::new();
+            let mut members = Vec::new();
             for member in object.members() {
                 let step = child(Concrete::Key(member.name.clone()));
-                children.extend(value_items(
+                members.extend(value_items(
                     format,
                     &step,
                     &member.value,
@@ -311,17 +352,7 @@ pub(super) fn value_items(
                     None,
                 )?);
             }
-            return Ok(match label {
-                Some(label) => vec![SaidItem {
-                    id: path_steps(path),
-                    label,
-                    value: None,
-                    value_type: None,
-                    raw: None,
-                    items: children,
-                }],
-                None => children,
-            });
+            return Ok(grouped(label, members));
         }
         Node::Array(items) => {
             let shown: Vec<(usize, &Node<'_>)> = items
@@ -332,37 +363,20 @@ pub(super) fn value_items(
             let nested = shown
                 .iter()
                 .any(|(_, item)| matches!(item, Node::Object(_) | Node::Array(_)));
-            if nested {
-                let mut children = Vec::new();
-                for (at, item) in shown {
-                    let step = child(Concrete::Index(ArrayIndex::new(at)));
-                    children.extend(value_items(format, &step, item, described, display, None)?);
-                }
-                return Ok(match label {
-                    Some(label) => vec![SaidItem {
-                        id: path_steps(path),
-                        label,
-                        value: None,
-                        value_type: None,
-                        raw: None,
-                        items: children,
-                    }],
-                    None => children,
-                });
-            }
-            let passed = if shown.is_empty() {
-                label
+            let (heading, passed) = if nested {
+                (label, None)
+            } else if shown.is_empty() {
+                (None, None)
             } else {
-                Some(
-                    label
-                        .map_or_else(|| fallback_label(path), Ok)
-                        .map_err(CardError::Text)?,
-                )
+                let label = label
+                    .map_or_else(|| fallback_label(path), Ok)
+                    .map_err(CardError::Text)?;
+                (None, Some(label))
             };
-            let mut leaves = Vec::new();
+            let mut elements = Vec::new();
             for (at, item) in shown {
                 let step = child(Concrete::Index(ArrayIndex::new(at)));
-                leaves.extend(value_items(
+                elements.extend(value_items(
                     format,
                     &step,
                     item,
@@ -371,59 +385,47 @@ pub(super) fn value_items(
                     passed.as_ref(),
                 )?);
             }
-            return Ok(leaves);
+            return Ok(grouped(heading, elements));
         }
-        _ => {}
-    }
-
-    let (text, value_type, raw) = match value {
-        Node::Bool(true) => (
-            Said::Boolean(BooleanText::Yes),
-            Some(Cow::Borrowed("boolean")),
-            Some(RawValue::Bool(true)),
-        ),
-        Node::Bool(false) => (
-            Said::Boolean(BooleanText::No),
-            Some(Cow::Borrowed("boolean")),
-            Some(RawValue::Bool(false)),
+        Node::Bool(value) => (
+            Said::Boolean(if *value {
+                BooleanText::Yes
+            } else {
+                BooleanText::No
+            }),
+            Some("boolean"),
+            Some(RawValue::Bool(*value)),
         ),
         Node::Null => (
             Said::Wallet(WalletText::Null),
-            Some(Cow::Borrowed("null")),
+            Some("null"),
             Some(RawValue::Null),
         ),
-        Node::Number(number) => {
-            let said = match number.decimal() {
+        Node::Number(number) => (
+            match number.decimal() {
                 Some(decimal) => Said::Literal(Literal::Number(decimal.literal())),
                 None => Said::Claim(ClaimText::Text {
                     value: number.text().to_owned(),
                 }),
-            };
-            (
-                said,
-                Some(Cow::Borrowed("number")),
-                Some(RawValue::from_number(number)),
-            )
-        }
+            },
+            Some("number"),
+            Some(RawValue::from_number(number)),
+        ),
         Node::String(written) => match (
             entry_at(display.byte_strings, path),
             entry_at(display.dates, path),
         ) {
             (Some(length), _) => (
                 Said::Claim(ClaimText::Bytes { length: *length }),
-                Some(Cow::Borrowed("bytes")),
-                Some(RawValue::Unsigned(*length)),
+                Some("bytes"),
+                None,
             ),
             (None, Some(date)) => {
-                let (kind, raw_text) = match date {
-                    Literal::Date(text) => ("iso_date", text.clone()),
-                    Literal::DateTime(text) => ("iso_date_time", text.clone()),
-                    Literal::Number(text) => ("number", text.clone()),
-                };
+                let (literal, kind) = date.literal();
                 (
-                    Said::Literal(date.clone()),
-                    Some(Cow::Borrowed(kind)),
-                    Some(RawValue::String(raw_text)),
+                    Said::Literal(literal),
+                    Some(kind),
+                    Some(RawValue::String(date.text().to_owned())),
                 )
             }
             (None, None) => (
@@ -434,11 +436,9 @@ pub(super) fn value_items(
                 None,
             ),
         },
-        Node::Object(_) | Node::Array(_) => return Ok(Vec::new()),
     };
-
     Ok(vec![SaidItem {
-        id: path_steps(path),
+        id: id(),
         label: label
             .map_or_else(|| fallback_label(path), Ok)
             .map_err(CardError::Text)?,
@@ -447,13 +447,4 @@ pub(super) fn value_items(
         raw,
         items: Vec::new(),
     }])
-}
-
-impl Concrete<'_> {
-    fn to_owned_step(&self) -> Concrete<'static> {
-        match self {
-            Concrete::Key(key) => Concrete::Key(Cow::Owned(key.to_string())),
-            Concrete::Index(at) => Concrete::Index(*at),
-        }
-    }
 }

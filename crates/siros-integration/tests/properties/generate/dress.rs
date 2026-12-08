@@ -5,12 +5,11 @@ use rand_chacha::ChaCha8Rng;
 use serde_json::{Value, json};
 use siros_i18n::{Context, Text};
 use siros_openid4vp::arrival::{DcApiProtocol, Received};
+use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::consent::CardVisual;
 use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::matching::StaticEntry;
-use siros_openid4vp::rows::{
-    CardImage, Choice, ClaimText, DisplayItem, Env, Icon, ImageMedia, PathStep,
-};
+use siros_openid4vp::rows::{CardImage, Choice, ClaimText, DisplayItem, Env, Icon, ImageMedia};
 use siros_openid4vp::wallet::Holder;
 use siros_testkit::fixtures::{self, Held, ORIGIN, with_generic_forms};
 use siros_testkit::verifier::{self, ISSUER};
@@ -238,7 +237,7 @@ pub(super) fn static_entry(context: &Context, k: usize) -> StaticEntry {
             background_image: None,
         },
         items: vec![DisplayItem::label_only(
-            vec![PathStep::key("notice")],
+            vec![Concrete::Key("notice".into())],
             written(context, format!("Wallet notice {k}")),
         )],
     }

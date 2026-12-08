@@ -1,7 +1,7 @@
 //! One `transaction_data` entry rendered with one type's metadata, in PaSO Core §7.4.2's order:
 //! the metadata (Proof Metadata §3), payload conformance (step 2), which reads each displayed
 //! value by its value type, images (step 3), templates, the locale (View §4 over the End-User's
-//! priority list), then the rows and UI labels (View §2-3) within the wallet's item bound.
+//! priority list), then the rows and UI labels (View §2-3) within the wallet's item bound (View §2).
 //!
 //! A label is the metadata's text: a plain label as written, a `mini_markdown` label its text
 //! ([`crate::markdown::text`]), a template label its text with each referenced value as it shows
@@ -16,11 +16,12 @@ use std::num::NonZeroUsize;
 use siros_explain::Explain;
 use siros_i18n::{Context, Message, Text, TextWriter};
 use siros_openid4vp::claims::{Concrete, ConcretePath};
+use siros_openid4vp::consent::{HeaderItem, PaymentHeader};
 use siros_openid4vp::detail;
 use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Fault;
-use siros_openid4vp::rows::{DisplayItem, DisplayValue, Env, Image, PathStep, WalletText};
+use siros_openid4vp::rows::{DisplayItem, DisplayValue, Env, Image, WalletText};
 
 use crate::conform::{
     ClaimIndex, Conformed, Instance, Marked, NullIndices, Placement, Read, conform, instances,
@@ -39,11 +40,12 @@ use crate::template::{Reads, Template};
 use crate::value::{FormattedKind, Kinds, Parsed, Shown as ValueShown, ValueKind};
 use crate::{caused, fault};
 
-/// The wallet's bound on a rendering's items: its rows and UI elements (View §2), at least 200.
+/// The wallet's bound on a rendering's items, at least 200 (View §2). It counts the claim
+/// instances after array wildcard expansion and the UI elements (Proof Metadata §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ItemBound(usize);
 
-/// An item bound under View §2's 200.
+/// An item bound under View §2's least bound, 200.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Explain)]
 #[error("View §2 bound {bound} under 200")]
 #[explain(id = "bound_too_low")]
@@ -78,20 +80,18 @@ impl fmt::Display for ItemBound {
     }
 }
 
-/// A row with what it shows: the claim, the payload element, its display item, its optional
-/// section heading, and its value's kind.
+/// A row with what it shows: the item, its section, its value's kind, and its claim. The item's
+/// id is the payload element's path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewRow {
-    /// The display item, carrying its canonical path and formatted value.
+    /// The item.
     pub item: DisplayItem,
-    /// The title of the delimited section the item sits in (Generic §3.2, Mandate §2.2).
+    /// The heading of the delimited section the row sits in (Generic §3.2, Mandate §2.2).
     pub section: Option<Text>,
     /// The kind of value it shows, by its claim's value type; `None` for a label alone.
     pub kind: Option<ValueKind>,
     /// The claim.
     pub claim: ClaimIndex,
-    /// The payload element's path.
-    pub path: ConcretePath<'static>,
 }
 
 /// The consent's actions.
@@ -159,8 +159,14 @@ impl TransactionView {
     fn text(&self, position: RowPosition) -> Option<&Text> {
         self.rows
             .get(position.get())
-            .and_then(|row| row.item.value.as_ref())
-            .and_then(DisplayValue::text)
+            .and_then(|row| row.item.text())
+    }
+
+    /// The rows' items in their order. Each run of rows in a section becomes one group (Generic
+    /// §3.2, Mandate §2.2).
+    #[must_use]
+    pub fn items(&self) -> Vec<DisplayItem> {
+        grouped(&self.rows)
     }
 
     /// The payment's merchant and amount texts.
@@ -169,6 +175,61 @@ impl TransactionView {
         let rows = self.payment?;
         Some((self.text(rows.merchant)?, self.text(rows.amount)?))
     }
+}
+
+/// The items of `rows` in their order. Each run of rows in a section becomes one group: its
+/// heading the section's, its id the embedded `payment_payload`'s path (Generic §3.2, Mandate
+/// §2.2).
+fn grouped(rows: &[ViewRow]) -> Vec<DisplayItem> {
+    rows.chunk_by(|a, b| a.section == b.section)
+        .flat_map(|run| {
+            let items = run.iter().map(|row| row.item.clone()).collect();
+            match run.first().and_then(|row| row.section.clone()) {
+                Some(heading) => vec![DisplayItem::group(
+                    vec![Concrete::Key(Cow::Borrowed("payment_payload"))],
+                    heading,
+                    items,
+                )],
+                None => items,
+            }
+        })
+        .collect()
+}
+
+/// A transaction's items and payment header from a rendering's rows. The header holds the items
+/// of the rows `payment` picked. The other rows' items follow in their order, grouped as
+/// [`grouped`] groups them.
+///
+/// # Errors
+///
+/// A row `payment` picks that `rows` lacks or that shows no text.
+pub(crate) fn laid_out(
+    rows: Vec<ViewRow>,
+    payment: Option<PaymentRows>,
+) -> Result<(Vec<DisplayItem>, Option<PaymentHeader>), Fault> {
+    let Some(picked) = payment else {
+        return Ok((grouped(&rows), None));
+    };
+    let (mut merchant, mut amount) = (None, None);
+    let mut rest = Vec::with_capacity(rows.len());
+    for (position, row) in rows.into_iter().enumerate() {
+        if position == picked.merchant.get() {
+            merchant = Some(row.item);
+        } else if position == picked.amount.get() {
+            amount = Some(row.item);
+        } else {
+            rest.push(row);
+        }
+    }
+    let header = |item: Option<DisplayItem>| {
+        let item = item.ok_or_else(|| fault(detail!("a payment row the rendering lacks")))?;
+        HeaderItem::of(item).map_err(|e| caused(detail!("a payment row"), e))
+    };
+    let header = PaymentHeader {
+        counterparty: header(merchant)?,
+        amount: header(amount)?,
+    };
+    Ok((grouped(&rest), Some(header)))
 }
 
 /// A transaction type's metadata parsed for rendering (Proof Metadata §3), with the rulebook that
@@ -265,7 +326,7 @@ pub(crate) struct Request<'r> {
     pub(crate) context: &'r Context<'r>,
     /// The schemas of the context that read PaSO's values.
     pub(crate) kinds: Kinds<'r>,
-    /// View §2's item bound.
+    /// The wallet's item bound (View §2).
     pub(crate) bound: ItemBound,
     /// What the wallet knows of an https image.
     pub(crate) resolve: &'r dyn Fn(&str) -> Resolution<'r>,
@@ -349,6 +410,8 @@ impl<'r> Request<'r> {
         let confirm = ui(UiKey::AffirmativeActionLabel)?;
         let deny = ui(UiKey::DenialActionLabel)?;
         let hint = ui(UiKey::SecurityHint)?;
+        // The claim instances (View §2), then the title, the confirm and deny actions and the hint
+        // (Proof Metadata §3.2).
         let items = rows.len() + 3 + usize::from(hint.is_some());
         if items > self.bound.get() {
             return Err(NotCompatible::TooManyItems {
@@ -558,27 +621,27 @@ impl<'r> Request<'r> {
         }
         let section = match instance.placement {
             Placement::Main => None,
-            Placement::Embedded => rulebook
-                .section()
-                .map(|section| resolved(self.context, &section))
-                .transpose()?,
-        };
-        let path = owned(&instance.path);
-        let id = path.iter().map(PathStep::from).collect();
-        let item = DisplayItem {
-            id,
-            label,
-            value,
-            value_type: None,
-            raw: None,
-            items: Vec::new(),
+            Placement::Embedded => {
+                let section = rulebook.section().ok_or_else(|| {
+                    fault(detail!(
+                        "an embedded row under a rulebook without a section"
+                    ))
+                })?;
+                Some(resolved(self.context, &section)?)
+            }
         };
         Ok(ViewRow {
-            item,
+            item: DisplayItem {
+                id: owned(&instance.path),
+                label,
+                value,
+                value_type: None,
+                raw: None,
+                items: Vec::new(),
+            },
             section,
             kind,
             claim: instance.claim,
-            path,
         })
     }
 }
@@ -662,12 +725,7 @@ pub(crate) fn integrity_sibling(path: &[Concrete<'_>]) -> Option<ConcretePath<'s
 
 /// A concrete path owning its member names.
 fn owned(path: &[Concrete<'_>]) -> ConcretePath<'static> {
-    path.iter()
-        .map(|part| match part {
-            Concrete::Key(key) => Concrete::Key(Cow::Owned(key.to_string())),
-            Concrete::Index(index) => Concrete::Index(*index),
-        })
-        .collect()
+    path.iter().map(Concrete::owned).collect()
 }
 
 /// Every display array: the displayed claims' in claims order, then the UI labels'.
@@ -691,14 +749,16 @@ pub(crate) fn arrays<'a, 'm>(metadata: &'a Metadata<'m>) -> Vec<(ArrayKey, &'a D
         .collect()
 }
 
-/// A payment's header rows: the last rows at its counterparty and amount claims, when both show a
-/// text.
+/// A payment's header rows: the rows at its counterparty and amount claims, when both show a text.
+/// Each claim shows in one row at most: its path holds no wildcard, and no two claims share a path
+/// ([`Unsupported::PathTwice`], Proof Metadata §3.3).
 fn payment_rows(rows: &[ViewRow], claims: PaymentClaims) -> Option<PaymentRows> {
     let at_path = |keys: &[&str]| {
-        rows.iter().rposition(|row| {
-            row.path.len() == keys.len()
+        rows.iter().position(|row| {
+            row.item.id.len() == keys.len()
                 && row
-                    .path
+                    .item
+                    .id
                     .iter()
                     .zip(keys)
                     .all(|(part, key)| matches!(part, Concrete::Key(name) if name == key))

@@ -7,9 +7,9 @@
 use siros_explain::Explain;
 use siros_i18n::{Context, ResolveError, Text};
 use siros_openid4vp::matching::{Choice, Display};
-use siros_openid4vp::rows::{DisplayItem, Icon, WalletText};
+use siros_openid4vp::rows::{Icon, WalletText};
 
-use crate::entry::{CredmanEntry, EntryIcon, PaymentEntry, PaymentMapping, StandardEntry};
+use crate::entry::{CredmanEntry, EntryIcon, PaymentEntry, StandardEntry};
 use crate::field::{Field, NoName};
 
 /// A Standard entry as Credential Manager draws it.
@@ -138,18 +138,13 @@ pub enum Unshown {
     Field(#[from] NoName),
 }
 
-/// The display's choices as Credential Manager draws them, each text plain. `payments` maps
-/// transaction types that present as Credential Manager `PaymentEntry` items; `context` is the
+/// The display's choices as Credential Manager draws them, each text plain. `context` is the
 /// matcher's, which resolved the display's texts and resolves the empty choice's title.
 ///
 /// # Errors
 ///
 /// [`NotEmitted`] for the first choice, in the display's order, that does not emit.
-pub fn emit(
-    display: &Display<'_>,
-    payments: &[PaymentMapping],
-    context: &Context,
-) -> Result<Emission, NotEmitted> {
+pub fn emit(display: &Display<'_>, context: &Context) -> Result<Emission, NotEmitted> {
     let mut sets = Vec::with_capacity(display.sets().len());
     for set in display.sets() {
         let mut slots = Vec::with_capacity(set.len());
@@ -157,7 +152,7 @@ pub fn emit(
             slots.push(
                 slot.iter()
                     .map(|choice| {
-                        emitted(choice, payments, context).map_err(|cause| NotEmitted {
+                        emitted(choice, context).map_err(|cause| NotEmitted {
                             entry: EntryId::of(choice),
                             cause,
                         })
@@ -174,13 +169,9 @@ pub fn emit(
 ///
 /// # Errors
 ///
-/// [`Unshown`]: `context` resolves no title for the empty choice, or an item's label is white
-/// space alone.
-fn emitted(
-    choice: &Choice<'_>,
-    payments: &[PaymentMapping],
-    context: &Context,
-) -> Result<Emitted, Unshown> {
+/// [`Unshown`]: `context` resolves no title for the empty choice, or an item's label holds no
+/// visible character.
+fn emitted(choice: &Choice<'_>, context: &Context) -> Result<Emitted, Unshown> {
     let id = EntryId::of(choice);
     let entry = match choice {
         Choice::Nothing => {
@@ -191,7 +182,7 @@ fn emitted(
             });
         }
         Choice::Static(entry) => CredmanEntry::of_static(entry),
-        Choice::Entry(view) => CredmanEntry::of(&view.entry, payments),
+        Choice::Entry(view) => CredmanEntry::of(&view.entry),
     };
     Ok(Emitted::Entry {
         id,
@@ -203,7 +194,6 @@ fn emitted(
 fn shown(entry: &CredmanEntry) -> Result<Shown, NoName> {
     let plain = |text: &Text| text.to_string();
     let optional = |text: &Option<Text>| text.as_ref().map(plain);
-    let fields = |items: &[DisplayItem]| -> Result<Vec<Field>, NoName> { Field::flatten(items) };
     Ok(match entry {
         CredmanEntry::Standard(StandardEntry {
             icon,
@@ -216,7 +206,7 @@ fn shown(entry: &CredmanEntry) -> Result<Shown, NoName> {
             title: plain(title),
             subtitle: optional(subtitle),
             warning: optional(warning),
-            fields: fields(items)?,
+            fields: Field::flatten(items)?,
         })),
         CredmanEntry::Payment(PaymentEntry {
             merchant,
@@ -233,7 +223,7 @@ fn shown(entry: &CredmanEntry) -> Result<Shown, NoName> {
             method_subtitle: optional(method_subtitle),
             method_icon: method_icon.clone(),
             additional_info: optional(additional_info),
-            fields: fields(items)?,
+            fields: Field::flatten(items)?,
         })),
     })
 }

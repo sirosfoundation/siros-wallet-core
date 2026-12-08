@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use crate::common::HaipHost;
 use serde_json::Value;
-use siros_credman::{CredmanEntry, EntryIcon, PaymentMapping, StandardEntry};
+use siros_credman::{CredmanEntry, EntryIcon, StandardEntry};
 use siros_i18n::Context;
 use siros_openid4vp::consent::{DrawnCard, UiLabels};
 use siros_openid4vp::ids::FormatId;
@@ -575,15 +575,10 @@ fn boxes(
         let drawn: DrawnCard = parsed
             .draw(candidate.credential, &everyone, &chosen)
             .expect("no fault");
-        let payments = [PaymentMapping {
-            transaction_type: "urn:paso:sca:global:payment:1",
-            counterparty: &["payee", "name"],
-            amount: &["amount"],
-        }];
         let Some(bound) = candidate.bound.as_ref().map(|binding| &binding.bound) else {
             assert!(view.record.entries().is_empty(), "P-record without entries");
             assert_eq!(
-                CredmanEntry::of(&view.entry, &payments),
+                CredmanEntry::of(&view.entry),
                 CredmanEntry::Standard(StandardEntry {
                     icon: EntryIcon::of(&drawn.card.icon.icon),
                     title: drawn.card.title,
@@ -609,7 +604,7 @@ fn boxes(
             let mut items: Vec<DisplayItem> = bound.transaction.items.clone();
             items.extend(drawn.items.iter().cloned());
             assert_eq!(
-                CredmanEntry::of(&view.entry, &payments),
+                CredmanEntry::of(&view.entry),
                 CredmanEntry::Standard(StandardEntry {
                     icon: EntryIcon::of(&drawn.card.icon.icon),
                     title: drawn.card.title,
@@ -638,10 +633,7 @@ fn boxes(
             .expect("the bound entry renders");
         let t = &rendered.view;
         let transaction = view.entry.transaction().expect("a transaction block");
-        let labels = transaction
-            .ui_labels
-            .as_ref()
-            .expect("transaction ui_labels");
+        let labels = &transaction.ui_labels;
         assert_eq!(
             (
                 labels.get(UiLabels::TRANSACTION_TITLE),
@@ -655,19 +647,20 @@ fn boxes(
             ),
             "P-header"
         );
-        let shown: Vec<DisplayItem> = t.rows.iter().map(|row| row.item.clone()).collect();
-        match CredmanEntry::of(&view.entry, &payments) {
+        let shown = t.items();
+        match CredmanEntry::of(&view.entry) {
             CredmanEntry::Payment(payment) => {
                 // View §2: merchant and amount show once, in the payment entry; every other
                 // transaction item stays an item, then the card's; the hint is the additional
                 // information.
                 let heads = t.payment.expect("P-payment rows");
                 let (merchant, amount) = t.payment_texts().expect("P-payment rows");
-                let rest: Vec<_> = shown
+                let rest: Vec<_> = t
+                    .rows
                     .iter()
                     .enumerate()
                     .filter(|(k, _)| *k != heads.merchant().get() && *k != heads.amount().get())
-                    .map(|(_, item)| item.clone())
+                    .map(|(_, row)| row.item.clone())
                     .collect();
                 assert_eq!(rest.len() + 2, shown.len(), "P-proxy rows");
                 let mut want = rest;

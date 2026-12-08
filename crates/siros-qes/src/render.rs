@@ -5,13 +5,16 @@
 //! Then the number of signatures, and per document, in a section of its own: its full label or
 //! that it has none, its one-time password, its link, and whether its integrity was checked.
 
+use std::borrow::Cow;
+
 use rustc_hash::FxHashMap;
 use siros_i18n::{Context, Message, Text};
-use siros_openid4vp::consent::UiLabels;
+use siros_openid4vp::claims::{ArrayIndex, Concrete};
+use siros_openid4vp::consent::{TransactionBlock, UiLabels};
 use siros_openid4vp::detail;
 use siros_openid4vp::plugins::{Exclude, Fault, NoCandidate};
 use siros_openid4vp::rows::{
-    ClaimText, DisplayItem, DisplayValue, HttpsUrl, NotHttpsUrl, PathStep, WalletText,
+    ClaimText, DisplayItem, DisplayValue, HttpsUrl, NotHttpsUrl, WalletText,
 };
 
 use crate::approval::{
@@ -44,7 +47,7 @@ impl QesTitle {
     }
 }
 
-/// The texts of the approval's rows of the profile's own, which its overlay shows.
+/// The profile's own texts of the approval's items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Message)]
 pub enum QesText {
     /// What an `eu_eidas_qes` approval creates.
@@ -96,15 +99,6 @@ impl QesText {
             (Creation::Seal, Framework::Eidas) => Self::CreatesEidasSeals,
         }
     }
-}
-
-/// The items the approval shows and its UI labels.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Rendered {
-    /// The items shown for the approval.
-    pub(crate) items: Vec<DisplayItem>,
-    /// The UI labels.
-    pub(crate) ui_labels: UiLabels,
 }
 
 /// A linked document's link as the approval shows it, and with a checksum whether its integrity
@@ -162,14 +156,15 @@ fn written(context: &Context, text: &str) -> Result<DisplayValue, Fault> {
     .map(DisplayValue::Text)
 }
 
-/// The approval's items and UI labels, each text resolved by `context`. Excluded when a linked
-/// document the wallet holds fails its checksum (§6.3, abort): the first such document in array
-/// order, decided before any text resolves.
+/// The approval as a transaction of [`crate::TYPE`]: its items and UI labels, each text resolved
+/// by `context`, and no payment header. Excluded when a linked document the wallet holds fails its
+/// checksum (§6.3, abort): the first such document in array order, decided before any text
+/// resolves.
 pub(crate) fn render(
     approval: &ApprovalRequest<'_>,
     held: &FxHashMap<DocumentHref, Fetched>,
     context: &Context,
-) -> Result<Rendered, NoCandidate> {
+) -> Result<TransactionBlock, NoCandidate> {
     let documents = approval
         .numbered_documents()
         .map(|(n, document)| {
@@ -183,12 +178,9 @@ pub(crate) fn render(
     let text = |message: &dyn Message| resolve(context, message);
     let qualifier = approval.qualifier;
     let mut items = vec![
-        DisplayItem::label_only(
-            vec![PathStep::key("creates")],
-            text(&QesText::creates(qualifier))?,
-        ),
+        DisplayItem::label_only(vec![key("creates")], text(&QesText::creates(qualifier))?),
         DisplayItem::leaf(
-            vec![PathStep::key("count")],
+            vec![key("count")],
             text(&QesText::Count)?,
             DisplayValue::Text(text(
                 &ClaimText::number(context.schemas(), approval.count.digits())
@@ -200,19 +192,27 @@ pub(crate) fn render(
         let section = text(&QesText::Section { document: n })?;
         let children = document_items(idx, document, linked, context)?;
         items.push(DisplayItem::group(
-            vec![PathStep::key("documents"), PathStep::index(idx)],
+            vec![key("documents"), Concrete::Index(ArrayIndex::new(idx))],
             section,
             children,
         ));
     }
-    let mut ui_labels = UiLabels::new();
-    ui_labels.insert(UiLabels::TRANSACTION_TITLE, text(&QesTitle::of(qualifier))?);
-    ui_labels.insert(
-        UiLabels::AFFIRMATIVE_ACTION_LABEL,
+    let ui_labels = UiLabels::of(
+        text(&QesTitle::of(qualifier))?,
         text(&QesTitle::Confirm)?,
+        text(&WalletText::Deny)?,
     );
-    ui_labels.insert(UiLabels::DENIAL_ACTION_LABEL, text(&WalletText::Deny)?);
-    Ok(Rendered { items, ui_labels })
+    Ok(TransactionBlock {
+        r#type: crate::TYPE.to_owned(),
+        ui_labels,
+        items,
+        payment: None,
+    })
+}
+
+/// The id step of a member name.
+const fn key(name: &'static str) -> Concrete<'static> {
+    Concrete::Key(Cow::Borrowed(name))
 }
 
 /// Document `n`'s link as the approval shows it. Excluded when the wallet holds the document and
@@ -251,11 +251,11 @@ fn document_items(
     context: &Context,
 ) -> Result<Vec<DisplayItem>, Fault> {
     let text = |message: &dyn Message| resolve(context, message);
-    let at = |field: &str| {
+    let at = |field: &'static str| {
         vec![
-            PathStep::key("documents"),
-            PathStep::index(idx),
-            PathStep::key(field),
+            key("documents"),
+            Concrete::Index(ArrayIndex::new(idx)),
+            key(field),
         ]
     };
     let mut items = vec![match document.label {

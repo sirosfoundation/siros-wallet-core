@@ -164,9 +164,7 @@ fn templates_interpolate_in_one_pass_and_discard_a_locale_entry_whose_claim_is_a
     {
         let strong = rendered.view.rows[1]
             .item
-            .value
-            .as_ref()
-            .and_then(DisplayValue::text)
+            .text()
             .and_then(|text| {
                 text.spans()
                     .iter()
@@ -384,7 +382,8 @@ fn a_payment_header_shows_the_payee_and_the_amount_wherever_the_claims_put_them(
     let heads = view.payment.as_ref().copied().expect("a payment header");
     let path = |position: usize| -> Vec<String> {
         view.rows[position]
-            .path
+            .item
+            .id
             .iter()
             .map(|part| match part {
                 Concrete::Key(key) => key.to_string(),

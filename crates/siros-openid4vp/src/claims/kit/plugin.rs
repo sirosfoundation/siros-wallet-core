@@ -7,7 +7,9 @@ use siros_syntax::AllOf;
 
 #[cfg(feature = "resolve")]
 use super::super::ConcretePath;
-use super::{CardError, ClaimsFormat, ClaimsQuery, ClaimsView, Constraint, RefusedText};
+use super::{
+    CardError, ClaimsFormat, ClaimsQuery, ClaimsView, Constraint, RefusedColour, RefusedText,
+};
 use crate::consent::DrawnCard;
 use crate::detail;
 use crate::ids::CredentialType;
@@ -248,6 +250,7 @@ impl<P: ClaimsPlugin> FormatQuery for PluginQuery<'_, P> {
             .displayable(self.plugin, &view, options, env)
             .map_err(|error| match error {
                 CardError::Text(cause) => Exclude::new(RefusedText { cause }).into(),
+                CardError::Colour(cause) => Exclude::new(RefusedColour { cause }).into(),
                 CardError::Path(path) => Self::values_fault(credential, path).into(),
                 CardError::Foreign(foreign) => caused(
                     detail!("{id}: an option", id = credential.id.to_string()),

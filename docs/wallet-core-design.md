@@ -1393,12 +1393,13 @@ Section 4.5 gives each rule's code and recourse. In short:
   End-User. `FormatQuery::draw` writes the credential's card through the wallet's `Context`.
   `FormatQuery::carries` tells whether a presentation can carry a profile's members (`Carriage`).
   `Options::indexed` is the only way to an `OptionIndex`. The claims kit's
-  `ClaimsQuery::displayable` refuses with `CardError`: a pointer that selects nothing (`Path`), or a
-  text `DisplayText` refuses (`Text`). `ClaimsQuery::card` refuses with `DrawError`: a `CardError`
-  (`Card`), a statement the context words no text for (`Unworded`), or a literal the context's
-  schemas read no value of (`Unread`, a `ValueError`). `FormatQuery::displayable`
-  excludes the credential for a `Text` (`RefusedText`) and faults for the others;
-  `FormatQuery::draw` faults for every refusal.
+  `ClaimsQuery::displayable` refuses with `CardError`: a pointer that selects nothing (`Path`), a
+  text `DisplayText` refuses (`Text`), or a display entry's colour that breaks the rule of card
+  colours (`Colour`). `ClaimsQuery::draw` refuses with `DrawError`: a `CardError` (`Card`), a
+  statement the context words no text for (`Unworded`), or a literal the context's schemas read no
+  value of (`Unread`, a `ValueError`). `FormatQuery::displayable` excludes the credential for a
+  `Text` (`RefusedText`) and a `Colour` (`RefusedColour`), and faults for the others. Both
+  exclusions are the core's policy. `FormatQuery::draw` faults for every refusal.
 - **Unmet.** No description, under the code the core derives from the plug-in that excluded
   each credential (`Match::unmet`). `vp_formats_not_supported` when the request has alternatives
   and every one holds a query no credential answers and whose format excluded a credential under
@@ -2000,26 +2001,86 @@ WE BUILD define no scope value, so their builds register none.
 
 #### Consent entries (`consent.rs`, `match`)
 
-The core composes a consent entry as platform-neutral data: a format's `Card` and a profile's
-`Overlay`, whose `TransactionHeader` holds the counterparty and the amount a transaction asks the
-End-User to confirm (PSD2 RTS Art. 5(1)(a)). Every text in an entry is a `siros_i18n::Text` the
-wallet's `Context` resolved (section 4.14). siros-credman maps an entry to Android Credential
-Manager's Standard and Payment entries for the matcher; the wallet UI lays out the same entry.
+The core composes a consent entry as platform-neutral data. A format plug-in draws a credential's
+`DrawnCard`. A profile binds a `TransactionBlock` for the query's transaction data. Every text in an
+entry is a `siros_i18n::Text` that the wallet's `Context` resolved (section 4.14). siros-credman
+maps an entry to Android Credential Manager's Standard and Payment entries for the matcher. The
+wallet UI lays out the same entry.
 
 ```rust
-pub struct Card { pub icon: Icon, pub title: Text, pub subtitle: Option<Text>, pub rows: Vec<Row> }
-/// A label, its value and its section; a full-width text holds no value.
-pub struct Row { pub label: Text, pub value: Option<Value>, pub section: Option<Text> }
-pub enum Value { Image(Image), Text(Text) }
+/// Only the core's display step makes one; `format()`, `drawn()` and `transaction()` read it.
+pub struct ConsentEntry {
+    format: FormatId<'static>,
+    drawn: DrawnCard,
+    transaction: Option<TransactionBlock>,
+}
+pub struct DrawnCard {
+    pub credential_type: String,
+    pub card: CardVisual,
+    pub items: Vec<DisplayItem>,
+}
+/// What a card shows beside its items (OpenID4VCI 1.0 §12.2.4; SD-JWT VC §8.1).
+pub struct CardVisual {
+    pub title: Text,
+    pub subtitle: Option<Text>,
+    pub description: Option<Text>,
+    pub icon: CardImage,
+    pub background_color: Option<Colour>,
+    pub text_color: Option<Colour>,
+    pub background_image: Option<CardImage>,
+}
+pub struct CardImage { pub icon: Icon, pub alt_text: Option<String> }
+/// The sRGB colour and opacity of a numerical colour value of CSS Color Module Level 3 (§4.2):
+/// `#rgb`, `#rrggbb`, `rgb()`, `rgba()`, `transparent`, `hsl()` or `hsla()`, its components
+/// clipped (`rows`). Only `Colour::parse` and `Colour::of` make one; `NotColour` refuses another
+/// value.
+pub struct Colour { red: u8, green: u8, blue: u8, alpha: u8 }
+pub struct TransactionBlock {
+    pub r#type: String,
+    /// The title, the confirm and denial actions, and any other label the transaction gives.
+    pub ui_labels: UiLabels,
+    /// The payment header's two items stay out.
+    pub items: Vec<DisplayItem>,
+    pub payment: Option<PaymentHeader>,
+}
+/// The items that show the payee and the amount (PSD2 RTS Art. 5(1)(a)).
+pub struct PaymentHeader {
+    pub counterparty: HeaderItem,
+    pub amount: HeaderItem,
+}
+/// A leaf whose value is a text. `HeaderItem::of` takes a `DisplayItem`; `NotHeaderItem` refuses
+/// an item that shows an image or no value, or that holds items.
+pub struct HeaderItem {
+    pub id: ConcretePath<'static>,
+    pub label: Text,
+    pub value: Text,
+    pub value_type: Option<&'static str>,
+    pub raw: Option<RawValue>,
+}
+/// The labels a consent shows, by UI element identifier (PaSO Proof Metadata §3.2). `of` takes the
+/// title, the confirm action and the denial; `insert` adds or replaces a label, and no method
+/// removes one. `iter` gives the labels in identifier order.
+pub struct UiLabels { title: Text, confirm: Text, deny: Text, others: Vec<(String, Text)> }
+/// A leaf with a value, a label alone, or a group of items (`rows`).
+pub struct DisplayItem {
+    /// The concrete path of the element it shows.
+    pub id: ConcretePath<'static>,
+    pub label: Text,
+    pub value: Option<DisplayValue>,
+    pub value_type: Option<&'static str>,
+    pub raw: Option<RawValue>,
+    pub items: Vec<DisplayItem>,
+}
+pub enum DisplayValue { Image(Image), Text(Text) }
+/// The JSON value an item shows (`rows`). A number keeps its literal (RFC 8259 §6).
+pub enum RawValue { Null, Bool(bool), Number(NumberLiteral), String(String) }
 pub enum Image { Embedded(ImageRef), Remote(RemoteImage) }
-pub struct Overlay { pub rows: Vec<Row>, pub header: Option<TransactionHeader>,
-                     pub hint: Option<Text> }
-pub struct TransactionHeader { pub counterparty: Text, pub amount: Text, pub rows: Vec<Row> }
-/// Only the core's display step makes one; `card()` and `overlay()` read it, and `rows()` gives
-/// the overlay's rows, then the card's, a transaction header's left out.
-pub struct ConsentEntry { card: Card, overlay: Option<Overlay> }
 /// An entry the wallet adds to every set, one per slot, first in every set (`matching`).
-pub struct StaticEntry { pub id: StaticEntryId<'static>, pub card: Card }
+pub struct StaticEntry {
+    pub id: StaticEntryId<'static>,
+    pub card: CardVisual,
+    pub items: Vec<DisplayItem>,
+}
 /// An icon of at least one byte, a wallet asset or a card's logo, with its image media type
 /// (`rows`).
 pub struct Icon { pub reference: IconReference, pub media: ImageMedia, pub size: NonZeroU32 }
@@ -2031,26 +2092,55 @@ pub enum IconReference { Asset(Cow<'static, str>), Logo(Cow<'static, str>) }
 pub struct ImageMedia(Cow<'static, str>);
 ```
 
-siros-credman lays a `StaticEntry` out with `CredmanEntry::of_static`. It draws the icons Credential
-Manager decodes: `EntryIcon` holds the card's icon when its media is PNG or JPEG
-(android-credman-sys ABI.md §5), and `Icon::DEFAULT` otherwise, as Credential Manager drops an entry
-without an icon; `StandardEntry::icon` and `PaymentEntry::method_icon` are `EntryIcon`s.
+An item's `raw` holds the JSON value of a boolean, `null`, a number or a date. A string and a byte
+string carry none. A group's id is the path of the object, the array or the section it gathers.
+
+The claims kit draws a card from the display entry of the wallet's locale. `ClaimsFormat::rendering`
+names the object that holds the entry's logo, background image and colours. It defaults to the
+entry itself (OpenID4VCI 1.0 §12.2.4). siros-sdjwt names the entry's `rendering.simple` (SD-JWT VC
+§8.1.1). The rule of card colours: a display entry's `background_color` and `text_color` are
+numerical colour values of CSS Color Module Level 3 (§4.2), the form OpenID4VCI 1.0 §12.2.4 names.
+`Colour::parse` reads `transparent` and a function's name in any ASCII case (CSS 2.1 §4.1.3). It
+trims CSS white space alone: space, tab, line feed, carriage return and form feed (CSS 2.1 §4.1.1).
+A colour that breaks the rule refuses the credential (`RefusedColour`), as a refused text does. The
+exclusion is the core's policy.
+
+The profile decides the payment header, and the header holds its two items:
+- siros-paso fills it for a Payment rulebook's type. It takes the rows at the counterparty and
+  amount claims, when both show a text. Each claim shows in one row at most, since no two claims
+  share a path (Proof Metadata §3.3).
+- siros-ts12 fills it from its scheme's payment, through siros-paso's binding.
+- siros-qes and every other profile give none.
+
+The block's items leave the header's two items out. siros-paso shows the rows of a delimited
+section (Generic §3.2, Mandate §2.2) as one group. The group's label is the section's heading, and
+its id is the `payment_payload` member.
+
+siros-credman lays a consent entry out with `CredmanEntry::of`, and a `StaticEntry` with
+`CredmanEntry::of_static`. A transaction with a payment header becomes a Payment entry: its merchant
+and amount are the texts of the header's items, and its fields are the block's items. Any other
+entry becomes a Standard entry. siros-credman draws the icons Credential Manager decodes: `EntryIcon`
+holds the card's icon when its media is PNG or JPEG (android-credman-sys ABI.md §5), and
+`Icon::DEFAULT` otherwise, as Credential Manager drops an entry without an icon;
+`StandardEntry::icon` and `PaymentEntry::method_icon` are `EntryIcon`s.
 siros-credman also judges A9 over a set of the core's `Display`: a set needs no wallet display, and
 the matcher sends `Full` delegation (K4), when `SetFacts` all hold and Credential Manager showed
-everything. `SetFacts { presentable, transactions, settled, whole }`: every entry's credential
+everything. `Fulfilment::check` judges a background fulfilment by a set's `SetFacts`.
+`SetFacts::of` fails with `NoName` when an item's label holds no visible character, as `emit` does.
+`SetFacts { presentable, transactions, settled, whole }`: every entry's credential
 presentable from the background service (`Presentable`); the request carries no `transaction_data`
-(`TransactionData::of(&Request)`); every slot one choice; every row a whole field. A field is plain
-text (styles dropped), its label and value at most `FIELD_MAX` (80) characters, siros-credman's own
-bound. A field's text is cut at the longest extended-grapheme-cluster boundary that keeps the text,
-a closer for each bidi isolate or embedding the cut leaves open, and the ellipsis within 80
-characters. An image shows clipped. A visible character is one that is neither White_Space nor
-Default_Ignorable_Code_Point. A label, a card text and a Credential Manager field name each need
-one. siros-openid4vp's text module defines it (`DisplayText::visible`). A row's label holds one
-where its text enters: the claims kit takes its next choice for a label without one, siros-paso
-refuses such a label (`LabelViolation::Invisible`), and siros-qes labels its rows with the wallet's
-texts. A field's name starts at its label's first character other than white space. A row whose
-label holds no visible character makes no field (`NoName`). Static entries disclose nothing and
-stay out of the facts.
+(`TransactionData::of(&Request)`); every slot one choice; every field that `emit` draws whole. A
+field is plain text (styles dropped), its label and value at most `FIELD_MAX` (80) characters,
+siros-credman's own bound. A field's text is cut at the longest extended-grapheme-cluster boundary
+that keeps the text, a closer for each bidi isolate or embedding the cut leaves open, and the
+ellipsis within 80 characters. An image shows clipped. A visible character is one that is neither
+White_Space nor Default_Ignorable_Code_Point. A label, a card text and a Credential Manager field
+name each need one. siros-openid4vp's text module defines it (`DisplayText::visible`). An item's
+label holds one where its text enters: the claims kit takes its next choice for a label without one,
+siros-paso refuses such a label (`LabelViolation::Invisible`), and siros-qes labels its items with
+the wallet's texts. A field's name starts at its label's first character other than white space. An
+item whose label holds no visible character makes no field (`NoName`). Static entries disclose
+nothing and stay out of the facts.
 
 #### The core's vocabulary (`json`, `cbor`, `ids`, `plugins`, `wallet`, `claims::kit`)
 
@@ -3097,9 +3187,9 @@ wallet cease and inform the Holder; phase 2's `NoCandidate` names the reason.
 | `security_hint` | Shown exactly; absent, none | Proof Metadata §3.2 |
 | Order | The claims metadata's | View §2 |
 
-A payment renders under PaSO's Payment rulebook with the `payments` setting's claims: `payee.name`
-and `amount` leave the rows for the transaction header, an absent `transaction_title` takes the
-wallet's payment title, and Credential Manager shows a Payment entry (PSD2 dynamic linking). A
+A payment renders under PaSO's Payment rulebook with the `payments` setting's claims. `payee.name`
+and `amount` name the payment header, and an absent `transaction_title` takes the wallet's payment
+title. Credential Manager shows a Payment entry (PSD2 dynamic linking). A
 login renders under View's rulebook.
 
 **Values.** Each field takes the PaSO value type below, which View §3 reads. A JSON number shows
@@ -3641,8 +3731,7 @@ The `# Implementing` sections state these contracts:
   types (`ViewAdditions`), which the core hands the profile. `draw` resolves the card's texts
   through the `Context` it receives.
 - **`Profile`.** `members(placement)` places the profile's members by the kind; the profile
-  names no format. `bind` resolves its overlay's and header's texts through the `Context` it
-  receives.
+  names no format. `bind` resolves its transaction's texts through the `Context` it receives.
 
 **Guides.** siros-openid4vp's doc-only `_guide` module: `_guide::caller` drives a request from
 arrival to delivery, by the DC API and by URI, effects included (section 5's flows);
@@ -4237,16 +4326,16 @@ currency's digits), `trailingZeroDisplay`, the digit sizes, `roundingPriority`, 
 (the currency's increment by default) and `roundingMode`. MF2's own function model is the prior art:
 default functions, and further ones an implementation adds.
 
-**Outputs hold `Text`.** A consent entry (`Card`, `Row`, `Overlay`, `Header`, `TransactionHeader`),
-a `StaticEntry`, and a `ClientBinding`'s and a `Verifier`'s name hold resolved `Text`;
-siros-credman's Credential Manager entries carry the same texts. Every extension point that writes a
-text takes `&Context` and returns `Text`: `FormatQuery::draw`, `Profile::bind`, the claims kit,
-`PrefixClaim::bind`. `Match::run`, `Views::of`, `Prepared::prepare` and `Pending::authenticate` take
-the wallet's `Context`, and `wallet_header` and `Selection::header` resolve a request's `Header`
-through it. A profile's `Bound` holds its resolved rows, header, title, actions and hint, and what
-its record attests. In the shipped crates `Context::resolve` makes a `Text` from the wallet's
-wording, and siros-paso's renderer composes a PaSO label of the issuer's text and resolved values
-with `TextWriter` (I28).
+**Outputs hold `Text`.** A consent entry (`DrawnCard`, `CardVisual`, `DisplayItem`,
+`TransactionBlock`, `UiLabels`), a `StaticEntry`, and a `ClientBinding`'s and a `Verifier`'s name
+hold resolved `Text`; siros-credman's Credential Manager entries carry the same texts. Every
+extension point that writes a text takes `&Context` and returns `Text`: `FormatQuery::draw`,
+`Profile::bind`, the claims kit, `PrefixClaim::bind`. `Match::run`, `Views::of`, `Prepared::prepare`
+and `Pending::authenticate` take the wallet's `Context`, and `wallet_ui_labels` resolves the labels
+of a request without a transaction through it. A profile's `Bound` holds its resolved
+`TransactionBlock`, and what its record attests. In the shipped crates `Context::resolve` makes a
+`Text` from the wallet's wording, and siros-paso's renderer composes a PaSO label of the issuer's
+text and resolved values with `TextWriter` (I28).
 
 **The language.** The wallet picks the locale by the `Context` it passes, and the core uses that
 one context for a presentation. Fallback languages, and whether a presentation must stay in a
@@ -4449,15 +4538,15 @@ phase 2 `ProfileHost::wanted` verifies it before it lists the images to fetch, a
 revalidation refuses it (`PasoFinding::refused`). An entry whose JWT fails is incompatible for the
 credential, with no fallback to the stored metadata (§5.3).
 
-**Verifiability.** A record commits to `shown`: the hexadecimal SHA-256 of its entry's shown texts,
-every `Text` of its card, header and overlay in field order, under an injective encoding (each
-text's presence and its characters' UTF-8 length and bytes, its styles left out), which
-`ShownDigest` documents. A matcher that draws plain text and a wallet that draws styled text
-derive one digest. `Record::shown` gives it. The matcher writes it into the pick. Phase
-2 derives its own records with its own context and refuses a pick whose `shown` differs
-(`Finding::Rendered { record }`). The matcher and the wallet resolve through one code path, so equal
-sources and equal arguments give equal digests (I31). PaSO's `display_locale` and
-`metadata_integrity` keep their meaning beside it.
+**Verifiability.** A record commits to `shown`: the hexadecimal SHA-256 of what its entry shows. It
+covers every `Text` of its card and its transaction, the items' ids and nesting, and the payment
+header's ids, in field order. The encoding is injective: each part's presence, each text's UTF-8
+length and bytes, its styles left out. `ShownDigest` documents it. A matcher that draws plain text
+and a wallet that draws styled text derive one digest. `Record::shown` gives it. The matcher writes
+it into the pick. Phase 2 derives its own records with its own context and refuses a pick whose
+`shown` differs (`Finding::Rendered { record }`). The matcher and the wallet resolve through one
+code path, so equal sources and equal arguments give equal digests (I31). PaSO's `display_locale`
+and `metadata_integrity` keep their meaning beside it.
 
 **The wallet's completeness test.** Feature `check` (siros-i18n's, which turns on siros-explain's)
 makes each derive register a row, its id and its argument keys, through inventory: errors in
@@ -4995,15 +5084,20 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `DirectPostJwt` | `modes` | The core's `direct_post.jwt` mode (§8.3.1) | Holds: a unit struct implementing `Mode`, `ModeHost<H>` and `ErrorModeHost<H>` for every `H`; registered with `jwe_mode` and `error_mode` |
 | `DirectPost` | `modes` | The core's `direct_post`, which carries errors alone (reading 24) | Holds: a unit struct implementing `Mode` and `ErrorModeHost<H>`; registered with `error_mode` alone |
 | `KeyRule` | `modes` | C7: no key, or no `enc`, the JWE modes' key rule accepts | Holds: a refusal enum, one variant per rule, each naming the mode, with the model's text; its code `invalid_request` |
-| `Card` | `consent` | What a format draws for a credential: icon, title, subtitle, rows | Holds: public fields of `Icon`, `Text` and `Row` |
-| `Overlay` | `consent` | What a profile draws over a card: rows, a transaction header, a hint | Holds: public fields of checked types |
-| `TransactionHeader` | `consent` | A transaction's counterparty, amount and rows (PSD2 RTS Art. 5(1)(a)) | Holds: public fields of resolved `Text` and `Row` |
-| `ConsentEntry` | `consent` | A consent entry: the card and the transaction's overlay | Holds: private fields; only the core's display step makes one |
+| `DrawnCard` | `consent` | What a format draws for a credential: its type, its card, its items | Holds: public fields of `CardVisual` and `DisplayItem` |
+| `CardVisual` | `consent` | A card's title, subtitle, description, icon, colours and background image (OpenID4VCI 1.0 §12.2.4) | Holds: public fields of resolved `Text`, `CardImage` and `Colour` |
+| `Colour` | `rows` | The sRGB colour and opacity of a numerical colour value of CSS Color Module Level 3 (§4.2) | Holds: private components; only `parse` and `of` make one, `NotColour` refusing another value |
+| `TransactionBlock` | `consent` | What a profile binds for a transaction: its type, UI labels, items and payment header | Holds: public fields of `UiLabels`, `DisplayItem` and `PaymentHeader`; the items leave the header's two out |
+| `PaymentHeader` | `consent` | A transaction's payee and amount items (PSD2 RTS Art. 5(1)(a)) | Holds: public `HeaderItem`s, which the profile picks once |
+| `HeaderItem` | `consent` | A payment header's item: a leaf whose value is a text | Holds: public fields of `ConcretePath`, resolved `Text` and `RawValue`; `of` takes a `DisplayItem`, `NotHeaderItem` refusing another |
+| `NotHeaderItem` | `consent` | A display item that shows an image or no value, or that holds items | Holds: a refusal struct, one rule |
+| `UiLabels` | `consent` | The labels a consent shows, by identifier (PaSO Proof Metadata §3.2) | Holds: private fields of the title, the confirm action, the denial and a key-sorted `Vec` of the other labels; only `of` makes one; `insert` adds or replaces a label, and no method removes one |
+| `ConsentEntry` | `consent` | A consent entry: the format, the drawn card and the transaction | Holds: private fields; only the core's display step makes one |
 | `Icon` | `consent` | An icon of at least one byte with its image media type; the core's `rows` | Holds: public fields of checked types: `ImageMedia`, `NonZeroU32` |
 | `ImageMedia` | `consent` | The essence of a media type of top-level type `image` (RFC 6838 §4.2.3); the core's `rows` | Holds: private text; only `of` and `parse` make one, and the consts `PNG`, `JPEG`, `SVG` |
 | `ImageMediaApi` | `consent` | Reads the image media type of a media type or a text | Holds: the inherent methods of `ImageMedia` |
 | `NotImageMedia` | `consent` | A text that is no media type, or names no image | Holds: a refusal enum, one variant per rule |
-| `StaticEntry` | `consent` | An entry the wallet adds first to every set; the core's `matching` | Holds: public fields: a `StaticEntryId` and a core-made `Card` |
+| `StaticEntry` | `consent` | An entry the wallet adds first to every set; the core's `matching` | Holds: public fields: a `StaticEntryId`, a `CardVisual` and its items |
 | `ErrorCode` | `explain` | An error code: one or more of RFC 6749 Appendix A.7's `NQSCHAR` | Holds: private `&'static str`; `const fn new -> Option`; the specifications' codes as constants, a plug-in's by `checked!` |
 | `Curve` | `kept` | A JWK `crv` of the IANA registry | Holds: private `&'static str`; `const fn new -> Option`; `P_256` a constant |
 | `KeyAgreement` | `kept` | A JWE key agreement `alg` (RFC 7518 §4.6) | Holds: private `&'static str`; `const fn new -> Option`; `ECDH_ES` a constant |
@@ -5027,17 +5121,17 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `HandoverApi` | `plugins` | siros-mdoc's handover of a session | Holds: a trait; `of -> Result<_, Fault>` reads the session's binding facts |
 | `StandardEntry` | `credman::entry` | siros-credman's Standard entry (`AddEntryToSet`) | Holds: public fields of checked types; its icon an `EntryIcon` |
 | `PaymentEntry` | `credman::entry` | siros-credman's Payment entry (`AddPaymentEntryToSetV2`) | Holds: public fields of checked types; its method icon an `EntryIcon` |
-| `CredmanEntry` | `credman::entry` | A Standard or a Payment entry | Holds: an enum; `Payment` for an entry whose overlay holds a transaction header |
+| `CredmanEntry` | `credman::entry` | A Standard or a Payment entry | Holds: an enum; `Payment` for an entry whose transaction holds a payment header |
 | `CredmanEntryApi` | `credman::entry` | Maps a consent entry, or a static entry, to Credential Manager's entry | Holds: a trait; `of` and `of_static` read core-made entries |
 | `EntryIcon` | `credman::entry` | An icon Credential Manager draws: the card's PNG or JPEG, else `Icon::DEFAULT` | Holds: private field; only `EntryIconApi::of` makes one |
 | `EntryIconApi` | `credman::entry` | Reads a card's icon into an `EntryIcon` | Holds: the inherent methods of `EntryIcon` |
 | `TransactionData` | `credman::delegation` | Whether the request carries `transaction_data` (siros-credman's A9) | Holds: an enum read from the request |
 | `TransactionDataApi` | `credman::delegation` | Reads the request's `transaction_data` presence | Holds: the inherent methods of `TransactionData` |
-| `SetFacts` | `credman::delegation` | What A9 judges a set of the `Display` by | Holds: private fields, one accessor each; `of` reads them from the set, the presentable credentials and `TransactionData`; `whole` from each row's `Field` |
+| `SetFacts` | `credman::delegation` | What A9 judges a set of the `Display` by | Holds: private fields, one accessor each; `of` reads them from the set, the presentable credentials and `TransactionData`; `whole` from each `Field` that `emit` draws; `NoName` fails it |
 | `SetFactsApi` | `credman::delegation` | Reads a set's facts | Holds: the inherent methods of `SetFacts` |
 | `Presentable` | `credman::delegation` | The credentials the app declares presentable without the wallet's UI | Holds: a public slice of `CredentialId`s |
-| `NoName` | `credman::field` | A row's label with no visible character | Holds: a unit struct; only `FieldName::fit` refuses with it |
-| `Field` | `credman::field` | A row as Credential Manager's field: its name, and its value when the row has one | Holds: private fields; only `Field::of` makes one, from a row |
+| `NoName` | `credman::field` | An item's label with no visible character | Holds: a unit struct; only `FieldName::fit` refuses with it |
+| `Field` | `credman::field` | An item as Credential Manager's field: its name, and its value when the item has one | Holds: private fields; `Field::of` makes one from an item, and `Field::flatten` the fields of an item tree in pre-order |
 | `FieldApi` | `credman::field` | Reads a row into a field | Holds: the inherent methods of `Field`; `of -> Result<_, NoName>` |
 | `FieldName` | `credman::field` | A field's name: a `FieldText` with a visible character | Holds: private `FieldText`; `fit -> Result<_, NoName>` |
 | `FieldNameApi` | `credman::field` | Fits a label into a field's name | Holds: the inherent methods of `FieldName` |
@@ -5157,8 +5251,10 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ClaimsFormatAdditions` | `claims::kit` | `id`, `types`, `meta_matches` and `withheld` beside a format's readers | Holds: a sketch of what `ClaimsFormat` holds; `withheld` defaults to false; siros-sdjwt marks an array element `{"...": digest}`, which holds no value |
 | `DisplayText` | `claims::kit` | A credential's text in a role: no character of the Cc, Cf, Zl, Zp, Co or Cn categories, within the role's length; a label and a card text hold a visible character | Holds: private text; `label`, `card`, `value` and `template` refuse with `TextError` |
 | `TextError` | `claims::kit` | Why a text is refused | Holds: a refusal enum, one variant per rule |
-| `CardError` | `claims::kit` | Why a credential's view shows no card: a pointer that selects nothing, or a refused text | Holds: an enum; `Path` holds a `PathError`, `Text` a `TextError` |
+| `CardError` | `claims::kit` | Why a credential's view shows no card: a pointer that selects nothing, a refused text, or a refused colour | Holds: an enum; `Path` holds a `PathError`, `Text` a `TextError`, `Colour` a `NotColour` |
 | `RefusedText` | `claims::kit` | The exclusion of a credential whose text breaks the rule of display text | Holds: a public `TextError` |
+| `RefusedColour` | `claims::kit` | The exclusion of a credential whose colour breaks the rule of card colours, the core's policy | Holds: a public `NotColour` |
+| `NotColour` | `rows` | Why a display entry's colour is no numerical colour value of CSS Color 3 (§4.2) | Holds: a refusal enum, one variant per rule |
 | `SetNeed` | `request` | Whether a selection must satisfy a Credential Set (§6.2 `required`) | Holds: an enum whose two variants are the answer |
 | `CredentialSetApi` | `request` | `CredentialSet`'s accessors | Holds: the inherent methods of `CredentialSet`, whose fields are private |
 | `DisplayTextApi` | `claims::kit` | Takes a text in a role | Holds: the inherent methods of `DisplayText` |
@@ -5174,9 +5270,11 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `KeyId` | `ids` | A `kid` (RFC 7517 §4.5) | Holds: private text; `parse` holds any text |
 | `CredentialType` | `ids` | A credential's type: a `vct` or a docType | Holds: private text; `parse` holds any text |
 | `Shown` | `credman::emit` | An entry as Credential Manager draws it, in its Standard or Payment form | Holds: an enum of boxed forms |
-| `Row` | `rows` | A label, its value and its section; a full-width text holds no value | Holds: public fields of resolved `Text` and `Value` |
-| `Value` | `rows` | A row's value: an image, or a text | Holds: an enum whose every variant is a value |
-| `Image` | `rows` | An image a row shows: embedded, or fetched at phase 2 | Holds: an enum of checked parts |
+| `DisplayItem` | `rows` | A leaf with a value, a label alone, or a group of items; its id the concrete path of the element it shows | Holds: public fields of `ConcretePath`, resolved `Text`, `DisplayValue` and `RawValue` |
+| `DisplayValue` | `rows` | An item's value: an image, or a text | Holds: an enum whose every variant is a value |
+| `RawValue` | `rows` | The JSON value an item shows: `null`, a boolean, a number's literal, a date's string | Holds: an enum; `Number` holds a `NumberLiteral` |
+| `NumberLiteral` | `rows` | An RFC 8259 §6 number as written | Holds: private text; only `of` makes one, from a parsed JSON number |
+| `Image` | `rows` | An image an item shows: embedded, or fetched at phase 2 | Holds: an enum of checked parts |
 | `ImageSource` | `rows` | Where an embedded image came from | Holds: an enum; `Url` holds an `HttpsUrl` |
 | `ImageWidth` | `rows` | An image's width | Holds: a `u32` in its role |
 | `ImageHeight` | `rows` | An image's height | Holds: a `u32` in its role |
@@ -5219,8 +5317,8 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `Fetched` | `qes::documents` | A fetch's result | Holds: an enum: content that fails the digest, or a failure |
 | `FailedDocument` | `qes::documents` | A document whose fetch or digest failed | Holds: private fields; only the phase 2 fetch makes one |
 | `FailedDocuments` | `qes::documents` | The documents that failed: at least one | Holds: private `AllOf` |
-| `QesTitle` | `qes::render` | The overlay's title and confirm action | Holds: an enum; each variant is a message |
-| `QesText` | `qes::render` | The overlay's rows | Holds: an enum; each variant is a message |
+| `QesTitle` | `qes::render` | The transaction's title and confirm action | Holds: an enum; each variant is a message |
+| `QesText` | `qes::render` | The transaction's items | Holds: an enum; each variant is a message |
 | `X5cItem` | `x509::chain` | An item's position in `x5c` | Holds: private `usize`; only `X5c::of` makes one |
 | `HashText` | `x509::names` | A hash's base64url text | Holds: private text; only `LeafHash::text` makes one |
 | `IssuerFacts` | `trust::facts` | A credential's issuer chain resolved against the store at a time | Holds: private; only `at` makes one |
@@ -5666,7 +5764,7 @@ By module:
 | New crate | siros-x509 (x509-cert, der, spki, sha2, base64): `verifier_info` and the `dcql_query` in its evaluation's context; the leaf's key as a public JWK. siros-ts12 (siros-openid4vp, siros-paso, siros-syntax; siros-i18n under `resolve`). siros-syntax (siros-explain; ISO 4217 List One, vendored as `list-one.xml`): `checked!`, `Keyed`, `AllOf`, out of siros-explain, the schemas with `ISO`, and the ISO 4217 table. siros-i18n-derive: `#[derive(Message)]`. siros-i18n-formats (siros-i18n, siros-syntax): `Numbers`, `:number` and `:integer`. siros-credman (siros-openid4vp, siros-i18n, siros-syntax, icu_properties, rustc-hash): Credential Manager's entries and the registration. siros-webuild (siros-openid4vp): `Cs02Claims`, `Cs02ErrorAnswer`. |
 | siros-mdoc, siros-sdjwt | Their tests' sessions; `wallet_formats`; `placement`. siros-mdoc: B.2.6's handover with `HandoverUri`, `Thumbprint` and `SessionTranscript` from the session's binding facts, with the core's `cbor`; `DeviceKey`, `SignatureAlgorithm::made_on`, `DeviceAuthRefused`; the `DeviceMac` double behind `test-util`. siros-sdjwt: the registration view's `types` through `ViewAdditions`, `meta_matches` over them; `Resolved`, `PermanentClaim`, `ValidityClaim`, `JwkCoordinate`, `FixedSd`. |
 | siros-paso, siros-qes | `wanted`; `revalidate` from fetched resources; `authentication`; members by placement. siros-paso: the crate-private `render::Request` with one lifetime, `render::Typed::parse` with `LabelLimits` and `bound`; `PasoType::rendered_by`, `label_limit!`, `WalletVersion`, `adhoc::Read::parse`, `adhoc::Verified::of`, `PasoProfile::with_verified`, `PasoFinding::refused`, `BiometricClass`, the `RandomIds` module with uuid, the `IssuerTrust` module with siros-x509, the `CoseEncrypt` module and the `sealed-signals` feature, the `styled` feature, the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` doubles behind `test-util`. siros-qes: the `sha3` feature. |
-| siros-credman | `emit` over a `Display` and the matcher's `Context`: `Emission`, `Emitted`, `Shown`, `NotEmitted`, `Unshown`; the registration: `Kind`, `Base`, `ContextError`, its lazy reader `Registration` with `ReadError` and `Malformed`, and under feature `register` its writer `register::write` with `RegisterError`; `SetFacts::of`, `Fulfilment::check` and `Field::of` over the resolved texts. |
+| siros-credman | `emit` over a `Display` and the matcher's `Context`: `Emission`, `Emitted`, `Shown`, `NotEmitted`, `Unshown`; the registration: `Kind`, `Base`, `ContextError`, its lazy reader `Registration` with `ReadError` and `Malformed`, and under feature `register` its writer `register::write` with `RegisterError`; `SetFacts::of` and `Field::of` over the resolved texts, and `Fulfilment::check` over a set's `SetFacts`. |
 | siros-zkp-req | What the core's API forces: its `Prover` module and `ProofRequest` (decision 13), `QueryContext`, `AllOf` refusals, an empty `wallet_formats`, `placement` `None`. |
 | siros-testkit | `TestPrefix` (both endpoint bases, configurable answers), `TestMode` (either channel, answers and errors, its body's channel `TestBody`, an unchecked key choice `TestChoice` with `Foreign`, an undeclared metadata name), the probes `read_query`, `read_parsed`, `read_phase_two`, `read_record`, `read_session` and `read_redirect_session` with `ProbeFormat`, `ProfileProbe` and `NamedPrefix`, `probe::dc_api` and `probe::sealed_to_b26` for their routes, `JweHaip` (a real ECDH-ES sealing), `fixtures::authenticate` and `fixtures::trust_config`, `TestResponseType`, `TestResponseParameters`, `TestPostContribution`, `TestAnswerReader`, `TestObjectRule`, `TestHash`, `TestScope`, a test trust service (registration-certificate answers too), the core's module doubles with their counters in `Cell`s, `test_host!`, signed fixtures as real JWS with `client_id`. |
 | siros-integration | The generator signs DC API requests over their parameters; `end_to_end.rs` gains every flow of section 5; the properties generate URI requests, by GET and by POST; the HAIP and WE BUILD builds, over hosts of the crates' `test-util` doubles. |
@@ -5687,7 +5785,7 @@ By module:
 | `AnswerReader` | Reads the Response URI's answer members a specification or a deployment defines. | §8.2: "Additional parameters MAY be defined"; the core reads `redirect_uri` alone. | siros-webuild's `Cs02ErrorAnswer`. |
 | `HashAlgorithm` | Hashes transaction data under any algorithm of the IANA registry B.3.3.1 names. | The registry is open; the core's SHA-2 algorithms are peers. | Any further Hash Name String. |
 | `ScopeQuery` | Reads a scope value as the DCQL query a specification or a deployment defines. | §5.5 leaves the mapping out of scope. | A profile's scope values. |
-| The consent entry: `Card`, `Overlay`, `TransactionHeader` | Composes what the End-User confirms as platform-neutral data. | No platform's vocabulary in the core. | siros-credman's Credential Manager entries; the wallet UI. |
+| The consent entry: `DrawnCard`, `TransactionBlock`, `PaymentHeader` | Composes what the End-User confirms as platform-neutral data. | No platform's vocabulary in the core. | siros-credman's Credential Manager entries; the wallet UI. |
 | `ProfileHost::wanted` | Lists what a profile revalidates with, for the caller to fetch. | A listing over the record, the profile's data and the host's modules; the caller fetches (the core-pure-offline ruling). | siros-paso's images, siros-qes's documents. |
 | `verifier_info` in the prefix's question | Hands attestations about the Verifier to the trust framework that reads their formats. | §5.11 leaves the formats to "ecosystems or profiles"; the core passes them as received. | Any further registration-certificate format. |
 | `Profile::authentication`, `AuthenticationNeed` | Lets each profile state the End-User authentication it needs. | PSD2's three categories; no method named. | siros-paso's SCA risk profiles. |
@@ -6519,9 +6617,9 @@ SIROS crate.
 | `DisplayValue` (D4) | The claims kit's rows, each value a `ClaimText` that carries its text or the `Value` a schema read (section 4.14). An mdoc's `full-date` and `tdate` elements (ISO/IEC 18013-5 §7.2.1) are `ClaimText::Date` and `ClaimText::DateTime`. The registration refuses a value under those tags outside RFC 8943's `full-date` and ISO/IEC 18013-5's `YYYY-MM-DDThh:mm:ssZ`, each on a day of the proleptic Gregorian calendar (siros-mdoc's `stored::dates`), and the view's `dates`, `{"path", "date"}` beside `values`, states each one's path. A card reads them by the context's schemas `date` and `date_time` (`DrawError::Unread`). An SD-JWT's JSON strings carry no type and show as written. |
 | `DisplayValue::Bytes`, shown by its length (D5) | Carried over into the claims kit's rows (`ClaimText::Bytes`), with the mdoc view's `byte_strings`. `RegistrationError::Metadata` holds `{ cause: MergeError }` in both formats. |
 | `DisplayText`, `text::unsafe_ranges`: the characters of Cc, Cf, Zl, Zp, Co and Cn refused; `LABEL_MAX`, `VALUE_MAX`, `TEMPLATE_MAX`, `CARD_TEXT_MAX` | The rule carries over into the core's `text`: `DisplayText` reads each character's category through icu_properties' `CodePointMapData::<GeneralCategory>`. The claims kit reads every metadata text through it, in every language: under the view's `metadata`, `name`, `alt_text` and the format's label as labels and `description` as a value, then the view's `issuer` and a member name standing in for a label. A refused text excludes the credential for the query (`FormatQuery::displayable`, `ExcludedBy::Display`); a label with no visible character (neither White_Space nor Default_Ignorable_Code_Point) takes the kit's fallback label (`TextError::Empty`). A title and a subtitle read through `label`. `DisplayText::card` and `DisplayText::template` hold the limits of a wallet's own card text and issuer template. A claim's value shows as written. siros-paso keeps PaSO's label rule (Proof Metadata §3.3) and refuses a label with no visible character (`LabelViolation::Invisible`). |
-| `Card`, `CardWording`, `CardText`, `LabelText`, `IssuerTemplate`, `ClaimRow`, `ClaimLabels`, `DescribedLabel` | The consent entry's `Card` and `Row` (section 4.2), and the claims kit's card and rows. |
+| `Card`, `CardWording`, `CardText`, `LabelText`, `IssuerTemplate`, `ClaimRow`, `ClaimLabels`, `DescribedLabel` | The consent entry's `CardVisual` and `DisplayItem` (section 4.2), and the claims kit's card and items. |
 | `Field`, `FieldText`, `FieldName`, `Extent`, `FIELD_MAX` (A9's clipped fields) | siros-credman, with A9 (siros-presentation's table). |
-| `Colour` | Superseded: section 4.2's `Card` holds an icon, a title, a subtitle and rows. The colours stay in the view's `metadata` for the app's layout. |
+| `Colour` | The core's `rows::Colour`, its rules carried over: section 4.2's `CardVisual` holds the display entry's `background_color` and `text_color`. |
 | `Logo`, `LogoUri`, `Integrity` | The core's `rows::env::Icon` and `sri`. |
 | `IssuerMetadata`, `TypeMetadata` | The view's `metadata`; siros-sdjwt's `type_metadata::extend`. |
 | `DisplayCache` | Superseded: each registration carries its credential's metadata. |
@@ -6563,7 +6661,7 @@ SIROS crate.
 | `Chosen::prepare`, `Sign`, `Prepared::finish` (A5) | `Haip::sign`. |
 | The SD-JWT `aud` (A6); the SessionTranscript (A7) | The session's audience (KA18); siros-mdoc. |
 | One `vp_token`, `access_denied` on a decline, the record of the instances used (A8) | `AuthorizationResponse`; the recourse's `access_denied`; siros-wallet-state's `PresentationRecord`. |
-| `WalletDisplay::of`, `Fulfilment` (A9), `WalletDisplayNeeded`, and the picker's delegation (K4) | Carried over into siros-credman. `Fulfilment::check` and `SetFacts::of` read a field's length through a text function, and `Fulfilment::check` refuses a background fulfilment of a set that needs the wallet's display with `WalletDisplayNeeded`, whose `code` is `access_denied`. A Credential Manager set takes `Full` delegation when its entries need no wallet display, read from the consent entries and the credentials the app declares presentable in the background. |
+| `WalletDisplay::of`, `Fulfilment` (A9), `WalletDisplayNeeded`, and the picker's delegation (K4) | Carried over into siros-credman. `SetFacts::of` reads a field's length through a text function, and `Fulfilment::check` refuses a background fulfilment of a set that needs the wallet's display with `WalletDisplayNeeded`, whose `code` is `access_denied`. A Credential Manager set takes `Full` delegation when its entries need no wallet display, read from the consent entries and the credentials the app declares presentable in the background. |
 | `Pick`, `PickFault`, `Planned::picked` (K3) | `matching::display`, which reads the ids Credential Manager returns, and `Prepared::prepare`. |
 | `NymAuthRequest` from `PlanInput::verifier_id` (N2) | Deferred with zkp_req. |
 | `MatchRequest`, `Inconsistency`, the index types | The core's `Request`, `RecordError` and `SelectionError`. |

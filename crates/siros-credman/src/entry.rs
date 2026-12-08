@@ -1,27 +1,10 @@
-//! Credential Manager's Standard and Payment entries, laid out from the core's consent entry
-//! using caller-supplied [`PaymentMapping`]s.
+//! Credential Manager's Standard and Payment entries, laid out from the core's consent entry. A
+//! transaction with a payment header becomes a Payment entry.
 
 use siros_i18n::Text;
-use siros_openid4vp::consent::{CardVisual, ConsentEntry, UiLabels};
+use siros_openid4vp::consent::{CardVisual, ConsentEntry, PaymentHeader, UiLabels};
 use siros_openid4vp::matching::StaticEntry;
-use siros_openid4vp::rows::{DisplayItem, DisplayValue, Icon, ImageMedia};
-
-/// Maps a transaction type to Android Credential Manager's `PaymentEntry`
-/// (`AddPaymentEntryToSetV2`) by locating its counterparty and amount items by their
-/// [`DisplayItem::id`] paths inside `TransactionBlock::items`.
-///
-/// The caller (matcher or wallet app) supplies the mappings for the payment schemes its build
-/// registers (for example PaSO's `urn:paso:sca:global:payment:1` or TS12's
-/// `urn:eudi:sca:payment:1`), keeping `siros-credman` independent of profile crates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PaymentMapping {
-    /// Exact `TransactionBlock::r#type` identifier.
-    pub transaction_type: &'static str,
-    /// Object member path to the counterparty item (e.g. `&["payee", "name"]`).
-    pub counterparty: &'static [&'static str],
-    /// Object member path to the amount item (e.g. `&["amount"]`).
-    pub amount: &'static [&'static str],
-}
+use siros_openid4vp::rows::{DisplayItem, Icon, ImageMedia};
 
 /// An icon of a media type Credential Manager draws. Only [`EntryIcon::of`] makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,9 +52,9 @@ pub struct StandardEntry {
 /// A Payment entry (`AddPaymentEntryToSetV2`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaymentEntry {
-    /// The merchant: the matched counterparty item's text.
+    /// The merchant: the text of the payment header's counterparty item.
     pub merchant: Text,
-    /// The amount: the matched amount item's text.
+    /// The amount: the text of the payment header's amount item.
     pub amount: Text,
     /// The payment method's name: the card's title.
     pub method_name: Text,
@@ -81,7 +64,8 @@ pub struct PaymentEntry {
     pub method_icon: EntryIcon,
     /// The free text: the transaction's `security_hint`.
     pub additional_info: Option<Text>,
-    /// The remaining items flattened into fields (counterparty and amount header items excluded).
+    /// The items flattened into fields: the transaction's, which leave out the header's two, then
+    /// the card's.
     pub items: Vec<DisplayItem>,
 }
 
@@ -90,107 +74,60 @@ pub struct PaymentEntry {
 pub enum CredmanEntry {
     /// A Standard entry.
     Standard(StandardEntry),
-    /// A Payment entry: a transaction matching a [`PaymentMapping`].
+    /// A Payment entry: a transaction with a payment header.
     Payment(PaymentEntry),
 }
 
-/// Clones `items` omitting any leaf or node matching either `counterparty` or `amount`.
-fn without_header_items(
-    items: &[DisplayItem],
-    counterparty: &[&str],
-    amount: &[&str],
-) -> Vec<DisplayItem> {
-    items
-        .iter()
-        .filter(|item| !item.matches_keys(counterparty) && !item.matches_keys(amount))
-        .map(|item| DisplayItem {
-            id: item.id.clone(),
-            label: item.label.clone(),
-            value: item.value.clone(),
-            value_type: item.value_type.clone(),
-            raw: item.raw.clone(),
-            items: without_header_items(&item.items, counterparty, amount),
-        })
-        .collect()
-}
-
-/// Locates the counterparty and amount texts for `items` under `mapping`.
-fn payment_texts<'a>(
-    items: &'a [DisplayItem],
-    mapping: &PaymentMapping,
-) -> Option<(&'a Text, &'a Text)> {
-    let merchant = DisplayItem::find_by_keys(items, mapping.counterparty)?
-        .value
-        .as_ref()
-        .and_then(DisplayValue::text)?;
-    let amount = DisplayItem::find_by_keys(items, mapping.amount)?
-        .value
-        .as_ref()
-        .and_then(DisplayValue::text)?;
-    Some((merchant, amount))
-}
-
 impl CredmanEntry {
-    /// The card alone, or with the transaction's items before the card's, its `security_hint`,
-    /// and for a transaction matching `payments` a Payment entry whose merchant and amount items
-    /// leave the field list. The card stays the entry's identity.
+    /// The card alone, or with the transaction's items before the card's and its `security_hint`.
+    /// A transaction with a payment header becomes a Payment entry, whose merchant and amount are
+    /// the texts of the header's items. The card stays the entry's identity.
     #[must_use]
-    pub fn of(entry: &ConsentEntry, payments: &[PaymentMapping]) -> Self {
+    pub fn of(entry: &ConsentEntry) -> Self {
+        let drawn = entry.drawn();
         let CardVisual {
             icon,
             title,
             subtitle,
             ..
-        } = entry.card().clone();
-        let icon = EntryIcon::of(&icon.icon);
-        let card_items = &entry.drawn().items;
+        } = &drawn.card;
+        let (icon, title, subtitle) = (EntryIcon::of(&icon.icon), title.clone(), subtitle.clone());
         let Some(transaction) = entry.transaction() else {
             return Self::Standard(StandardEntry {
                 icon,
                 title,
                 subtitle,
                 warning: None,
-                items: card_items.clone(),
+                items: drawn.items.clone(),
             });
         };
-        let hint = transaction
-            .ui_labels
-            .as_ref()
-            .and_then(|labels| labels.get(UiLabels::SECURITY_HINT))
-            .cloned();
-        let payment = payments
+        let hint = transaction.ui_labels.get(UiLabels::SECURITY_HINT).cloned();
+        let items = transaction
+            .items
             .iter()
-            .find(|mapping| mapping.transaction_type == transaction.r#type)
-            .and_then(|mapping| {
-                payment_texts(&transaction.items, mapping)
-                    .map(|(merchant, amount)| (mapping, merchant.clone(), amount.clone()))
-            });
-        match payment {
-            Some((mapping, merchant, amount)) => {
-                let mut items =
-                    without_header_items(&transaction.items, mapping.counterparty, mapping.amount);
-                items.extend(card_items.iter().cloned());
-                Self::Payment(PaymentEntry {
-                    merchant,
-                    amount,
-                    method_name: title,
-                    method_subtitle: subtitle,
-                    method_icon: icon,
-                    additional_info: hint,
-                    items,
-                })
-            }
-            None => {
-                let mut items = transaction.items.clone();
-                items.extend(card_items.iter().cloned());
-                Self::Standard(StandardEntry {
-                    icon,
-                    title,
-                    subtitle,
-                    warning: hint,
-                    items,
-                })
-            }
+            .chain(&drawn.items)
+            .cloned()
+            .collect();
+        match &transaction.payment {
+            Some(PaymentHeader {
+                counterparty,
+                amount,
+            }) => Self::Payment(PaymentEntry {
+                merchant: counterparty.value.clone(),
+                amount: amount.value.clone(),
+                method_name: title,
+                method_subtitle: subtitle,
+                method_icon: icon,
+                additional_info: hint,
+                items,
+            }),
+            None => Self::Standard(StandardEntry {
+                icon,
+                title,
+                subtitle,
+                warning: hint,
+                items,
+            }),
         }
     }
 
@@ -202,23 +139,14 @@ impl CredmanEntry {
             title,
             subtitle,
             ..
-        } = entry.card.clone();
+        } = &entry.card;
         Self::Standard(StandardEntry {
             icon: EntryIcon::of(&icon.icon),
-            title,
-            subtitle,
+            title: title.clone(),
+            subtitle: subtitle.clone(),
             warning: None,
             items: entry.items.clone(),
         })
-    }
-
-    /// The entry's items, flattened into Credential Manager fields.
-    #[must_use]
-    pub fn items(&self) -> &[DisplayItem] {
-        match self {
-            Self::Standard(entry) => &entry.items,
-            Self::Payment(entry) => &entry.items,
-        }
     }
 
     /// The card's icon on the entry.

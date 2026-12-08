@@ -3,7 +3,6 @@
 //! Manager's ids, holds one transaction at most and shows its header, else the wallet's; foreign
 //! ids are refused. Each selection of the preselecting shape gets its response.
 
-use siros_openid4vp::consent::wallet_ui_labels;
 use siros_openid4vp::matching::{
     Choice as Shown, Consent, EntryView, Match, Offered, Pick, SelectionError, Views, display,
     offer,
@@ -117,9 +116,6 @@ pub fn check(case: &Case<'_>, matched: &Match<'_>, views: &Views<'_>, tally: &mu
                         tally.add("selections with a transaction");
                     }
                     None => {
-                        let own =
-                            wallet_ui_labels(case.context).expect("the wallet words its defaults");
-                        assert!(own.len() >= 3, "P-wallet ui_labels");
                         tally.add("selections with the wallet's header");
                     }
                 }

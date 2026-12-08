@@ -245,8 +245,7 @@ fn the_profile_keeps_the_properties_the_model_states() {
         assert!(
             transaction
                 .ui_labels
-                .as_ref()
-                .and_then(|u| u.get(siros_openid4vp::consent::UiLabels::SECURITY_HINT))
+                .get(siros_openid4vp::consent::UiLabels::SECURITY_HINT)
                 .is_none()
                 && transaction
                     .items
@@ -262,8 +261,7 @@ fn the_profile_keeps_the_properties_the_model_states() {
                     == Some("userName")
                 && transaction
                     .ui_labels
-                    .as_ref()
-                    .and_then(|u| u.get(siros_openid4vp::consent::UiLabels::TRANSACTION_TITLE))
+                    .get(siros_openid4vp::consent::UiLabels::TRANSACTION_TITLE)
                     .map(ToString::to_string)
                     .as_deref()
                     == Some(title),

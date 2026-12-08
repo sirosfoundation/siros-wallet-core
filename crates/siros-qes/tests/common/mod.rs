@@ -6,8 +6,11 @@
 
 pub mod fixtures;
 
+use std::borrow::Cow;
+
 use serde_json::Value as Json;
 use siros_i18n::{Context, Text};
+use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::consent::{CardVisual, ConsentEntry, DrawnCard};
 use siros_openid4vp::detail;
 use siros_openid4vp::effects::{Fetch, MediaType, Resource};
@@ -25,9 +28,7 @@ use siros_openid4vp::plugins::{
 use siros_openid4vp::refusal::{Refusal, Refused};
 use siros_openid4vp::request::{AgreeableKey, Query, Request};
 use siros_openid4vp::resolve::{Outcome, Prepared};
-use siros_openid4vp::rows::{
-    CardImage, Choice, DisplayItem, DisplayValue, Env, HttpsUrl, PathStep,
-};
+use siros_openid4vp::rows::{CardImage, Choice, DisplayItem, DisplayValue, Env, HttpsUrl};
 use siros_openid4vp::session::Session;
 use siros_openid4vp::wallet::{Credential, Document, Facts, Holder, Wallet};
 use siros_qes::QesProfile;
@@ -336,7 +337,7 @@ impl FormatQuery for StandInQuery {
                         .unwrap_or("")
                 };
                 Ok(DisplayItem::leaf(
-                    vec![PathStep::key(cell(0))],
+                    vec![Concrete::Key(Cow::Owned(cell(0).to_owned()))],
                     written(context, cell(0))?,
                     DisplayValue::Text(written(context, cell(1))?),
                 ))
@@ -506,14 +507,11 @@ pub fn english() -> &'static Context<'static> {
 /// A row as (section, label, value kind: an image or a text, value text).
 pub type ShownRow = (Option<String>, String, Option<&'static str>, Option<String>);
 
-/// Flattens display items into `(section, label, kind, text)` rows, recording a group's label
-/// as the section heading for its children.
+/// Flattens display items into `(section, label, kind, text)` rows. A group gives no row of its
+/// own: its label heads its items.
 fn push_shown(items: &[DisplayItem], section: Option<&str>, out: &mut Vec<ShownRow>) {
     for item in items {
-        if item.value.is_none() && !item.items.is_empty() {
-            let heading = item.label.to_string();
-            push_shown(&item.items, Some(&heading), out);
-        } else {
+        if item.value.is_some() || item.items.is_empty() {
             out.push((
                 section.map(str::to_owned),
                 item.label.to_string(),
@@ -521,16 +519,10 @@ fn push_shown(items: &[DisplayItem], section: Option<&str>, out: &mut Vec<ShownR
                     DisplayValue::Image(_) => "image",
                     DisplayValue::Text(_) => "text",
                 }),
-                item.value
-                    .as_ref()
-                    .and_then(DisplayValue::text)
-                    .map(ToString::to_string),
+                item.text().map(ToString::to_string),
             ));
-            if !item.items.is_empty() {
-                let heading = item.label.to_string();
-                push_shown(&item.items, Some(&heading), out);
-            }
         }
+        push_shown(&item.items, Some(&item.label.to_string()), out);
     }
 }
 

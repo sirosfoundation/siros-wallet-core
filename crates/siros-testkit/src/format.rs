@@ -5,7 +5,10 @@
 //! [option, ...]}, "logo"?: uri, "carries"?: bool, "alg": its algorithm}`. The Verifier's
 //! `vp_formats_supported` value for "test": `{"algs"?: [...]}`.
 
+use std::borrow::Cow;
+
 use siros_i18n::{CatalogError, Context, Message, Schemas, Text};
+use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::consent::{CardVisual, DrawnCard};
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
@@ -19,7 +22,7 @@ use siros_openid4vp::plugins::{
 };
 use siros_openid4vp::refusal::{Quoted, Refusal};
 use siros_openid4vp::request::{AgreeableKey, Item, Query};
-use siros_openid4vp::rows::{BooleanText, CardImage, DisplayItem, DisplayValue, Env, PathStep};
+use siros_openid4vp::rows::{BooleanText, CardImage, DisplayItem, DisplayValue, Env};
 use siros_openid4vp::session::Session;
 use siros_openid4vp::wallet::Credential;
 use siros_openid4vp::wallet_metadata::Placement;
@@ -460,17 +463,20 @@ impl FormatQuery for TestQuery<'_> {
         let written = |text: &str| resolve(context, &DoubleText::written(text));
         let mut items = vec![
             DisplayItem::leaf(
-                vec![PathStep::key(self.id.as_str())],
+                vec![Concrete::Key(Cow::Owned(self.id.as_str().to_owned()))],
                 written(self.id.as_str())?,
                 DisplayValue::Text(written(credential.id.as_str())?),
             ),
-            DisplayItem::label_only(vec![PathStep::key("statement")], written("statement")?),
+            DisplayItem::label_only(
+                vec![Concrete::Key(Cow::Borrowed("statement"))],
+                written("statement")?,
+            ),
         ];
         let typed = typed(context.schemas()).map_err(|e| caused(detail!("a test value"), e))?;
         for row in typed {
             items.push(
                 DisplayItem::leaf(
-                    vec![PathStep::key(row.kind)],
+                    vec![Concrete::Key(Cow::Borrowed(row.kind))],
                     written(row.kind)?,
                     DisplayValue::Text(resolve(context, &*row.value)?),
                 )

@@ -207,7 +207,7 @@ impl<'m> Match<'m> {
             if let Some(matcher) = matcher {
                 for credential in wallet.credentials().iter().filter(|c| matcher.eligible(c)) {
                     match matcher.consider(credential)? {
-                        Considered::Candidate(candidate) => found.push(candidate),
+                        Considered::Candidate(candidate) => found.push(*candidate),
                         Considered::Excluded(by, exclude) => excluded.push(Excluded {
                             query: index,
                             credential,
@@ -299,8 +299,8 @@ impl<'m> Match<'m> {
 
 /// What matching a credential against a query gives.
 enum Considered<'m> {
-    /// A candidate.
-    Candidate(Candidate<'m>),
+    /// A candidate, boxed: its transaction block outweighs the other variants.
+    Candidate(Box<Candidate<'m>>),
     /// A plug-in excluded it.
     Excluded(ExcludedBy, Exclude),
     /// It answers no option.
@@ -413,11 +413,11 @@ impl<'m, 'k> QueryMatcher<'m, 'k> {
             .query
             .displayable(credential, &options, self.env)
         {
-            Ok(()) => Ok(Considered::Candidate(Candidate {
+            Ok(()) => Ok(Considered::Candidate(Box::new(Candidate {
                 credential,
                 options,
                 bound,
-            })),
+            }))),
             Err(NoCandidate::Excluded(exclude)) => {
                 Ok(Considered::Excluded(ExcludedBy::Display, exclude))
             }

@@ -7,8 +7,8 @@
 //!
 //! A [`Profile`] owns a family of transaction data types: its request rules, which entries a
 //! credential authorizes for a query, and everything the core needs afterwards as data (the
-//! header, the attested display facts, the overlay over the format's card), then in phase 2 what
-//! it revalidates and the response members each format carries.
+//! transaction it shows beside the format's card, the attested display facts), then in phase 2
+//! what it revalidates and the response members each format carries.
 //!
 //! The core calls them through these traits only, and in phase 2 through their host
 #![cfg_attr(
@@ -623,7 +623,7 @@ pub struct Bound {
     pub entries: BoundEntries,
     /// What the response attests of the display.
     pub attested: Attested,
-    /// The transaction block the profile rendered for the bound entries.
+    /// The transaction the profile rendered for the bound entries.
     pub transaction: TransactionBlock,
 }
 
@@ -683,9 +683,9 @@ pub trait Profile: Clone + Send + Sync + 'static {
     /// when it defines no binding for it. A profile names no format.
     fn members(&self, placement: Placement) -> Option<&[Member]>;
 
-    /// The entries of `binding.entries` the credential authorizes, with the header and overlay
-    /// their texts resolved by `context`, which holds the wallet's wording; the profile reads the
-    /// request's metadata as data.
+    /// The entries of `binding.entries` the credential authorizes, with their transaction. The
+    /// transaction's texts are resolved by `context`, which holds the wallet's wording. The
+    /// profile decides the transaction's payment header. It reads the request's metadata as data.
     ///
     /// # Errors
     ///

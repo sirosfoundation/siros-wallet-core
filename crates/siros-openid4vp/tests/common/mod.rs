@@ -203,12 +203,6 @@ impl ClaimsFormat for ClaimsTest {
     fn is_algorithm(&self, value: &Node<'_>) -> bool {
         value.as_str().is_some()
     }
-    fn logo<'n>(&self, entry: &'n Node<'n>) -> Option<&'n str> {
-        entry
-            .get("logo")
-            .and_then(|logo| logo.get("uri"))
-            .and_then(Node::as_str)
-    }
     fn read_meta<'n, 'm>(
         &self,
         meta: Option<&'n Node<'m>>,

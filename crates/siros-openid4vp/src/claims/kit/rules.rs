@@ -11,7 +11,7 @@ use crate::ids::{FormatName, QueryId};
 use crate::json::JsonError;
 use crate::plugins::{Clause, Exclusion};
 use crate::refusal::{ErrorCode, ReprList, RequestRule};
-use crate::rows::ValueError;
+use crate::rows::{NotColour, ValueError};
 use crate::text::TextError;
 
 /// A member of a format's `vp_formats_supported` value that lists algorithm identifiers
@@ -101,6 +101,12 @@ pub enum CardError {
     #[error("{0}")]
     #[explain(id = "claims_kit.text")]
     Text(#[source] TextError),
+    /// A display entry's `background_color` or `text_color` breaks the rule of card colours: it is
+    /// no numerical colour value of CSS Color Module Level 3, the form OpenID4VCI 1.0 §12.2.4
+    /// names.
+    #[error("{0}")]
+    #[explain(id = "claims_kit.colour")]
+    Colour(#[source] NotColour),
     /// An option or an item is another query's.
     #[error(transparent)]
     Foreign(#[from] Foreign),
@@ -147,6 +153,24 @@ pub struct RefusedText {
 impl Exclusion for RefusedText {
     fn clause(&self) -> Clause {
         Clause::cited("the rule of display text")
+    }
+}
+
+/// A display entry's `background_color` or `text_color` breaks the rule of card colours: the
+/// End-User is not offered the credential. The exclusion is the core's policy, as for a refused
+/// text.
+#[derive(Debug, thiserror::Error, Explain)]
+#[explain(id = "claims_kit.refused_colour")]
+#[error("a colour of the credential: {cause}")]
+pub struct RefusedColour {
+    /// The colour's fault.
+    #[source]
+    pub cause: NotColour,
+}
+
+impl Exclusion for RefusedColour {
+    fn clause(&self) -> Clause {
+        Clause::cited("the rule of card colours")
     }
 }
 

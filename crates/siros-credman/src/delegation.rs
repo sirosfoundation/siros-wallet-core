@@ -10,7 +10,8 @@ use siros_openid4vp::matching::Choice;
 use siros_openid4vp::refusal::ErrorCode;
 use siros_openid4vp::request::Request;
 
-use crate::field::{Extent, Field};
+use crate::entry::{CredmanEntry, PaymentEntry, StandardEntry};
+use crate::field::{Extent, Field, NoName};
 
 /// The credentials the app declares presentable without the wallet's UI: each key signs without
 /// user interaction, and the wallet's background service answers.
@@ -105,34 +106,36 @@ impl WalletDisplayNeeded {
 
 impl SetFacts {
     /// The facts of a set of the display of a request carrying `transactions`, its static entries
-    /// left out: they disclose nothing. Each row's texts read as Credential Manager draws them.
-    #[must_use]
+    /// left out: they disclose nothing. An entry shows whole when every field [`crate::emit`]
+    /// draws for it is whole. A Payment entry's merchant and amount are no fields.
+    ///
+    /// # Errors
+    ///
+    /// [`NoName`]: an item's label holds no visible character, so its entry does not emit.
     pub fn of(
         set: &[Vec<Choice<'_>>],
         presentable: Presentable<'_>,
         transactions: TransactionData,
-    ) -> Self {
+    ) -> Result<Self, NoName> {
         let entries = || {
             set.iter().flatten().filter_map(|choice| match choice {
                 Choice::Entry(view) => Some(*view),
                 Choice::Static(_) | Choice::Nothing => None,
             })
         };
-        let whole = entries().all(|view| {
-            let tx_ok = view.entry.transaction().is_none_or(|tx| {
-                Field::flatten(&tx.items)
-                    .is_ok_and(|fields| fields.iter().all(|field| field.extent() == Extent::Whole))
-            });
-            let card_ok = Field::flatten(&view.entry.drawn().items)
-                .is_ok_and(|fields| fields.iter().all(|field| field.extent() == Extent::Whole));
-            tx_ok && card_ok
-        });
-        Self {
+        let mut whole = true;
+        for view in entries() {
+            let (CredmanEntry::Standard(StandardEntry { items, .. })
+            | CredmanEntry::Payment(PaymentEntry { items, .. })) = CredmanEntry::of(&view.entry);
+            let fields = Field::flatten(&items)?;
+            whole &= fields.iter().all(|field| field.extent() == Extent::Whole);
+        }
+        Ok(Self {
             presentable: entries().all(|view| presentable.0.contains(view.record.credential())),
             transactions,
             settled: set.iter().all(|slot| slot.len() == 1),
             whole,
-        }
+        })
     }
 
     /// Every entry's credential is presentable without the wallet's UI.
@@ -198,23 +201,17 @@ impl Delegation {
 }
 
 impl Fulfilment {
-    /// A9 in the wallet: a background fulfilment of `slots`, a set of the display of a request
-    /// carrying `transactions`, that needs the wallet's display is refused; on the wallet's
-    /// display every set stands. Each row's texts read as Credential Manager drew them.
+    /// A9 in the wallet: a background fulfilment of a set with `facts` is refused when the set
+    /// needs the wallet's display. On the wallet's display every set stands.
     ///
     /// # Errors
     ///
     /// [`WalletDisplayNeeded`]: a background fulfilment of a set that needs the wallet's display.
-    pub fn check(
-        self,
-        slots: &[Vec<Choice<'_>>],
-        presentable: Presentable<'_>,
-        transactions: TransactionData,
-    ) -> Result<(), WalletDisplayNeeded> {
+    pub const fn check(self, facts: SetFacts) -> Result<(), WalletDisplayNeeded> {
         let Self::Background(host) = self else {
             return Ok(());
         };
-        match WalletDisplay::of(SetFacts::of(slots, presentable, transactions), host) {
+        match WalletDisplay::of(facts, host) {
             WalletDisplay::NotNeeded => Ok(()),
             WalletDisplay::Needed => Err(WalletDisplayNeeded),
         }

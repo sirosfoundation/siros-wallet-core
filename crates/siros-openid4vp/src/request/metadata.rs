@@ -85,12 +85,6 @@ impl<'a> ClientMetadata<'a> {
         self.object.get(name)
     }
 
-    /// The parsed `client_metadata` JSON object.
-    #[must_use]
-    pub const fn object(&self) -> &Object<'a> {
-        &self.object
-    }
-
     /// The `jwks` keys the wallet can agree a key with, in the Verifier's order.
     #[must_use]
     pub fn agreeable_keys(&self) -> Vec<AgreeableKey<'_>> {

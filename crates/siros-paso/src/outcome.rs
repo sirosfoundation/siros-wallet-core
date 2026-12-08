@@ -403,7 +403,7 @@ pub enum NotCompatible {
         #[source]
         violation: Directional,
     },
-    /// More rendered items than the wallet's bound (View §2).
+    /// More rendered items than the wallet's bound ([`ItemBound`], View §2).
     #[error("{items} rendered items, over the bound {bound}")]
     #[explain(id = "not_compatible.too_many_items")]
     TooManyItems {

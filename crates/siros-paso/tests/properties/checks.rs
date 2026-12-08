@@ -1,19 +1,21 @@
 //! The properties check_props.py states, each with its oracle computed here from the
 //! specification's rule: View §2-4 on each rendering (`outcome`), Core §7.4.2's binding rule and
-//! the box the overlay composes over a card (`case`), phase 2's findings and the fallback they
+//! the transaction it shows beside a card (`case`), phase 2's findings and the fallback they
 //! cause (`phase2`), Core §6.1 and Risk Signals §4-7 on the response members (`members`,
 //! `signals`).
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
+use siros_i18n::Text;
 use siros_openid4vp::claims::Concrete;
-use siros_openid4vp::consent::UiLabels;
+use siros_openid4vp::consent::{HeaderItem, PaymentHeader, UiLabels};
 use siros_openid4vp::plugins::{
     AttestedName, AttestedText, Binding, Carriage, NoCandidate, Profile,
 };
-use siros_openid4vp::rows::{DisplayItem, DisplayValue};
+use siros_openid4vp::rows::DisplayItem;
 use siros_paso::outcome::Outcome;
+use siros_paso::render::RowPosition;
 use siros_paso::{PasoProfile, Source};
 use siros_testkit::verifier::ISSUER;
 
@@ -173,8 +175,8 @@ fn at<'v>(payload: &'v Value, path: &[Value]) -> &'v Value {
 }
 
 /// One case: each entry rendered for the card, the binding rule (Core §7.4.2: the first entry
-/// that renders binds, a locale failure excludes, no entry excludes), the box the bound entry's
-/// overlay composes, phase 2's findings, and the response members.
+/// that renders binds, a locale failure excludes, no entry excludes), the bound entry's
+/// transaction, phase 2's findings, and the response members.
 pub fn case(case: &Case, tally: &mut Tally) {
     let card = Card::new(case.format, &case.types, case.keys.as_deref(), ISSUER);
     let credential = card.credential();
@@ -243,7 +245,7 @@ pub fn case(case: &Case, tally: &mut Tally) {
     };
     tally.add("bound");
     let view = &rendered.view;
-    let labels = bound.transaction.ui_labels.as_ref().expect("P-ui_labels");
+    let labels = &bound.transaction.ui_labels;
     assert_eq!(
         (
             labels.get(UiLabels::TRANSACTION_TITLE),
@@ -257,23 +259,52 @@ pub fn case(case: &Case, tally: &mut Tally) {
         ),
         "P-header"
     );
-    let items: Vec<DisplayItem> = view.rows.iter().map(|row| row.item.clone()).collect();
-    assert_eq!(bound.transaction.items, items, "P-proxy rows");
+    // Generic §3.2, Mandate §2.2: a row of a section shows under a group headed by the section.
+    // A payment header holds its two rows' items, and the other items leave them out.
+    let grouped: Vec<(Option<&Text>, &DisplayItem)> = bound
+        .transaction
+        .items
+        .iter()
+        .flat_map(|item| match item.items.as_slice() {
+            [] => vec![(None, item)],
+            rows => rows.iter().map(|row| (Some(&item.label), row)).collect(),
+        })
+        .collect();
+    let headed = |k: usize| {
+        view.payment
+            .is_some_and(|heads| k == heads.merchant().get() || k == heads.amount().get())
+    };
+    let rows: Vec<(Option<&Text>, &DisplayItem)> = view
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| !headed(*k))
+        .map(|(_, row)| (row.section.as_ref(), &row.item))
+        .collect();
+    assert_eq!(grouped, rows, "P-proxy rows");
     if let Some(heads) = view.payment {
-        let texts = view.payment_texts().expect("P-payment rows");
-        let merchant = DisplayItem::find_by_keys(&bound.transaction.items, &["payee", "name"])
-            .and_then(|item| item.value.as_ref())
-            .and_then(DisplayValue::text)
-            .expect("P-payment merchant");
-        let amount = DisplayItem::find_by_keys(&bound.transaction.items, &["amount"])
-            .and_then(|item| item.value.as_ref())
-            .and_then(DisplayValue::text)
-            .expect("P-payment amount");
-        assert_eq!((merchant, amount), texts, "P-payment header");
-        assert!(heads.merchant().get() < items.len() && heads.amount().get() < items.len());
+        let item = |position: RowPosition| {
+            let item = &view.rows[position.get()].item;
+            HeaderItem {
+                id: item.id.clone(),
+                label: item.label.clone(),
+                value: item.text().expect("P-payment rows show a text").clone(),
+                value_type: item.value_type,
+                raw: item.raw.clone(),
+            }
+        };
+        assert_eq!(
+            bound.transaction.payment,
+            Some(PaymentHeader {
+                counterparty: item(heads.merchant()),
+                amount: item(heads.amount()),
+            }),
+            "P-payment header"
+        );
         tally.add("payment boxes");
     } else {
         assert!(view.payment_texts().is_none(), "P-standard box");
+        assert_eq!(bound.transaction.payment, None, "P-standard box");
         tally.add("standard boxes");
     }
     assert_eq!(

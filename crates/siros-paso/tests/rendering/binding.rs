@@ -1,17 +1,18 @@
 //! First match (Core §7.4.2) through the profile's binding, with PaSO Core A.5 and A.7.
 
+use siros_openid4vp::claims::Concrete;
+use siros_openid4vp::consent::{CardVisual, DrawnCard, TransactionBlock};
+use siros_openid4vp::ids::FormatId;
 use siros_openid4vp::json::Node;
-use siros_openid4vp::plugins::{Binding, Carriage, NoCandidate, Profile};
+use siros_openid4vp::matching::ShownDigest;
+use siros_openid4vp::plugins::{Binding, Bound, Carriage, NoCandidate, Profile};
+use siros_openid4vp::rows::{CardImage, Icon};
 use siros_paso::PasoProfile;
 
-use crate::common::{CUSTOM, Card, ExcludedBy, PAY, annex, en, member, parameters};
+use crate::common::{CUSTOM, Card, ExcludedBy, PAY, annex, en, member, parameters, plain};
 
-/// A binding of the request's entries naming the query `q` for the card.
-pub(super) fn bind(
-    entries: &[&str],
-    card: &Card,
-    carriage: Carriage,
-) -> Result<Vec<usize>, ExcludedBy> {
+/// The profile's binding of the request's entries naming the query `q` for the card.
+fn bound(entries: &[&str], card: &Card, carriage: Carriage) -> Result<Bound, ExcludedBy> {
     let parameters = parameters(&crate::common::one_query("dc+sd-jwt"), entries, "");
     siros_testkit::signed_request!(let request = &parameters);
     let query = &request.queries()[0];
@@ -28,10 +29,87 @@ pub(super) fn bind(
         carriage,
     };
     match PasoProfile::default().bind(binding, &en(), crate::common::context(&en())) {
-        Ok(bound) => Ok(bound.entries.entries().iter().map(|e| e.get()).collect()),
+        Ok(bound) => Ok(bound),
         Err(NoCandidate::Excluded(exclude)) => Err(ExcludedBy::of(&exclude)),
         Err(NoCandidate::Fault(fault)) => panic!("{fault}"),
     }
+}
+
+/// The entries the profile binds of the request's entries naming the query `q` for the card.
+pub(super) fn bind(
+    entries: &[&str],
+    card: &Card,
+    carriage: Carriage,
+) -> Result<Vec<usize>, ExcludedBy> {
+    bound(entries, card, carriage)
+        .map(|bound| bound.entries.entries().iter().map(|e| e.get()).collect())
+}
+
+/// Generic §3.2: the embedded payment shows as one group, headed by the section and identified by
+/// the `payment_payload` member. The record's digest commits to the group: the same items without
+/// it are another screen.
+#[test]
+fn a_generic_transaction_groups_its_embedded_payment_under_its_section() {
+    let kind = "urn:paso:sca:global:generic:x:1";
+    let meta = r#"{"claims": [{"path": ["transaction_id"]}, {"path": ["a"], "display": [{"locale": "en", "name": "A"}]}, {"path": ["payment_payload", "transaction_id"]}, {"path": ["payment_payload", "amount"], "value_type": "iso_currency_amount", "display": [{"locale": "en", "name": "Amount"}]}, {"path": ["payment_payload", "payee", "id"]}, {"path": ["payment_payload", "payee", "name"], "display": [{"locale": "en", "name": "Payee"}]}]}"#;
+    let entry = format!(
+        r#"{{"type": "{kind}", "credential_ids": ["q"], "payload": {{"transaction_id": "t", "payment_payload": {{"transaction_id": "f", "payee": {{"id": "D", "name": "S"}}, "amount": "1.00 EUR"}}, "a": "x"}}}}"#
+    );
+    let card = Card::sd_jwt(&format!(r#"{{"{kind}": {meta}}}"#));
+    let transaction = bound(&[&entry], &card, Carriage::Carried)
+        .expect("binds")
+        .transaction;
+    let shown: Vec<(String, Vec<String>)> = transaction
+        .items
+        .iter()
+        .map(|item| {
+            let items = item.items.iter().map(|item| plain(&item.label)).collect();
+            (plain(&item.label), items)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                "Payment Details".to_owned(),
+                vec!["Payee".to_owned(), "Amount".to_owned()]
+            ),
+            ("A".to_owned(), Vec::new()),
+        ]
+    );
+    assert_eq!(
+        transaction.items[0].id,
+        [Concrete::Key("payment_payload".into())]
+    );
+    let flat = TransactionBlock {
+        items: transaction
+            .items
+            .iter()
+            .flat_map(|item| match item.items.as_slice() {
+                [] => vec![item.clone()],
+                items => items.to_vec(),
+            })
+            .collect(),
+        ..transaction.clone()
+    };
+    let drawn = DrawnCard {
+        credential_type: "t".to_owned(),
+        card: CardVisual {
+            title: transaction.items[1].label.clone(),
+            subtitle: None,
+            description: None,
+            icon: CardImage::new(Icon::DEFAULT),
+            background_color: None,
+            text_color: None,
+            background_image: None,
+        },
+        items: Vec::new(),
+    };
+    let format = FormatId::parse("dc+sd-jwt").expect("a format");
+    assert_ne!(
+        ShownDigest::of(&format, &drawn, Some(&transaction)),
+        ShownDigest::of(&format, &drawn, Some(&flat))
+    );
 }
 
 #[test]

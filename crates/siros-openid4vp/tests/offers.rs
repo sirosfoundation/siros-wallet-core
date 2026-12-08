@@ -388,10 +388,13 @@ impl siros_i18n::Message for Own {
 
 #[test]
 fn a_shown_digest_tells_apart_texts_that_share_their_characters_and_leaves_out_styles() {
-    use siros_openid4vp::consent::{CardVisual, DrawnCard, TransactionBlock, UiLabels};
+    use siros_openid4vp::claims::Concrete;
+    use siros_openid4vp::consent::{
+        CardVisual, DrawnCard, HeaderItem, PaymentHeader, TransactionBlock, UiLabels,
+    };
     use siros_openid4vp::ids::FormatId;
     use siros_openid4vp::matching::ShownDigest;
-    use siros_openid4vp::rows::{CardImage, DisplayItem, DisplayValue, Icon, PathStep};
+    use siros_openid4vp::rows::{CardImage, DisplayItem, DisplayValue, Icon};
     let context = siros_i18n::Context::builder()
         .bidi(siros_i18n::Bidi::None)
         .build()
@@ -416,20 +419,33 @@ fn a_shown_digest_tells_apart_texts_that_share_their_characters_and_leaves_out_s
         },
         items,
     };
-    let mut tx_labels = UiLabels::new();
-    tx_labels.insert(UiLabels::TRANSACTION_TITLE, text("t.a"));
-    tx_labels.insert(UiLabels::AFFIRMATIVE_ACTION_LABEL, text("t.b"));
-    tx_labels.insert(UiLabels::DENIAL_ACTION_LABEL, text("t.c"));
+    let tx_labels = UiLabels::of(text("t.a"), text("t.b"), text("t.c"));
+    let key = |k: &str| vec![Concrete::Key(k.to_owned().into())];
+    let leaf = |k: &str, l: &'static str, v: &'static str| {
+        DisplayItem::leaf(key(k), text(l), DisplayValue::Text(text(v)))
+    };
+    let label_only = |k: &str, l: &'static str| DisplayItem::label_only(key(k), text(l));
     let transaction = TransactionBlock {
         r#type: "tx".to_owned(),
-        ui_labels: Some(tx_labels),
+        ui_labels: tx_labels,
         items: Vec::new(),
+        payment: None,
     };
-    let leaf = |k: &str, l: &'static str, v: &'static str| {
-        DisplayItem::leaf(vec![PathStep::key(k)], text(l), DisplayValue::Text(text(v)))
+    // A payment header shows its items apart from the others: the payee and the amount shown in
+    // the header are another screen than the two shown as items. Another amount in the header is
+    // another screen too (PSD2 RTS Art. 5(1)(a)).
+    let header_item = |k: &str, l, v| HeaderItem::of(leaf(k, l, v)).expect("a leaf showing a text");
+    let unheaded = TransactionBlock {
+        items: vec![leaf("m", "t.a", "t.b"), leaf("p", "t.c", "t.a")],
+        ..transaction.clone()
     };
-    let label_only =
-        |k: &str, l: &'static str| DisplayItem::label_only(vec![PathStep::key(k)], text(l));
+    let headed = |amount| TransactionBlock {
+        payment: Some(PaymentHeader {
+            counterparty: header_item("m", "t.a", "t.b"),
+            amount: header_item("p", "t.c", amount),
+        }),
+        ..transaction.clone()
+    };
     // Each case's letters, read in order, are another case's: a hash of the letters alone
     // merges them.
     let shown = [
@@ -461,7 +477,7 @@ fn a_shown_digest_tells_apart_texts_that_share_their_characters_and_leaves_out_s
                 "t.a",
                 None,
                 vec![DisplayItem::group(
-                    vec![PathStep::key("s")],
+                    key("s"),
                     text("t.c"),
                     vec![label_only("x", "t.b")],
                 )],
@@ -469,6 +485,9 @@ fn a_shown_digest_tells_apart_texts_that_share_their_characters_and_leaves_out_s
             None,
         ),
         ShownDigest::of(&format, &drawn("t.a", None, vec![]), Some(&transaction)),
+        ShownDigest::of(&format, &drawn("t.a", None, vec![]), Some(&unheaded)),
+        ShownDigest::of(&format, &drawn("t.a", None, vec![]), Some(&headed("t.a"))),
+        ShownDigest::of(&format, &drawn("t.a", None, vec![]), Some(&headed("t.b"))),
         ShownDigest::of(
             &format,
             &drawn(
@@ -535,8 +554,10 @@ fn a_transaction_binds_its_entry_through_the_record_into_the_response() {
     assert_eq!(
         selection
             .transaction()
-            .and_then(|tx| tx.ui_labels.as_ref())
-            .and_then(|labels| labels.get(siros_openid4vp::consent::UiLabels::TRANSACTION_TITLE))
+            .and_then(|tx| {
+                tx.ui_labels
+                    .get(siros_openid4vp::consent::UiLabels::TRANSACTION_TITLE)
+            })
             .expect("the test app words the title")
             .to_string(),
         "entries 0"

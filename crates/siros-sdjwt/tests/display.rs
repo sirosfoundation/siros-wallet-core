@@ -8,7 +8,7 @@ use siros_openid4vp::consent::DrawnCard;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Shown;
 use siros_openid4vp::request::Item;
-use siros_openid4vp::rows::DisplayItem;
+use siros_openid4vp::rows::{Colour, DisplayItem};
 use siros_sdjwt::{Registered, Resolved, SdJwtVc};
 use siros_testkit::fixtures::{Held, env, icon, parameters, request_of, unsigned};
 use siros_testkit::probe::read_parsed;
@@ -27,13 +27,7 @@ fn english() -> &'static Context<'static> {
 /// Pre-order flattens a [`DisplayItem`] tree into `(label, optional_text_value)` pairs.
 fn flatten_pairs(items: &[DisplayItem], out: &mut Vec<(String, Option<String>)>) {
     for item in items {
-        out.push((
-            item.label.to_string(),
-            item.value
-                .as_ref()
-                .and_then(|v| v.text())
-                .map(ToString::to_string),
-        ));
+        out.push((item.label.to_string(), item.text().map(ToString::to_string)));
         flatten_pairs(&item.items, out);
     }
 }
@@ -369,7 +363,6 @@ fn rendering_simple_extracts_card_visual_styling_and_background_image() {
         },
     )
     .expect("query");
-    assert_eq!(card.credential_type, "https://betelgeuse.example.com/id/v1");
     assert_eq!(card.card.title.to_string(), "Galaxy ID");
     assert_eq!(
         card.card.description.as_ref().map(ToString::to_string),
@@ -377,8 +370,15 @@ fn rendering_simple_extracts_card_visual_styling_and_background_image() {
     );
     assert_eq!(card.card.icon.icon.reference.as_str(), LOGO);
     assert_eq!(card.card.icon.alt_text.as_deref(), Some("Galaxy emblem"));
-    assert_eq!(card.card.background_color.as_deref(), Some("#0F172A"));
-    assert_eq!(card.card.text_color.as_deref(), Some("#F8FAFC"));
+    let rgba = |c: Colour| (c.red(), c.green(), c.blue(), c.alpha());
+    assert_eq!(
+        card.card.background_color.map(rgba),
+        Some((0x0f, 0x17, 0x2a, 0xff))
+    );
+    assert_eq!(
+        card.card.text_color.map(rgba),
+        Some((0xf8, 0xfa, 0xfc, 0xff))
+    );
     let bg = card
         .card
         .background_image

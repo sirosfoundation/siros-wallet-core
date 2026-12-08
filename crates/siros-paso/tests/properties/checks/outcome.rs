@@ -87,7 +87,7 @@ pub(super) fn outcome(
         meta["claims"].as_array().expect("claims").clone()
     };
     for row in &view.rows {
-        let path = concrete(&row.path);
+        let path = concrete(&row.item.id);
         let value_type = if mandate {
             let claim = spec
                 .iter()
@@ -157,9 +157,9 @@ pub(super) fn outcome(
         .iter()
         .map(|row| {
             if mandate {
-                json!(concrete(&row.path))
+                json!(concrete(&row.item.id))
             } else {
-                json!([row.claim.get(), concrete(&row.path)])
+                json!([row.claim.get(), concrete(&row.item.id)])
             }
         })
         .collect();

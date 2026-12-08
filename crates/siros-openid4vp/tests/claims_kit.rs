@@ -13,14 +13,13 @@ use siros_openid4vp::claims::kit::{
     CardError, ClaimsQuery, ClaimsView, Constraint, DrawError, IssuedMetadata, IssuedShape,
     MergeError, VpFormatsMember, format_entry, merge_metadata, vp_formats_refusal,
 };
-use siros_openid4vp::claims::{ArrayIndex, ClaimPath, Claims, ClaimsError, Step};
+use siros_openid4vp::claims::{ArrayIndex, ClaimPath, Claims, ClaimsError, Concrete, Step};
 use siros_openid4vp::ids::{LocaleTag, QueryId};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::{Member, OptionIndex, Shown};
 use siros_openid4vp::request::Item;
 use siros_openid4vp::rows::{
-    BooleanText, Choice, DisplayValue, Env, Icon, IconReference, ImageMedia, PathStep, RawValue,
-    WalletText,
+    BooleanText, Choice, Env, Icon, IconReference, ImageMedia, NotColour, RawValue, WalletText,
 };
 use siros_openid4vp::text::TextError;
 use siros_syntax::{ISO, Schemas};
@@ -103,12 +102,11 @@ fn the_card_and_its_rows_follow_the_openid4vci_mdoc_example() {
         let drawn = query
             .draw(&MDOC, &view, shown, &env, english())
             .expect("card");
-        assert_eq!(drawn.credential_type, "org.iso.18013.5.1.mDL");
         let rows: Vec<(String, Option<String>)> = drawn
             .items
             .iter()
             .map(|item| {
-                let value = item.value.as_ref().and_then(DisplayValue::text);
+                let value = item.text();
                 (item.label.to_string(), value.map(ToString::to_string))
             })
             .collect();
@@ -500,15 +498,7 @@ fn claim_metadata_labels_the_elements_its_path_selects() {
     let rows: Vec<(String, Option<String>)> = drawn
         .items
         .iter()
-        .map(|item| {
-            (
-                item.label.to_string(),
-                item.value
-                    .as_ref()
-                    .and_then(DisplayValue::text)
-                    .map(ToString::to_string),
-            )
-        })
+        .map(|item| (item.label.to_string(), item.text().map(ToString::to_string)))
         .collect();
     assert_eq!(
         rows,
@@ -644,13 +634,7 @@ fn a_json_number_shows_as_the_value_it_writes() {
         let [item] = drawn.items.as_slice() else {
             panic!("one item for {written}: {:?}", drawn.items)
         };
-        assert_eq!(item.value_type.as_deref(), Some("number"), "{written}");
-        assert!(item.raw.is_some(), "{written}");
-        let shown = item
-            .value
-            .as_ref()
-            .and_then(DisplayValue::text)
-            .map(ToString::to_string);
+        let shown = item.text().map(ToString::to_string);
         assert_eq!(shown.as_deref(), Some(expected.as_str()), "{written}");
     }
 }
@@ -801,6 +785,122 @@ fn what_could_be_shown_reads_through_the_rule_of_display_text() {
     }
 }
 
+/// OpenID4VCI 1.0 §12.2.4: a display entry's `background_color` and `text_color` are numerical
+/// colour values of CSS Color Module Level 3. The accepted values are examples of CSS Color 3
+/// §4.2.1 to §4.2.5, clipped ones included, each with the colour that section names. Two more rows
+/// accept CSS white space (CSS 2.1 §4.1.1) and an upper-case keyword (CSS 2.1 §4.1.3). The opacity
+/// of one half reads as 128 of 255. Any other value refuses the credential, as a text that breaks
+/// the rule of display text does. A row of each `NotColour` rule names its variant.
+#[test]
+fn a_card_shows_a_css_colour_and_refuses_any_other_value() {
+    let format = ClaimsTest {
+        member: "vct_values",
+        label: "label",
+    };
+    let text = query_text(r#"[{"path": ["a"]}]"#, "vct_values", r#"["t"]"#);
+    let received = unsigned(&text).expect("received");
+    let request = request_of(&received).expect("request");
+    let query = ClaimsQuery::parse(&format, &request.queries()[0], None).expect("query");
+    let env = env_in("en");
+    let items = [Item::new(0).expect("item")];
+    let shown = Shown {
+        everyone: &items,
+        chosen: &[],
+    };
+    let options: Vec<OptionIndex> = query
+        .claims()
+        .options()
+        .indexed()
+        .map(|(option, _)| option)
+        .collect();
+    // The sRGB components and the opacity, or `Err(None)` for any `NotColour`.
+    type Want = Result<[u8; 4], Option<NotColour>>;
+    let red = Ok([255, 0, 0, 255]);
+    let rows: &[(&str, Want)] = &[
+        (r##""#f00""##, red),
+        (r##""#ff0000""##, red),
+        (r#""rgb(255,0,0)""#, red),
+        (r#""rgb(100%, 0%, 0%)""#, red),
+        (r#""rgb(300,0,0)""#, red),
+        (r#""rgb(255,-10,0)""#, red),
+        (r#""rgb(110%, 0%, 0%)""#, red),
+        (r#""rgba(0,0,255,0.5)""#, Ok([0, 0, 255, 128])),
+        (r#""transparent""#, Ok([0, 0, 0, 0])),
+        (r#""hsl(0, 100%, 50%)""#, red),
+        (r#""hsl(120, 100%, 50%)""#, Ok([0, 255, 0, 255])),
+        (r#""hsl(120, 100%, 25%)""#, Ok([0, 128, 0, 255])),
+        (r#""hsl(120, 100%, 75%)""#, Ok([128, 255, 128, 255])),
+        (r#""hsl(120, 75%, 75%)""#, Ok([143, 239, 143, 255])),
+        (r#""hsla(240, 100%, 50%, 0.5)""#, Ok([0, 0, 255, 128])),
+        (r##"" \t#12107C\f ""##, Ok([0x12, 0x10, 0x7c, 255])),
+        (r#""TRANSPARENT""#, Ok([0, 0, 0, 0])),
+        // A value of another form: a keyword (§4.1), CSS Color 4's `#rrggbbaa` and `rgb()` with
+        // an opacity, arguments of the wrong type, a value that is no string.
+        (r#""red""#, Err(Some(NotColour::Notation))),
+        (r##""#12107c80""##, Err(Some(NotColour::Hexadecimal))),
+        (
+            r#""rgb(255,0,0,0.5)""#,
+            Err(Some(NotColour::Function { arguments: 4 })),
+        ),
+        (
+            r#""rgb(255, 0%, 0)""#,
+            Err(Some(NotColour::Argument { position: 1 })),
+        ),
+        (
+            r#""rgb(1.5, 0, 0)""#,
+            Err(Some(NotColour::Argument { position: 0 })),
+        ),
+        (
+            r#""hsl(0, 100, 50%)""#,
+            Err(Some(NotColour::Argument { position: 1 })),
+        ),
+        ("255", Err(Some(NotColour::NotString))),
+        // White space outside CSS's (CSS 2.1 §4.1.1), the empty text, and texts that hold more
+        // than one value.
+        ("\"\u{a0}#f00\"", Err(None)),
+        (r#""""#, Err(None)),
+        (r#""red; background-image:url(x)""#, Err(None)),
+        (r#""rgb(255,0,0) url(x)""#, Err(None)),
+    ];
+    for &(written, colour) in rows {
+        for member in ["background_color", "text_color"] {
+            let view = format!(
+                r#"{{"type": "t", "metadata": {{"display": [{{"name": "Card", "{member}": {written}}}]}}, "values": {{"a": 1}}}}"#
+            );
+            let credential = viewed(&view);
+            let view = ClaimsView::read(&credential).expect("view");
+            let read = query.displayable(&format, &view, &options, &env);
+            let drawn = query.draw(&format, &view, shown, &env, english());
+            match colour {
+                Ok(rgba) => {
+                    assert!(read.is_ok(), "{member} {written}: {read:?}");
+                    let card = drawn.expect("drawn").card;
+                    let shown = match member {
+                        "background_color" => card.background_color,
+                        _ => card.text_color,
+                    };
+                    assert_eq!(
+                        shown.map(|c| [c.red(), c.green(), c.blue(), c.alpha()]),
+                        Some(rgba),
+                        "{member} {written}"
+                    );
+                }
+                Err(refused) => {
+                    let named = |cause: NotColour| refused.is_none_or(|rule| cause == rule);
+                    assert!(
+                        matches!(read, Err(CardError::Colour(cause)) if named(cause)),
+                        "{member} {written}: {read:?}"
+                    );
+                    assert!(
+                        matches!(drawn, Err(DrawError::Card(CardError::Colour(cause))) if named(cause)),
+                        "{member} {written}: {drawn:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn drawn_items_carry_canonical_paths_typed_raw_values_and_nested_groups() {
     let format = ClaimsTest {
@@ -860,52 +960,45 @@ fn drawn_items_carry_canonical_paths_typed_raw_values_and_nested_groups() {
     assert_eq!(drawn.credential_type, "https://example.org/pid/1");
     assert_eq!(drawn.items.len(), 6);
 
-    // Boolean leaf with value_type and RawValue::Bool.
-    assert_eq!(drawn.items[0].id, [PathStep::key("age_over_18")]);
-    assert_eq!(drawn.items[0].value_type.as_deref(), Some("boolean"));
+    let key = |name: &'static str| Concrete::Key(name.into());
+    let at = |position: usize| Concrete::Index(ArrayIndex::new(position));
+
+    // A boolean carries its JSON value.
+    assert_eq!(drawn.items[0].id, [key("age_over_18")]);
     assert_eq!(drawn.items[0].raw, Some(RawValue::Bool(true)));
 
-    // Typed date leaf with value_type and RawValue::String.
-    assert_eq!(drawn.items[1].id, [PathStep::key("birth_date")]);
-    assert_eq!(drawn.items[1].value_type.as_deref(), Some("iso_date"));
+    // A date carries its string.
+    assert_eq!(drawn.items[1].id, [key("birth_date")]);
     assert_eq!(
         drawn.items[1].raw,
         Some(RawValue::String("1990-05-15".to_owned()))
     );
 
-    // Numeric leaf with value_type "number" and RawValue::Unsigned.
-    assert_eq!(drawn.items[2].id, [PathStep::key("visits")]);
-    assert_eq!(drawn.items[2].value_type.as_deref(), Some("number"));
-    assert_eq!(drawn.items[2].raw, Some(RawValue::Unsigned(42)));
+    // A number carries its literal as written (RFC 8259 §6).
+    assert_eq!(drawn.items[2].id, [key("visits")]);
+    assert!(
+        matches!(&drawn.items[2].raw, Some(RawValue::Number(literal)) if literal.as_str() == "42"),
+        "{:?}",
+        drawn.items[2].raw
+    );
 
     // Nested object group preserves parent id and child id path.
-    assert_eq!(drawn.items[3].id, [PathStep::key("address")]);
+    assert_eq!(drawn.items[3].id, [key("address")]);
     assert!(drawn.items[3].value.is_none());
     assert_eq!(drawn.items[3].items.len(), 1);
-    assert_eq!(
-        drawn.items[3].items[0].id,
-        [PathStep::key("address"), PathStep::key("city")]
-    );
+    assert_eq!(drawn.items[3].items[0].id, [key("address"), key("city")]);
     assert_eq!(drawn.items[3].items[0].label.to_string(), "City");
     assert_eq!(
         drawn.items[3].items[0]
-            .value
-            .as_ref()
-            .and_then(DisplayValue::text)
+            .text()
             .map(ToString::to_string)
             .as_deref(),
         Some("Berlin")
     );
 
     // Scalar array emits indexed leaves inheriting the array's label.
-    assert_eq!(
-        drawn.items[4].id,
-        [PathStep::key("tags"), PathStep::index(0)]
-    );
+    assert_eq!(drawn.items[4].id, [key("tags"), at(0)]);
     assert_eq!(drawn.items[4].label.to_string(), "Tags");
-    assert_eq!(
-        drawn.items[5].id,
-        [PathStep::key("tags"), PathStep::index(1)]
-    );
+    assert_eq!(drawn.items[5].id, [key("tags"), at(1)]);
     assert_eq!(drawn.items[5].label.to_string(), "Tags");
 }

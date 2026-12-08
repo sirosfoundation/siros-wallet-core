@@ -5,12 +5,13 @@ use sha2::{Digest, Sha256};
 use siros_explain::Explain;
 use siros_i18n::Text;
 
-use crate::consent::{DrawnCard, TransactionBlock, UiLabels};
+use crate::claims::Concrete;
+use crate::consent::{DrawnCard, HeaderItem, TransactionBlock, UiLabels};
 use crate::ids::{CredentialId, FormatId, QueryId};
 use crate::json::{JsonError, Node, quote};
 use crate::plugins::{Attested, OptionIndex};
 use crate::request::{EntryIndex, RequestDigest};
-use crate::rows::{DisplayItem, DisplayValue, PathStep, RawValue};
+use crate::rows::{DisplayItem, DisplayValue, RawValue};
 
 /// A record's id: the JSON array `[query, credential, option, entries, attested, request,
 /// shown]`, `shown` the hexadecimal [`ShownDigest`] of the entry's texts.
@@ -30,17 +31,37 @@ impl RecordId {
 /// The SHA-256 of what an entry shows, so a record commits to what the End-User read. A matcher
 /// that shows plain text and a wallet that shows styled text derive the same digest.
 ///
-/// The hashed bytes encode, in order: the format identifier, the drawn card (`credential_type`,
-/// `title`, `subtitle`, `description`, recursive `items`), and the transaction block when present
-/// (`type`, canonically key-sorted `ui_labels`, recursive `items`). Every count and length is 8
-/// bytes big-endian, every optional part starts with `0` or `1`, every variant carries a tag byte,
-/// and every [`Text`] writes its UTF-8 plain text with styles stripped, so the encoding is
-/// injective and independent of `siros-i18n/styled`.
+/// The hashed bytes encode, in this order:
+/// - the format identifier and the card's type;
+/// - the card: its title, its subtitle, its description, its icon's alternative text, and its
+///   background image's alternative text as a part that may be absent;
+/// - the card's items;
+/// - the transaction when there is one: its type, its UI labels in identifier order (a count,
+///   then each identifier and its label), its items, and its payment header as a part that may be
+///   absent: the counterparty's item, then the amount's.
+///
+/// The payment header shows the payee and the amount apart from the other items (PSD2 RTS Art.
+/// 5(1)(a)), so it changes what the End-User reads where.
+///
+/// Each part is written as follows; every count and length is 8 bytes big-endian, so the encoding
+/// is injective:
+/// - a part that may be absent: `0` when absent, else `1` and the part;
+/// - a text: its UTF-8 length and its UTF-8 bytes, its styles left out;
+/// - an id: its count of steps, then per step `0` and the member name, or `1` and the index;
+/// - items: their count, then per item its id, its label, its value (`0` for none, `1` for an
+///   image, `2` and the text for a text), its kind of value and its JSON value as parts that may
+///   be absent, and its items;
+/// - a header's item: its id, its label, its text, and its kind of value and its JSON value as
+///   parts that may be absent;
+/// - a JSON value: `0` for `null`, `1` and `0` or `1` for a boolean, `2` and the literal for a
+///   number, `3` and the text for a string.
+///
+/// Images and colours stay out: the digest commits to texts and to the layout of the items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ShownDigest([u8; 32]);
 
 impl ShownDigest {
-    /// The digest of a drawn card and its optional bound transaction block.
+    /// The digest of a card and the transaction it authorizes.
     #[must_use]
     pub fn of(
         format: &FormatId<'_>,
@@ -50,14 +71,23 @@ impl ShownDigest {
         let mut shown = Shown(Sha256::new());
         shown.str(format.as_str());
         shown.str(&drawn.credential_type);
-        shown.text(&drawn.card.title);
-        shown.optional(drawn.card.subtitle.as_ref(), Shown::text);
-        shown.optional(drawn.card.description.as_ref(), Shown::text);
+        let card = &drawn.card;
+        shown.text(&card.title);
+        shown.optional(card.subtitle.as_ref(), Shown::text);
+        shown.optional(card.description.as_ref(), Shown::text);
+        shown.optional(card.icon.alt_text.as_deref(), Shown::str);
+        shown.optional(card.background_image.as_ref(), |shown, image| {
+            shown.optional(image.alt_text.as_deref(), Shown::str);
+        });
         shown.items(&drawn.items);
-        shown.optional(transaction, |shown, tx| {
-            shown.str(&tx.r#type);
-            shown.optional(tx.ui_labels.as_ref(), Shown::ui_labels);
-            shown.items(&tx.items);
+        shown.optional(transaction, |shown, transaction| {
+            shown.str(&transaction.r#type);
+            shown.ui_labels(&transaction.ui_labels);
+            shown.items(&transaction.items);
+            shown.optional(transaction.payment.as_ref(), |shown, header| {
+                shown.header_item(&header.counterparty);
+                shown.header_item(&header.amount);
+            });
         });
         Self(shown.0.finalize().into())
     }
@@ -93,30 +123,28 @@ impl Shown {
     }
 
     fn text(&mut self, text: &Text) {
-        let text = text.to_string();
-        self.str(&text);
+        self.str(&text.to_string());
     }
 
     fn ui_labels(&mut self, labels: &UiLabels) {
-        let sorted = labels.iter_sorted();
-        self.count(sorted.len());
-        for (key, value) in sorted {
+        self.count(labels.iter().count());
+        for (key, label) in labels.iter() {
             self.str(key);
-            self.text(value);
+            self.text(label);
         }
     }
 
-    fn path(&mut self, steps: &[PathStep]) {
+    fn path(&mut self, steps: &[Concrete<'_>]) {
         self.count(steps.len());
         for step in steps {
             match step {
-                PathStep::Key(name) => {
+                Concrete::Key(name) => {
                     self.0.update([0]);
                     self.str(name);
                 }
-                PathStep::Index(index) => {
+                Concrete::Index(index) => {
                     self.0.update([1]);
-                    self.count(*index);
+                    self.count(index.position());
                 }
             }
         }
@@ -125,39 +153,24 @@ impl Shown {
     fn raw(&mut self, value: &RawValue) {
         match value {
             RawValue::Null => self.0.update([0]),
-            RawValue::Bool(b) => self.0.update([1, u8::from(*b)]),
-            RawValue::Integer(n) => {
+            RawValue::Bool(value) => self.0.update([1, u8::from(*value)]),
+            RawValue::Number(literal) => {
                 self.0.update([2]);
-                self.0.update(n.to_be_bytes());
-            }
-            RawValue::Unsigned(n) => {
-                self.0.update([3]);
-                self.0.update(n.to_be_bytes());
-            }
-            RawValue::Number(text) => {
-                self.0.update([4]);
-                self.str(text);
+                self.str(literal.as_str());
             }
             RawValue::String(text) => {
-                self.0.update([5]);
+                self.0.update([3]);
                 self.str(text);
             }
-            RawValue::Array(items) => {
-                self.0.update([6]);
-                self.count(items.len());
-                for item in items {
-                    self.raw(item);
-                }
-            }
-            RawValue::Object(members) => {
-                self.0.update([7]);
-                self.count(members.len());
-                for (name, val) in members {
-                    self.str(name);
-                    self.raw(val);
-                }
-            }
         }
+    }
+
+    fn header_item(&mut self, item: &HeaderItem) {
+        self.path(&item.id);
+        self.text(&item.label);
+        self.text(&item.value);
+        self.optional(item.value_type, Shown::str);
+        self.optional(item.raw.as_ref(), Shown::raw);
     }
 
     fn items(&mut self, items: &[DisplayItem]) {
@@ -173,7 +186,7 @@ impl Shown {
                     self.text(text);
                 }
             }
-            self.optional(item.value_type.as_deref(), Shown::str);
+            self.optional(item.value_type, Shown::str);
             self.optional(item.raw.as_ref(), Shown::raw);
             self.items(&item.items);
         }

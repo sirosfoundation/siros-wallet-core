@@ -2,22 +2,24 @@
 //! credential is presentable without the wallet's UI, the request carries no `transaction_data`,
 //! every row shows whole, nothing is left to choose and Credential Manager showed everything; the
 //! matcher sends `Full` delegation for a set that needs none, and the wallet refuses a background
-//! fulfilment of a set that needs it with `access_denied`.
+//! fulfilment of a set that needs it with `access_denied`. A row that makes no field fails the
+//! facts, as it fails the emission.
 
 use siros_credman::{
-    Delegation, Fulfilment, HostDisplay, Presentable, SetFacts, TransactionData, WalletDisplay,
-    WalletDisplayNeeded,
+    Delegation, Emission, Fulfilment, HostDisplay, NoName, NotEmitted, Presentable, SetFacts,
+    TransactionData, Unshown, WalletDisplay, emit,
 };
-use siros_i18n::{Context, Text};
+use siros_i18n::{Bidi, Context, Text};
+use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::consent::CardVisual;
 use siros_openid4vp::ids::{CredentialId, TransactionType};
 use siros_openid4vp::matching::{Accepted, Consent, Match, StaticEntry, Views, display, offer};
 use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::refusal::ErrorCode;
-use siros_openid4vp::rows::{CardImage, ClaimText, DisplayItem, Icon, PathStep};
+use siros_openid4vp::rows::{CardImage, ClaimText, DisplayItem, Icon};
 use siros_openid4vp::wallet::Wallet;
 use siros_testkit::fixtures::{Held, env, parameters, request_of, unsigned};
-use siros_testkit::render::Language;
+use siros_testkit::render::{self, ENGLISH_TESTKIT, Language};
 use siros_testkit::{Binds, TestFormat, TestHost, TestProfile};
 
 /// A text far longer than a picker line, which a field clips (A9's clipped fields).
@@ -57,14 +59,14 @@ fn written(context: &Context, value: String) -> Text {
         .expect("the test app words a written text")
 }
 
-/// The facts of the display's first set, over the wallet's static entry, and A9's answer to a
-/// background fulfilment of it, Credential Manager having shown it as `host`.
+/// The facts of the display's first set, over the wallet's static entry, and the display's
+/// emission, both read in `context`.
 fn judged(
     parameters: &str,
     wallet: &[Held],
     presentable: &[&str],
-    host: HostDisplay,
-) -> (SetFacts, Result<(), WalletDisplayNeeded>) {
+    context: &Context<'_>,
+) -> (Result<SetFacts, NoName>, Result<Emission, NotEmitted>) {
     let received = unsigned(parameters).expect("received");
     let request = request_of(&received).expect("request");
     let registry = registry();
@@ -75,7 +77,6 @@ fn judged(
     let wallet = Wallet::new(credentials).expect("wallet");
     let env = env(&["en"], Vec::new()).expect("env");
     let accepted = Accepted::new(&request, &registry).expect("accepted");
-    let context = Language::English.shared().expect("the test app");
     let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
     let consent = Consent::of(&matched).expect("consent");
     let views = Views::of(&matched, &env, context).expect("views");
@@ -92,7 +93,7 @@ fn judged(
             background_image: None,
         },
         items: vec![DisplayItem::label_only(
-            vec![PathStep::key("notice")],
+            vec![Concrete::Key("notice".into())],
             written(context, "n".repeat(PARAGRAPH)),
         )],
     }];
@@ -103,10 +104,10 @@ fn judged(
         .collect();
     let presentable = Presentable(&presentable);
     let transactions = TransactionData::of(&request);
-    let facts = SetFacts::of(&shown.sets()[0], presentable, transactions);
-    let background =
-        Fulfilment::Background(host).check(&shown.sets()[0], presentable, transactions);
-    (facts, background)
+    (
+        SetFacts::of(&shown.sets()[0], presentable, transactions),
+        emit(&shown, context),
+    )
 }
 
 /// The facts A9 reads from a case's set.
@@ -163,7 +164,7 @@ fn a_set_needs_the_wallet_display_unless_a9_holds() {
         whole: true,
     };
     let full = HostDisplay::Full;
-    // The test profile's overlay shows its transaction's logo, an image no field shows.
+    // The test profile's transaction shows its logo, an image no field shows.
     let cases: [Case<'_>; 8] = [
         (
             "presentable, settled, whole, shown",
@@ -249,8 +250,12 @@ fn a_set_needs_the_wallet_display_unless_a9_holds() {
             met,
         ),
     ];
+    let context = Language::English.shared().expect("the test app");
     for (case, request, wallet, presentable, host, want) in cases {
-        let (facts, background) = judged(&request, &wallet, presentable, host);
+        let (facts, emission) = judged(&request, &wallet, presentable, context);
+        assert!(emission.is_ok(), "{case}: {emission:?}");
+        let facts = facts.expect(case);
+        let background = Fulfilment::Background(host).check(facts);
         assert_eq!(Facts::of(&facts), want, "{case}");
         let display = WalletDisplay::of(facts, host);
         let want = if want == met && host == full {
@@ -271,4 +276,32 @@ fn a_set_needs_the_wallet_display_unless_a9_holds() {
             }
         }
     }
+}
+
+/// A label without a visible character makes no field (android-credman-sys ABI.md §5): the set's
+/// facts fail with `NoName`, as its emission does.
+#[test]
+fn a_row_without_a_name_fails_the_facts_as_it_fails_the_emission() {
+    let nameless = ENGLISH_TESTKIT.replacen("\nwritten = {$text}\n", "\nwritten = \u{3164}\n", 1);
+    assert_ne!(
+        nameless, ENGLISH_TESTKIT,
+        "the test app writes a written text"
+    );
+    let sources = Language::English.sources().map(|source| {
+        if source == ENGLISH_TESTKIT {
+            nameless.as_str()
+        } else {
+            source
+        }
+    });
+    let context = render::loaded(Bidi::None, sources).expect("the nameless wording");
+    let (facts, emission) = judged(
+        &parameters(QUERY, ""),
+        &[holding("c", &["q"])],
+        &["c"],
+        &context,
+    );
+    assert_eq!(facts.map(|_| ()), Err(NoName));
+    let refused = emission.expect_err("the entry does not emit");
+    assert_eq!(refused.cause, Unshown::Field(NoName));
 }
