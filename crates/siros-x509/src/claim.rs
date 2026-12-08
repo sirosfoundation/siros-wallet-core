@@ -13,7 +13,7 @@ use siros_openid4vp::jose::Skew;
 use siros_openid4vp::uri::ResponseUri;
 
 use crate::chain::X5c;
-use crate::names::SanDnsName;
+use crate::names::{SanDnsName, SanUri};
 
 const CLIENT_ID: EntityType = siros_syntax::checked!(EntityType, "client_id");
 const VERIFIER: ActionName = siros_syntax::checked!(ActionName, "credential-verifier");
@@ -24,6 +24,8 @@ pub(crate) enum Rule {
     Hash,
     /// `x509_san_dns`: the certificate names its host.
     San(SanDnsName),
+    /// `x509_san_uri`: the certificate names it.
+    SanUri(SanUri),
 }
 
 /// A claim read by an X.509 prefix: the claim, its chain, the endpoint rule.
@@ -82,7 +84,7 @@ impl PrefixClaim for X509Claim<'_> {
             name: vocabulary.worded(context)?,
             facts: vocabulary.facts().cloned(),
             host: match &self.rule {
-                Rule::Hash => None,
+                Rule::Hash | Rule::SanUri(_) => None,
                 Rule::San(name) => Some(name.dns_name().clone()),
             },
             metadata: None,
@@ -92,7 +94,13 @@ impl PrefixClaim for X509Claim<'_> {
 
     /// The decision's `endpoints` vouch for a `response_uri` they list exactly (`Framework`).
     /// Without them, `x509_hash` vouches by the request; `x509_san_dns` for a `response_uri` on
-    /// the DNS name (`Framework`).
+    /// the DNS name, and `x509_san_uri` for the URI itself (`Framework`).
+    ///
+    /// Draft 22 §7.2 sets `x509_san_uri`'s rule: the `response_uri` "MUST be a value that the
+    /// client would be permitted to use as redirect_uri" under §5.10. Section 5.10.4 says "the
+    /// redirect_uri value MUST match the Client Identifier". The certificate vouches for the
+    /// endpoint, so the match is RFC 5280 §7.4's comparison. That comparison decides which URI a
+    /// uniformResourceIdentifier entry names ([`SanUri::locates`]).
     fn endpoint(
         &self,
         decided: Decided<'_>,
@@ -105,6 +113,8 @@ impl PrefixClaim for X509Claim<'_> {
             Rule::Hash => Ok(EndpointBasis::Request),
             Rule::San(name) if name.hosts(response_uri) => Ok(EndpointBasis::Framework),
             Rule::San(_) => Err(Unbound::Endpoint),
+            Rule::SanUri(uri) if uri.locates(response_uri) => Ok(EndpointBasis::Framework),
+            Rule::SanUri(_) => Err(Unbound::Endpoint),
         }
     }
 }

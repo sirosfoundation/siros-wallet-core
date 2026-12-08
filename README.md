@@ -52,7 +52,7 @@ proves its sources complete for each locale it ships.
 | Crate | The problem it solves |
 | --- | --- |
 | `siros-openid4vp` | The core: a request in, a response built. Arrival, the envelope, routing, Verifier authentication, DCQL, matching and consent, phase 2, and every extension point's trait |
-| `siros-x509` | The `x509_hash` and `x509_san_dns` Client Identifier Prefixes |
+| `siros-x509` | The `x509_hash` and `x509_san_dns` Client Identifier Prefixes, and draft 22's `x509_san_uri` |
 | `siros-did` | The `decentralized_identifier` Client Identifier Prefix: the `kid`'s verification method in the DID document the trust service resolves; under `mls`, `did:mls` with the Verifier named by its `x5c` leaf, and the drafts' `did` prefix of WMP's `did:mls` Client Identifier |
 | `siros-federation` | The `openid_federation` Client Identifier Prefix: the key and the metadata of the Trust Chain the trust service resolves, which replace `client_metadata`; without `signed`, the prefix's declaration for a matcher |
 | `siros-attestation` | The `verifier_attestation` Client Identifier Prefix: the Verifier Attestation JWT, its issuer's trust and signature, and the `cnf` key the request verifies under |
@@ -87,7 +87,7 @@ format its wording calls.
 
 ```text
 siros-openid4vp       the core: a request in, a response built   match | resolve | register | dc-api | uri | signed | request-decryption | cbor | transaction-data | sha3 | blake2 | k12 | sri | claims
-├── siros-x509        x509_hash, x509_san_dns                     signed
+├── siros-x509        x509_hash, x509_san_dns, x509_san_uri       signed
 ├── siros-did         decentralized_identifier; mls: did:mls      signed; mls: siros-x509
 ├── siros-attestation verifier_attestation                        signed; siros-x509
 ├── siros-federation  openid_federation                           signed: signed

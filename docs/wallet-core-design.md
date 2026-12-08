@@ -86,7 +86,7 @@ presentation flows, and keeps it pure and offline.
   registry), scope queries (§5.5), and the host's modules. Its inputs are core-made types, the core checks what it
   returns, its host bounds are the modules it calls, and the registry takes it and refuses a
   conflict. The core's own cases implement the same traits as peers: OpenID4VP's modes, the SHA-2
-  algorithms. siros-x509 implements `x509_hash` and `x509_san_dns`, siros-did
+  algorithms. siros-x509 implements `x509_hash`, `x509_san_dns` and `x509_san_uri`, siros-did
   `decentralized_identifier`, siros-attestation `verifier_attestation`, and siros-federation
   `openid_federation`; the core names no prefix,
   format, profile or platform.
@@ -290,7 +290,7 @@ plays `FromRef`.
 | Owner | Owns |
 | :-- | :-- |
 | siros-openid4vp (core) | What OpenID4VP fixes, and the invariants no extension can break: every answer reaches the authenticated endpoint; a signature verifies under the key the prefix bound; phase 2 answers only records phase 1 derived; a record commits to the request as received. The host's access traits (`Has`, `MayHave`), the module it calls with no extension registered (`Platform`), and the modules its registrations bound (`Haip`, `RequestDecryption`). Arrival: DC API `data`, the Authorization Request URI, the Request Object's fetch step; `Received` and its digest; JOSE structure (compact and JSON JWS, JWT times, the JWE Request Object); the `Envelope`; routing over the registered response types and modes; request content (DCQL, `nonce`, `scope` through the registered scope queries); the Client Identifier's classification and dispatch to the registered prefix; the signature check under the bound key, by the module's stated algorithms; the effect types; the route, which binds the endpoint and the mode's encryption, the sealing of every encrypted answer, A.4's DC API error, and the session's binding facts; error responses, their `Route` and `ErrorRoute`; `Delivery`; the Response URI's `redirect_uri`; `wallet_metadata`'s and the POST's composition; phase 2 over an authenticated request. Every extension point's trait, its registration and the conflicts it refuses (section 4.12). As peers behind features: `vp_token`, OpenID4VP's modes, the SHA-2 hash algorithms, the POST of `wallet_metadata` (`RequestPost`), encrypted Request Objects (`EncryptedRequests`) with `RequestDecryption`, the `cbor` module, W3C SRI and the claims kit. |
-| siros-x509 (new) | `x509_hash` and `x509_san_dns`: the `x5c` chain, the leaf's hash, dNSName entries and key as a public JWK, the trust question with `verifier_info` and the DCQL query in its context, the endpoints the decision lists, the facts it states, `x509_san_dns`'s host rule. |
+| siros-x509 (new) | `x509_hash`, `x509_san_dns` and `x509_san_uri`: the `x5c` chain, the leaf's hash, dNSName and uniformResourceIdentifier entries and key as a public JWK, the trust question with `verifier_info` and the DCQL query in its context, the endpoints the decision lists, the facts it states, `x509_san_dns`'s host rule. |
 | siros-did (new) | `decentralized_identifier`: the DID and the `kid` as a DID URL of it, the DID's resolution and the trust question as effects, the `kid`'s verification method in the resolved document, the endpoints the decision lists, the facts it states. Under `mls`: `did:mls` under its `x5c` leaf, and the drafts' `did` prefix. |
 | siros-federation (new) | `openid_federation`: its declaration in every build; the Entity Identifier, `trust_chain` and `kid`, the Entity's resolution and the trust question as effects, the key of the resolved metadata's `jwks`, that metadata in place of `client_metadata`, the `request_uris` and `response_uris` endpoint rules. |
 | siros-attestation (new) | `verifier_attestation`: the Verifier Attestation JWT and its claims, the issuer's trust question, the attestation's signature under the issuer's `x5c` leaf or resolved key, its validity, the `cnf` key, the `redirect_uris` endpoint rule. |
@@ -2539,9 +2539,21 @@ vocabulary below.
   - `x509_san_dns`: the original identifier is a DNS name in preferred name syntax
     (`SanDnsName::parse`; RFC 1034 §3.5, RFC 5280 §4.2.1.6), and a dNSName entry of the leaf's
     subjectAltName names it, compared after ASCII lowercasing (reading 14).
+  - `x509_san_uri`: the original identifier is a URI (`SanUri::parse`; RFC 3986 §3), and a
+    uniformResourceIdentifier entry of the leaf's subjectAltName names it (`SanUri`). RFC 5280
+    §7.4 prepares both URIs, then compares them exactly. The preparation takes these steps:
+    - A host of percent-encoded UTF-8 (RFC 3986 §3.2.2) becomes its ACE form (RFC 5280 §7.4
+      step 1). The conversion is RFC 5891 §5's, after UTS #46's mapping (idna's
+      `domain_to_ascii_cow`). A host that does not convert names nothing.
+    - It lowercases the scheme and the host, normalizes percent-encodings and removes dot
+      segments (RFC 3987 §5.3.2).
+    - It removes a scheme's default port, and writes an empty `http` or `https` path as `/` (RFC
+      3987 §5.3.3).
+
+    An entry that is no URI names nothing.
 - **Question.** An `Evaluation::Decide { subject: { type: "client_id", id: <the full Client Identifier> },
   action: { name: "credential-verifier" }, resource: { type: "x5c", id: <the leaf hash>,
-  properties: { x5c: [<each item as received>] } }, context: { channel } }`, for both prefixes.
+  properties: { x5c: [<each item as received>] } }, context: { channel } }`, for each prefix.
   The context's `channel` is `dc_api` or `uri`; it adds `origin` over the DC API, and
   `response_uri` and `request_uri` by URI (§15.8.2).
 - **Binding** (`PrefixClaim::bind`). `Permit` binds the key of the leaf the permitted resource
@@ -2557,7 +2569,19 @@ vocabulary below.
   basis `Framework`; `Unbound::Endpoint`, A12, otherwise). Without `endpoints`, `x509_hash` vouches by the request
   (basis `Request`). `x509_san_dns` vouches when the `response_uri`'s host is the DNS name
   (`SanDnsName::hosts`; basis `Framework`, since the certificate names the host; A12 otherwise;
-  §5.9.3). The core binds the `response_uri` with the basis given.
+  §5.9.3). `x509_san_uri` vouches when the `response_uri` is the URI, compared as its claim
+  compares (`SanUri::locates`; basis `Framework`; A12 otherwise). Draft 22 §7.2 states the rule:
+  the `response_uri` "MUST be a value that the client would be permitted to use as
+  redirect_uri" under §5.10. Section 5.10.4 says "the redirect_uri value MUST match the Client
+  Identifier". The certificate vouches for the endpoint, so the match is RFC 5280 §7.4's
+  comparison. That comparison decides which URI a uniformResourceIdentifier entry names. The
+  core binds the `response_uri` with the basis given.
+
+`X509SanUri` serves draft 22's `x509_san_uri` (§5.10.4), which OpenID4VP 1.0 dropped. `main`'s
+engine authenticates it, and wmp-openid4x §7.5 lists it among WMP's `client_id` schemes. Section
+10.4 takes further prefixes as plug-ins. Draft 22 §5.10.4 writes the claim's rule: "the Client
+Identifier MUST be a URI and match a uniformResourceIdentifier Subject Alternative Name (SAN)
+[RFC5280] entry in the leaf certificate". RFC 5280 §4.2.1.6 sends the comparison to §7.4.
 
 #### siros-did
 
@@ -2838,14 +2862,14 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | A1 | The `origin` prefix | `invalid_request` | Unverified | §5.9.3 |
 | A2 | A prefix the build does not register, or none. A signed `redirect_uri` request is one (§5.9.3: "Requests using the redirect_uri Client Identifier Prefix cannot be signed") | `invalid_request` | Unverified | §5.9.2, §5.9.3, §8.5 |
 | A3 | A signed DC API request without `client_id` | `invalid_request` | DC API alone | A.2 |
-| A5 | A registered prefix's rule on the claim: siros-x509's `x509_hash` and `x509_san_dns` rules; siros-did's DID and `kid` rules; siros-attestation's attestation rules; siros-federation's Entity Identifier, `trust_chain`, `kid` and Request Object rules (section 8.2 lists each) | `invalid_request` | Unverified | §5.9.3, §12, RFC 7515 §4.1.4, §4.1.6, RFC 5280 §4.2.1.6, §7.2, DID Core §3.1, §3.2, RFC 7800 §3.2, OpenID Federation §1.2, §4.3, §12.1.1.1, RFC 7519 §4.1.7 |
+| A5 | A registered prefix's rule on the claim: siros-x509's `x509_hash`, `x509_san_dns` and `x509_san_uri` rules; siros-did's DID and `kid` rules; siros-attestation's attestation rules; siros-federation's Entity Identifier, `trust_chain`, `kid` and Request Object rules (section 8.2 lists each) | `invalid_request` | Unverified | §5.9.3, §12, RFC 7515 §4.1.4, §4.1.6, RFC 5280 §4.2.1.6, §7.2, §7.4, draft 22 §5.10.4, DID Core §3.1, §3.2, RFC 7800 §3.2, OpenID Federation §1.2, §4.3, §12.1.1.1, RFC 7519 §4.1.7 |
 | A7 | A signature whose `alg` the `Haip` the prefix's registration reached does not state (`Haip::verifies`), refused before the caller is asked | `invalid_request_object` | Unverified | RFC 8725 §3.1 |
 | A6 | A `Deny` on any of the claim's evaluations, a decision that binds nothing, or a decision's name that breaks the rule of display text; with the prefix's rule when the decisions break it (`Unauthenticated::Binding`) | `invalid_request` | Unverified | §5.9.3, §15.8.2, AuthZEN 1.0 §5.5 |
 | A8 | The signature does not verify under the bound key, or the key does not fit its `alg` (`Haip::verify`) | `invalid_request_object` | Listed under a `Framework` binding, else Unverified | RFC 9101 §6.2 |
 | A9 | The Request Object outside `exp`, `nbf` | `invalid_request_object` | as A8 | RFC 7519 §4.1.4, §4.1.5 |
 | A10 | `aud` present and other than `https://self-issued.me/v2` | `invalid_request_object` | as A8 | §5.8, RFC 7519 §4.1.3 (reading 13) |
 | A11 | Multisigned: no signature authenticates | `invalid_request_object` | DC API alone | RFC 7515 §5.2, RFC 9101 §6.2 |
-| A12 | By URI, no `response_uri`, or one outside the decision's `endpoints`; under `x509_san_dns` without `endpoints`, one on another host than the DNS name | `invalid_request` | Unverified | §5.9.3, §8.2, RFC 6749 §4.1.2.1 |
+| A12 | By URI, no `response_uri`, or one outside the decision's `endpoints`; under `x509_san_dns` without `endpoints`, one on another host than the DNS name; under `x509_san_uri` without `endpoints`, one other than the URI | `invalid_request` | Unverified | §5.9.3, §8.2, RFC 6749 §4.1.2.1, draft 22 §5.10.4 |
 | A13 | A `response_uri` that is no absolute `https` URI with a host | `invalid_request` | End-User | RFC 9700 §2.6 |
 | A14 | A registered `ObjectRule` refuses the Request Object's claims: siros-webuild's `Cs02Claims`, `exp` or `aud` absent | the rule's: `Cs02Claims` `invalid_request_object` | as A8 | CS-02 §8.2 |
 
@@ -3089,7 +3113,7 @@ date from 2026-11-02 (`crates/survey/`).
 | JWK (RFC 7517) | the core's `AgreeableKey` over its `json` module (existing) | Each JWK type tested drops or keeps a repeated unknown member. |
 | JWK thumbprint (RFC 7638) | siros-mdoc's `Thumbprint::of`, over the core's `json` module | Over sha2; B.2.6's handover is its one reader. KA1 checks it. |
 | JWT claim checks (RFC 7519) | own code: `NumericDate`, `Skew`, `Validity` | The crates bind their claim checks to their own decoding, which accepts repeated members. The fraction of a NumericDate and the skew bound are a few lines. |
-| URIs (RFC 3986), IRIs (RFC 3987) | fluent-uri 0.4.1: default features under `match` for `HttpsUrl` (section 4.9.3), feature `net` under the core's `uri`; siros-federation's `signed` reads the Entity Identifier with it | Strict RFC 3986 and RFC 3987, the text kept as received, the host typed as IPv4, IPv6 or a registered name; no panic over 20,000 generated URIs. iri-string would serve too; fluent-uri's typed host tips it. |
+| URIs (RFC 3986), IRIs (RFC 3987) | fluent-uri 0.4.1: default features under `match` for `HttpsUrl` (section 4.9.3), feature `net` under the core's `uri`; siros-federation's `signed` reads the Entity Identifier with it; siros-x509 compares `x509_san_uri`'s URIs in its normal form (`Uri::normalize`) | Strict RFC 3986 and RFC 3987, the text kept as received, the host typed as IPv4, IPv6 or a registered name; no panic over 20,000 generated URIs. iri-string would serve too; fluent-uri's typed host tips it. |
 | application/x-www-form-urlencoded | serde_urlencoded 0.7.1 behind the core's `uri`, to read the URI's query through the core's `QueryRead` and to write the forms through `FormBody::of` | The most used: axum, reqwest and actix-web read forms with it. It refuses a struct field given twice and accepts an unknown name's repeats, so the core's `Deserialize` refuses any name given twice (U4) and reads a parameter without a value as omitted. It decodes an escape that is no UTF-8 as U+FFFD, which each parameter the core reads refuses. Its serializer leaves `None` out and escapes as RFC 6749 Appendix B says. |
 | CBOR (RFC 8949) | ciborium 0.2.2 behind the core's `cbor` for `Value` and its encoder; own code reads RFC 8949 §3's heads into `Value` (section 4.9.4) | The most used. Its `Value` keeps both entries of a repeated key; `cbor::decode` refuses a key twice at any depth, and bytes after the item. Its reader reads a bignum as the equal integer and `undefined` as null, and ciborium-ll accepts an indefinite-length chunk inside an indefinite-length string (§3.2.3) and merges the two-byte simple encoding below 32 (§3.3). |
 | Media types (RFC 9110 §8.3.1) | own code: `MediaType::parse` | mime 0.3.17 refuses values RFC 9110 admits (OWS before `;`, HTAB in OWS, a quoted-pair, an empty parameter), its error names no rule, and it lowercases the text. |
@@ -4008,7 +4032,7 @@ primitives crates, so each mechanism is a feature of the core.
 
 ```text
 siros-openid4vp     the core: a request in, a response built               match | resolve | register | dc-api | uri | signed | request-decryption | cbor | transaction-data | sha3 | blake2 | k12 | sri | claims
-├── siros-x509      x509_hash, x509_san_dns                                 signed
+├── siros-x509      x509_hash, x509_san_dns, x509_san_uri                   signed
 ├── siros-did       decentralized_identifier; mls: did:mls                  signed; mls: siros-x509
 ├── siros-attestation verifier_attestation                                  signed; siros-x509
 ├── siros-federation openid_federation                                      signed: signed
@@ -5563,13 +5587,16 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ProfileAdditions` | `phase2` | A profile's members by placement and its reserved credentials | Holds: a trait; `members` takes a `Placement`, so a profile names no format |
 | `X509Hash` | `plugins` | The `x509_hash` prefix (§5.9.3) | Holds: a unit struct |
 | `X509SanDns` | `plugins` | The `x509_san_dns` prefix (§5.9.3) | Holds: a unit struct |
+| `X509SanUri` | `plugins` | The `x509_san_uri` prefix (draft 22 §5.10.4) | Holds: a unit struct |
 | `LeafHash` | `plugins` | The leaf's SHA-256, 32 octets (§5.9.3) | Holds: a fixed array, private; `parse -> Result<_, X509Refusal>` |
 | `SanDnsName` | `plugins` | A DNS name in preferred name syntax with A-labels (RFC 1034 §3.5, RFC 5280 §4.2.1.6) | Holds: a private `DnsName`; `parse -> Result<_, X509Refusal>` |
+| `SanUri` | `plugins` | A URI as written, with the form RFC 5280 §7.4 compares | Holds: private `String`s; `parse -> Result<_, X509Refusal>` |
 | `ChainCertificate` | `plugins` | A certificate's DER as received and its parse (RFC 5280 §4.1) | Holds: private fields; `X5c::of` reads one from each item, `from_der` takes DER alone (siros-paso's `RootCertificate::parse`) |
 | `X5c` | `plugins` | A non-empty `x5c` chain, the leaf first (RFC 7515 §4.1.6) | Fixed (non-empty `Vec`): `leaf` and `rest`; `of` refuses an absent, a non-array and an empty member |
-| `X509Refusal` | `plugins` | One variant per `x509_hash` and `x509_san_dns` rule (A5) | Holds: a refusal enum, one variant per rule |
+| `X509Refusal` | `plugins` | One variant per `x509_hash`, `x509_san_dns` and `x509_san_uri` rule (A5) | Holds: a refusal enum, one variant per rule |
 | `LeafHashApi` | `plugins` | Parses the hash an original identifier names | Holds: the inherent methods of `LeafHash` |
 | `SanDnsNameApi` | `plugins` | Parses a DNS name; compares it with a dNSName and an endpoint's host (RFC 5280 §7.2) | Holds: the inherent methods of `SanDnsName` |
+| `SanUriApi` | `plugins` | Parses a URI; compares it with a uniformResourceIdentifier and an endpoint (RFC 5280 §7.4) | Holds: the inherent methods of `SanUri` |
 | `X5cApi` | `plugins` | Reads the chain from a protected header, its leaf and its certificates, and writes the chain as an evaluation's `x5c` resource (`resource`) | Holds: the inherent methods of `X5c` |
 | `ChainCertificateApi` | `plugins` | Reads a certificate's hash, Subject and EC or EdDSA key as a public JWK | Holds: the inherent methods of `ChainCertificate`; `key -> Result<VerificationKey, X509Refusal>` |
 | `SpkiKey` | `plugins` | Reads the EC or EdDSA key of a SubjectPublicKeyInfo as a public JWK (RFC 5480 §2.1.1, §2.2; RFC 8410 §3, §4) | Holds: a trait with `&self`; refuses another key with `X509Refusal::Key` |
@@ -6054,6 +6081,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `Mdoc` | `lib` | siros-mdoc, bound to `Haip`, `DeviceMac` when held | Holds: a unit struct |
 | `X509Hash` | `lib` | siros-x509's `x509_hash`, for every host | Holds: a unit struct |
 | `X509SanDns` | `lib` | siros-x509's `x509_san_dns`, for every host | Holds: a unit struct |
+| `X509SanUri` | `lib` | siros-x509's `x509_san_uri`, for every host | Holds: a unit struct |
 | `DecentralizedIdentifier` | `lib` | siros-did's `decentralized_identifier`, for every host | Holds: a unit struct |
 | `DecentralizedIdentifierMls` | `lib` | siros-did's `decentralized_identifier` with `did:mls`, for every host, under `mls` | Holds: a unit struct |
 | `DidMls` | `lib` | siros-did's `did`, the drafts' prefix of WMP's `did:mls` Client Identifier, for every host, under `mls` | Holds: a unit struct |
@@ -6473,8 +6501,8 @@ By module:
 ### 8.1 Known answers
 
 KA1 to KA6, KA8, KA12, KA13 and KA20 are derived and checked now by `ka/ka.py` (`ka/ka.out`: 12
-of 12 checks hold; KA6 has three). KA14, KA15, KA17, KA18 and KA21 to KA24 need the code; the
-implementation's tests reproduce every row with it. KA25 is data, which siros-mdoc's
+of 12 checks hold; KA6 has three). KA14, KA15, KA17, KA18, KA21 to KA24 and KA27 need the code;
+the implementation's tests reproduce every row with it. KA25 is data, which siros-mdoc's
 `tests/non_preferred.rs` and `tests/presentation/as_written.rs` read. KA1 to KA5 run through siros-mdoc's
 `Thumbprint` and `Handover`, from a session's binding facts.
 
@@ -6499,6 +6527,7 @@ implementation's tests reproduce every row with it. KA25 is data, which siros-md
 | KA23 | WE BUILD's test bed: its `sca-iban` configuration and its default payment (`amount` the JSON number 42.5); the priority list `[en-GB, en]` | offered; the header `Demo Merchant` and `42.50 EUR`; one row, `Currency`; `Confirm payment` | nxd-wallet-conformance-backend `179507e`; ISO 4217 |
 | KA24 | Each `Factor` | an `amr` value TS12 §3.6 lists, spelled as there | TS12 §3.6 |
 | KA25 | `scripts/gen_mdoc_non_preferred_vector.py`'s IssuerSigned, its heads longer than the shortest and its map keys unsorted (`non_preferred.json`) | `StoredMdoc::parse` accepts it; each item, issuerAuth and the IssuerSigned keep their bytes; the Sig_structure equals the generator's; one flipped item byte is `MdocError::ItemDigest`; a presentation carries each item and issuerAuth in those bytes | ISO/IEC 18013-5:2021 §8.1, §9.1.2.5; RFC 8949 §3; RFC 9052 §4.4, §9 |
+| KA27 | An `x509_san_uri` identifier against a leaf's uniformResourceIdentifier: an ACE host against its percent-encoded UTF-8 form (`xn--bcher-kva` and `b%C3%BCcher`, the ACE form Python's `idna` codec writes), case in the scheme and the host, a percent-encoded `~`, a dot segment, the default port, an empty path; case in the path, another port, a percent-encoded `/` | the first six name the identifier; the last three do not | RFC 5280 §7.4, RFC 3987 §5.3, RFC 5891 §5 |
 
 KA2 to KA4 and KA18 take their Client Identifiers from the specification's examples; a session
 carries any identifier, so they check the handover and the KB-JWT apart from the prefix.
@@ -6512,7 +6541,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | :-- | :-- | --: |
 | Unreadable | U1 to U14, U16 to U19, one each | 18 |
 | Unauthenticated, core | A1, A2, A3, A6 (a `Deny` on the access evaluation; a `Deny` on a resolution before the access evaluation's `Permit`), A7 (an `alg` the test `Haip` does not state, before any question), A8 (a payload altered after signing; an attacker's signature with its header `jwk` beside the Verifier's `x5c`), A9 to A13, A14 (`TestObjectRule`'s refusal under its own code) | 14 |
-| A5, siros-x509 | `x509_hash`: the identifier no base64url of 32 octets; the leaf's hash unequal. `x509_san_dns`: the identifier no DNS name in preferred name syntax; no dNSName of the leaf naming it; without `endpoints`, a `response_uri` on another host (A12). Both: `x5c` absent; `x5c` empty; an item no base64; an item no DER certificate; an item with one trailing byte (x509-cert's entry point); the leaf's key no uncompressed P-256 point | 11 |
+| A5, siros-x509 | `x509_hash`: the identifier no base64url of 32 octets; the leaf's hash unequal. `x509_san_dns`: the identifier no DNS name in preferred name syntax; no dNSName of the leaf naming it; without `endpoints`, a `response_uri` on another host (A12). `x509_san_uri`: the identifier no URI; no uniformResourceIdentifier of the leaf naming it; without `endpoints`, another `response_uri` (A12); the leaf's key no uncompressed point; the subjectAltName unreadable. Both: `x5c` absent; `x5c` empty; an item no base64; an item no DER certificate; an item with one trailing byte (x509-cert's entry point); the leaf's key no uncompressed P-256 point | 16 |
 | A5, A6, siros-did | A5: the identifier no DID (a method name with a capital, an empty method-specific id); no `kid`; a `kid` of another DID, the DID itself, an empty fragment, a relative `kid`. A6: no document; a document of another `id`; `verificationMethod` no array, a method without `id`; no method named; two methods named; a relationship no array; the method referenced by neither relationship, named only by an embedded method; no `publicKeyJwk`; a private member; a `Deny` on the trust question after the resolution's `Permit` | 19 |
 | siros-did with `mls` | `x5c` absent (A5); a Request Object under another key (A8) | 2 |
 | A5, A6, siros-attestation | A5: no `jwt`; no JWS; another `typ`; no JSON; no object; no `iss`; no `sub`; another `sub`; no `exp`; `exp` no number; no `cnf.jwk`; a private `cnf.jwk`; `redirect_uris` no array; an empty `x5c`; an empty `kid`. A6: expired; not yet valid; `x5c` and a `jwk`; no `jwk` on the issuer's decision; a private issuer key; an `alg` the module does not state; an attacker's attestation of its own `cnf`, chained and resolved; a `Deny` on the access evaluations after a resolution's `Permit` | 24 |
@@ -6530,7 +6559,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
 | Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `Sign1Fault::Label` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
-| **Total** | | **255** |
+| **Total** | | **260** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing
@@ -7000,7 +7029,7 @@ lines all read 0.
 
 ```text
 siros-openid4vp       the core: a request in, a response built
-├── siros-x509        x509_hash, x509_san_dns
+├── siros-x509        x509_hash, x509_san_dns, x509_san_uri
 ├── siros-did         decentralized_identifier; did:mls
 ├── siros-attestation verifier_attestation
 ├── siros-federation  openid_federation

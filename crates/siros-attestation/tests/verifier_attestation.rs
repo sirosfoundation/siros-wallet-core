@@ -69,6 +69,7 @@ fn chained() -> String {
         subject: "attestation-issuer.example",
         point: point(issuer().octets()).expect("a point"),
         dns: &[],
+        uris: &[],
     })
     .expect("the root signs");
     let items: Vec<String> = x5c(&leaf)

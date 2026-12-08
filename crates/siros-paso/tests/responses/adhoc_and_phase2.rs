@@ -114,6 +114,7 @@ fn chain(subject: &str) -> Vec<String> {
             subject,
             point: x509::point(leaf().octets()).expect("a point"),
             dns: &[],
+            uris: &[],
         })
         .expect("the root signs"),
     )
@@ -251,6 +252,7 @@ pub(super) fn a_jwt_failing_a_step_of_proof_metadata_5_3_is_refused_in_phase_2_a
         subject: "Other Root",
         point: x509::point(&[3; 32]).expect("a point"),
         dns: &[],
+        uris: &[],
     })
     .expect("the root signs");
     let elsewhere = adhoc_jwt(

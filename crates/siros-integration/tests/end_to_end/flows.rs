@@ -80,6 +80,7 @@ pub(super) fn leaf() -> Vec<u8> {
         subject: DNS,
         point: point(VERIFIER_SECRET.octets()).expect("a point"),
         dns: &[DNS],
+        uris: &[],
     })
     .expect("the root signs")
 }

@@ -235,6 +235,7 @@ fn an_x5c_resource_binds_its_first_certificates_key_alone() {
         subject: "verifier.example",
         point: point(VERIFIER_SECRET.octets()).expect("a point"),
         dns: &[],
+        uris: &[],
     })
     .expect("the root signs");
     let items: Vec<String> = x5c(&leaf)

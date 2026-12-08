@@ -63,15 +63,19 @@ pub fn point(secret: &[u8; 32]) -> Result<Vec<u8>, p256::elliptic_curve::Error> 
         .map(|key| key.public_key().to_sec1_point(false).as_bytes().to_vec())
 }
 
-/// What a test certificate holds: its subject, its key as a SEC 1 point, its dNSName entries.
+/// What a test certificate holds: its subject, its key as a SEC 1 point, its subjectAltName's
+/// dNSName and uniformResourceIdentifier entries.
 #[derive(Debug, Clone)]
 pub struct Leaf<'a> {
     /// The subject's common name.
     pub subject: &'a str,
     /// The public key as SEC 1 writes it.
     pub point: Vec<u8>,
-    /// The subjectAltName's dNSName entries; none leaves the extension out.
+    /// The subjectAltName's dNSName entries.
     pub dns: &'a [&'a str],
+    /// The subjectAltName's uniformResourceIdentifier entries, after the dNSName entries. No
+    /// entry of either kind leaves the extension out.
+    pub uris: &'a [&'a str],
 }
 
 /// The DER certificate of the leaf, issued by the test root and signed with its key.
@@ -96,11 +100,12 @@ pub fn certificate(leaf: &Leaf<'_>) -> Result<Vec<u8>, p256::elliptic_curve::Err
         name(leaf.subject),
         spki,
     ];
-    if !leaf.dns.is_empty() {
+    if !leaf.dns.is_empty() || !leaf.uris.is_empty() {
         let names: Vec<u8> = leaf
             .dns
             .iter()
             .flat_map(|dns| tlv(0x82, dns.as_bytes()))
+            .chain(leaf.uris.iter().flat_map(|uri| tlv(0x86, uri.as_bytes())))
             .collect();
         let extension = sequence(&[SUBJECT_ALT_NAME, &tlv(0x04, &tlv(0x30, &names))]);
         tbs.push(tlv(0xa3, &sequence(&[&extension])));
@@ -124,6 +129,7 @@ pub fn root() -> Result<Vec<u8>, p256::elliptic_curve::Error> {
         subject: "SIROS test root",
         point: point(&ROOT)?,
         dns: &[],
+        uris: &[],
     })
 }
 

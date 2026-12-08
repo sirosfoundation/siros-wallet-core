@@ -51,6 +51,7 @@ fn leaf() -> Vec<u8> {
         subject: "rp.example.com",
         point: point(VERIFIER_SECRET.octets()).expect("a point"),
         dns: &[],
+        uris: &[],
     })
     .expect("the root signs")
 }

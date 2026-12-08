@@ -11,6 +11,12 @@ All notable changes to this workspace. The format follows
   encoding as written (`Written::encoding`, `Content`). `distinct_map` takes its pairs too.
 - `siros-openid4vp::cbor::Composed` writes a data item around held `Item`s, each in its
   encoding, its maps in their pairs' order. `Item::from(&Written)` holds a part as written.
+- `siros-x509` implements `x509_san_uri` (OpenID4VP draft 22 §5.10.4), which `main`'s engine
+  serves and wmp-openid4x §7.5 lists. A uniformResourceIdentifier of the leaf names the
+  identifier, compared as RFC 5280 §7.4 requires, an IDN host in its ACE form (RFC 5891). Without
+  `endpoints` in the decision, the `response_uri` is that URI (draft 22 §7.2). `X509Refusal::SanUriSyntax` and `X509Refusal::SanUri` name its
+  rules (A5).
+- `siros-testkit`'s `x509::Leaf` holds uniformResourceIdentifier entries (`uris`).
 - `siros-did` implements the `decentralized_identifier` Client Identifier Prefix (OpenID4VP 1.0
   §5.9.3). The trust service resolves the DID through the Trust Registry Profile's resolution
   request, and its trust decision states the DID document. The request verifies under the
