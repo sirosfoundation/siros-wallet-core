@@ -741,6 +741,11 @@ All notable changes to this workspace. The format follows
   session expiry, the old token in constant time and the token's own expiry (core §4.5.2).
 - `FileSessionStore` rotates under the same rule. It refuses an expired session or token, and it
   answers `NoSuchSession` and `TokenMismatch` where the rule names them.
+- `wmp_core::authzen::Decision::parse` reads an AuthZEN evaluation response (Authorization API 1.0
+  §5.5, §6.2). It refuses an answer without a boolean `decision` or with a non-object `context`.
+  `BackendProxyPdp` and wmp-member's `SpocpPdp` read their PDP through it. `BackendProxyPdp`
+  answers a `PdpError` where it read a missing decision as untrusted. `SpocpPdp` denies on an HTTP
+  error status.
 - `Profile::on_session_close` runs after `wmp.session.close` closed the session. A refused close
   runs no hook.
 - A flow id is scoped to its session (wmp-core §6.2). The engine runtime keys its flows, its KV

@@ -109,20 +109,20 @@ pub enum Decision {
     Deny,
 }
 
-/// Parse an AuthZEN `EvaluationResponse`: `{"decision": <bool>,
-/// "context"?: ...}`. A present-but-non-boolean decision is malformed
-/// (refused), never guessed.
+/// Reads an AuthZEN evaluation response through
+/// [`wmp_core::authzen::Decision::parse`] (Authorization API 1.0 §5.5).
+///
+/// # Errors
+///
+/// The response breaks §5.5.
 pub fn parse_authzen_decision(response: &serde_json::Value) -> Result<Decision> {
-    match response.get("decision") {
-        Some(serde_json::Value::Bool(true)) => Ok(Decision::Allow),
-        Some(serde_json::Value::Bool(false)) => Ok(Decision::Deny),
-        Some(other) => Err(anyhow!(
-            "the PDP answered a non-boolean decision ({other}) — refusing rather than guessing"
-        )),
-        None => Err(anyhow!(
-            "the PDP answered no decision — refusing rather than guessing"
-        )),
-    }
+    let decision = wmp_core::authzen::Decision::parse(response)
+        .map_err(|e| anyhow!("{e} — refusing rather than guessing"))?;
+    Ok(if decision.allowed {
+        Decision::Allow
+    } else {
+        Decision::Deny
+    })
 }
 
 /// The go-spocp PDP client: the deployment's external rules engine,
@@ -165,7 +165,8 @@ impl SpocpPdp {
     }
 
     /// Evaluate one request, fail-closed: any transport or parse
-    /// failure denies.
+    /// failure denies, and so does an HTTP error status (Authorization
+    /// API 1.0 §10.1.2: the PDP signals an error by its HTTP status).
     pub async fn evaluate(&self, request: &AuthZenRequest) -> Decision {
         match self
             .client
@@ -174,6 +175,10 @@ impl SpocpPdp {
             .send()
             .await
         {
+            Ok(response) if !response.status().is_success() => {
+                tracing::warn!("the PDP answered {} — denying", response.status());
+                Decision::Deny
+            }
             Ok(response) => {
                 let status = response.status();
                 match response.json::<serde_json::Value>().await {

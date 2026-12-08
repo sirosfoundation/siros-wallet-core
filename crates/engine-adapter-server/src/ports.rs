@@ -574,17 +574,17 @@ impl Pdp for BackendProxyPdp {
                 response.status()
             )));
         }
-        // The AuthZEN response: {decision, context} — the engine's
-        // EvaluationResponse {trusted, decision, context}.
+        // The AuthZEN response (Authorization API 1.0 §6.2): {decision,
+        // context} — the engine's EvaluationResponse {trusted, decision,
+        // context}.
         let answer: serde_json::Value = response
             .json()
             .await
             .map_err(|err| PdpError::Error(err.to_string()))?;
+        let verdict = wmp_core::authzen::Decision::parse(&answer)
+            .map_err(|err| PdpError::Error(err.to_string()))?;
         Ok(EvaluationResponse {
-            trusted: answer
-                .get("decision")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or_default(),
+            trusted: verdict.allowed,
             decision: answer
                 .pointer("/context/reason/0/message")
                 .or_else(|| answer.pointer("/context/reason/message"))
@@ -592,7 +592,7 @@ impl Pdp for BackendProxyPdp {
                 .map(str::to_owned),
             // The PDP's context, verbatim — display_name (the registry's own
             // name for the subject) rides it to the verifier info.
-            context: answer.get("context").cloned(),
+            context: verdict.context.map(serde_json::Value::Object),
         })
     }
 

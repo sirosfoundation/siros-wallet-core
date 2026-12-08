@@ -31,6 +31,7 @@
     )
 )]
 
+pub mod authzen;
 pub mod channel_transport;
 pub mod context;
 pub mod discovery;
