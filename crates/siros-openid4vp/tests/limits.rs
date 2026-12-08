@@ -12,7 +12,7 @@ use siros_openid4vp::cbor::{self, CborError};
 use siros_openid4vp::json::{JsonError, MAX_DEPTH, MAX_TEXT, Node};
 use siros_openid4vp::refusal::{ErrorCode, Refused};
 use siros_openid4vp::request::{
-    Alternative, DcqlRule, MAX_ALTERNATIVES, MetadataError, QueryIndex,
+    Alternative, DcqlRule, MAX_ALTERNATIVES, MetadataError, QueryIndex, QuerySet, factor,
 };
 
 use common::{parameters, request_of, test_queries, unsigned};
@@ -321,4 +321,34 @@ fn sets_of_one_choice_are_read_once() {
     let [q0, q1] = [0, 1].map(|at| QueryIndex::new(at).expect("a query"));
     assert_eq!(alternatives, [&[q0][..], &[q0, q1][..]]);
     assert!(heap.bytes <= 64 * hostile.len(), "{heap:?}");
+}
+
+/// One required set of the options [q0..q39] and [q0]. The subset search tried every subset of
+/// the 39 positions beside a pivot, about 5.5e11 tests. The finest factoring, by hand, is {q0}
+/// and {q1..q39}: q0 is in every alternative, and q1 to q39 come and go together.
+#[test]
+fn the_factoring_of_a_wide_option_is_polynomial() {
+    let ids: Vec<String> = (0..40).map(|k| format!("q{k}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let options: Vec<String> = [&ids[..], &ids[..1]]
+        .iter()
+        .map(|option| {
+            let quoted: Vec<String> = option.iter().map(|id| format!("\"{id}\"")).collect();
+            format!("[{}]", quoted.join(","))
+        })
+        .collect();
+    let set = format!(r#"{{"options":[{}]}}"#, options.join(","));
+    let text = parameters(&with_sets(&ids, &[set]), "");
+    let received = unsigned(&text).expect("received");
+    let request = request_of(&received).expect("two alternatives");
+    let family = request.alternative_sets();
+    let (blocks, heap) = measured(|| factor(&family, request.query_order()));
+    let query = |at: usize| QueryIndex::new(at).expect("a query");
+    assert_eq!(
+        blocks,
+        [QuerySet::of([query(0)]), QuerySet::of((1..40).map(query))]
+    );
+    // Each of the 40 positions tests each block once at most, a test a few allocations: 40²
+    // bounds the calls. The subset search asked for more than 2^24.
+    assert!(heap.calls <= 40 * 40, "{heap:?}");
 }

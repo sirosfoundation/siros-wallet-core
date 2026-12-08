@@ -19,98 +19,68 @@ pub fn project<P: Position>(family: &[Set<P>], block: Set<P>) -> Vec<Set<P>> {
     out
 }
 
-/// Whether the family is the product of its projections on `block` and on `rest`.
-#[must_use]
-pub fn splits<P: Position>(family: &[Set<P>], block: Set<P>, rest: Set<P>) -> bool {
-    let left = project(family, block);
-    let right = project(family, rest);
-    let products: FxHashSet<Set<P>> = left
-        .iter()
-        .flat_map(|x| right.iter().map(|y| x.union(*y)))
-        .collect();
-    let sets: FxHashSet<Set<P>> = family.iter().copied().collect();
-    products == sets
-}
-
 /// The finest partition of the family's positions over which the family is a product, its
-/// blocks in `order` of their first position. The block of each pivot is the smallest set holding
-/// it that splits what remains: any splitting set holds the finest factoring's block.
+/// blocks in `order` of their first position; a position `order` lacks comes after, in index
+/// order.
+///
+/// The positions join one at a time, in that order. The finest partition of the positions so far
+/// keeps each block the new position does not need, and merges the others with it. The block
+/// sets that may merge are closed under supersets and intersections, so dropping each block the
+/// product does not need leaves the least one. A test counts distinct projections, so the work is
+/// O(n² × |family|) for n positions.
 #[must_use]
 pub fn factor<P: Position>(family: &[Set<P>], order: &[P]) -> Vec<Set<P>> {
     let present = family.iter().fold(Set::empty(), |all, set| all.union(*set));
-    let mut remaining: Vec<P> = order
+    let mut positions: Vec<P> = Vec::new();
+    let mut listed = Set::empty();
+    for position in order
         .iter()
         .copied()
+        .chain(present.iter())
         .filter(|p| present.contains(*p))
-        .collect();
-    let ordered = Set::of(remaining.iter().copied());
-    remaining.extend(present.difference(ordered).iter());
-    let mut blocks = Vec::new();
-    let mut current = family.to_vec();
-    while let Some((&pivot, others)) = remaining.split_first() {
-        let all = Set::of(remaining.iter().copied());
-        // The whole remainder always splits: its rest is empty.
-        let found = (0..others.len())
-            .flat_map(|size| Combinations::new(others, size))
-            .map(|extra| extra.with(pivot))
-            .find(|block| splits(&current, *block, all.difference(*block)))
-            .unwrap_or(all);
-        blocks.push(found);
-        remaining.retain(|p| !found.contains(*p));
-        current = project(&current, Set::of(remaining.iter().copied()));
-    }
-    blocks
-}
-
-/// The `size`-element combinations of `items` as sets, in lexicographic order of positions.
-struct Combinations<'i, P> {
-    items: &'i [P],
-    indices: Vec<usize>,
-    done: bool,
-}
-
-impl<'i, P: Position> Combinations<'i, P> {
-    fn new(items: &'i [P], size: usize) -> Self {
-        Self {
-            items,
-            indices: (0..size).collect(),
-            done: size > items.len(),
+    {
+        if !listed.contains(position) {
+            listed = listed.with(position);
+            positions.push(position);
         }
     }
-}
-
-impl<P: Position> Iterator for Combinations<'_, P> {
-    type Item = Set<P>;
-
-    fn next(&mut self) -> Option<Set<P>> {
-        if self.done {
-            return None;
-        }
-        let set = Set::of(
-            self.items
-                .iter()
-                .enumerate()
-                .filter(|(at, _)| self.indices.contains(at))
-                .map(|(_, item)| *item),
-        );
-        let n = self.items.len();
-        let k = self.indices.len();
-        // Advance the rightmost index that can still move, then reset those after it.
-        match self
-            .indices
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|&(i, &at)| at < n - k + i)
-            .map(|(i, &at)| (i, at + 1))
-        {
-            Some((i, start)) => {
-                for (offset, index) in self.indices.iter_mut().skip(i).enumerate() {
-                    *index = start + offset;
-                }
+    // Each block with the rank of its first position.
+    let mut blocks: Vec<(usize, Set<P>)> = Vec::new();
+    let mut joined = Set::empty();
+    for (rank, &position) in positions.iter().enumerate() {
+        joined = joined.with(position);
+        let whole = distinct(family, joined);
+        let mut merged = joined;
+        let mut first = rank;
+        let mut kept = Vec::new();
+        for (block_first, block) in blocks {
+            let fewer = merged.difference(block);
+            if splits_at(family, fewer, joined.difference(fewer), whole) {
+                merged = fewer;
+                kept.push((block_first, block));
+            } else {
+                first = first.min(block_first);
             }
-            None => self.done = true,
         }
-        Some(set)
+        kept.push((first, merged));
+        blocks = kept;
     }
+    blocks.sort_unstable_by_key(|(first, _)| *first);
+    blocks.into_iter().map(|(_, block)| block).collect()
+}
+
+/// The number of distinct intersections of the family's sets with `block`.
+fn distinct<P: Position>(family: &[Set<P>], block: Set<P>) -> usize {
+    family
+        .iter()
+        .map(|set| set.intersection(block))
+        .collect::<FxHashSet<_>>()
+        .len()
+}
+
+/// Whether the family's projection on `block` ∪ `rest`, of `whole` distinct sets, is the product
+/// of its projections on the disjoint `block` and `rest`. The projection lies inside that
+/// product, so equal sizes make them equal.
+fn splits_at<P: Position>(family: &[Set<P>], block: Set<P>, rest: Set<P>, whole: usize) -> bool {
+    distinct(family, block).checked_mul(distinct(family, rest)) == Some(whole)
 }
