@@ -894,9 +894,11 @@ pub trait PrefixClaim {
         -> Result<EndpointBasis, Unbound>;
 }
 /// `Name`: the decision's name for the Verifier breaks the rule of display text
-/// (`DisplayText::label`, §4.2), and A6 refuses the request. `Unworded`: the wallet's context
-/// words no text of the binding, which ends the authentication with a `Fault`.
-pub enum Unbound { Denied, Endpoint, Name(TextError), Unworded(ResolveError) }    // A6, A12
+/// (`DisplayText::label`, §4.2), and A6 refuses the request. `Rule`: the decisions break the
+/// prefix's rule, with the plug-in's cause, which the core reports under the prefix's name
+/// (`Unauthenticated::Binding`, A6). `Unworded`: the wallet's context words no text of the
+/// binding, which ends the authentication with a `Fault`.
+pub enum Unbound { Denied, Rule(Box<dyn Explain>), Endpoint, Name(TextError), Unworded(ResolveError) } // A6, A12
 
 /// A decision's context in the vocabulary every prefix of the workspace reads, and the caller's
 /// trust service writes: `name`, a string the consent shows; `facts`, an object of what the
@@ -995,9 +997,9 @@ give. `ClientId::prefixed` (§5.9.1) is the one reading of a prefix: the classif
 `ClientClaim`'s original identifier and `WalletMetadata::of` call it. A build without `signed`
 registers no prefix and refuses a signed request with A2 (A1 for `origin`), as a build that
 registers no prefix does; its `DcApiProtocols` hold the unsigned protocol alone, so U1 refuses the
-signed two first. Each A rule's text leads with its rule (A1 to A14); A9 carries the `TimeError`,
-A10 the `aud`, A12 the `response_uri` or `None`, A13 the `NotHttps`, and A14 the rule's
-`Refusal`, whose code `Unauthenticated::code` returns. RFC 7519 makes `exp` and `aud` optional; a
+signed two first. Each A rule's text leads with its rule (A1 to A14); A5 and A6's `Binding` carry
+the `PrefixRefusal`, A9 the `TimeError`, A10 the `aud`, A12 the `response_uri` or `None`, A13 the
+`NotHttps`, and A14 the rule's `Refusal`, whose code `Unauthenticated::code` returns. RFC 7519 makes `exp` and `aud` optional; a
 deployment that requires them registers an `ObjectRule`: siros-webuild's `Cs02Claims` holds CS-02
 §8.2's "The Presentation Request Object MUST include" for the WE BUILD build.
 
@@ -2473,7 +2475,7 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | A3 | A signed DC API request without `client_id` | `invalid_request` | DC API alone | A.2 |
 | A5 | A registered prefix's rule: siros-x509's `x509_hash` and `x509_san_dns` rules (section 8.2 lists each) | `invalid_request` | Unverified | §5.9.3, RFC 7515 §4.1.6, RFC 5280 §4.2.1.6, §7.2 |
 | A7 | A signature whose `alg` the `Haip` the prefix's registration reached does not state (`Haip::verifies`), refused before the caller is asked | `invalid_request_object` | Unverified | RFC 8725 §3.1 |
-| A6 | A `Deny`, a decision that binds nothing, or a decision's name that breaks the rule of display text | `invalid_request` | Unverified | §5.9.3, §15.8.2 |
+| A6 | A `Deny`, a decision that binds nothing, or a decision's name that breaks the rule of display text; with the prefix's rule when the decisions break it (`Unauthenticated::Binding`) | `invalid_request` | Unverified | §5.9.3, §15.8.2 |
 | A8 | The signature does not verify under the bound key, or the key does not fit its `alg` (`Haip::verify`) | `invalid_request_object` | Listed under a `Framework` binding, else Unverified | RFC 9101 §6.2 |
 | A9 | The Request Object outside `exp`, `nbf` | `invalid_request_object` | as A8 | RFC 7519 §4.1.4, §4.1.5 |
 | A10 | `aud` present and other than `https://self-issued.me/v2` | `invalid_request_object` | as A8 | §5.8, RFC 7519 §4.1.3 (reading 13) |
@@ -5022,10 +5024,10 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ClientClaim` | `authenticate` | A signed request's claim: its Client Identifier, the signature it belongs to, the parameters and the channel | Holds: private fields; only `EnvelopeAuthApi::questions` makes one |
 | `ClientClaimApi` | `authenticate` | Reads a claim's parts | Holds: the inherent methods of `ClientClaim` |
 | `ClaimChannel` | `authenticate` | The DC API with its Origin, or a URI with its parsed `request_uri` and `response_uri` (§15.8.2, A13) | Holds: an enum of checked references; every variant is a channel |
-| `PrefixRefusal` | `authenticate` | A prefix rule a claim breaks, with the prefix the core called (A5) | Holds: a refusal struct; private fields; the core makes it from `ClientPrefix::claim`'s refusal |
+| `PrefixRefusal` | `authenticate` | A prefix rule a claim or its decisions break, with the prefix the core called (A5, A6) | Holds: a refusal struct; private fields; the core makes it from `ClientPrefix::claim`'s refusal and from `Unbound::Rule` |
 | `ClientPrefix` | `authenticate` | A prefix plug-in: names its prefix (§5.9.3) | Holds: a trait; `name` returns a checked `PrefixName` |
 | `PrefixClaim` | `authenticate` | A claim's evaluations, then its binding and endpoint from their decisions | Fixed (caller list): `questions` gives `Evaluation`s; `bind` and `endpoint` read `Decided`, the decisions on the claim's own evaluations |
-| `Unbound` | `authenticate` | One variant per rule: A6's `Deny`, A6's name that breaks the rule of display text, A12, and a binding's text the wallet's context does not word | Holds: a refusal enum, one variant per rule |
+| `Unbound` | `authenticate` | One variant per rule: A6's `Deny`, A6's name that breaks the rule of display text, A6 with the prefix's rule, A12, and a binding's text the wallet's context does not word | Holds: a refusal enum, one variant per rule |
 | `Vocabulary` | `authenticate` | A decision's `name`, `facts` and `endpoints`, which every prefix reads | Holds: private fields, `name` a `DisplayText` label; only `read` makes one, from a decision whose members have their types |
 | `BoundEndpoint` | `authenticate` | The DC API, or the request's `response_uri` with what vouches for it | Holds: an enum; `ResponseUri` holds a parsed `ResponseUri` and an `EndpointBasis` |
 | `EndpointBasis` | `authenticate` | The framework or the request vouches for a `response_uri` (RFC 6749 §4.1.2.1) | Holds: an enum whose every variant is a basis |

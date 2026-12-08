@@ -211,8 +211,8 @@ pub enum ClaimChannel<'c> {
     },
 }
 
-/// A prefix rule a claim breaks: the prefix the core called, and the plug-in's rule (A5). The
-/// core makes one from `PrefixHost::claim`'s refusal.
+/// A prefix rule a claim breaks: the prefix the core called, and the plug-in's rule. The core
+/// makes one from `PrefixHost::claim`'s refusal (A5) and from `Unbound::Rule` (A6).
 #[derive(Debug, thiserror::Error, Explain)]
 #[explain(id = "authenticate.prefix")]
 #[error("{prefix}: {rule}")]
@@ -294,7 +294,8 @@ pub trait PrefixClaim {
     ///
     /// # Errors
     ///
-    /// The decisions bind nothing, or `context` words no text of the binding.
+    /// The decisions bind nothing or break the prefix's rule, or `context` words no text of the
+    /// binding.
     fn bind(
         &self,
         decided: Decided<'_>,
@@ -319,12 +320,18 @@ pub trait PrefixClaim {
 
 #[cfg(feature = "signed")]
 /// Why a claim binds nothing.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+#[derive(Debug, thiserror::Error, Explain)]
 pub enum Unbound {
     /// A6: a `Deny`, or a decision that binds nothing.
     #[error("the trust framework does not bind the Verifier")]
     #[explain(id = "authenticate.unbound.denied")]
     Denied,
+    /// A6: the decisions break the prefix's rule, its cause the plug-in's: a DID document
+    /// without the `kid`'s verification method, an attestation's signature under its issuer's
+    /// key.
+    #[error("{0}")]
+    #[explain(id = "authenticate.unbound.rule")]
+    Rule(#[source] Box<dyn Explain>),
     /// A12: the decision's `endpoints` omit the `response_uri`, or the prefix's own endpoint
     /// rule refuses it (§5.9.3).
     #[error("the response_uri is none the framework allows")]
@@ -522,7 +529,9 @@ pub enum Unauthenticated {
     #[error("A1 the origin Client Identifier Prefix is reserved")]
     #[explain(id = "authenticate.a1")]
     Origin,
-    /// A2: a prefix the wallet does not support, or none (a pre-registered client; §5.9.2).
+    /// A2: a prefix the wallet does not support, or none (a pre-registered client; §5.9.2). A
+    /// signed request under `redirect_uri` is one. §5.9.3: "Requests using the redirect_uri Client
+    /// Identifier Prefix cannot be signed".
     #[error("A2 the Client Identifier {client_id} names no prefix the wallet supports")]
     #[explain(id = "authenticate.a2")]
     UnknownPrefix {
@@ -562,6 +571,10 @@ pub enum Unauthenticated {
         #[source]
         cause: TextError,
     },
+    /// A6: the decisions break the prefix's rule (`Unbound::Rule`).
+    #[error("A6 {0}")]
+    #[explain(id = "authenticate.a6_rule")]
+    Binding(#[source] PrefixRefusal),
     /// A8: the signature does not verify under the bound key.
     #[error("A8 the signature does not verify")]
     #[explain(id = "authenticate.a8")]
@@ -618,6 +631,7 @@ impl Unauthenticated {
             | Self::Prefix(_)
             | Self::Untrusted { .. }
             | Self::Name { .. }
+            | Self::Binding(_)
             | Self::Endpoint { .. }
             | Self::EndpointScheme(_) => ErrorCode::INVALID_REQUEST,
         }

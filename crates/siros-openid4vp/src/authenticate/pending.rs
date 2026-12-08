@@ -520,6 +520,7 @@ impl<'e, H: CoreHost> Pending<'e, H> {
                         check
                             .claim(
                                 &client_id,
+                                prefix,
                                 claim.as_ref(),
                                 &signed,
                                 Decided::of(filled.replies()),
@@ -649,6 +650,7 @@ impl<'e> Check<'_, 'e> {
     fn claim(
         &self,
         client_id: &ClientId<'_>,
+        prefix: PrefixName,
         claim: &dyn PrefixClaim,
         signed: &Signed<'_>,
         decided: Decided<'_>,
@@ -657,7 +659,7 @@ impl<'e> Check<'_, 'e> {
         let unverified = || self.envelope.route();
         let binding = claim
             .bind(decided, self.now, self.config.skew, self.context)
-            .map_err(|unbound| self.unbound(client_id, unbound, unverified()))?;
+            .map_err(|unbound| self.unbound(client_id, prefix, unbound, unverified()))?;
         let endpoint = match self.envelope.channel() {
             Channel::DcApi(_) => BoundEndpoint::DcApi,
             Channel::Uri => {
@@ -669,7 +671,7 @@ impl<'e> Check<'_, 'e> {
                 })?;
                 let basis = claim
                     .endpoint(decided, uri)
-                    .map_err(|unbound| self.unbound(client_id, unbound, unverified()))?;
+                    .map_err(|unbound| self.unbound(client_id, prefix, unbound, unverified()))?;
                 BoundEndpoint::ResponseUri {
                     uri: uri.clone(),
                     basis,
@@ -708,11 +710,12 @@ impl<'e> Check<'_, 'e> {
     }
 
     /// A6 for a decision that binds nothing or names the Verifier with a text the wallet cannot
-    /// show, and A12 for an endpoint the decision omits, on `route`; the wallet's fault for a
-    /// binding its context does not word.
+    /// show, with the prefix's rule when the decisions break it, and A12 for an endpoint the
+    /// decision omits, on `route`; the wallet's fault for a binding its context does not word.
     fn unbound(
         &self,
         client_id: &ClientId<'_>,
+        prefix: PrefixName,
         unbound: Unbound,
         route: Option<ErrorRoute<'e>>,
     ) -> Box<Failed<'e>> {
@@ -721,6 +724,10 @@ impl<'e> Check<'_, 'e> {
                 Unauthenticated::Untrusted {
                     client_id: client_id.to_string(),
                 },
+                route,
+            ),
+            Unbound::Rule(rule) => Failed::rule(
+                Unauthenticated::Binding(PrefixRefusal { prefix, rule }),
                 route,
             ),
             Unbound::Endpoint => Failed::rule(
