@@ -2477,6 +2477,7 @@ own rules after C6. A mode's and a profile's rules carry their own codes (`Reque
 | S4 | `dcql_query` beside a `scope` naming a registered query | `invalid_request` | §5.1, §8.5 |
 | C7 | The core's JWE modes' rule (`KeyRule`), a mode rule: no key and `enc` the key rule accepts | `invalid_request` | §8.3, HAIP §5 (reading 25) |
 | `dcql.alternatives` | Credential Sets that allow more than `request::MAX_ALTERNATIVES`, 1024 alternatives, counted before one is built: the wallet's bound. The count multiplies every set, sets that share no query included: 11 optional sets of one query each allow 2048 and are refused. OpenID4VP 1.0's examples allow 6 alternatives at most, engine-vectors' queries 1, and the repository's fixtures 6. | `invalid_request` | §6.4.2 |
+| `claims.options` | A Credential Query's `claim_sets` of more than `claims::MAX_OPTIONS`, 1024 options: the wallet's bound. The claims kit reports it as `KitRule::Claims`. | `invalid_request` | §6.4.1 |
 | C0–C4, C6, C8 | Unchanged | unchanged | §5.1, A.2 |
 | `SchemeRule` | A scheme's request rules beside PaSO's, TS12's among them (section 4.10.2) | `invalid_transaction_data`; `Multiple` `invalid_request` | TS12 §4.2, CS-12 §8.1 |
 

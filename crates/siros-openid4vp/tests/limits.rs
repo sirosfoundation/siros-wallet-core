@@ -9,6 +9,7 @@ use std::cell::Cell;
 
 use siros_openid4vp::arrival::Unreadable;
 use siros_openid4vp::cbor::{self, CborError};
+use siros_openid4vp::claims::{Claims, ClaimsError, MAX_OPTIONS};
 use siros_openid4vp::jose::{JsonJws, JwsError, MAX_SIGNATURES};
 use siros_openid4vp::json::{JsonError, MAX_DEPTH, MAX_TEXT, Node};
 use siros_openid4vp::refusal::{ErrorCode, Refused};
@@ -381,4 +382,19 @@ fn signatures_past_max_signatures_are_refused_before_they_are_read() {
     assert_eq!(read, Some(JwsError::Signatures));
     assert!(heap.bytes <= 64 * hostile.len(), "{heap:?}");
     eprintln!("EVIDENCE signatures: {heap:?} for {} bytes", hostile.len());
+}
+
+/// `claim_sets` of [`MAX_OPTIONS`] options is read, and one more option is refused with the
+/// bound's error.
+#[test]
+fn claim_sets_past_max_options_are_refused() {
+    let read = |options: usize| {
+        let text = format!(
+            r#"{{"claims":[{{"id":"a","path":["a"]}}],"claim_sets":[{}]}}"#,
+            vec![r#"["a"]"#; options].join(",")
+        );
+        Claims::parse(&Node::parse(&text).expect("JSON")).map(|_| ())
+    };
+    assert_eq!(read(MAX_OPTIONS), Ok(()));
+    assert_eq!(read(MAX_OPTIONS + 1), Err(ClaimsError::Options));
 }

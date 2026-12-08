@@ -371,7 +371,16 @@ pub enum ClaimsError {
     #[error("more than 64 claims")]
     #[explain(id = "claims.too_many")]
     TooMany,
+    /// `claim_sets` holds more than [`MAX_OPTIONS`] options.
+    #[error("claim_sets holds more than {} options", MAX_OPTIONS)]
+    #[explain(id = "claims.options")]
+    Options,
 }
+
+/// The most options `claim_sets` holds. §6.4.1 sets no bound; this is the wallet's, equal to
+/// `request::MAX_ALTERNATIVES`. Matching factors each credential's options, in work that grows
+/// with their number times the square of the claims.
+pub const MAX_OPTIONS: usize = 1024;
 
 impl<'a> Claims<'a> {
     /// Parses the members of a query object: without `claim_sets`, one option holding every
@@ -410,6 +419,9 @@ impl<'a> Claims<'a> {
                     .as_array()
                     .filter(|sets| !sets.is_empty() && !claims.is_empty())
                     .ok_or(ClaimsError::ClaimSets)?;
+                if sets.len() > MAX_OPTIONS {
+                    return Err(ClaimsError::Options);
+                }
                 if let Some(absent) = claims.iter().position(|claim| claim.id.is_none()) {
                     return Err(ClaimsError::IdAbsent { claim: absent });
                 }
