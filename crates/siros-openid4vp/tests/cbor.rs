@@ -496,6 +496,37 @@ fn a_cose_encrypt_label_in_both_buckets_is_refused() {
     );
 }
 
+/// RFC 9052 §1.5 makes a header label an `int` or a `tstr`. A COSE_Encrypt whose protected bucket
+/// holds 4,097 labels, each a map nested 29 levels, is refused before two labels are compared, and
+/// the check asks for no heap beyond the bucket's decoding. A check that writes each label's
+/// encoding asks for 161.6 bytes more per byte of the bucket.
+#[test]
+fn a_header_key_that_is_no_label_is_refused_before_labels_compare() {
+    let int = |n: i64| Value::Integer(n.into());
+    let label = |i: i64| {
+        (0..28).fold(Value::Map(vec![(int(i), int(0))]), |inner, _| {
+            Value::Map(vec![(inner, int(0))])
+        })
+    };
+    let bucket = encode(&Value::Map((0..4097).map(|i| (label(i), int(0))).collect())).unwrap();
+    let (decoded, decoding) = measured(|| decode(&bucket).map(drop));
+    assert!(decoded.is_ok(), "{decoded:?}");
+    let encrypt = Value::Array(vec![
+        Value::Bytes(bucket),
+        Value::Map(Vec::new()),
+        Value::Null,
+        Value::Array(Vec::new()),
+    ]);
+    let (read, reading) = measured(|| read_encrypt(encrypt).map(drop));
+    assert!(matches!(read, Err(CoseShape::Layout { .. })), "{read:?}");
+    assert!(
+        reading.bytes <= decoding.bytes,
+        "{} bytes, {} to decode",
+        reading.bytes,
+        decoding.bytes
+    );
+}
+
 /// A linear congruential draw in `0..n`.
 fn draw(seed: &mut u64, n: usize) -> usize {
     *seed = seed
