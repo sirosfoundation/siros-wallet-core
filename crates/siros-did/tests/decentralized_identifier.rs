@@ -68,12 +68,19 @@ fn verifier_jwk() -> String {
         .to_string()
 }
 
-/// The DID document whose one verification method, under `method_id`, holds the Verifier's key.
-fn document(method_id: &str) -> String {
+/// The DID document whose one verification method, under `method_id`, holds the Verifier's key,
+/// and whose `relationship` references `reference`.
+fn related(method_id: &str, relationship: &str, reference: &str) -> String {
     format!(
-        r#"{{"id":"{DID}","verificationMethod":[{{"id":"{method_id}","type":"JsonWebKey2020","controller":"{DID}","publicKeyJwk":{}}}]}}"#,
+        r#"{{"id":"{DID}","verificationMethod":[{{"id":"{method_id}","type":"JsonWebKey2020","controller":"{DID}","publicKeyJwk":{}}}],"{relationship}":["{reference}"]}}"#,
         verifier_jwk()
     )
+}
+
+/// The DID document whose one verification method, under `method_id`, holds the Verifier's key
+/// for authentication.
+fn document(method_id: &str) -> String {
+    related(method_id, "authentication", method_id)
 }
 
 /// The trust service: the DID's resolution permits; the trust evaluation answers as `trust`
@@ -199,8 +206,13 @@ fn refusal(header: &str, client_id: &str, decide: &dyn Fn(&Evaluation) -> Decisi
 #[test]
 fn a_did_request_authenticates_under_its_verification_method() {
     let registry = registry();
-    // The method's id written in full and relative to the DID (DID Core §3.2.2).
-    for method_id in [KID, "#key-1"] {
+    // The method's id written in full and relative to the DID (DID Core §3.2.2); the method
+    // referenced for authentication or for assertion (DID Core §5.3).
+    for document in [
+        document(KID),
+        document("#key-1"),
+        related(KID, "assertionMethod", "#key-1"),
+    ] {
         let text = data(&VERIFIER_SECRET, &header(KID), CLIENT_ID);
         let origin = Origin::parse(ORIGIN).expect("origin");
         let received = Received::dc_api("openid4vp-v1-signed", &text, origin, &DcApiProtocols::ALL)
@@ -239,7 +251,7 @@ fn a_did_request_authenticates_under_its_verification_method() {
         );
         assert_eq!(action.name.as_str(), "credential-verifier");
         assert_eq!((resource.kind.as_str(), resource.id.as_str()), ("kid", KID));
-        let decide = service(Some(document(method_id)), TestTrust::default());
+        let decide = service(Some(document), TestTrust::default());
         let done = pending
             .authenticate(&decide, &config(), english(), &TestHost::default())
             .expect("authenticated");
@@ -396,9 +408,34 @@ fn each_did_rule_refuses_its_claim() {
                 kid: KID.to_owned(),
             },
         ),
+        // DID Core §5.3: a method that no relationship this prefix reads references, or that
+        // only a method embedded under its id names.
+        (
+            Some(related(KID, "keyAgreement", KID)),
+            DidRefusal::Unauthorized {
+                kid: KID.to_owned(),
+            },
+        ),
         (
             Some(format!(
-                r#"{{"id":"{DID}","verificationMethod":[{{"id":"{KID}","publicKeyMultibase":"z6Mk"}}]}}"#
+                r#"{{"id":"{DID}","verificationMethod":[{{"id":"{KID}","publicKeyJwk":{jwk}}}],"authentication":[{{"id":"{KID}","publicKeyJwk":{jwk}}}]}}"#
+            )),
+            DidRefusal::Unauthorized {
+                kid: KID.to_owned(),
+            },
+        ),
+        (
+            Some(document(KID).replace(
+                r#""authentication":["did:example:123#key-1"]"#,
+                r#""authentication":"did:example:123#key-1""#,
+            )),
+            DidRefusal::Relationship {
+                property: "authentication".to_owned(),
+            },
+        ),
+        (
+            Some(format!(
+                r#"{{"id":"{DID}","verificationMethod":[{{"id":"{KID}","publicKeyMultibase":"z6Mk"}}],"authentication":["{KID}"]}}"#
             )),
             DidRefusal::JwkAbsent {
                 kid: KID.to_owned(),

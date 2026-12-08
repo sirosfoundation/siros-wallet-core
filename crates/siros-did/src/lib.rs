@@ -1,7 +1,8 @@
 //! The `decentralized_identifier` Client Identifier Prefix (OpenID4VP 1.0 §5.9.3) for the SIROS
 //! wallet core. The original Client Identifier is a DID (DID Core 1.0 §3.1). The `kid` of the
-//! signed request names a verification method of the DID's document, and the request verifies
-//! under that method's `publicKeyJwk`. The crate asks the caller's trust service two questions:
+//! signed request names a verification method of the DID's document. `authentication` or
+//! `assertionMethod` references the method (DID Core §5.3), and the request verifies under its
+//! `publicKeyJwk`. The crate asks the caller's trust service two questions:
 //!
 //! - the DID's resolution, in the shape of the AuthZEN Trust Registry Profile
 //!   (draft-johansson-authzen-trust): a subject of type `key` whose id is the DID, and nothing
@@ -126,6 +127,23 @@ pub enum DidRefusal {
     #[error("the DID document holds the verification method {kid} twice")]
     #[explain(id = "method_twice")]
     MethodTwice {
+        /// The `kid`.
+        kid: String,
+    },
+    /// A6: `authentication` or `assertionMethod` is no set of verification methods, each a DID
+    /// URL or a map with a string `id` (DID Core §5.3.1, §5.3.2).
+    #[error("the DID document's {property} is no set of verification methods")]
+    #[explain(id = "relationship")]
+    Relationship {
+        /// The relationship's property.
+        property: String,
+    },
+    /// A6: neither `authentication` nor `assertionMethod` references the `kid`'s verification
+    /// method. DID Core §5.3: "Verification methods that are not associated with a particular
+    /// verification relationship cannot be used for that verification relationship".
+    #[error("neither authentication nor assertionMethod references the verification method {kid}")]
+    #[explain(id = "unauthorized")]
+    Unauthorized {
         /// The `kid`.
         kid: String,
     },

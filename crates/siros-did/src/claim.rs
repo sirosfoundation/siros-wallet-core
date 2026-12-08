@@ -23,6 +23,9 @@ const KEY: EntityType = siros_syntax::checked!(EntityType, "key");
 const CLIENT_ID: EntityType = siros_syntax::checked!(EntityType, "client_id");
 const KID: EntityType = siros_syntax::checked!(EntityType, "kid");
 const VERIFIER: ActionName = siros_syntax::checked!(ActionName, "credential-verifier");
+/// The verification relationships under which a method signs a Request Object: authentication
+/// (DID Core §5.3.1) and assertion (§5.3.2).
+const RELATIONSHIPS: [&str; 2] = ["authentication", "assertionMethod"];
 
 /// A claim read by the `decentralized_identifier` prefix: the claim, its DID and its `kid`, and
 /// each as an evaluation's id.
@@ -61,6 +64,7 @@ impl DidClaim<'_> {
             .and_then(Node::as_array)
             .ok_or_else(|| broken(DidRefusal::Methods))?;
         let method = self.method(methods)?;
+        self.authorized(document)?;
         let jwk = method.get("publicKeyJwk").ok_or_else(|| {
             broken(DidRefusal::JwkAbsent {
                 kid: self.kid.to_string(),
@@ -92,6 +96,42 @@ impl DidClaim<'_> {
             [_, _, ..] => Err(broken(DidRefusal::MethodTwice {
                 kid: self.kid.to_string(),
             })),
+        }
+    }
+
+    /// `authentication` or `assertionMethod` references the `kid`'s method, in full or relative
+    /// (DID Core §5.3). A method embedded in a relationship authorizes only itself, and it lies
+    /// outside `verificationMethod`, where §5.9.3 takes the key from.
+    fn authorized(&self, document: &Object<'static>) -> Result<(), Unbound> {
+        let mut referenced = false;
+        for property in RELATIONSHIPS {
+            let Some(value) = document.get(property) else {
+                continue;
+            };
+            let malformed = || {
+                broken(DidRefusal::Relationship {
+                    property: property.to_owned(),
+                })
+            };
+            for item in value.as_array().ok_or_else(malformed)? {
+                match item {
+                    Node::String(reference) => referenced |= self.kid.named_by(reference),
+                    Node::Object(embedded)
+                        if embedded.get("id").and_then(Node::as_str).is_some() => {}
+                    Node::Object(_)
+                    | Node::Null
+                    | Node::Bool(_)
+                    | Node::Number(_)
+                    | Node::Array(_) => return Err(malformed()),
+                }
+            }
+        }
+        if referenced {
+            Ok(())
+        } else {
+            Err(broken(DidRefusal::Unauthorized {
+                kid: self.kid.to_string(),
+            }))
         }
     }
 }

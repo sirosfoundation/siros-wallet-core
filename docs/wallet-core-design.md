@@ -2516,6 +2516,13 @@ parameter"). The caller's trust service resolves the DID and decides the trust.
     to the DID (DID Core §3.2.2);
   - two methods have the `kid` as their `id` (`MethodTwice`). DID Core §5.2 makes the methods a
     set;
+  - `authentication` or `assertionMethod` is no array of DID URLs and maps that each hold a
+    string `id` (`Relationship`; DID Core §5.3.1, §5.3.2);
+  - neither `authentication` nor `assertionMethod` references the method, in full or relative
+    (`Unauthorized`; DID Core §5.3: "Verification methods that are not associated with a
+    particular verification relationship cannot be used for that verification relationship").
+    A method embedded in a relationship authorizes only itself, and §5.9.3 takes the key from
+    `verificationMethod`;
   - the method holds no `publicKeyJwk` (`JwkAbsent`).
 
   The core binds the method's `publicKeyJwk` from the trust decision (`Decided::stated`). It
@@ -6251,7 +6258,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | Unreadable | U1 to U14, U16 to U19, one each | 18 |
 | Unauthenticated, core | A1, A2, A3, A6 (a `Deny` on the access evaluation; a `Deny` on a resolution before the access evaluation's `Permit`), A7 (an `alg` the test `Haip` does not state, before any question), A8 (a payload altered after signing; an attacker's signature with its header `jwk` beside the Verifier's `x5c`), A9 to A13, A14 (`TestObjectRule`'s refusal under its own code) | 14 |
 | A5, siros-x509 | `x509_hash`: the identifier no base64url of 32 octets; the leaf's hash unequal. `x509_san_dns`: the identifier no DNS name in preferred name syntax; no dNSName of the leaf naming it; without `endpoints`, a `response_uri` on another host (A12). Both: `x5c` absent; `x5c` empty; an item no base64; an item no DER certificate; an item with one trailing byte (x509-cert's entry point); the leaf's key no uncompressed P-256 point | 11 |
-| A5, A6, siros-did | A5: the identifier no DID (a method name with a capital, an empty method-specific id); no `kid`; a `kid` of another DID, the DID itself, an empty fragment, a relative `kid`. A6: no document; a document of another `id`; `verificationMethod` no array, a method without `id`; no method named; two methods named; no `publicKeyJwk`; a private member; a `Deny` on the trust question after the resolution's `Permit` | 16 |
+| A5, A6, siros-did | A5: the identifier no DID (a method name with a capital, an empty method-specific id); no `kid`; a `kid` of another DID, the DID itself, an empty fragment, a relative `kid`. A6: no document; a document of another `id`; `verificationMethod` no array, a method without `id`; no method named; two methods named; a relationship no array; the method referenced by neither relationship, named only by an embedded method; no `publicKeyJwk`; a private member; a `Deny` on the trust question after the resolution's `Permit` | 19 |
 | siros-did with `mls` | `x5c` absent (A5); a Request Object under another key (A8) | 2 |
 | Routed | P1 (absent, a type no registered type names); C5 (absent, no registered mode on the channel, `direct_post`); P5; P6; P7; N1; S3; S4; C7 (no key the rule accepts, no `enc` it accepts) | 13 |
 | Entry points | fluent-uri's parse (U3: an invalid percent-encoding); serde_urlencoded's read through `QueryRead` (U4: an unknown name twice); `ClientId::parse` (U3: `%FF` in `client_id`); base64 (U10: a part no base64url); the `json` module under JOSE: a header member twice (U10), a payload member twice (U3), a JWS JSON member twice (U10), a signature object's member twice (U10), an unprotected header's member twice (U10); RFC 7515 §7.2.1 (U10: one name in both headers) | 10 |
@@ -6266,7 +6273,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
 | Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `Sign1Fault::Label` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
-| **Total** | | **189** |
+| **Total** | | **192** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing

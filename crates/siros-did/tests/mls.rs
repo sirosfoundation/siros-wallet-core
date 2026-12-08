@@ -186,7 +186,7 @@ fn a_did_mls_request_authenticates_under_its_x5c_leaf_and_is_evaluated_by_its_x5
         .to_string();
     let header = r#"{"alg":"ES256","typ":"oauth-authz-req+jwt","kid":"did:example:123#key-1"}"#;
     let document = format!(
-        r#"{{"id":"did:example:123","verificationMethod":[{{"id":"did:example:123#key-1","publicKeyJwk":{did_jwk}}}]}}"#
+        r##"{{"id":"did:example:123","verificationMethod":[{{"id":"did:example:123#key-1","publicKeyJwk":{did_jwk}}}],"authentication":["#key-1"]}}"##
     );
     // The trust decision states the document: a resolution's Permit grants nothing.
     let decide = |evaluation: &Evaluation| {

@@ -14,8 +14,9 @@ All notable changes to this workspace. The format follows
 - `siros-did` implements the `decentralized_identifier` Client Identifier Prefix (OpenID4VP 1.0
   §5.9.3). The trust service resolves the DID through the Trust Registry Profile's resolution
   request, and its trust decision states the DID document. The request verifies under the
-  `publicKeyJwk` of the verification method its `kid` names. `DidRefusal` names each refused
-  rule (A5, A6).
+  `publicKeyJwk` of the verification method its `kid` names, which `authentication` or
+  `assertionMethod` references (DID Core §5.3). `DidRefusal`
+  names each refused rule (A5, A6).
 - `siros-did`'s feature `mls` adds `DecentralizedIdentifierMls`, which reads `did:mls` (wmp-mls §9).
   The request verifies under its `x5c` leaf, and the trust service evaluates the leaf's
   `x509_hash`. `DidMls` reads WMP's Client Identifier `did:mls:<group>`, whose prefix is the
