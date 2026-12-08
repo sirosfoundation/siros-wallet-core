@@ -92,7 +92,6 @@ impl Dispatcher {
             ))
             .map_err(|err| format!("register the credential_notification family: {err}"))?;
 
-        let _ = clock.clone();
         Ok(Self {
             sessions: session_handler,
             runtime,

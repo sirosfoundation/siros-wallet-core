@@ -64,7 +64,8 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 ///   the stash is in-memory and the authorization-code resume does
 ///   not survive a page reload.
 /// - `now` (optional): `() -> unix seconds` — for a fixed clock in
-///   tests.
+///   tests. A call that throws or answers no finite number fails the
+///   request with `-32603`.
 #[wasm_bindgen]
 pub struct WasmEngine {
     dispatcher: Dispatcher,
@@ -164,12 +165,16 @@ impl WasmEngine {
 
         let clock: wmp_core::sessionservice::Clock = match now {
             Some(now) => std::sync::Arc::new(move || {
-                let value = now
-                    .call0(&JsValue::NULL)
-                    .unwrap_or_else(|_| JsValue::from_f64(0.0));
-                value.as_f64().unwrap_or_default() as i64
+                now.call0(&JsValue::NULL)
+                    .ok()
+                    .and_then(|value| value.as_f64())
+                    .and_then(unix_seconds)
+                    .ok_or(wmp_core::sessionservice::ClockError)
             }),
-            None => std::sync::Arc::new(|| (js_sys::Date::now() / 1000.0) as i64),
+            None => std::sync::Arc::new(|| {
+                unix_seconds(js_sys::Date::now() / 1000.0)
+                    .ok_or(wmp_core::sessionservice::ClockError)
+            }),
         };
 
         let entropy: wmp_core::sessionservice::EntropyFn =
@@ -235,6 +240,15 @@ impl WasmEngine {
 
 /// A JSON-RPC error object for the rejections — plain-object shaped
 /// through the same JSON round-trip.
+/// Whole unix seconds from a JavaScript number. `None` for a value that is
+/// not finite, or that lies outside `i64`.
+fn unix_seconds(seconds: f64) -> Option<i64> {
+    let whole = seconds.floor();
+    // 2^63 as f64 is exact; every finite value below it converts exactly.
+    let bound = 9_223_372_036_854_775_808.0_f64;
+    (whole.is_finite() && whole >= -bound && whole < bound).then_some(whole as i64)
+}
+
 fn rpc_error(code: i32, message: &str) -> JsValue {
     let error = serde_json::json!({ "code": code, "message": message });
     let text = serde_json::to_string(&error).unwrap_or_default();

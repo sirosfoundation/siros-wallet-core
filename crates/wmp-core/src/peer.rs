@@ -1200,7 +1200,7 @@ impl Peer {
                     // record. Only when a clock is set; without one the
                     // gate keeps the pre-check behaviour.
                     if let Some(clock) = &self.clock {
-                        if session.is_expired(clock()) {
+                        if session.is_expired(crate::sessionservice::read_clock(clock)?) {
                             self.registry.discard_start(&ps.flow_id);
                             return Err(HandlerError::Rpc(RpcError::new(
                                 ERR_SESSION_EXPIRED,

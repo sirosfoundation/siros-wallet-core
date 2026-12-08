@@ -47,7 +47,7 @@ fn counter_entropy() -> wmp_core::sessionservice::EntropyFn {
 
 /// A fixed clock: the service never reads the wall clock.
 fn fixed_clock() -> wmp_core::sessionservice::Clock {
-    Arc::new(|| 1_730_000_000)
+    Arc::new(|| Ok(1_730_000_000))
 }
 
 /// A profile whose every flow requires the `flows` capability (the gate
@@ -338,7 +338,7 @@ fn a_start_on_an_expired_session_answers_session_expired() {
     let now = Arc::new(std::sync::atomic::AtomicI64::new(1000));
     let peer_clock: wmp_core::sessionservice::Clock = {
         let now = now.clone();
-        Arc::new(move || now.load(std::sync::atomic::Ordering::SeqCst))
+        Arc::new(move || Ok(now.load(std::sync::atomic::Ordering::SeqCst)))
     };
 
     let (peer, store, profile) = gated_peer_with_clock(Some(peer_clock));

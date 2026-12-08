@@ -108,7 +108,7 @@ fn peer() -> (Arc<Peer>, Arc<Recording>) {
     })
     .expect("the service config is valid");
     let handler = Arc::new(Recording {
-        session: SessionHandler::new(Arc::new(service), Arc::new(|| 1_730_000_000)),
+        session: SessionHandler::new(Arc::new(service), Arc::new(|| Ok(1_730_000_000))),
         reached: Mutex::new(Vec::new()),
     });
     (PeerBuilder::new(handler.clone()).build(), handler)

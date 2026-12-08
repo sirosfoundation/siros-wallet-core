@@ -80,7 +80,7 @@ fn test_runtime() -> FlowRuntime {
             )
             .unwrap_or_else(|_| panic!("config")),
         ),
-        Arc::new(|| 0),
+        Arc::new(|| Ok(0)),
     ));
     let peer = wmp_core::peer::PeerBuilder::new(handler)
         .session_store(store.clone())
@@ -307,7 +307,7 @@ async fn a_flow_started_elsewhere_resolves_its_family_from_the_kv() {
                 )
                 .unwrap_or_else(|_| panic!("session service")),
             ),
-            Arc::new(|| 0),
+            Arc::new(|| Ok(0)),
         )))
         .build();
     let fresh = FlowRuntime::new(runtime.ports(), peer);

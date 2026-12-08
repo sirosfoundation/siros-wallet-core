@@ -12,7 +12,9 @@ use wmp_core::handler::Handler;
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::*;
 use wmp_core::resolve::new_vctm_resolve_result;
-use wmp_core::sessionservice::{Clock, SessionHandler, SessionService, SessionServiceConfig};
+use wmp_core::sessionservice::{
+    system_clock, system_now, ClockError, SessionHandler, SessionService, SessionServiceConfig,
+};
 
 use crate::config::Config;
 use crate::outbox::{Outbox, OutboxReplayer};
@@ -286,7 +288,7 @@ impl Handler for EngineHandler {
         // every failure is -31002).
         let mut joined_group = None;
         if !params.invitation_nonce.is_empty() {
-            let now = system_clock()();
+            let now = system_now().map_err(|err| HandlerError::Internal(Box::new(err)))?;
             let invitation = wmp_core::invitation::validate_invitation_nonce(
                 &*self.invitations,
                 now,
@@ -596,17 +598,6 @@ impl Handler for EngineHandler {
     // for flow types) ────────────────────────────────────────────────────
 }
 
-/// The system clock, unix seconds — `pub(crate)` for the peer builder's
-/// session-expiry check (#48).
-pub(crate) fn system_clock() -> Clock {
-    Arc::new(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or_default()
-    })
-}
-
 /// The records that one sweep removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Swept {
@@ -620,8 +611,8 @@ pub struct Swept {
 #[derive(Debug, thiserror::Error)]
 pub enum SweepError {
     /// The system clock reads before the unix epoch, or past `i64` seconds.
-    #[error("the system clock is unreadable")]
-    Clock,
+    #[error("the sweep cannot read the time: {0}")]
+    Clock(#[from] ClockError),
     /// The session store failed.
     #[error("the session sweep failed: {0}")]
     Sessions(HandlerError),

@@ -624,10 +624,12 @@ async fn post_invitation(
         .unwrap_or(default_ttl);
 
     // Mint, sign, store.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default();
+    let now = match wmp_core::sessionservice::system_now() {
+        Ok(now) => now,
+        Err(err) => {
+            return error_response(wmp_core::error::ERR_INTERNAL_ERROR as i64, &err.to_string())
+        }
+    };
     // The engine's own OS RNG port (ports::OsRng): the same source the
     // flows' random choices use, wrapped in the entropy closure the
     // invitation nonce wants.
@@ -763,13 +765,21 @@ enum CredentialRefusal {
     /// The bearer token failed validation, or the `Authorization` header
     /// carries neither a bearer token nor a DPoP proof.
     Bearer,
+    /// The server cannot read its clock, so it cannot check a proof's
+    /// `iat`.
+    Clock(wmp_core::sessionservice::ClockError),
 }
 
 impl CredentialRefusal {
-    /// The `401` answer with the challenge of the refused scheme.
+    /// The `401` answer with the challenge of the refused scheme. A clock
+    /// that the server cannot read is its own failure, which answers `500`.
     fn response(self) -> Response {
         match self {
             Self::Dpop(refusal) => dpop_refused(refusal),
+            Self::Clock(err) => {
+                eprintln!("engine-server: a DPoP proof meets an unreadable clock: {err}");
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
             // RFC 6750 §3.1: `invalid_token` names an expired, revoked,
             // malformed or otherwise invalid token.
             Self::Bearer => (
@@ -876,13 +886,7 @@ fn dpop_principal(
     proof: &str,
     request: &crate::dpop::ProvenRequest<'_>,
 ) -> Result<wmp_core::principal::Principal, CredentialRefusal> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .ok_or(CredentialRefusal::Dpop(
-            wmp_core::proof::ProofError::TimestampInvalid,
-        ))?;
+    let now = wmp_core::sessionservice::system_now().map_err(CredentialRefusal::Clock)?;
     server
         .dpop
         .verify(proof, request, server.config.principal_mode, now)

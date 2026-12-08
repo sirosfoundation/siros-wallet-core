@@ -112,7 +112,7 @@ fn only_an_accepted_close_runs_the_close_hooks() {
     })
     .expect("the service config is valid");
     let handler = Arc::new(Closer {
-        session: SessionHandler::new(Arc::new(service), Arc::new(|| 1_730_000_000)),
+        session: SessionHandler::new(Arc::new(service), Arc::new(|| Ok(1_730_000_000))),
         refuse: AtomicBool::new(true),
     });
     let peer = PeerBuilder::new(handler.clone()).build();

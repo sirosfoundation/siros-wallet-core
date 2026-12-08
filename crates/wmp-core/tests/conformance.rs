@@ -433,7 +433,7 @@ fn counter_entropy() -> wmp_core::sessionservice::EntropyFn {
 
 /// A fixed clock: the service never reads the wall clock.
 fn fixed_clock() -> wmp_core::sessionservice::Clock {
-    Arc::new(|| 1_730_000_000)
+    Arc::new(|| Ok(1_730_000_000))
 }
 
 fn service_peer_with_versions(versions: Vec<Version>) -> (Arc<Peer>, Arc<dyn SessionStore>) {

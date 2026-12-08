@@ -174,7 +174,7 @@ impl McpToolProfile {
             )));
         };
         if let Some(clock) = &self.clock {
-            if session.is_expired(clock()) {
+            if session.is_expired(wmp_core::sessionservice::read_clock(clock)?) {
                 return Err(HandlerError::Rpc(RpcError::new(
                     ERR_SESSION_EXPIRED,
                     Some(serde_json::json!({

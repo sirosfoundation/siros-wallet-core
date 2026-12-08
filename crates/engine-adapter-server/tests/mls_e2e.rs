@@ -19,7 +19,7 @@ use wmp_core::sessionservice::{SessionHandler, SessionService, SessionServiceCon
 /// A fixed clock.
 fn fixed_clock() -> wmp_core::sessionservice::Clock {
     let now = std::sync::atomic::AtomicI64::new(1_000_000);
-    Arc::new(move || now.load(std::sync::atomic::Ordering::SeqCst))
+    Arc::new(move || Ok(now.load(std::sync::atomic::Ordering::SeqCst)))
 }
 
 /// Deterministic "randomness".

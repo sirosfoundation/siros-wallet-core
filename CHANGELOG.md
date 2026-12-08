@@ -768,6 +768,11 @@ All notable changes to this workspace. The format follows
 - `InvitationStore::consume` answers `Result<Option<Invitation>, InvitationError>`. The file store
   keeps the nonce when its removal does not reach the file, and the Valkey store answers a failed
   `GETDEL` or an undecodable record. `validate_invitation_nonce` answers `-32603` for either.
+- `wmp_core::sessionservice::Clock` answers `Result<i64, ClockError>`. `SessionHandler`, the peer's
+  session-expiry gate and the MCP tools' gate answer `-32603` when the clock fails.
+  `sessionservice::system_now` and `system_clock` read the system time and refuse one before the
+  unix epoch. The engine server and the SDK use them. The wasm engine refuses a `now` callback that
+  throws or answers no finite number.
 - `InvitationError::Nonce` gives way to typed variants: `NonceTaken`, `NoExpiry`, `Poisoned`, `Load`,
   `Encode` and `Store`. `NeedsX5c` names a sender whose header needs `x5c`. Every invitation store
   refuses an invitation without a readable `expires_at` (wmp-invitation §2.1).

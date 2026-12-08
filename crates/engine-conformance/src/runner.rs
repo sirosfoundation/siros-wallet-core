@@ -127,7 +127,7 @@ pub fn run_vector(vector: &VectorFile) -> Verdict {
     };
     let session_handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
         Arc::new(service),
-        Arc::new(move || now_unix),
+        Arc::new(move || Ok(now_unix)),
     ));
 
     let outgoing: Arc<Mutex<VecDeque<Value>>> = Arc::new(Mutex::new(VecDeque::new()));

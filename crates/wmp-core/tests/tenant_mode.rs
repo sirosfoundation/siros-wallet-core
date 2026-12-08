@@ -30,7 +30,7 @@ fn counter_entropy() -> wmp_core::sessionservice::EntropyFn {
 
 /// A fixed clock: the service never reads the wall clock.
 fn fixed_clock() -> wmp_core::sessionservice::Clock {
-    Arc::new(|| 1_730_000_000)
+    Arc::new(|| Ok(1_730_000_000))
 }
 
 /// A session service over an in-memory store, with deterministic entropy,

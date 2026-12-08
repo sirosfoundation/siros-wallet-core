@@ -299,7 +299,7 @@ fn test_context_with_failures(
             )
             .unwrap_or_else(|_| panic!("session service")),
         ),
-        Arc::new(|| 0),
+        Arc::new(|| Ok(0)),
     ));
     let transport = Arc::new(CaptureTransport {
         written: Mutex::new(Vec::new()),

@@ -678,7 +678,43 @@ fn hex_lower(bytes: &[u8]) -> String {
 
 /// A clock: the current time, unix seconds. go-wmp reads `time.Now` inside
 /// the service; the mirror injects the clock so tests are deterministic.
-pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+/// A clock that cannot read the time answers [`ClockError`].
+pub type Clock = Arc<dyn Fn() -> Result<i64, ClockError> + Send + Sync>;
+
+/// The clock cannot read the current time in unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("wmp: the clock cannot read the current time")]
+pub struct ClockError;
+
+/// The system time in unix seconds.
+///
+/// # Errors
+///
+/// [`ClockError`] when the system clock reads before the unix epoch, or
+/// past `i64` seconds.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn system_now() -> Result<i64, ClockError> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        .ok_or(ClockError)
+}
+
+/// The [`Clock`] that reads [`system_now`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn system_clock() -> Clock {
+    Arc::new(system_now)
+}
+
+/// Reads `clock` for a request. An unreadable clock answers `-32603`.
+///
+/// # Errors
+///
+/// [`HandlerError::Internal`] with the [`ClockError`].
+pub fn read_clock(clock: &Clock) -> Result<i64, HandlerError> {
+    clock().map_err(|err| HandlerError::Internal(Box::new(err)))
+}
 
 /// A [`Handler`](crate::handler::Handler) whose session methods run a
 /// [`SessionService`].
@@ -742,7 +778,8 @@ impl crate::handler::Handler for SessionHandler {
         ctx: &RequestContext,
         params: &SessionCreateParams,
     ) -> Result<SessionCreateResult, HandlerError> {
-        self.service.session_create((self.clock)(), ctx, params)
+        self.service
+            .session_create(read_clock(&self.clock)?, ctx, params)
     }
 
     fn session_resume(
@@ -750,7 +787,8 @@ impl crate::handler::Handler for SessionHandler {
         ctx: &RequestContext,
         params: &SessionResumeParams,
     ) -> Result<SessionResumeResult, HandlerError> {
-        self.service.session_resume((self.clock)(), ctx, params)
+        self.service
+            .session_resume(read_clock(&self.clock)?, ctx, params)
     }
 
     fn session_close(
@@ -758,7 +796,8 @@ impl crate::handler::Handler for SessionHandler {
         ctx: &RequestContext,
         params: &SessionCloseParams,
     ) -> Result<(), HandlerError> {
-        self.service.session_close((self.clock)(), ctx, params)
+        self.service
+            .session_close(read_clock(&self.clock)?, ctx, params)
     }
 
     fn session_store(&self) -> Option<Arc<dyn SessionStore>> {

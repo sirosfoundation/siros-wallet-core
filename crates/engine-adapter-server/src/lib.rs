@@ -274,12 +274,7 @@ impl EngineServer {
     ///
     /// An unreadable clock, or each store that failed.
     pub fn sweep(&self) -> Result<handler::Swept, handler::SweepError> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-            .ok_or(handler::SweepError::Clock)?;
-        self.handler.sweep(now)
+        self.handler.sweep(wmp_core::sessionservice::system_now()?)
     }
 
     /// Runs [`EngineServer::sweep`] every `config.sweep_interval_secs` on
@@ -400,7 +395,7 @@ fn build_peer(
         // #48: the flow-start capability gate's session-expiry check —
         // a start naming an expired session answers -31001 instead of
         // running against a dead record.
-        .clock(handler::system_clock())
+        .clock(wmp_core::sessionservice::system_clock())
         // #76: the MCP tool surface — `tools/list`/`tools/call` behind the
         // negotiated `mcp` capability, on the registry's custom-method
         // dispatch. A registration collision would be a programming error
@@ -410,7 +405,7 @@ fn build_peer(
         // session-bound gate reads.
         .profile(Arc::new(
             crate::mcp_tools::McpToolProfile::new(config.mcp_tools)
-                .with_clock(handler::system_clock()),
+                .with_clock(wmp_core::sessionservice::system_clock()),
         ))
         .unwrap_or_else(|err| {
             eprintln!("engine-server: register the mcp tool surface: {err}");
