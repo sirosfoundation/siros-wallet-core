@@ -54,7 +54,7 @@ fn the_signature_is_a_detached_unencoded_jws_over_the_jcs_payload() {
         header,
         serde_json::json!({
             "alg": "ES256",
-            "kid": format!("acme/alice#{}", key.kid()),
+            "kid": key.kid(),
             "b64": false,
             "crit": ["b64"],
         })
@@ -89,20 +89,19 @@ fn each_broken_signature_refuses_with_its_cause() {
     assert_eq!(key.verify(&attached), Err(SignatureRefusal::Form));
 
     let mut encoded = honest.clone();
-    let header = format!(r#"{{"alg":"ES256","kid":"acme/alice#{}"}}"#, key.kid());
+    let header = format!(r#"{{"alg":"ES256","kid":"{}"}}"#, key.kid());
     encoded.signature = format!(
         "{}..{signature}",
         wmp_core::token::base64url_unpadded(header.as_bytes())
     );
     assert_eq!(key.verify(&encoded), Err(SignatureRefusal::Unencoded));
 
-    let mut other_sender = honest.clone();
-    other_sender.sender = "acme/mallory".to_owned();
+    let other_key = InvitationKey::generate().expect("another key");
     assert_eq!(
-        key.verify(&other_sender),
+        other_key.verify(&honest),
         Err(SignatureRefusal::Kid {
-            expected: format!("acme/mallory#{}", key.kid()),
-            found: Some(format!("acme/alice#{}", key.kid())),
+            expected: other_key.kid().to_owned(),
+            found: Some(key.kid().to_owned()),
         })
     );
 

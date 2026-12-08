@@ -105,8 +105,8 @@ impl EngineServer {
     pub fn invitation_jwks(&self) -> Option<serde_json::Value> {
         let key = self.invitation_key.as_ref()?;
         let mut jwk: serde_json::Value = serde_json::from_str(key.public_jwk_json()).ok()?;
-        // The kid: the thumbprint — the value the invitation JWS's `kid`
-        // carries, the match key for a verifier walking this JWKS.
+        // The kid: the thumbprint, the same string as each invitation
+        // header's `kid`. A verifier matches it exactly.
         if let serde_json::Value::Object(map) = &mut jwk {
             map.insert("kid".to_owned(), serde_json::json!(key.kid()));
             map.insert("use".to_owned(), serde_json::json!("sig"));

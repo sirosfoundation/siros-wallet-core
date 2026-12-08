@@ -14,8 +14,14 @@
 //! compact serialization `protected..signature` (RFC 7515 Appendix F) with
 //! `b64: false` and `crit: ["b64"]` (RFC 7797). The payload is
 //! [`Invitation::signing_payload`], the RFC 8785 form of every field except
-//! `signature`. The `kid` is `<sender>#<thumbprint>`: the fragment is the
-//! `kid` of the key's entry in the provider's JWKS.
+//! `signature`.
+//!
+//! The header `kid` is the key's RFC 7638 thumbprint, the `kid` of its
+//! entry in `/wmp/jwks`. A verifier resolves it by an exact match there
+//! (wmp-invitation §2.3: the `kid` MUST be resolvable). §2.3's form
+//! `<sender-identifier>#<key-fragment>` needs one sender per key. The
+//! engine signs for every principal with one key, and the sender is no
+//! §2.1 identifier yet, so the `kid` carries no sender.
 
 use std::sync::Arc;
 
@@ -38,10 +44,10 @@ pub enum SignatureRefusal {
     /// The protected header lacks `b64: false` or `crit: ["b64"]`.
     #[error("the protected header lacks b64: false and crit: [\"b64\"] (wmp-invitation §2.3)")]
     Unencoded,
-    /// The `kid` names another sender or another key.
+    /// The `kid` names another key.
     #[error("the kid {found:?} is not {expected:?}")]
     Kid {
-        /// The kid of this key for the invitation's sender.
+        /// The kid of this key.
         expected: String,
         /// The kid of the header.
         found: Option<String>,
@@ -90,11 +96,6 @@ impl InvitationKey {
         })
     }
 
-    /// The header `kid` for an invitation from `sender`.
-    fn kid_for(&self, sender: &str) -> String {
-        format!("{sender}#{}", self.thumbprint)
-    }
-
     /// Signs an invitation (wmp-invitation §2.3), setting its `signature`
     /// to the detached compact JWS over [`Invitation::signing_payload`].
     ///
@@ -115,7 +116,7 @@ impl InvitationKey {
         }
         let payload = invitation.signing_payload()?;
         let mut header = jose_rs::header::JoseHeader::new("ES256");
-        header.kid = Some(self.kid_for(&invitation.sender));
+        header.kid = Some(self.thumbprint.clone());
         header.crit = Some(vec!["b64".to_owned()]);
         header
             .extra
@@ -159,13 +160,15 @@ impl InvitationKey {
         {
             return Err(SignatureRefusal::Unencoded);
         }
-        let expected = self.kid_for(&invitation.sender);
         let found = header
             .get("kid")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
-        if found.as_deref() != Some(expected.as_str()) {
-            return Err(SignatureRefusal::Kid { expected, found });
+        if found.as_deref() != Some(self.thumbprint.as_str()) {
+            return Err(SignatureRefusal::Kid {
+                expected: self.thumbprint.clone(),
+                found,
+            });
         }
         let payload = invitation
             .signing_payload()
@@ -186,8 +189,8 @@ impl InvitationKey {
         .map_err(|err| SignatureRefusal::Signature(err.to_string()))
     }
 
-    /// The `kid` of the key's JWKS entry: the public JWK's RFC 7638
-    /// thumbprint. An invitation's header `kid` names it as its fragment.
+    /// The `kid` of the key's JWKS entry and of each invitation header:
+    /// the public JWK's RFC 7638 thumbprint.
     pub fn kid(&self) -> &str {
         &self.thumbprint
     }

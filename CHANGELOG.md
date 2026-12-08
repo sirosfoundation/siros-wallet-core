@@ -757,7 +757,7 @@ All notable changes to this workspace. The format follows
 - The server's participant credentials, PEM and PKCS#11, prove their key through
   `wmp_core::binding`.
 - The server signs an invitation as the detached JWS of wmp-invitation §2.3: compact
-  `protected..signature`, `b64: false`, `crit: ["b64"]`, and `kid` `<sender>#<thumbprint>`.
+  `protected..signature`, `b64: false`, `crit: ["b64"]`, and the `kid` of its `/wmp/jwks` entry.
   `Invitation::signing_payload` answers the RFC 8785 form of every field except `signature`. The
   server refuses to sign for an `x509:san:dns` or `x509:san:uri` sender, whose header needs `x5c`.
   `InvitationKey::verify` answers a `SignatureRefusal` that names the failed check.
