@@ -12,37 +12,37 @@
 //! `wmp.session.close` calls it, so a member that leaves the group stops
 //! receiving its deliveries.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
+use rustc_hash::FxHashMap;
+
 /// The group memberships: group session id → the member session ids that
-/// joined it (the group's own session is NOT a member of itself — the
-/// fan-out unions it in).
+/// joined it, in join order. The group's own session is not a member of
+/// itself, and the fan-out adds it.
 pub struct GroupRegistry {
-    groups: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    groups: Mutex<FxHashMap<String, Vec<String>>>,
 }
 
 impl GroupRegistry {
     /// An empty registry.
     pub fn new() -> Self {
         Self {
-            groups: Mutex::new(BTreeMap::new()),
+            groups: Mutex::new(FxHashMap::default()),
         }
     }
 
-    /// Registers `member` as a member of `group`. Idempotent: a session
-    /// that joins twice (two invitations, two consumes) holds one
-    /// membership.
+    /// Registers `member` as a member of `group`. A session that joins twice
+    /// (two invitations, two consumes) holds one membership, at its first
+    /// join's position.
     pub fn join(&self, group: &str, member: &str) {
         if group.is_empty() || member.is_empty() {
             return;
         }
-        self.groups
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .entry(group.to_owned())
-            .or_default()
-            .insert(member.to_owned());
+        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let members = groups.entry(group.to_owned()).or_default();
+        if !members.iter().any(|joined| joined == member) {
+            members.push(member.to_owned());
+        }
     }
 
     /// Drops every membership `session` holds (its `wmp.session.close`):
@@ -53,19 +53,19 @@ impl GroupRegistry {
         }
         let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
         for members in groups.values_mut() {
-            members.remove(session);
+            members.retain(|member| member != session);
         }
         groups.retain(|_, members| !members.is_empty());
     }
 
-    /// The members of `group` (empty when nobody joined): the mailbox's
-    /// fan-out source.
+    /// The members of `group` in join order, empty when nobody joined: the
+    /// mailbox's fan-out source.
     pub fn members(&self, group: &str) -> Vec<String> {
         self.groups
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(group)
-            .map(|members| members.iter().cloned().collect())
+            .cloned()
             .unwrap_or_default()
     }
 }
