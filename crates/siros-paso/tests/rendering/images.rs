@@ -3,12 +3,13 @@
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE};
 use siros_openid4vp::media::MediaType;
+use siros_openid4vp::request::Entry;
 use siros_openid4vp::rows::{DisplayValue, Image};
 use siros_paso::image::ImageFailure;
 use siros_paso::outcome::{NotCompatible, Outcome};
 use siros_paso::{Fetch, PasoProfile};
 
-use crate::common::{CUSTOM, Card, en, entry, png, sri};
+use crate::common::{CUSTOM, Card, en, entry, one_query, parameters, png, sri};
 
 use super::claims;
 
@@ -47,18 +48,27 @@ pub(super) fn frame(width: u16, height: u16) -> Vec<u8> {
 /// What an image claim's value renders as: the dimensions View §3 reads, or the failure.
 pub(super) type ImageShown = Result<(u32, u32), ImageFailure>;
 
+/// An entry whose image claim `logo` holds the value.
+fn logo_entry(value: &str) -> String {
+    format!(
+        r#"{{"type": "{CUSTOM}", "credential_ids": ["q"], "payload": {{"transaction_id": "t", "logo": "{value}"}}}}"#
+    )
+}
+
 /// How an image claim's value renders.
 pub(super) fn image(value: &str, profile: &PasoProfile) -> ImageShown {
+    image_of(&entry(&logo_entry(value)), profile)
+}
+
+/// How the image claim of a [`logo_entry`] renders.
+fn image_of(entry: &Entry<'_>, profile: &PasoProfile) -> ImageShown {
     let meta = claims(
         r#"{"path": ["logo"], "value_type": "image", "display": [{"locale": "en", "name": "Logo"}]}"#,
     );
     let card = Card::sd_jwt(&format!(r#"{{"{CUSTOM}": {meta}}}"#));
-    let entry_json = format!(
-        r#"{{"type": "{CUSTOM}", "credential_ids": ["q"], "payload": {{"transaction_id": "t", "logo": "{value}"}}}}"#
-    );
     match profile
         .render(
-            &entry(&entry_json),
+            entry,
             siros_openid4vp::routing::ChannelKind::DcApi,
             &card.credential(),
             crate::common::placement(&card.credential().format),
@@ -78,20 +88,44 @@ pub(super) fn image(value: &str, profile: &PasoProfile) -> ImageShown {
     }
 }
 
+/// Bytes whose base64 holds RFC 4648's `+` and `/`.
+const PATTERN: [u8; 6] = [0xFB, 0xEF, 0xBE, 0xFF, 0xFF, 0xFF];
+
+/// A 1x1 PNG of 393,216 bytes, which base64 writes in 512 KiB exactly.
+fn png_at_bound() -> Vec<u8> {
+    png(1, 1)
+        .into_iter()
+        .chain(PATTERN.iter().copied().cycle())
+        .take(393_216)
+        .collect()
+}
+
+/// View §3 admits a Data URL of 512 KiB of base64. A transaction data entry encodes it again
+/// (OpenID4VP §5.1), and a signed request's payload part a third time (RFC 7515 §7.1). The
+/// request reads, and its entry's image reaches View §3's check, which refuses 4 characters more.
+#[test]
+pub(super) fn a_signed_request_carries_an_inline_image_at_view_section_3s_bound() {
+    let shown = |content: &[u8]| {
+        let entry_json = logo_entry(&data_url("image/png", content));
+        let parameters = parameters(&one_query("dc+sd-jwt"), &[&entry_json], "");
+        siros_testkit::signed_request!(let request = &parameters);
+        image_of(&request.entries()[0], &PasoProfile::default())
+    };
+    let at_bound = png_at_bound();
+    assert_eq!(shown(&at_bound), Ok((1, 1)));
+    assert_eq!(
+        shown(&[at_bound, vec![0; 3]].concat()),
+        Err(ImageFailure::EncodedTooLarge)
+    );
+}
+
 #[test]
 pub(super) fn image_headers_give_the_dimensions_view_section_3_bounds() {
     use ImageFailure::{NeitherDataNorHttps, Oversized, Unreadable};
     let svg = |root: &str| data_url("image/svg+xml", root.as_bytes());
     let mut no_header = png(1, 1);
     no_header[12..16].copy_from_slice(b"IDAT");
-    // 512 KiB of base64 exactly; RFC 4648's '+' and '/' among its characters.
-    let pattern = [0xFB, 0xEF, 0xBE, 0xFF, 0xFF, 0xFF];
-    let filled: Vec<u8> = png(1, 1)
-        .into_iter()
-        .chain(pattern.iter().copied().cycle())
-        .take(393_216)
-        .collect();
-    let full = data_url("image/png", &filled);
+    let full = data_url("image/png", &png_at_bound());
     assert!(
         full.len() == "data:image/png;base64,".len() + 524_288
             && full.contains('+')
@@ -99,7 +133,7 @@ pub(super) fn image_headers_give_the_dimensions_view_section_3_bounds() {
     );
     let url_safe = format!(
         "data:image/png;base64,{}",
-        URL_SAFE.encode([png(1, 1), pattern[..3].to_vec()].concat())
+        URL_SAFE.encode([png(1, 1), PATTERN[..3].to_vec()].concat())
     );
     let cases: Vec<(&str, String, ImageShown)> = vec![
         // PNG: IHDR's width and height (PNG §11.2.2), at most 2048 each way.

@@ -561,8 +561,9 @@ pub struct VerificationKey(PublicJwk);
 ```
 
 `CompactJws::parse` splits the text on `.` into exactly three parts, and stops at the fourth
-`.`. It refuses a part longer than `jose::MAX_PART`, 256 KiB as encoded, before it decodes the
-part (`JwsError::TooLong`). It decodes each part with base64's URL-safe alphabet without padding,
+`.`. It refuses a part longer than `jose::MAX_PART`, 1 MiB as encoded, before it decodes the
+part (`JwsError::TooLong`). PaSO View §3's inline image of 512 KiB takes about 932,068 bytes
+of the payload part. It decodes each part with base64's URL-safe alphabet without padding,
 and parses the header with the core's `json` module. It
 refuses per `JwsError`: an `alg` absent, no string, or `none` (RFC 8725 §3.2); a `crit` that is
 empty, sits outside the protected header, or names a header the wallet does not process (RFC
@@ -2359,7 +2360,7 @@ authentication stay calls on the host's modules (section 4.2).
 
 | Effect or duty | Asked by | The caller does | Answers with |
 | :-- | :-- | :-- | :-- |
-| Request Object fetch | `Fetch::request` | GETs over TLS with `Accept: application/oauth-authz-req+jwt`: TLS as BCP 195 recommends, the server checked by DNS-ID as RFC 6125 §6 says, without CN-ID (RFC 9101 §8; HTTP-U1). Sends no identifying header and no PII (§15.8), follows no HTTP redirect, reads under a size limit. Checks status 200 and the media type `application/oauth-authz-req+jwt`. | `FetchAnswer::Body` or `Failed` |
+| Request Object fetch | `Fetch::request` | GETs over TLS with `Accept: application/oauth-authz-req+jwt`: TLS as BCP 195 recommends, the server checked by DNS-ID as RFC 6125 §6 says, without CN-ID (RFC 9101 §8; HTTP-U1). Sends no identifying header and no PII (§15.8), follows no HTTP redirect, reads under a size limit of 2 MiB at least. That limit holds a JWE of a Request Object whose payload part is `jose::MAX_PART` long. Checks status 200 and the media type `application/oauth-authz-req+jwt`. | `FetchAnswer::Body` or `Failed` |
 | Trust evaluation | `Pending::questions`: siros-x509's `Evaluation`, the Origin's | Its trust framework decides: RFC 5280 path validation and revocation in full against its anchors (R5280-U1). The decision's context lists the endpoints it allows. | a `Decision` per evaluation, through `authenticate`'s `decide` |
 | Resource fetch | `Prepared::questions`: each `Resource` (phase 2) | GETs the https URL. | a `Fetch` per resource, `Fetched` or `Unfetched`, through `respond`'s `fetch` |
 | Delivery | `Built::delivery`, `Route::refusal`, `unmet`, `Rejected::reply` | POSTs the form to the `response_uri`, following no HTTP redirect; returns DC API `data`; or cancels. | — |
@@ -2437,7 +2438,7 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | U7 | `request_uri` no absolute `https` URI with a host | `invalid_request_uri` | End-User | RFC 9101 §5.2, §7 |
 | U8 | `request_uri_method` neither `get` nor `post` | `invalid_request_uri_method` | End-User | §5.1, §8.5 |
 | U9 | The GET failed | none: terminate | End-User | §5.10.2 |
-| U10 | A JWS `JwsError` refuses for its structure, base64url, JSON, an `alg` absent, no string or `none`, a name in both headers, more than `jose::MAX_SIGNATURES` signatures (16, the wallet's bound), or a part longer than `jose::MAX_PART` (256 KiB, the wallet's bound) | `invalid_request_object` | Unverified when the payload decodes, else End-User | RFC 7515 §7, §7.2.1, RFC 8725 §3.2 |
+| U10 | A JWS `JwsError` refuses for its structure, base64url, JSON, an `alg` absent, no string or `none`, a name in both headers, more than `jose::MAX_SIGNATURES` signatures (16, the wallet's bound), or a part longer than `jose::MAX_PART` (1 MiB, the wallet's bound) | `invalid_request_object` | Unverified when the payload decodes, else End-User | RFC 7515 §7, §7.2.1, RFC 8725 §3.2 |
 | U11 | A JWE Request Object after a GET, which posted no key (reading 21); after a POST, a JWE that `JweError` refuses, its `alg` or `enc` included when `RequestDecryption::decrypts` states neither, or that `RequestDecryption::decrypt` cannot decrypt | `invalid_request_object` | End-User | §5.10, RFC 9101 §6.1, RFC 7516 §7.1, RFC 8725 §3.1 |
 | U12 | `typ` absent or other than `oauth-authz-req+jwt`, for each signature | `invalid_request_object` | Unverified | §5 |
 | U13 | A Request Object holding `request` or `request_uri` | `invalid_request_object` | Unverified | RFC 9101 §4 |
@@ -6892,7 +6893,7 @@ names):
 
 | engine-core `oid4vp` at `bfd5670` | The rule it holds | The core call | The engine's part |
 | :-- | :-- | :-- | :-- |
-| `request::parse_request` (`request.rs:30`), `fetch_request_object` (`:126`; 256 KiB, `MAX_REQUEST_OBJECT_BYTES`) | By value, by `request`, by `request_uri` with `Accept: application/oauth-authz-req+jwt, application/json` | `Fetch::of` over `AuthorizationUri::parse`, `Fetch::request`, `Fetch::resume`, giving `Received`; `Envelope::parse`; `Request::parse`. Parameters by value and `request` by value are refused (HAIP §5.1; U18, U19) | The GET or POST over `HttpClient` with its fetch policy: https, the 256 KiB bound, no redirects, the timeout (HTTP-U1, Appendix B) |
+| `request::parse_request` (`request.rs:30`), `fetch_request_object` (`:126`; 256 KiB, `MAX_REQUEST_OBJECT_BYTES`) | By value, by `request`, by `request_uri` with `Accept: application/oauth-authz-req+jwt, application/json` | `Fetch::of` over `AuthorizationUri::parse`, `Fetch::request`, `Fetch::resume`, giving `Received`; `Envelope::parse`; `Request::parse`. Parameters by value and `request` by value are refused (HAIP §5.1; U18, U19) | The GET or POST over `HttpClient` with its fetch policy: https, the size limit of section 4.3, 2 MiB at least, no redirects, the timeout (HTTP-U1, Appendix B) |
 | `request::url_to_params` (`request.rs:62`), `trust::resolve_request_uri` (`trust.rs:352`), `trust::query_param` (`:389`) | The URL forms: `openid4vp://`, `haip://`, `haip-vp://`, `mdoc-openid4vp://`, a raw query, a bare reference; the outer `request_uri` | `AuthorizationUri::parse` reads the query of the URI the engine hands over | The schemes its host registers (section 4.1: the caller's) |
 | `request::parse_request_object` (`request.rs:166`) | A compact JWS or plain JSON; `typ` `oauth-authz-req+jwt`; the signature under the `x5c` leaf's key when present | `CompactJws::parse` (U10, U12), `Envelope::questions` and `Pending::authenticate`: the signature verified under the key the prefix bound (A7, A8) | |
 | `request::parse_request_value` (`request.rs:217`) | `client_id_scheme` against the prefix; an unknown prefix refused; `nonce` required; `response_mode` defaulting to `direct_post`; a `response_uri` or `redirect_uri` required; `direct_post` and `direct_post.jwt` with a `response_uri` and no `redirect_uri` | The classification by prefix (§5.9.1), A2; N1; C5 over the registered modes; P5; `ResponseUri::parse` (A13) | |
@@ -7286,7 +7287,7 @@ and the formats' refusal lists rely on it; `Keyed::empty` gives the map without 
 | Document | Here |
 | :-- | :-- |
 | P1: `direct_post*` over redirects | `direct_post.jwt`, with `direct_post` as its error form (HAIP §5.1). |
-| P1: the host answers a Request Object fetch "with the text it obtained, at most 256 KiB" | The size limit is the HTTP adapter's; the core reads what it is given. |
+| P1: the host answers a Request Object fetch "with the text it obtained, at most 256 KiB" | The size limit is the HTTP adapter's, 2 MiB at least (section 4.3); the core reads what it is given. 256 KiB refuses PaSO View §3's inline image, whose payload part takes about 932,068 bytes. |
 | P1, P2: `VerifiedRequest`, `UnverifiedRequest` | `Authenticated`, `Envelope`; the same guarantees, P1's list extended (section 4.5). |
 | P4: ECDH-ES with the first supported `enc` (A128GCM, A256GCM) | A256GCM when listed, else A128GCM; a P-256 key whose `alg` is present (HAIP §5; reading 25). |
 | P6: the Response URI's body "at most 64 KiB" | The size limit is the HTTP adapter's. |

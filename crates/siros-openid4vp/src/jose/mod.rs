@@ -94,10 +94,13 @@ pub enum JwsError {
 /// The signing inputs then take 16 times the payload at most.
 pub const MAX_SIGNATURES: usize = 16;
 
-/// The longest base64url part of a JWS the wallet decodes: 256 KiB, as encoded. RFC 7515 sets no
-/// bound; this is the wallet's. A Request Object holds a few kilobytes. The matcher runs in the
-/// platform's process, where an exhausted heap traps, and a trap reads as no matching credential.
-pub const MAX_PART: usize = 256 << 10;
+/// The longest base64url part of a JWS the wallet decodes: 1 MiB, as encoded. RFC 7515 sets no
+/// bound; this is the wallet's. The matcher runs in the platform's process, where an exhausted
+/// heap traps, and a trap reads as no matching credential.
+///
+/// PaSO View §3 admits an inline image of 512 KiB as encoded. A transaction data entry encodes it
+/// again (§5.1), and the payload part a third time: 524,288 bytes grow to about 932,068.
+pub const MAX_PART: usize = 1 << 20;
 
 /// A JWS part's octets, refused unread past [`MAX_PART`].
 fn part(encoded: &str) -> Result<Vec<u8>, JwsError> {
