@@ -64,7 +64,8 @@ pub enum Unsupported {
 }
 
 /// Why bytes are no CBOR item the presentation's reader accepts: one item with definite lengths
-/// and no float, each map key once, nested at most [`MAX_DEPTH`] levels, nothing after it.
+/// and no float, each map key once, nested at most [`MAX_DEPTH`] levels, nothing after it. The
+/// input holds [`cbor::MAX_INPUT`] bytes at most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum CborFault {
     /// The input ends inside an item.
@@ -85,6 +86,9 @@ pub enum CborFault {
     /// Arrays, maps and tags nest deeper than [`MAX_DEPTH`].
     #[error("CBOR nests too deeply")]
     TooDeep,
+    /// The input is longer than the core's [`cbor::MAX_INPUT`].
+    #[error("CBOR input is longer than the reader decodes")]
+    TooLong,
 }
 
 impl CborFault {
@@ -98,6 +102,7 @@ impl CborFault {
             Self::InvalidUtf8 => "cbor_invalid_utf8",
             Self::DuplicateKey => "cbor_duplicate_key",
             Self::TooDeep => "cbor_too_deep",
+            Self::TooLong => "cbor_too_long",
         }
     }
 }
@@ -114,6 +119,7 @@ pub fn read_item(bytes: &[u8]) -> Result<Value, CborFault> {
         CborError::Utf8 { .. } => CborFault::InvalidUtf8,
         CborError::RepeatedKey(_) => CborFault::DuplicateKey,
         CborError::Depth { .. } => CborFault::TooDeep,
+        CborError::TooLong => CborFault::TooLong,
         CborError::Indefinite { .. } => CborFault::Unsupported(Unsupported::IndefiniteLength),
         CborError::Simple { .. } => CborFault::Unsupported(Unsupported::SimpleValue),
         CborError::Malformed { .. }

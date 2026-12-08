@@ -191,3 +191,23 @@ fn cbor_nesting_past_max_depth_is_refused_where_it_opens() {
     ));
     assert_eq!(heap.bytes, 0);
 }
+
+/// A CBOR byte string whose item is `length` bytes long: a 5-byte head, then zeros.
+fn cbor_bytes(length: usize) -> Vec<u8> {
+    let content = u32::try_from(length - 5).expect("a 32-bit length");
+    let mut item = vec![0x5a];
+    item.extend(content.to_be_bytes());
+    item.resize(length, 0);
+    item
+}
+
+/// RFC 8949 §10 lets the wallet bound an item's size. An input one byte past the bound is refused
+/// before a byte of it is read.
+#[test]
+fn cbor_past_max_input_is_refused_before_it_is_read() {
+    cbor::decode(&cbor_bytes(cbor::MAX_INPUT)).expect("8 MiB read");
+    let hostile = cbor_bytes(cbor::MAX_INPUT + 1);
+    let (read, heap) = measured(|| cbor::decode(&hostile).map(drop));
+    assert!(matches!(read, Err(CborError::TooLong)));
+    assert_eq!(heap.bytes, 0);
+}

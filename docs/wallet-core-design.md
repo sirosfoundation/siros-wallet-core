@@ -3008,7 +3008,8 @@ enables:
   it reads RFC 8949 §3's heads into ciborium's `Value`, because ciborium's own reader takes a bignum
   `2(h'01')` for the integer 1 and `undefined` for null (section 4.7). It refuses `undefined` and
   the unassigned simple values, which `Value` cannot hold (`CborError::Simple`), and nesting
-  deeper than `cbor::MAX_DEPTH`, 32 levels; its syntax errors are `Truncated`, `Malformed(offset)`, `Utf8(offset)`,
+  deeper than `cbor::MAX_DEPTH`, 32 levels. It refuses an input longer than `cbor::MAX_INPUT`,
+  8 MiB (`CborError::TooLong`), before it reads a byte; its syntax errors are `Truncated`, `Malformed(offset)`, `Utf8(offset)`,
   `Depth` and `Simple(n)`.
 - `encode_deterministic`, RFC 8949 §4.2.1's core deterministic encoding, lands with its first
   caller (decision 9).
@@ -6571,7 +6572,7 @@ crate, onto the core's types, with each test whose expected value has an externa
 
 | Capability | Lands in |
 | :-- | :-- |
-| `cbor`: `decode`, `decode_sequence`, `Item`, `Kind`, `CborError`, `Unsupported`; definite lengths, distinct keys, depth 32, `MAX_INPUT` | The core's `cbor`: one RFC 8949 item, keys distinct at every depth, depth 32, RFC 8949 §3's heads (section 4.9.4). RFC 8742's sequences leave with the earlier port, their only caller. |
+| `cbor`: `decode`, `decode_sequence`, `Item`, `Kind`, `CborError`, `Unsupported`; definite lengths, distinct keys, depth 32, `MAX_INPUT` | The core's `cbor`: one RFC 8949 item, keys distinct at every depth, depth 32, `MAX_INPUT` 8 MiB, RFC 8949 §3's heads (section 4.9.4). RFC 8742's sequences leave with the earlier port, their only caller. |
 | `cbor::Value::encode`: RFC 8949 §4.2.1's deterministic encoding | Carried over into the core's `cbor`, behind `cbor`. Its first caller is siros-zkp-req's presentation encoding (decision 9: "lands with its first caller"). |
 | `json`: `Json::parse_unique`, `JsonNumber`, `JsonFault`, `ReadFault`, `JsonTextError` | The core's `json`: a repeated name refused at every level, number texts kept, nesting at most 64 levels (`MAX_DEPTH`), texts of 8 MiB at most (`MAX_TEXT`). |
 | `base64url`, `base64`, `Base64Error` | The base64 crate, which each crate names (the owner's ruling against primitives crates). |

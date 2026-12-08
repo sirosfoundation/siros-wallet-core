@@ -528,6 +528,10 @@ pub enum CborError {
     #[error("a map holds one key twice")]
     #[explain(id = "stored.cbor_error.repeated_key")]
     RepeatedKey,
+    /// An input longer than the core's [`MAX_INPUT`](siros_openid4vp::cbor::MAX_INPUT).
+    #[error("an input longer than the reading admits")]
+    #[explain(id = "stored.cbor_error.too_long")]
+    TooLong,
 }
 
 impl From<Core> for CborError {
@@ -538,6 +542,7 @@ impl From<Core> for CborError {
             Core::Depth { .. } => Self::Depth,
             Core::Trailing { .. } => Self::Trailing,
             Core::RepeatedKey { .. } => Self::RepeatedKey,
+            Core::TooLong => Self::TooLong,
             Core::Malformed { .. }
             | Core::Indefinite { .. }
             | Core::Simple { .. }

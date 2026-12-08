@@ -28,6 +28,10 @@ use read::{Lengths, Reader};
 ///   copies the forms of the maps inside it, so that work grows with the size times the depth.
 pub const MAX_DEPTH: usize = 32;
 
+/// The longest input [`decode`] and [`decode_definite`] read: 8 MiB. RFC 8949 §10 lets a decoder
+/// limit the memory an item takes; this is the wallet's bound.
+pub const MAX_INPUT: usize = 8 << 20;
+
 /// Why bytes are no CBOR data item the wallet reads, or a value does not convert.
 #[derive(Debug, thiserror::Error, Explain)]
 pub enum CborError {
@@ -114,6 +118,10 @@ pub enum CborError {
     #[error("the CBOR value {0:?} is of an unknown kind")]
     #[explain(id = "cbor.unknown")]
     Unknown(#[explain(skip)] Value),
+    /// The input is longer than [`MAX_INPUT`] bytes.
+    #[error("the input is longer than {} bytes", MAX_INPUT)]
+    #[explain(id = "cbor.too_long")]
+    TooLong,
 }
 
 /// One data item: well-formed, nothing after it, no map holding a key twice at any depth. Each
@@ -121,9 +129,10 @@ pub enum CborError {
 ///
 /// # Errors
 ///
-/// The bytes are no data item ciborium's `Value` holds, bytes follow it, or a map repeats a key.
+/// The bytes are longer than [`MAX_INPUT`] ([`CborError::TooLong`]), before a byte is read. They
+/// are no data item ciborium's `Value` holds, bytes follow it, or a map repeats a key.
 pub fn decode(bytes: &[u8]) -> Result<Value, CborError> {
-    read(Reader::new(bytes, MAX_DEPTH, Lengths::Any))
+    read(bytes, MAX_DEPTH, Lengths::Any)
 }
 
 /// One data item as [`decode`] reads it, with definite lengths alone (RFC 8949 §4.2.1) and
@@ -134,10 +143,14 @@ pub fn decode(bytes: &[u8]) -> Result<Value, CborError> {
 /// [`decode`]'s, an indefinite length ([`CborError::Indefinite`]), and nesting deeper than
 /// `depth` ([`CborError::Depth`]).
 pub fn decode_definite(bytes: &[u8], depth: usize) -> Result<Value, CborError> {
-    read(Reader::new(bytes, depth, Lengths::Definite))
+    read(bytes, depth, Lengths::Definite)
 }
 
-fn read(mut reader: Reader<'_>) -> Result<Value, CborError> {
+fn read(bytes: &[u8], depth: usize, lengths: Lengths) -> Result<Value, CborError> {
+    if bytes.len() > MAX_INPUT {
+        return Err(CborError::TooLong);
+    }
+    let mut reader = Reader::new(bytes, depth, lengths);
     let value = reader.item(0)?;
     if !reader.rest().is_empty() {
         return Err(CborError::Trailing {
