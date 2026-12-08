@@ -221,10 +221,7 @@ impl<'a> ParsedAuth<'a> {
         if matches!(scheme, AuthScheme::Unknown) {
             return None;
         }
-        let credential = value
-            .split_once(' ')
-            .map(|(_, rest)| rest)
-            .unwrap_or_default();
+        let (_, credential) = value.split_once(' ')?;
         Some(Self { scheme, credential })
     }
 }

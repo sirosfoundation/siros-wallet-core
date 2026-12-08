@@ -103,15 +103,10 @@ impl EngineServer {
     /// verification requires (wmp-core §12.2; found live in the
     /// Cleverbase interop: the key signed but nothing published it).
     pub fn invitation_jwks(&self) -> Option<serde_json::Value> {
+        // The entry's kid is the thumbprint, the same string as each
+        // invitation header's `kid`. A verifier matches it exactly.
         let key = self.invitation_key.as_ref()?;
-        let mut jwk: serde_json::Value = serde_json::from_str(key.public_jwk_json()).ok()?;
-        // The kid: the thumbprint, the same string as each invitation
-        // header's `kid`. A verifier matches it exactly.
-        if let serde_json::Value::Object(map) = &mut jwk {
-            map.insert("kid".to_owned(), serde_json::json!(key.kid()));
-            map.insert("use".to_owned(), serde_json::json!("sig"));
-        }
-        Some(serde_json::json!({ "keys": [jwk] }))
+        Some(serde_json::json!({ "keys": [key.jwk()] }))
     }
 
     /// Builds the server from `config`: the token validator, the flow

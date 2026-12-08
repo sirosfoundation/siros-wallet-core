@@ -155,10 +155,11 @@ impl McpToolProfile {
         if !self.enabled {
             return Err(not_supported("this engine answers no MCP tools"));
         }
-        let named = params
-            .pointer("/wmp/session_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
+        let named = match params.pointer("/wmp/session_id") {
+            None | Some(serde_json::Value::Null) => "",
+            Some(serde_json::Value::String(id)) => id.as_str(),
+            Some(_) => return Err(HandlerError::Rpc(RpcError::code(ERR_INVALID_PARAMS))),
+        };
         let Some(session) = ctx.session.as_ref() else {
             if named.is_empty() {
                 return Err(not_supported(

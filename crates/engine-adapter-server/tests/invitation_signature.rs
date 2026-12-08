@@ -65,7 +65,7 @@ fn the_signature_is_a_detached_unencoded_jws_over_the_jcs_payload() {
     // header's base64url, a period, and the payload octets as they are.
     // RFC 7518 §3.4: an ES256 signature is R and S, 32 octets each.
     use p256::ecdsa::signature::Verifier as _;
-    let public: serde_json::Value = serde_json::from_str(key.public_jwk_json()).expect("the JWK");
+    let public = key.jwk();
     let coordinate = |name: &str| {
         decode_base64url(public[name].as_str().expect("a coordinate")).expect("base64url")
     };

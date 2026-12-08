@@ -937,6 +937,10 @@ All notable changes to this workspace. The format follows
 
   A request without valid credentials answers `401` (wmp-transport §4.3.1). A server failure
   answers `500`.
+- `InvitationKey::jwk` answers the key's JWKS entry, built once when the key generates.
+  `InvitationKey::public_jwk_json` is gone. `GET /wmp/jwks` served no JWKS when that JSON did not
+  parse.
+- The MCP tools answer `-32602` for a `wmp.session_id` that is not a string.
 - `FileSessionStore` and `FileInvitationStore` survive a power loss. Each write syncs the temporary
   file, renames it over the store file and, on unix, syncs the directory. The store answers only
   after that. A write that fails leaves the memory as the file holds it: the old records, or the
