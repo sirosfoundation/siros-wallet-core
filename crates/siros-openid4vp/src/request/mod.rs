@@ -32,6 +32,11 @@ pub use metadata::{
 pub use rules::{DcqlRule, ParameterRule, StructureRule, UndecodedEntry};
 pub use sets::{Item, ItemSet, MAX_POSITIONS, Position, QueryIndex, QuerySet, Set, Slot};
 
+/// The most alternatives (§6.4.2) a request's Credential Sets allow, before a repeated one is
+/// dropped: 1024. OpenID4VP sets no bound; this is the wallet's. Each set's options, and an
+/// optional set's "none", multiply the count.
+pub const MAX_ALTERNATIVES: usize = 1024;
+
 /// A `transaction_data` entry by its position in the array.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntryIndex(usize);
@@ -101,7 +106,8 @@ impl<'a> Request<'a> {
     /// The request an envelope holds, which it keeps. Refused in this order: S3 a `scope` by URI
     /// that is no string or holds a value naming no registered scope query; S4 `dcql_query` beside a `scope` naming one (§5.1);
     /// DCQL's structure, `dcql_query` or a `scope` naming a query required (§5.1), a `scope`'s
-    /// queries read as their union; `nonce` absent, or N1 not URL-safe ASCII;
+    /// queries read as their union; Credential Sets allowing more than [`MAX_ALTERNATIVES`]
+    /// alternatives; `nonce` absent, or N1 not URL-safe ASCII;
     /// `expected_origins` and `transaction_data` breaking their structure; C0, every entry that
     /// does not decode; P7, a URI request with a query waiving holder binding and no `state`.
     ///
@@ -154,6 +160,8 @@ impl<'a> Request<'a> {
             ),
         }
         .map_err(Refused::one)?;
+        let alternatives =
+            alternatives(&dcql.queries, dcql.sets.as_deref()).map_err(Refused::one)?;
         let nonce = match envelope.nonce() {
             Ok(nonce) => nonce.clone(),
             Err(NonceError::Unsafe) => {
@@ -192,7 +200,6 @@ impl<'a> Request<'a> {
         {
             return Err(Refused::one(Refusal::new(ParameterRule::StateRequired)));
         }
-        let alternatives = alternatives(&dcql.queries, dcql.sets.as_deref());
         let mut query_order = Vec::new();
         for query in alternatives.iter().flat_map(Alternative::queries) {
             if !query_order.contains(query) {
@@ -373,11 +380,27 @@ fn decode_entries(raw: Vec<Cow<'_, str>>) -> Result<Vec<Entry<'_>>, Refused> {
     Refused::of(refusals).map_or(Ok(entries), Err)
 }
 
-fn alternatives(queries: &[Query<'_>], sets: Option<&[CredentialSet]>) -> Vec<Alternative> {
+/// The number of alternatives the sets allow before a repeated one is dropped: the product of
+/// each set's options, an optional set's "none" among them. `None` past `usize`.
+fn combinations(sets: &[CredentialSet]) -> Option<usize> {
+    sets.iter().try_fold(1_usize, |count, set| {
+        let none = usize::from(set.need() == SetNeed::Optional);
+        count.checked_mul(set.options().len().checked_add(none)?)
+    })
+}
+
+/// The alternatives (§6.4.2), counted before they are built.
+fn alternatives(
+    queries: &[Query<'_>],
+    sets: Option<&[CredentialSet]>,
+) -> Result<Vec<Alternative>, Refusal> {
     let all = || queries.iter().map(Query::index).collect::<Vec<_>>();
     let Some(sets) = sets else {
-        return vec![Alternative::of(all())];
+        return Ok(vec![Alternative::of(all())]);
     };
+    if combinations(sets).is_none_or(|count| count > MAX_ALTERNATIVES) {
+        return Err(Refusal::new(DcqlRule::Alternatives));
+    }
     let choices: Vec<Vec<Option<&Vec<QueryIndex>>>> = sets
         .iter()
         .map(|set| {
@@ -401,5 +424,5 @@ fn alternatives(queries: &[Query<'_>], sets: Option<&[CredentialSet]>) -> Vec<Al
             out.push(alternative);
         }
     }
-    out
+    Ok(out)
 }

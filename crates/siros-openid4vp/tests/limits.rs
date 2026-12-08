@@ -10,54 +10,76 @@ use std::cell::Cell;
 use siros_openid4vp::arrival::Unreadable;
 use siros_openid4vp::cbor::{self, CborError};
 use siros_openid4vp::json::{JsonError, MAX_DEPTH, MAX_TEXT, Node};
-use siros_openid4vp::request::MetadataError;
+use siros_openid4vp::refusal::{ErrorCode, Refused};
+use siros_openid4vp::request::{DcqlRule, MAX_ALTERNATIVES, MetadataError};
 
 use common::{parameters, request_of, test_queries, unsigned};
 use siros_testkit::fixtures::FixtureError;
 
 /// The heap a thread asked for since its count began: the bytes of every allocation and
-/// reallocation, and the largest one.
+/// reallocation, the largest one, and how many it asked for.
 #[derive(Debug, Clone, Copy, Default)]
 struct Heap {
     bytes: usize,
     largest: usize,
+    calls: usize,
 }
+
+/// The most bytes and allocations a measured reading asks for. A request past either fails, and
+/// the failed allocation aborts the test binary: a reading whose bound is reverted ends there.
+const LIMIT: Heap = Heap {
+    bytes: 1 << 30,
+    largest: usize::MAX,
+    calls: 1 << 24,
+};
 
 thread_local! {
-    static HEAP: Cell<Heap> = const { Cell::new(Heap { bytes: 0, largest: 0 }) };
+    static HEAP: Cell<Heap> = const { Cell::new(Heap { bytes: 0, largest: 0, calls: 0 }) };
+    static MEASURING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Counts a request for `size` bytes on the calling thread. A thread whose locals are gone
-/// counts nothing.
-fn count(size: usize) {
+/// Counts a request for `size` bytes on the calling thread; `false` when a measured reading goes
+/// past [`LIMIT`]. A thread whose locals are gone counts nothing.
+fn count(size: usize) -> bool {
     HEAP.try_with(|heap| {
-        let Heap { bytes, largest } = heap.get();
-        heap.set(Heap {
-            bytes: bytes.saturating_add(size),
-            largest: largest.max(size),
-        });
+        let before = heap.get();
+        let now = Heap {
+            bytes: before.bytes.saturating_add(size),
+            largest: before.largest.max(size),
+            calls: before.calls.saturating_add(1),
+        };
+        heap.set(now);
+        let measuring = MEASURING.try_with(Cell::get).unwrap_or_default();
+        !measuring || (now.bytes <= LIMIT.bytes && now.calls <= LIMIT.calls)
     })
-    .unwrap_or_default();
+    .unwrap_or(true)
 }
 
 struct Counting;
 
-// SAFETY: each method counts, then forwards its arguments to the system allocator unchanged.
+// SAFETY: each method counts, then forwards its arguments to the system allocator unchanged, or
+// reports a failed allocation with a null pointer.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count(layout.size());
+        if !count(layout.size()) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: the caller's contract for `alloc` holds for `System.alloc`.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        count(layout.size());
+        if !count(layout.size()) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: the caller's contract for `alloc_zeroed` holds for `System.alloc_zeroed`.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count(new_size);
+        if !count(new_size) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: `ptr` came from this allocator, which is the system allocator's.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -71,10 +93,12 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// What `read` returns, and the heap it asked for on this thread.
+/// What `read` returns, and the heap it asked for on this thread, within [`LIMIT`].
 fn measured<T>(read: impl FnOnce() -> T) -> (T, Heap) {
     HEAP.with(|heap| heap.set(Heap::default()));
+    MEASURING.with(|measuring| measuring.set(true));
     let out = read();
+    MEASURING.with(|measuring| measuring.set(false));
     (out, HEAP.with(Cell::get))
 }
 
@@ -210,4 +234,68 @@ fn cbor_past_max_input_is_refused_before_it_is_read() {
     let (read, heap) = measured(|| cbor::decode(&hostile).map(drop));
     assert!(matches!(read, Err(CborError::TooLong)));
     assert_eq!(heap.bytes, 0);
+}
+
+/// A DCQL query of the `test` queries `ids` and the Credential Sets `sets`.
+fn with_sets(ids: &[&str], sets: &[String]) -> String {
+    let queries = test_queries(ids);
+    let credentials = queries.strip_suffix('}').expect("an object");
+    format!(r#"{credentials},"credential_sets":[{}]}}"#, sets.join(","))
+}
+
+/// An optional Credential Set of the options `options`, each a list of query ids.
+fn optional(options: &[&[&str]]) -> String {
+    let options: Vec<String> = options
+        .iter()
+        .map(|ids| {
+            let ids: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
+            format!("[{}]", ids.join(","))
+        })
+        .collect();
+    format!(r#"{{"options":[{}],"required":false}}"#, options.join(","))
+}
+
+/// Whether the request is refused by the DCQL rule `rule` alone, with `invalid_request`.
+fn refused_by(refused: &Refused, rule: &DcqlRule) -> bool {
+    matches!(refused.refusals(), [refusal]
+        if refusal.code() == ErrorCode::INVALID_REQUEST
+            && (refusal.rule() as &dyn std::error::Error).downcast_ref::<DcqlRule>() == Some(rule))
+}
+
+/// §6.4.2's alternatives multiply: n optional sets of k options allow (k+1)^n. The wallet counts
+/// them before it builds one, and refuses more than [`MAX_ALTERNATIVES`].
+#[test]
+fn alternatives_past_the_bound_are_refused_before_they_are_built() {
+    // n optional sets of one query each allow 2^n alternatives, every subset of the n queries:
+    // the most sets within the bound, and one more past it.
+    let within = MAX_ALTERNATIVES.ilog2() as usize;
+    let ids: Vec<String> = (0..=within).map(|k| format!("q{k}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let sets =
+        |n: usize| -> Vec<String> { ids.iter().take(n).map(|id| optional(&[&[id]])).collect() };
+    let at_bound = parameters(&with_sets(&ids, &sets(within)), "");
+    let received = unsigned(&at_bound).expect("received");
+    let request = request_of(&received).expect("the alternatives within the bound read");
+    assert_eq!(request.alternatives().len(), 1 << within);
+    let past = parameters(&with_sets(&ids, &sets(within + 1)), "");
+    let received = unsigned(&past).expect("received");
+    match request_of(&received) {
+        Err(FixtureError::Refused(refused)) => {
+            assert!(refused_by(&refused, &DcqlRule::Alternatives), "{refused:?}");
+        }
+        other => panic!("2^{} alternatives: {other:?}", within + 1),
+    }
+    // 1,000 optional sets of three options: 4^1000 alternatives, past every machine number.
+    let three: &[&[&str]] = &[&["q0"], &["q1"], &["q2"]];
+    let hostile = parameters(&with_sets(&ids[..3], &vec![optional(three); 1000]), "");
+    let received = unsigned(&hostile).expect("received");
+    let (read, heap) = measured(|| request_of(&received).map(drop));
+    match read {
+        Err(FixtureError::Refused(refused)) => {
+            assert!(refused_by(&refused, &DcqlRule::Alternatives), "{refused:?}");
+        }
+        other => panic!("4^1000 alternatives: {other:?}"),
+    }
+    // The reading is linear in the request's bytes; the product holds 4^1000 alternatives.
+    assert!(heap.bytes <= 64 * hostile.len(), "{heap:?}");
 }

@@ -3,9 +3,9 @@
 
 use siros_explain::Explain;
 
-use super::EntryIndex;
 use super::entry::Malformed;
 use super::sets::MAX_POSITIONS;
+use super::{EntryIndex, MAX_ALTERNATIVES};
 use crate::json::JsonError;
 use crate::refusal::{ErrorCode, RequestRule};
 
@@ -159,6 +159,13 @@ pub enum DcqlRule {
         /// The id.
         id: String,
     },
+    /// The Credential Sets allow more than [`MAX_ALTERNATIVES`] alternatives.
+    #[error(
+        "dcql_query: the Credential Sets allow more than {} alternatives",
+        MAX_ALTERNATIVES
+    )]
+    #[explain(id = "dcql.alternatives")]
+    Alternatives,
 }
 
 impl RequestRule for DcqlRule {
