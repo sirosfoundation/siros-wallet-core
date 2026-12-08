@@ -54,8 +54,8 @@ pub mod vp_token;
 
 pub use formats::ZkpFormats;
 pub use ids::{
-    DocType, FnId, FnIdError, InputName, ItemIndex, PresentationIndex, ProofBackend, ReqSetIndex,
-    ResultKey, ReturnHandle, SourceFormat, SystemId, Vct, W3cType,
+    FnId, FnIdError, InputName, ItemIndex, PresentationIndex, ProofBackend, ReqSetIndex, ResultKey,
+    ReturnHandle, SourceFormat, SystemId, Vct, W3cType,
 };
 pub use member::{ArrayIndex, MemberFault};
 pub use outcome::{
@@ -67,6 +67,9 @@ pub use presentation::{
 };
 pub use query::{CredentialType, QueryOption, ReqItem, ReqSets, ZkpReqQuery};
 pub use select::{usable_backend, PairRefusal, System};
+/// The mdoc document type a query names in `meta.doctype_value` (OpenID4VP 1.0, B.2.3):
+/// siros-mdoc's.
+pub use siros_mdoc::DocType;
 pub use structure::{answered_option, StructureRejection};
 #[cfg(feature = "vp-token")]
 pub use vp_token::{presentations_of, VpTokenError};

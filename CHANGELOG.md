@@ -685,6 +685,10 @@ All notable changes to this workspace. The format follows
   forms, `PolicyRequest::facts` reads the decision's facts, and `SEMANTICS_IDENTIFIER` moves to
   `verifier_id`. `PolicyRule::VerifierInfo` follows OpenID4VP 1.0, Section 5.1: a non-empty
   array, each attestation with a string `format` and an object or string `data`.
+- `siros-zkp-req` names `siros-mdoc` without its default features, and
+  `CredentialType::MsoMdoc` holds `siros-mdoc`'s `DocType`. `siros-zkp-req`'s own `DocType`
+  leaves, and `siros_zkp_req::DocType` re-exports `siros-mdoc`'s. `siros_mdoc::DocType` builds
+  without `resolve`; `siros_mdoc::stored::DocType` re-exports it.
 - `siros-trust` takes the core's `Timestamp` and identifiers. Its chain
   reader is part of the crate, without a feature, on the workspace's
   `x509-cert`, `der`, `p256` and `p384`.

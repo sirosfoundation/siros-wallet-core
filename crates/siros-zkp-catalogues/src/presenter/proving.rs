@@ -118,7 +118,7 @@ fn build(answer: Answer<'_>, session: &Session) -> Result<Prepared, ProveError> 
     let session_transcript = session.transcript.clone();
     let data_to_sign = device_signing_input(
         &session_transcript,
-        &siros_mdoc::stored::DocType::new(nym_auth_doc_type().as_str()),
+        &nym_auth_doc_type(),
         &DeviceNameSpaces::empty(),
     )
     .map_err(|_| ProveError::Encoding)?;

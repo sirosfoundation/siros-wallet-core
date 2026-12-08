@@ -736,6 +736,26 @@
           }
         ]
       }
+    },
+    {
+      "name": "nym_auth catalogue without credential",
+      "crates": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "siros-mdoc/resolve",
+        "siros-trust",
+        "zeroize"
+      ],
+      "exact": [
+        {
+          "name": "siros-mdoc",
+          "features": []
+        }
+      ]
     }
   ],
   "alone": [
@@ -865,6 +885,7 @@
       "name": "siros-zkp-req",
       "names": [
         "siros-openid4vp",
+        "siros-mdoc",
         "siros-i18n",
         "siros-explain",
         "siros-explain-derive",

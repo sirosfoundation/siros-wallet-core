@@ -3648,7 +3648,7 @@ siros-matcher       siros-dc-matcher: the core and the plug-ins without resolve,
 | siros-x509 | the core; siros-explain; siros-syntax; siros-i18n | the traits it implements; its errors' contract and `checked!`; the `Context` its prefix claim resolves the Verifier's name through (`ClaimText::Text`) |
 | siros-qes | the core; siros-explain; siros-syntax; siros-i18n with `derive` | the traits it implements; its errors' contract, `checked!` and `AllOf`; its statements `QesTitle` and `QesText` |
 | siros-webuild | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract and `checked!` |
-| siros-zkp-req | the core | the traits it implements |
+| siros-zkp-req | the core; siros-mdoc | the traits it implements; siros-mdoc's `DocType` for `meta.doctype_value` |
 | siros-mdoc | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract, `checked!` and `AllOf` |
 | siros-sdjwt | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract, `checked!` and `AllOf` |
 | siros-paso | the core; siros-explain; siros-syntax; siros-i18n with `derive`; siros-x509 under `resolve` | the traits it implements; PaSO View's values, read by its schemas `SCHEMAS` over siros-syntax's `ISO`; its statements, which show each value through the wallet's `:date`, `:time`, `:datetime` and `:currency` (section 4.14); under `styled`, siros-i18n's `styled`; an ad-hoc metadata JWT's `x5c` chain, its leaf's key and subject (Proof Metadata §5.3) |
@@ -3851,6 +3851,10 @@ core's `resolve`. WE BUILD's matcher compiles no siros-ts12: it registers siros-
 `SchemeProfile` under TS12's settings. The wallet's modules define
 every other function the row's texts call as a format: `:date` and `:datetime` for mdoc's dates and
 PaSO's, `:time` and `:currency` for PaSO's. No row compiles `check`, which links inventory.
+
+The row "nym_auth catalogue without credential" is the picker's link of siros-zkp-catalogues. It
+compiles siros-mdoc with no feature, for the `DocType` siros-zkp-req names. It compiles neither
+siros-trust nor zeroize.
 
 Gates: I25, I39.
 
@@ -6632,7 +6636,7 @@ proving/              the colleague's: the proof backends and the browser presen
 
 | Crate | Features | SIROS crates it names after the branch |
 | :-- | :-- | :-- |
-| siros-zkp-req | `vp-token` | siros-openid4vp (`resolve`, `cbor`) |
+| siros-zkp-req | `vp-token` | siros-openid4vp (`resolve`, `cbor`), siros-mdoc (no feature) |
 | siros-zkp-catalogues | `credential`, `request`, `test-fixtures` | siros-openid4vp (`resolve`, `cbor`, `dc-api`, `uri`), siros-zkp-req, siros-mdoc, siros-trust |
 | wmp-core, engine-ports | their own | none |
 | engine-core | its own | engine-ports, wmp-core; from milestone 9, siros-openid4vp and the plug-ins its builds register: siros-x509, siros-sdjwt, siros-mdoc |

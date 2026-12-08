@@ -294,7 +294,7 @@ pub fn verify(
     let session_transcript = input.session.transcript.clone();
     let challenge_digest = device_signing_input(
         &session_transcript,
-        &siros_mdoc::stored::DocType::new(nym_auth_doc_type().as_str()),
+        &nym_auth_doc_type(),
         &DeviceNameSpaces::empty(),
     )
     .map_err(|_| Rejection::Transcript)?

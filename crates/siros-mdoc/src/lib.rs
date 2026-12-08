@@ -39,6 +39,7 @@
 )]
 
 mod cose;
+mod doc_type;
 mod view;
 
 #[cfg(feature = "resolve")]
@@ -60,6 +61,7 @@ mod transcript;
 pub use device_mac::TestDeviceMac;
 #[cfg(feature = "resolve")]
 pub use device_mac::{DeviceMac, Mac};
+pub use doc_type::DocType;
 #[cfg(feature = "resolve")]
 pub use presentation::DeviceAuthRefused;
 #[cfg(feature = "resolve")]

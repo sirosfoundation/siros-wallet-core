@@ -1,9 +1,6 @@
 //! The names and identifiers of an mdoc's items (ISO/IEC 18013-5, 8.3.2.1.2.2 and 9.1.2.4).
 
-super::text_value!(
-    /// An mdoc document type (ISO/IEC 18013-5, 8.3.2.1.2.1).
-    DocType
-);
+pub use crate::DocType;
 
 super::text_value!(
     /// `NameSpace`: a namespace of data elements.

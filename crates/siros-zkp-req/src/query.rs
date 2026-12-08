@@ -1,11 +1,12 @@
 //! A `zkp_req` Credential Query (`zkp_req`, Sections 1.1, 2 and 2.1).
 
+use siros_mdoc::DocType;
 use siros_openid4vp::claims::{Claims, ClaimsError};
 use siros_openid4vp::ids::QueryId;
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::request::{HolderBinding, Multiplicity, Query, TrustedAuthority};
 
-use crate::ids::{DocType, FnId, ItemIndex, ReqSetIndex, ReturnHandle, SourceFormat, Vct, W3cType};
+use crate::ids::{FnId, ItemIndex, ReqSetIndex, ReturnHandle, SourceFormat, Vct, W3cType};
 use crate::json::{identifier, non_empty_array, non_empty_strings};
 use crate::member::{ArrayIndex, MemberFault};
 use crate::outcome::{ClaimsFault, OptionFault, RequestRule, ReturnFault, TypeValueFault};

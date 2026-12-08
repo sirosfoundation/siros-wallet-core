@@ -21,11 +21,6 @@ crate::text_value!(
 );
 
 crate::text_value!(
-    /// An mdoc document type a query names in `meta.doctype_value` (OpenID4VP 1.0, B.2.3).
-    DocType
-);
-
-crate::text_value!(
     /// An SD-JWT VC type a query names in `meta.vct_values` (OpenID4VP 1.0, B.3.5).
     Vct
 );
