@@ -16,7 +16,7 @@ use crate::json::{JsonError, Member, Node, Object, RawObject};
 use crate::plugins::registry::Routes;
 use crate::plugins::{Build, Registry};
 use crate::request::{ClientMetadata, MetadataError};
-use crate::routing::{ChannelKind, Routing};
+use crate::routing::{ChannelKind, Routing, RoutingRule};
 use crate::scope::Scopes;
 
 /// The request's parameters: DC API `data` or the Request Object's payload, a JSON object with
@@ -208,6 +208,11 @@ impl<'r> Signer<'r> {
 /// received form's. A clone shares what the envelope read.
 #[derive(Debug, Clone)]
 pub struct Envelope<'r>(Arc<Read<'r>>);
+
+/// The heap an envelope asks for once: its shared state, and at most three routing refusals in
+/// four slots.
+pub(crate) const HEAP_BASE: usize =
+    2 * size_of::<usize>() + size_of::<Read<'static>>() + 4 * size_of::<RoutingRule>();
 
 /// What an [`Envelope`] read, once.
 #[derive(Debug)]

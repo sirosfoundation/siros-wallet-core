@@ -647,7 +647,9 @@ registry holds under another name is a `Fault`. The envelope holds `Scopes` in e
 `Hashes` in a `transaction-data` build. Its rules keep
 their order and texts (C0, the DCQL structure, `nonce`), require `dcql_query` or a `scope` naming
 a registered query (§5.1), and gain S3 and S4 (`scope` by URI, through the registered scope
-queries, feature `uri`), N1 (`nonce` URL-safe) and P7. `Request::request_object()` returns the JWS
+queries, feature `uri`), N1 (`nonce` URL-safe) and P7. C0 refuses the first entry that does not
+decode. A reading asks for at most `request::HEAP_PER_BYTE` heap bytes per byte of its text, and
+`request::HEAP_BASE` bytes once. `Request::request_object()` returns the JWS
 text of a signed request, compact or JSON, so siros-paso's integrity member reads it as today.
 `Request::client_id()` (the zkp_req proposal's M8) reads the envelope's.
 `Request::response_mode()` gives way to `Routing::mode` in the core, and to `Answered::mode` in

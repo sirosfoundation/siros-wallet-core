@@ -37,6 +37,72 @@ pub use sets::{Item, ItemSet, MAX_POSITIONS, Position, QueryIndex, QuerySet, Set
 /// optional set's "none", multiply the count.
 pub const MAX_ALTERNATIVES: usize = 1024;
 
+/// The most heap bytes a request's reading asks for per byte of its text, from the text to its
+/// [`Request`], on an allocator that never frees: 99. [`HEAP_BASE`] bytes come on top. The text
+/// is an unsigned DC API request's parameters. A signed request's payload holds 3 parameter bytes
+/// per 4 bytes of text. A vector that grows by doubling from four slots asks for at most four
+/// slots per item.
+///
+/// - The reading of the parameters keeps a byte per open level: 4, as for the reader.
+/// - An escaped string decodes at most twice, 5 bytes per byte each time. A query field, an
+///   authority value, an origin or an entry copies the decoded text once more: 11.
+/// - A parameter takes four slots of the parameters' `RawObject` and four of their tree's object.
+///   It takes a slot of each sorted name list. A member and its separator take 5 bytes: 84.
+///
+/// Every other value asks for less per byte:
+///
+/// - An array item asks for 64 and a nested member for 48, as for the reader.
+/// - An authority value or an origin adds four slots of its list: 75 per byte of `"",`.
+/// - An option and its first id add four slots of the set's options and the first slot of its
+///   id list: 60 per byte of `["q"],`.
+/// - An entry decodes 4 bytes to 3. A decoded byte asks for at most 87: its reading's 4 and 5, 75
+///   for an id of `credential_ids`, and 3 for the decoding buffer and the copies. With the entry's
+///   slots, an entry asks for at most 78 per byte.
+/// - A refusal quotes a refused routing value in Python's form and in JSON, in doubled buffers. A
+///   2-byte item asks for its slot's 64 and its quoting's 6. A longer item asks for less per byte.
+pub const HEAP_PER_BYTE: usize = 4 + 11 + PARAMETER_PER_BYTE;
+
+/// The heap a parameter asks for per byte: 84.
+const PARAMETER_PER_BYTE: usize = (4 * size_of::<(std::borrow::Cow<'static, str>, &RawValue)>()
+    + 4 * size_of::<json::Member<'static>>()
+    + 2 * size_of::<&str>())
+.div_ceil(5);
+
+const _: () = assert!(4 * size_of::<json::Node<'static>>() <= 2 * PARAMETER_PER_BYTE);
+const _: () = assert!(
+    4 * (size_of::<json::Node<'static>>() + size_of::<crate::ids::AuthorityValue<'static>>())
+        <= 3 * PARAMETER_PER_BYTE
+);
+const _: () = assert!(
+    4 * (size_of::<json::Node<'static>>() + size_of::<ExpectedOrigin<'static>>())
+        <= 3 * PARAMETER_PER_BYTE
+);
+
+/// The heap bytes a request's reading asks for once, whatever its length:
+///
+/// - its queries, at most [`MAX_POSITIONS`], and their texts, four slots each;
+/// - the scratch of the two readings of `dcql_query`, each at most twice [`json::MAX_DEPTH`];
+/// - the options of the sets of more than one choice, at most [`MAX_ALTERNATIVES`], each with its
+///   slot and its listing of at most [`MAX_POSITIONS`] queries;
+/// - the listing of the sets of one choice, and the buffer of each alternative's listing;
+/// - the alternatives, at most [`MAX_ALTERNATIVES`], each with its slot, its queries and its
+///   place in the table of those seen;
+/// - the envelope's shared state and its routing refusals.
+pub const HEAP_BASE: usize =
+    4 * MAX_POSITIONS * (size_of::<Query<'static>>() + size_of::<&RawValue>())
+        + 2 * 2 * json::MAX_DEPTH
+        + MAX_ALTERNATIVES * (3 * size_of::<Vec<Listed>>() + LISTING)
+        + LISTING
+        + 4 * MAX_POSITIONS * (1 + MAX_ALTERNATIVES.ilog2() as usize) * size_of::<Listed>()
+        + MAX_ALTERNATIVES
+            * (4 * size_of::<Alternative>() + 2 * MAX_POSITIONS + 4 * (size_of::<QuerySet>() + 1))
+        + crate::envelope::HEAP_BASE;
+
+/// A listing of at most [`MAX_POSITIONS`] queries, grown by doubling.
+const LISTING: usize = 2 * MAX_POSITIONS * size_of::<Listed>();
+
+const _: () = assert!(json::MAX_TEXT <= (isize::MAX as usize - HEAP_BASE) / HEAP_PER_BYTE);
+
 /// A `transaction_data` entry by its position in the array.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntryIndex(usize);

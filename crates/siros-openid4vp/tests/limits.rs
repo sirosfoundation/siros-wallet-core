@@ -15,7 +15,8 @@ use siros_openid4vp::jose::{JsonJws, JwsError, MAX_PART, MAX_SIGNATURES};
 use siros_openid4vp::json::{JsonError, MAX_DEPTH, MAX_TEXT, Node};
 use siros_openid4vp::refusal::{ErrorCode, Refused};
 use siros_openid4vp::request::{
-    Alternative, DcqlRule, MAX_ALTERNATIVES, MetadataError, QueryIndex, QuerySet, factor,
+    Alternative, DcqlRule, HEAP_BASE, HEAP_PER_BYTE, MAX_ALTERNATIVES, MetadataError, QueryIndex,
+    QuerySet, factor,
 };
 
 use common::{parameters, request_of, test_queries, unsigned};
@@ -189,6 +190,59 @@ fn a_text_past_max_text_is_refused_before_it_is_read() {
         heap.bytes < hostile.len() / 1024,
         "{heap:?} for {} bytes",
         hostile.len()
+    );
+}
+
+/// A request of [`MAX_TEXT`] bytes whose items ask for the most heap per byte: a `response_mode`
+/// of arrays of zeros. Each array but the last holds one zero past a power of two, where its
+/// vector has asked for four slots per item. The last array fills the rest. Routing refuses the
+/// mode (C5) after the reading.
+fn heaviest() -> String {
+    let request = |mode: &str| {
+        format!(
+            r#"{{"response_type":"vp_token","response_mode":[{mode}],"nonce":"n-0S6_WzA2Mj","dcql_query":{}}}"#,
+            test_queries(&["q"])
+        )
+    };
+    let zeros = |count: usize| format!("[{}]", vec!["0"; count].join(","));
+    let mut arrays = Vec::new();
+    let mut room = MAX_TEXT - request("").len();
+    for power in (2..=21).rev() {
+        let array = zeros((1 << power) + 1);
+        if array.len() + 4 <= room {
+            room -= array.len() + 1;
+            arrays.push(array);
+        }
+    }
+    let count = (room - 1) / 2;
+    arrays.push(format!(
+        "{}{}",
+        zeros(count),
+        " ".repeat(room - 2 * count - 1)
+    ));
+    request(&arrays.join(","))
+}
+
+/// The heaviest request at [`MAX_TEXT`] reads within [`HEAP_PER_BYTE`] bytes per byte and
+/// [`HEAP_BASE`] more.
+#[test]
+fn the_heaviest_request_at_max_text_reads_within_its_budget() {
+    let text = heaviest();
+    assert_eq!(text.len(), MAX_TEXT);
+    let small = parameters(&test_queries(&["q"]), "");
+    let warm = unsigned(&small).expect("received");
+    request_of(&warm).expect("the routing registry is built before the count");
+    let (read, heap) = measured(|| {
+        let received = unsigned(&text).map_err(|e| format!("{e:?}"))?;
+        request_of(&received)
+            .map(drop)
+            .map_err(|e| format!("{e:?}"))
+    });
+    assert_eq!(read, Ok(()));
+    assert!(
+        heap.bytes <= HEAP_PER_BYTE * text.len() + HEAP_BASE,
+        "{heap:?} for {} bytes",
+        text.len()
     );
 }
 
