@@ -319,11 +319,7 @@ pub fn cases() -> Vec<Case> {
         ),
         (
             "encryption_key_missing",
-            policy(
-                |r| r["client_metadata"]["jwks"] = json!({"keys": []}),
-                Signing::Signed,
-                Channel::Redirect,
-            ),
+            policy_with(|_| {}, Signing::Signed, Channel::Redirect, &[]),
             Got::Policy(PolicyRule::EncryptionKeyMissing),
         ),
         // The catalogue's verifier identity: invalid_request.

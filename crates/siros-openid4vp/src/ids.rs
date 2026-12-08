@@ -310,6 +310,52 @@ impl fmt::Display for FormatName {
     }
 }
 
+/// A Client Identifier Prefix (§5.9.1): the text before the first `:`, one or more characters of
+/// RFC 6749 Appendix A.1's `VSCHAR` other than `:`, and other than the reserved `origin`
+/// (§5.9.3). A plug-in makes its own with `siros_syntax::checked!`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PrefixName(&'static str);
+
+impl PrefixName {
+    /// The prefix; `None` for an empty text, a character outside `VSCHAR`, a `:`, or `origin`.
+    #[must_use]
+    pub const fn new(name: &'static str) -> Option<Self> {
+        let mut rest = name.as_bytes();
+        let mut origin = ORIGIN;
+        let mut reserved = rest.len() == ORIGIN.len();
+        while let [byte, tail @ ..] = rest {
+            if *byte < 0x20 || *byte > 0x7e || *byte == b':' {
+                return None;
+            }
+            if let [letter, others @ ..] = origin {
+                reserved = reserved && *byte == *letter;
+                origin = others;
+            }
+            rest = tail;
+        }
+        if name.is_empty() || reserved {
+            None
+        } else {
+            Some(Self(name))
+        }
+    }
+
+    /// The prefix as written before the `:`.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        self.0
+    }
+}
+
+/// The reserved prefix of an unsigned DC API request's Verifier (§5.9.3).
+const ORIGIN: &[u8] = b"origin";
+
+impl fmt::Display for PrefixName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 impl ClientId<'_> {
     /// The Client Identifier Prefix and the original identifier (§5.9.1): the text before the
     /// first `:` and the text after it; `None` for an identifier without a `:`, a pre-registered

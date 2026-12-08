@@ -1,10 +1,11 @@
-//! The key a prefix binds. Only the core makes one, from the decisions on the claim's access
-//! evaluations. A key is one of these:
+//! The key and the metadata a prefix binds. Only the core makes them, from the decisions on the
+//! claim's access evaluations. A key is one of these:
 //! - a member of such a decision's context;
 //! - the key the core reads of a permitted resource;
 //! - a member of a JWS's claims that verified under such a key.
 //!
-//! The core records where the key came from, and the authenticated Verifier carries the record.
+//! The metadata is a member of such a decision's context. The core records where the key came
+//! from, and the authenticated Verifier carries the record.
 
 use std::ptr;
 
@@ -17,6 +18,7 @@ use crate::effects::{Decided, Entity, Evaluation, Reply};
 use crate::host::{Haip, SignatureInvalid};
 use crate::jose::{CompactJws, JwsAlgorithms, PublicJwk, VerificationKey};
 use crate::json::{JsonError, Node, Object};
+use crate::request::{ClientMetadata, MetadataError};
 
 /// The key a signature verifies under (A8), with where it came from. Only [`Decided::stated`]
 /// and [`Decided::derived`] make one, so a prefix binds no key that the decisions do not give.
@@ -166,6 +168,17 @@ impl Verified {
     }
 }
 
+/// The Verifier's metadata a trust framework resolved (§5.9.3 `openid_federation`), a member of
+/// an access evaluation's decision context. Only [`Decided::metadata`] makes one.
+#[derive(Debug, Clone)]
+pub struct StatedMetadata(ClientMetadata<'static>);
+
+impl StatedMetadata {
+    pub(crate) fn into_metadata(self) -> ClientMetadata<'static> {
+        self.0
+    }
+}
+
 impl<'a> Decided<'a> {
     /// The claim's `N` decisions, each with its evaluation, in the order the claim asked them.
     ///
@@ -202,6 +215,27 @@ impl<'a> Decided<'a> {
             key: VerificationKey::of(jwk),
             source: KeySource::Stated { evaluation },
         })
+    }
+
+    /// The Verifier's metadata an access evaluation's decision states: the object `member`, a
+    /// node of that decision's context. A node of a resolution's context binds no metadata.
+    ///
+    /// # Errors
+    ///
+    /// `member` lies in no access evaluation's decision context, which ends the authentication
+    /// with the wallet's fault ([`PrefixFault::Unstated`]). The member is no object, or its
+    /// `vp_formats_supported` or `jwks` breaks C6 (A6, [`Unbound::Rule`] with a
+    /// [`MetadataError`]).
+    pub fn metadata(&self, member: &Node<'static>) -> Result<StatedMetadata, Unbound> {
+        if self.decision_holding(member).is_none() {
+            return Err(Unbound::Fault(PrefixFault::Unstated));
+        }
+        let object = member
+            .as_object()
+            .ok_or(Unbound::Rule(Box::new(MetadataError::NotObject)))?;
+        ClientMetadata::of(object.clone())
+            .map(StatedMetadata)
+            .map_err(|breach| Unbound::Rule(Box::new(breach)))
     }
 
     /// The place of the access evaluation whose decision context holds `member`.

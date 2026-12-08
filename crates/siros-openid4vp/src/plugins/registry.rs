@@ -13,7 +13,7 @@ use siros_syntax::AllOf;
 use super::{Answered, Fault, FetchedRecord, Members};
 #[cfg(feature = "match")]
 use super::{Binding, Bound, NoCandidate, ViewAdditions};
-use super::{Format, Member, Profile};
+use super::{ClientPrefix, Format, Member, MetadataSource, Profile};
 #[cfg(feature = "signed")]
 use crate::authenticate::{HostedPrefix, ObjectRule};
 #[cfg(feature = "request-decryption")]
@@ -29,7 +29,7 @@ use crate::host::RequestDecryption;
 use crate::host::{Authentication, AuthenticationNeed, FormatHost, ProfileHost};
 #[cfg(feature = "resolve")]
 use crate::host::{Haip, Has, Platform};
-use crate::ids::{FormatId, TransactionType, TypePrefix};
+use crate::ids::{FormatId, PrefixName, TransactionType, TypePrefix};
 #[cfg(feature = "request-decryption")]
 use crate::plugins::fault;
 #[cfg(feature = "uri")]
@@ -683,6 +683,7 @@ pub struct Registry<H: Build = NoHost> {
     modes: Vec<RegisteredMode<H>>,
     formats: Vec<RegisteredFormat<H>>,
     profiles: Vec<Typed<<H as Plugins>::Profile>>,
+    declarations: Vec<Box<dyn ClientPrefix>>,
     #[cfg(feature = "signed")]
     clients: Vec<RegisteredPrefix<H>>,
     #[cfg(feature = "signed")]
@@ -757,6 +758,7 @@ pub struct RegistryBuilder<H: Build = NoHost> {
     profiles: Vec<Box<<H as Plugins>::Profile>>,
     exact: Vec<(TransactionType<'static>, ProfileHandle)>,
     prefixes: Vec<(TypePrefix<'static>, ProfileHandle)>,
+    declarations: Vec<Box<dyn ClientPrefix>>,
     #[cfg(feature = "signed")]
     clients: Vec<RegisteredPrefix<H>>,
     #[cfg(feature = "signed")]
@@ -785,6 +787,7 @@ impl<H: Build> Default for RegistryBuilder<H> {
             profiles: Vec::new(),
             exact: Vec::new(),
             prefixes: Vec::new(),
+            declarations: Vec::new(),
             #[cfg(feature = "signed")]
             clients: Vec::new(),
             #[cfg(feature = "signed")]
@@ -880,6 +883,13 @@ impl<H: Build> RegistryBuilder<H> {
         self.prefixes.push((prefix, profile));
     }
 
+    /// A Client Identifier Prefix's declaration alone, for a matcher: phase 1 reads no
+    /// `client_metadata` under a prefix that declares [`MetadataSource::Framework`]. A matcher
+    /// declares each such prefix its wallet registers. `build` refuses a name registered twice.
+    pub fn declared_prefix(&mut self, prefix: impl ClientPrefix + 'static) {
+        self.declarations.push(Box::new(prefix));
+    }
+
     /// A Client Identifier Prefix (§5.9.3), keyed by its name; the core verifies its requests'
     /// signatures through the host's `Haip`, whose accessor the registration keeps. `build`
     /// refuses a name registered twice.
@@ -964,6 +974,7 @@ impl<H: Build> RegistryBuilder<H> {
             profiles,
             exact,
             prefixes,
+            declarations,
             #[cfg(feature = "signed")]
             clients,
             #[cfg(feature = "signed")]
@@ -1061,13 +1072,15 @@ impl<H: Build> RegistryBuilder<H> {
             ..Declared::default()
         };
         names(&modes, declared)?;
+        let names = declarations.iter().map(|prefix| prefix.name());
         #[cfg(feature = "signed")]
-        if let Some(twice) = clients.iter().enumerate().find_map(|(k, registered)| {
-            let name = registered.prefix.name();
-            clients
+        let names = names.chain(clients.iter().map(|registered| registered.prefix.name()));
+        let names: Vec<PrefixName> = names.collect();
+        if let Some(twice) = names.iter().enumerate().find_map(|(k, name)| {
+            names
                 .iter()
                 .take(k)
-                .any(|other| other.prefix.name() == name)
+                .any(|other| other == name)
                 .then(|| name.to_string())
         }) {
             return Err(RegistryError::PrefixTwice { prefix: twice });
@@ -1187,6 +1200,7 @@ impl<H: Build> RegistryBuilder<H> {
             modes,
             formats,
             profiles,
+            declarations,
             #[cfg(feature = "signed")]
             clients,
             #[cfg(feature = "signed")]
@@ -1432,6 +1446,7 @@ impl<H: Has<dyn Platform>> Registry<H> {
                     prefixes: typed.prefixes.clone(),
                 })
                 .collect(),
+            declarations: self.declarations.clone(),
             #[cfg(feature = "signed")]
             clients: self.clients.clone(),
             #[cfg(feature = "signed")]
@@ -1643,6 +1658,9 @@ pub(crate) trait Routes {
     fn hashes(&self) -> Hashes<'_>;
     /// The registered scope queries.
     fn scopes(&self) -> Scopes<'_>;
+    /// Where the Verifier's metadata comes from under the prefix of the name: the declaration of
+    /// the prefix registered under it, else the request's `client_metadata`.
+    fn metadata_source(&self, prefix: &str) -> MetadataSource;
 }
 
 impl<H: Build> Routes for Registry<H> {
@@ -1685,6 +1703,20 @@ impl<H: Build> Routes for Registry<H> {
 
     fn scopes(&self) -> Scopes<'_> {
         Scopes::of(&self.scopes)
+    }
+
+    fn metadata_source(&self, prefix: &str) -> MetadataSource {
+        let declared = self
+            .declarations
+            .iter()
+            .find(|declared| declared.name().as_str() == prefix)
+            .map(|declared| declared.metadata());
+        #[cfg(feature = "signed")]
+        let declared = declared.or_else(|| {
+            self.client_prefix(prefix)
+                .map(|(registered, _)| registered.metadata())
+        });
+        declared.unwrap_or(MetadataSource::Request)
     }
 }
 

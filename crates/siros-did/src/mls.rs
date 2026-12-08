@@ -103,6 +103,8 @@ impl PrefixClaim for MlsClaim<'_> {
             name: vocabulary.worded(context)?,
             facts: vocabulary.facts().cloned(),
             host: None,
+            metadata: None,
+            redirect_uris: None,
         })
     }
 

@@ -11,11 +11,9 @@ mod pending;
 
 #[cfg(feature = "signed")]
 use std::borrow::Cow;
-use std::fmt;
 
 #[cfg(feature = "signed")]
 use dyn_clone::DynClone;
-use serde_json::value::RawValue;
 use siros_explain::Explain;
 use siros_i18n::Text;
 #[cfg(feature = "signed")]
@@ -36,6 +34,7 @@ use crate::json::Object;
 #[cfg(feature = "signed")]
 use crate::json::{Member, Node};
 use crate::refusal::{ErrorCode, Refusal};
+use crate::request::{ClientMetadata, MetadataError};
 #[cfg(feature = "signed")]
 use crate::rows::ClaimText;
 #[cfg(feature = "signed")]
@@ -43,57 +42,13 @@ use crate::text::DisplayText;
 use crate::text::TextError;
 #[cfg(feature = "signed")]
 use crate::uri::RequestUri;
-use crate::uri::ResponseUri;
+use crate::uri::{Redirects, ResponseUri};
 
+pub use crate::ids::PrefixName;
+pub use crate::plugins::{ClientPrefix, MetadataSource};
 #[cfg(feature = "signed")]
-pub use key::{BoundKey, KeySource, Unverified, Verified, Verifying};
+pub use key::{BoundKey, KeySource, StatedMetadata, Unverified, Verified, Verifying};
 pub use pending::{Authenticated, Pending};
-
-/// A Client Identifier Prefix (§5.9.1): the text before the first `:`, one or more characters of
-/// RFC 6749 Appendix A.1's `VSCHAR` other than `:`, and other than the reserved `origin`
-/// (§5.9.3). A plug-in makes its own with `siros_syntax::checked!`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PrefixName(&'static str);
-
-impl PrefixName {
-    /// The prefix; `None` for an empty text, a character outside `VSCHAR`, a `:`, or `origin`.
-    #[must_use]
-    pub const fn new(name: &'static str) -> Option<Self> {
-        let mut rest = name.as_bytes();
-        let mut origin = ORIGIN;
-        let mut reserved = rest.len() == ORIGIN.len();
-        while let [byte, tail @ ..] = rest {
-            if *byte < 0x20 || *byte > 0x7e || *byte == b':' {
-                return None;
-            }
-            if let [letter, others @ ..] = origin {
-                reserved = reserved && *byte == *letter;
-                origin = others;
-            }
-            rest = tail;
-        }
-        if name.is_empty() || reserved {
-            None
-        } else {
-            Some(Self(name))
-        }
-    }
-
-    /// The prefix as written before the `:`.
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        self.0
-    }
-}
-
-/// The reserved prefix of an unsigned DC API request's Verifier (§5.9.3).
-const ORIGIN: &[u8] = b"origin";
-
-impl fmt::Display for PrefixName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
-    }
-}
 
 #[cfg(feature = "signed")]
 /// What a prefix reads of a signed request. Only `Envelope::questions` makes one, from the
@@ -240,27 +195,20 @@ impl PrefixRefusal {
     }
 }
 
-/// A prefix plug-in (§5.9.3: "Other specifications can define further Client Identifier
-/// Prefixes"; feature `signed`): its name. Its claim is [`PrefixHost`].
+#[cfg(feature = "signed")]
+/// A prefix's claim over the build's host: its bounds name the modules it calls.
 ///
 /// # Implementing
 ///
-/// `name` is a constant; the registry refuses a name registered twice (`PrefixTwice`), and
-/// [`PrefixName`] refuses `origin`. `PrefixHost::claim` reads the core-made [`ClientClaim`] and
-/// returns its rule's refusal (A5) or a [`PrefixClaim`]: the evaluations the caller answers, the
-/// binding read from their decisions, and by URI what vouches for the `response_uri`. The prefix
-/// binds a [`BoundKey`], which the core alone makes from the decisions. The core checks the `alg`
-/// against `Haip::verifies` before it asks the caller (A7). It verifies the signature under the
-/// bound key through the `Haip` the registration reached (A8), and binds the endpoint itself. So a
-/// prefix reaches no endpoint and no key the request and the decisions do not give.
-#[cfg(feature = "signed")]
-pub trait ClientPrefix: DynClone + Send + Sync {
-    /// The prefix as written before the `:`.
-    fn name(&self) -> PrefixName;
-}
-
-#[cfg(feature = "signed")]
-/// A prefix's claim over the build's host: its bounds name the modules it calls.
+/// `PrefixHost::claim` reads the core-made [`ClientClaim`] and returns its rule's refusal (A5) or
+/// a [`PrefixClaim`]: the evaluations the caller answers, the binding read from their decisions,
+/// and by URI what vouches for the `response_uri`. The prefix binds a [`BoundKey`], which the core
+/// alone makes from the decisions. The binding states the Verifier's metadata exactly when the
+/// prefix declares [`MetadataSource::Framework`]; the core faults on a binding that breaks the
+/// declaration. The core checks the `alg` against `Haip::verifies` before it asks the caller
+/// (A7). It verifies the signature under the bound key through the `Haip` the registration
+/// reached (A8), and binds the endpoint itself. So a prefix reaches no endpoint and no key the
+/// request and the decisions do not give.
 pub trait PrefixHost<H>: ClientPrefix {
     /// Reads a claim: the prefix's syntax and header rules, refused with the rule the claim
     /// breaks (A5), and the questions its trust framework answers.
@@ -372,6 +320,14 @@ pub enum PrefixFault {
         /// The count the claim asked.
         asked: usize,
     },
+    /// The prefix declares [`MetadataSource::Framework`], and its binding states no metadata.
+    #[error("the prefix's trust framework supplies the Verifier's metadata, and it bound none")]
+    #[explain(id = "authenticate.fault.unresolved")]
+    Unresolved,
+    /// The prefix declares [`MetadataSource::Request`], and its binding states metadata.
+    #[error("the prefix reads the Verifier's metadata from client_metadata, and it bound other")]
+    #[explain(id = "authenticate.fault.unsolicited")]
+    Unsolicited,
 }
 
 #[cfg(feature = "signed")]
@@ -546,6 +502,15 @@ pub struct ClientBinding {
     /// The host that the prefix authenticated, for the consent, such as `x509_san_dns`'s DNS
     /// name (§5.9.3).
     pub host: Option<DnsName<'static>>,
+    /// The Verifier's metadata as the trust framework resolved it (§5.9.3 `openid_federation`:
+    /// "The final Verifier metadata is obtained from the Trust Chain"). It is `Some` exactly
+    /// under a prefix that declares [`MetadataSource::Framework`], and it replaces the request's
+    /// `client_metadata`. The core faults on a binding that breaks the declaration.
+    pub metadata: Option<StatedMetadata>,
+    /// The Redirect URIs the trust framework lists for the Verifier. The Response URI's answer
+    /// names a `redirect_uri` among them (`Redirects`; OpenID Federation for Wallet
+    /// Architectures draft 06 §6.4.1). `None` lists none.
+    pub redirect_uris: Option<Vec<String>>,
 }
 
 /// Whether the wallet asks the caller about the Origin of an unsigned DC API request.
@@ -745,8 +710,19 @@ pub struct Verifier<'r> {
     name: Option<Text>,
     facts: Option<Object<'static>>,
     host: Option<DnsName<'static>>,
-    metadata: Option<&'r RawValue>,
+    metadata: VerifierSource<'r>,
+    redirects: Redirects,
     endpoint: BoundEndpoint,
+}
+
+/// Where the Verifier's metadata comes from: the request's `client_metadata`, which C6 may
+/// refuse, or the trust framework (`ClientBinding::metadata`).
+#[derive(Debug, Clone)]
+pub(crate) enum VerifierSource<'r> {
+    /// The request's `client_metadata`, or C6's refusal of it.
+    Request(Result<&'r ClientMetadata<'r>, &'r MetadataError>),
+    /// The framework's metadata.
+    Framework(ClientMetadata<'static>),
 }
 
 impl<'r> Verifier<'r> {
@@ -762,6 +738,11 @@ impl<'r> Verifier<'r> {
     #[must_use]
     pub const fn key(&self) -> Option<&KeySource> {
         self.key.as_ref()
+    }
+
+    /// The Redirect URIs its binding lists.
+    pub(crate) const fn redirects(&self) -> &Redirects {
+        &self.redirects
     }
 
     /// The framework's name for it.
@@ -782,10 +763,27 @@ impl<'r> Verifier<'r> {
         self.host.as_ref()
     }
 
-    /// The request's `client_metadata` (§5.9.3: all metadata but the key).
+    /// The Verifier's metadata: the framework's when its prefix bound one (§5.9.3
+    /// `openid_federation`), else the request's `client_metadata` (§5.9.3: all metadata but the
+    /// key).
+    ///
+    /// # Errors
+    ///
+    /// The request's `client_metadata` breaks C6.
+    pub const fn metadata(&self) -> Result<&ClientMetadata<'r>, &MetadataError> {
+        match &self.metadata {
+            VerifierSource::Request(metadata) => *metadata,
+            VerifierSource::Framework(metadata) => Ok(metadata),
+        }
+    }
+
+    /// Where [`Verifier::metadata`] comes from: the source its prefix declares (§5.9.3).
     #[must_use]
-    pub const fn metadata(&self) -> Option<&'r RawValue> {
-        self.metadata
+    pub const fn metadata_source(&self) -> MetadataSource {
+        match &self.metadata {
+            VerifierSource::Request(_) => MetadataSource::Request,
+            VerifierSource::Framework(_) => MetadataSource::Framework,
+        }
     }
 
     /// The endpoint answers go to.

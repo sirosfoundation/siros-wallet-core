@@ -27,7 +27,8 @@ fn a_rejections_error_by_uri_is_the_plain_form() {
         b64("x")
     );
     let rejected = fetched(&uri, &none).expect_err("U10");
-    let Ok(Reply::Deliver(Delivery::Post { endpoint, body })) = rejected.reply(DcApiErrors::Cancel)
+    let Ok(Reply::Deliver(Delivery::Post { endpoint, body, .. })) =
+        rejected.reply(DcApiErrors::Cancel)
     else {
         panic!("a POST of the error")
     };

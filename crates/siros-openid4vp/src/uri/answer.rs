@@ -4,7 +4,7 @@
 use dyn_clone::DynClone;
 use siros_explain::Explain;
 
-use super::RedirectTarget;
+use super::{RedirectTarget, Redirects};
 use crate::json::{Node, Object};
 use crate::plugins::{Build, Registry};
 use crate::wallet_metadata::ParameterName;
@@ -79,6 +79,15 @@ pub enum AnswerError {
     #[error("redirect_uri is no URI with a scheme")]
     #[explain(id = "response_uri.redirect_uri")]
     RedirectUri,
+    /// `redirect_uri` is none of the delivery's [`Redirects`]. OpenID Federation for Wallet
+    /// Architectures draft 06 §7.1.1: a `redirect_uri` "that is not contained in the
+    /// corresponding list MUST cause the Wallet to reject the request".
+    #[error("redirect_uri {redirect_uri} is none the trust framework lists")]
+    #[explain(id = "response_uri.unlisted")]
+    Unlisted {
+        /// The `redirect_uri`.
+        redirect_uri: String,
+    },
     /// A registered reader refuses its members: its rule.
     #[error("{0}")]
     #[explain(id = "response_uri.reader")]
@@ -87,13 +96,17 @@ pub enum AnswerError {
 
 impl ResponseUriAnswer {
     /// Parses the body the Response URI answered with, and runs each registered reader over its
-    /// members, in registration order.
+    /// members, in registration order. `redirects` are the delivery's (`Delivery::Post`).
     ///
     /// # Errors
     ///
     /// [`AnswerError`]: no JSON object with unique member names, a `redirect_uri` that is no
-    /// string holding a URI with a scheme, or a reader's refusal.
-    pub fn parse<H: Build>(body: &str, registry: &Registry<H>) -> Result<Self, AnswerError> {
+    /// string holding a URI with a scheme or that `redirects` omit, or a reader's refusal.
+    pub fn parse<H: Build>(
+        body: &str,
+        registry: &Registry<H>,
+        redirects: &Redirects,
+    ) -> Result<Self, AnswerError> {
         let node = Node::parse(body).map_err(|_| AnswerError::NotObject)?;
         let object = node.as_object().ok_or(AnswerError::NotObject)?;
         let redirect = object
@@ -106,6 +119,11 @@ impl ResponseUriAnswer {
                     })
             })
             .transpose()?;
+        if let Some(redirect) = redirect.as_ref().filter(|uri| !redirects.admits(uri)) {
+            return Err(AnswerError::Unlisted {
+                redirect_uri: redirect.as_str().to_owned(),
+            });
+        }
         let mut outcomes = Vec::new();
         for reader in registry.answer_readers() {
             let members = AnswerMembers {

@@ -45,7 +45,7 @@ mod claim;
 
 use siros_explain::Explain;
 use siros_openid4vp::authenticate::{
-    ClientClaim, ClientPrefix, PrefixClaim, PrefixHost, PrefixName,
+    ClientClaim, ClientPrefix, MetadataSource, PrefixClaim, PrefixHost, PrefixName,
 };
 use siros_openid4vp::jose::{JwsError, NotPublicJwk, TimeError};
 use siros_openid4vp::json::JsonError;
@@ -177,6 +177,12 @@ pub(crate) fn refused(rule: AttestationRefusal) -> Box<dyn Explain> {
 impl ClientPrefix for VerifierAttestation {
     fn name(&self) -> PrefixName {
         VERIFIER_ATTESTATION
+    }
+
+    /// §5.9.3: "All Verifier metadata other than the public key MUST be obtained from the
+    /// client_metadata parameter".
+    fn metadata(&self) -> MetadataSource {
+        MetadataSource::Request
     }
 }
 

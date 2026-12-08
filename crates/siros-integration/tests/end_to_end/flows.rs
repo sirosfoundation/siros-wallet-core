@@ -26,7 +26,7 @@ use siros_openid4vp::recourse::{DcApiErrors, ErrorTarget, Reply};
 use siros_openid4vp::request::Request;
 use siros_openid4vp::resolve::{Built, Delivery, Outcome, Prepared, Route};
 use siros_openid4vp::routing::{ChannelKind, ModeName};
-use siros_openid4vp::uri::{Fetch, FetchAnswer, RequestObjectFetch, ResponseUriAnswer};
+use siros_openid4vp::uri::{Fetch, FetchAnswer, Redirects, RequestObjectFetch, ResponseUriAnswer};
 use siros_openid4vp::wallet::Wallet;
 use siros_syntax::AllOf;
 use siros_testkit::fixtures::{self, B26_KEY, Held, first_selection};
@@ -203,7 +203,7 @@ pub(super) fn built_by<H: CoreHost + Build, T>(
             .collect(),
     )
     .expect("a wallet");
-    let request = Request::parse(authenticated.envelope()).expect("the request");
+    let request = Request::authenticated(authenticated).expect("the request");
     let ids = first_selection(&request, &wallet, registry, &env, context).expect("a selection");
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     Prepared::prepare(authenticated, &ids, &wallet, registry, &env, context, host)
@@ -232,7 +232,7 @@ pub(super) fn dc_api_data(delivery: &Delivery) -> Value {
 
 /// The form a URI delivery POSTs to the bound Response URI.
 pub(super) fn posted(delivery: &Delivery) -> Vec<(String, String)> {
-    let Delivery::Post { endpoint, body } = delivery else {
+    let Delivery::Post { endpoint, body, .. } = delivery else {
         panic!("§8.2: a POST, got {delivery:?}")
     };
     assert_eq!(endpoint.as_str(), RESPONSE_URI, "the bound Response URI");
@@ -372,7 +372,7 @@ fn a_credential_with_a_refused_metadata_text_is_excluded_and_its_peer_answers() 
     let received = dc_api("openid4vp-v1-unsigned", &data);
     let envelope = Envelope::parse(&received, &registry).expect("an envelope");
     let authenticated = authentic(&envelope, &registry, &TestTrust::default(), &host);
-    let request = Request::parse(authenticated.envelope()).expect("the request");
+    let request = Request::authenticated(&authenticated).expect("the request");
     let held = refused();
     let wallet = Wallet::new(vec![held.credential().expect("a credential")]).expect("a wallet");
     let accepted = Accepted::new(&request, &registry).expect("the request keeps every rule");
@@ -553,13 +553,15 @@ fn f5_f6_a_request_by_uri_posts_its_sealed_answer_and_reads_the_response_uris_an
     let answer = ResponseUriAnswer::parse(
         r#"{"redirect_uri":"https://client.example.org/cb#response_code=091535f699ea575c7937fa5f0f454aee"}"#,
         &registry,
+        &Redirects::default(),
     )
     .expect("F5: the answer");
     assert_eq!(
         answer.redirect().map(|target| target.as_str()),
         Some("https://client.example.org/cb#response_code=091535f699ea575c7937fa5f0f454aee")
     );
-    let answer = ResponseUriAnswer::parse("{}", &registry).expect("F6: the answer");
+    let answer =
+        ResponseUriAnswer::parse("{}", &registry, &Redirects::default()).expect("F6: the answer");
     assert!(answer.redirect().is_none());
 }
 
@@ -630,7 +632,7 @@ fn f8_a_request_refused_after_authentication_answers_on_its_route() {
         );
         let envelope = Envelope::parse(&received, &registry).expect("an envelope");
         let authenticated = authentic(&envelope, &registry, &TestTrust::default(), &host);
-        let refused = match Request::parse(authenticated.envelope()) {
+        let refused = match Request::authenticated(&authenticated) {
             Err(refused) => refused,
             Ok(request) => match siros_openid4vp::matching::Accepted::new(&request, &registry) {
                 Err(refused) => refused,
@@ -764,9 +766,13 @@ fn f10_a_we_build_request_by_uri_answers_and_reads_the_verifiers_error() {
         &host,
     );
     assert_uri_response(&sealed_form(&delivery), &client_id);
+    let Delivery::Post { redirects, .. } = &delivery else {
+        panic!("§8.2: a POST, got {delivery:?}")
+    };
     let answer = ResponseUriAnswer::parse(
         r#"{"error":"invalid_request","error_description":"the presentation is expired","redirect_uri":"https://client.example.org/failed"}"#,
         &registry,
+        redirects,
     )
     .expect("CS-02 §8.3: the error answer");
     assert_eq!(answer.outcomes().len(), 1, "the Verifier's error, shown");

@@ -122,7 +122,7 @@ pub(crate) struct Transacted<'q> {
 pub struct Accepted<'q> {
     request: &'q Request<'q>,
     registry: &'q dyn Catalog,
-    metadata: &'q ClientMetadata<'q>,
+    metadata: Option<&'q ClientMetadata<'q>>,
     mode: RoutedMode,
     plans: Vec<Plan<'q>>,
 }
@@ -133,7 +133,10 @@ const NO_OPTIONS: &Options = &Options::new(Vec::new());
 impl<'q> Accepted<'q> {
     /// Runs the rules; refused with every rule the request breaks, in order: C1 to C4, C8, the
     /// routing's rules at C5's place, C6, the named mode's own rules (a JWE mode's C7), each
-    /// format's, each profile's. The mode is the one the request's envelope routed it to.
+    /// format's, each profile's. The mode is the one the request's envelope routed it to. Before
+    /// authentication under a prefix whose trust framework supplies the metadata, no metadata
+    /// stands: C6 and the mode's rules wait for phase 2, and no `vp_formats_supported` narrows a
+    /// format.
     pub fn new<H: Build>(
         request: &'q Request<'q>,
         registry: &'q Registry<H>,
@@ -147,14 +150,14 @@ impl<'q> Accepted<'q> {
         let routing = request.envelope().routing();
         refusals.extend(routing.refusals());
         let mode = routing.answer();
-        let metadata = match request.envelope().client_metadata() {
+        let metadata = match request.metadata() {
             Ok(metadata) => metadata,
             Err(e) => {
                 let c6 = Refusal::new(CoreRule::ClientMetadata(e.clone()));
                 return Err(Refused::adding(refusals, c6));
             }
         };
-        if let Ok((_, registered)) = &mode {
+        if let (Ok((_, registered)), Some(metadata)) = (&mode, metadata) {
             refusals.extend(registered.rules(request, &VerifierMetadata::of(metadata)));
         }
         let mode = mode.map(|(mode, _)| mode);
@@ -206,9 +209,9 @@ impl<'q> Accepted<'q> {
         self.registry
     }
 
-    /// The parsed client metadata.
+    /// The Verifier's metadata ([`Request::metadata`]).
     #[must_use]
-    pub const fn metadata(&self) -> &'q ClientMetadata<'q> {
+    pub const fn metadata(&self) -> Option<&'q ClientMetadata<'q>> {
         self.metadata
     }
 
@@ -250,7 +253,7 @@ impl<'q> Formatted<'q> {
     fn of(
         request: &'q Request<'q>,
         registry: &'q dyn Catalog,
-        metadata: &ClientMetadata<'q>,
+        metadata: Option<&ClientMetadata<'q>>,
         mode: Option<crate::routing::ModeName>,
         index: QueryIndex,
         query: &'q crate::request::Query<'q>,
@@ -260,7 +263,7 @@ impl<'q> Formatted<'q> {
             request,
             mode,
             EntryNaming::of(request.entry_named(), index),
-            metadata.vp_formats(query.format()).cloned(),
+            metadata.and_then(|metadata| metadata.vp_formats(query.format()).cloned()),
         );
         Some(format.query(query, context).map(|parsed| Self {
             format,

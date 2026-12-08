@@ -108,7 +108,13 @@ pub fn check(dressed: &Dressed, k: usize, tally: &mut Tally) {
         .authenticate(|evaluation| trust.decide(evaluation), &config, own, &host)
         .expect("R-uri: authenticated");
     assert!(
-        authenticated.verifier().metadata().is_some(),
+        authenticated
+            .verifier()
+            .metadata()
+            .is_ok_and(|metadata| metadata
+                .agreeable_keys()
+                .first()
+                .is_some_and(|key| key.kid().as_str() == "verifier-enc")),
         "R-uri: the metadata the request names"
     );
     let request = Request::parse(&envelope).expect("R-uri: a request");

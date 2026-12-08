@@ -7,7 +7,6 @@ use siros_openid4vp::authenticate::{Authenticated, BoundEndpoint};
 use siros_openid4vp::ids::Nonce;
 use siros_openid4vp::modes::{DcApiJwt, DirectPostJwt, KeyChoice};
 use siros_openid4vp::plugins::{Build, Registry};
-use siros_openid4vp::request::ClientMetadata;
 use siros_openid4vp::routing::Mode;
 
 use crate::policy::{admitted, PolicyRequest, PolicyRule, RequestRefusal};
@@ -29,7 +28,9 @@ impl<'r> NymAuthRequest<'r> {
     /// ([`crate::policy::encrypted_mode`]). The core authenticated it: its Verifier is
     /// trusted, and over the Digital Credentials API the calling origin is one it expects. The
     /// session's SessionTranscript binds the thumbprint of the key the core encrypts the
-    /// response to: [`KeyChoice::of`] over `client_metadata` (OpenID4VP 1.0, Section 8.3).
+    /// response to: [`KeyChoice::of`] over the metadata the core bound (`Verifier::metadata`;
+    /// OpenID4VP 1.0, Section 8.3). Under an `openid_federation` Verifier that metadata is the
+    /// trust framework's, and the request's `client_metadata` is ignored (Section 5.9.3).
     ///
     /// The `verifier_id` derives from the request and the facts the trust service states
     /// ([`crate::verifier_id::Stated`]). It is the Client Identifier in the `x509_san_dns` form.
@@ -67,18 +68,20 @@ impl<'r> NymAuthRequest<'r> {
 }
 
 /// The SessionTranscript of `request`'s `Handover` (OpenID4VP 1.0, B.2.6), for the
-/// response-encryption key the key rule chooses from `client_metadata.jwks`.
+/// response-encryption key the key rule chooses from the `jwks` of the metadata the core bound.
 fn transcript(request: &Authenticated<'_>) -> Result<SessionTranscript, RequestRefusal> {
     let policy = RequestRefusal::Policy;
     let parameters = request.envelope().parameters();
-    let metadata = ClientMetadata::parse(parameters.client_metadata())
+    let metadata = request
+        .verifier()
+        .metadata()
         .map_err(|_| policy(PolicyRule::EncryptionKeyMissing))?;
     let mode = match request.envelope().received().form() {
         ReceivedForm::DcApi { .. } => DcApiJwt.name(),
         ReceivedForm::Uri { .. } => DirectPostJwt.name(),
     };
     let chosen =
-        KeyChoice::of(mode, &metadata).map_err(|_| policy(PolicyRule::EncryptionKeyMissing))?;
+        KeyChoice::of(mode, metadata).map_err(|_| policy(PolicyRule::EncryptionKeyMissing))?;
     let encryption_key = metadata
         .agreeable_keys()
         .get(chosen.place().position())

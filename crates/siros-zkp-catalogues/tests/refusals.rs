@@ -185,10 +185,22 @@ fn prove(device: u8, fail: Option<ProverFailure>) -> Got {
     }
 }
 
+/// The policy's verdict on the edited request, its Verifier's metadata stating the encryption
+/// key.
 fn policy(edit: impl FnOnce(&mut Value), signing: Signing, channel: Channel) -> Got {
+    policy_with(edit, signing, channel, &[encryption_jwk()])
+}
+
+/// The policy's verdict on the edited request, its Verifier's metadata stating `keys`.
+fn policy_with(
+    edit: impl FnOnce(&mut Value),
+    signing: Signing,
+    channel: Channel,
+    keys: &[Value],
+) -> Got {
     let mut request = request_object(&query(None, false), NONCE);
     edit(&mut request);
-    match check_request(&request, signing, channel, &registry()) {
+    match check_request(&request, signing, channel, keys, &registry()) {
         Ok(_) => Got::Accepted,
         Err(rule) => Got::Policy(rule),
     }
@@ -248,7 +260,14 @@ fn one_response_mode_rule() {
         });
         let mut request = request_object(&query(None, false), NONCE);
         request["response_mode"] = json!(mode.as_str());
-        let checked = check_request(&request, Signing::Signed, Channel::Redirect, &registry).err();
+        let checked = check_request(
+            &request,
+            Signing::Signed,
+            Channel::Redirect,
+            &[encryption_jwk()],
+            &registry,
+        )
+        .err();
         assert_eq!(checked, want, "check_request, {mode} {sealed:?}");
         let routed = Routed {
             client: ClientId::parse(CLIENT_ID.to_owned()).unwrap(),

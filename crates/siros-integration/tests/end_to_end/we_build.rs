@@ -241,7 +241,7 @@ fn matched_by<T>(
     let credential = card.credential().expect("a credential");
     let wallet = Wallet::new(vec![credential]).expect("a wallet");
     let env = english();
-    let request = Request::parse(authenticated.envelope()).expect("the request");
+    let request = Request::authenticated(&authenticated).expect("the request");
     let context = own_modules(&env, AMOUNTS);
     let accepted = Accepted::new(&request, registry).expect("accepted");
     let matched = Match::run(&accepted, &wallet, &env, context).expect("phase 1");
@@ -311,9 +311,13 @@ fn f11_a_ts12_login_answers_by_uri_under_the_we_build_build() {
     assert_ts12_claims(&response["vp_token"], "direct_post.jwt", &client_id);
 
     // CS-02 §8.3: the Verifier's error answer.
+    let Delivery::Post { redirects, .. } = &delivery else {
+        panic!("§8.2: a POST, got {delivery:?}")
+    };
     let answer = ResponseUriAnswer::parse(
         r#"{"error":"invalid_request","error_description":"the presentation is expired"}"#,
         &registry,
+        redirects,
     )
     .expect("the error answer");
     let [outcome] = answer.outcomes() else {

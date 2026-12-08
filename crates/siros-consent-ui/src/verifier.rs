@@ -2,7 +2,9 @@
 
 use siros_explain::Explain;
 use siros_i18n::{Context, ResolveError, Text};
-use siros_openid4vp::authenticate::{Authenticated, BoundEndpoint, EndpointBasis, VerifierId};
+use siros_openid4vp::authenticate::{
+    Authenticated, BoundEndpoint, EndpointBasis, MetadataSource, VerifierId,
+};
 use siros_openid4vp::claims::{ArrayIndex, Concrete, ConcretePath};
 use siros_openid4vp::envelope::Channel;
 use siros_openid4vp::json::{Node, Object};
@@ -44,20 +46,31 @@ pub enum VerifierError {
 /// A rule of the Verifier block that the request or its trust decision breaks.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum VerifierRule {
-    /// `client_metadata` breaks rule C6.
+    /// The request's `client_metadata` breaks rule C6. It is the Verifier's metadata under a
+    /// prefix that declares [`MetadataSource::Request`] (OpenID4VP 1.0 §5.9.3).
     #[error(transparent)]
     Metadata(#[from] MetadataError),
-    /// A member of `client_metadata` that RFC 7591 §2 defines as a string holds another value.
-    #[error("client_metadata.{member} is not a string")]
+    /// A member of the Verifier's metadata that RFC 7591 §2 defines as a string holds another
+    /// value. The metadata is the request's `client_metadata`, or the framework's metadata under a
+    /// prefix that declares [`MetadataSource::Framework`] (OpenID4VP 1.0 §5.9.3).
+    #[error("{member} of {} is not a string", metadata_name(.metadata))]
     #[explain(id = "verifier.not_string")]
     NotString {
+        /// The metadata's source.
+        #[explain(skip)]
+        metadata: MetadataSource,
         /// The member's name.
         member: &'static str,
     },
-    /// `client_metadata.client_name` breaks the rule of display text.
-    #[error("client_metadata.client_name: {cause}")]
+    /// The Verifier metadata's `client_name` breaks the rule of display text. The metadata is the
+    /// request's `client_metadata`, or the framework's metadata under a prefix that declares
+    /// [`MetadataSource::Framework`] (OpenID4VP 1.0 §5.9.3).
+    #[error("client_name of {}: {cause}", metadata_name(.metadata))]
     #[explain(id = "verifier.client_name")]
     ClientName {
+        /// The metadata's source.
+        #[explain(skip)]
+        metadata: MetadataSource,
         /// The rule the text breaks.
         #[source]
         cause: TextError,
@@ -94,6 +107,15 @@ pub enum VerifierRule {
     },
 }
 
+/// The metadata that `source` names, as the Verifier knows it: `client_metadata`, or its trust
+/// framework's metadata.
+const fn metadata_name(source: &MetadataSource) -> &'static str {
+    match source {
+        MetadataSource::Request => "client_metadata",
+        MetadataSource::Framework => "the framework's metadata",
+    }
+}
+
 impl RequestRule for VerifierRule {
     /// `invalid_request` (OpenID4VP 1.0 §8.5), the code of C6 and A6.
     fn code(&self) -> ErrorCode {
@@ -107,9 +129,12 @@ impl<'a> VerifierBlock<'a> {
     ///
     /// # Errors
     ///
-    /// - [`VerifierRule::Metadata`]: `client_metadata` breaks rule C6.
-    /// - [`VerifierRule::NotString`]: `client_name` or `logo_uri` holds no string.
-    /// - [`VerifierRule::ClientName`]: `client_name` breaks the rule of display text.
+    /// - [`VerifierRule::Metadata`]: the request's `client_metadata` breaks rule C6 under a prefix
+    ///   that declares [`MetadataSource::Request`] (§5.9.3).
+    /// - [`VerifierRule::NotString`]: the Verifier metadata's `client_name` or `logo_uri` holds no
+    ///   string.
+    /// - [`VerifierRule::ClientName`]: the Verifier metadata's `client_name` breaks the rule of
+    ///   display text.
     /// - [`VerifierRule::FactName`], [`VerifierRule::FactText`] and
     ///   [`VerifierRule::FactNumber`]: a fact of the trust framework that the wallet cannot show.
     /// - [`VerifierError::Resolve`]: `context` words no text of the block.
@@ -119,14 +144,16 @@ impl<'a> VerifierBlock<'a> {
         context: &Context,
     ) -> Result<Self, VerifierError> {
         let verifier = authenticated.verifier();
-        let metadata = authenticated
-            .envelope()
-            .client_metadata()
+        let source = verifier.metadata_source();
+        let metadata = verifier
+            .metadata()
             .map_err(|refused| VerifierRule::Metadata(refused.clone()))?;
-        let client_name = match string(metadata, "client_name")? {
+        let client_name = match string(metadata, source, "client_name")? {
             Some(name) => {
-                let label =
-                    DisplayText::label(name).map_err(|cause| VerifierRule::ClientName { cause })?;
+                let label = DisplayText::label(name).map_err(|cause| VerifierRule::ClientName {
+                    metadata: source,
+                    cause,
+                })?;
                 Some(context.resolve(&ClaimText::Label {
                     label: label.into_string(),
                 })?)
@@ -138,7 +165,7 @@ impl<'a> VerifierBlock<'a> {
             name: verifier.name(),
             client_name,
             domain: domain(authenticated),
-            icon: env.resolved_icon(string(metadata, "logo_uri")?),
+            icon: env.resolved_icon(string(metadata, source, "logo_uri")?),
             items: match verifier.facts() {
                 Some(facts) => fact_items(facts, &[], context)?,
                 None => Vec::new(),
@@ -158,8 +185,8 @@ impl<'a> VerifierBlock<'a> {
         self.name
     }
 
-    /// `client_metadata.client_name` (RFC 7591 §2) in the wallet's wording. The request alone
-    /// asserts it.
+    /// The Verifier metadata's `client_name` (RFC 7591 §2) in the wallet's wording. The request
+    /// alone asserts it, unless a `Framework` prefix bound the metadata (§5.9.3).
     #[must_use]
     pub const fn client_name(&self) -> Option<&Text> {
         self.client_name.as_ref()
@@ -171,7 +198,7 @@ impl<'a> VerifierBlock<'a> {
         self.domain
     }
 
-    /// The image the host resolved for `client_metadata.logo_uri` (RFC 7591 §2).
+    /// The image the host resolved for the Verifier metadata's `logo_uri` (RFC 7591 §2).
     #[must_use]
     pub const fn icon(&self) -> Option<&'a Icon> {
         self.icon
@@ -185,15 +212,21 @@ impl<'a> VerifierBlock<'a> {
     }
 }
 
-/// The string member `member` of the client metadata; `None` when absent. RFC 7591 §2 defines
-/// `client_name` and `logo_uri` as strings.
+/// The string member `member` of the Verifier's metadata, which comes from `source`; `None` when
+/// absent. RFC 7591 §2 defines `client_name` and `logo_uri` as strings.
 fn string<'m>(
     metadata: &'m ClientMetadata<'_>,
+    source: MetadataSource,
     member: &'static str,
 ) -> Result<Option<&'m str>, VerifierRule> {
     metadata
         .member(member)
-        .map(|node| node.as_str().ok_or(VerifierRule::NotString { member }))
+        .map(|node| {
+            node.as_str().ok_or(VerifierRule::NotString {
+                metadata: source,
+                member,
+            })
+        })
         .transpose()
 }
 

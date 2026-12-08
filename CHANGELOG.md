@@ -680,6 +680,24 @@ All notable changes to this workspace. The format follows
 - `PrefixClaim::bind` receives `Verifying`, the `Haip`'s `verifies` and `verify` alone.
   `Verifying::verify` checks a JWS under a `BoundKey`, and `Verified::key` binds a key its claims
   state (`KeySource::Attested`).
+- `ClientPrefix` declares its metadata source (`MetadataSource`) and compiles in every build;
+  `PrefixName` moves to `ids`. A `Framework` prefix binds the Verifier's metadata
+  (`ClientBinding::metadata`), which replaces `client_metadata` (OpenID4VP 1.0 §5.9.3
+  `openid_federation`). Phase 1 reads no `client_metadata` under it, and a matcher declares it
+  through `RegistryBuilder::declared_prefix`. A binding against the declaration is
+  `PrefixFault::Unresolved` or `PrefixFault::Unsolicited`. `Decided::metadata` makes the
+  binding's `StatedMetadata` from an access decision's context. `Request::authenticated` reads
+  the request with the Verifier's metadata, and `Request::metadata` gives it.
+  `Verifier::metadata_source` names the metadata's source. `Envelope::client_metadata` is
+  crate-private.
+- `siros-consent-ui`'s `VerifierRule::NotString` and `VerifierRule::ClientName` carry the
+  metadata's source, and their texts name it: `client_metadata` or the framework's metadata.
+- `ClientBinding::redirect_uris` carries the Redirect URIs a framework lists (OpenID Federation
+  for Wallet Architectures draft 06 §6.4.1). `Delivery::Post` carries them as `Redirects`.
+  `ResponseUriAnswer::parse` takes them, and refuses another `redirect_uri`
+  (`AnswerError::Unlisted`).
+- `siros-zkp-catalogues`: nym_auth's transcript reads the authenticated Verifier's metadata.
+  `check_request` takes the route's encryption keys as an argument.
 - `siros-wallet-state` refuses a repeated member name in every object it reads, a `presentations` entry included. `CredentialEntry::format` is optional: the empty string reads as unknown. `PresentationRecord::new` takes `PresentationData` and `Audience`.
 - `siros-trust`: `Certificate::p256_key` and `p384_key` return `P256Point` and `P384Point`.
 - `siros-zkp-catalogues` refuses a device key off P-256 for the nym_auth form

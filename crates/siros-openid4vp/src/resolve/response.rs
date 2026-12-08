@@ -10,7 +10,7 @@ use crate::refusal::{ErrorCode, ErrorDescription};
 use crate::request::{AgreeableKey, ContentEncryption};
 use crate::routing::{Echo, State, VerifierKey};
 use crate::session::Audience;
-use crate::uri::{FormBody, ResponseUri};
+use crate::uri::{FormBody, Redirects, ResponseUri};
 use crate::wallet_metadata::ParameterName;
 
 /// The key and `enc` a route bound: what the core seals to through `Haip::encrypt_jwe` and what
@@ -375,12 +375,15 @@ impl DcApiData {
 /// mode's body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
-    /// POST the body to the `response_uri`, then read the answer with `ResponseUriAnswer`.
+    /// POST the body to the `response_uri`, then read the answer with `ResponseUriAnswer` under
+    /// `redirects`.
     Post {
         /// The `response_uri`.
         endpoint: ResponseUri,
         /// The body.
         body: PostBody,
+        /// The Redirect URIs the answer's `redirect_uri` is one of.
+        redirects: Redirects,
     },
     /// Return the JSON object as the DigitalCredential's `data` (A.4).
     DcApi(DcApiData),

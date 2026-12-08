@@ -86,7 +86,7 @@ A field marked `?` is absent when the core holds no value for it. `[T]` is an ar
 
 | Type | Fields |
 |---|---|
-| Verifier | `type`: `"origin"`, or the Client Identifier Prefix that authenticated the Verifier; `id`: the Origin or the Client Identifier; `name?`: Text, the trust framework's name; `client_name?`: Text, the request's `client_metadata.client_name`, which the request alone asserts; `domain?`: the host that the client identifier, the trust framework or the platform authenticates; `icon?`: Image, the wallet's copy of the request's `logo_uri`; `items?`: `[Item]`, the trust framework's facts |
+| Verifier | `type`: `"origin"`, or the Client Identifier Prefix that authenticated the Verifier; `id`: the Origin or the Client Identifier; `name?`: Text, the trust framework's name; `client_name?`: Text, the Verifier metadata's `client_name`: the request's `client_metadata`, which the request alone asserts, or the metadata a `Framework` prefix bound (§5.9.3); `domain?`: the host that the client identifier, the trust framework or the platform authenticates; `icon?`: Image, the wallet's copy of the Verifier metadata's `logo_uri`; `items?`: `[Item]`, the trust framework's facts |
 | Labels | label identifiers to Text, in identifier order. `security_hint` is always a string: PaSO View §2 has the wallet show it exactly as provided. |
 | Slot | `required`, `multiple`: booleans; `selected`: the positions of the preselected options; `transaction?`: Transaction; `options`: `[Option]` |
 | Transaction | `type`; `ui_labels`: Labels; `payment?`: `{ "counterparty": Header, "amount": Header }`; `items`: `[Item]` |

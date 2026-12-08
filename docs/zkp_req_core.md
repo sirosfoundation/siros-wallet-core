@@ -161,11 +161,12 @@ artifacts from their reference copies.
   gives the `Prepared` of the answer in the request's session: `data_to_sign`, `statement`,
   `job(device_signature)`, `assemble(&ProofOutput)`, and `prove(device_signature, prover)` for a
   linked prover.
-* `request_object::check_request(request_object, signing, channel, &Registry)`, whose Response
-  Mode meets `policy::encrypted_mode` as the wallet's does, and
-  `CheckedRequest::handover(jwk_thumbprint)`, which panics on a thumbprint of no key in the
-  request, with `VerifierId::x509_san_dns(&ClientId, Intermediary)` or
-  `VerifierId::semantic(&SemanticIdentifier)`, give the Verifier's `Session`.
+* `request_object::check_request(request_object, signing, channel, encryption_keys, &Registry)`
+  takes the keys of the Verifier's metadata the host resolved, and its Response Mode meets
+  `policy::encrypted_mode` as the wallet's does. `CheckedRequest::transcript(jwk_thumbprint)`
+  refuses a thumbprint of none of those keys. With `VerifierId::x509_san_dns(&ClientId,
+  Intermediary)` or `VerifierId::semantic(&SemanticIdentifier)`, they give the Verifier's
+  `Session`.
 * `LongfellowProver::load(circuits_zst)`, `LongfellowVerifier::load(circuits_zst)` and
   `VegaNymAuth::load(shapes_zst)` are the backends.
 * `siros_zkp_req::vp_token_json` and `vp_token_cbor` build the `vp_token`.

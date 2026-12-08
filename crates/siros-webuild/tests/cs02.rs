@@ -3,7 +3,7 @@
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::refusal::ErrorCode;
-use siros_openid4vp::uri::{AnswerError, ResponseUriAnswer};
+use siros_openid4vp::uri::{AnswerError, Redirects, ResponseUriAnswer};
 use siros_testkit::TestHost;
 use siros_webuild::{ClaimAbsent, Cs02Claims, Cs02ErrorAnswer, ErrorAnswerForm, VerifierError};
 
@@ -39,6 +39,7 @@ fn the_verifiers_error_answer_reads_as_rfc_6749_writes_it() {
     let answer = ResponseUriAnswer::parse(
         r#"{"error": "access_denied", "error_description": "Declined by the user"}"#,
         &registry,
+        &Redirects::default(),
     )
     .expect("an answer");
     let [outcome] = answer.outcomes() else {
@@ -57,7 +58,7 @@ fn the_verifiers_error_answer_reads_as_rfc_6749_writes_it() {
     // No error, no outcome; an `error` outside Appendix A.7, an `error_description` outside
     // Appendix A.8, or a description without an error: the reader's refusal.
     assert!(
-        ResponseUriAnswer::parse("{}", &registry)
+        ResponseUriAnswer::parse("{}", &registry, &Redirects::default())
             .expect("an answer")
             .outcomes()
             .is_empty()
@@ -68,7 +69,7 @@ fn the_verifiers_error_answer_reads_as_rfc_6749_writes_it() {
         r#"{"error": 1}"#,
         r#"{"error_description": "Declined"}"#,
     ] {
-        match ResponseUriAnswer::parse(body, &registry) {
+        match ResponseUriAnswer::parse(body, &registry, &Redirects::default()) {
             Err(AnswerError::Reader(rule)) => assert_eq!(
                 (rule.as_ref() as &dyn std::error::Error).downcast_ref::<ErrorAnswerForm>(),
                 Some(&ErrorAnswerForm),

@@ -10,6 +10,9 @@
 //! transaction it shows beside the format's card, the attested display facts), then in phase 2
 //! what it revalidates and the response members each format carries.
 //!
+//! A [`ClientPrefix`] declares a Client Identifier Prefix: its name, and where the Verifier's
+//! metadata comes from. Phase 1 reads the declaration; phase 2 reads the prefix's claim.
+//!
 //! The core calls them through these traits only, and in phase 2 through their host
 #![cfg_attr(
     feature = "resolve",
@@ -47,7 +50,7 @@ pub use registry::{FindingData, InformError, ProfileFinding};
 
 use crate::claims::Foreign;
 use crate::consent::{DrawnCard, TransactionBlock};
-use crate::ids::{CredentialType, FormatId};
+use crate::ids::{CredentialType, FormatId, PrefixName};
 use crate::json::Node;
 use crate::refusal::Refusal;
 use crate::request::{AgreeableKey, EntryIndex, Item, ItemSet, Query, Request};
@@ -713,4 +716,35 @@ pub trait Profile: Clone + Send + Sync + 'static {
     ) -> Result<bool, Fault> {
         Ok(false)
     }
+}
+
+/// A Client Identifier Prefix as every phase reads it (§5.9.3: "Other specifications can define
+/// further Client Identifier Prefixes"). A build with the feature `signed` registers the prefix
+/// with its claim (`PrefixHost`). A matcher declares it alone
+/// ([`RegistryBuilder::declared_prefix`]).
+///
+/// # Implementing
+///
+/// `name` and `metadata` are constants. The registry refuses a name registered twice
+/// (`PrefixTwice`), and [`PrefixName`] refuses `origin`.
+pub trait ClientPrefix: DynClone + Send + Sync {
+    /// The prefix as written before the `:`.
+    fn name(&self) -> PrefixName;
+    /// Where the Verifier's metadata comes from under the prefix (§5.9.3).
+    fn metadata(&self) -> MetadataSource;
+}
+
+dyn_clone::clone_trait_object!(ClientPrefix);
+
+/// Where a prefix's Verifier metadata comes from (§5.9.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetadataSource {
+    /// The request's `client_metadata`. §5.9.3 sets it for `decentralized_identifier`,
+    /// `verifier_attestation`, `x509_san_dns` and `x509_hash`: "All Verifier metadata other than
+    /// the public key MUST be obtained from the client_metadata parameter".
+    Request,
+    /// The prefix's trust framework. The binding states the metadata, and no phase reads
+    /// `client_metadata`. §5.9.3 sets it for `openid_federation`: "The client_metadata
+    /// parameter, if present in the Authorization Request, MUST be ignored".
+    Framework,
 }

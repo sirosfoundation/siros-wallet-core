@@ -294,6 +294,33 @@ impl RedirectTarget {
     }
 }
 
+/// The Redirect URIs a trust framework lists for the authenticated Verifier. OpenID Federation
+/// for Wallet Architectures draft 06 §6.4.1: Wallets "MUST treat these values as the set of
+/// trusted Redirect URIs". The Response URI's answer names a `redirect_uri` from the list, as an
+/// exact string (RFC 9700 §2.1; RFC 6749 §3.1.2.3). [`Redirects::default`] holds no list, and
+/// admits every `redirect_uri`. A POST's `Delivery` carries the bound Verifier's list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Redirects(Option<Vec<String>>);
+
+impl Redirects {
+    /// No list.
+    pub(crate) const UNLISTED: Self = Self(None);
+
+    /// The list a binding states (`ClientBinding::redirect_uris`).
+    #[cfg(feature = "signed")]
+    pub(crate) const fn listed(uris: Vec<String>) -> Self {
+        Self(Some(uris))
+    }
+
+    /// Whether `redirect_uri` is on the list, or no list applies.
+    #[must_use]
+    pub fn admits(&self, redirect_uri: &RedirectTarget) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|uris| uris.iter().any(|uri| uri == redirect_uri.as_str()))
+    }
+}
+
 /// `request_uri_method` (§5.1): absent reads `get`; another value is U8.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestUriMethod {

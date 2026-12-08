@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use siros_consent_ui::{VerifierBlock, VerifierError, VerifierRule, WalletConsent, WireError};
 use siros_credman::{Emitted, Shown, display as credman_display, emit};
-use siros_openid4vp::authenticate::Authenticated;
+use siros_openid4vp::authenticate::{Authenticated, MetadataSource};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::ids::LocaleTag;
@@ -429,12 +429,14 @@ fn facts_show_as_items_and_a_text_the_wallet_refuses_builds_no_screen() {
         (
             screen(&named("\"Shop\\u202e\""), &TestTrust::default()),
             VerifierRule::ClientName {
+                metadata: MetadataSource::Request,
                 cause: TextError::Unsafe,
             },
         ),
         (
             screen(&named("7"), &TestTrust::default()),
             VerifierRule::NotString {
+                metadata: MetadataSource::Request,
                 member: "client_name",
             },
         ),

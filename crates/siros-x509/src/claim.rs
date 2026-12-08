@@ -85,6 +85,8 @@ impl PrefixClaim for X509Claim<'_> {
                 Rule::Hash => None,
                 Rule::San(name) => Some(name.dns_name().clone()),
             },
+            metadata: None,
+            redirect_uris: None,
         })
     }
 

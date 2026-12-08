@@ -6,11 +6,13 @@ use std::borrow::Cow;
 use siros_i18n::{Context, Text};
 use siros_syntax::AllOf;
 
-use super::{BoundEndpoint, OriginPolicy, TrustConfig, Unauthenticated, Verifier, VerifierId};
+use super::{
+    BoundEndpoint, OriginPolicy, TrustConfig, Unauthenticated, Verifier, VerifierId, VerifierSource,
+};
 #[cfg(feature = "signed")]
 use super::{
-    ClaimChannel, ClientBinding, ClientClaim, EndpointBasis, ObjectRule, PrefixClaim, PrefixFault,
-    PrefixName, PrefixRefusal, Unbound, Verifying,
+    ClaimChannel, ClientBinding, ClientClaim, EndpointBasis, MetadataSource, ObjectRule,
+    PrefixClaim, PrefixFault, PrefixName, PrefixRefusal, Unbound, Verifying,
 };
 #[cfg(feature = "signed")]
 use crate::arrival::ReceivedForm;
@@ -39,7 +41,7 @@ use crate::plugins::{Fault, caused};
 use crate::recourse::{self, ErrorRoute, Rejected};
 use crate::request::MetadataError;
 use crate::routing::VerifierMetadata;
-use crate::uri::ResponseUri;
+use crate::uri::{Redirects, ResponseUri};
 
 /// The audience a Request Object may name: the wallet, discovered statically (§5.8; reading 13).
 #[cfg(feature = "signed")]
@@ -79,6 +81,7 @@ enum Claimed<'e, H> {
     Read {
         client_id: ClientId<'e>,
         prefix: PrefixName,
+        metadata: MetadataSource,
         signed: Signed<'e>,
         claim: Box<dyn PrefixClaim + 'e>,
         slots: Slots<Evaluation>,
@@ -94,6 +97,7 @@ impl<'e, H> Claimed<'e, H> {
             Ok(Pieces {
                 client_id,
                 prefix,
+                metadata,
                 signed,
                 claim,
                 haip,
@@ -102,6 +106,7 @@ impl<'e, H> Claimed<'e, H> {
                 Self::Read {
                     client_id,
                     prefix,
+                    metadata,
                     signed,
                     claim,
                     slots,
@@ -120,13 +125,11 @@ impl<'e, H> Claimed<'e, H> {
     }
 }
 
-/// A request whose Verifier the wallet authenticated, with the Verifier's metadata and keys
-/// from its `client_metadata`, or C6's refusal of it. Only [`Pending::authenticate`] makes one, so
-/// a route answers the Verifier the wallet authenticated.
+/// A request whose Verifier the wallet authenticated, with the Verifier's metadata. Only
+/// [`Pending::authenticate`] makes one, so a route answers the Verifier the wallet authenticated.
 pub struct Authenticated<'e> {
     envelope: &'e Envelope<'e>,
     verifier: Verifier<'e>,
-    metadata: Result<VerifierMetadata<'e>, &'e MetadataError>,
 }
 
 impl<'e> Authenticated<'e> {
@@ -142,12 +145,10 @@ impl<'e> Authenticated<'e> {
         &self.verifier
     }
 
-    /// The Verifier's metadata and keys, or C6's refusal of its `client_metadata`.
-    pub(crate) const fn metadata(&self) -> Result<&VerifierMetadata<'e>, &'e MetadataError> {
-        match &self.metadata {
-            Ok(metadata) => Ok(metadata),
-            Err(e) => Err(e),
-        }
+    /// The Verifier's metadata and keys ([`Verifier::metadata`]), or C6's refusal of the
+    /// request's `client_metadata`.
+    pub(crate) fn metadata(&self) -> Result<VerifierMetadata<'_>, &MetadataError> {
+        self.verifier.metadata().map(VerifierMetadata::of)
     }
 }
 
@@ -332,6 +333,7 @@ impl<'e> Envelope<'e> {
         Ok(Pieces {
             client_id,
             prefix: prefix.name(),
+            metadata: prefix.metadata(),
             signed,
             claim,
             haip,
@@ -353,6 +355,7 @@ impl<'e> Envelope<'e> {
 struct Pieces<'e, H> {
     client_id: ClientId<'e>,
     prefix: PrefixName,
+    metadata: MetadataSource,
     signed: Signed<'e>,
     claim: Box<dyn PrefixClaim + 'e>,
     haip: HaipAccess<H>,
@@ -456,24 +459,24 @@ impl<'e, H: CoreHost> Pending<'e, H> {
             response_uri,
             asked,
         } = self;
-        let authenticated = |id, stated: Stated, endpoint| Authenticated {
+        let authenticated = |id, named: Named<'e>, endpoint| Authenticated {
             envelope,
             verifier: Verifier {
                 id,
                 #[cfg(feature = "signed")]
-                key: stated.key,
-                name: stated.name,
-                facts: stated.facts,
-                host: stated.host,
-                metadata: envelope.parameters().client_metadata(),
+                key: named.key,
+                name: named.name,
+                facts: named.facts,
+                host: named.host,
+                metadata: named.metadata,
+                redirects: named.redirects,
                 endpoint,
             },
-            metadata: envelope.client_metadata().map(VerifierMetadata::of),
         };
         match asked {
             Asked::Nothing(origin) => Ok(authenticated(
                 VerifierId::Origin(origin),
-                Stated::NOTHING,
+                Named::request(envelope),
                 BoundEndpoint::DcApi,
             )),
             Asked::Origin(origin, slots) => {
@@ -485,7 +488,7 @@ impl<'e, H: CoreHost> Pending<'e, H> {
                 {
                     Ok(authenticated(
                         VerifierId::Origin(origin),
-                        Stated::NOTHING,
+                        Named::request(envelope),
                         BoundEndpoint::DcApi,
                     ))
                 } else {
@@ -513,6 +516,7 @@ impl<'e, H: CoreHost> Pending<'e, H> {
                     Claimed::Read {
                         client_id,
                         prefix,
+                        metadata,
                         signed,
                         claim,
                         slots,
@@ -522,16 +526,16 @@ impl<'e, H: CoreHost> Pending<'e, H> {
                         check
                             .claim(
                                 &client_id,
-                                prefix,
+                                (prefix, metadata),
                                 claim.as_ref(),
                                 &signed,
                                 filled.replies(),
                                 haip(host),
                             )
-                            .map(|(binding, endpoint)| {
+                            .map(|(named, endpoint)| {
                                 authenticated(
                                     VerifierId::Client { client_id, prefix },
-                                    Stated::of(binding),
+                                    named,
                                     endpoint,
                                 )
                             })
@@ -564,34 +568,29 @@ impl<'e, H: CoreHost> Pending<'e, H> {
     }
 }
 
-/// What a prefix's binding states of the Verifier: the framework's name, its facts, the host the
-/// prefix authenticated, and where its key came from.
-struct Stated {
+/// How the framework names the Verifier, what it states, the host its prefix authenticated,
+/// where its key came from, where its metadata comes from, and the Redirect URIs it lists.
+struct Named<'e> {
     #[cfg(feature = "signed")]
     key: Option<super::KeySource>,
     name: Option<Text>,
     facts: Option<Object<'static>>,
     host: Option<DnsName<'static>>,
+    metadata: VerifierSource<'e>,
+    redirects: Redirects,
 }
 
-impl Stated {
-    /// An Origin's: the platform states nothing of it.
-    const NOTHING: Self = Self {
-        #[cfg(feature = "signed")]
-        key: None,
-        name: None,
-        facts: None,
-        host: None,
-    };
-
-    /// What `binding` states.
-    #[cfg(feature = "signed")]
-    fn of(binding: ClientBinding) -> Self {
+impl<'e> Named<'e> {
+    /// An Origin's Verifier: nothing named, the request's `client_metadata`.
+    fn request(envelope: &'e Envelope<'e>) -> Self {
         Self {
-            key: Some(binding.key.source().clone()),
-            name: binding.name,
-            facts: binding.facts,
-            host: binding.host,
+            #[cfg(feature = "signed")]
+            key: None,
+            name: None,
+            facts: None,
+            host: None,
+            metadata: VerifierSource::Request(envelope.client_metadata()),
+            redirects: Redirects::UNLISTED,
         }
     }
 }
@@ -653,16 +652,17 @@ struct Check<'c, 'e> {
 #[cfg(feature = "signed")]
 impl<'e> Check<'_, 'e> {
     /// A claim's decisions and binding (A6), endpoint (A12), signature (A8), validity (A9) and
-    /// audience (A10), each refusal with its route.
+    /// audience (A10), each refusal with its route. The binding's metadata keeps the prefix's
+    /// declaration, else the wallet faults.
     fn claim(
         &self,
         client_id: &ClientId<'_>,
-        prefix: PrefixName,
+        (prefix, declared): (PrefixName, MetadataSource),
         claim: &dyn PrefixClaim,
         signed: &Signed<'_>,
         replies: &[Reply<Evaluation>],
         haip: &dyn crate::host::Haip,
-    ) -> Result<(ClientBinding, BoundEndpoint), Box<Failed<'e>>> {
+    ) -> Result<(Named<'e>, BoundEndpoint), Box<Failed<'e>>> {
         let unverified = || self.envelope.route();
         let decided = Decided::of(replies).map_err(|undecided| match undecided {
             Undecided::Denied => Failed::rule(
@@ -685,6 +685,31 @@ impl<'e> Check<'_, 'e> {
                 Verifying::of(haip),
             )
             .map_err(|unbound| self.unbound(client_id, prefix, unbound, unverified()))?;
+        let ClientBinding {
+            key,
+            name,
+            facts,
+            host,
+            metadata,
+            redirect_uris,
+        } = binding;
+        let redirects = redirect_uris.map_or(Redirects::UNLISTED, Redirects::listed);
+        let metadata = match (declared, metadata) {
+            (MetadataSource::Framework, Some(metadata)) => {
+                VerifierSource::Framework(metadata.into_metadata())
+            }
+            (MetadataSource::Request, None) => {
+                VerifierSource::Request(self.envelope.client_metadata())
+            }
+            (MetadataSource::Framework, None) => {
+                let fault = Unbound::Fault(PrefixFault::Unresolved);
+                return Err(self.unbound(client_id, prefix, fault, unverified()));
+            }
+            (MetadataSource::Request, Some(_)) => {
+                let fault = Unbound::Fault(PrefixFault::Unsolicited);
+                return Err(self.unbound(client_id, prefix, fault, unverified()));
+            }
+        };
         let endpoint = match self.envelope.channel() {
             Channel::DcApi(_) => BoundEndpoint::DcApi,
             Channel::Uri => {
@@ -710,6 +735,7 @@ impl<'e> Check<'_, 'e> {
             } => Some(recourse::listed(
                 uri.clone(),
                 self.envelope.routing().echo().cloned(),
+                redirects.clone(),
             )),
             BoundEndpoint::ResponseUri {
                 basis: EndpointBasis::Request,
@@ -718,7 +744,7 @@ impl<'e> Check<'_, 'e> {
             | BoundEndpoint::DcApi => unverified(),
         };
         let failed = |cause| Failed::rule(cause, route.clone());
-        haip.verify(binding.key.key(), signed)
+        haip.verify(key.key(), signed)
             .map_err(|_| failed(Unauthenticated::Signature))?;
         self.validity()
             .map_err(|cause| failed(Unauthenticated::Validity(cause)))?;
@@ -731,7 +757,15 @@ impl<'e> Check<'_, 'e> {
         {
             return Err(failed(Unauthenticated::Object(refusal)));
         }
-        Ok((binding, endpoint))
+        let named = Named {
+            key: Some(key.source().clone()),
+            name,
+            facts,
+            host,
+            metadata,
+            redirects,
+        };
+        Ok((named, endpoint))
     }
 
     /// A6 for a decision that binds nothing or names the Verifier with a text the wallet cannot

@@ -19,11 +19,13 @@ mod uri;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use siros_openid4vp::arrival::Received;
-use siros_openid4vp::authenticate::{Authenticated, OriginPolicy, Pending, TrustConfig};
+use siros_openid4vp::authenticate::{
+    Authenticated, HostedPrefix, OriginPolicy, Pending, TrustConfig,
+};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::host::Seconds;
 use siros_openid4vp::jose::Skew;
-use siros_openid4vp::plugins::Registry;
+use siros_openid4vp::plugins::{Registry, RegistryBuilder};
 use siros_openid4vp::recourse::Rejected;
 use siros_openid4vp::uri::{Fetch, FetchAnswer, RequestObjectFetch};
 use siros_testkit::fixtures::REQUEST_OBJECT_HEADER;
@@ -69,7 +71,12 @@ fn registry() -> Registry<TestHost> {
     registry_with(TestPrefix::Request)
 }
 
-fn registry_with(prefix: TestPrefix) -> Registry<TestHost> {
+fn registry_with(prefix: impl HostedPrefix<TestHost> + 'static) -> Registry<TestHost> {
+    registry_of(|builder| builder.client_prefix(prefix))
+}
+
+/// The test format and profile, and what `register` adds.
+fn registry_of(register: impl FnOnce(&mut RegistryBuilder<TestHost>)) -> Registry<TestHost> {
     let mut builder = Registry::<TestHost>::builder();
     siros_testkit::fixtures::openid4vp(&mut builder);
     builder.format(TestFormat::new().expect("format"));
@@ -78,7 +85,7 @@ fn registry_with(prefix: TestPrefix) -> Registry<TestHost> {
         siros_openid4vp::ids::TransactionType::parse("t1").expect("type"),
         profile,
     );
-    builder.client_prefix(prefix);
+    register(&mut builder);
     builder.build().expect("registry")
 }
 

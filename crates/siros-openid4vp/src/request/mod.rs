@@ -16,9 +16,12 @@ use std::fmt;
 use rustc_hash::FxHashSet;
 use serde_json::value::RawValue;
 
+#[cfg(feature = "resolve")]
+use crate::authenticate::Authenticated;
 use crate::envelope::{Channel, Envelope, NonceError, Signatures};
 use crate::ids::{ClientId, ExpectedOrigin, Nonce};
 use crate::json;
+use crate::plugins::MetadataSource;
 use crate::refusal::{Refusal, Refused};
 
 #[cfg(feature = "uri")]
@@ -171,6 +174,7 @@ impl Group {
 #[derive(Debug, Clone)]
 pub struct Request<'a> {
     envelope: Envelope<'a>,
+    authenticated: Option<Result<&'a ClientMetadata<'a>, &'a MetadataError>>,
     nonce: Nonce<'a>,
     client_metadata: Option<&'a RawValue>,
     expected_origins: Vec<ExpectedOrigin<'a>>,
@@ -295,6 +299,7 @@ impl<'a> Request<'a> {
         }
         Ok(Self {
             envelope: envelope.clone(),
+            authenticated: None,
             nonce,
             client_metadata: parameters.client_metadata(),
             expected_origins,
@@ -306,10 +311,43 @@ impl<'a> Request<'a> {
         })
     }
 
+    /// The request an authenticated envelope holds, as [`Request::parse`] reads it, with the
+    /// authenticated Verifier's metadata ([`Verifier::metadata`]): the framework's replaces
+    /// `client_metadata` (§5.9.3 `openid_federation`).
+    ///
+    /// # Errors
+    ///
+    /// The rules the request breaks.
+    ///
+    /// [`Verifier::metadata`]: crate::authenticate::Verifier::metadata
+    #[cfg(feature = "resolve")]
+    pub fn authenticated(authenticated: &'a Authenticated<'a>) -> Result<Self, Refused> {
+        Self::parse(authenticated.envelope()).map(|request| Self {
+            authenticated: Some(authenticated.verifier().metadata()),
+            ..request
+        })
+    }
+
     /// The envelope the request was read from: its channel, its signatures, its routing.
     #[must_use]
     pub const fn envelope(&self) -> &Envelope<'a> {
         &self.envelope
+    }
+
+    /// The Verifier's metadata: the authenticated Verifier's for a request read by
+    /// `Request::authenticated` (`resolve`). Before authentication, `None` under a prefix whose
+    /// trust framework supplies the metadata (`MetadataSource::Framework`), else the envelope's
+    /// `client_metadata`.
+    ///
+    /// # Errors
+    ///
+    /// The request's `client_metadata` breaks C6.
+    pub fn metadata(&self) -> Result<Option<&ClientMetadata<'a>>, &MetadataError> {
+        match (self.authenticated, self.envelope.metadata_source()) {
+            (Some(metadata), _) => metadata.map(Some),
+            (None, MetadataSource::Framework) => Ok(None),
+            (None, MetadataSource::Request) => self.envelope.client_metadata().map(Some),
+        }
     }
 
     /// The JWS text of a signed request, compact or JSON.

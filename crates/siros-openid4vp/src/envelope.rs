@@ -14,7 +14,7 @@ use crate::ids::{ClientId, Nonce, Origin};
 use crate::jose::{CompactJws, JsonJws, ProtectedHeader, Signed};
 use crate::json::{JsonError, Node, Object};
 use crate::plugins::registry::Routes;
-use crate::plugins::{Build, Registry};
+use crate::plugins::{Build, MetadataSource, Registry};
 use crate::request::{ClientMetadata, MetadataError};
 use crate::routing::{ChannelKind, Routing, RoutingRule};
 use crate::scope::Scopes;
@@ -197,7 +197,8 @@ impl<'r> Signer<'r> {
 
 /// The request's parameters, signatures, routing and `client_metadata`, its mode and hash
 /// algorithms the registry's it was read with, which every later step reads. The channel is the
-/// received form's. A clone shares what the envelope read.
+/// received form's. `metadata` is where the Verifier's metadata comes from: `Framework` when a
+/// signature's Client Identifier names a prefix that declares it.
 #[derive(Debug, Clone)]
 pub struct Envelope<'r>(Arc<Read<'r>>);
 
@@ -217,6 +218,7 @@ struct Read<'r> {
     signatures: Signatures<'r>,
     routing: Routing<'r>,
     client_metadata: Result<ClientMetadata<'r>, MetadataError>,
+    metadata: MetadataSource,
     nonce: Result<Nonce<'r>, NonceError>,
 }
 
@@ -319,6 +321,7 @@ impl<'r> Envelope<'r> {
         let given = parameters.get();
         let routing = Routing::read(given, &channel(received), routes);
         let client_metadata = ClientMetadata::parse(given.client_metadata());
+        let metadata = metadata_source(&signatures, routes);
         let nonce = match given.text("nonce") {
             Some(Some(nonce)) if !nonce.is_empty() => {
                 Nonce::parse(nonce).map_err(|_| NonceError::Unsafe)
@@ -334,6 +337,7 @@ impl<'r> Envelope<'r> {
             signatures,
             routing,
             client_metadata,
+            metadata,
             nonce,
         })))
     }
@@ -358,13 +362,16 @@ impl<'r> Envelope<'r> {
         &self.0.routing
     }
 
-    /// `client_metadata` as read, or C6's refusal of it, which the matcher's rules report.
-    ///
-    /// # Errors
-    ///
-    /// The metadata breaks C6.
-    pub fn client_metadata(&self) -> Result<&ClientMetadata<'r>, &MetadataError> {
+    /// `client_metadata` as read, or C6's refusal of it. A phase reads it through
+    /// `Request::metadata`, which leaves it unread under a `Framework` prefix.
+    pub(crate) fn client_metadata(&self) -> Result<&ClientMetadata<'r>, &MetadataError> {
         self.0.client_metadata.as_ref()
+    }
+
+    /// Where the Verifier's metadata comes from: `Framework` when a signature's Client
+    /// Identifier names a prefix the registry declares so (§5.9.3).
+    pub(crate) fn metadata_source(&self) -> MetadataSource {
+        self.0.metadata
     }
 
     /// The `nonce` N1 accepts, read once for the request's rules and its route.
@@ -449,6 +456,30 @@ fn nested(parameters: Parameters<'_>) -> Result<Parameters<'_>, Unreadable> {
     {
         Some(name) => Err(Unreadable::Nested { parameter: name }),
         None => Ok(parameters),
+    }
+}
+
+/// `Framework` when a signature's Client Identifier names a prefix that declares it, else
+/// `Request`. A multisigned request with one such signature reads no `client_metadata` in phase
+/// 1, since the signature that authenticates is unknown before phase 2.
+fn metadata_source(signatures: &Signatures<'_>, routes: &dyn Routes) -> MetadataSource {
+    let framework = |client_id: Option<&ClientId<'_>>| {
+        client_id
+            .and_then(ClientId::prefixed)
+            .is_some_and(|(prefix, _)| routes.metadata_source(prefix) == MetadataSource::Framework)
+    };
+    let any = match signatures {
+        Signatures::Unsigned => false,
+        Signatures::One { client_id, .. } => framework(client_id.as_ref()),
+        Signatures::Many(signers) => {
+            framework(signers.first().client_id())
+                || signers.rest().any(|signer| framework(signer.client_id()))
+        }
+    };
+    if any {
+        MetadataSource::Framework
+    } else {
+        MetadataSource::Request
     }
 }
 

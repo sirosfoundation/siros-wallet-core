@@ -42,7 +42,7 @@ mod names;
 
 use siros_explain::Explain;
 use siros_openid4vp::authenticate::{
-    ClientClaim, ClientPrefix, PrefixClaim, PrefixHost, PrefixName,
+    ClientClaim, ClientPrefix, MetadataSource, PrefixClaim, PrefixHost, PrefixName,
 };
 
 pub use chain::{ChainCertificate, SpkiKey, X5c, X5cItem};
@@ -151,6 +151,12 @@ impl ClientPrefix for X509Hash {
     fn name(&self) -> PrefixName {
         X509_HASH
     }
+
+    /// §5.9.3: "All Verifier metadata other than the public key MUST be obtained from the
+    /// client_metadata parameter".
+    fn metadata(&self) -> MetadataSource {
+        MetadataSource::Request
+    }
 }
 
 impl<H> PrefixHost<H> for X509Hash {
@@ -176,6 +182,12 @@ impl<H> PrefixHost<H> for X509Hash {
 impl ClientPrefix for X509SanDns {
     fn name(&self) -> PrefixName {
         X509_SAN_DNS
+    }
+
+    /// §5.9.3: "All Verifier metadata other than the public key MUST be obtained from the
+    /// client_metadata parameter".
+    fn metadata(&self) -> MetadataSource {
+        MetadataSource::Request
     }
 }
 

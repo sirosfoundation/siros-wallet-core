@@ -445,7 +445,15 @@ pub enum NotForm { Serializer(String), Repeated(String) }
 /// read from the members they declare. §8.2 leaves every other member open ("Additional
 /// parameters MAY be defined"); a member no reader declares is ignored.
 pub struct ResponseUriAnswer { redirect: Option<RedirectTarget>, outcomes: Vec<Box<dyn Explain>> }
-pub enum AnswerError { NotObject, RedirectUri, Reader(Box<dyn Explain>) }
+pub enum AnswerError { NotObject, RedirectUri, Unlisted { redirect_uri: String },
+                       Reader(Box<dyn Explain>) }
+
+/// The Redirect URIs a trust framework lists for the Verifier. Wallet Architectures draft 06
+/// §6.4.1: Wallets "MUST treat these values as the set of trusted Redirect URIs". `admits`
+/// compares each listed URI exactly (RFC 9700 §2.1, RFC 6749 §3.1.2.3). Without a list it admits
+/// every `RedirectTarget`.
+pub struct Redirects(Option<Vec<String>>);
+impl Redirects { pub fn admits(&self, redirect_uri: &RedirectTarget) -> bool; }
 
 /// Members of the Response URI's answer a profile or a deployment defines, and the outcome the
 /// wallet shows the End-User. `names` is a constant the registry checks; `read` receives the
@@ -458,8 +466,10 @@ pub trait AnswerReader: DynClone + Send + Sync {
 pub struct AnswerMembers<'a> { object: &'a Object<'a>, names: &'static [ParameterName] }
 
 impl ResponseUriAnswer {
-    /// Parses the body and runs each registered reader over its members.
-    pub fn parse<H: Build>(body: &str, registry: &Registry<H>) -> Result<Self, AnswerError>;
+    /// Parses the body and runs each registered reader over its members. A `redirect_uri` that
+    /// `redirects` does not admit is `Unlisted`.
+    pub fn parse<H: Build>(body: &str, registry: &Registry<H>, redirects: &Redirects)
+        -> Result<Self, AnswerError>;
     /// Where the wallet sends the user agent (HAIP §5.1).
     pub fn redirect(&self) -> Option<&RedirectTarget>;
     /// The outcomes the readers read, which the wallet shows the End-User.
@@ -630,9 +640,12 @@ impl<'r> Envelope<'r> {
     pub fn scopes(&self) -> Scopes<'r>;
     /// What the request asks of its answer: every later step reads it here.
     pub fn routing(&self) -> &Routing<'r>;
-    /// `client_metadata` as read, or C6's refusal of it: `Accepted` borrows it, and
-    /// `Pending::authenticate` reads the Verifier's `VerifierMetadata` from it.
-    pub fn client_metadata(&self) -> Result<&ClientMetadata<'r>, &MetadataError>;
+    /// `client_metadata` as read, or C6's refusal of it. `Request::metadata` reads it under a
+    /// `Request` source; the Verifier keeps it under a `Request` prefix.
+    pub(crate) fn client_metadata(&self) -> Result<&ClientMetadata<'r>, &MetadataError>;
+    /// `Framework` when a signature's Client Identifier names a prefix that declares it
+    /// (`ClientPrefix::metadata`), over the registry the envelope was read with; else `Request`.
+    pub(crate) fn metadata_source(&self) -> MetadataSource;
     /// The received form's channel.
     pub fn channel(&self) -> Channel<'r>;
     /// The Request Object's parameters alone when there is one (§5.10.1, RFC 9101 §6.3).
@@ -660,7 +673,13 @@ decode. A reading asks for at most `request::HEAP_PER_BYTE` heap bytes per byte 
 text of a signed request, compact or JSON, so siros-paso's integrity member reads it as today.
 `Request::client_id()` (the zkp_req proposal's M8) reads the envelope's.
 `Request::response_mode()` gives way to `Routing::mode` in the core, and to `Answered::mode` in
-the profiles.
+the profiles. `Request::authenticated(&authenticated)` (`resolve`) reads the request of an
+authenticated envelope with the Verifier's metadata (`Verifier::metadata`). `Request::metadata()`
+gives that metadata. Before authentication it gives `None` under a `Framework` source, else the
+envelope's `client_metadata`. `Accepted::new` and phase 2 read it there. The framework's metadata
+thus replaces `client_metadata` for C6, C7 and the formats' rules (§5.9.3 `openid_federation`).
+Under `None`, phase 1 runs neither C6 nor the mode's rules, and no `vp_formats_supported` narrows
+a format. Phase 2 runs them under the framework's metadata.
 
 #### Routing (`routing.rs`, `match`)
 
@@ -729,8 +748,9 @@ pub trait ResponseParametersHost<H>: ResponseParameters {
         -> Result<Vec<ResponseMember>, Fault>;
 }
 
-/// The Verifier's `client_metadata` as a mode reads it, and its `jwks` keys the wallet can agree
-/// a key with; only the core makes one, from the request it parsed.
+/// The Verifier's metadata as a mode reads it (`Verifier::metadata`: the framework's, else the
+/// request's `client_metadata`), and its `jwks` keys the wallet can agree a key with; only the
+/// core makes one.
 pub struct VerifierMetadata<'k> { object: Option<Node<'k>>, keys: VerifierKeys<'k> }
 impl<'k> VerifierMetadata<'k> {
     /// `encrypted_response_enc_values_supported` lists `enc`, or, absent, `enc` is A128GCM (§5.1's
@@ -856,11 +876,17 @@ it to the profiles, for siros-paso's response mode signal and siros-ts12's KB-JW
 pub struct PrefixName(&'static str);
 impl PrefixName { pub const fn new(name: &'static str) -> Option<Self>; }
 
-/// A prefix plug-in (§5.9.3: "Other specifications can define further Client Identifier
-/// Prefixes"): its name.
+/// A Client Identifier Prefix as every phase reads it (§5.9.3: "Other specifications can define
+/// further Client Identifier Prefixes"): its name and its metadata source (`plugins`, every
+/// build). A matcher declares it alone (`RegistryBuilder::declared_prefix`).
 pub trait ClientPrefix: Send + Sync {
     fn name(&self) -> PrefixName;
+    fn metadata(&self) -> MetadataSource;
 }
+/// `Request`: the request's `client_metadata` (§5.9.3 for `decentralized_identifier`,
+/// `verifier_attestation`, `x509_san_dns`, `x509_hash`). `Framework`: the binding's metadata, and
+/// no phase reads `client_metadata` (§5.9.3 `openid_federation`: "MUST be ignored").
+pub enum MetadataSource { Request, Framework }
 /// A prefix's claim over the build's host; its bounds name the modules it calls.
 pub trait PrefixHost<H>: ClientPrefix {
     /// The prefix's syntax and header rules, refused with the plug-in's rule, which the core
@@ -911,7 +937,7 @@ pub enum Unbound { Denied, Rule(Box<dyn Explain>), Endpoint, Name(TextError),
 /// `Fault` (`Unbound::Fault` from `bind`).
 pub enum PrefixFault { Undecided, Unstated, Unasked { evaluation: usize },
                        Underived { evaluation: usize }, Unattested,
-                       Miscounted { read: usize, asked: usize } }
+                       Miscounted { read: usize, asked: usize }, Unresolved, Unsolicited }
 
 /// A decision's context in the vocabulary every prefix of the workspace reads, and the caller's
 /// trust service writes: `name`, a string the consent shows; `facts`, an object of what the
@@ -932,13 +958,24 @@ pub enum EndpointBasis { Framework, Request }
 
 /// `name`: the Verifier's name the framework states, resolved. `facts`: what the trust framework
 /// states about the Verifier, for the plug-ins that read it. `host`: the DNS name the prefix
-/// authenticated, such as `x509_san_dns`'s (§5.9.3), for the consent's domain.
+/// authenticated, such as `x509_san_dns`'s (§5.9.3), for the consent's domain. `metadata`: the
+/// Verifier's metadata the framework resolved, `Some` exactly under a prefix that declares
+/// `MetadataSource::Framework` (§5.9.3 `openid_federation`: "The client_metadata parameter, if
+/// present in the Authorization Request, MUST be ignored"). It replaces the request's
+/// `client_metadata`. The core faults on a binding that breaks the declaration
+/// (`PrefixFault::Unresolved`, `PrefixFault::Unsolicited`). `redirect_uris`: the Redirect URIs the
+/// framework lists (Wallet Architectures draft 06 §6.4.1); the Response URI's answer names a
+/// `redirect_uri` among them (`Redirects`).
 pub struct ClientBinding { pub key: BoundKey, pub name: Option<Text>,
                            pub facts: Option<Object<'static>>,
-                           pub host: Option<DnsName<'static>> }
+                           pub host: Option<DnsName<'static>>,
+                           pub metadata: Option<StatedMetadata>,
+                           pub redirect_uris: Option<Vec<String>> }
 /// The key a signature verifies under (A8) and its `KeySource`; only `Decided::stated`,
 /// `Decided::derived` and `Verified::key` make one.
 pub struct BoundKey { key: VerificationKey, source: KeySource }
+/// The metadata a decision states; only `Decided::metadata` makes one.
+pub struct StatedMetadata(ClientMetadata<'static>);
 /// `Stated`: a member of the context of the decision on the claim's access evaluation at
 /// `evaluation`. `Resource`: the resource of the access evaluation at `evaluation`, whose
 /// `Permit` asserts that the resource's key belongs to the subject. `Attested`: a member of a
@@ -970,6 +1007,9 @@ impl<'a> Decided<'a> {
     /// key. A6 (`Unbound::Rule`) for a member that is no public JWK, `PrefixFault::Unstated` for
     /// a node outside those contexts.
     pub fn stated(&self, member: &Node<'static>) -> Result<BoundKey, Unbound>;
+    /// The metadata object `member`, found as `stated` finds a key; A6 (`Unbound::Rule` with a
+    /// `MetadataError`) for a member that breaks C6, `PrefixFault::Unstated` for a node outside.
+    pub fn metadata(&self, member: &Node<'static>) -> Result<StatedMetadata, Unbound>;
     /// The key the core reads of the resource of the claim's `Decide` at `evaluation`, by the
     /// resource's type: for `x5c` the first certificate's key (RFC 7515 §4.1.6), for `jwk` the
     /// public JWK `properties.jwk`. `PrefixFault::Unasked` for another evaluation,
@@ -992,20 +1032,27 @@ pub trait ObjectRule: DynClone + Send + Sync {
 pub enum VerifierId<'r> { Origin(&'r Origin<'r>),
                           Client { client_id: ClientId<'r>, prefix: PrefixName } }
 /// Only `Pending::authenticate` makes one; `id()`, `key()`, `name()`, `facts()`, `host()`,
-/// `metadata()` and `endpoint()` read it. `key` is `None` for an Origin.
+/// `metadata()` and `endpoint()` read it. `key` is `None` for an Origin. `metadata()` gives the
+/// framework's metadata under a `Framework` prefix, else the request's `client_metadata`, or C6's
+/// refusal of it.
 pub struct Verifier<'r> { id: VerifierId<'r>, key: Option<KeySource>, name: Option<Text>,
                           facts: Option<Object<'static>>, host: Option<DnsName<'static>>,
-                          metadata: Option<&'r RawValue>, endpoint: BoundEndpoint }
+                          metadata: VerifierSource<'r>, redirects: Redirects,
+                          endpoint: BoundEndpoint }
+enum VerifierSource<'r> { Request(Result<&'r ClientMetadata<'r>, &'r MetadataError>),
+                          Framework(ClientMetadata<'static>) }
 
 /// The Origin's evaluation, nothing, or each signature's claim with the slots of its own
 /// evaluations (`Asked`), each claim beside the prefix the registry holds.
 #[must_use]
 pub struct Pending<'e, H> { envelope: &'e Envelope<'e>, asked: Asked<'e, H> }
 
-/// Only `Pending::authenticate` makes one. It holds the Verifier's `VerifierMetadata`, read from
-/// the envelope's `client_metadata`, or C6's refusal of it, which the route reads.
-pub struct Authenticated<'e> { envelope: &'e Envelope<'e>, verifier: Verifier<'e>,
-                               metadata: Result<VerifierMetadata<'e>, &'e MetadataError> }
+/// Only `Pending::authenticate` makes one. The route reads the Verifier's `VerifierMetadata` from
+/// `Verifier::metadata`; `Request::authenticated` reads the request with that metadata, so phase
+/// 2's rules run under the framework's metadata. Phase 1 over the DC API matches before the
+/// wallet authenticates. It reads `client_metadata` under a `Request` source and no metadata
+/// under a `Framework` one.
+pub struct Authenticated<'e> { envelope: &'e Envelope<'e>, verifier: Verifier<'e> }
 
 impl<'e> Envelope<'e> {
     /// The Origin's evaluation for an unsigned DC API request, as configured; else each
@@ -1036,6 +1083,10 @@ impl<H: Build> RegistryBuilder<H> {
     /// `origin`. The registration keeps the host's `Haip` accessor, through which the core checks
     /// A7 and verifies A8.
     pub fn client_prefix(&mut self, prefix: impl HostedPrefix<H> + 'static) where H: Has<dyn Haip>;
+    /// A prefix's declaration alone (every build), for a matcher: phase 1 reads no
+    /// `client_metadata` under a `Framework` prefix. A matcher declares each such prefix its
+    /// wallet registers. `build` refuses a name declared and registered (`PrefixTwice`).
+    pub fn declared_prefix(&mut self, prefix: impl ClientPrefix + 'static);
     /// A rule over an authenticated Request Object's claims (A14).
     pub fn object_rule<R: ObjectRule + 'static>(&mut self, rule: R);
 }
@@ -1290,8 +1341,9 @@ pub struct PostBody { media: MediaType, bytes: Vec<u8> }
 pub struct DcApiData(String);
 
 pub enum Delivery {
-    /// The mode's body, POSTed to the route's `response_uri`.
-    Post { endpoint: ResponseUri, body: PostBody },
+    /// The mode's body, POSTed to the route's `response_uri`. `redirects` are the bound
+    /// Verifier's, which `ResponseUriAnswer::parse` reads.
+    Post { endpoint: ResponseUri, body: PostBody, redirects: Redirects },
     /// The DigitalCredential's `data` (A.4).
     DcApi(DcApiData),
 }
@@ -1307,8 +1359,9 @@ errors alone (`ErrorsAnswered`), a key the request's `VerifierKeys` do not hold 
 (`Unstated`), and an `enc` the Verifier does not list (`Unlisted`; `VerifierMetadata::lists`:
 A128GCM when it lists none, §5.1). `Foreign` compares the key by identity (`ptr::addr_eq`) with
 the request's key at its place: a mode can hold the key of a second request it read through the
-core's public flow, as `TestChoice::Foreign` does. The route then binds the key
-as its `RouteKey`, the session holds it, and the core seals the response JSON to it through
+core's public flow, as `TestChoice::Foreign` does. The route then binds the key as its
+`RouteKey`. The route holds the Verifier's keys and its own copy of the checked key at its
+place. The session holds it, and the core seals the response JSON to it through
 `Haip::encrypt_jwe`: the mode receives the `SealedJwe` alone, so no plaintext of a sealed route
 reaches it and no other key can receive the answer. A refusal of the choice (C7, or C6 for the
 request's `client_metadata`) stays on the route, and the request's error goes plain. `answer`
@@ -1426,9 +1479,10 @@ impl Failure {
 }
 
 /// Plain (§8.3.1), with `state` as received. After a POST the caller reads the Response URI's
-/// answer and sends the user agent to its `redirect_uri` (§8.2: "for Error Responses" too). Only
+/// answer and sends the user agent to its `redirect_uri` (§8.2: "for Error Responses" too). A
+/// `Listed` route carries the binding's `Redirects`, which the POST's `Delivery` passes on. Only
 /// a `Rejected` holds one, beside the failure it routes.
-pub struct ErrorRoute<'a> { target: ErrorTarget, echo: Option<Echo<'a>> }
+pub struct ErrorRoute<'a> { target: ErrorTarget, echo: Option<Echo<'a>>, redirects: Redirects }
 
 /// `DcApi`: the platform, A.4's error, which the core writes. `Listed`: a `response_uri` a trust decision listed
 /// (`EndpointBasis::Framework`). `Unverified`: the `response_uri` an unauthenticated request
@@ -2336,12 +2390,15 @@ siros-consent-ui builds the wallet app's own consent screen. Its README states w
 the screen.
 
 The app builds the `VerifierBlock` once `Pending::authenticate` returns, before `Match::run`. The
-block reads the request and the trust decision alone. A trust framework's fact or a
-`client_metadata` text that the wallet cannot show breaks a rule of the block (`VerifierRule`).
-The app refuses the request with that rule through `Route::refusal`, as `invalid_request`. Every
-wallet then answers the request alike, whatever credentials it holds (OpenID4VP 1.0 §15.9).
+block reads the request and the trust decision alone. A trust framework's fact or a text of the
+Verifier's metadata that the wallet cannot show breaks a rule of the block (`VerifierRule`). The
+metadata is the request's `client_metadata`, or the framework's metadata under a `Framework`
+prefix (§5.9.3), and each rule's text names its source (`Verifier::metadata_source`). The app
+refuses the request with that rule through `Route::refusal`, as `invalid_request`. Every wallet
+then answers the request alike, whatever credentials it holds (OpenID4VP 1.0 §15.9).
 
-The block shows the framework's name as `name`, and the request's `client_name` as its own field.
+The block shows the framework's name as `name`, and the Verifier metadata's `client_name` as its
+own field.
 Its domain is a host that the client identifier, the trust framework or the platform
 authenticates:
 - the host that the prefix authenticated (`ClientBinding::host`), such as the DNS name of an
@@ -2866,7 +2923,9 @@ With a verdict, the `semantic` form reads the verdict's `semantics_identifier` a
 
 **23. The `redirect_uri` a Response URI returns** is a URI with a scheme (RFC 3986 §3), a fragment
 included: §8.2's example carries `#response_code=...`. A relative reference is
-`AnswerError::RedirectUri`.
+`AnswerError::RedirectUri`. A trust framework may list the Verifier's Redirect URIs, as OpenID
+Federation for Wallet Architectures draft 06 §6.4.1 does. The `redirect_uri` is then one of them,
+compared exactly, else `AnswerError::Unlisted`.
 
 **24. Plain `direct_post` is an error form.** §8.3.1: "If a Wallet is unable to generate an
 encrypted response, it MAY send an error response without encryption as per Section 8.2." By
@@ -3916,11 +3975,11 @@ siros-zkp-catalogues `cbor`, `dc-api` and `uri` (its policy names `DcApiJwt` and
 
 | Feature | Holds | Links | Turned on by |
 | :-- | :-- | :-- | :-- |
-| `match` | phase 1: JOSE parsing, the envelope, routing over the registered response types and modes, the request rules, matching with `ExcludedBy`, `UnmetCode`, `Match::unmet` and `TransactionBinding`, consent entries; `ParameterName`, `Placement`; `ResponseParameters`; `Build` with `NoHost`'s case, `HostedFormat`, `HostedProfile`, `HostedMode`, `HostedResponseParameters`, `JweHost`; `KeyChoice`, `modes::key_rule`, `KEY_RULE`, `VerifierMetadata::lists`; the types the core's enums carry in every build: `AuthorizationUri`, `RequestUri`, `ResponseUri` with `ResponseUri::parse`, `NotHttps`, `NotUri`, `RedirectTarget`, `RequestUriMethod`, `FormBody`, `PostBody`, `PrefixName`, `HashName`, `ScopeValue`, `Scopes`, `ScopeEntry`, `JweError`, `JweAlgorithms`, `ErrorDescription`, `MediaType` with `form` and `is_form`, `ImageMedia`; `CORE_METADATA`, `CORE_PARAMETERS`, `CORE_ANSWER` and `CORE_RESPONSE`, checked in every build | base64, sha2, serde_json, fluent-uri (for `HttpsUrl`), idna, icu_properties (the text rules and every refusal's quoting, `refusal::printable`) | every build |
+| `match` | phase 1: JOSE parsing, the envelope, routing over the registered response types and modes, the request rules, matching with `ExcludedBy`, `UnmetCode`, `Match::unmet` and `TransactionBinding`, consent entries; `ParameterName`, `Placement`; `ResponseParameters`; `Build` with `NoHost`'s case, `HostedFormat`, `HostedProfile`, `HostedMode`, `HostedResponseParameters`, `JweHost`; `ClientPrefix`, `MetadataSource` and `RegistryBuilder::declared_prefix`; `KeyChoice`, `modes::key_rule`, `KEY_RULE`, `VerifierMetadata::lists`; the types the core's enums carry in every build: `AuthorizationUri`, `RequestUri`, `ResponseUri` with `ResponseUri::parse`, `NotHttps`, `NotUri`, `RedirectTarget`, `RequestUriMethod`, `FormBody`, `PostBody`, `PrefixName`, `HashName`, `ScopeValue`, `Scopes`, `ScopeEntry`, `JweError`, `JweAlgorithms`, `ErrorDescription`, `MediaType` with `form` and `is_form`, `ImageMedia`; `CORE_METADATA`, `CORE_PARAMETERS`, `CORE_ANSWER` and `CORE_RESPONSE`, checked in every build | base64, sha2, serde_json, fluent-uri (for `HttpsUrl`), idna, icu_properties (the text rules and every refusal's quoting, `refusal::printable`) | every build |
 | `resolve` | phase 2: `Route`, `AnswerRoute`, `Unroutable`, `Delivery`, the sealing of encrypted answers and `RouteBreach`, A.4's errors, `Rejected::reply`, `DcApiErrors`, `Reply`, the session's binding facts, `Prepared`, `ResponseParametersHost` and `ParameterBreach`, the authentication step and its Origin evaluation, the host access traits, `CoreHost`, `Build`'s case of a host holding a `Platform` with `FormatHost`, `ProfileHost`, `ModeHost`, `Haip` with `VerificationKey` and `PublicJwk`, `MetadataMember` | | the plug-ins' `resolve` |
 | `dc-api` | `Received::dc_api`; the modes `dc_api` and `dc_api.jwt` | | the app's DC API build, the matcher |
 | `uri` | URI arrival's parsers and steps: `AuthorizationUri::parse`, `RequestUri::parse`, `RedirectTarget::parse`, `Fetch`, `NoFetch`, `FormBody::of`; `RequestPost`, `WalletMetadata`, `RequestUriPost`, `PostContribution`, `EphemeralKey`, `KeyHandle`; `ResponseUriAnswer`, `AnswerReader`; `ScopeQuery` and `RegistryBuilder::scope`; the modes `direct_post.jwt` and `direct_post` | serde_urlencoded, form_urlencoded, fluent-uri `net` | the app's URI build, siros-webuild; implies `signed` and `resolve` |
-| `signed` | `ClientPrefix`, `PrefixHost`, `HostedPrefix`, `client_prefix`, the signature step of authentication (A7, A8), `ObjectRule` (A14), `Decided::of`, `Object::distinct`, `recourse::listed`; a build without it refuses a signed request with A2 (A1 for `origin`), as a build that registers no prefix does | | siros-x509, siros-did, siros-attestation, siros-webuild; `uri` |
+| `signed` | `PrefixHost`, `HostedPrefix`, `client_prefix`, the signature step of authentication (A7, A8), `ObjectRule` (A14), `Decided::of`, `Object::distinct`, `recourse::listed`; a build without it refuses a signed request with A2 (A1 for `origin`), as a build that registers no prefix does | | siros-x509, siros-did, siros-attestation, siros-webuild; `uri` |
 | `request-decryption` | `EncryptedRequests`, `RequestDecryption`, `CompactJwe` | | the WE BUILD build; implies `uri` |
 | `cbor` | the `cbor` module and its COSE reading | ciborium, ciborium-io, ciborium-ll, half, coset | siros-mdoc's `resolve`; siros-paso's `sealed-signals` |
 | `transaction-data` | B.3.3.1: `txhash`, `HashAlgorithm` with its digest, `Hashes`, `Sha2` | | siros-paso, siros-ts12 |
@@ -4136,7 +4195,7 @@ implement the same trait.
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
 | `Format`, `FormatHost` | a credential format | `Query`, `QueryContext`, `AnsweredContext`, `Credential`, `Usable`, `Session` | refusals as `AllOf<Refusal>`, `displayable`'s refusal as `ExcludedBy::Display`, a `Presentation` of §8.1's two forms, `wallet_formats` a JSON object, `placement` read once at build | a format id twice | `FormatHost<H>`'s, taken through `HostedFormat<H: Build>` | `match`, `resolve` | siros-mdoc, siros-sdjwt | siros-testkit `TestFormat` |
 | `Profile`, `ProfileHost` | a transaction data type | `Binding` with its `additions`, `Answered`, `FetchedRecord`, `Authentication`; `reserves` the `Credential` with its `ViewAdditions` | members within `members(placement)`, refusals with their codes, `reserves`' answer or its `Fault` | a type prefix twice, a member twice, a member the format's placement does not hold (`MemberPlacement`) | `ProfileHost<H>`'s, taken through `HostedProfile<H: Build>` | `match`, `resolve` | siros-paso, siros-ts12, siros-qes | `TestProfile` |
-| `ClientPrefix`, `PrefixHost` | a Client Identifier Prefix | `ClientClaim`, `Decided` | the `alg` against `Haip::verifies` before any question (A7), the signature under the bound key (A8), the endpoint the core binds | a prefix name twice; `origin` | `PrefixHost<H>`'s; its registration `client_prefix` `Has<dyn Haip>` | `signed` | siros-x509, siros-did, siros-attestation | `TestPrefix` |
+| `ClientPrefix`, `PrefixHost` | a Client Identifier Prefix | `ClientClaim`, `Decided` | the `alg` against `Haip::verifies` before any question (A7), the signature under the bound key (A8), the endpoint the core binds, the binding's metadata against `ClientPrefix::metadata` | a prefix name twice; `origin` | `PrefixHost<H>`'s; its registration `client_prefix` `Has<dyn Haip>` | `ClientPrefix` every build (`declared_prefix`); `PrefixHost` `signed` | siros-x509, siros-did, siros-attestation | `TestPrefix`, `FederatedPrefix` |
 | `ObjectRule` | a rule on a Request Object's claims | the payload's claims, after A10 | its refusal under its own code (A14) | | none | `signed` | siros-webuild's `Cs02Claims` | `TestObjectRule` |
 | `ResponseType` | a response type (RFC 6749 §8.4) | none | P1 against the registered names | a name twice | none | `match` | the core's `vp_token` | `TestResponseType` |
 | `ResponseParameters`, `ResponseParametersHost` | Authorization Response parameters (§8.1) | the response type's name, `Session` | members of the names the registry kept for the part (`ParameterBreach::Undeclared`), each once (`ParameterBreach::Twice`) | a name twice; `CORE_RESPONSE`: `vp_token`, `state`, `error`, `error_description`, `error_uri` | `ResponseParametersHost<H>`'s, taken through `HostedResponseParameters<H: Build>` | `match`, `resolve` | a profile's or a deployment's (`iss`, `id_token`) | `TestResponseParameters` |
@@ -4181,7 +4240,10 @@ The `# Implementing` sections state these contracts:
   declared members and returns the outcome the wallet shows, nothing, or its rule's refusal.
 - **`ObjectRule`.** `check` reads the authenticated Request Object's claims and returns its
   rule's refusal, whose code the Verifier receives (A14); it reaches no key or endpoint.
-- **`ClientPrefix`, `PrefixHost<H>`.** `name` is a `checked!` `PrefixName`. `claim` reads the
+- **`ClientPrefix`, `PrefixHost<H>`.** `name` is a `checked!` `PrefixName`. `metadata` declares
+  where the Verifier's metadata comes from. The binding states metadata exactly under
+  `Framework`, else the core faults (`PrefixFault::Unresolved`, `PrefixFault::Unsolicited`).
+  `claim` reads the
   `ClientClaim`, refuses with its own rule (A5), and returns a `PrefixClaim`: its evaluations, the
   binding from their decisions (a `VerificationKey` as a public JWK, the Verifier's name resolved
   through the `Context` `bind` receives, facts), and by URI the basis of the `response_uri`. A name
@@ -5240,35 +5302,37 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ReceivedForm` | `arrival` | A DC API request with its Origin, or a URI with the Request Object its `request_uri` returned | Holds: an enum of checked parts; only `Received`'s constructors build the one a `Received` holds |
 | `DcApiRequest` | `arrival` | A DC API request in its protocol's form (A.3) | Holds: an enum; each variant holds a parsed `Parameters`, `CompactJws` or `JsonJws` |
 | `ReceivedApi` | `arrival` | Reads a DC API request into a `Received` (U1 to U3, U10, U16) | Holds: the inherent methods of `Received` |
-| `PrefixName` | `authenticate` | A Client Identifier Prefix: one or more `VSCHAR` other than `:`, other than `origin` (§5.9.1, §5.9.3) | Holds: private `&'static str`; `const fn new -> Option`; a plug-in's by `checked!` |
+| `PrefixName` | `ids` | A Client Identifier Prefix: one or more `VSCHAR` other than `:`, other than `origin` (§5.9.1, §5.9.3) | Holds: private `&'static str`; `const fn new -> Option`; a plug-in's by `checked!` |
 | `ClientClaim` | `authenticate` | A signed request's claim: its Client Identifier, the signature it belongs to, the parameters and the channel | Holds: private fields; only `EnvelopeAuthApi::questions` makes one |
 | `ClientClaimApi` | `authenticate` | Reads a claim's parts | Holds: the inherent methods of `ClientClaim` |
 | `ClaimChannel` | `authenticate` | The DC API with its Origin, or a URI with its parsed `request_uri` and `response_uri` (§15.8.2, A13) | Holds: an enum of checked references; every variant is a channel |
 | `PrefixRefusal` | `authenticate` | A prefix rule a claim or its decisions break, with the prefix the core called (A5, A6) | Holds: a refusal struct; private fields; the core makes it from `ClientPrefix::claim`'s refusal and from `Unbound::Rule` |
-| `ClientPrefix` | `authenticate` | A prefix plug-in: names its prefix (§5.9.3) | Holds: a trait; `name` returns a checked `PrefixName` |
+| `ClientPrefix` | `plugins` | A prefix plug-in: names its prefix (§5.9.3) and declares its metadata source | Holds: a trait; `name` returns a checked `PrefixName`, `metadata` a `MetadataSource` |
+| `MetadataSource` | `plugins` | Where a prefix's Verifier metadata comes from: the request's `client_metadata` or the trust framework (§5.9.3) | Holds: an enum whose every variant is a source |
 | `PrefixClaim` | `authenticate` | A claim's evaluations, then its binding and endpoint from their decisions | Fixed (caller list): `questions` gives `Evaluation`s; `bind` and `endpoint` read `Decided`, the decisions on the claim's own evaluations |
 | `Unbound` | `authenticate` | One variant per rule: A6's `Deny`, A6's name that breaks the rule of display text, A6 with the prefix's rule, A12, and a binding's text the wallet's context does not word | Holds: a refusal enum, one variant per rule |
-| `PrefixFault` | `authenticate` | A plug-in that breaks the core's contract with it: a claim without an access evaluation, a key outside the access decisions or the verified claims, a resource it did not ask about or the core reads no key of, a count of decisions the claim did not ask | Holds: a fault enum, one variant per breach |
+| `PrefixFault` | `authenticate` | A plug-in that breaks the core's contract with it: a claim without an access evaluation, a key outside the access decisions or the verified claims, a resource it did not ask about or the core reads no key of, a count of decisions the claim did not ask, a binding's metadata against the prefix's declaration | Holds: a fault enum, one variant per breach |
 | `Verifying` | `authenticate` | The `Haip` a prefix's registration reached, cut to `verifies` and `verify` | Holds: a private reference; only the core makes one, for `bind` |
 | `Verified` | `authenticate` | The claims of a JWS that verified under a bound key | Holds: private fields; only `Verifying::verify` makes one |
 | `Unverified` | `authenticate` | Why a JWS does not verify under a bound key | Holds: a refusal enum, one variant per check |
 | `Vocabulary` | `authenticate` | A decision's `name`, `facts` and `endpoints`, which every prefix reads | Holds: private fields, `name` a `DisplayText` label; only `read` makes one, from a decision whose members have their types |
 | `BoundEndpoint` | `authenticate` | The DC API, or the request's `response_uri` with what vouches for it | Holds: an enum; `ResponseUri` holds a parsed `ResponseUri` and an `EndpointBasis` |
 | `EndpointBasis` | `authenticate` | The framework or the request vouches for a `response_uri` (RFC 6749 §4.1.2.1) | Holds: an enum whose every variant is a basis |
-| `ClientBinding` | `authenticate` | The key a prefix binds, the framework's name and facts for the Verifier, and the host the prefix authenticated | Holds: public fields that hold their own rule: a `BoundKey`, a resolved `Text`, an `Object<'static>`, a `DnsName` |
+| `ClientBinding` | `authenticate` | The key a prefix binds, the framework's name, facts, metadata and Redirect URIs for the Verifier, and the host the prefix authenticated | Holds: public fields that hold their own rule: a `BoundKey`, a resolved `Text`, an `Object<'static>`, a `DnsName`, a `StatedMetadata` |
 | `BoundKey` | `authenticate` | The key a signature verifies under, with where it came from | Holds: private fields; only `Decided::stated`, `Decided::derived` and `Verified::key` make one, from the claim's access decisions |
+| `StatedMetadata` | `authenticate` | The Verifier's metadata an access decision states | Holds: a private field; only `Decided::metadata` makes one, from a node of an access decision's context that holds C6 |
 | `KeySource` | `authenticate` | Where a bound key came from: an access decision's member, an access evaluation's resource, or a verified JWS's member | Holds: an enum whose every variant names a place in the claim's access decisions, or a JWS verified under such a key |
 | `OriginPolicy` | `authenticate` | Accept the platform's Origin, or evaluate it | Holds: an enum whose every variant is a policy |
 | `TrustConfig` | `authenticate` | The skew and the Origin policy | Holds: public fields of checked types: `Skew` and an enum |
 | `Unauthenticated` | `authenticate` | One variant per A rule, and A6's unsafe name apart, each text led by its rule; A6's name a `TextError`, A9 a `TimeError`, A13 a `NotHttps`, A14 a `Refusal` | Holds: a refusal enum, one variant per rule |
 | `UnauthenticatedApi` | `authenticate` | The A rule's code; A14's the rule's | Holds: the inherent methods of `Unauthenticated` |
 | `VerifierId` | `authenticate` | An Origin, or a Client Identifier and the prefix that authenticated it | Holds: an enum of checked `Origin`, and `ClientId` with the registered `PrefixName` |
-| `Verifier` | `authenticate` | The authenticated Verifier, its key's source, name, facts, host, metadata and endpoint | Holds: private fields; only `PendingApi::authenticate` makes one |
+| `Verifier` | `authenticate` | The authenticated Verifier, its key's source, name, facts, host, metadata and the metadata's source, Redirect URIs and endpoint | Holds: private fields; only `PendingApi::authenticate` makes one |
 | `VerifierApi` | `authenticate` | Reads the authenticated Verifier | Holds: the inherent methods of `Verifier` |
 | `Pending` | `authenticate` | A request's evaluations, each in its slot beside what asked it | Fixed (caller list; parallel collections): `Asked` holds each claim with its own `Slots` beside the prefix the registry holds; `authenticate` fills them through the caller's `decide` |
 | `Asked` | `authenticate` | The Origin's evaluation, nothing, or each signature's claim | Holds: private enum; each variant holds its own slots |
 | `Claimed` | `authenticate` | A claim, its prefix and the slots of its evaluations | Holds: private; one structure per claim |
-| `Authenticated` | `authenticate` | An envelope whose Verifier the wallet authenticated (A1 to A14), with the Verifier's `VerifierMetadata` or C6's refusal | Holds: a typestate step; only `PendingApi::authenticate` makes one; the metadata is read from the envelope's `client_metadata`, which the `Authenticated` borrows |
+| `Authenticated` | `authenticate` | An envelope whose Verifier the wallet authenticated (A1 to A14), with the Verifier's metadata or C6's refusal | Holds: a typestate step; only `PendingApi::authenticate` makes one; the `Verifier` holds the framework's metadata, or borrows the envelope's `client_metadata` |
 | `EnvelopeAuthApi` | `authenticate` | Makes the questions that authenticate the Verifier (A1 to A3, A5, A7, A13) | Fixed (values of two registries): the inherent methods of `Envelope`; prefixes come from the registry passed, the one the envelope was read with, and A7 reads the registration's `Haip::verifies` before any question |
 | `PendingApi` | `authenticate` | Authenticates from the answers (A6, A8 to A12, A14) | Fixed (relational rule outside a step): `host` is the registry's `H`, so A8 calls the `Haip` the prefix's registration reached |
 | `AuthenticatedApi` | `authenticate` | Reads the envelope and the Verifier | Holds: the inherent methods of `Authenticated` |
@@ -5500,7 +5564,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ErrorForm` | `modes` | §8.2's plain error form: `error`, `error_description`, `state` as received | Holds: private fields of checked types: `ErrorCode`, `ErrorDescription`, `Echo`; only `of(&ErrorResponse)` makes one, `state` the error's `Echo`; `Serialize` alone |
 | `PostBody` | `response` | A POST body and its media type; a form from `FormBody::of` alone | Holds: private fields; `form` takes a `FormBody`, `of` refuses the form media type |
 | `DcApiData` | `response` | The DigitalCredential's `data`, a JSON object with unique member names (A.4) | Holds: private `String`; `of` reads the text back through the `json` module, `error` writes A.4's form |
-| `Delivery` | `response` | POST a mode's body to the route's `response_uri`, or return DC API `data` | Holds: an enum of checked parts; only the core writes one, from the route's endpoint and the mode's body |
+| `Delivery` | `response` | POST a mode's body to the route's `response_uri` with the Verifier's `Redirects`, or return DC API `data` | Holds: an enum of checked parts; only the core writes one, from the route's endpoint, the bound Verifier and the mode's body |
 | `Handover` | `plugins` | siros-mdoc's handover of the session's channel (B.2.6) | Holds: a public enum with public fields; siros-mdoc's phase 2 builds it with `HandoverApi::of`, and siros-zkp-catalogues builds a Verifier's without a `Session` (Appendix A) |
 | `State` | `routing` | A non-empty `state` of ASCII letters, digits, `-`, `.`, `_`, `~` (§5.2, P6) | Holds: private `Cow<str>`; `parse -> Option` |
 | `StateApi` | `routing` | Parses and reads a `state` | Holds: the inherent methods of `State` |
@@ -5541,6 +5605,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `VerifierCode` | `plugins` | One or more characters of %x20-21, %x23-5B, %x5D-7E (RFC 6749 Appendix A.7) | Holds: private `String`; `parse -> Option` |
 | `VerifierCodeApi` | `plugins` | Parses and reads a code | Holds: the inherent methods of `VerifierCode` |
 | `AnswerError` | `uri` | One variant per answer rule, and a reader's refusal | Holds: a refusal enum, one variant per rule |
+| `Redirects` | `uri` | The Redirect URIs a trust framework lists for the Verifier (draft 06 §6.4.1) | Holds: a private `Option<Vec<String>>`; the core makes one from the binding, or `Redirects::default` without a list |
 | `ResponseUriAnswerApi` | `uri` | Parses the answer and runs the readers; reads its redirect and outcomes | Holds: the inherent methods of `ResponseUriAnswer` |
 | `WalletMetadata` | `wallet_metadata` | `wallet_metadata`, a JSON object (§5.10, §10.1), and the POST parameters written in the same pass | Holds: private fields; only `WalletMetadataApi::of` makes one, each contribution writing once |
 | `WalletMetadataApi` | `wallet_metadata` | Composes the metadata from the contributions (§5.10, §10.1, HAIP §5, §7) | Holds: the inherent methods of `WalletMetadata`; `of -> Result<_, MetadataRefused>` refuses an undeclared name and a contribution that is no object where §10.1 asks one; the registry refused a name twice when it built |
@@ -5551,7 +5616,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ChannelKind` | `routing` | The DC API or a URI | Holds: an enum whose every variant is a channel |
 | `Carries` | `routing` | A registered mode carries answers, or errors alone (reading 24), by its registration | Holds: an enum whose every variant is a carriage |
 | `Mode` | `routing` | A response mode as phase 1 reads it: name, channel, rules, `wallet_metadata` names | Holds: a trait; its rules return `Refusal`s with their codes; its names are constants the registry checks |
-| `VerifierMetadata` | `routing` | The Verifier's `client_metadata` and its agreeable `jwks` keys | Holds: private fields; only the core makes one, from the request it parsed |
+| `VerifierMetadata` | `routing` | The Verifier's metadata and its agreeable `jwks` keys | Holds: private fields; only the core makes one, from `Verifier::metadata` or the request it parsed |
 | `VerifierKeys` | `routing` | The Verifier's agreeable keys, in its order | Holds: private `Vec`; only the core makes one; `iter` yields each as a `VerifierKey` |
 | `VerifierKey` | `routing` | One of the request's keys by its place | Fixed (relational rule outside a step): private; only `VerifierKeys::iter` yields one, so a mode chooses among the request's keys alone |
 | `ModeHandle` | `routing` | A registered mode, by its place in the envelope's registry | Holds: private `usize`; only the registry makes one |
@@ -6126,15 +6191,15 @@ below.
 | F2 DC API unsigned, dc_api.jwt | caller: protocol, data, Origin | Received::dc_api | Envelope::parse | the Origin per OriginPolicy | the envelope's routing: C5 dc_api.jwt | Accepted::new: DcApiJwt's C7, the key rule (P-256 ECDH-ES key; A256GCM, else A128GCM) | Prepared -> respond | siros-mdoc's Handover::DcApi with the RouteKey's thumbprint | AuthorizationResponse { vp_token } | the core seals to the RouteKey through Haip::encrypt_jwe; DcApiJwt wraps it; Delivery::DcApi {response} | returns data | errors as {error}, unencrypted (A.4); C7 when no usable key |
 | F3 DC API signed, x509_hash or x509_san_dns, dc_api.jwt or dc_api | caller: protocol, data, Origin | Received::dc_api: data.request a CompactJws, ES256 (U10, U16) | Envelope::parse: the payload's parameters and client_id (U3, U12, U13) | siros-x509 claim: LeafHash or SanDnsName, X5c (A5); Evaluate on the chain; binding: key = the leaf's, endpoint DcApi; A8 Haip::verify, A9 the validity, A10 aud | the envelope's routing | Accepted::new: C8 expected_origins; metadata = client_metadata | Prepared -> respond (records re-derived) | Handover::DcApi; aud origin:<Origin> even when signed (A.4) | AuthorizationResponse { vp_token } | DcApiJwt or DcApi | returns data | A rules: Rejected on the DC API's route (invalid_request, invalid_request_object); refusals: Route::refusal; Reply per DcApiErrors |
 | F4 DC API multisigned, x509_hash or x509_san_dns | caller: protocol, data, Origin | Received::dc_api: a JsonJws, each signature ES256, names disjoint (U10) | Envelope::parse: Signatures::Many; client_id per protected header (U17) | each signature's claim in order; the first that authenticates (A11 lists each reason) | the envelope's routing | Accepted::new | Prepared -> respond | Handover::DcApi | AuthorizationResponse { vp_token } | DcApiJwt | returns data | A11: Rejected on the DC API's route with invalid_request_object; Reply per DcApiErrors |
-| F5 Link, same device: request_uri GET, x509_hash or x509_san_dns, direct_post.jwt | caller: the URI the OS hands over (haip-vp://, https app link) | Fetch::of (U3 to U8, U18, U19); caller GETs request_uri; Fetch::resume (U9, U10, U11) | Envelope::parse: the Request Object's parameters alone (U12, U13, U14, U16) | siros-x509 claim; Evaluate with the response_uri and request_uri in its context; ResponseUri https (A13); the endpoint the decision allows, or x509_san_dns's host rule (A12) | the envelope's routing: C5 direct_post.jwt, P5, P6 | Request::parse (S3, N1, P7); Accepted::new; the wallet UI shows the consent | Prepared -> respond | Handover::Redirect { client_id, nonce, thumbprint, response_uri }; aud the full client_id | AuthorizationResponse { vp_token, state } | the core seals to the RouteKey through Haip::encrypt_jwe; DirectPostJwt wraps it; Delivery::Post response=<JWE> | POSTs; ResponseUriAnswer::parse; sends the user agent to redirect() (HAIP §5.1) | routed errors encrypted to the chosen key; U and A rules: the End-User; Rejected::route Listed for A8 to A10 under a Framework binding, else Unverified when the payload names an https response_uri |
-| F6 QR, cross device: request_uri GET, x509_hash or x509_san_dns, direct_post.jwt | caller: the URI scanned from a QR code | Fetch::of; GET; Fetch::resume | Envelope::parse | siros-x509 claim; Evaluate; binding | the envelope's routing | Request::parse; Accepted::new | Prepared -> respond | Handover::Redirect | AuthorizationResponse { vp_token, state } | Delivery::Post response=<JWE> | POSTs; an answer without redirect_uri ends the flow (§8.2) | as F5 |
+| F5 Link, same device: request_uri GET, x509_hash or x509_san_dns, direct_post.jwt | caller: the URI the OS hands over (haip-vp://, https app link) | Fetch::of (U3 to U8, U18, U19); caller GETs request_uri; Fetch::resume (U9, U10, U11) | Envelope::parse: the Request Object's parameters alone (U12, U13, U14, U16) | siros-x509 claim; Evaluate with the response_uri and request_uri in its context; ResponseUri https (A13); the endpoint the decision allows, or x509_san_dns's host rule (A12) | the envelope's routing: C5 direct_post.jwt, P5, P6 | Request::authenticated (S3, N1, P7); Accepted::new; the wallet UI shows the consent | Prepared -> respond | Handover::Redirect { client_id, nonce, thumbprint, response_uri }; aud the full client_id | AuthorizationResponse { vp_token, state } | the core seals to the RouteKey through Haip::encrypt_jwe; DirectPostJwt wraps it; Delivery::Post response=<JWE> | POSTs; ResponseUriAnswer::parse; sends the user agent to redirect() (HAIP §5.1) | routed errors encrypted to the chosen key; U and A rules: the End-User; Rejected::route Listed for A8 to A10 under a Framework binding, else Unverified when the payload names an https response_uri |
+| F6 QR, cross device: request_uri GET, x509_hash or x509_san_dns, direct_post.jwt | caller: the URI scanned from a QR code | Fetch::of; GET; Fetch::resume | Envelope::parse | siros-x509 claim; Evaluate; binding | the envelope's routing | Request::authenticated; Accepted::new | Prepared -> respond | Handover::Redirect | AuthorizationResponse { vp_token, state } | Delivery::Post response=<JWE> | POSTs; an answer without redirect_uri ends the flow (§8.2) | as F5 |
 | F7 request_uri_method post: wallet_metadata POSTed, the Request Object plain or encrypted | caller: URI | Fetch::of: request_uri_method post: WalletMetadata::of with a fresh key from RequestDecryption::ephemeral_key (U8 for another method); the caller POSTs the form; Fetch::resume: a CompactJwe decrypted by RequestDecryption::decrypt (U11), the JWS (U10) | Envelope::parse | as F5 | as F5 | as F5 | as F5 | Handover::Redirect | AuthorizationResponse { vp_token, state } | Delivery::Post | POSTs the form to the request_uri, then the response | U9 on a failed POST; U11 for a JWE after a GET, a JWE JweError refuses, or one that does not decrypt: the End-User |
-| F8 URI refused after authentication | caller: URI | Fetch::of -> resume | Envelope::parse | authenticated: Verifier with the bound response_uri | the envelope's routing: P1, C5, P5, P6 refusals; the registered DirectPost, which carries errors alone, for direct_post | Request::parse or Accepted::new refuses (S3, S4, N1, P7, C7, C0 to C8) | Route::new; Route::refusal | no Session: an error carries no presentation | ErrorResponse { code, description, state } | DirectPostJwt's ErrorModeHost::error: the core's JWE of the error to the RouteKey, else the plain form (§8.3.1); DirectPost's: the plain form | POSTs the error; follows redirect() when present | Unroutable when the mode names no registered error mode: the End-User alone |
+| F8 URI refused after authentication | caller: URI | Fetch::of -> resume | Envelope::parse | authenticated: Verifier with the bound response_uri | the envelope's routing: P1, C5, P5, P6 refusals; the registered DirectPost, which carries errors alone, for direct_post | Request::authenticated or Accepted::new refuses (S3, S4, N1, P7, C7, C0 to C8) | Route::new; Route::refusal | no Session: an error carries no presentation | ErrorResponse { code, description, state } | DirectPostJwt's ErrorModeHost::error: the core's JWE of the error to the RouteKey, else the plain form (§8.3.1); DirectPost's: the plain form | POSTs the error; follows redirect() when present | Unroutable when the mode names no registered error mode: the End-User alone |
 | F9 URI refused before authentication | caller: URI | U3 to U11, U18, U19 at Fetch::of or resume | U12 to U14, U16 at Envelope::parse | A1, A2, A5, A6, A12, A13; A8 to A10 after a binding | not reached: refused before routing | not reached | not reached | no Session | ErrorResponse for Rejected::route alone | Rejected::route: the plain form to the Listed response_uri, or to the Unverified one | tells the End-User; sends a Listed route's reply after an interaction, an Unverified route's when the End-User chooses to return to the site; follows the answer's redirect_uri | U9, U14 terminate; every other failure answers the End-User, with an Unverified route when the payload names an https response_uri |
-| F10 Link or QR under the WE BUILD build: x509_hash alone, verifier_info to the trust service, an encrypted Request Object | caller: the URI the OS hands over or the QR code holds (openid4vp://, eu-eaap://, haip-vp://) | as F7: a POST, the JWE decrypted with the posted key | Envelope::parse: the Request Object's parameters alone (U12 to U14, U16); verifier_info as received | siros-x509 x509_hash claim; Evaluate with the response_uri, the request_uri, verifier_info and the dcql_query in its context; the trust service requires verifier_info and checks it; the decision's name and facts; binding; A8 to A10 | the envelope's routing: C5 direct_post.jwt, P5, P6 | Request::parse (S3, N1, P7); Accepted::new; the consent shows the decision's name | Prepared -> respond | Handover::Redirect { client_id, nonce, thumbprint, response_uri }; aud the full client_id | AuthorizationResponse { vp_token, state } | the core seals to the RouteKey through Haip::encrypt_jwe; DirectPostJwt wraps it; Delivery::Post response=<JWE> | POSTs the form to the request_uri; POSTs the response; ResponseUriAnswer::parse; follows redirect() | U11: the End-User; the trust service's Deny (verifier_info absent or invalid, the WRPRC, its binding, over-asking): A6 |
-| F11 SCA payment or action by URI under the WE BUILD build: a TS12 entry | caller: the URI | as F10 | as F10 | as F10 | as F10 | Request::parse; PaSO's entry rules and TS12's SchemeRules beside the core's C0; Accepted::new; siros-sdjwt matches vct_values through types (reading 26); SchemeProfile bind: the ts12 document, the type's PaSO metadata, siros-paso's render (Family::Payment with the payment's claims, Family::View for a login) | Prepared -> respond: Profile::authentication Strong; Platform::authenticate(Strong), two categories else AuthenticationTooWeak; siros-ts12 respond: jti, response_mode, amr, transaction_data_hashes and transaction_data_hashes_alg | Handover::Redirect; the KB-JWT's aud the full client_id | AuthorizationResponse { vp_token, state }: the SD-JWT VC, its Key Binding JWT holding TS12's claims | Delivery::Post response=<JWE> | POSTs; follows redirect() | SchemeRules and PaSO's entry rules routed with their codes; an unlisted type or a payload PaSO refuses: no candidate, its reason shown to the Holder (CS-12 §8.1); AuthenticationTooWeak: the End-User |
+| F10 Link or QR under the WE BUILD build: x509_hash alone, verifier_info to the trust service, an encrypted Request Object | caller: the URI the OS hands over or the QR code holds (openid4vp://, eu-eaap://, haip-vp://) | as F7: a POST, the JWE decrypted with the posted key | Envelope::parse: the Request Object's parameters alone (U12 to U14, U16); verifier_info as received | siros-x509 x509_hash claim; Evaluate with the response_uri, the request_uri, verifier_info and the dcql_query in its context; the trust service requires verifier_info and checks it; the decision's name and facts; binding; A8 to A10 | the envelope's routing: C5 direct_post.jwt, P5, P6 | Request::authenticated (S3, N1, P7); Accepted::new; the consent shows the decision's name | Prepared -> respond | Handover::Redirect { client_id, nonce, thumbprint, response_uri }; aud the full client_id | AuthorizationResponse { vp_token, state } | the core seals to the RouteKey through Haip::encrypt_jwe; DirectPostJwt wraps it; Delivery::Post response=<JWE> | POSTs the form to the request_uri; POSTs the response; ResponseUriAnswer::parse; follows redirect() | U11: the End-User; the trust service's Deny (verifier_info absent or invalid, the WRPRC, its binding, over-asking): A6 |
+| F11 SCA payment or action by URI under the WE BUILD build: a TS12 entry | caller: the URI | as F10 | as F10 | as F10 | as F10 | Request::authenticated; PaSO's entry rules and TS12's SchemeRules beside the core's C0; Accepted::new; siros-sdjwt matches vct_values through types (reading 26); SchemeProfile bind: the ts12 document, the type's PaSO metadata, siros-paso's render (Family::Payment with the payment's claims, Family::View for a login) | Prepared -> respond: Profile::authentication Strong; Platform::authenticate(Strong), two categories else AuthenticationTooWeak; siros-ts12 respond: jti, response_mode, amr, transaction_data_hashes and transaction_data_hashes_alg | Handover::Redirect; the KB-JWT's aud the full client_id | AuthorizationResponse { vp_token, state }: the SD-JWT VC, its Key Binding JWT holding TS12's claims | Delivery::Post response=<JWE> | POSTs; follows redirect() | SchemeRules and PaSO's entry rules routed with their codes; an unlisted type or a payload PaSO refuses: no candidate, its reason shown to the Holder (CS-12 §8.1); AuthenticationTooWeak: the End-User |
 | F12 SCA over the DC API under the WE BUILD build: signed, a TS12 entry, dc_api.jwt | caller: protocol, data, Origin | Received::dc_api under DcApiProtocols::SIGNED (U1 for the unsigned protocol) | Envelope::parse: the payload's parameters and client_id; verifier_info as received | siros-x509 claim with verifier_info and the dcql_query in its context; the trust service requires verifier_info; A8 to A10 | the envelope's routing: C5 dc_api.jwt | Accepted::new: C8 expected_origins; PaSO's entry rules and TS12's SchemeRules; the matcher: SchemeProfile bind | as F11 | Handover::DcApi with the chosen key's thumbprint; the KB-JWT's aud origin:<Origin> | AuthorizationResponse { vp_token } | the core seals to the RouteKey through Haip::encrypt_jwe; DcApiJwt wraps it; Delivery::DcApi {response} | returns data to the platform | U1 for an unsigned request; A rules: Rejected on the DC API's route; refusals: Route::refusal; Reply per DcApiErrors |
-| F13 Link or QR with an extension mode registered by URI (siros-testkit's TestMode) | caller: the URI | as F5 | Envelope::parse: C5 finds the registered TestMode on the URI channel | as F5 | the envelope's routing: the extension mode, P5, P6 | Request::parse; Accepted::new: TestMode's own rules at C5's place, each with its code | Prepared -> respond | AnswerRoute::session: the binding facts with the RouteKey TestMode's encryption chose among the VerifierKeys, checked against the sealing statement | AuthorizationResponse { vp_token, state } | the core seals; TestMode's answer wraps the AnswerContent: a Body the core checks for its channel; Delivery::Post to the bound response_uri | POSTs; follows redirect() | a Body of the DC API channel (RouteBreach::BodyChannel), a key of other metadata (Foreign), a key or enc the statement or the Verifier refuses (Unstated, Unlisted): Fault; a mode name twice on the channel, a metadata name twice: RegistryError at build |
+| F13 Link or QR with an extension mode registered by URI (siros-testkit's TestMode) | caller: the URI | as F5 | Envelope::parse: C5 finds the registered TestMode on the URI channel | as F5 | the envelope's routing: the extension mode, P5, P6 | Request::authenticated; Accepted::new: TestMode's own rules at C5's place, each with its code | Prepared -> respond | AnswerRoute::session: the binding facts with the RouteKey TestMode's encryption chose among the VerifierKeys, checked against the sealing statement | AuthorizationResponse { vp_token, state } | the core seals; TestMode's answer wraps the AnswerContent: a Body the core checks for its channel; Delivery::Post to the bound response_uri | POSTs; follows redirect() | a Body of the DC API channel (RouteBreach::BodyChannel), a key of other metadata (Foreign), a key or enc the statement or the Verifier refuses (Unstated, Unlisted): Fault; a mode name twice on the channel, a metadata name twice: RegistryError at build |
 
 ## 6. Change inventory
 
@@ -6359,7 +6424,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | Entry points | fluent-uri's parse (U3: an invalid percent-encoding); serde_urlencoded's read through `QueryRead` (U4: an unknown name twice); `ClientId::parse` (U3: `%FF` in `client_id`); base64 (U10: a part no base64url); the `json` module under JOSE: a header member twice (U10), a payload member twice (U3), a JWS JSON member twice (U10), a signature object's member twice (U10), an unprotected header's member twice (U10); RFC 7515 §7.2.1 (U10: one name in both headers) | 10 |
 | Response URI answer | no JSON object; a member twice; a relative `redirect_uri`; a registered reader's refusal (`AnswerError::Reader`: siros-webuild's `Cs02ErrorAnswer` over an `error` outside RFC 6749 Appendix A.7) | 4 |
 | Registry | a prefix twice; `PrefixName::new` refusing `origin`; a mode name twice on one channel; an answer and an error registration of one name and channel by modes of different types (`ModeTwice`); an error mode over the DC API (`ErrorModeChannel`); a DC API mode declaring a metadata name (`MetadataChannel`); a response type twice; a hash name twice; a transaction data profile without `sha-256` (`Sha256Absent`); a scope value twice; a scope query the DCQL reader refuses; a query id two scope queries share; `RequestPost` twice; `EncryptedRequests` without `RequestPost`; a name two parts declare (`NameTwice`); a name the core writes (`NameReserved`) | 16 |
-| Extension outputs | a `Fault` with a cause checked for that cause by type: a mode's body of another channel than the request's (`RouteBreach::BodyChannel`); a `Jwe` choice from a mode registered with `mode` (`KeyInTheClear`); a `Plain` choice from one registered with `jwe_mode` (`NoKey`); a key of other metadata than the request's (`Foreign`, siros-testkit's `TestChoice::Foreign`); a key whose curve or `alg` the sealing statement does not admit (`Unstated`); an `enc` the Verifier does not list (`Unlisted`); a digest of another length than `octets` (`HashesError::Digest`); a contribution writing a name it did not declare (`MetadataRefused::Undeclared`); a response parameter of an undeclared name (`ParameterBreach::Undeclared`); a response parameter written twice (`ParameterBreach::Twice`); a format's `vp_formats_supported` value that is no object (`NotObject`); `FormBody::of` of a nested member (`NotForm::Serializer`); `FormBody::of` of pairs naming `response` twice (`NotForm::Repeated`); `DcApiData::of` of an array (`NotObject`); `PostBody::of` of the form media type (`FormMedia`); a drawn `EphemeralKey` on a curve `decrypts` does not state (`Fault`); a claim without a `Decide` (`PrefixFault::Undecided`); a bound key outside the decisions (`PrefixFault::Unstated`); a key of a resolution's context (`PrefixFault::Unstated`) | 19 |
+| Extension outputs | a `Fault` with a cause checked for that cause by type: a mode's body of another channel than the request's (`RouteBreach::BodyChannel`); a `Jwe` choice from a mode registered with `mode` (`KeyInTheClear`); a `Plain` choice from one registered with `jwe_mode` (`NoKey`); a key of other metadata than the request's (`Foreign`, siros-testkit's `TestChoice::Foreign`); a key whose curve or `alg` the sealing statement does not admit (`Unstated`); an `enc` the Verifier does not list (`Unlisted`); a digest of another length than `octets` (`HashesError::Digest`); a contribution writing a name it did not declare (`MetadataRefused::Undeclared`); a response parameter of an undeclared name (`ParameterBreach::Undeclared`); a response parameter written twice (`ParameterBreach::Twice`); a format's `vp_formats_supported` value that is no object (`NotObject`); `FormBody::of` of a nested member (`NotForm::Serializer`); `FormBody::of` of pairs naming `response` twice (`NotForm::Repeated`); `DcApiData::of` of an array (`NotObject`); `PostBody::of` of the form media type (`FormMedia`); a drawn `EphemeralKey` on a curve `decrypts` does not state (`Fault`); a claim without a `Decide` (`PrefixFault::Undecided`); a bound key outside the decisions (`PrefixFault::Unstated`); a key of a resolution's context (`PrefixFault::Unstated`); a `Framework` prefix's binding without metadata (`PrefixFault::Unresolved`); a `Request` prefix's binding with metadata (`PrefixFault::Unsolicited`) | 21 |
 | Configuration | a skew past 300 s | 1 |
 | Error recourse | a DC API failure under each `DcApiErrors`; A8 under a `Framework` binding, `Listed`; A8 under a `Request` binding, `Unverified`; U12 through `Rejected::unreadable`, `Unverified`; U14, no route; A13, no route; C7's error in the plain form; C5's `direct_post` error, plain to the `response_uri`; C5 `Unsupported` by URI, `Unroutable`; a DC API request naming no registered mode, A.4's error from the core | 11 |
 | The POST and the DC API protocols | U11 (a JWE after a GET; a JWE after a POST without `EncryptedRequests`, which posted no key; a JWE whose `alg` `RequestDecryption::decrypts` does not state; one that does not decrypt under the posted key); U1 for the unsigned protocol under `SIGNED` | 5 |
@@ -6368,7 +6433,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
 | Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `Sign1Fault::Label` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
-| **Total** | | **216** |
+| **Total** | | **218** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing

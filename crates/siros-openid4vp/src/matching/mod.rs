@@ -31,7 +31,7 @@ use crate::plugins::{
     ProfileHandle,
 };
 use crate::refusal::ErrorCode;
-use crate::request::{AgreeableKey, HolderBinding, Query, QueryIndex, Request};
+use crate::request::{AgreeableKey, ClientMetadata, HolderBinding, Query, QueryIndex, Request};
 use crate::rows::Env;
 use crate::wallet::{Credential, Holder, Wallet};
 use rules::{Formatted, Plan};
@@ -197,7 +197,9 @@ impl<'m> Match<'m> {
         env: &Env,
         context: &Context,
     ) -> Result<Self, Fault> {
-        let keys = accepted.metadata().agreeable_keys();
+        let keys = accepted
+            .metadata()
+            .map_or_else(Vec::new, ClientMetadata::agreeable_keys);
         let mut candidates = Vec::new();
         let mut excluded = Vec::new();
         for plan in accepted.plans() {

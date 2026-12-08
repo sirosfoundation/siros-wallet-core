@@ -496,7 +496,7 @@ fn check_rejected(seen: &mut Seen, at: &str, case: &Case, rejected: &Rejected<'_
             }
             seen.add("rejections answered on the DC API");
         }
-        Ok(Reply::Deliver(Delivery::Post { endpoint, body })) => {
+        Ok(Reply::Deliver(Delivery::Post { endpoint, body, .. })) => {
             let vouched = case.listed && matches!(case.endpoint, Endpoint::Own);
             let routed = endpoint.as_str() == case.response_uri()
                 && match rejected.route().map(|route| route.target()) {
@@ -657,7 +657,7 @@ fn run(seen: &mut Seen, under: &Under, registry: &Registry<TestHost>, case: &Cas
     let is_error = |code: &'static str| {
         move |inner: &Value| inner["error"] == code && inner.get("vp_token").is_none()
     };
-    let refused = match Request::parse(authenticated.envelope()) {
+    let refused = match Request::authenticated(&authenticated) {
         Err(refused) => Some(refused),
         Ok(request) => Accepted::new(&request, registry).err(),
     };
@@ -689,7 +689,7 @@ fn run(seen: &mut Seen, under: &Under, registry: &Registry<TestHost>, case: &Cas
         }
         return;
     }
-    let request = Request::parse(authenticated.envelope()).expect("an accepted request");
+    let request = Request::authenticated(&authenticated).expect("an accepted request");
     let held = if case.held {
         vec![Held::answering("c", &["q"], &[])]
     } else {
@@ -916,7 +916,7 @@ fn delivery_bytes(under: &Under, registry: &Registry<TestHost>, case: &Case) -> 
             )
         })
         .expect("authenticated");
-    let request = Request::parse(authenticated.envelope()).expect("a request");
+    let request = Request::authenticated(&authenticated).expect("a request");
     let held = [Held::answering("c", &["q"], &[])];
     let wallet = Wallet::new(
         held.iter()
@@ -940,7 +940,7 @@ fn delivery_bytes(under: &Under, registry: &Registry<TestHost>, case: &Case) -> 
     .expect("an answer");
     match built.delivery() {
         Delivery::DcApi(data) => data.as_str().as_bytes().to_vec(),
-        Delivery::Post { endpoint, body } => {
+        Delivery::Post { endpoint, body, .. } => {
             let mut bytes = endpoint.as_str().as_bytes().to_vec();
             bytes.extend_from_slice(body.media_type().to_string().as_bytes());
             bytes.extend_from_slice(body.bytes());

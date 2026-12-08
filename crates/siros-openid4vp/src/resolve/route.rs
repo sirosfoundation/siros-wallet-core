@@ -5,7 +5,7 @@ use siros_explain::Explain;
 
 use super::{
     AnswerContent, AuthorizationResponse, Body, DcApiData, Delivery, ErrorContent, ErrorResponse,
-    ModeRoute, Outcome, RouteBreach,
+    ModeRoute, Outcome, PostBody, RouteBreach,
 };
 use super::{RouteKey, Session, SessionBinding};
 use crate::authenticate::{Authenticated, BoundEndpoint, VerifierId};
@@ -19,9 +19,10 @@ use crate::plugins::{Build, Fault, Registry};
 use crate::plugins::{caused, fault};
 use crate::recourse::{DcApiErrors, Reply};
 use crate::refusal::{ErrorCode, ErrorDescription, Refusal, Refused};
-use crate::request::Agreements;
+use crate::request::{AgreeableKey, Agreements, ContentEncryption, MetadataError};
 use crate::routing::{
-    Carries, Echo, Encrypting, ModeHost, RoutedMode, VerifierKeys, VerifierMetadata,
+    Carries, Echo, Encrypting, KeyPlace, ModeHost, RoutedMode, VerifierKey, VerifierKeys,
+    VerifierMetadata,
 };
 use crate::uri::ResponseUri;
 
@@ -40,6 +41,7 @@ pub struct Route<'a, H: Build> {
     authenticated: &'a Authenticated<'a>,
     registry: &'a Registry<H>,
     channel: ChannelRoute<'a>,
+    keys: Option<VerifierKeys<'a>>,
     nonce: Option<&'a Nonce<'a>>,
 }
 
@@ -70,8 +72,22 @@ struct Chosen<'a> {
 /// the request's `client_metadata` breaks its rule), whose error goes plain.
 enum RouteEncryption<'a> {
     Plain,
-    Jwe(RouteKey<'a>),
+    Jwe(Sealing<'a>),
     Refused,
+}
+
+/// A key the core checked and bound: its place among the Verifier's keys, the key, and `enc`.
+struct Sealing<'a> {
+    place: KeyPlace,
+    key: AgreeableKey<'a>,
+    enc: ContentEncryption<'static>,
+}
+
+impl Sealing<'_> {
+    /// The key and `enc` a mode and a session read.
+    const fn route_key(&self) -> RouteKey<'_> {
+        RouteKey::of(VerifierKey::at(self.place, &self.key), self.enc)
+    }
 }
 
 impl<'a> ChannelRoute<'a> {
@@ -115,12 +131,13 @@ impl<'a, H: CoreHost> Route<'a, H> {
             .mode()
             .filter(|mode| mode.carries() == Carries::Answers)
             .copied();
+        let metadata = authenticated.metadata();
         let mut refusal = None;
         let mut chosen = |mode: Option<RoutedMode>| -> Result<Option<Chosen<'a>>, Outcome> {
             let Some(mode) = mode else {
                 return Ok(None);
             };
-            let (chosen, refused) = choose(authenticated, registry, mode, host)?;
+            let (chosen, refused) = choose(&metadata, registry, mode, host)?;
             refusal = refused;
             Ok(Some(chosen))
         };
@@ -158,6 +175,7 @@ impl<'a, H: CoreHost> Route<'a, H> {
                 authenticated,
                 registry,
                 channel,
+                keys: metadata.ok().map(VerifierMetadata::into_keys),
                 nonce,
             },
             refusal,
@@ -172,14 +190,14 @@ impl<'a, H: CoreHost> Route<'a, H> {
         let chosen = self.channel.answers()?;
         let key = match &chosen.encryption {
             RouteEncryption::Plain => None,
-            RouteEncryption::Jwe(key) => Some(key),
+            RouteEncryption::Jwe(sealing) => Some(sealing.route_key()),
             RouteEncryption::Refused => return None,
         };
         Some(AnswerRoute {
             route: self,
             chosen,
             key,
-            keys: self.authenticated.metadata().ok()?.keys(),
+            keys: self.keys.as_ref()?,
             nonce: self.nonce?,
         })
     }
@@ -279,11 +297,17 @@ impl<'a, H: CoreHost> Route<'a, H> {
                 return Err(fault(detail!("a key without an answering mode")));
             }
         };
-        let body = mode.error(&ModeRoute::of(key, self.echo()), &content, host)?;
-        Ok(Delivery::Post {
-            endpoint: (*endpoint).clone(),
+        let body = mode.error(&ModeRoute::of(key.as_ref(), self.echo()), &content, host)?;
+        Ok(self.post(endpoint, body))
+    }
+
+    /// A POST of `body` to `endpoint`, under the Redirect URIs the Verifier's binding lists.
+    fn post(&self, endpoint: &ResponseUri, body: PostBody) -> Delivery {
+        Delivery::Post {
+            endpoint: endpoint.clone(),
             body,
-        })
+            redirects: self.authenticated.verifier().redirects().clone(),
+        }
     }
 
     /// `state` as received.
@@ -292,9 +316,9 @@ impl<'a, H: CoreHost> Route<'a, H> {
     }
 
     /// The key the answering mode bound; `None` on a route the core seals nothing on.
-    fn key(&self) -> Option<&RouteKey<'a>> {
+    fn key(&self) -> Option<RouteKey<'_>> {
         match self.channel.answers().map(|chosen| &chosen.encryption) {
-            Some(RouteEncryption::Jwe(key)) => Some(key),
+            Some(RouteEncryption::Jwe(sealing)) => Some(sealing.route_key()),
             _ => None,
         }
     }
@@ -309,10 +333,7 @@ impl<'a, H: CoreHost> Route<'a, H> {
     fn deliver(&self, body: Body) -> Result<Delivery, Fault> {
         match (&self.channel, body) {
             (ChannelRoute::DcApi { .. }, Body::DcApi(data)) => Ok(Delivery::DcApi(data)),
-            (ChannelRoute::Uri { endpoint, .. }, Body::Post(body)) => Ok(Delivery::Post {
-                endpoint: (*endpoint).clone(),
-                body,
-            }),
+            (ChannelRoute::Uri { endpoint, .. }, Body::Post(body)) => Ok(self.post(endpoint, body)),
             (_, _) => Err(breach(RouteBreach::BodyChannel)),
         }
     }
@@ -323,7 +344,7 @@ impl<'a, H: CoreHost> Route<'a, H> {
 pub struct AnswerRoute<'a, H: Build> {
     route: &'a Route<'a, H>,
     chosen: &'a Chosen<'a>,
-    key: Option<&'a RouteKey<'a>>,
+    key: Option<RouteKey<'a>>,
     keys: &'a VerifierKeys<'a>,
     nonce: &'a Nonce<'a>,
 }
@@ -345,7 +366,7 @@ impl<'a, H: CoreHost> AnswerRoute<'a, H> {
                 response_uri: endpoint,
             },
         };
-        Session::of(binding, self.nonce, self.key.copied(), self.keys)
+        Session::of(binding, self.nonce, self.key, self.keys)
     }
 
     /// The delivery of the response: sealed by the core to the route's key on a sealed route,
@@ -375,7 +396,11 @@ impl<'a, H: CoreHost> AnswerRoute<'a, H> {
             }
             (Some(_), None) => return Err(breach(RouteBreach::KeyInTheClear)),
         };
-        let body = mode.answer(&ModeRoute::of(self.key, self.route.echo()), &content, host)?;
+        let body = mode.answer(
+            &ModeRoute::of(self.key.as_ref(), self.route.echo()),
+            &content,
+            host,
+        )?;
         self.route.deliver(body)
     }
 }
@@ -396,11 +421,11 @@ fn registered<H: Build>(
         })
 }
 
-/// The answering mode's encryption, chosen once and checked: a key of the request's
-/// `client_metadata.jwks` at its place whose curve and `alg` and an `enc` the sealing module
-/// states, an `enc` the Verifier lists; the clear from a mode registered with `mode`.
+/// The answering mode's encryption, chosen once and checked: a key of the Verifier's `jwks` at
+/// its place whose curve and `alg` and an `enc` the sealing module states, an `enc` the Verifier
+/// lists; the clear from a mode registered with `mode`.
 fn choose<'a, H: CoreHost>(
-    authenticated: &'a Authenticated<'a>,
+    metadata: &Result<VerifierMetadata<'a>, &'a MetadataError>,
     registry: &Registry<H>,
     mode: RoutedMode,
     host: &H,
@@ -419,9 +444,9 @@ fn choose<'a, H: CoreHost>(
         };
         Ok((chosen, Some(refusal)))
     };
-    let metadata = match authenticated.metadata() {
+    let metadata = match metadata {
         Ok(metadata) => metadata,
-        Err(e) => return refused(Refusal::new(CoreRule::ClientMetadata(e.clone()))),
+        Err(e) => return refused(Refusal::new(CoreRule::ClientMetadata((*e).clone()))),
     };
     let encryption = match (answering.encryption(metadata, &sealer, host), sealing) {
         (Err(refusal), _) => return refused(refusal),
@@ -439,25 +464,28 @@ fn choose<'a, H: CoreHost>(
 
 /// A JWE mode's choice as the route binds it, or the breach it commits.
 fn checked<'a>(
-    metadata: &'a VerifierMetadata<'a>,
+    metadata: &VerifierMetadata<'a>,
     sealer: &Agreements,
-    key: crate::routing::VerifierKey<'a>,
-    enc: crate::request::ContentEncryption<'static>,
+    key: VerifierKey<'_>,
+    enc: ContentEncryption<'static>,
 ) -> Result<RouteEncryption<'a>, RouteBreach> {
-    if !metadata.keys().holds(&key) {
+    let Some(held) = metadata.keys().held(&key) else {
         return Err(RouteBreach::Foreign);
-    }
-    let stated = key
-        .key()
+    };
+    let stated = held
         .alg()
-        .is_some_and(|alg| sealer.admits(key.key().curve(), alg, enc));
+        .is_some_and(|alg| sealer.admits(held.curve(), alg, enc));
     if !stated {
         return Err(RouteBreach::Unstated);
     }
     if !metadata.lists(enc) {
         return Err(RouteBreach::Unlisted);
     }
-    Ok(RouteEncryption::Jwe(RouteKey::of(key, enc)))
+    Ok(RouteEncryption::Jwe(Sealing {
+        place: key.place(),
+        key: held.clone(),
+        enc,
+    }))
 }
 
 /// The fault of a mode that broke its contract.

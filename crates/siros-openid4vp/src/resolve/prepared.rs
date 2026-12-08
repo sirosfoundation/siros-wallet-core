@@ -105,12 +105,13 @@ struct Presenting<'a, 'r, 'p, H: CoreHost> {
 impl<'p, H: CoreHost> Prepared<'p, H> {
     /// Phase 2's first step, from the ids the End-User chose, none when the request's every
     /// credential set is optional (§6.4.2): the request read from the authenticated envelope
-    /// with its routing, its rules run again; every record derived with the matcher's code and
-    /// checked as a selection; each record's query read through its format's
-    /// [`FormatHost::answer`] under the accepted response mode; each record's profile names the
-    /// resources it revalidates with over the host's modules, one slot each, in record order.
-    /// `registry` is the one the envelope was read with; `context` the wallet's wording, which
-    /// resolves the texts each record commits to.
+    /// with its routing and the Verifier's metadata (`Request::authenticated`), its rules run
+    /// again; every record derived with the matcher's code and checked as a selection; each
+    /// record's query read through its format's [`FormatHost::answer`] under the accepted
+    /// response mode; each record's profile names the resources it revalidates with over the
+    /// host's modules, one slot each, in record order. `registry` is the one the envelope was
+    /// read with; `context` the wallet's wording, which resolves the texts each record commits
+    /// to.
     ///
     /// # Errors
     ///
@@ -127,7 +128,7 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
         context: &Context,
         host: &H,
     ) -> Result<Self, Outcome> {
-        let request = Request::parse(authenticated.envelope())?;
+        let request = Request::authenticated(authenticated)?;
         let mut questions = Vec::new();
         let records = {
             let accepted = Accepted::new(&request, registry)?;
@@ -305,9 +306,9 @@ impl<'r, 'p: 'r, H: CoreHost> Read<'r, 'p, H> {
         mode: ModeName,
     ) -> Result<Self, Fault> {
         let metadata = request
-            .envelope()
-            .client_metadata()
-            .map_err(|e| caused(detail!("an accepted request's client_metadata"), e.clone()))?;
+            .metadata()
+            .map_err(|e| caused(detail!("an accepted request's metadata"), e.clone()))?
+            .ok_or_else(|| fault(detail!("an authenticated request without metadata")))?;
         Ok(Self {
             request,
             metadata,

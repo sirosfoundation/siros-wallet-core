@@ -67,12 +67,12 @@ fn nesting_past_max_depth_is_refused_where_it_opens() {
     let at_bound = metadata(MAX_DEPTH - 2);
     let received = unsigned(&at_bound).expect("received");
     let request_at_bound = request_of(&received).expect("the request reads");
-    assert!(request_at_bound.envelope().client_metadata().is_ok());
+    assert!(request_at_bound.metadata().is_ok());
     let past = metadata(MAX_DEPTH - 1);
     let received = unsigned(&past).expect("received");
     let request_past = request_of(&received).expect("C6 is the matcher's");
     assert_eq!(
-        request_past.envelope().client_metadata().err(),
+        request_past.metadata().err(),
         Some(&MetadataError::Json(JsonError::TooDeep))
     );
     // A hostile depth is refused at its 65th level, without a frame per level: the heap is

@@ -25,7 +25,7 @@ use siros_openid4vp::request::Request;
 use siros_testkit::fixtures;
 use siros_testkit::fixtures::REQUEST_OBJECT_HEADER;
 use siros_testkit::jose::{P256Scalar, VERIFIER_SECRET, compact_jws};
-use siros_testkit::{FaultyPrefix, TestFormat, TestHost, TestPrefix, TestTrust};
+use siros_testkit::{FaultyPrefix, FederatedPrefix, TestFormat, TestHost, TestPrefix, TestTrust};
 
 use super::{
     RESPONSE_URI, authenticated, config, english, envelope, fetched, link, registry, registry_with,
@@ -104,7 +104,12 @@ fn a_uri_request_authenticates_under_its_prefix() {
         verifier.endpoint(),
         BoundEndpoint::ResponseUri { uri, basis: EndpointBasis::Request } if uri.as_str() == RESPONSE_URI
     ));
-    assert!(verifier.metadata().is_some());
+    // The request's client_metadata, its one key in its jwks.
+    assert!(
+        verifier
+            .metadata()
+            .is_ok_and(|metadata| metadata.agreeable_keys().len() == 1)
+    );
 }
 
 /// A Verifier name the wallet's context words none of ends the authentication with the wallet's
@@ -254,6 +259,40 @@ fn an_x5c_resource_binds_its_first_certificates_key_alone() {
     assert!(
         matches!(cause(&rejected), Unauthenticated::Signature),
         "{rejected:?}"
+    );
+}
+
+/// A binding whose metadata breaks the prefix's declaration ends the authentication with the
+/// wallet's fault. A `Request` prefix binds no metadata, so a framework's metadata never replaces
+/// `client_metadata` under `x509_hash` or `decentralized_identifier` (§5.9.3). A `Framework`
+/// prefix binds metadata, so `client_metadata` never stands in for it under
+/// `openid_federation` ("MUST be ignored").
+#[test]
+fn a_binding_that_breaks_the_prefixs_metadata_declaration_is_the_wallets_fault() {
+    let uri = link("test%3Averifier", "");
+    let object = request_object(&uri_payload(""));
+    let received = fetched(&uri, &object).expect("fetched");
+    let envelope = envelope(&received);
+    let fault = |registry: &Registry<TestHost>, trust: &TestTrust| {
+        let rejected = authenticated(&envelope, registry, trust, &config())
+            .map(drop)
+            .expect_err("the binding breaks the declaration");
+        let Failure::Fault(fault) = rejected.failure() else {
+            panic!("{:?}", rejected.failure())
+        };
+        super::common::among::<PrefixFault>(fault).cloned()
+    };
+    let stating = TestTrust {
+        metadata: Some(Object::default()),
+        ..TestTrust::default()
+    };
+    assert_eq!(fault(&registry(), &stating), Some(PrefixFault::Unsolicited));
+    assert_eq!(
+        fault(
+            &registry_with(FederatedPrefix(TestPrefix::Request)),
+            &TestTrust::default()
+        ),
+        Some(PrefixFault::Unresolved)
     );
 }
 

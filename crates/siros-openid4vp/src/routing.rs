@@ -258,6 +258,12 @@ impl<'k> VerifierMetadata<'k> {
         &self.keys
     }
 
+    /// The keys alone, for a route that outlives the metadata's reading.
+    #[cfg(feature = "resolve")]
+    pub(crate) fn into_keys(self) -> VerifierKeys<'k> {
+        self.keys
+    }
+
     /// Whether the Verifier takes answers under the content encryption:
     /// `encrypted_response_enc_values_supported` lists it, or, absent, it is A128GCM (§5.1's
     /// default).
@@ -329,7 +335,7 @@ pub struct VerifierKeys<'k> {
     keys: Vec<AgreeableKey<'k>>,
 }
 
-impl VerifierKeys<'_> {
+impl<'k> VerifierKeys<'k> {
     /// Each key, in the Verifier's order.
     pub fn iter(&self) -> impl Iterator<Item = VerifierKey<'_>> {
         self.keys
@@ -341,12 +347,12 @@ impl VerifierKeys<'_> {
             })
     }
 
-    /// Whether the key is the one these keys hold at its place.
+    /// The key these keys hold at the key's place, when it is that key.
     #[cfg(feature = "resolve")]
-    pub(crate) fn holds(&self, key: &VerifierKey<'_>) -> bool {
+    pub(crate) fn held(&self, key: &VerifierKey<'_>) -> Option<&AgreeableKey<'k>> {
         self.keys
             .get(key.place.0)
-            .is_some_and(|held| std::ptr::addr_eq(held, key.key))
+            .filter(|held| std::ptr::addr_eq(*held, key.key))
     }
 }
 
@@ -371,6 +377,12 @@ pub struct VerifierKey<'k> {
 }
 
 impl<'k> VerifierKey<'k> {
+    /// The key at its place, which the core checked a route's key to be.
+    #[cfg(feature = "resolve")]
+    pub(crate) const fn at(place: KeyPlace, key: &'k AgreeableKey<'k>) -> Self {
+        Self { place, key }
+    }
+
     /// The key.
     #[must_use]
     pub const fn key(&self) -> &'k AgreeableKey<'k> {

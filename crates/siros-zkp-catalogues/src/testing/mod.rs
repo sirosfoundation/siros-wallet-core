@@ -341,6 +341,7 @@ pub fn session(query: &Value, nonce: &str) -> Session {
         &request_object(query, nonce),
         Signing::Signed,
         Channel::Redirect,
+        &[encryption_jwk()],
         &registry(),
     )
     .unwrap();

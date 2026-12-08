@@ -398,12 +398,14 @@ fn a_post_carries_each_contribution_by_the_names_it_declared() {
 
 #[test]
 fn a_response_uri_answer_is_a_json_object_and_redirects_to_a_uri() {
-    use siros_openid4vp::uri::{AnswerError, ResponseUriAnswer};
+    use siros_openid4vp::uri::{AnswerError, Redirects, ResponseUriAnswer};
     let registry = registry();
+    let unlisted = Redirects::default();
     // §8.2: a JSON object, its redirect_uri a URI with a scheme, a fragment allowed (reading 23).
     let answer = ResponseUriAnswer::parse(
         r#"{"redirect_uri": "https://verifier.example/cb#s", "other": 1}"#,
         &registry,
+        &unlisted,
     )
     .expect("an answer");
     assert_eq!(
@@ -420,7 +422,7 @@ fn a_response_uri_answer_is_a_json_object_and_redirects_to_a_uri() {
         (r#"{"redirect_uri": "/cb"}"#, "redirect"),
         (r#"{"redirect_uri": 1}"#, "redirect"),
     ] {
-        let got = ResponseUriAnswer::parse(body, &registry).map(drop);
+        let got = ResponseUriAnswer::parse(body, &registry, &unlisted).map(drop);
         let holds = matches!(
             (&got, want),
             (Err(AnswerError::NotObject), "object") | (Err(AnswerError::RedirectUri), "redirect")

@@ -52,16 +52,24 @@ pub struct CheckedRequest {
     encryption_keys: Vec<Value>,
 }
 
-/// Checks a validated Request Object against the policy. The Response Mode meets
-/// [`encrypted_mode`] over `registry`.
+/// Checks a validated Request Object against the policy. `encryption_keys` are the keys of the
+/// Verifier's metadata the host resolved, as JWKs. A prefix's own rule names that metadata
+/// (OpenID4VP 1.0, Section 5.9.3):
+/// - under `openid_federation`, the metadata of the Trust Chain, and the request's
+///   `client_metadata` is ignored;
+/// - under the other prefixes, the request's `client_metadata`.
+///
+/// The Response Mode meets [`encrypted_mode`] over `registry`.
 ///
 /// # Errors
 ///
-/// [`PolicyRule`]: the first rule the request breaks.
+/// [`PolicyRule`]: the first rule the request breaks. `encryption_keys` empty:
+/// [`PolicyRule::EncryptionKeyMissing`].
 pub fn check_request<H: Build>(
     request_object: &Value,
     signing: Signing,
     channel: Channel,
+    encryption_keys: &[Value],
     registry: &Registry<H>,
 ) -> Result<CheckedRequest, PolicyRule> {
     if signing == Signing::Unsigned {
@@ -99,25 +107,20 @@ pub fn check_request<H: Build>(
             Endpoint::Origin(origin)
         }
     };
-    let encryption_keys = request
-        .get("client_metadata")
-        .and_then(|m| m.get("jwks"))
-        .and_then(|j| j.get("keys"))
-        .and_then(Value::as_array)
-        .filter(|keys| !keys.is_empty())
-        .ok_or(PolicyRule::EncryptionKeyMissing)?
-        .clone();
+    if encryption_keys.is_empty() {
+        return Err(PolicyRule::EncryptionKeyMissing);
+    }
     Ok(CheckedRequest {
         client_id,
         nonce,
         endpoint,
-        encryption_keys,
+        encryption_keys: encryption_keys.to_vec(),
     })
 }
 
-/// The host chose an encryption key that is not one of the request's.
+/// The host chose an encryption key that is none of the request's encryption keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
-#[error("the JWK thumbprint is of no key in client_metadata.jwks")]
+#[error("the JWK thumbprint is of no key the Verifier's metadata states")]
 pub struct KeyNotInRequest;
 
 impl CheckedRequest {
@@ -139,7 +142,7 @@ impl CheckedRequest {
         &self.endpoint
     }
 
-    /// The keys of `client_metadata.jwks`, at least one.
+    /// The encryption keys of the Verifier's metadata, at least one.
     #[must_use]
     pub fn encryption_keys(&self) -> &[Value] {
         &self.encryption_keys
@@ -151,8 +154,8 @@ impl CheckedRequest {
     ///
     /// # Errors
     ///
-    /// [`HandoverError::KeyNotInRequest`] when no key of `client_metadata.jwks` has that
-    /// thumbprint: the session binds only values of the validated Request Object.
+    /// [`HandoverError::KeyNotInRequest`] when no encryption key has that thumbprint: the
+    /// session binds only values of the validated Request Object and its Verifier's metadata.
     pub fn transcript(
         &self,
         jwk_thumbprint: Thumbprint,

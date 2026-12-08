@@ -52,7 +52,7 @@ mod mls;
 
 use siros_explain::Explain;
 use siros_openid4vp::authenticate::{
-    ClientClaim, ClientPrefix, PrefixClaim, PrefixHost, PrefixName,
+    ClientClaim, ClientPrefix, MetadataSource, PrefixClaim, PrefixHost, PrefixName,
 };
 use siros_openid4vp::effects::EntityId;
 
@@ -236,6 +236,12 @@ impl ClientPrefix for DecentralizedIdentifier {
     fn name(&self) -> PrefixName {
         DECENTRALIZED_IDENTIFIER
     }
+
+    /// §5.9.3: "All Verifier metadata other than the public key MUST be obtained from the
+    /// client_metadata parameter".
+    fn metadata(&self) -> MetadataSource {
+        MetadataSource::Request
+    }
 }
 
 impl<H> PrefixHost<H> for DecentralizedIdentifier {
@@ -253,6 +259,12 @@ impl<H> PrefixHost<H> for DecentralizedIdentifier {
 impl ClientPrefix for DecentralizedIdentifierMls {
     fn name(&self) -> PrefixName {
         DECENTRALIZED_IDENTIFIER
+    }
+
+    /// §5.9.3: "All Verifier metadata other than the public key MUST be obtained from the
+    /// client_metadata parameter".
+    fn metadata(&self) -> MetadataSource {
+        MetadataSource::Request
     }
 }
 
@@ -272,6 +284,12 @@ impl<H> PrefixHost<H> for DecentralizedIdentifierMls {
 impl ClientPrefix for DidMls {
     fn name(&self) -> PrefixName {
         DID
+    }
+
+    /// Draft 22 §5.10.4 `did`: "All Verifier metadata other than the public key MUST be
+    /// obtained from the client_metadata parameter".
+    fn metadata(&self) -> MetadataSource {
+        MetadataSource::Request
     }
 }
 

@@ -41,18 +41,27 @@ pub struct ClientMetadata<'a> {
 impl<'a> ClientMetadata<'a> {
     /// Parses the client metadata, a member of the request's parameters; an absent parameter is
     /// an empty object.
+    ///
+    /// # Errors
+    ///
+    /// The metadata breaks C6.
     pub fn parse(raw: Option<&'a RawValue>) -> Result<Self, MetadataError> {
-        let object = match raw {
-            None => {
-                return Ok(Self {
-                    object: Object::default(),
-                });
-            }
+        match raw {
+            None => Self::of(Object::default()),
             Some(raw) => match Node::from_member(raw)? {
-                Node::Object(object) => object,
-                _ => return Err(MetadataError::NotObject),
+                Node::Object(object) => Self::of(object),
+                _ => Err(MetadataError::NotObject),
             },
-        };
+        }
+    }
+
+    /// The metadata an object states: a request's `client_metadata`, or the metadata a trust
+    /// framework resolved for the Verifier (`Decided::metadata`).
+    ///
+    /// # Errors
+    ///
+    /// `vp_formats_supported` or `jwks` breaks C6.
+    pub(crate) fn of(object: Object<'a>) -> Result<Self, MetadataError> {
         if object
             .get("vp_formats_supported")
             .is_some_and(|formats| formats.as_object().is_none())

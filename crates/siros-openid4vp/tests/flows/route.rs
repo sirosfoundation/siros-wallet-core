@@ -6,16 +6,21 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
+use siros_openid4vp::arrival::{DcApiProtocols, Received};
+use siros_openid4vp::envelope::Envelope;
+use siros_openid4vp::ids::Origin;
 use siros_openid4vp::matching::{Accepted, UnmetCode};
+use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::recourse::{DcApiErrors, Reply};
 use siros_openid4vp::refusal::{ErrorCode, Refusal, Refused, RequestRule};
 use siros_openid4vp::request::Request;
 use siros_openid4vp::resolve::{Delivery, Outcome, PostBody, Route};
-use siros_testkit::{TestHost, TestTrust, fixtures};
+use siros_testkit::jose::VERIFIER_SECRET;
+use siros_testkit::{FederatedPrefix, TestHost, TestPrefix, TestTrust, fixtures};
 
 use super::{
-    KEY, RESPONSE_URI, authenticated, config, envelope, fetched, link, registry, request_object,
-    uri_payload,
+    KEY, RESPONSE_URI, authenticated, config, envelope, fetched, link, registry, registry_of,
+    registry_with, request_object, uri_payload,
 };
 
 /// The pairs of a form body, in order.
@@ -34,7 +39,7 @@ fn dc_api(reply: Reply) -> Value {
 
 /// The form of a POST to the test Verifier's Response URI.
 fn posted(delivery: Delivery) -> Vec<(String, String)> {
-    let Delivery::Post { endpoint, body } = delivery else {
+    let Delivery::Post { endpoint, body, .. } = delivery else {
         panic!("a POST, got {delivery:?}")
     };
     assert_eq!(endpoint.as_str(), RESPONSE_URI);
@@ -77,7 +82,7 @@ fn by_uri<R>(
     let registry = registry();
     let authenticated =
         authenticated(&envelope, &registry, &TestTrust::default(), &config()).expect("authentic");
-    let refusals = match Request::parse(authenticated.envelope()) {
+    let refusals = match Request::authenticated(&authenticated) {
         Err(refused) => Some(refused),
         Ok(request) => Accepted::new(&request, &registry).err(),
     };
@@ -108,7 +113,7 @@ fn a_dc_api_route_answers_errors_as_a_4_or_cancels() {
         let envelope = envelope(&received);
         let authenticated = authenticated(&envelope, &registry, &TestTrust::default(), &config())
             .expect("authentic");
-        let refusals = refused(Request::parse(authenticated.envelope()));
+        let refusals = refused(Request::authenticated(&authenticated));
         let route = Route::new(&authenticated, &registry, &host).expect("a DC API route");
         assert!(route.answering().is_none() || parameters.contains("\"dc_api\""));
         assert_eq!(
@@ -221,6 +226,146 @@ fn a_uri_route_seals_its_errors_to_the_bound_key_else_sends_them_plain() {
     });
 }
 
+/// The metadata a `Framework` prefix binds replaces the request's `client_metadata` (§5.9.3
+/// `openid_federation`): the rules run under it, the route seals to its keys, and the session
+/// lists them. A request whose own key C7 refuses is accepted under the framework's key; a
+/// framework without a key the rule accepts leaves no answering route.
+#[test]
+fn the_metadata_a_prefix_binds_replaces_the_requests() {
+    let framework_key = KEY.replace(r#""kid":"1""#, r#""kid":"framework""#);
+    let refused_key = KEY.replace(r#","alg":"ECDH-ES""#, r#","alg":"RSA-OAEP""#);
+    let stated = |key: &str| {
+        let text = format!(r#"{{"jwks":{{"keys":[{key}]}}}}"#);
+        match siros_openid4vp::json::Node::parse(&text).map(|node| node.into_owned()) {
+            Ok(siros_openid4vp::json::Node::Object(object)) => object,
+            other => panic!("an object: {other:?}"),
+        }
+    };
+    let host = TestHost::default();
+    let registry = registry_with(FederatedPrefix(TestPrefix::Request));
+    let run = |payload: &str, framework: &str| {
+        let uri = link("test%3Averifier", "");
+        let object = request_object(payload);
+        let received = fetched(&uri, &object).expect("fetched");
+        let envelope = envelope(&received);
+        let trust = TestTrust {
+            metadata: Some(stated(framework)),
+            ..TestTrust::default()
+        };
+        let authenticated =
+            authenticated(&envelope, &registry, &trust, &config()).expect("authentic");
+        let request = Request::authenticated(&authenticated).expect("a request");
+        let accepted = Accepted::new(&request, &registry).is_ok();
+        let route = Route::new(&authenticated, &registry, &host).expect("a route");
+        let sealed_to = route.answering().map(|answering| {
+            let session = answering.session();
+            let listed: Vec<String> = session
+                .keys()
+                .iter()
+                .map(|key| key.key().kid().as_str().to_owned())
+                .collect();
+            let bound = session
+                .encrypted_to()
+                .map(|key| key.key().kid().as_str().to_owned());
+            (bound, listed)
+        });
+        let unmet = route
+            .unmet(UnmetCode::AccessDenied, DcApiErrors::Cancel, &host)
+            .expect("a reply");
+        let Reply::Deliver(delivery) = unmet else {
+            panic!("an error by URI is delivered")
+        };
+        let form = posted(delivery);
+        let error_kid = match form.as_slice() {
+            [(name, jwe)] if name == "response" => Some(stand_in(jwe).0["kid"].clone()),
+            _ => None,
+        };
+        (accepted, sealed_to, error_kid)
+    };
+    // The request's key "1" stands beside the framework's: the framework's alone counts.
+    assert_eq!(
+        run(&uri_payload(""), &framework_key),
+        (
+            true,
+            Some((Some("framework".to_owned()), vec!["framework".to_owned()])),
+            Some(json!("framework"))
+        )
+    );
+    // C7 refuses the request's key; the framework's key cures it.
+    assert_eq!(
+        run(&with(KEY, &refused_key), &framework_key),
+        (
+            true,
+            Some((Some("framework".to_owned()), vec!["framework".to_owned()])),
+            Some(json!("framework"))
+        )
+    );
+    // The framework's key C7 refuses: no answering route, the error plain, beside the request's
+    // key the rule accepts.
+    assert_eq!(run(&uri_payload(""), &refused_key), (false, None, None));
+}
+
+/// Phase 1 reads no `client_metadata` under a prefix that declares its trust framework the
+/// metadata's source (§5.9.3 `openid_federation`: "MUST be ignored"). The request's metadata
+/// breaks C6. Under a `Request` prefix, phase 1 refuses it. Under a `Framework` prefix, C6 waits
+/// for phase 2, registered with its claim or declared alone as a matcher does. One such signature
+/// of a multisigned request counts for the request.
+#[test]
+fn phase_1_reads_no_client_metadata_under_a_framework_prefix() {
+    let federated = || FederatedPrefix(TestPrefix::Request);
+    let held = format!(r#""client_metadata":{{"jwks":{{"keys":[{KEY}]}}}}"#);
+    let broken = r#""client_metadata":{"vp_formats_supported":1}"#;
+    let object = request_object(&uri_payload("").replace(&held, broken));
+    let uri = link("test%3Averifier", "");
+    let by_uri = fetched(&uri, &object).expect("fetched");
+    let parameters = fixtures::parameters(
+        &super::test_queries(&["q"]),
+        &format!(r#""expected_origins":["https://verifier.example"],{broken}"#),
+    );
+    let payload = super::b64(&parameters);
+    let signature = |client_id: &str| {
+        let protected = super::b64(&format!(
+            r#"{{"alg":"ES256","typ":"oauth-authz-req+jwt","client_id":"{client_id}"}}"#
+        ));
+        let signed = siros_testkit::jose::sign(&VERIFIER_SECRET, &format!("{protected}.{payload}"))
+            .expect("signs");
+        format!(r#"{{"protected":"{protected}","signature":"{signed}"}}"#)
+    };
+    let data = format!(
+        r#"{{"payload":"{payload}","signatures":[{},{}]}}"#,
+        signature("x509_hash:abc"),
+        signature("test:verifier")
+    );
+    let multisigned = Received::dc_api(
+        "openid4vp-v1-multisigned",
+        &data,
+        Origin::parse("https://verifier.example").expect("an Origin"),
+        &DcApiProtocols::ALL,
+    )
+    .expect("received");
+    let phase_1 = |received: &Received<'_>, registry: &Registry<TestHost>| {
+        let envelope = Envelope::parse(received, registry).expect("an envelope");
+        let request = Request::parse(&envelope).expect("a request");
+        match Accepted::new(&request, registry) {
+            Ok(accepted) => Ok(accepted.metadata().is_none()),
+            Err(refused) => Err(refused
+                .refusals()
+                .iter()
+                .map(|refusal| refusal.rule().id())
+                .collect::<Vec<_>>()),
+        }
+    };
+    let c6 = Err(vec!["err.openid4vp.rules.c6"]);
+    let request = registry_with(TestPrefix::Request);
+    let registered = registry_with(federated());
+    let declared = registry_of(|builder| builder.declared_prefix(federated()));
+    assert_eq!(phase_1(&by_uri, &request), c6);
+    assert_eq!(phase_1(&by_uri, &registered), Ok(true));
+    assert_eq!(phase_1(&by_uri, &declared), Ok(true));
+    assert_eq!(phase_1(&multisigned, &request), c6);
+    assert_eq!(phase_1(&multisigned, &declared), Ok(true));
+}
+
 /// §8.2's example error: `invalid_request`, `unsupported client_id_prefix`, `state`
 /// `eyJhb...6-sVA`.
 #[derive(Debug, thiserror::Error, siros_explain::Explain)]
@@ -259,7 +404,7 @@ fn section_8_2s_error_body_is_each_uri_error_modes_plain_form() {
             let route = route.expect("a route");
             assert!(route.answering().is_none(), "{payload}");
             let refused = Refused::one(Refusal::new(Section82));
-            let Ok(Reply::Deliver(Delivery::Post { endpoint, body })) =
+            let Ok(Reply::Deliver(Delivery::Post { endpoint, body, .. })) =
                 route.refusal(&refused, DcApiErrors::Respond, &host)
             else {
                 panic!("an error by URI is delivered")

@@ -25,7 +25,7 @@ use crate::resolve::{DcApiData, Delivery, ErrorResponse};
 use crate::routing::Echo;
 #[cfg(feature = "uri")]
 use crate::uri::FormBody;
-use crate::uri::ResponseUri;
+use crate::uri::{Redirects, ResponseUri};
 
 /// Why a request ends before its Verifier is authenticated: a rule it breaks, or a fault of the
 /// wallet.
@@ -94,6 +94,7 @@ impl Unreadable {
 pub struct ErrorRoute<'a> {
     target: ErrorTarget,
     echo: Option<Echo<'a>>,
+    redirects: Redirects,
 }
 
 impl<'a> ErrorRoute<'a> {
@@ -143,10 +144,7 @@ impl<'r> Rejected<'r> {
     pub fn dc_api(cause: Unreadable) -> Self {
         Self {
             failure: Failure::Unreadable(cause),
-            route: Some(ErrorRoute {
-                target: ErrorTarget::DcApi,
-                echo: None,
-            }),
+            route: Some(dc_api_route()),
         }
     }
 
@@ -220,6 +218,7 @@ impl<'r> Rejected<'r> {
                 Ok(Reply::Deliver(Delivery::Post {
                     endpoint: endpoint.clone(),
                     body: PostBody::form(form),
+                    redirects: route.redirects.clone(),
                 }))
             }
             #[cfg(not(feature = "uri"))]
@@ -242,6 +241,7 @@ pub enum DcApiErrors {
 
 /// What the caller does with an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::large_enum_variant, reason = "consumed where it is returned")]
 pub enum Reply {
     /// Delivers it.
     Deliver(Delivery),
@@ -254,15 +254,22 @@ pub(crate) const fn dc_api_route<'a>() -> ErrorRoute<'a> {
     ErrorRoute {
         target: ErrorTarget::DcApi,
         echo: None,
+        redirects: Redirects::UNLISTED,
     }
 }
 
-/// The route to the `response_uri` a trust decision listed, with `state` as received.
+/// The route to the `response_uri` a trust decision listed, with `state` as received and the
+/// binding's Redirect URIs.
 #[cfg(feature = "signed")]
-pub(crate) const fn listed<'a>(uri: ResponseUri, echo: Option<Echo<'a>>) -> ErrorRoute<'a> {
+pub(crate) const fn listed<'a>(
+    uri: ResponseUri,
+    echo: Option<Echo<'a>>,
+    redirects: Redirects,
+) -> ErrorRoute<'a> {
     ErrorRoute {
         target: ErrorTarget::Listed(uri),
         echo,
+        redirects,
     }
 }
 
@@ -274,6 +281,7 @@ pub(crate) fn unverified<'a>(parameters: &Parameters<'a>) -> Option<ErrorRoute<'
     Some(ErrorRoute {
         target: ErrorTarget::Unverified(uri),
         echo: parameters.text("state").flatten().map(Echo::of),
+        redirects: Redirects::UNLISTED,
     })
 }
 
@@ -294,5 +302,6 @@ pub(crate) fn unverified_body<'a>(body: &str, cause: &JwsError) -> Option<ErrorR
         echo: route
             .echo
             .map(|echo| Echo::of(std::borrow::Cow::Owned(echo.as_str().to_owned()))),
+        redirects: route.redirects,
     })
 }

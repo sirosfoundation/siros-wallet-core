@@ -3,6 +3,7 @@
 //! ([`verifier_key`]) as its resource and binds it from there, and vouches for the `response_uri` as the decision's `endpoints` list it, else on the basis it
 //! was made with; the trust service answers as configured, and under a WE BUILD build refuses a
 //! request without a registration certificate in its `verifier_info` (CS-02 §7.1). A
+//! [`FederatedPrefix`] declares that its trust framework supplies the Verifier's metadata. A
 //! [`FaultyPrefix`] breaks the core's contract with its plug-ins, for the core's faults.
 //!
 //! [`verifier_key`]: crate::jose::verifier_key
@@ -12,8 +13,8 @@ use std::borrow::Cow;
 use siros_explain::Explain;
 use siros_i18n::Context;
 use siros_openid4vp::authenticate::{
-    ClientBinding, ClientClaim, ClientPrefix, EndpointBasis, PrefixClaim, PrefixHost, PrefixName,
-    Unbound, Verifying, Vocabulary,
+    ClientBinding, ClientClaim, ClientPrefix, EndpointBasis, MetadataSource, PrefixClaim,
+    PrefixHost, PrefixName, Unbound, Verifying, Vocabulary,
 };
 use siros_openid4vp::effects::{
     Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation, Reply, Verdict,
@@ -48,6 +49,10 @@ impl ClientPrefix for TestPrefix {
     fn name(&self) -> PrefixName {
         TEST
     }
+
+    fn metadata(&self) -> MetadataSource {
+        MetadataSource::Request
+    }
 }
 
 impl<H> PrefixHost<H> for TestPrefix {
@@ -81,6 +86,10 @@ impl ClientPrefix for NamedPrefix {
     fn name(&self) -> PrefixName {
         self.name
     }
+
+    fn metadata(&self) -> MetadataSource {
+        MetadataSource::Request
+    }
 }
 
 impl<H> PrefixHost<H> for NamedPrefix {
@@ -90,6 +99,31 @@ impl<H> PrefixHost<H> for NamedPrefix {
         host: &H,
     ) -> Result<Box<dyn PrefixClaim + 'c>, Box<dyn Explain>> {
         self.prefix.claim(claim, host)
+    }
+}
+
+/// The test prefix under the declaration that its trust framework supplies the Verifier's
+/// metadata: the trust service's `metadata` replaces `client_metadata`.
+#[derive(Debug, Clone)]
+pub struct FederatedPrefix(pub TestPrefix);
+
+impl ClientPrefix for FederatedPrefix {
+    fn name(&self) -> PrefixName {
+        TEST
+    }
+
+    fn metadata(&self) -> MetadataSource {
+        MetadataSource::Framework
+    }
+}
+
+impl<H> PrefixHost<H> for FederatedPrefix {
+    fn claim<'c>(
+        &'c self,
+        claim: ClientClaim<'c>,
+        host: &H,
+    ) -> Result<Box<dyn PrefixClaim + 'c>, Box<dyn Explain>> {
+        self.0.claim(claim, host)
     }
 }
 
@@ -113,6 +147,10 @@ pub enum FaultyPrefix {
 impl ClientPrefix for FaultyPrefix {
     fn name(&self) -> PrefixName {
         TEST
+    }
+
+    fn metadata(&self) -> MetadataSource {
+        MetadataSource::Request
     }
 }
 
@@ -211,6 +249,8 @@ impl PrefixClaim for FaultyClaim<'_> {
             name: None,
             facts: None,
             host: None,
+            metadata: None,
+            redirect_uris: None,
         })
     }
 
@@ -285,8 +325,9 @@ impl PrefixClaim for TestClaim<'_> {
     }
 
     /// The key of the resource, the test Verifier's; the decision's `name` as written, worded by
-    /// `context`, once display text admits it as a label (A6); its `facts`; and under
-    /// `Framework(host)` the host, as `x509_san_dns` binds its DNS name.
+    /// `context`, once display text admits it as a label (A6); its `facts`; its `metadata`, which
+    /// replaces the request's under a [`FederatedPrefix`]; and under `Framework(host)` the host, as
+    /// `x509_san_dns` binds its DNS name.
     fn bind(
         &self,
         decided: Decided<'_>,
@@ -295,7 +336,14 @@ impl PrefixClaim for TestClaim<'_> {
         context: &Context,
         _verifying: Verifying<'_>,
     ) -> Result<ClientBinding, Unbound> {
-        let vocabulary = Vocabulary::read(decision(&decided)?)?;
+        let decision = decision(&decided)?;
+        let vocabulary = Vocabulary::read(decision)?;
+        let metadata = decision
+            .context
+            .as_ref()
+            .and_then(|context| context.get("metadata"))
+            .map(|metadata| decided.metadata(metadata))
+            .transpose()?;
         Ok(ClientBinding {
             key: decided.derived(0)?,
             name: vocabulary
@@ -307,6 +355,8 @@ impl PrefixClaim for TestClaim<'_> {
                 TestPrefix::Request => None,
                 TestPrefix::Framework(host) => Some(host.clone()),
             },
+            metadata,
+            redirect_uris: None,
         })
     }
 
@@ -341,7 +391,7 @@ pub enum Registration {
 }
 
 /// The trust service double: its verdict, the name and facts it states, the endpoints it lists,
-/// and its registration rule.
+/// the metadata it resolved, and its registration rule.
 #[derive(Debug, Clone)]
 pub struct TestTrust {
     /// Permit or deny.
@@ -352,18 +402,22 @@ pub struct TestTrust {
     pub facts: Option<Object<'static>>,
     /// The endpoints the framework lists; `None` lists none.
     pub endpoints: Option<Vec<String>>,
+    /// The Verifier's metadata the framework resolved, which replaces the request's
+    /// `client_metadata`; `None` states none.
+    pub metadata: Option<Object<'static>>,
     /// The registration rule.
     pub registration: Registration,
 }
 
 impl Default for TestTrust {
-    /// Permits, names nothing, lists no endpoint, ignores `verifier_info`.
+    /// Permits, names nothing, lists no endpoint, states no metadata, ignores `verifier_info`.
     fn default() -> Self {
         Self {
             verdict: Verdict::Permit,
             name: None,
             facts: None,
             endpoints: None,
+            metadata: None,
             registration: Registration::Ignored,
         }
     }
@@ -397,6 +451,9 @@ impl TestTrust {
                 Cow::Borrowed("endpoints"),
                 Node::Array(endpoints.iter().map(|uri| text(uri)).collect()),
             );
+        }
+        if let Some(metadata) = &self.metadata {
+            context.set(Cow::Borrowed("metadata"), Node::Object(metadata.clone()));
         }
         Decision {
             verdict,
