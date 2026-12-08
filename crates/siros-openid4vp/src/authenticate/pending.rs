@@ -377,7 +377,7 @@ fn origin_evaluation(origin: &Origin<'_>) -> Evaluation {
         id: EntityId::from(origin),
         properties: None,
     };
-    Evaluation {
+    Evaluation::Decide {
         subject: entity(),
         action: Action {
             name: VERIFIER,

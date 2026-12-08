@@ -995,13 +995,20 @@ deployment that requires them registers an `ObjectRule`: siros-webuild's `Cs02Cl
 #### Effects (`effects.rs`, `resolve`)
 
 ```rust
-/// AuthZEN's subject and resource (§5.1, §5.2), action (§5.3) and evaluation (§6.1). The
-/// plug-in fixes `EntityType` and `ActionName` with `checked!`; each refuses an empty text, and
+/// AuthZEN's subject and resource (§5.1, §5.2) and action (§5.3). The plug-in fixes
+/// `EntityType` and `ActionName` with `checked!`; each refuses an empty text, and
 /// `EntityId::parse` too.
 pub struct Entity { pub kind: EntityType, pub id: EntityId, pub properties: Option<Object<'static>> }
 pub struct Action { pub name: ActionName, pub properties: Option<Object<'static>> }
-pub struct Evaluation { pub subject: Entity, pub action: Action, pub resource: Entity,
-                        pub context: Option<Object<'static>> }
+/// The two requests of the AuthZEN Trust Registry Profile (draft-johansson-authzen-trust).
+/// `Resolve`: the decision's context carries the subject's `trust_metadata`, such as a DID
+/// document; its `Permit` states that the subject resolved and grants nothing. `Decide`: an
+/// access evaluation (§6.1), which requires subject, action and resource. `subject()` and
+/// `context()` read either.
+pub enum Evaluation {
+    Resolve { subject: Entity, context: Option<Object<'static>> },
+    Decide { subject: Entity, action: Action, resource: Entity, context: Option<Object<'static>> },
+}
 /// An https URL a profile revalidates with; only the core makes one, from `ProfileHost::wanted`.
 pub struct Resource(HttpsUrl);
 
@@ -2394,7 +2401,7 @@ vocabulary below.
   - `x509_san_dns`: the original identifier is a DNS name in preferred name syntax
     (`SanDnsName::parse`; RFC 1034 §3.5, RFC 5280 §4.2.1.6), and a dNSName entry of the leaf's
     subjectAltName names it, compared after ASCII lowercasing (reading 14).
-- **Question.** An `Evaluation { subject: { type: "client_id", id: <the full Client Identifier> },
+- **Question.** An `Evaluation::Decide { subject: { type: "client_id", id: <the full Client Identifier> },
   action: { name: "credential-verifier" }, resource: { type: "x5c", id: <the leaf hash>,
   properties: { x5c: [<each item as received>] } }, context: { channel } }`, for both prefixes.
   The context's `channel` is `dc_api` or `uri`; it adds `origin` over the DC API, and
@@ -5032,7 +5039,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `Entity` | `effects` | An AuthZEN subject or resource: a type, an id scoped to it, properties (§5.1, §5.2) | Fixed (constrained primitive in a public field): `kind` an `EntityType`, `id` an `EntityId`, each refusing an empty text |
 | `ActionName` | `effects` | An AuthZEN action's `name`, non-empty | Holds: private; `const fn new -> Option` refuses an empty text |
 | `Action` | `effects` | An AuthZEN action: a name and properties (§5.3) | Fixed (constrained primitive in a public field): `name` an `ActionName`, which refuses an empty text |
-| `Evaluation` | `effects` | An AuthZEN access evaluation request (§6.1); it takes a `Decision` | Holds: public fields of `Entity`, `Action` and `Object<'static>`, each holding its rule |
+| `Evaluation` | `effects` | The Trust Registry Profile's resolution request, or an AuthZEN access evaluation request (§6.1); it takes a `Decision` | Holds: an enum whose `Decide` variant holds subject, action and resource, as §6.1 requires; public fields of `Entity`, `Action` and `Object<'static>`, each holding its rule |
 | `Resource` | `effects` | An https URL a profile revalidates with; it takes a `Fetch` | Holds: private `HttpsUrl`; only the core makes one, from a profile's `wanted` |
 | `Verdict` | `effects` | AuthZEN's `decision`, true or false (§5.5) | Holds: an enum whose every variant is a decision |
 | `Decision` | `effects` | The caller's verdict on an evaluation, with its context (AuthZEN §5.5, §5.5.1) | Holds: public fields of `Verdict` and `Object<'static>`; every pair is a decision |

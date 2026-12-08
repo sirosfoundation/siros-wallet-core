@@ -109,7 +109,7 @@ impl PrefixClaim for X509Claim<'_> {
                 .map(|certificate| Node::String(Cow::Owned(certificate.text().to_owned())))
                 .collect(),
         );
-        vec![Evaluation {
+        vec![Evaluation::Decide {
             subject: Entity {
                 kind: CLIENT_ID,
                 id: EntityId::from(self.claim.client_id()),

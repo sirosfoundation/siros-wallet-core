@@ -1,7 +1,8 @@
-//! Trust questions in the shape of AuthZEN Authorization API 1.0 access evaluations (§5:
-//! subject, action, resource, context; decision; §6.1): the prefix plug-in chooses the type
-//! strings and reads the answers. JSON objects are the core's, whose names are unique at every
-//! level.
+//! Trust questions in the shape of the two requests of the AuthZEN Trust Registry Profile
+//! (draft-johansson-authzen-trust): an AuthZEN Authorization API 1.0 access evaluation (§5:
+//! subject, action, resource, context; decision; §6.1), and a resolution of the subject's trust
+//! metadata. The prefix plug-in chooses the type strings and reads the answers. JSON objects are
+//! the core's, whose names are unique at every level.
 
 use super::Reply;
 use crate::json::Object;
@@ -112,18 +113,48 @@ pub struct Action {
     pub properties: Option<Object<'static>>,
 }
 
-/// An AuthZEN access evaluation request (§6.1): may the subject perform the action on the
-/// resource, in the context? It takes a [`Decision`].
+/// A trust question: one of the Trust Registry Profile's two requests. It takes a [`Decision`].
 #[derive(Debug, Clone)]
-pub struct Evaluation {
-    /// The subject: the Verifier as identified.
-    pub subject: Entity,
-    /// The action.
-    pub action: Action,
-    /// The resource: what binds the subject, such as a certificate chain.
-    pub resource: Entity,
-    /// The context: the channel, the Origin, the endpoints.
-    pub context: Option<Object<'static>>,
+pub enum Evaluation {
+    /// The profile's resolution request: a subject without an action or a resource. The
+    /// decision's context carries the subject's `trust_metadata`, such as a DID document. Its
+    /// `Permit` states that the subject resolved, and grants nothing.
+    Resolve {
+        /// The subject to resolve.
+        subject: Entity,
+        /// The context: the channel, the Origin, the endpoints.
+        context: Option<Object<'static>>,
+    },
+    /// An AuthZEN access evaluation request (§6.1): may the subject perform the action on the
+    /// resource, in the context? AuthZEN requires all three of subject, action and resource.
+    Decide {
+        /// The subject: the Verifier as identified.
+        subject: Entity,
+        /// The action.
+        action: Action,
+        /// The resource: what binds the subject, such as a certificate chain.
+        resource: Entity,
+        /// The context: the channel, the Origin, the endpoints.
+        context: Option<Object<'static>>,
+    },
+}
+
+impl Evaluation {
+    /// The subject.
+    #[must_use]
+    pub const fn subject(&self) -> &Entity {
+        match self {
+            Self::Resolve { subject, .. } | Self::Decide { subject, .. } => subject,
+        }
+    }
+
+    /// The context.
+    #[must_use]
+    pub const fn context(&self) -> Option<&Object<'static>> {
+        match self {
+            Self::Resolve { context, .. } | Self::Decide { context, .. } => context.as_ref(),
+        }
+    }
 }
 
 /// The caller's verdict (AuthZEN §5.5: `decision` true or false).

@@ -118,7 +118,7 @@ impl PrefixClaim for TestClaim<'_> {
     /// claim's context.
     fn questions(&self) -> Vec<Evaluation> {
         let context = Some(self.claim.context());
-        vec![Evaluation {
+        vec![Evaluation::Decide {
             subject: Entity {
                 kind: CLIENT_ID,
                 id: EntityId::from(self.claim.client_id()),
@@ -241,8 +241,7 @@ impl TestTrust {
     #[must_use]
     pub fn decide(&self, evaluation: &Evaluation) -> Decision {
         let registered = evaluation
-            .context
-            .as_ref()
+            .context()
             .and_then(|context| context.get("verifier_info"))
             .is_some_and(|info| {
                 info.json_compact()
