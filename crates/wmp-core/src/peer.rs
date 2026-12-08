@@ -389,6 +389,12 @@ impl Peer {
     ///   peer dispatches it;
     /// - every request of a peer without a session store, which holds no
     ///   session to own.
+    ///
+    /// One named exception: a session that an invitation bootstrapped
+    /// admits every request that names it. wmp-invitation §4.2 step 6 lets
+    /// the nonce stand in for authentication on the create, and the spec
+    /// names no credential for the invitee's later requests. Anyone who
+    /// learns such a session's id therefore acts in it.
     fn owner_gate(&self, ctx: &RequestContext, request: &Request) -> Result<(), RpcError> {
         let Some(named) = named_session_id(request) else {
             return Ok(());
@@ -396,6 +402,10 @@ impl Peer {
         if request.method == METHOD_SESSION_CREATE
             || request.method == METHOD_SESSION_RESUME
             || self.store().is_none()
+            || ctx
+                .session
+                .as_ref()
+                .is_some_and(Session::invitation_bootstrapped)
         {
             return Ok(());
         }

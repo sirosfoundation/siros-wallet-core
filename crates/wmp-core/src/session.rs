@@ -69,6 +69,13 @@ pub struct Session {
 }
 
 impl Session {
+    /// Whether an invitation bootstrapped the session (wmp-invitation §5.2):
+    /// its owner is a [`Principal::invitee`](crate::principal::Principal::invitee).
+    pub fn invitation_bootstrapped(&self) -> bool {
+        self.owner
+            .starts_with(crate::principal::INVITATION_OWNER_PREFIX)
+    }
+
     /// Whether the session is bound to `owner_key`. An empty key never
     /// matches, so an unauthenticated caller cannot claim an unowned session
     /// by presenting an empty owner.

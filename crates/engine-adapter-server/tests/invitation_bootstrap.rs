@@ -97,12 +97,31 @@ async fn invitation_bootstrap_no_auth() {
         .await
         .unwrap();
     let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(
-        answer["result"]["wmp"]["session_id"].is_string(),
-        "the invitation bootstrap (no auth) failed: {status} {answer}"
-    );
+    let session = answer["result"]["wmp"]["session_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the invitation bootstrap (no auth) failed: {status} {answer}"));
 
-    println!("invitation bootstrap (no auth): ✓ session created");
+    // 4. The invitee holds no credential, so its next request carries
+    //    none. The peer's owner gate admits it on the invited session.
+    let poll_body = serde_json::json!({
+        "jsonrpc": "2.0", "id": 4, "method": "wmp.message.poll",
+        "params": {"wmp": {"version": "0.1", "session_id": session}}
+    });
+    let poll_req = Request::builder()
+        .method("POST")
+        .uri("/wmp")
+        .header("content-type", "application/json")
+        .body(Body::from(poll_body.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(poll_req).await.unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let polled: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        polled["result"]["messages"].is_array(),
+        "the invitee reaches its invited session: {polled}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -128,9 +147,14 @@ async fn invitation_bootstrap_foreign_token() {
         .body(Body::from(inviter_body.to_string()))
         .unwrap();
     let response = app.clone().oneshot(create_req).await.unwrap();
-    let _ = axum::body::to_bytes(response.into_body(), 1 << 20)
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .unwrap();
+    let create: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        create["result"]["wmp"]["session_id"].is_string(),
+        "the inviter's session create failed: {create}"
+    );
 
     // 2. The inviter mints an invitation.
     let mint_body = serde_json::json!({
@@ -185,6 +209,4 @@ async fn invitation_bootstrap_foreign_token() {
         answer["result"]["wmp"]["session_id"].is_string(),
         "the invitation bootstrap (foreign token) failed: {status} {answer}"
     );
-
-    println!("invitation bootstrap (foreign token): ✓ session created");
 }

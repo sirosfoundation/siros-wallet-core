@@ -1,5 +1,10 @@
 //! The authenticated identity a session is bound to.
 
+/// The owner-key prefix of a session that an invitation bootstrapped
+/// (wmp-invitation §5.2). [`Principal::key`] escapes every `:` of a subject
+/// and a tenant, so only [`Principal::invitee`] makes a key with this prefix.
+pub const INVITATION_OWNER_PREFIX: &str = "invitation:";
+
 /// How a deployment keys session ownership: per user, or per tenant
 /// (engine-parity.md §8, W10's tenant-bound remote principal).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -58,6 +63,10 @@ pub struct Principal {
     /// (`auth_invalid_before`, unix seconds), for the stateless half of
     /// the #319 lifecycle gate. `None` when the token carries none.
     pub auth_invalid_before: Option<i64>,
+    /// The nonce of the invitation that bootstrapped this principal. Only
+    /// [`Principal::invitee`] sets it, so a transport cannot build a
+    /// principal that claims an invitation-bootstrapped session.
+    invitation_nonce: String,
 }
 
 impl Principal {
@@ -108,6 +117,20 @@ impl Principal {
             iat,
             auth_invalid_before,
             mode: PrincipalMode::User,
+            invitation_nonce: String::new(),
+        }
+    }
+
+    /// The principal of a session that the invitation `nonce` bootstraps
+    /// (wmp-invitation §5.2): the nonce proves that the invitee received the
+    /// invitation. Its key is [`INVITATION_OWNER_PREFIX`] and the escaped
+    /// nonce in every mode.
+    #[must_use]
+    pub fn invitee(nonce: &str) -> Self {
+        Self {
+            subject: format!("inv:{nonce}"),
+            invitation_nonce: nonce.to_owned(),
+            ..Self::default()
         }
     }
 
@@ -124,6 +147,12 @@ impl Principal {
     /// escaped tenant never collides with a user-mode `tenant/subject` key,
     /// which always carries an unescaped separator.
     pub fn key(&self) -> String {
+        if !self.invitation_nonce.is_empty() {
+            return format!(
+                "{INVITATION_OWNER_PREFIX}{}",
+                path_escape(&self.invitation_nonce)
+            );
+        }
         match self.mode {
             PrincipalMode::User => {
                 if self.subject.is_empty() {

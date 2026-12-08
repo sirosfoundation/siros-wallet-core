@@ -45,10 +45,6 @@ pub struct EngineHandler {
     /// The session store (the join validation's lookup: a `join`
     /// invitation names a session the store must still hold).
     session_store: Arc<dyn wmp_core::session::SessionStore>,
-    /// The deployment's principal mode (engine-parity.md §8): the
-    /// invitation-bypass stamps its principal in this mode so the
-    /// session's ownership matches the deployment's.
-    principal_mode: wmp_core::principal::PrincipalMode,
     /// The message mailbox (issue #77): the `wmp.message.deliver` target
     /// store, the `wmp.message.poll` source.
     mailbox: Arc<crate::mailbox::Mailbox>,
@@ -103,7 +99,6 @@ impl EngineHandler {
             invitation_verifier: None,
             groups: Arc::new(crate::groups::GroupRegistry::new()),
             session_store: store.clone(),
-            principal_mode: config.principal_mode,
             mailbox: Arc::new(crate::mailbox::Mailbox::new()),
             outbox,
         })
@@ -236,26 +231,17 @@ impl Handler for EngineHandler {
     ) -> Result<SessionCreateResult, HandlerError> {
         // The invitation bootstrap (wmp-invitation §5.2): "the nonce
         // validation replaces or supplements normal authentication."
-        // When an invitation_nonce is present and the transport's
-        // principal is unauthenticated (the wallet from a foreign
-        // domain, no pre-existing trust), the handler stamps a
-        // synthetic principal — the invitation IS the identity for
-        // this join. Without a nonce, or when the caller IS
-        // authenticated (a wallet that discovered our AS), the
-        // transport's principal is the identity and the normal
-        // auth check applies unchanged.
+        // An unauthenticated caller that presents a nonce creates the
+        // session as the invitee. An authenticated caller keeps the
+        // transport's principal.
         let invitation_ctx;
         let ctx = if !params.invitation_nonce.is_empty()
             && !ctx.principal.as_ref().is_some_and(|p| p.is_authenticated())
         {
             invitation_ctx = RequestContext {
-                principal: Some(
-                    wmp_core::principal::Principal::new(
-                        format!("inv:{}", params.invitation_nonce),
-                        String::new(),
-                    )
-                    .in_mode(self.principal_mode),
-                ),
+                principal: Some(wmp_core::principal::Principal::invitee(
+                    &params.invitation_nonce,
+                )),
                 ..ctx.clone()
             };
             &invitation_ctx

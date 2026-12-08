@@ -8,7 +8,11 @@ use wmp_core::types::SecurityMode;
 
 fn temp_path(name: &str) -> String {
     let dir = std::env::temp_dir().join(format!("wmp-core-persistence-test-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => panic!("clear {}: {err}", dir.display()),
+    }
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name).to_str().unwrap().to_owned()
 }
