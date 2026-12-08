@@ -1,10 +1,11 @@
 //! One data item read into ciborium's `Value` (RFC 8949 §3), each tag kept as written: a bignum
 //! stays tag 2 or 3 over its bytes. `undefined` and the unassigned simple values have no `Value`
-//! and are refused.
+//! and are refused. The same reading gives a [`Written`], each part with the bytes that write it.
 
 use ciborium::value::{Integer, Value};
 
 use super::CborError;
+use super::written::{Content, Written};
 
 /// `undefined` (RFC 8949 §3.3).
 const UNDEFINED: u8 = 23;
@@ -15,6 +16,19 @@ enum Argument {
     Definite(u64),
     /// Additional information 31: an indefinite length.
     Indefinite,
+}
+
+/// What a data item's head starts: a scalar, read whole, or an array, a map or a tag, with the
+/// depth of its content.
+enum Start {
+    /// An integer, a string, a float, a boolean or null.
+    Scalar(Value),
+    /// An array of the argument's items.
+    Array(Argument, usize),
+    /// A map of the argument's pairs.
+    Map(Argument, usize),
+    /// A tag over one item.
+    Tag(u64, usize),
 }
 
 /// The lengths a reading admits.
@@ -45,9 +59,12 @@ impl<'b> Reader<'b> {
         }
     }
 
-    /// The bytes not read yet.
-    pub(super) fn rest(&self) -> &'b [u8] {
-        self.rest
+    /// Nothing after the data item.
+    pub(super) fn end(&self) -> Result<(), CborError> {
+        match self.rest.len() {
+            0 => Ok(()),
+            bytes => Err(CborError::Trailing { bytes }),
+        }
     }
 
     fn offset(&self) -> usize {
@@ -113,45 +130,71 @@ impl<'b> Reader<'b> {
 
     /// One data item at `depth` levels of nesting.
     pub(super) fn item(&mut self, depth: usize) -> Result<Value, CborError> {
+        Ok(match self.start(depth)? {
+            Start::Scalar(value) => value,
+            Start::Array(length, inner) => Value::Array(self.array(length, inner, Self::item)?),
+            Start::Map(length, inner) => Value::Map(self.map(length, inner, Self::item)?),
+            Start::Tag(tag, inner) => Value::Tag(tag, Box::new(self.item(inner)?)),
+        })
+    }
+
+    /// One data item at `depth` levels of nesting, each part with the bytes that write it.
+    pub(super) fn written(&mut self, depth: usize) -> Result<Written<'b>, CborError> {
+        let start = self.rest;
+        let content = match self.start(depth)? {
+            Start::Scalar(value) => Content::Scalar(value),
+            Start::Array(length, inner) => {
+                Content::Array(self.array(length, inner, Self::written)?)
+            }
+            Start::Map(length, inner) => Content::Map(self.map(length, inner, Self::written)?),
+            Start::Tag(tag, inner) => Content::Tag(tag, Box::new(self.written(inner)?)),
+        };
+        let read = start.len().saturating_sub(self.rest.len());
+        let encoding = start.get(..read).ok_or(CborError::Truncated)?;
+        Ok(Written::new(encoding, content))
+    }
+
+    /// The head of a data item at `depth` levels of nesting, and a scalar's content.
+    fn start(&mut self, depth: usize) -> Result<Start, CborError> {
         let at = self.offset();
         let [initial] = self.fixed()?;
         let (major, info) = (initial >> 5, initial & 0x1f);
         if major == 7 {
-            return self.other(info, at);
+            return self.other(info, at).map(Start::Scalar);
         }
         Ok(match (major, self.argument(info, at)?) {
-            (0, Argument::Definite(value)) => Value::Integer(value.into()),
+            (0, Argument::Definite(value)) => Start::Scalar(Value::Integer(value.into())),
             (1, Argument::Definite(value)) => {
                 let value = -1 - i128::from(value);
-                Value::Integer(
-                    Integer::try_from(value).map_err(|_| CborError::IntegerRange {
+                Start::Scalar(Value::Integer(Integer::try_from(value).map_err(|_| {
+                    CborError::IntegerRange {
                         number: value.to_string(),
-                    })?,
-                )
+                    }
+                })?))
             }
-            (2, Argument::Definite(length)) => Value::Bytes(self.take(length)?.to_vec()),
+            (2, Argument::Definite(length)) => {
+                Start::Scalar(Value::Bytes(self.take(length)?.to_vec()))
+            }
             (2, Argument::Indefinite) => {
                 let mut bytes = Vec::new();
                 while let Some(chunk) = self.chunk(major)? {
                     bytes.extend_from_slice(chunk.bytes);
                 }
-                Value::Bytes(bytes)
+                Start::Scalar(Value::Bytes(bytes))
             }
-            (3, Argument::Definite(length)) => {
-                Value::Text(Chunk::read(self.take(length)?, at).text()?.to_owned())
-            }
+            (3, Argument::Definite(length)) => Start::Scalar(Value::Text(
+                Chunk::read(self.take(length)?, at).text()?.to_owned(),
+            )),
             (3, Argument::Indefinite) => {
                 let mut text = String::new();
                 while let Some(chunk) = self.chunk(major)? {
                     text.push_str(chunk.text()?);
                 }
-                Value::Text(text)
+                Start::Scalar(Value::Text(text))
             }
-            (4, length) => Value::Array(self.array(length, self.deeper(depth)?)?),
-            (5, length) => Value::Map(self.map(length, self.deeper(depth)?)?),
-            (6, Argument::Definite(tag)) => {
-                Value::Tag(tag, Box::new(self.item(self.deeper(depth)?)?))
-            }
+            (4, length) => Start::Array(length, self.deeper(depth)?),
+            (5, length) => Start::Map(length, self.deeper(depth)?),
+            (6, Argument::Definite(tag)) => Start::Tag(tag, self.deeper(depth)?),
             _ => return Err(CborError::Malformed { at }),
         })
     }
@@ -191,30 +234,42 @@ impl<'b> Reader<'b> {
         }
     }
 
-    fn array(&mut self, length: Argument, depth: usize) -> Result<Vec<Value>, CborError> {
+    /// An array's items, each read by `item` at `depth`.
+    fn array<T>(
+        &mut self,
+        length: Argument,
+        depth: usize,
+        mut item: impl FnMut(&mut Self, usize) -> Result<T, CborError>,
+    ) -> Result<Vec<T>, CborError> {
         match length {
             Argument::Definite(count) => {
-                (0..self.count(count)?).map(|_| self.item(depth)).collect()
+                (0..self.count(count)?).map(|_| item(self, depth)).collect()
             }
             Argument::Indefinite => {
                 let mut items = Vec::new();
                 while !self.at_break() {
-                    items.push(self.item(depth)?);
+                    items.push(item(self, depth)?);
                 }
                 Ok(items)
             }
         }
     }
 
-    fn map(&mut self, length: Argument, depth: usize) -> Result<Vec<(Value, Value)>, CborError> {
+    /// A map's pairs, each key and item read by `item` at `depth`.
+    fn map<T>(
+        &mut self,
+        length: Argument,
+        depth: usize,
+        mut item: impl FnMut(&mut Self, usize) -> Result<T, CborError>,
+    ) -> Result<Vec<(T, T)>, CborError> {
         match length {
             Argument::Definite(count) => (0..self.count(count.saturating_mul(2))? / 2)
-                .map(|_| Ok((self.item(depth)?, self.item(depth)?)))
+                .map(|_| Ok((item(self, depth)?, item(self, depth)?)))
                 .collect(),
             Argument::Indefinite => {
                 let mut pairs = Vec::new();
                 while !self.at_break() {
-                    pairs.push((self.item(depth)?, self.item(depth)?));
+                    pairs.push((item(self, depth)?, item(self, depth)?));
                 }
                 Ok(pairs)
             }

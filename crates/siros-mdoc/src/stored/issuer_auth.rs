@@ -1,10 +1,10 @@
 //! `issuerAuth`: the issuer's `COSE_Sign1` over the MSO (ISO/IEC 18013-5, 9.1.2.4).
 
-use siros_openid4vp::cbor::{self, Value};
+use siros_openid4vp::cbor::{self, Written};
 use siros_openid4vp::wallet::DerCertificate;
 
 use super::error::{ArrayIndex, MemberFault};
-use super::item::{Read as _, raw};
+use super::item::{Read, raw};
 
 use super::error::{AlgorithmFault, IssuerAuthFault, MdocError};
 use super::signature::{CoseAlgorithm, IssuerSignature, SigStructure};
@@ -27,7 +27,7 @@ pub struct IssuerAuth {
 impl IssuerAuth {
     /// `COSE_Sign1 = [protected: bstr, unprotected: map, payload: bstr, signature: bstr]`, and
     /// the payload's content.
-    pub(crate) fn read(item: &Value) -> Result<(Self, &[u8]), MdocError> {
+    pub(crate) fn read<'w>(item: &'w Written<'_>) -> Result<(Self, &'w [u8]), MdocError> {
         let fault = MdocError::IssuerAuth;
         let Some([protected, unprotected, payload, signature]) = item.items() else {
             return Err(fault(IssuerAuthFault::NotSign1));
@@ -36,7 +36,7 @@ impl IssuerAuth {
         let algorithm = cbor::decode(header)
             .map_err(|e| MdocError::Algorithm(AlgorithmFault::Header(e.into())))?
             .get_int(ALG)
-            .and_then(|v| v.as_int())
+            .and_then(Read::as_int)
             .map(CoseAlgorithm::new)
             .ok_or(MdocError::Algorithm(AlgorithmFault::Absent))?;
         let x5chain = x5chain(unprotected.get_int(X5CHAIN)).map_err(MdocError::X5chain)?;
@@ -47,13 +47,13 @@ impl IssuerAuth {
         let sig_structure = [
             &[0x84, 0x6a][..],
             b"Signature1",
-            &raw(protected).map_err(|e| MdocError::Cbor(e.into()))?,
+            &raw(&protected.to_value()).map_err(|e| MdocError::Cbor(e.into()))?,
             &[0x40],
-            &raw(payload).map_err(|e| MdocError::Cbor(e.into()))?,
+            &raw(&payload.to_value()).map_err(|e| MdocError::Cbor(e.into()))?,
         ]
         .concat();
         let auth = Self {
-            encoded: raw(item).map_err(|e| MdocError::Cbor(e.into()))?,
+            encoded: item.encoding().to_vec(),
             algorithm,
             x5chain,
             sig_structure: SigStructure::new(sig_structure),
@@ -62,7 +62,7 @@ impl IssuerAuth {
         Ok((auth, payload_bytes))
     }
 
-    /// The encoded `COSE_Sign1`.
+    /// The `COSE_Sign1`, as the issuer wrote it.
     #[must_use]
     pub fn as_cbor(&self) -> &[u8] {
         &self.encoded
@@ -94,10 +94,11 @@ impl IssuerAuth {
 }
 
 /// `x5chain`: one certificate, or a non-empty array of them, the signer's first (RFC 9360).
-fn x5chain(item: Option<&Value>) -> Result<CertificateChain, MemberFault> {
-    match item.ok_or(MemberFault::Absent)? {
-        Value::Bytes(der) => Ok(CertificateChain::new(der.clone(), Vec::new())),
-        Value::Array(certificates) => {
+fn x5chain(item: Option<&Written<'_>>) -> Result<CertificateChain, MemberFault> {
+    let item = item.ok_or(MemberFault::Absent)?;
+    match (item.bytes(), item.items()) {
+        (Some(der), _) => Ok(CertificateChain::new(der.to_vec(), Vec::new())),
+        (_, Some(certificates)) => {
             let mut ders = certificates.iter().enumerate().map(|(index, certificate)| {
                 certificate
                     .bytes()

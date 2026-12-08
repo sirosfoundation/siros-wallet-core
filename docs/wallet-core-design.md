@@ -3028,6 +3028,14 @@ enables:
     reads a byte. A credential then reads under the JSON bound in either encoding. A reading asks
     for at most `cbor::HEAP_PER_BYTE` heap bytes per byte of input, and `isize::MAX` holds 8 MiB
     of them on every target.
+- `Written::read(&[u8]) -> Result<Written, CborError>` reads one data item by `decode`'s rules,
+  through the same reader and within `MAX_INPUT` and `MAX_DEPTH`. Each part keeps its encoding as
+  written: `Written::encoding` gives the bytes, and `Content` the arrays, maps, tags and scalars.
+  ISO/IEC 18013-5:2021 §8.1 has the wallet use signed bytes "as they were sent or received,
+  without attempting to re-create them". RFC 8949 §4.1 admits heads longer than the shortest,
+  which a second encoding does not keep. Each part holds its span, and the key check copies each
+  map key, so a reading asks for more heap per byte than `cbor::HEAP_PER_BYTE`. A map of
+  2^21 + 1 pairs `0: 0`, the heaviest shape measured, asks for 260 bytes per byte.
 - `encode_deterministic`, RFC 8949 §4.2.1's core deterministic encoding, lands with its first
   caller (decision 9).
 - `encode`. `of_json(&Node)` follows RFC 8949 §6.2 and reads an integer as
@@ -5993,7 +6001,8 @@ By module:
 
 KA1 to KA6, KA8, KA12, KA13 and KA20 are derived and checked now by `ka/ka.py` (`ka/ka.out`: 12
 of 12 checks hold; KA6 has three). KA14, KA15, KA17, KA18 and KA21 to KA24 need the code; the
-implementation's tests reproduce every row with it. KA1 to KA5 run through siros-mdoc's
+implementation's tests reproduce every row with it. KA25 is data, which siros-mdoc's
+`tests/non_preferred.rs` reads. KA1 to KA5 run through siros-mdoc's
 `Thumbprint` and `Handover`, from a session's binding facts.
 
 | KA | Input | Expected | Source |
@@ -6016,6 +6025,7 @@ implementation's tests reproduce every row with it. KA1 to KA5 run through siros
 | KA22 | CS-12 §7.2's `sca-user` type metadata; §8.1's `login_risk_transaction` entry; the priority list `[en-GB, en]` | offered; the selected tag `en-GB` over the `en` labels; the rows `Service` and `Action` | CS-12 §7.2, §8.1 |
 | KA23 | WE BUILD's test bed: its `sca-iban` configuration and its default payment (`amount` the JSON number 42.5); the priority list `[en-GB, en]` | offered; the header `Demo Merchant` and `42.50 EUR`; one row, `Currency`; `Confirm payment` | nxd-wallet-conformance-backend `179507e`; ISO 4217 |
 | KA24 | Each `Factor` | an `amr` value TS12 §3.6 lists, spelled as there | TS12 §3.6 |
+| KA25 | `scripts/gen_mdoc_non_preferred_vector.py`'s IssuerSigned, its heads longer than the shortest and its map keys unsorted (`non_preferred.json`) | `StoredMdoc::parse` accepts it; each item, issuerAuth and the IssuerSigned keep their bytes; the Sig_structure equals the generator's; one flipped item byte is `MdocError::ItemDigest` | ISO/IEC 18013-5:2021 §8.1, §9.1.2.5; RFC 8949 §3; RFC 9052 §4.4, §9 |
 
 KA2 to KA4 and KA18 take their Client Identifiers from the specification's examples; a session
 carries any identifier, so they check the handover and the KB-JWT apart from the prefix.
@@ -6718,6 +6728,11 @@ An mdoc's dates: tag 1004 holds RFC 8943's `full-date`, and tag 0 a `tdate` of
 (`stored::dates`: `Day::full_date`, `Tdate::parse`). `validityInfo` reads each `Tdate` to its
 `UnixTime` (`Tdate::instant`): the seconds from 1970-01-01T00:00:00Z, negative before it, as RFC
 8949 §3.4.2 counts them.
+
+`StoredMdoc::parse` reads through the core's `Written`. Each digest covers its
+IssuerSignedItemBytes as written (ISO/IEC 18013-5:2021 §9.1.2.5), which `IssuerSignedItem::bytes`
+gives. `IssuerAuth::as_cbor` and `StoredMdoc::issuer_signed` give the issuer's bytes too.
+
 The view's `values` keep the text as written, so matching, disclosure and `IssuedError::Differs`
 read it. Another CBOR tag's content shows as RFC 8949 §6.1 converts it.
 

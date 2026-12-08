@@ -6,7 +6,7 @@ use siros_openid4vp::cbor::{self, Value};
 
 use super::dates::{Tdate, UnixTime};
 use super::error::MemberFault;
-use super::item::Read as _;
+use super::item::Read;
 use super::names::DocType;
 
 use super::device_key::DeviceKey;
@@ -156,7 +156,7 @@ impl DigestAlgorithm {
 }
 
 /// A non-empty map.
-pub(crate) fn non_empty_map(item: Option<&Value>) -> Result<&[(Value, Value)], MemberFault> {
+pub(crate) fn non_empty_map<T: Read>(item: Option<&T>) -> Result<&[(T, T)], MemberFault> {
     match item.ok_or(MemberFault::Absent)?.pairs() {
         None => Err(MemberFault::WrongType),
         Some([]) => Err(MemberFault::Empty),
@@ -165,7 +165,7 @@ pub(crate) fn non_empty_map(item: Option<&Value>) -> Result<&[(Value, Value)], M
 }
 
 /// A non-empty array.
-pub(crate) fn non_empty_array(item: Option<&Value>) -> Result<&[Value], MemberFault> {
+pub(crate) fn non_empty_array<T: Read>(item: Option<&T>) -> Result<&[T], MemberFault> {
     match item.ok_or(MemberFault::Absent)?.items() {
         None => Err(MemberFault::WrongType),
         Some([]) => Err(MemberFault::Empty),

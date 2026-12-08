@@ -4,10 +4,10 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use siros_openid4vp::cbor::{self, Value};
+use siros_openid4vp::cbor::{self, Value, Written};
 use siros_openid4vp::json::{Distinct, Named};
 
-use super::item::{Read as _, raw};
+use super::item::Read;
 use super::names::DocType;
 
 use super::error::{
@@ -45,7 +45,8 @@ impl Named for IssuerSignedItem {
     }
 }
 
-/// An `IssuerSignedItem` whose digest the MSO lists.
+/// An `IssuerSignedItem` whose digest the MSO lists: its `IssuerSignedItemBytes` as the issuer
+/// wrote them, which the digest covers (ISO/IEC 18013-5:2021 §9.1.2.5), and what they say.
 #[derive(Clone, PartialEq)]
 pub struct IssuerSignedItem {
     bytes: Vec<u8>,
@@ -56,7 +57,9 @@ pub struct IssuerSignedItem {
 
 impl StoredMdoc {
     /// Reads base64url, without padding, of an `IssuerSigned`, of a `Document`, or of a
-    /// `DeviceResponse` with one document.
+    /// `DeviceResponse` with one document. The digests and the signature are checked over the
+    /// bytes as the issuer wrote them: ISO/IEC 18013-5:2021 §8.1 admits other heads than RFC 8949
+    /// §4.1's shortest.
     ///
     /// # Errors
     ///
@@ -64,7 +67,7 @@ impl StoredMdoc {
     /// with the MSO.
     pub fn parse(data: &str) -> Result<Self, MdocError> {
         let bytes = URL_SAFE_NO_PAD.decode(data).map_err(MdocError::Encoding)?;
-        let root = cbor::decode(&bytes).map_err(|e| MdocError::Cbor(e.into()))?;
+        let root = Written::read(&bytes).map_err(|e| MdocError::Cbor(e.into()))?;
         let (issuer_signed, doc_type) = envelope(&root)?;
         let auth = issuer_signed
             .get("issuerAuth")
@@ -79,7 +82,7 @@ impl StoredMdoc {
             None => Distinct::default(),
         };
         Ok(Self {
-            issuer_signed: raw(issuer_signed).map_err(|e| MdocError::Cbor(e.into()))?,
+            issuer_signed: issuer_signed.encoding().to_vec(),
             name_spaces,
             issuer_auth,
             mso,
@@ -112,7 +115,7 @@ impl StoredMdoc {
         &self.mso
     }
 
-    /// The encoded `IssuerSigned`.
+    /// The `IssuerSigned`, as the issuer wrote it.
     pub fn issuer_signed(&self) -> &[u8] {
         &self.issuer_signed
     }
@@ -161,15 +164,12 @@ impl IssuerSignedItem {
 
     /// `IssuerSignedItem = {"digestID": uint, "random": bstr, "elementIdentifier": tstr,
     /// "elementValue": any}`.
-    fn read(name_space: &NameSpace, tagged: &Value) -> Result<Self, MdocError> {
-        let inner = tagged
-            .untag(24)
-            .and_then(|tagged| tagged.bytes())
-            .ok_or_else(|| {
-                MdocError::NameSpaces(NameSpacesFault::NotTagged {
-                    namespace: name_space.clone(),
-                })
-            })?;
+    fn read(name_space: &NameSpace, tagged: &Written<'_>) -> Result<Self, MdocError> {
+        let inner = tagged.untag(24).and_then(Read::bytes).ok_or_else(|| {
+            MdocError::NameSpaces(NameSpacesFault::NotTagged {
+                namespace: name_space.clone(),
+            })
+        })?;
         let item = cbor::decode(inner).map_err(|e| MdocError::Item(ItemFault::Cbor(e.into())))?;
         let missing = |member| MdocError::Item(ItemFault::Member { member });
         let Some(digest_id) = item.get("digestID").and_then(|id| id.as_unsigned()) else {
@@ -186,7 +186,7 @@ impl IssuerSignedItem {
             .get("elementValue")
             .ok_or(missing(ItemMember::ElementValue))?;
         Ok(Self {
-            bytes: raw(tagged).map_err(|e| MdocError::Item(ItemFault::Cbor(e.into())))?,
+            bytes: tagged.encoding().to_vec(),
             digest_id: DigestId::new(digest_id),
             identifier: ElementIdentifier::new(identifier),
             value: value.clone(),
@@ -216,7 +216,9 @@ impl fmt::Debug for IssuerSignedItem {
 }
 
 /// The `IssuerSigned` map, and the `Document`'s `docType` when there is one.
-fn envelope(root: &Value) -> Result<(&Value, Option<&str>), MdocError> {
+fn envelope<'r, 'b>(
+    root: &'r Written<'b>,
+) -> Result<(&'r Written<'b>, Option<&'r str>), MdocError> {
     if root.get("issuerAuth").is_some() {
         return Ok((root, None));
     }
@@ -234,18 +236,21 @@ fn envelope(root: &Value) -> Result<(&Value, Option<&str>), MdocError> {
         .ok_or(MdocError::Envelope(EnvelopeFault::IssuerSigned))?;
     let doc_type = document
         .get("docType")
-        .and_then(Value::as_text)
+        .and_then(Read::text)
         .ok_or(MdocError::DocType(DocTypeFault::Document))?;
     Ok((issuer_signed, Some(doc_type)))
 }
 
 /// `IssuerNameSpaces = {+ NameSpace => [+ IssuerSignedItemBytes]}`, each item with the digest
 /// the MSO lists.
-fn read_name_spaces(spaces: &Value, mso: &Mso) -> Result<Distinct<IssuerNameSpace>, MdocError> {
+fn read_name_spaces(
+    spaces: &Written<'_>,
+    mso: &Mso,
+) -> Result<Distinct<IssuerNameSpace>, MdocError> {
     let fault = MdocError::NameSpaces;
     let entries = non_empty_map(Some(spaces)).map_err(|e| fault(NameSpacesFault::Member(e)))?;
     cbor::distinct_map(entries, |name, items| {
-        let name = NameSpace::new(name.as_text().ok_or(fault(NameSpacesFault::NameSpace))?);
+        let name = NameSpace::new(name.text().ok_or(fault(NameSpacesFault::NameSpace))?);
         let items = non_empty_array(Some(items)).map_err(|cause| {
             fault(NameSpacesFault::Items {
                 namespace: name.clone(),
@@ -259,7 +264,7 @@ fn read_name_spaces(spaces: &Value, mso: &Mso) -> Result<Distinct<IssuerNameSpac
 
 fn read_items(
     name_space: &NameSpace,
-    items: &[Value],
+    items: &[Written<'_>],
     mso: &Mso,
 ) -> Result<Distinct<IssuerSignedItem>, MdocError> {
     let mut read = Vec::with_capacity(items.len());

@@ -1,10 +1,12 @@
-//! RFC 8949 §5.6.1's distinct keys at every depth, RFC 9052 §3's header buckets, RFC 8949 §6's
-//! conversions between JSON and CBOR over export_formats.py's `json_value` grammar, and RFC 8949
-//! §4.2.1's deterministic encoding.
+//! RFC 8949 §5.6.1's distinct keys at every depth, through both readers, the byte range of each
+//! written part (RFC 8949 §3), RFC 9052 §3's header buckets, RFC 8949 §6's conversions between
+//! JSON and CBOR over export_formats.py's `json_value` grammar, and RFC 8949 §4.2.1's
+//! deterministic encoding.
 
 use siros_openid4vp::cbor::cose::{CoseShape, coset, read_sign1};
 use siros_openid4vp::cbor::{
-    CborError, MAX_DEPTH, Value, decode, encode, encode_deterministic, of_json, to_json,
+    CborError, Content, MAX_DEPTH, Value, Written, decode, encode, encode_deterministic, of_json,
+    to_json,
 };
 use siros_openid4vp::json::Node;
 use siros_testkit::reading::model_value;
@@ -86,12 +88,15 @@ fn a_key_twice_is_refused_at_every_depth() {
             Some(|e| matches!(e, CborError::Depth { levels: MAX_DEPTH })),
         ),
     ];
+    // `Written::read` reads as `decode` does.
     for (name, text, refused) in cases {
-        let result = decode(&unhex(text));
-        match (refused, &result) {
-            (None, Ok(_)) => {}
-            (Some(expected), Err(error)) if expected(error) => {}
-            _ => panic!("{name}: {result:?}"),
+        let bytes = unhex(text);
+        let result = decode(&bytes);
+        let written = Written::read(&bytes);
+        match (refused, &result, &written) {
+            (None, Ok(value), Ok(written)) if written.to_value() == *value => {}
+            (Some(expected), Err(error), Err(again)) if expected(error) && expected(again) => {}
+            _ => panic!("{name}: {result:?}, {written:?}"),
         }
     }
     // An embedded item is a byte string to the outer reading; its own reading refuses the repeat.
@@ -99,6 +104,84 @@ fn a_key_twice_is_refused_at_every_depth() {
     let outer = encode(&embedded(inner.clone())).unwrap();
     assert!(decode(&outer).is_ok());
     assert!(matches!(decode(&inner), Err(CborError::RepeatedKey(_))));
+}
+
+/// A step from a written item to one of its parts.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// An array's item.
+    Item(usize),
+    /// A map pair's key.
+    Key(usize),
+    /// A map pair's value.
+    Value(usize),
+    /// A tag's content.
+    Inner,
+}
+
+/// Each part's encoding is the byte range its head starts and its content, or its break, ends
+/// (RFC 8949 §3, §3.2.1, §3.2.3, §3.4). The ranges are worked out by hand.
+#[test]
+fn each_part_spans_its_bytes_as_written() {
+    use Step::{Inner, Item, Key, Value as Val};
+    // (name, CBOR, [(path, start, end)]).
+    type Row<'a> = (&'a str, &'a str, &'a [(&'a [Step], usize, usize)]);
+    let rows: [Row<'_>; 5] = [
+        (
+            "an indefinite array in an indefinite array",
+            "9f 9f 01 ff 02 ff",
+            &[
+                (&[], 0, 6),
+                (&[Item(0)], 1, 4),
+                (&[Item(0), Item(0)], 2, 3),
+                (&[Item(1)], 4, 5),
+            ],
+        ),
+        (
+            "an indefinite array in an indefinite map",
+            "bf 61 61 9f 01 ff ff",
+            &[
+                (&[], 0, 7),
+                (&[Key(0)], 1, 3),
+                (&[Val(0)], 3, 6),
+                (&[Val(0), Item(0)], 4, 5),
+            ],
+        ),
+        (
+            "tag 1 inside tag 55799, a uint with a five-byte head inside both",
+            "d9 d9 f7 c1 1a 00 00 00 01",
+            &[(&[], 0, 9), (&[Inner], 3, 9), (&[Inner, Inner], 4, 9)],
+        ),
+        (
+            "long length heads inside an indefinite array",
+            "9f 59 00 02 aa bb 78 01 61 ff",
+            &[(&[], 0, 10), (&[Item(0)], 1, 6), (&[Item(1)], 6, 9)],
+        ),
+        (
+            "an indefinite byte string of long chunk heads, then an item",
+            "82 5f 58 01 aa 59 00 01 bb ff 00",
+            &[(&[], 0, 11), (&[Item(0)], 1, 10), (&[Item(1)], 10, 11)],
+        ),
+    ];
+    for (name, text, spans) in rows {
+        let bytes = unhex(text);
+        let written = Written::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        for (path, start, end) in spans {
+            let mut part = &written;
+            for step in *path {
+                part = match (step, part.content()) {
+                    (Item(k), Content::Array(items)) => &items[*k],
+                    (Key(k), Content::Map(pairs)) => &pairs[*k].0,
+                    (Val(k), Content::Map(pairs)) => &pairs[*k].1,
+                    (Inner, Content::Tag(_, inner)) => inner,
+                    _ => panic!("{name}: no part at {path:?}"),
+                };
+            }
+            let encoding = part.encoding();
+            let at = encoding.as_ptr() as usize - bytes.as_ptr() as usize;
+            assert_eq!((at, at + encoding.len()), (*start, *end), "{name} {path:?}");
+        }
+    }
 }
 
 #[test]

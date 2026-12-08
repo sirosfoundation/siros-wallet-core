@@ -5,6 +5,7 @@
 
 pub mod cose;
 mod read;
+mod written;
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -19,6 +20,7 @@ use siros_explain::Explain;
 use crate::json::{Distinct, JsonError, Node, Number};
 pub use crate::plugins::members::Item;
 use read::{Lengths, Reader};
+pub use written::{Content, Written};
 
 /// The deepest nesting of arrays, maps and tags [`decode`] reads: the wallet's bound. RFC 8949 §10
 /// asks a decoder to guard its stack against deep nesting.
@@ -28,15 +30,15 @@ use read::{Lengths, Reader};
 /// - Each level takes a frame of the reader and a frame of the key check.
 pub const MAX_DEPTH: usize = 32;
 
-/// The longest input [`decode`] and [`decode_definite`] read: 8 MiB, the wallet's bound. RFC 8949
-/// §10 asks a decoder to guard its memory against large items. A credential the store holds reads
-/// under the bound of a JSON text, `json::MAX_TEXT`, in either encoding. A reading of an input this
-/// long asks for at most `MAX_INPUT * HEAP_PER_BYTE` heap bytes, which `isize::MAX` holds on every
-/// target ([`HEAP_PER_BYTE`]).
+/// The longest input [`decode`], [`decode_definite`] and [`Written::read`] read: 8 MiB, the
+/// wallet's bound. RFC 8949 §10 asks a decoder to guard its memory against large items. A
+/// credential the store holds reads under the bound of a JSON text, `json::MAX_TEXT`, in either
+/// encoding. A [`decode`] of an input this long asks for at most `MAX_INPUT * HEAP_PER_BYTE` heap
+/// bytes, which `isize::MAX` holds on every target ([`HEAP_PER_BYTE`]).
 pub const MAX_INPUT: usize = 8 << 20;
 
-/// The most heap bytes a reading asks for per byte of input, on an allocator that never frees. A
-/// vector that grows by doubling from four slots has asked for at most four slots per item.
+/// The most heap bytes a [`decode`] asks for per byte of input, on an allocator that never frees.
+/// A vector that grows by doubling from four slots has asked for at most four slots per item.
 ///
 /// - An item takes four slots of its array, and a pair four slots of its map, 2 values each. An
 ///   item takes a byte, and a pair 2 bytes.
@@ -166,30 +168,32 @@ pub fn decode_definite(bytes: &[u8], depth: usize) -> Result<Value, CborError> {
     read(bytes, depth, Lengths::Definite)
 }
 
-fn read(bytes: &[u8], depth: usize, lengths: Lengths) -> Result<Value, CborError> {
+/// A reader of `bytes` that nests at most `depth` levels, once the bytes are within
+/// [`MAX_INPUT`]. [`decode`], [`decode_definite`] and [`Written::read`] read through it.
+fn reader(bytes: &[u8], depth: usize, lengths: Lengths) -> Result<Reader<'_>, CborError> {
     if bytes.len() > MAX_INPUT {
         return Err(CborError::TooLong);
     }
-    let mut reader = Reader::new(bytes, depth, lengths);
+    Ok(Reader::new(bytes, depth, lengths))
+}
+
+fn read(bytes: &[u8], depth: usize, lengths: Lengths) -> Result<Value, CborError> {
+    let mut reader = reader(bytes, depth, lengths)?;
     let mut value = reader.item(0)?;
-    if !reader.rest().is_empty() {
-        return Err(CborError::Trailing {
-            bytes: reader.rest().len(),
-        });
-    }
+    reader.end()?;
     distinct_keys(&mut value)?;
     Ok(value)
 }
 
-/// One value per pair of `pairs`, the map of a value [`decode`] returned, which holds each key once:
-/// `read` names each value after its key alone.
+/// One value per pair of `pairs`, the map of a value [`decode`] or [`Written::read`] returned, which
+/// holds each key once: `read` names each value after its key alone.
 ///
 /// # Errors
 ///
 /// The first error of `read`.
-pub fn distinct_map<T, E>(
-    pairs: &[(Value, Value)],
-    mut read: impl FnMut(&Value, &Value) -> Result<T, E>,
+pub fn distinct_map<K, V, T, E>(
+    pairs: &[(K, V)],
+    mut read: impl FnMut(&K, &V) -> Result<T, E>,
 ) -> Result<Distinct<T>, E> {
     pairs
         .iter()

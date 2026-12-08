@@ -7,6 +7,8 @@ All notable changes to this workspace. The format follows
 
 ### Added
 
+- `siros-openid4vp::cbor::Written` reads a data item by `decode`'s rules and keeps each part's
+  encoding as written (`Written::encoding`, `Content`). `distinct_map` takes its pairs too.
 - `siros-paso::scheme`, behind the feature `scheme`, renders another scheme's transaction data
   with PaSO's engine. A `Scheme` holds the scheme's settings: its type prefix, its registration
   document's key, its `LabelLimits`, the Key Binding JWT claims or mdoc elements its presentation
@@ -599,6 +601,9 @@ All notable changes to this workspace. The format follows
 
 ### Changed
 
+- `siros-mdoc::stored` reads an mdoc whose heads are longer than RFC 8949 §4.1's shortest. Each
+  item's digest, `IssuerSignedItem::bytes`, `IssuerAuth::as_cbor` and `StoredMdoc::issuer_signed`
+  take the issuer's bytes as written (ISO/IEC 18013-5:2021 §8.1, §9.1.2.5).
 - `siros-mdoc::stored` reads a `validityInfo` time before 1970: `Validity` holds `UnixTime`, the
   seconds from 1970-01-01T00:00:00Z, negative before it (RFC 8949 §3.4.2). The view's
   `not_before` and `not_after` and `siros-zkp-catalogues`' `NymAuthMdoc` take the signed second.
