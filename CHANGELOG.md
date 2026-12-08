@@ -761,6 +761,10 @@ All notable changes to this workspace. The format follows
   `Invitation::signing_payload` answers the RFC 8785 form of every field except `signature`. The
   server refuses to sign for an `x509:san:dns` or `x509:san:uri` sender, whose header needs `x5c`.
   `InvitationKey::verify` answers a `SignatureRefusal` that names the failed check.
+- `FileSessionStore::open` and `FileInvitationStore::open` answer an error, naming the path, for a
+  file that does not read or parse. An absent file is the empty store. The server stops its start
+  on that error, on a persistence directory it cannot create, and on an invitation key that does
+  not generate.
 - `Profile::on_session_close` runs after `wmp.session.close` closed the session. A refused close
   runs no hook.
 - A flow id is scoped to its session (wmp-core §6.2). The engine runtime keys its flows, its KV

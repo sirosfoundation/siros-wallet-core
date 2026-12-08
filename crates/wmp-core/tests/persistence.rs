@@ -2,8 +2,10 @@
 //! restart (a new `FileSessionStore::open` on the same path) — the
 //! property the engine's `ENGINE_PERSISTENCE_PATH` buys.
 
-use wmp_core::invitation::{FileInvitationStore, Invitation, InvitationStore as _};
-use wmp_core::session::{FileSessionStore, Session, SessionStore as _};
+use wmp_core::invitation::{
+    FileInvitationStore, Invitation, InvitationError, InvitationStore as _,
+};
+use wmp_core::session::{FileSessionStore, Session, SessionStore as _, StoreError};
 use wmp_core::types::SecurityMode;
 
 fn temp_path(name: &str) -> String {
@@ -23,7 +25,7 @@ fn sessions_survive_a_restart() {
 
     // Create + mutate.
     {
-        let store = FileSessionStore::open(&path);
+        let store = FileSessionStore::open(&path).expect("the store opens");
         store
             .create(Session {
                 id: "ses-persist-1".to_owned(),
@@ -42,7 +44,7 @@ fn sessions_survive_a_restart() {
     }
 
     // Reopen: the state survived.
-    let reopened = FileSessionStore::open(&path);
+    let reopened = FileSessionStore::open(&path).expect("the store reopens");
     assert!(
         reopened.get("ses-persist-1").expect("get").is_some(),
         "the live session"
@@ -59,7 +61,7 @@ fn invitations_survive_a_restart() {
 
     // Put.
     {
-        let store = FileInvitationStore::open(&path);
+        let store = FileInvitationStore::open(&path).expect("the store opens");
         store
             .put(
                 "nonce-persist-1",
@@ -74,7 +76,7 @@ fn invitations_survive_a_restart() {
     }
 
     // Reopen: the nonce survived.
-    let reopened = FileInvitationStore::open(&path);
+    let reopened = FileInvitationStore::open(&path).expect("the store reopens");
     let inv = reopened
         .consume(999_999_999_999, "nonce-persist-1")
         .expect("the invitation survived the restart");
@@ -85,4 +87,32 @@ fn invitations_survive_a_restart() {
             .is_none(),
         "the consume was single-use"
     );
+}
+
+/// A store file that exists and does not load refuses the open, with the
+/// path and the cause. The first flush would otherwise overwrite it.
+#[test]
+fn a_store_file_that_does_not_load_refuses_the_open() {
+    let dir = std::env::temp_dir().join(format!("wmp-core-unloadable-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("a-directory")).expect("the scratch directory");
+    let corrupt = dir.join("corrupt.json");
+    std::fs::write(&corrupt, b"{\"ses-1\": ").expect("the corrupt file");
+    let cases = [(corrupt, "parse: "), (dir.join("a-directory"), "read: ")];
+    for (path, cause) in cases {
+        let expected = format!("{}: {cause}", path.display());
+        match FileSessionStore::open(&path) {
+            Err(StoreError::Backend(reason)) => {
+                assert!(reason.starts_with(&expected), "sessions: {reason}");
+            }
+            Err(other) => panic!("sessions at {}: {other}", path.display()),
+            Ok(_) => panic!("sessions at {}: the store opened", path.display()),
+        }
+        match FileInvitationStore::open(&path) {
+            Err(InvitationError::Nonce(reason)) => {
+                assert!(reason.starts_with(&expected), "invitations: {reason}");
+            }
+            Err(other) => panic!("invitations at {}: {other}", path.display()),
+            Ok(_) => panic!("invitations at {}: the store opened", path.display()),
+        }
+    }
 }

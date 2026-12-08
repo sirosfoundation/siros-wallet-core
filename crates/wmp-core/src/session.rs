@@ -400,25 +400,20 @@ pub struct FileSessionStore {
 }
 
 impl FileSessionStore {
-    /// Loads the sessions from `path` (an absent file = the empty store),
-    /// panicking on a read or parse error: a corrupt persistence file is a
-    /// deployment error the operator must see, not silently skip.
-    pub fn open(path: &str) -> Self {
-        let p = std::path::PathBuf::from(path);
-        let sessions: FxHashMap<String, Session> = match std::fs::read(&p) {
-            Ok(bytes) if !bytes.is_empty() => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                eprintln!(
-                    "wmp-core: the session store at {} is corrupt ({e}), starting empty",
-                    p.display()
-                );
-                FxHashMap::default()
-            }),
-            _ => FxHashMap::default(),
-        };
-        Self {
-            path: p,
+    /// Loads the sessions from `path`. An absent file is the empty store.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Backend`], naming the path, for a file that does not
+    /// read or does not parse. The next flush would overwrite it.
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, StoreError> {
+        let path = path.as_ref().to_path_buf();
+        let sessions = crate::persistence::read_map(&path)
+            .map_err(|err| StoreError::Backend(format!("{}: {err}", path.display())))?;
+        Ok(Self {
+            path,
             sessions: RwLock::new(sessions),
-        }
+        })
     }
 
     /// Atomically writes the sessions (tmp + rename).

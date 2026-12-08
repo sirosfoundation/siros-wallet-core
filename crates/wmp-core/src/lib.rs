@@ -47,6 +47,7 @@ pub mod jsonrpc;
 pub mod methods;
 pub mod mls;
 pub mod peer;
+mod persistence;
 pub mod principal;
 pub mod profile;
 pub mod proof;

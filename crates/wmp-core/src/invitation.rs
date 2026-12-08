@@ -476,23 +476,20 @@ pub struct FileInvitationStore {
 }
 
 impl FileInvitationStore {
-    /// Loads the nonces from `path` (an absent file = the empty store).
-    pub fn open(path: &str) -> Self {
-        let p = std::path::PathBuf::from(path);
-        let nonces: FxHashMap<String, Invitation> = match std::fs::read(&p) {
-            Ok(bytes) if !bytes.is_empty() => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                eprintln!(
-                    "wmp-core: the invitation store at {} is corrupt ({e}), starting empty",
-                    p.display()
-                );
-                FxHashMap::default()
-            }),
-            _ => FxHashMap::default(),
-        };
-        Self {
-            path: p,
+    /// Loads the nonces from `path`. An absent file is the empty store.
+    ///
+    /// # Errors
+    ///
+    /// [`InvitationError::Nonce`], naming the path, for a file that does
+    /// not read or does not parse. The next flush would overwrite it.
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, InvitationError> {
+        let path = path.as_ref().to_path_buf();
+        let nonces = crate::persistence::read_map(&path)
+            .map_err(|err| InvitationError::Nonce(format!("{}: {err}", path.display())))?;
+        Ok(Self {
+            path,
             nonces: Mutex::new(nonces),
-        }
+        })
     }
 
     /// Atomically writes the nonces (tmp + rename).

@@ -182,18 +182,17 @@ impl EngineServer {
         let _peer_validator = validator.clone();
         let peer_outbox = outbox.clone();
         // The invitation service (issue #77): the caller-provided store,
-        // the key when the provider's public URL is configured.
-        let invitation_key = (!config.public_url.is_empty())
-            .then(|| {
-                crate::invitation::InvitationKey::generate()
-                    .map(Arc::new)
-                    .map_err(|err| {
-                        eprintln!("engine-server: {err}");
-                        err
-                    })
-                    .ok()
-            })
-            .flatten();
+        // the key when the provider's public URL is configured. A key that
+        // does not generate stops the start, as a family that does not
+        // register does below.
+        let invitation_key = (!config.public_url.is_empty()).then(|| {
+            crate::invitation::InvitationKey::generate()
+                .map(Arc::new)
+                .unwrap_or_else(|err| {
+                    eprintln!("engine-server: {err}");
+                    std::process::exit(1);
+                })
+        });
         let (peer, runtime, handler) = build_peer(
             &peer_config,
             &peer_store,
@@ -321,6 +320,10 @@ impl EngineServer {
 /// directory, the memory stores otherwise (the default). A deployment
 /// bringing its own persistence calls [`EngineServer::with_stores`]
 /// directly and never runs this.
+///
+/// A directory that cannot be created, or a store file that does not
+/// load, stops the start: the engine would otherwise overwrite the file
+/// at its first write.
 fn stores_from_config(
     config: &config::Config,
 ) -> (
@@ -334,15 +337,25 @@ fn stores_from_config(
         )
     } else {
         let dir = std::path::PathBuf::from(&config.persistence_path);
-        let _ = std::fs::create_dir_all(&dir);
-        (
-            Arc::new(wmp_core::session::FileSessionStore::open(
-                dir.join("sessions.json").to_str().unwrap_or_default(),
-            )),
-            Arc::new(wmp_core::invitation::FileInvitationStore::open(
-                dir.join("invitations.json").to_str().unwrap_or_default(),
-            )),
-        )
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            eprintln!(
+                "engine-server: create the persistence directory {}: {err}",
+                dir.display()
+            );
+            std::process::exit(1);
+        }
+        let sessions = wmp_core::session::FileSessionStore::open(dir.join("sessions.json"))
+            .unwrap_or_else(|err| {
+                eprintln!("engine-server: open the session store: {err}");
+                std::process::exit(1);
+            });
+        let invitations =
+            wmp_core::invitation::FileInvitationStore::open(dir.join("invitations.json"))
+                .unwrap_or_else(|err| {
+                    eprintln!("engine-server: open the invitation store: {err}");
+                    std::process::exit(1);
+                });
+        (Arc::new(sessions), Arc::new(invitations))
     }
 }
 

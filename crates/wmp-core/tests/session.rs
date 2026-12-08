@@ -51,7 +51,7 @@ fn token_rotation_is_single_use_and_checked_by_every_store() {
     let dir = std::env::temp_dir().join(format!("wmp-core-rotation-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("the scratch directory");
     let path = dir.join("sessions.json");
-    let file = FileSessionStore::open(path.to_str().expect("a UTF-8 path"));
+    let file = FileSessionStore::open(&path).expect("the store opens");
     let memory = MemorySessionStore::new();
     for (name, store) in [("memory", &memory as &dyn SessionStore), ("file", &file)] {
         store.create(session("ses-1", Some(1_000))).expect("create");
