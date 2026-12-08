@@ -28,8 +28,8 @@ required-features = ["mls"]
 [features]
 bindgen = ["uniffi/cli"]
 # The MLS crypto surface (the wmp-mls spec): the wallet's in-process
-# OpenMLS provider. The 0.8 line rides wmp-mls (0.9 raised its MSRV
-# above the workspace floor).
+# OpenMLS provider. The feature builds wmp-mls, so it needs wmp-mls's
+# floor (1.94).
 mls = ["dep:wmp-mls"]
 
 [dependencies]

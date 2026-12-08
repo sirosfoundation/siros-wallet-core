@@ -75,7 +75,8 @@ Rust 1.89 is the floor of this workspace. A crate that needs a newer compiler
 raises `rust-version` in its own manifest and says why there. wmp-mls does, for
 openmls 0.10. The MSRV job checks the workspace on 1.89, less the crates with a
 higher floor. It then checks each crate on its own floor, with its default
-features and with `--no-default-features`.
+features and with `--no-default-features`. Last, it checks each crate's `mls`
+feature on wmp-mls's floor, since that feature builds wmp-mls.
 
 A build compiles what it registers. `cargo xtask builds` checks each build of
 `xtask/builds.json`, the design's section 4.11, against the crates it must not

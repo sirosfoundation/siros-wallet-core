@@ -194,6 +194,22 @@ jobs:
             RUSTUP_TOOLCHAIN="$floor" cargo check --locked -p "$crate"
             RUSTUP_TOOLCHAIN="$floor" cargo check --locked -p "$crate" --no-default-features
           done < "$RUNNER_TEMP/floors.txt"
+      # The `mls` feature builds wmp-mls, so it needs the higher of the
+      # crate's floor and wmp-mls's floor.
+      - name: Each mls feature on wmp-mls's floor
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          set -euo pipefail
+          RUSTUP_TOOLCHAIN=1.89 cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          mls_floor=$(jq -r '.packages[] | select(.name == "wmp-mls") | .rust_version' "$RUNNER_TEMP/metadata.json")
+          jq -r '.packages[] | select(.features | has("mls")) | .name + " " + .rust_version' \
+            "$RUNNER_TEMP/metadata.json" > "$RUNNER_TEMP/mls.txt"
+          test -s "$RUNNER_TEMP/mls.txt"
+          while read -r crate floor; do
+            floor=$(printf '%s\n%s\n' "$floor" "$mls_floor" | sort -V | tail -n 1)
+            RUSTUP_TOOLCHAIN="$floor" cargo check --locked -p "$crate" --features mls
+          done < "$RUNNER_TEMP/mls.txt"
 
   kotlin-smoke:
     name: UniFFI async smoke (JVM)

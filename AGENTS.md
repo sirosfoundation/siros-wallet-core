@@ -140,7 +140,8 @@ cargo xtask alone
 ```
 
 Rust 1.89 is the workspace's floor. A crate's manifest may raise its own floor,
-as wmp-mls does. The `msrv` CI job checks each crate on its floor.
+as wmp-mls does. The `msrv` CI job checks each crate on its floor, and each
+`mls` feature on wmp-mls's floor.
 The toolchain itself is pinned exactly in `rust-toolchain.toml`.
 
 ## Working rules
