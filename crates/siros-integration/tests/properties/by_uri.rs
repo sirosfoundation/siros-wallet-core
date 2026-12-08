@@ -17,7 +17,7 @@ use siros_openid4vp::wallet::Wallet;
 use siros_paso::PasoProfile;
 use siros_paso::adhoc::{AdhocFailure, Verified};
 use siros_testkit::TestTrust;
-use siros_testkit::fixtures::{self, REQUEST_OBJECT_HEADER, first_selection};
+use siros_testkit::fixtures::{self, FixtureError, REQUEST_OBJECT_HEADER, first_selection};
 use siros_testkit::jose::{VERIFIER_SECRET, Zip, compact_jws, encrypt_to};
 
 use crate::common::{HaipHost, own_modules, registry, registry_with};
@@ -157,9 +157,13 @@ pub fn check(dressed: &Dressed, k: usize, tally: &mut Tally) {
     tally.add_many("URI ad-hoc JWTs refused", want.len());
     let verifying =
         registry_with(PasoProfile::default().with_verified(&verified)).expect("the registry");
-    let Ok(ids) = first_selection(&request, &wallet, &verifying, &dressed.env, own) else {
-        tally.add("URI requests refused or unmet");
-        return;
+    let ids = match first_selection(&request, &wallet, &verifying, &dressed.env, own) {
+        Ok(ids) => ids,
+        Err(FixtureError::Refused(_) | FixtureError::Unmet(_)) => {
+            tally.add("URI requests refused or unmet");
+            return;
+        }
+        Err(other) => panic!("R-uri: the selection: {other}"),
     };
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     match Prepared::prepare(
@@ -190,8 +194,10 @@ pub fn check(dressed: &Dressed, k: usize, tally: &mut Tally) {
     // The same selection as the DC API request derived it: records of another request.
     let dc_api = dressed.received();
     let dc_api = fixtures::request_of(&dc_api).expect("the DC API request");
-    let Ok(foreign) = first_selection(&dc_api, &wallet, &registry, &dressed.env, own) else {
-        return;
+    let foreign = match first_selection(&dc_api, &wallet, &registry, &dressed.env, own) {
+        Ok(foreign) => foreign,
+        Err(FixtureError::Refused(_) | FixtureError::Unmet(_)) => return,
+        Err(other) => panic!("R-uri: the DC API request's selection: {other}"),
     };
     let foreign: Vec<&str> = foreign.iter().map(String::as_str).collect();
     // An empty selection names no record (an optional set's "none").

@@ -13,9 +13,10 @@ use siros_openid4vp::matching::{Accepted, Match};
 use siros_openid4vp::request::{Request, SetNeed, factor, project};
 use siros_openid4vp::wallet::Wallet;
 use siros_testkit::Binds;
+use siros_testkit::fixtures::spec_vector;
 
 use common::{
-    ClaimsTest, Held, PASO_A5, env, parameters, registry, request_of, unsigned, vector, viewed,
+    ClaimsTest, Held, PASO_A5, env, parameters, request_of, test_registry, unsigned, viewed,
 };
 
 /// Each block with its options, as sorted query ids.
@@ -102,7 +103,7 @@ fn the_dcql_examples_factor_into_their_stated_choices() {
         ),
     ];
     for (name, want) in cases {
-        let text = parameters(&vector(name), "");
+        let text = parameters(&spec_vector(name).expect("a published vector"), "");
         assert_eq!(
             shape(&request_of(&unsigned(&text).expect("received")).expect("request")),
             owned(want),
@@ -175,7 +176,7 @@ fn claims_and_claim_sets_answer_the_options_a_credentials_values_satisfy() {
     let idc = "https://credentials.example.com/identity_credential";
     // [a, c, d, e] or [a, b, e]; a holder answering none, or of another vct, is no candidate.
     let answered_options = answered(
-        &vector("claims_alternatives"),
+        &spec_vector("claims_alternatives").expect("a published vector"),
         "vct_values",
         &[
             (
@@ -216,7 +217,7 @@ fn claims_and_claim_sets_answer_the_options_a_credentials_values_satisfy() {
     // Values match by equality of type and value.
     let doe = r#""given_name": "J", "address": {"street_address": "1 Way"}"#;
     let matching = answered(
-        &vector("value_matching_simple"),
+        &spec_vector("value_matching_simple").expect("a published vector"),
         "vct_values",
         &[
             (
@@ -246,7 +247,7 @@ fn claims_and_claim_sets_answer_the_options_a_credentials_values_satisfy() {
     let holder =
         r#"{"org.iso.7367.1": {"vehicle_holder": "J"}, "org.iso.18013.5.1": {"given_name": "J"}}"#;
     let mdoc = answered(
-        &vector("simple_mdoc"),
+        &spec_vector("simple_mdoc").expect("a published vector"),
         "doctype_value",
         &[
             ("car", "org.iso.7367.1.mVRC", holder),
@@ -324,19 +325,25 @@ fn trusted_authorities_take_a_value_of_one_of_the_querys_types() {
     );
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("request");
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let mut listed = Held::answering("listed", &["q"], &[]);
-    listed.authorities = vec![("aki", vec!["s9tIpPmhxdiuNkHMEWNpYim8S8Y"])];
+    listed.authorities = vec![(
+        "aki".to_owned(),
+        vec!["s9tIpPmhxdiuNkHMEWNpYim8S8Y".to_owned()],
+    )];
     let mut other = Held::answering("other", &["q"], &[]);
     other.authorities = vec![
-        ("aki", vec!["x"]),
-        ("etsi_tl", vec!["s9tIpPmhxdiuNkHMEWNpYim8S8Y"]),
+        ("aki".to_owned(), vec!["x".to_owned()]),
+        (
+            "etsi_tl".to_owned(),
+            vec!["s9tIpPmhxdiuNkHMEWNpYim8S8Y".to_owned()],
+        ),
     ];
     let unknown = Held::answering("unknown", &["q"], &[]);
     let wallet = Wallet::new(vec![
-        listed.credential(),
-        other.credential(),
-        unknown.credential(),
+        listed.credential().expect("credential"),
+        other.credential().expect("credential"),
+        unknown.credential().expect("credential"),
     ])
     .expect("wallet");
     let accepted = Accepted::new(&request, &registry).expect("accepted");
@@ -356,7 +363,7 @@ fn trusted_authorities_take_a_value_of_one_of_the_querys_types() {
 fn credential_sets_and_entries_parse_as_written() {
     let json = r#"{"type": "t1", "credential_ids": ["pid"], "x": null, "y": true}"#;
     let text = parameters(
-        &vector("credentials_alternatives"),
+        &spec_vector("credentials_alternatives").expect("a published vector"),
         &format!(r#""transaction_data":["{}"]"#, common::entry(json)),
     );
     let received = unsigned(&text).expect("received");

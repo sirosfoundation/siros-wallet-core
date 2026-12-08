@@ -182,10 +182,7 @@ fn emitted(choice: &Choice<'_>, context: &Context) -> Result<Emitted, Unshown> {
             });
         }
         Choice::Static(entry) => CredmanEntry::of_static(entry),
-        Choice::Option {
-            option,
-            transaction,
-        } => CredmanEntry::of_option(option, *transaction),
+        Choice::Option(option) => CredmanEntry::of(option.drawn(), option.transaction()),
     };
     Ok(Emitted::Entry {
         id,

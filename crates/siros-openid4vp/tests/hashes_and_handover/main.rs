@@ -15,16 +15,17 @@ use sha2::{Digest, Sha256, Sha512};
 use sha3::Sha3_256;
 use siros_openid4vp::hash::{Blake2, HashAlgorithm, K12, Sha2, Sha3};
 use siros_openid4vp::host::CoreHost;
-use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views};
+use siros_openid4vp::matching::{Accepted, Match};
 use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::request::Request;
 use siros_openid4vp::resolve::{Delivery, Prepared};
 use siros_openid4vp::rows::{Env, SriMetadata};
 use siros_openid4vp::sri;
 use siros_openid4vp::wallet::Wallet;
+use siros_testkit::fixtures::first_selection;
 use siros_testkit::{Binds, Published, TestHost};
 
-use common::{Held, entry, env, parameters, registry, request_of, test_queries, unsigned};
+use common::{Held, entry, env, parameters, request_of, test_queries, test_registry, unsigned};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -197,15 +198,11 @@ fn answer<'a, H: CoreHost + Default>(
     registry: &'a Registry<H>,
     env: &'a Env,
 ) -> Answer {
-    let accepted = Accepted::new(request, registry).expect("accepted");
     let context = siros_testkit::render::Language::English
         .shared()
         .expect("the test app");
-    let matched = Match::run(&accepted, wallet, env, context).expect("match");
-    let consent = Consent::of(&matched).expect("consent");
-    let views = Views::of(&matched, env, context).expect("views");
-    let plans = ConsentPlans::of(&matched, &views, &consent, env).expect("plans");
-    let ids = plans.default_plan().selected_ids();
+    let ids = first_selection(request, wallet, registry, env, context).expect("a selection");
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let host = H::default();
     let authenticated =
         siros_testkit::fixtures::authenticate(request.envelope(), registry, context, &host)
@@ -258,10 +255,10 @@ fn transaction_data_hashes_follow_b_3_3_1() {
             other => panic!("no oracle for {other}"),
         }
     };
-    let registry = registry(Binds::Every);
+    let registry = test_registry(Binds::Every, &["t1"]).expect("registry");
     let env = env("en");
     let holder = Held::answering("c", &["q"], &["t1"]);
-    let wallet = Wallet::new(vec![holder.credential()]).expect("wallet");
+    let wallet = Wallet::new(vec![holder.credential().expect("credential")]).expect("wallet");
     for (algs, want) in lists.into_iter().zip(want) {
         let entries: Vec<String> = algs
             .iter()
@@ -336,7 +333,7 @@ fn a_hash_algorithms_digest_holds_the_octets_it_states() {
     );
     let received = unsigned(&text).expect("received");
     let holder = Held::answering("c", &["q"], &["t1"]);
-    let wallet = Wallet::new(vec![holder.credential()]).expect("wallet");
+    let wallet = Wallet::new(vec![holder.credential().expect("credential")]).expect("wallet");
     let env = env("en");
     for writes in [32, 31] {
         let mut builder = Registry::<TestHost>::builder();
@@ -353,15 +350,12 @@ fn a_hash_algorithms_digest_holds_the_octets_it_states() {
         let registry = builder.build().expect("registry");
         let envelope = Envelope::parse(&received, &registry).expect("envelope");
         let request = Request::parse(&envelope).expect("request");
-        let accepted = Accepted::new(&request, &registry).expect("accepted");
         let context = siros_testkit::render::Language::English
             .shared()
             .expect("the test app");
-        let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
-        let consent = Consent::of(&matched).expect("consent");
-        let views = Views::of(&matched, &env, context).expect("views");
-        let plans = ConsentPlans::of(&matched, &views, &consent, &env).expect("plans");
-        let ids = plans.default_plan().selected_ids();
+        let ids =
+            first_selection(&request, &wallet, &registry, &env, context).expect("a selection");
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
         let host = TestHost::default();
         let authenticated =
             siros_testkit::fixtures::authenticate(request.envelope(), &registry, context, &host)

@@ -19,7 +19,7 @@ use spec::Spec;
 use tally::Tally;
 
 /// Every branch of the checks, by its tally name.
-const BRANCHES: [&str; 68] = [
+const BRANCHES: [&str; 69] = [
     "dressed wallets",
     "outcome TransactionView",
     "outcome Excluded [View §4]",
@@ -56,6 +56,7 @@ const BRANCHES: [&str; 68] = [
     "selections with the wallet's header",
     "foreign selections refused",
     "responses",
+    "responses of several credentials for one query",
     "responses plain",
     "responses encrypted",
     "responses falling back",

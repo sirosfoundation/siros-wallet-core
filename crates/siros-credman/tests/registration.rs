@@ -12,6 +12,7 @@ use siros_credman::{Base, ContextError, Kind, Malformed, ReadError, Registration
 use siros_i18n::{
     Bidi, Builder, CatalogError, Context, Functions, LoadError, LocaleTag, ReadAt, ResolveError,
 };
+use siros_openid4vp::rows::{Choice, Preselection};
 use siros_syntax::AllOf;
 use siros_testkit::render::Language;
 
@@ -44,14 +45,22 @@ fn record(code: u8, bytes: &[u8]) -> Record {
 /// A directory record's bytes.
 const RECORD: usize = 9;
 
+/// The header's bytes.
+const HEADER: usize = 18;
+
+/// The honest base's offer shape and preselection, and the README's codes of them.
+const SETTINGS: (Choice, Preselection) = (Choice::LetChoose, Preselection::All);
+const CODES: [u8; 2] = [2, 3];
+
 /// The README's layout of `records`, with `tail` after the last record inside the directory: the
-/// header, the directory, then the entries back to back.
+/// header with [`CODES`], the directory, then the entries back to back.
 fn laid_out(records: &[Record], tail: &[u8]) -> Vec<u8> {
     let directory = records.len() * RECORD + tail.len();
     let mut blob = vec![0x89, 0x53, 0x43, 0x4D, 0x0D, 0x0A, 0x1A, 0x0A];
-    blob.extend(1_u32.to_le_bytes());
+    blob.extend(2_u32.to_le_bytes());
     blob.extend(u32::try_from(directory).expect("a u32").to_le_bytes());
-    let mut offset = 16 + directory;
+    blob.extend(CODES);
+    let mut offset = HEADER + directory;
     for r in records {
         blob.push(r.code);
         blob.extend(u32::try_from(offset).expect("a u32").to_le_bytes());
@@ -67,7 +76,7 @@ fn laid_out(records: &[Record], tail: &[u8]) -> Vec<u8> {
 
 /// Where the directory record at position `entry` starts.
 const fn start_of(entry: usize) -> usize {
-    16 + entry * RECORD
+    HEADER + entry * RECORD
 }
 
 /// The u32 at `offset` of `blob`.
@@ -79,11 +88,20 @@ fn tag(text: &str) -> LocaleTag {
     LocaleTag::parse(text).expect("a tag")
 }
 
-/// The base of `sources` in `locale` under `bidi`, the priority list `priority`.
-fn base_of(locale: &str, priority: &[&str], bidi: Bidi, sources: &[&str]) -> Base {
+/// The base of `sources` in `locale` under `bidi`, the priority list `priority`, the offer shape
+/// and preselection `settings`.
+fn base_of(
+    locale: &str,
+    priority: &[&str],
+    settings: (Choice, Preselection),
+    bidi: Bidi,
+    sources: &[&str],
+) -> Base {
     Base::load(
         tag(locale),
         AllOf::new(priority.iter().map(|text| tag(text)).collect()).expect("tags"),
+        settings.0,
+        settings.1,
         bidi,
         builder(),
         AllOf::new(sources.iter().map(|source| (*source).to_owned()).collect()).expect("sources"),
@@ -91,10 +109,10 @@ fn base_of(locale: &str, priority: &[&str], bidi: Bidi, sources: &[&str]) -> Bas
     .expect("the base loads")
 }
 
-/// The base of the honest registration: locale `en`, priority `en,de-CH`, the Default Bidi
-/// Strategy and one source.
+/// The base of the honest registration: locale `en`, priority `en,de-CH`, [`SETTINGS`], the
+/// Default Bidi Strategy and one source.
 fn honest_base() -> Base {
-    base_of("en", &["en", "de-CH"], Bidi::Default, &[SOURCE])
+    base_of("en", &["en", "de-CH"], SETTINGS, Bidi::Default, &[SOURCE])
 }
 
 /// The records of a registration that keeps every rule: the honest base's priority list and
@@ -151,7 +169,7 @@ fn arguments_of(catalog: &[u8]) -> Vec<Vec<String>> {
 }
 
 /// The writer writes the README's layout, equal inputs equal bytes, and the reader gives back
-/// what was written: the priority list, and the wording of every source.
+/// what was written: the priority list, the settings, and the wording of every source.
 #[test]
 fn the_reader_gives_back_what_the_writer_writes() {
     let written = write(&honest_base(), &[]).expect("written");
@@ -160,9 +178,13 @@ fn the_reader_gives_back_what_the_writer_writes() {
         laid_out(&honest(), &[]),
         "the writer writes the README's layout"
     );
+    let honest = Registration::open(&written, functions()).expect("opened");
+    assert_eq!((honest.choice(), honest.preselection()), SETTINGS);
+    let settings = (Choice::First, Preselection::First);
     let base = base_of(
         "zh-Hant-TW",
         &["zh-Hant-TW", "en", "de-CH-x-phonebk"],
+        settings,
         Bidi::None,
         &[
             "@locale zh-Hant-TW\n---\n",
@@ -178,6 +200,10 @@ fn the_reader_gives_back_what_the_writer_writes() {
     );
     let registration = Registration::open(&blob, functions()).expect("opened");
     assert_eq!(registration.priority(), base.priority());
+    assert_eq!(
+        (registration.choice(), registration.preselection()),
+        settings
+    );
     let context = registration.context();
     assert_eq!(resolved(context, "first.label"), Ok("first".to_owned()));
     assert_eq!(
@@ -244,20 +270,30 @@ fn a_registration_that_breaks_a_rule_is_refused_with_the_rule() {
     let fixtures: Vec<(&str, Vec<u8>, Malformed)> = vec![
         (
             "a truncated header",
-            honest_blob[..15].to_vec(),
-            Malformed::Header { size: 15 },
+            honest_blob[..HEADER - 1].to_vec(),
+            Malformed::Header { size: 17 },
         ),
         ("another magic", changed(3, b"m"), Malformed::Magic),
         (
-            "an unknown version",
-            changed(8, &2_u32.to_le_bytes()),
-            Malformed::Version { version: 2 },
+            "a version-1 blob",
+            changed(8, &1_u32.to_le_bytes()),
+            Malformed::Version { version: 1 },
+        ),
+        (
+            "an unknown offer shape",
+            changed(16, &[3]),
+            Malformed::Choice { code: 3 },
+        ),
+        (
+            "an unknown preselection",
+            changed(17, &[0]),
+            Malformed::Preselection { code: 0 },
         ),
         (
             "a directory past the blob's end",
-            changed(12, &(size - 15).to_le_bytes()),
+            changed(12, &(size - 17).to_le_bytes()),
             Malformed::Directory {
-                length: size - 15,
+                length: size - 17,
                 size,
             },
         ),
@@ -351,6 +387,8 @@ fn sources_that_do_not_load_and_catalogs_that_do_not_open_are_refused() {
         Base::load(
             tag(locale),
             AllOf::one(tag("en")),
+            SETTINGS.0,
+            SETTINGS.1,
             Bidi::Default,
             builder(),
             AllOf::new(sources.iter().map(|source| (*source).to_owned()).collect())
@@ -450,7 +488,7 @@ fn a_catalog_that_breaks_a_rule_is_refused_with_the_rule() {
     use siros_i18n::{Part, Table, Undecoded};
     let mut sources = Language::English.sources().to_vec();
     sources.push(READ);
-    let base = base_of("en", &["en", "de-CH"], Bidi::Default, &sources);
+    let base = base_of("en", &["en", "de-CH"], SETTINGS, Bidi::Default, &sources);
     let wording = base.context().compile(&[]).expect("the wording compiles");
     let blob = |wording: &[u8]| laid_out(&[record(1, b"en,de-CH"), record(2, wording)], &[]);
     let opened = |wording: &[u8]| match Registration::open(&blob(wording), functions()) {
@@ -749,7 +787,7 @@ fn keys_of(catalog: &[u8], table: usize) -> Vec<String> {
 fn what_the_writer_accepts_the_reader_resolves_as_the_model() {
     let mut sources = Language::English.sources().to_vec();
     sources.push(READ);
-    let base = base_of("en", &["en", "de-CH"], Bidi::Default, &sources);
+    let base = base_of("en", &["en", "de-CH"], SETTINGS, Bidi::Default, &sources);
     let wording = base.context().compile(&[]).expect("the wording compiles");
     let ids = keys_of(&wording, 0);
     let keys = arguments_of(&wording);
@@ -946,6 +984,7 @@ fn a_request_reads_the_heads_and_the_records_its_texts_need() {
     let base = base_of(
         "en",
         &["en", "de"],
+        SETTINGS,
         Bidi::None,
         &Language::English.sources(),
     );

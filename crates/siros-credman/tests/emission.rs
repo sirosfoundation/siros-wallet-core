@@ -1,7 +1,7 @@
 //! The matcher's emission over its registration: the context it opens from the registration's
-//! catalogs resolves what the wallet's resolves, so it emits the entries of the wallet's display;
-//! a choice that does not emit fails the emission; an icon Credential Manager does not draw gives
-//! way to the wallet's.
+//! catalogs resolves what the wallet's resolves, and its configuration is the wallet's, so it
+//! emits the entries of the wallet's display; a choice that does not emit fails the emission; an
+//! icon Credential Manager does not draw gives way to the wallet's.
 
 use siros_credman::register::write;
 use siros_credman::{
@@ -11,69 +11,61 @@ use siros_credman::{
 use siros_i18n::{Bidi, Context, LocaleTag, Message, ReadAt, ResolveError, Text};
 use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::consent::CardVisual;
-use siros_openid4vp::ids::{StaticEntryId, TransactionType};
+use siros_openid4vp::ids::StaticEntryId;
 use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views, statements};
-use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::rows::{
     CardImage, ClaimText, DisplayItem, DisplayValue, Env, Icon, IconReference, ImageMedia,
+    Preselection,
 };
 use siros_openid4vp::wallet::Wallet;
 use siros_syntax::AllOf;
-use siros_testkit::fixtures::{Held, parameters, request_of, unsigned};
+use siros_testkit::fixtures::{Held, parameters, request_of, test_registry, unsigned};
 use siros_testkit::render::{self, ENGLISH_OPENID4VP, Language};
-use siros_testkit::{Binds, TestFormat, TestHost, TestProfile};
+use siros_testkit::{Binds, TestFormat};
 
 const QUERY: &str = r#"{"credentials":[{"id":"q","format":"test"}]}"#;
 const OPTIONAL: &str = r#"{"credentials":[{"id":"q","format":"test"},{"id":"r","format":"test"}],
     "credential_sets":[{"options":[["q"]]},{"options":[["r"]],"required":false}]}"#;
+const MULTIPLE: &str = r#"{"credentials":[{"id":"m","format":"test","multiple":true}]}"#;
 
-fn registry() -> Registry<TestHost> {
-    let mut builder = Registry::<TestHost>::builder();
-    siros_testkit::fixtures::openid4vp(&mut builder);
-    builder.format(TestFormat::new().expect("test format"));
-    let profile = builder.profile(TestProfile::new(Binds::First));
-    builder.exact(TransactionType::parse("t1").expect("type"), profile);
-    builder.build().expect("registry")
-}
-
-/// A credential answering `queries` whose transactions bind type `t1`.
-fn holding(id: &str, queries: &[&str]) -> Held {
-    let answers: Vec<String> = queries.iter().map(|q| format!("\"{q}\"")).collect();
-    let mut holding = Held::new(
-        id,
-        "test",
-        format!(r#"{{"answers":[{}],"alg":"A"}}"#, answers.join(",")),
-    );
-    holding.documents.push((
-        "test".to_owned(),
-        br#"{"supports":["t1"],"nonconforming":[]}"#.to_vec(),
-    ));
-    holding
-}
-
-/// A request and the wallet it is matched over.
+/// A request, the wallet it is matched over, and what the wallet preselects in a `multiple` slot.
 struct Case {
     parameters: String,
     wallet: Vec<Held>,
+    preselection: Preselection,
 }
 
-/// The cases: a request without a transaction, one with a transaction, and one whose optional
-/// set offers the empty choice.
-fn cases() -> [Case; 3] {
+/// The cases: a request without a transaction, one with a transaction, one whose optional set
+/// offers the empty choice, and a `multiple` query under [`Preselection::All`].
+fn cases() -> [Case; 4] {
     let entry =
         siros_testkit::verifier::encode(r#"{"type":"t1","credential_ids":["q"]}"#).expect("entry");
     [
         Case {
             parameters: parameters(QUERY, ""),
-            wallet: vec![holding("c", &["q"])],
+            wallet: vec![Held::answering("c", &["q"], &["t1"])],
+            preselection: Preselection::Nothing,
         },
         Case {
             parameters: parameters(QUERY, &format!(r#""transaction_data":["{entry}"]"#)),
-            wallet: vec![holding("c", &["q"])],
+            wallet: vec![Held::answering("c", &["q"], &["t1"])],
+            preselection: Preselection::Nothing,
         },
         Case {
             parameters: parameters(OPTIONAL, ""),
-            wallet: vec![holding("c", &["q"]), holding("d", &["r"])],
+            wallet: vec![
+                Held::answering("c", &["q"], &["t1"]),
+                Held::answering("d", &["r"], &["t1"]),
+            ],
+            preselection: Preselection::Nothing,
+        },
+        Case {
+            parameters: parameters(MULTIPLE, ""),
+            wallet: vec![
+                Held::answering("x0", &["m"], &[]),
+                Held::answering("x1", &["m"], &[]),
+            ],
+            preselection: Preselection::All,
         },
     ]
 }
@@ -103,7 +95,7 @@ impl Case {
         statics: impl Fn(&Context<'_>) -> Vec<StaticEntry>,
         env: &Env,
     ) -> Emitting {
-        let registry = registry();
+        let registry = test_registry(Binds::First, &["t1"]).expect("registry");
         let received = unsigned(&self.parameters).expect("received");
         let request = request_of(&received).expect("request");
         let wallet = self.wallet();
@@ -113,7 +105,7 @@ impl Case {
         let views = Views::of(&matched, env, context).expect("views");
         let plans = ConsentPlans::of(&matched, &views, &consent, env).expect("plans");
         let statics = statics(context);
-        let shown = display(&plans, env.choice(), &statics);
+        let shown = display(&plans, env.choice(), &statics).expect("display");
         let ids = shown
             .sets()
             .iter()
@@ -185,12 +177,14 @@ fn notice(context: &Context<'_>) -> Vec<StaticEntry> {
     }]
 }
 
-/// The registration of the test app's English `sources` under `bidi`, holding the texts of the
-/// statements of `case`'s cards.
+/// The registration of the test app's English `sources` under `bidi` and `env`'s settings,
+/// holding the texts of the statements of `case`'s cards.
 fn registration(sources: Vec<String>, bidi: Bidi, case: &Case, env: &Env) -> Vec<u8> {
     let base = Base::load(
         tag("en"),
         AllOf::one(tag("en")),
+        env.choice(),
+        env.preselection(),
         bidi,
         render::builder().expect("the test app's builder"),
         AllOf::new(sources).expect("sources"),
@@ -206,6 +200,17 @@ fn registration(sources: Vec<String>, bidi: Bidi, case: &Case, env: &Env) -> Vec
 /// The matcher's reading of a registration over the test app's formatters.
 fn opened(blob: &dyn ReadAt) -> Registration<'_> {
     Registration::open(blob, render::functions()).expect("opened")
+}
+
+/// The matcher's configuration: the registration's priority list, offer shape and preselection.
+fn configured(registration: &Registration<'_>) -> Env {
+    Env::new(
+        registration.priority().items().to_vec(),
+        Vec::new(),
+        registration.choice(),
+    )
+    .expect("env")
+    .with_preselection(registration.preselection())
 }
 
 /// The test app's English sources.
@@ -228,8 +233,9 @@ fn env() -> Env {
 }
 
 /// The wallet's code path: the matcher's context, built from the registration, resolves what
-/// the wallet's own context resolves under either bidi choice, so the matcher emits the wallet's
-/// display, every choice under its id, the empty choice with the wallet's icon and its wording.
+/// the wallet's own context resolves under either bidi choice. The matcher's configuration is the
+/// wallet's. So the matcher emits the wallet's display, every choice under its id, the empty
+/// choice with the wallet's icon and its wording.
 #[test]
 fn the_matcher_emits_the_wallets_display() {
     let mut nothing = 0;
@@ -237,13 +243,23 @@ fn the_matcher_emits_the_wallets_display() {
         let wallet_context =
             render::loaded(bidi, Language::English.sources()).expect("the wallet's context");
         for case in cases() {
-            let env = env();
+            let env = env().with_preselection(case.preselection);
             let blob = registration(english(), bidi, &case, &env);
             let registration = opened(&blob);
-            assert_eq!(registration.priority().items(), env.priority());
-            let matcher = case.emitted(registration.context(), notice, &env);
+            let matcher_env = configured(&registration);
+            assert_eq!(matcher_env, env, "the wallet's configuration");
+            let matcher = case.emitted(registration.context(), notice, &matcher_env);
             let wallet = case.emitted(&wallet_context, notice, &env);
             assert_eq!(matcher.emission, wallet.emission, "{}", case.parameters);
+            // The first set opens on the default (PaSO Core §7.4.1). `All` preselects both
+            // credentials, so no slot of it opens on the empty choice.
+            if case.preselection == Preselection::All {
+                assert!(
+                    matcher.ids[0].iter().all(|slot| slot[0] != "none"),
+                    "Credential Manager opens on the All default: {:?}",
+                    matcher.ids[0]
+                );
+            }
             let emission = matcher.emission.expect("every choice emits");
             assert_eq!(emitted_ids(&emission), matcher.ids);
             for emitted in emission.sets().iter().flatten().flatten() {
@@ -278,7 +294,7 @@ fn a_choice_that_does_not_emit_fails_the_emission() {
             }
         })
         .collect();
-    let [_, _, optional] = cases();
+    let [_, _, optional, _] = cases();
     let env = env();
     let blob = registration(without_none, Bidi::None, &optional, &env);
     let registration = opened(&blob);

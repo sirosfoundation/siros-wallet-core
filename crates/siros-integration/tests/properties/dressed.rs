@@ -571,7 +571,7 @@ fn boxes(
         let Some(bound) = candidate.bound.as_ref().map(|binding| &binding.bound) else {
             assert!(view.record.entries().is_empty(), "P-record without entries");
             assert_eq!(
-                CredmanEntry::of(&view.entry),
+                CredmanEntry::of(view.entry.drawn(), view.entry.transaction()),
                 CredmanEntry::Standard(StandardEntry {
                     icon: EntryIcon::of(&drawn.card.icon.icon),
                     title: drawn.card.title,
@@ -597,7 +597,7 @@ fn boxes(
             let mut items: Vec<DisplayItem> = bound.transaction.items.clone();
             items.extend(drawn.items.iter().cloned());
             assert_eq!(
-                CredmanEntry::of(&view.entry),
+                CredmanEntry::of(view.entry.drawn(), view.entry.transaction()),
                 CredmanEntry::Standard(StandardEntry {
                     icon: EntryIcon::of(&drawn.card.icon.icon),
                     title: drawn.card.title,
@@ -633,7 +633,10 @@ fn boxes(
         // The design doc's payment header (PSD2 RTS Art. 5(1)(a)): a block with a payment header
         // shows as a Payment entry, any other block as a Standard entry. siros-paso's property
         // suite checks which renderings carry a header.
-        match (transaction.payment.as_ref(), CredmanEntry::of(&view.entry)) {
+        match (
+            transaction.payment.as_ref(),
+            CredmanEntry::of(view.entry.drawn(), view.entry.transaction()),
+        ) {
             (Some(header), CredmanEntry::Payment(payment)) => {
                 // Merchant and amount show once, in the payment entry; every other transaction
                 // item stays an item, then the card's; the hint is the additional information.

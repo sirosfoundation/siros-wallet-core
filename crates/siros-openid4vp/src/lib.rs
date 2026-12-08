@@ -81,7 +81,7 @@ pub mod json;
 pub mod media;
 pub mod modes;
 pub mod plugins;
-mod product;
+pub mod product;
 pub mod refusal;
 pub mod request;
 pub mod routing;

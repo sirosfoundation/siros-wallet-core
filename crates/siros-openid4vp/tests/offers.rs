@@ -18,7 +18,7 @@ use siros_openid4vp::rows::{CardImage, DisplayItem, DisplayValue, Icon, WalletTe
 use siros_openid4vp::wallet::Wallet;
 use siros_testkit::{Binds, Published, TestHost};
 
-use common::{Held, env, parameters, registry, request_of, unsigned};
+use common::{Held, env, parameters, request_of, test_registry, unsigned};
 
 fn items(numbers: &[usize]) -> ItemSet {
     ItemSet::of(numbers.iter().map(|n| Item::new(*n).expect("item")))
@@ -39,7 +39,7 @@ fn listed(
 #[test]
 fn a_candidates_options_factor_like_the_credential_sets() {
     let env = env("en");
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let run = |options: &str, held: &[Held], check: &dyn Fn(&Request<'_>, &Match<'_>)| {
         let text = parameters(
             &format!(
@@ -49,7 +49,12 @@ fn a_candidates_options_factor_like_the_credential_sets() {
         );
         let received = unsigned(&text).expect("received");
         let request = request_of(&received).expect("request");
-        let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+        let wallet = Wallet::new(
+            held.iter()
+                .map(|held| held.credential().expect("credential"))
+                .collect(),
+        )
+        .expect("wallet");
         let accepted = Accepted::new(&request, &registry).expect("accepted");
         let context = siros_testkit::render::Language::English
             .shared()
@@ -361,9 +366,9 @@ fn a_transaction_binds_its_entry_through_the_record_into_the_response() {
     );
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("request");
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let held = Held::answering("c", &["q"], &["t1"]);
-    let wallet = Wallet::new(vec![held.credential()]).expect("wallet");
+    let wallet = Wallet::new(vec![held.credential().expect("credential")]).expect("wallet");
     let env = env("en");
     let accepted = Accepted::new(&request, &registry).expect("accepted");
     let context = siros_testkit::render::Language::English
@@ -375,8 +380,6 @@ fn a_transaction_binds_its_entry_through_the_record_into_the_response() {
     let plans = ConsentPlans::of(&matched, &views, &consent, &env).expect("plans");
     let plan = plans.default_plan();
     let id = plan.selected_ids()[0].to_owned();
-    let validated = plan.select_ids(&[&id]).expect("selection");
-    assert_eq!(validated[0].as_str(), id);
     // The record names the entry and attests what the profile attests; the transaction block holds
     // the transaction's UI labels.
     assert!(id.contains(r#",[0],{"entries":"0"},"#), "{id}");

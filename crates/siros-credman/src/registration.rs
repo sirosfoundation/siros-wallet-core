@@ -7,6 +7,7 @@ use siros_explain::Explain;
 use siros_i18n::LocaleTag;
 #[cfg(feature = "register")]
 use siros_i18n::{Bidi, Builder, Context, LoadError};
+use siros_openid4vp::rows::{Choice, Preselection};
 #[cfg(feature = "register")]
 use siros_syntax::AllOf;
 
@@ -14,10 +15,11 @@ use siros_syntax::AllOf;
 pub(crate) const MAGIC: [u8; 8] = [0x89, b'S', b'C', b'M', b'\r', b'\n', 0x1a, b'\n'];
 
 /// The version this crate writes and reads.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 
-/// The header's bytes: the magic, the version and the directory's length.
-pub(crate) const HEADER: u32 = 16;
+/// The header's bytes: the magic, the version, the directory's length, the offer shape's code and
+/// the preselection's code.
+pub(crate) const HEADER: u32 = 18;
 
 /// A directory record's bytes: the kind, the offset and the length.
 #[cfg(feature = "register")]
@@ -48,7 +50,7 @@ impl Kind {
         }
     }
 
-    /// The kind of a code; `None` for a code version 1 does not define.
+    /// The kind of a code; `None` for a code version 2 does not define.
     pub(crate) fn of(code: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.code() == code)
     }
@@ -63,6 +65,41 @@ impl fmt::Display for Kind {
     }
 }
 
+/// The code the header writes for an offer shape.
+pub(crate) const fn choice_code(choice: Choice) -> u8 {
+    match choice {
+        Choice::First => 1,
+        Choice::LetChoose => 2,
+    }
+}
+
+/// The offer shape of a code; `None` for a code version 2 does not define.
+pub(crate) fn choice_of(code: u8) -> Option<Choice> {
+    [Choice::First, Choice::LetChoose]
+        .into_iter()
+        .find(|choice| choice_code(*choice) == code)
+}
+
+/// The code the header writes for what a `multiple` slot preselects.
+pub(crate) const fn preselection_code(preselection: Preselection) -> u8 {
+    match preselection {
+        Preselection::Nothing => 1,
+        Preselection::First => 2,
+        Preselection::All => 3,
+    }
+}
+
+/// The preselection of a code; `None` for a code version 2 does not define.
+pub(crate) fn preselection_of(code: u8) -> Option<Preselection> {
+    [
+        Preselection::Nothing,
+        Preselection::First,
+        Preselection::All,
+    ]
+    .into_iter()
+    .find(|preselection| preselection_code(*preselection) == code)
+}
+
 /// The tag `text` writes; `None` for a text that is no tag, or that writes one outside its
 /// canonical case.
 pub(crate) fn canonical_tag(text: &str) -> Option<LocaleTag> {
@@ -72,20 +109,23 @@ pub(crate) fn canonical_tag(text: &str) -> Option<LocaleTag> {
 }
 
 /// The wallet's side of a registration (feature `register`): the End-User's ranked language
-/// tags, and the matcher's context of the wallet's sources, which the writer compiles. Only
-/// [`Base::load`] makes one, so a base's sources load.
+/// tags, the wallet's offer shape and preselection, and the matcher's context of the wallet's
+/// sources, which the writer compiles. Only [`Base::load`] makes one, so a base's sources load.
 #[cfg(feature = "register")]
 #[derive(Debug, Clone)]
 pub struct Base {
     priority: AllOf<LocaleTag>,
+    choice: Choice,
+    preselection: Preselection,
     context: Context<'static>,
 }
 
 #[cfg(feature = "register")]
 impl Base {
     /// The base whose context loads `sources` in their order under `bidi`, in the locale
-    /// `locale`, over the formatters and the schemas of `builder`, the wallet's. The wallet
-    /// registers anew when its language changes.
+    /// `locale`, over the formatters and the schemas of `builder`, the wallet's. `choice` and
+    /// `preselection` are the wallet's settings, which the matcher's `Env` takes. The wallet
+    /// registers anew when its language or one of these settings changes.
     ///
     /// # Errors
     ///
@@ -94,6 +134,8 @@ impl Base {
     pub fn load(
         locale: LocaleTag,
         priority: AllOf<LocaleTag>,
+        choice: Choice,
+        preselection: Preselection,
         bidi: Bidi,
         builder: Builder,
         sources: AllOf<String>,
@@ -112,7 +154,12 @@ impl Base {
                 locale,
             });
         }
-        Ok(Self { priority, context })
+        Ok(Self {
+            priority,
+            choice,
+            preselection,
+            context,
+        })
     }
 
     /// The End-User's ranked language tags: the matcher's `Env::priority`, over which the claims
@@ -120,6 +167,18 @@ impl Base {
     #[must_use]
     pub const fn priority(&self) -> &AllOf<LocaleTag> {
         &self.priority
+    }
+
+    /// The offer shape: the matcher's `Env::choice`.
+    #[must_use]
+    pub const fn choice(&self) -> Choice {
+        self.choice
+    }
+
+    /// What a `multiple` slot preselects: the matcher's `Env::preselection`.
+    #[must_use]
+    pub const fn preselection(&self) -> Preselection {
+        self.preselection
     }
 
     /// The matcher's context before a request: the sources loaded.

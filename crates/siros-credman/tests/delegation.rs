@@ -1,4 +1,4 @@
-//! A9 and K4 over the core's display: a set needs the wallet's display unless every entry's
+//! A9 and K4 over the display's sets: a set needs the wallet's display unless every entry's
 //! credential is presentable without the wallet's UI, the request carries no `transaction_data`,
 //! every row shows whole, nothing is left to choose and Credential Manager showed everything; the
 //! matcher sends `Full` delegation for a set that needs none, and the wallet refuses a background
@@ -12,15 +12,14 @@ use siros_credman::{
 use siros_i18n::{Bidi, Context, Text};
 use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::consent::CardVisual;
-use siros_openid4vp::ids::{CredentialId, TransactionType};
+use siros_openid4vp::ids::CredentialId;
 use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views};
-use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::refusal::ErrorCode;
 use siros_openid4vp::rows::{CardImage, ClaimText, DisplayItem, Icon};
 use siros_openid4vp::wallet::Wallet;
-use siros_testkit::fixtures::{Held, env, parameters, request_of, unsigned};
+use siros_testkit::Binds;
+use siros_testkit::fixtures::{Held, env, parameters, request_of, test_registry, unsigned};
 use siros_testkit::render::{self, ENGLISH_TESTKIT, Language};
-use siros_testkit::{Binds, TestFormat, TestHost, TestProfile};
 
 /// A text far longer than a picker line, which a field clips (A9's clipped fields).
 const PARAGRAPH: usize = 4096;
@@ -28,29 +27,6 @@ const PARAGRAPH: usize = 4096;
 const QUERY: &str = r#"{"credentials":[{"id":"q","format":"test"}]}"#;
 const OPTIONAL: &str = r#"{"credentials":[{"id":"q","format":"test"},{"id":"r","format":"test"}],
     "credential_sets":[{"options":[["q"]]},{"options":[["r"]],"required":false}]}"#;
-
-fn registry() -> Registry<TestHost> {
-    let mut builder = Registry::<TestHost>::builder();
-    siros_testkit::fixtures::openid4vp(&mut builder);
-    builder.format(TestFormat::new().expect("test format"));
-    let profile = builder.profile(TestProfile::new(Binds::First));
-    builder.exact(TransactionType::parse("t1").expect("type"), profile);
-    builder.build().expect("registry")
-}
-
-fn holding(id: &str, queries: &[&str]) -> Held {
-    let answers: Vec<String> = queries.iter().map(|q| format!("\"{q}\"")).collect();
-    let mut holding = Held::new(
-        id,
-        "test",
-        format!(r#"{{"answers":[{}],"alg":"A"}}"#, answers.join(",")),
-    );
-    holding.documents.push((
-        "test".to_owned(),
-        br#"{"supports":["t1"],"nonconforming":[]}"#.to_vec(),
-    ));
-    holding
-}
 
 /// A text as the context resolves the value written.
 fn written(context: &Context, value: String) -> Text {
@@ -69,7 +45,7 @@ fn judged(
 ) -> (Result<SetFacts, NoName>, Result<Emission, NotEmitted>) {
     let received = unsigned(parameters).expect("received");
     let request = request_of(&received).expect("request");
-    let registry = registry();
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let credentials = wallet
         .iter()
         .map(|holding| holding.credential().expect("credential"))
@@ -97,7 +73,7 @@ fn judged(
             written(context, "n".repeat(PARAGRAPH)),
         )],
     }];
-    let shown = display(&plans, env.choice(), &statics);
+    let shown = display(&plans, env.choice(), &statics).expect("display");
     let presentable: Vec<CredentialId<'_>> = presentable
         .iter()
         .map(|id| CredentialId::parse(*id).expect("id"))
@@ -153,7 +129,7 @@ fn a_set_needs_the_wallet_display_unless_a9_holds() {
             ),
         )
     };
-    let one = [holding("c", &["q"])];
+    let one = [Held::answering("c", &["q"], &["t1"])];
     // A credential id a field shows as its value: the test format's first row.
     let paragraph = ["c".repeat(PARAGRAPH)];
     let paragraph = [paragraph[0].as_str()];
@@ -211,7 +187,10 @@ fn a_set_needs_the_wallet_display_unless_a9_holds() {
         (
             "two candidates in one slot",
             parameters(QUERY, ""),
-            vec![holding("c", &["q"]), holding("d", &["q"])],
+            vec![
+                Held::answering("c", &["q"], &["t1"]),
+                Held::answering("d", &["q"], &["t1"]),
+            ],
             &["c", "d"],
             full,
             Facts {
@@ -222,7 +201,10 @@ fn a_set_needs_the_wallet_display_unless_a9_holds() {
         (
             "an optional addition",
             parameters(OPTIONAL, ""),
-            vec![holding("c", &["q"]), holding("d", &["r"])],
+            vec![
+                Held::answering("c", &["q"], &["t1"]),
+                Held::answering("d", &["r"], &["t1"]),
+            ],
             &["c", "d"],
             full,
             Facts {
@@ -233,7 +215,7 @@ fn a_set_needs_the_wallet_display_unless_a9_holds() {
         (
             "a clipped field",
             parameters(QUERY, ""),
-            vec![holding(paragraph[0], &["q"])],
+            vec![Held::answering(paragraph[0], &["q"], &["t1"])],
             &paragraph,
             full,
             Facts {
@@ -297,7 +279,7 @@ fn a_row_without_a_name_fails_the_facts_as_it_fails_the_emission() {
     let context = render::loaded(Bidi::None, sources).expect("the nameless wording");
     let (facts, emission) = judged(
         &parameters(QUERY, ""),
-        &[holding("c", &["q"])],
+        &[Held::answering("c", &["q"], &["t1"])],
         &["c"],
         &context,
     );

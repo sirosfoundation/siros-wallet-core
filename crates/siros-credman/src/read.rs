@@ -6,9 +6,12 @@ use std::io;
 
 use siros_explain::Explain;
 use siros_i18n::{CatalogError, Context, Functions, LocaleTag, ReadAt, Window};
+use siros_openid4vp::rows::{Choice, Preselection};
 use siros_syntax::AllOf;
 
-use crate::registration::{COMMA, HEADER, Kind, MAGIC, VERSION, canonical_tag};
+use crate::registration::{
+    COMMA, HEADER, Kind, MAGIC, VERSION, canonical_tag, choice_of, preselection_of,
+};
 
 /// A rule of the format a registration breaks (the crate README's "Format"). An `entry` is a
 /// directory entry's position, from 0.
@@ -38,6 +41,20 @@ pub enum Malformed {
     Version {
         /// The header's version.
         version: u32,
+    },
+    /// An offer shape's code the version does not define.
+    #[error("the registration's offer shape {code} is unknown")]
+    #[explain(id = "malformed.choice")]
+    Choice {
+        /// The header's code.
+        code: u8,
+    },
+    /// A preselection's code the version does not define.
+    #[error("the registration's preselection {code} is unknown")]
+    #[explain(id = "malformed.preselection")]
+    Preselection {
+        /// The header's code.
+        code: u8,
     },
     /// The directory ends past the blob.
     #[error("the directory's {length} bytes end past the registration's {size}")]
@@ -381,6 +398,8 @@ fn window(reader: &dyn ReadAt, bounds: Bounds) -> Result<Window<'_>, ReadError> 
 /// catalog opened.
 pub struct Registration<'r> {
     priority: AllOf<LocaleTag>,
+    choice: Choice,
+    preselection: Preselection,
     context: Context<'r>,
 }
 
@@ -388,6 +407,8 @@ impl std::fmt::Debug for Registration<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Registration")
             .field("priority", &self.priority)
+            .field("choice", &self.choice)
+            .field("preselection", &self.preselection)
             .field("context", &self.context)
             .finish()
     }
@@ -411,7 +432,19 @@ impl<'r> Registration<'r> {
         }
         let mut header = [0; HEADER as usize];
         reader.read_at(0, &mut header)?;
-        let [magic @ .., v0, v1, v2, v3, d0, d1, d2, d3] = header;
+        let [
+            magic @ ..,
+            v0,
+            v1,
+            v2,
+            v3,
+            d0,
+            d1,
+            d2,
+            d3,
+            shape,
+            preselected,
+        ] = header;
         if magic != MAGIC {
             return Err(Malformed::Magic.into());
         }
@@ -419,6 +452,9 @@ impl<'r> Registration<'r> {
         if version != VERSION {
             return Err(Malformed::Version { version }.into());
         }
+        let choice = choice_of(shape).ok_or(Malformed::Choice { code: shape })?;
+        let preselection =
+            preselection_of(preselected).ok_or(Malformed::Preselection { code: preselected })?;
         let length = u32::from_le_bytes([d0, d1, d2, d3]);
         let start = HEADER
             .checked_add(length)
@@ -432,7 +468,12 @@ impl<'r> Registration<'r> {
             entry: directory.wording.entry,
             cause,
         })?;
-        Ok(Self { priority, context })
+        Ok(Self {
+            priority,
+            choice,
+            preselection,
+            context,
+        })
     }
 
     /// The End-User's ranked language tags: the matcher's `Env::priority`, over which the claims
@@ -440,6 +481,19 @@ impl<'r> Registration<'r> {
     #[must_use]
     pub const fn priority(&self) -> &AllOf<LocaleTag> {
         &self.priority
+    }
+
+    /// The wallet's offer shape: the matcher's `Env::choice`.
+    #[must_use]
+    pub const fn choice(&self) -> Choice {
+        self.choice
+    }
+
+    /// What a `multiple` slot preselects in the wallet: the matcher's `Env::preselection`. With
+    /// it, Credential Manager opens on the default of the wallet's own display.
+    #[must_use]
+    pub const fn preselection(&self) -> Preselection {
+        self.preselection
     }
 
     /// The matcher's context: the wording's catalog, which every request's texts resolve

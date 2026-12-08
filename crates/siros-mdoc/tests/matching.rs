@@ -16,7 +16,7 @@ use siros_openid4vp::refusal::{ErrorCode, Refusal};
 use siros_openid4vp::request::{Item, Request};
 use siros_openid4vp::rows::{BooleanText, Colour};
 use siros_openid4vp::wallet::Wallet;
-use siros_testkit::fixtures::{Held, env, icon, parameters};
+use siros_testkit::fixtures::{Held, env, icon, parameters, spec_vector};
 use siros_testkit::probe::read_parsed;
 use siros_testkit::render::Language;
 
@@ -99,11 +99,7 @@ fn matched(request: &Request<'_>, held: &[Held]) -> (Vec<(String, Vec<usize>)>, 
 
 #[test]
 fn the_doctype_value_decides_and_claims_are_name_space_and_element() {
-    let path = format!(
-        "{}/../siros-openid4vp/tests/data/spec_vectors/simple_mdoc.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let text = parameters(&std::fs::read_to_string(path).expect("vector"), "");
+    let text = parameters(&spec_vector("simple_mdoc").expect("vector"), "");
     siros_testkit::unsigned_request!(let request = &text);
     let values =
         r#"{"org.iso.7367.1": {"vehicle_holder": "J"}, "org.iso.18013.5.1": {"given_name": "J"}}"#;

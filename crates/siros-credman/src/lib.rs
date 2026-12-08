@@ -36,7 +36,7 @@ pub use delegation::{
 };
 pub use display::{
     Choice, ChoiceId, Display, DisplaySet, Selection, SelectionError, SetIndex, StaticEntry,
-    display,
+    TooManySets, display,
 };
 pub use emit::{
     Emission, Emitted, EntryId, NotEmitted, PaymentShown, Shown, StandardShown, Unshown, emit,

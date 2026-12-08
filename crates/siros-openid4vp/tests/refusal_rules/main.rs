@@ -34,7 +34,7 @@ use siros_testkit::rules::{TestExclusion, TestRule};
 use siros_testkit::verifier::ORIGINS;
 use siros_testkit::{Binds, Published, TestFormat, TestHost, TestProfile};
 
-use common::{entry, env, registry, test_queries};
+use common::{entry, env, test_queries, test_registry};
 
 /// base64url of a text as written, duplicate member names kept.
 fn raw(text: &str) -> String {
@@ -375,7 +375,7 @@ fn each_core_rule_refuses_with_its_error_code() {
 
 #[test]
 fn malformed_entries_are_refused_by_c0() {
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let cases = [
         (
             raw(r#"{"type": "t1", "credential_ids": ["q"], "a": 1, "a": 2}"#),
@@ -430,7 +430,7 @@ fn malformed_entries_are_refused_by_c0() {
 
 #[test]
 fn response_mode_and_client_metadata_follow_annex_a_and_section_8_3() {
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let key = r#"{"kty": "EC", "crv": "P-256", "kid": "k", "x": "DxiH5Q4Yx3UrukE2lWCErq8N8bqC9CHLLrAwLz5BmE0", "y": "XtLM4-3h5o3HUH0MHVJV0kyq0iBlrBwlh8qEDMZ4-Pc", "alg": "ECDH-ES"}"#;
     let c7 = "err.openid4vp.modes.c7_key";
     let c7_enc = "err.openid4vp.modes.c7_enc";
@@ -509,7 +509,7 @@ fn response_mode_and_client_metadata_follow_annex_a_and_section_8_3() {
 
 #[test]
 fn a_signed_request_names_the_origin_in_expected_origins() {
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let other = r#","expected_origins":["https://other.example"]"#;
     let both = format!(
         r#","expected_origins":["https://other.example","{}"]"#,
@@ -545,7 +545,7 @@ fn a_signed_request_names_the_origin_in_expected_origins() {
 
 #[test]
 fn phase_2_answers_no_request_the_rules_refuse() {
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let text = request("query", "{}", &[], "");
     let received = fixtures::unsigned(&text).expect("received");
     let request = fixtures::request_of(&received).expect("request");

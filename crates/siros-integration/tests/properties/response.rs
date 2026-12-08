@@ -288,6 +288,14 @@ pub fn check(
         Ok(response) => {
             assert!(want.is_empty(), "R-no fallback: {want:?}");
             tally.add("responses");
+            let shared = records.iter().enumerate().any(|(k, view)| {
+                records[..k]
+                    .iter()
+                    .any(|other| other.pick.query == view.pick.query)
+            });
+            if shared {
+                tally.add("responses of several credentials for one query");
+            }
             answered(case, &records, &response, host, tally);
             if tamper {
                 tampered(case, views, &records, tally);

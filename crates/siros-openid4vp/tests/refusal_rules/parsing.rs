@@ -8,13 +8,13 @@ use siros_openid4vp::resolve::{Outcome, Prepared};
 use siros_openid4vp::wallet::Wallet;
 use siros_testkit::{Binds, Published, TestFormat, TestHost};
 
-use crate::common::{entry, env, registry, test_queries};
+use crate::common::{entry, env, test_queries, test_registry};
 
 use super::{raw, refusals, request};
 
 #[test]
 fn every_parse_refuses_a_member_named_twice() {
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let queries = test_queries(&["q"]);
     // The request's parameters, a member the protocol ignores, its DCQL query, a query's format
     // members at any depth, the client metadata (C6) and an entry (C0).
@@ -78,7 +78,7 @@ fn every_parse_refuses_a_member_named_twice() {
 
 #[test]
 fn transaction_data_hashes_alg_names_a_hash_the_wallet_computes() {
-    let registry = registry(Binds::Every);
+    let registry = test_registry(Binds::Every, &["t1"]).expect("registry");
     let cases = [
         (
             r#"{"type": "t1", "credential_ids": ["q"], "transaction_data_hashes_alg": ["md5"]}"#,
@@ -102,7 +102,7 @@ fn transaction_data_hashes_alg_names_a_hash_the_wallet_computes() {
 
 #[test]
 fn a_dcql_query_breaking_section_6_is_refused() {
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let query = r#"{"id":"q","format":"test"}"#;
     let cases = [
         (r#"{"credentials":[]}"#.to_owned(), "err.openid4vp.dcql.credentials"),

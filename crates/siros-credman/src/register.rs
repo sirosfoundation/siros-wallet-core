@@ -4,7 +4,9 @@
 use siros_explain::Explain;
 use siros_i18n::{CompileError, Message};
 
-use crate::registration::{Base, COMMA, ENTRY, HEADER, Kind, MAGIC, VERSION};
+use crate::registration::{
+    Base, COMMA, ENTRY, HEADER, Kind, MAGIC, VERSION, choice_code, preselection_code,
+};
 
 /// Why a registration is not written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
@@ -109,6 +111,8 @@ pub fn write(base: &Base, held: &[&dyn Message]) -> Result<Vec<u8>, RegisterErro
     blob.extend_from_slice(&MAGIC);
     blob.extend_from_slice(&VERSION.to_le_bytes());
     blob.extend_from_slice(&directory.to_le_bytes());
+    blob.push(choice_code(base.choice()));
+    blob.push(preselection_code(base.preselection()));
     for (kind, placed) in [(Kind::Priority, priority), (Kind::Wording, wording)] {
         blob.push(kind.code());
         blob.extend_from_slice(&placed.offset.to_le_bytes());

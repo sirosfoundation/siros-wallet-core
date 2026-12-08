@@ -54,6 +54,12 @@ impl<'v> CredentialOption<'v> {
     pub const fn drawn(&self) -> &'v DrawnCard {
         self.view.entry.drawn()
     }
+
+    /// The transaction the option authorizes: its slot's, [`ConsentSlot::transaction`].
+    #[must_use]
+    pub const fn transaction(&self) -> Option<&'v TransactionBlock> {
+        self.view.entry.transaction()
+    }
 }
 
 /// One independent choice of a [`ConsentPlan`]. Only [`ConsentPlans::of`] and

@@ -11,7 +11,7 @@ use siros_i18n::{Bidi, Context, LocaleTag, Message, ReadAt};
 use siros_openid4vp::consent::ConsentEntry;
 use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views, statements};
 use siros_openid4vp::request::Request;
-use siros_openid4vp::rows::{Choice, Env};
+use siros_openid4vp::rows::Env;
 use siros_openid4vp::wallet::Wallet;
 use siros_paso::PasoProfile;
 use siros_paso::labels::LabelViolation;
@@ -38,17 +38,20 @@ pub fn shown<T>(
     let consent = Consent::of(&matched).expect("the wallet meets the request");
     let views = Views::of(&matched, env, context).expect("no fault");
     let plans = ConsentPlans::of(&matched, &views, &consent, env).expect("no fault");
-    let display = display(&plans, Choice::First, &[]);
+    let display = display(&plans, env.choice(), &[]).expect("sets within the bound");
     then(&views, &display)
 }
 
 /// The registration the test app writes for its matcher in `language`, for `env`'s priority
-/// list: its sources in load order, holding the texts of the statements of `wallet`'s cards.
+/// list, offer shape and preselection: its sources in load order, holding the texts of the
+/// statements of `wallet`'s cards.
 pub fn registration(language: Language, env: &Env, wallet: &Wallet<'_>) -> Vec<u8> {
     let sources = language.sources().map(str::to_owned).to_vec();
     let base = Base::load(
         LocaleTag::parse(language.tag()).expect("a tag"),
         AllOf::new(env.priority().to_vec()).expect("a priority list"),
+        env.choice(),
+        env.preselection(),
         Bidi::None,
         render::builder().expect("the test app's builder"),
         AllOf::new(sources).expect("the test app's sources"),

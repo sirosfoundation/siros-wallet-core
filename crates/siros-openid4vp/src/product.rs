@@ -2,7 +2,7 @@
 
 /// Each combination taking one item of every list, in odometer order. One empty combination
 /// for no list; none when a list is empty.
-pub(crate) fn product<T: Clone>(lists: &[Vec<T>]) -> Vec<Vec<T>> {
+pub fn product<T: Clone>(lists: &[Vec<T>]) -> Vec<Vec<T>> {
     lists.iter().fold(vec![Vec::new()], |combinations, list| {
         combinations
             .iter()

@@ -26,7 +26,9 @@ use siros_openid4vp::resolve::{Delivery, Outcome, Prepared, Route, RouteBreach};
 use siros_openid4vp::routing::{ChannelKind, ModeName, VpToken};
 use siros_openid4vp::uri::{Fetch, FetchAnswer, RequestObjectFetch};
 use siros_openid4vp::wallet::Wallet;
-use siros_testkit::fixtures::{B26_KEY, CLIENT_ID, REQUEST_OBJECT_HEADER, first_selection};
+use siros_testkit::fixtures::{
+    B26_KEY, CLIENT_ID, FixtureError, REQUEST_OBJECT_HEADER, first_selection,
+};
 use siros_testkit::jose::{P256Scalar, VERIFIER_SECRET, compact_jws};
 use siros_testkit::{
     Published, TestBody, TestChoice, TestFormat, TestHost, TestMode, TestPrefix, TestTrust,
@@ -693,30 +695,40 @@ fn run(seen: &mut Seen, under: &Under, registry: &Registry<TestHost>, case: &Cas
     } else {
         vec![Held::answering("c", &[], &[])]
     };
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("a wallet");
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|held| held.credential().expect("credential"))
+            .collect(),
+    )
+    .expect("a wallet");
     let env = env("en");
-    let Ok(ids) = first_selection(&request, &wallet, registry, &env, context) else {
-        match route.unmet(
-            siros_openid4vp::matching::UnmetCode::AccessDenied,
-            DcApiErrors::Respond,
-            &host,
-        ) {
-            Ok(Reply::Deliver(delivery)) => {
-                check_routed(
-                    seen,
-                    &at,
-                    &delivery,
-                    endpoint.as_deref(),
-                    error_key,
-                    &is_error("access_denied"),
-                );
-                check_a4(seen, &at, &delivery, "access_denied");
-                seen.add("unmet requests answered on their route");
+    let ids = match first_selection(&request, &wallet, registry, &env, context) {
+        Ok(ids) => ids,
+        Err(FixtureError::Unmet(code)) => {
+            match route.unmet(code, DcApiErrors::Respond, &host) {
+                Ok(Reply::Deliver(delivery)) => {
+                    check_routed(
+                        seen,
+                        &at,
+                        &delivery,
+                        endpoint.as_deref(),
+                        error_key,
+                        &is_error("access_denied"),
+                    );
+                    check_a4(seen, &at, &delivery, "access_denied");
+                    seen.add("unmet requests answered on their route");
+                }
+                Ok(Reply::Cancel) => seen.violate(format!("{at}: Respond cancels")),
+                Err(fault) => {
+                    seen.violate(format!("{at}: an unmet request's error faults: {fault}"));
+                }
             }
-            Ok(Reply::Cancel) => seen.violate(format!("{at}: Respond cancels")),
-            Err(fault) => seen.violate(format!("{at}: an unmet request's error faults: {fault}")),
+            return;
         }
-        return;
+        Err(other) => {
+            seen.violate(format!("{at}: the selection fails: {other}"));
+            return;
+        }
     };
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let built = Prepared::prepare(
@@ -906,7 +918,12 @@ fn delivery_bytes(under: &Under, registry: &Registry<TestHost>, case: &Case) -> 
         .expect("authenticated");
     let request = Request::parse(authenticated.envelope()).expect("a request");
     let held = [Held::answering("c", &["q"], &[])];
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("a wallet");
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|held| held.credential().expect("credential"))
+            .collect(),
+    )
+    .expect("a wallet");
     let env = env("en");
     let ids = first_selection(&request, &wallet, registry, &env, context).expect("a selection");
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();

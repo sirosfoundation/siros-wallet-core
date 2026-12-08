@@ -562,8 +562,7 @@ where
     let wallet = Wallet::new(vec![held.credential()?]).map_err(FixtureError::Registration)?;
     let env = env(&["en"], Vec::new())?;
     let context = Language::English.shared()?;
-    let ids = first_selection(&request, &wallet, &registry, &env, context)
-        .map_err(FixtureError::Rejected)?;
+    let ids = first_selection(&request, &wallet, &registry, &env, context)?;
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let authenticated = authenticate(&envelope, &registry, context, host)?;
     let out = Rc::new(Cell::new(None));
@@ -629,8 +628,7 @@ where
         env,
         context,
     } = flow;
-    let ids =
-        first_selection(request, wallet, registry, env, context).map_err(FixtureError::Rejected)?;
+    let ids = first_selection(request, wallet, registry, env, context)?;
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let authenticated = authenticate(request.envelope(), registry, context, host)?;
     let out = Rc::new(Cell::new(None));

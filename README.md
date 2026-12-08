@@ -59,7 +59,7 @@ proves its sources complete for each locale it ships.
 | `siros-qes` | CSC's QES transaction data; its SHA-3 approval hashes under `sha3` |
 | `siros-ts12` | TS12's payments and logins under `urn:eudi:sca:`, the wallet's part: the registration document with each type's display definitions as PaSO metadata, TS12's settings of siros-paso's `scheme`, and phase 2's Key Binding JWT claims. The matcher renders TS12 entries with siros-paso alone |
 | `siros-webuild` | WE BUILD's CS-02 rules: the Request Object claims CS-02 §8.2 requires (`Cs02Claims`) and the Verifier's error answer of CS-02 §8.3 (`Cs02ErrorAnswer`) |
-| `siros-credman` | Android Credential Manager's Standard and Payment entries of the core's consent entries, and each set's delegation (A9, K4), for the matcher; the registration, read in place: the wallet's wording compiled, holding its cards' texts resolved, from which the matcher resolves every text, and under `register` its writer |
+| `siros-credman` | Android Credential Manager's sets over the core's consent plans, their Standard and Payment entries, and each set's delegation (A9, K4), for the matcher; the registration, read in place: the wallet's wording compiled, holding its cards' texts resolved, from which the matcher resolves every text, and under `register` its writer |
 | `siros-trust` | Issuer trust at registration: the trust store, issuer chains, the `Facts` the core matches a query's `trusted_authorities` against |
 | `siros-wallet-state` | The decrypted wallet state of the private data container, and the instance of a batch a presentation uses |
 | `siros-i18n` | The wallet's texts: a `Context` of MessageFormat 2 sources resolves an error or a statement (`Message`) to `Text` |
@@ -88,7 +88,7 @@ siros-openid4vp       the core: a request in, a response built   match | resolve
 ├── siros-sdjwt       dc+sd-jwt; the issued SD-JWT's registration and presentation   claims; resolve: resolve; register: register
 ├── siros-paso        PaSO's transaction data; modules Paso, RandomIds, IssuerTrust, CoseEncrypt; resolve: siros-x509's x5c   transaction-data, sri; resolve: resolve; sealed-signals: cbor; scheme; styled: siros-i18n's styled
 ├── siros-qes         CSC's QES transaction data                  sri; resolve: resolve; sha3: its SHA-3 approval hashes
-├── siros-credman     Credential Manager's entries for the matcher; the entry emission; the registration; register: its writer   match
+├── siros-credman     Credential Manager's sets and entries for the matcher; the entry emission; the registration; register: its writer   match
 ├── siros-ts12        TS12's PaSO metadata, settings and phase 2            transaction-data; siros-paso's scheme; resolve: resolve
 ├── siros-webuild     WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer   signed, uri
 ├── siros-trust       issuer trust at registration                match, resolve

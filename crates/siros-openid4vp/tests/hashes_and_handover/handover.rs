@@ -30,7 +30,7 @@ use siros_testkit::{
     Binds, JweHaip, TestChoice, TestFormat, TestHost, TestPlatform, TestRequestDecryption,
 };
 
-use crate::common::{Held, env, parameters, registry, request_of, test_queries, unsigned};
+use crate::common::{Held, env, parameters, request_of, test_queries, test_registry, unsigned};
 
 use super::answer;
 
@@ -191,7 +191,7 @@ fn a_dc_api_session_binds_the_origin_the_nonce_and_the_key_the_core_sealed_to() 
     builder.format(Recorder(TestFormat::new().expect("format")));
     let registry = builder.build().expect("registry");
     let holder = Held::answering("c", &["q"], &[]);
-    let wallet = Wallet::new(vec![holder.credential()]).expect("wallet");
+    let wallet = Wallet::new(vec![holder.credential().expect("credential")]).expect("wallet");
     let env = env("en");
     let text = format!(
         r#"{{"response_type":"vp_token","response_mode":"dc_api.jwt","nonce":"exc7gBkxjx1rdc9udRrveKvSsJIq80avlXeLHhGwqtA","client_metadata":{{"jwks":{{"keys":[{jwk}]}}}},"dcql_query":{}}}"#,
@@ -260,8 +260,11 @@ fn dc_api_jwt_encrypts_under_the_key_rule() {
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("request");
     let holder = Held::answering("c", &["q"], &[]);
-    let wallet = Wallet::new(vec![holder.credential()]).expect("wallet");
-    let (registry, env) = (registry(Binds::First), env("en"));
+    let wallet = Wallet::new(vec![holder.credential().expect("credential")]).expect("wallet");
+    let (registry, env) = (
+        test_registry(Binds::First, &["t1"]).expect("registry"),
+        env("en"),
+    );
     let response = answer(&request, &wallet, &registry, &env);
     let Delivery::DcApi(data) = &response.delivery else {
         panic!("a DC API delivery")
@@ -332,7 +335,7 @@ fn the_core_seals_section_8_3s_answer_to_the_key_the_rule_chose() {
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("request");
     let held = Held::answering("c", &["q"], &[]);
-    let wallet = Wallet::new(vec![held.credential()]).expect("wallet");
+    let wallet = Wallet::new(vec![held.credential().expect("credential")]).expect("wallet");
     let mut builder = Registry::<Sealing>::builder();
     siros_testkit::fixtures::openid4vp(&mut builder);
     builder.format(TestFormat::new().expect("format"));

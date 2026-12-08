@@ -1,7 +1,7 @@
 [package]
 name = "siros-credman"
 version = "0.1.0"
-description = "Android Credential Manager's entries for the SIROS wallet core's matcher: the Standard and Payment entries of a consent entry, the delegation of a set (A9, K4), and the registration the matcher reads its wording from"
+description = "Android Credential Manager's side of the SIROS wallet core's matcher: the sets that show the consent plans, their Standard and Payment entries, the delegation of a set (A9, K4), and the registration the matcher reads its wording from"
 edition = "2024"
 license.workspace = true
 repository.workspace = true

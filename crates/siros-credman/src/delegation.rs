@@ -10,7 +10,6 @@ use siros_openid4vp::refusal::ErrorCode;
 use siros_openid4vp::request::Request;
 
 use crate::display::Choice;
-use crate::entry::{CredmanEntry, PaymentEntry, StandardEntry};
 use crate::field::{Extent, Field, NoName};
 
 /// The credentials the app declares presentable without the wallet's UI: each key signs without
@@ -107,7 +106,8 @@ impl WalletDisplayNeeded {
 impl SetFacts {
     /// The facts of a set of the display of a request carrying `transactions`, its static entries
     /// left out: they disclose nothing. An entry shows whole when every field [`crate::emit`]
-    /// draws for it is whole. A Payment entry's merchant and amount are no fields.
+    /// draws for it is whole. Those fields are the transaction's items, then the card's
+    /// ([`crate::CredmanEntry::of`]). A Payment entry's merchant and amount are no fields.
     ///
     /// # Errors
     ///
@@ -119,24 +119,22 @@ impl SetFacts {
     ) -> Result<Self, NoName> {
         let entries = || {
             set.iter().flatten().filter_map(|choice| match choice {
-                Choice::Option {
-                    option,
-                    transaction,
-                } => Some((*option, *transaction)),
+                Choice::Option(option) => Some(option),
                 Choice::Static(_) | Choice::Nothing => None,
             })
         };
         let mut whole = true;
-        for (option, transaction) in entries() {
-            let (CredmanEntry::Standard(StandardEntry { items, .. })
-            | CredmanEntry::Payment(PaymentEntry { items, .. })) =
-                CredmanEntry::of_option(&option, transaction);
-            let fields = Field::flatten(&items)?;
-            whole &= fields.iter().all(|field| field.extent() == Extent::Whole);
+        for option in entries() {
+            let transaction = option
+                .transaction()
+                .map_or(&[][..], |block| block.items.as_slice());
+            for items in [transaction, option.drawn().items.as_slice()] {
+                let fields = Field::flatten(items)?;
+                whole &= fields.iter().all(|field| field.extent() == Extent::Whole);
+            }
         }
         Ok(Self {
-            presentable: entries()
-                .all(|(option, _)| presentable.0.contains(option.credential_id())),
+            presentable: entries().all(|option| presentable.0.contains(option.credential_id())),
             transactions,
             settled: set.iter().all(|slot| slot.len() == 1),
             whole,

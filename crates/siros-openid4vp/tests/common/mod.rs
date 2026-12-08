@@ -7,18 +7,12 @@ use siros_explain::Explain;
 use siros_i18n::ResolveError;
 use siros_openid4vp::claims::kit::ClaimsFormat;
 use siros_openid4vp::claims::{Claim, ClaimPath, Step};
-use siros_openid4vp::ids::{
-    AuthorityType, AuthorityValue, CredentialId, CredentialType, DocumentKey, FormatId, FormatName,
-    LocaleTag, TransactionType,
-};
+use siros_openid4vp::ids::{CredentialId, CredentialType, FormatId, FormatName, LocaleTag};
 use siros_openid4vp::json::Node;
-use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::plugins::{Clause, Fault, Member};
 use siros_openid4vp::rows::{Choice, Env};
-use siros_openid4vp::wallet::{Credential, Document, Facts, HeldAuthority, Holder};
-use siros_testkit::TestHost;
+use siros_openid4vp::wallet::{Credential, Facts, Holder};
 use siros_testkit::rules::TestRule;
-use siros_testkit::{Binds, TestFormat, TestProfile};
 
 /// The Origin the model's requests carry.
 pub const ORIGIN: &str = "https://verifier.example";
@@ -27,7 +21,7 @@ pub const ORIGIN: &str = "https://verifier.example";
     unused_imports,
     reason = "a test binary that reads no request includes the module too"
 )]
-pub use siros_testkit::fixtures::{request_of, unsigned};
+pub use siros_testkit::fixtures::{Held, request_of, test_registry, unsigned};
 
 /// Request parameters: `dc_api`, the model's nonce, the DCQL query, then `extra` members.
 pub fn parameters(dcql: &str, extra: &str) -> String {
@@ -50,16 +44,6 @@ pub fn test_queries(ids: &[&str]) -> String {
     format!(r#"{{"credentials":[{}]}}"#, queries.join(","))
 }
 
-/// The test format, and a test profile binding as told under the type `t1`.
-pub fn registry(binds: Binds) -> Registry<TestHost> {
-    let mut builder = Registry::<TestHost>::builder();
-    siros_testkit::fixtures::openid4vp(&mut builder);
-    builder.format(TestFormat::new().expect("test format"));
-    let profile = builder.profile(TestProfile::new(binds));
-    builder.exact(TransactionType::parse("t1").expect("type"), profile);
-    builder.build().expect("registry")
-}
-
 /// The wallet's configuration with one locale.
 pub fn env(locale: &'static str) -> Env {
     Env::new(
@@ -68,69 +52,6 @@ pub fn env(locale: &'static str) -> Env {
         Choice::First,
     )
     .expect("env")
-}
-
-/// A test credential: its view and `test` document as JSON texts, bound to a key.
-pub struct Held {
-    /// The id.
-    pub id: &'static str,
-    /// The view.
-    pub view: String,
-    /// The `test` document.
-    pub document: String,
-    /// The Trusted Authorities values, by type.
-    pub authorities: Vec<(&'static str, Vec<&'static str>)>,
-    /// Whether it is bound to a key.
-    pub holder: Holder,
-}
-
-impl Held {
-    /// A credential answering the queries, supporting the types, with algorithm A.
-    pub fn answering(id: &'static str, queries: &[&str], supports: &[&str]) -> Self {
-        let quoted = |items: &[&str]| {
-            items
-                .iter()
-                .map(|q| format!("\"{q}\""))
-                .collect::<Vec<_>>()
-                .join(",")
-        };
-        Self {
-            id,
-            view: format!(r#"{{"answers":[{}],"alg":"A"}}"#, quoted(queries)),
-            document: format!(
-                r#"{{"supports":[{}],"nonconforming":[]}}"#,
-                quoted(supports)
-            ),
-            authorities: Vec::new(),
-            holder: Holder::Bound,
-        }
-    }
-
-    /// The credential as the registration holds it.
-    pub fn credential(&self) -> Credential<'_> {
-        let authorities = self
-            .authorities
-            .iter()
-            .map(|(kind, values)| HeldAuthority {
-                kind: AuthorityType::parse(*kind).expect("type"),
-                values: values
-                    .iter()
-                    .map(|v| AuthorityValue::parse(*v).expect("value"))
-                    .collect(),
-            })
-            .collect();
-        Credential::new(
-            CredentialId::parse(self.id).expect("id"),
-            FormatId::parse("test").expect("format"),
-            self.view.as_bytes(),
-            vec![Document {
-                key: DocumentKey::parse("test").expect("key"),
-                content: self.document.as_bytes(),
-            }],
-            Facts::new(self.holder, authorities).expect("facts"),
-        )
-        .expect("credential")
-    }
 }
 
 /// A credential of the test format holding `view`.
@@ -160,15 +81,6 @@ pub fn unworded<'e>(error: &'e (dyn std::error::Error + 'static)) -> Option<&'e 
 /// base64url without padding over a JSON text, as a Verifier writes an entry.
 pub fn entry(json: &str) -> String {
     siros_testkit::verifier::encode(json).expect("entry")
-}
-
-/// A DCQL example of `data/spec_vectors`.
-pub fn vector(name: &str) -> String {
-    let path = format!(
-        "{}/tests/data/spec_vectors/{name}.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    std::fs::read_to_string(path).expect("vector")
 }
 
 /// PaSO Core Annex A.5's DCQL query.

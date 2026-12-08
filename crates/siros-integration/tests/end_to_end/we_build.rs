@@ -413,7 +413,7 @@ fn a_ts12_payment_emits_a_payment_entry() {
         let consent = Consent::of(matched).expect("the wallet meets the request");
         let views = Views::of(matched, &env, context).expect("the views");
         let plans = ConsentPlans::of(matched, &views, &consent, &env).expect("the plans");
-        let display = display(&plans, Choice::First, &[]);
+        let display = display(&plans, Choice::First, &[]).expect("display");
         let emission = emit(&display, context).expect("every choice emits");
         let shown: Vec<&Shown> = emission
             .sets()

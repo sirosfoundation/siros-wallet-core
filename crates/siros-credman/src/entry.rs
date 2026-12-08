@@ -1,11 +1,8 @@
-//! Credential Manager's Standard and Payment entries, laid out from the core's consent entry. A
-//! transaction with a payment header becomes a Payment entry.
+//! Credential Manager's Standard and Payment entries, laid out from a drawn card and its
+//! transaction. A transaction with a payment header becomes a Payment entry.
 
 use siros_i18n::Text;
-use siros_openid4vp::consent::{
-    CardVisual, ConsentEntry, CredentialOption, DrawnCard, PaymentHeader, TransactionBlock,
-    UiLabels,
-};
+use siros_openid4vp::consent::{CardVisual, DrawnCard, PaymentHeader, TransactionBlock, UiLabels};
 use siros_openid4vp::rows::{DisplayItem, Icon, ImageMedia};
 
 use crate::display::StaticEntry;
@@ -73,7 +70,7 @@ pub struct PaymentEntry {
     pub items: Vec<DisplayItem>,
 }
 
-/// The entry Credential Manager draws for a consent entry.
+/// The entry Credential Manager draws for a card or a static entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredmanEntry {
     /// A Standard entry.
@@ -83,26 +80,11 @@ pub enum CredmanEntry {
 }
 
 impl CredmanEntry {
-    /// Builds a Credential Manager entry from a common [`CredentialOption`] and its slot's
-    /// optional [`TransactionBlock`].
-    #[must_use]
-    pub fn of_option(
-        option: &CredentialOption<'_>,
-        transaction: Option<&TransactionBlock>,
-    ) -> Self {
-        Self::compose(option.drawn(), transaction)
-    }
-
     /// The card alone, or with the transaction's items before the card's and its `security_hint`.
     /// A transaction with a payment header becomes a Payment entry, whose merchant and amount are
     /// the texts of the header's items. The card stays the entry's identity.
     #[must_use]
-    pub fn of(entry: &ConsentEntry) -> Self {
-        Self::compose(entry.drawn(), entry.transaction())
-    }
-
-    /// Shared layout from a drawn card and an optional transaction block.
-    fn compose(drawn: &DrawnCard, transaction: Option<&TransactionBlock>) -> Self {
+    pub fn of(drawn: &DrawnCard, transaction: Option<&TransactionBlock>) -> Self {
         let CardVisual {
             icon,
             title,

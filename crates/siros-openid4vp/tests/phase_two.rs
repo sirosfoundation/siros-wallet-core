@@ -35,7 +35,7 @@ use siros_testkit::{
     TestRequestDecryption,
 };
 
-use common::{Held, entry, env, parameters, registry, request_of, test_queries, unsigned};
+use common::{Held, entry, env, parameters, request_of, test_queries, test_registry, unsigned};
 use siros_testkit::fixtures::authenticate;
 use siros_testkit::render::Language;
 
@@ -52,7 +52,10 @@ fn fixture() -> (String, Vec<Held>) {
         &format!(r#""transaction_data":["{}","{}"]"#, named("q"), named("r")),
     );
     let mut stale = Held::answering("c2", &["q"], &["t1"]);
-    stale.document = r#"{"supports": ["t1"], "nonconforming": [], "stale": [0]}"#.to_owned();
+    stale.documents = vec![(
+        "test".to_owned(),
+        br#"{"supports": ["t1"], "nonconforming": [], "stale": [0]}"#.to_vec(),
+    )];
     (
         text,
         vec![
@@ -71,7 +74,12 @@ fn english() -> &'static Context<'static> {
 
 /// The id of each entry the display offers, in display order.
 fn offered(text: &str, held: &[Held]) -> Vec<String> {
-    offered_in(text, held, &registry(Binds::First), english())
+    offered_in(
+        text,
+        held,
+        &test_registry(Binds::First, &["t1"]).expect("registry"),
+        english(),
+    )
 }
 
 /// The ids the consent offers over a registry, which reads the request, in a context.
@@ -84,7 +92,12 @@ fn offered_in<H: siros_openid4vp::plugins::Build>(
     let received = unsigned(text).expect("received");
     let envelope = Envelope::parse(&received, registry).expect("envelope");
     let request = Request::parse(&envelope).expect("request");
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|held| held.credential().expect("credential"))
+            .collect(),
+    )
+    .expect("wallet");
     let env = env("en");
     let accepted = Accepted::new(&request, registry).expect("accepted");
     let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
@@ -118,10 +131,15 @@ fn outcome_in(
 ) -> Result<String, Outcome> {
     let received = unsigned(text).expect("received");
     let request = request_of(&received).expect("request");
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let authenticated =
         authenticate(request.envelope(), &registry, context, host).expect("authentic");
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|held| held.credential().expect("credential"))
+            .collect(),
+    )
+    .expect("wallet");
     Prepared::prepare(
         &authenticated,
         ids,
@@ -214,7 +232,12 @@ fn phase_2_refuses_a_pick_shown_in_other_words() {
     let (text, held) = fixture();
     let german = Language::German.shared().expect("the test app");
     let english_ids = offered(&text, &held);
-    let german_ids = offered_in(&text, &held, &registry(Binds::First), german);
+    let german_ids = offered_in(
+        &text,
+        &held,
+        &test_registry(Binds::First, &["t1"]).expect("registry"),
+        german,
+    );
     let members = |id: &str| -> Vec<serde_json::Value> {
         serde_json::from_str(id).expect("a record is JSON")
     };
@@ -263,7 +286,8 @@ fn phase_2_falls_back_on_what_no_longer_holds() {
             );
             let received = unsigned(&text).expect("received");
             let request = request_of(&received).expect("request");
-            let informed = registry(Binds::First)
+            let informed = test_registry(Binds::First, &["t1"])
+                .expect("registry")
                 .informed(&[finding])
                 .expect("informed");
             // A finding informs only a registry holding the profile that made it.
@@ -271,7 +295,12 @@ fn phase_2_falls_back_on_what_no_longer_holds() {
             bare.format(TestFormat::new().expect("format"));
             let bare = bare.build().expect("registry");
             assert_eq!(bare.informed(&[finding]).map(drop), Err(InformError));
-            let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+            let wallet = Wallet::new(
+                held.iter()
+                    .map(|held| held.credential().expect("credential"))
+                    .collect(),
+            )
+            .expect("wallet");
             let accepted = Accepted::new(&request, &informed).expect("accepted");
             let context = english();
             let matched = Match::run(&accepted, &wallet, &env("en"), context).expect("match");
@@ -360,7 +389,12 @@ fn phase_2_refuses_an_authentication_weaker_than_a_profile_needs() {
     let registry = builder.build().expect("registry");
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("request");
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|held| held.credential().expect("credential"))
+            .collect(),
+    )
+    .expect("wallet");
     // A PIN alone is one PSD2 category; strong authentication needs two (Art. 4(30)).
     let mut host = TestHost::default();
     host.platform.authentication = Some(Authentication::new(
@@ -458,7 +492,12 @@ fn phase_2_faults_on_a_member_the_profile_does_not_declare() {
     let registry = builder.build().expect("registry");
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("request");
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|held| held.credential().expect("credential"))
+            .collect(),
+    )
+    .expect("wallet");
     let host = TestHost::default();
     let authenticated =
         authenticate(request.envelope(), &registry, english(), &host).expect("authentic");
@@ -612,8 +651,13 @@ fn phase_2_answers_nothing_it_cannot_encrypt_as_dc_api_jwt_asks() {
     let ids = offered(&text, &held);
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("request");
-    let registry = registry(Binds::First);
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|held| held.credential().expect("credential"))
+            .collect(),
+    )
+    .expect("wallet");
     // The response is a JWE, else nothing: a failing encryption faults.
     assert!(
         sealed(&request, &ids[0], &wallet, &registry, &TestHost::default())
@@ -664,7 +708,12 @@ fn the_core_checks_what_a_mode_chooses_and_writes() {
     );
     let held = [Held::answering("c", &["q"], &[])];
     let received = unsigned(&text).expect("received");
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|held| held.credential().expect("credential"))
+            .collect(),
+    )
+    .expect("wallet");
     let key = |enc| TestChoice::Key { place: 0, enc };
     // Each case: the mode's choice, whether its registration seals, the channel of the body it
     // writes, and the breach the core finds, none when it answers. A choice is checked before
@@ -817,7 +866,12 @@ fn phase_2_writes_the_registered_response_parameters_after_vp_token() {
         let host = TestHost::default();
         let authenticated =
             authenticate(request.envelope(), &registry, english(), &host).expect("authentic");
-        let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+        let wallet = Wallet::new(
+            held.iter()
+                .map(|held| held.credential().expect("credential"))
+                .collect(),
+        )
+        .expect("wallet");
         let ids: &[&str] = &[&ids[0]];
         let context = english();
         Prepared::prepare(

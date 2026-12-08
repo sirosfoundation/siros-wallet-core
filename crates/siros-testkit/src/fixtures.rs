@@ -14,11 +14,12 @@ use siros_openid4vp::host::Seconds;
 use siros_openid4vp::host::{CoreHost, Haip, Has, RequestDecryption};
 use siros_openid4vp::ids::{
     AuthorityType, AuthorityValue, CredentialId, DocumentKey, FormatId, InvalidId, InvalidTag,
-    LocaleTag, Origin,
+    LocaleTag, Origin, TransactionType,
 };
 use siros_openid4vp::jose::{Skew, SkewTooLarge};
 use siros_openid4vp::json::quote;
 use siros_openid4vp::json::{JsonError, Node};
+use siros_openid4vp::matching::UnmetCode;
 use siros_openid4vp::modes::{DcApi, DcApiJwt, DirectPost, DirectPostJwt};
 use siros_openid4vp::plugins::Fault;
 use siros_openid4vp::plugins::{
@@ -34,9 +35,9 @@ use siros_openid4vp::wallet::{
     Credential, Document, Facts, HeldAuthority, Holder, RegistrationError,
 };
 
-use crate::TestHost;
 use crate::issuer::{DOCUMENT, IssueError, issue};
 use crate::sd_jwt_issuer;
+use crate::{Binds, TestFormat, TestHost, TestProfile};
 
 /// The Origin of the model's requests.
 pub const ORIGIN: &str = "https://verifier.example";
@@ -145,10 +146,15 @@ pub enum FixtureError {
     /// The trust configuration's skew is too large.
     #[error(transparent)]
     Skew(#[from] SkewTooLarge),
-    /// The request is rejected before or at its Verifier's authentication.
+    /// The request is rejected, or a flow ends before the step a probe reads.
     #[error("the request is rejected: {0}")]
     #[explain(id = "fixture.rejected")]
     Rejected(#[explain(skip)] String),
+    /// The wallet does not meet the request, or the consent holds more plans than the wallet's
+    /// bound. The wallet answers the code through `Route::unmet`.
+    #[error("the wallet does not meet the request: {}", .0.code())]
+    #[explain(id = "fixture.unmet")]
+    Unmet(#[explain(skip)] UnmetCode),
 }
 
 /// HAIP's width: a skew of 60 s, unsigned DC API requests accepted, `exp` and `aud` checked
@@ -308,6 +314,37 @@ where
     builder.request_post(RequestPost);
     builder.request_encryption(EncryptedRequests);
     builder.scope(TestScope);
+}
+
+/// [`openid4vp`]'s registrations, the [`TestFormat`], and a [`TestProfile`] that binds as `binds`
+/// tells under each of `types`.
+///
+/// # Errors
+///
+/// A type that is no transaction type, or a registry that cannot exist.
+pub fn test_registry(binds: Binds, types: &[&str]) -> Result<Registry<TestHost>, FixtureError> {
+    let mut builder = Registry::<TestHost>::builder();
+    openid4vp(&mut builder);
+    builder.format(TestFormat::new()?);
+    let profile = builder.profile(TestProfile::new(binds));
+    for kind in types {
+        builder.exact(TransactionType::parse((*kind).to_owned())?, profile);
+    }
+    Ok(builder.build()?)
+}
+
+/// A DCQL example that the OpenID4VP 1.0 repository publishes (`1.0/examples/query_lang`), by its
+/// file name without `.json`. siros-openid4vp's `tests/data/spec_vectors` holds the verbatim
+/// copies.
+///
+/// # Errors
+///
+/// No copy has that name, or it cannot be read.
+pub fn spec_vector(name: &str) -> std::io::Result<String> {
+    std::fs::read_to_string(format!(
+        "{}/../siros-openid4vp/tests/data/spec_vectors/{name}.json",
+        env!("CARGO_MANIFEST_DIR")
+    ))
 }
 
 /// The scope query double (§5.5): `org.example.test` stands for one Credential Query of the test
@@ -498,6 +535,29 @@ impl Held {
         }
     }
 
+    /// A credential of the [`TestFormat`] that answers `queries`, with algorithm A. It supports the
+    /// transaction types `supports`.
+    #[must_use]
+    pub fn answering(id: &str, queries: &[&str], supports: &[&str]) -> Self {
+        let list = |items: &[&str]| -> String {
+            items
+                .iter()
+                .map(|item| quote(item))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let mut held = Self::new(
+            id,
+            "test",
+            format!(r#"{{"answers":[{}],"alg":"A"}}"#, list(queries)),
+        );
+        held.documents.push((
+            "test".to_owned(),
+            format!(r#"{{"supports":[{}],"nonconforming":[]}}"#, list(supports)).into_bytes(),
+        ));
+        held
+    }
+
     /// The credential with its issued form as its document: a `dc+sd-jwt` credential's compact
     /// SD-JWT, another's IssuerSigned under `mso_mdoc`.
     ///
@@ -557,26 +617,32 @@ impl Held {
     }
 }
 
-/// The ids of the first selection the consent offers, its texts resolved by `context`, each
-/// slot's first entry chosen (the slot's default); the refusals, the unmet request or the fault
-/// otherwise.
+/// The ids the default plan preselects, its texts resolved by `context`. `env`'s `Preselection`
+/// gives what a `multiple` slot preselects.
 ///
 /// # Errors
 ///
-/// The text of the refusals, the unmet request or the fault.
+/// - [`FixtureError::Refused`]: the request breaks a rule.
+/// - [`FixtureError::Fault`]: a step faults.
+/// - [`FixtureError::Unmet`]: the wallet does not meet the request (`Match::unmet`), or the
+///   consent holds more plans than the bound (`TooManyPlans::unmet`).
 pub fn first_selection<H: siros_openid4vp::plugins::Build>(
     request: &Request<'_>,
     wallet: &siros_openid4vp::wallet::Wallet<'_>,
     registry: &siros_openid4vp::plugins::Registry<H>,
     env: &Env,
     context: &Context,
-) -> Result<Vec<String>, String> {
-    use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Views};
-    let accepted = Accepted::new(request, registry).map_err(|e| e.to_string())?;
-    let matched = Match::run(&accepted, wallet, env, context).map_err(|e| e.to_string())?;
-    let consent = Consent::of(&matched).ok_or("the wallet cannot meet the request")?;
-    let views = Views::of(&matched, env, context).map_err(|e| e.to_string())?;
-    let plans = ConsentPlans::of(&matched, &views, &consent, env).map_err(|e| e.to_string())?;
+) -> Result<Vec<String>, FixtureError> {
+    use siros_openid4vp::matching::{Accepted, Consent, ConsentPlans, Match, Unplanned, Views};
+    let accepted = Accepted::new(request, registry)?;
+    let matched = Match::run(&accepted, wallet, env, context)?;
+    let consent = Consent::of(&matched).ok_or_else(|| FixtureError::Unmet(matched.unmet()))?;
+    let views = Views::of(&matched, env, context)?;
+    let plans =
+        ConsentPlans::of(&matched, &views, &consent, env).map_err(|unplanned| match unplanned {
+            Unplanned::TooMany(too_many) => FixtureError::Unmet(too_many.unmet()),
+            Unplanned::Fault(fault) => FixtureError::Fault(fault),
+        })?;
     Ok(plans
         .default_plan()
         .selected_ids()
@@ -601,7 +667,8 @@ pub fn answer_first<H: siros_openid4vp::host::CoreHost>(
     context: &Context,
     host: &H,
 ) -> Result<String, String> {
-    let ids = first_selection(request, wallet, registry, env, context)?;
+    let ids =
+        first_selection(request, wallet, registry, env, context).map_err(|e| e.to_string())?;
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let authenticated =
         authenticate(request.envelope(), registry, context, host).map_err(|e| e.to_string())?;

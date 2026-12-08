@@ -22,7 +22,7 @@ use siros_openid4vp::wallet::Wallet;
 use siros_syntax::AllOf;
 use siros_testkit::{Binds, Stale, TestFormat, TestHost, TestProfile};
 
-use common::{Held, env, parameters, registry, request_of, unsigned};
+use common::{Held, env, parameters, request_of, test_registry, unsigned};
 
 #[test]
 fn holder_binding_and_carriage_decide_candidates() {
@@ -32,8 +32,13 @@ fn holder_binding_and_carriage_decide_candidates() {
         let text = parameters(&format!(r#"{{"credentials": [{query}]}}"#), entries);
         let received = unsigned(&text).expect("received");
         let request = request_of(&received).expect("request");
-        let registry = registry(Binds::First);
-        let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+        let registry = test_registry(Binds::First, &["t1"]).expect("registry");
+        let wallet = Wallet::new(
+            held.iter()
+                .map(|held| held.credential().expect("credential"))
+                .collect(),
+        )
+        .expect("wallet");
         let accepted = Accepted::new(&request, &registry).expect("accepted");
         let context = siros_testkit::render::Language::English
             .shared()
@@ -84,9 +89,9 @@ fn holder_binding_and_carriage_decide_candidates() {
     let text = parameters(&common::test_queries(&["q"]), "");
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("request");
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let other = Held::answering("other", &["r"], &[]);
-    let wallet = Wallet::new(vec![other.credential()]).expect("wallet");
+    let wallet = Wallet::new(vec![other.credential().expect("credential")]).expect("wallet");
     let accepted = Accepted::new(&request, &registry).expect("accepted");
     let context = siros_testkit::render::Language::English
         .shared()
@@ -252,7 +257,12 @@ fn a_format_answers_with_the_members_the_transaction_provides() {
         Held::answering("c", &["q"], &["t1"]),
         Held::answering("d", &["r"], &[]),
     ];
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|held| held.credential().expect("credential"))
+            .collect(),
+    )
+    .expect("wallet");
     let env = env("en");
     let registry = scripted(Script::WhenProvided);
     let accepted = Accepted::new(&request, &registry).expect("accepted");
@@ -416,7 +426,12 @@ fn a_reserved_credential_answers_only_a_query_its_profile_names() {
     let profile = builder.profile(Reserving(TestProfile::new(Binds::First)));
     builder.exact(TransactionType::parse("t1").expect("type"), profile);
     let registry = builder.build().expect("registry");
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|held| held.credential().expect("credential"))
+            .collect(),
+    )
+    .expect("wallet");
     let accepted = Accepted::new(&request, &registry).expect("accepted");
     let context = siros_testkit::render::Language::English
         .shared()
@@ -466,7 +481,7 @@ fn a_plug_in_failing_or_breaking_its_contract_fails_phase_1() {
     let env = env("en");
     let honest = Held::answering("c", &["q"], &["t1"]);
     let mut unreadable = Held::answering("c", &["q"], &["t1"]);
-    unreadable.document = "not JSON".to_owned();
+    unreadable.documents = vec![("test".to_owned(), b"not JSON".to_vec())];
     let mut foreign = Registry::<TestHost>::builder();
     siros_testkit::fixtures::openid4vp(&mut foreign);
     foreign.format(TestFormat::new().expect("format"));
@@ -478,14 +493,22 @@ fn a_plug_in_failing_or_breaking_its_contract_fails_phase_1() {
     // offered, a profile failing to read the wallet's data, a format failing to draw. `None`: the
     // match fails; else whether the views draw.
     let cases: [(Registry<TestHost>, &Held, Option<bool>); 5] = [
-        (registry(Binds::First), &honest, Some(true)),
+        (
+            test_registry(Binds::First, &["t1"]).expect("registry"),
+            &honest,
+            Some(true),
+        ),
         (scripted(Script::OutOfRange), &honest, None),
         (foreign, &honest, None),
-        (registry(Binds::First), &unreadable, None),
+        (
+            test_registry(Binds::First, &["t1"]).expect("registry"),
+            &unreadable,
+            None,
+        ),
         (scripted(Script::DrawFails), &honest, Some(false)),
     ];
     for (k, (registry, held, want)) in cases.iter().enumerate() {
-        let wallet = Wallet::new(vec![held.credential()]).expect("wallet");
+        let wallet = Wallet::new(vec![held.credential().expect("credential")]).expect("wallet");
         let accepted = Accepted::new(&request, registry).expect("accepted");
         let context = siros_testkit::render::Language::English
             .shared()
@@ -505,9 +528,9 @@ fn a_text_the_context_words_none_of_fails_phase_1_with_its_cause() {
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("request");
     let held = Held::answering("c", &["q"], &[]);
-    let wallet = Wallet::new(vec![held.credential()]).expect("wallet");
+    let wallet = Wallet::new(vec![held.credential().expect("credential")]).expect("wallet");
     let env = env("en");
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let accepted = Accepted::new(&request, &registry).expect("accepted");
     let wordless = Context::new();
     let fault = Match::run(&accepted, &wallet, &env, &wordless)
@@ -528,7 +551,7 @@ fn a_text_the_context_words_none_of_fails_phase_1_with_its_cause() {
 /// holds queries no format excluded a credential for.
 #[test]
 fn an_unmet_requests_code_tells_unsupported_formats_from_the_rest() {
-    let registry = registry(Binds::First);
+    let registry = test_registry(Binds::First, &["t1"]).expect("registry");
     let env = env("en");
     let algs = r#""client_metadata":{"vp_formats_supported":{"test":{"algs":["B"]}}}"#;
     let one = r#"{"credentials":[{"id":"q","format":"test"}]}"#;
@@ -551,7 +574,7 @@ fn an_unmet_requests_code_tells_unsupported_formats_from_the_rest() {
         let request = request_of(&received).expect("request");
         let accepted = Accepted::new(&request, &registry).expect("accepted");
         let held = Held::answering("c", &answers, &[]);
-        let wallet = Wallet::new(vec![held.credential()]).expect("wallet");
+        let wallet = Wallet::new(vec![held.credential().expect("credential")]).expect("wallet");
         let context = siros_testkit::render::Language::English
             .shared()
             .expect("the test app");

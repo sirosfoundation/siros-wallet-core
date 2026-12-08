@@ -292,7 +292,7 @@ plays `FromRef`.
 | siros-mdoc, siros-sdjwt | Read the session's binding facts; their `vp_formats_supported` members and their placement of a profile's members (`Format::placement`). siros-mdoc owns B.2.6's handover, the RFC 7638 thumbprint, ISO/IEC 18013-5's `SessionTranscript` and the `DeviceMac` module, with the core's `cbor`. siros-sdjwt matches `vct_values` against the credential type's `extends` chain. |
 | siros-paso, siros-qes | Revalidate from resources the caller fetched; place their response members by the format's placement. siros-paso defines the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` modules, verifies an ad-hoc metadata JWT (Proof Metadata §5.3) with siros-x509's `x5c` chain behind its `resolve` feature, classifies an inherence factor as `bio_strong` or `bio_weak` (Risk Signal Registry §2.8), seals signals with `CoseEncrypt` and the core's `cbor` behind its `sealed-signals` feature, and renders another scheme's entries under that scheme's settings (`scheme`, section 4.10.3). |
 | siros-ts12 (new) | TS12's `payment` and `login_risk_transaction` under `urn:eudi:sca:`, the wallet's part: the registration document with each type's display definitions as PaSO metadata, TS12's settings of siros-paso's `scheme`, TS12's Key Binding JWT claims (section 4.10.2). |
-| siros-credman (new) | Android Credential Manager's Standard and Payment entries (`AddEntryToSet`, `AddPaymentEntryToSetV2`), mapped from the core's consent entry, for the matcher. |
+| siros-credman (new) | Android Credential Manager's sets over the core's consent plans, and their Standard and Payment entries (`AddEntryToSet`, `AddPaymentEntryToSetV2`) mapped from each drawn card and its transaction, for the matcher. |
 | siros-webuild (new) | WE BUILD's deployment rules beside its profile: CS-02 §8.2's Request Object claims (`Cs02Claims`, an `ObjectRule`) and CS-02 §8.3's error answer from the Response URI (`Cs02ErrorAnswer`, an `AnswerReader`). |
 | siros-testkit | The core's test doubles: a test prefix, a test response type, test response parameters, a test mode, a test hash algorithm, a test scope query, a test POST contribution, a test answer reader, a test Request Object rule, a test trust service, the core's modules, and `test_host!`, which assembles a host from module doubles. |
 | siros-integration | The HAIP and WE BUILD builds end to end, each over a host of its modules' doubles (I19). |
@@ -2077,7 +2077,8 @@ pub enum DisplayValue { Image(Image), Text(Text) }
 /// literal (RFC 8259 §6).
 pub enum RawValue { Null, Bool(bool), Number(NumberLiteral), String(String) }
 pub enum Image { Embedded(ImageRef), Remote(RemoteImage) }
-/// An entry the wallet adds to every set, one per slot, first in every set (`matching`).
+/// An entry the wallet adds to every set, one per slot, first in every set (siros-credman's
+/// `display`).
 pub struct StaticEntry {
     pub id: StaticEntryId<'static>,
     pub card: CardVisual,
@@ -2130,14 +2131,14 @@ The block's items leave the header's two items out. siros-paso shows the rows of
 section (Generic §3.2, Mandate §2.2) as one group. The group's label is the section's heading, and
 its id is the `payment_payload` member.
 
-siros-credman lays a consent entry out with `CredmanEntry::of`, and a `StaticEntry` with
-`CredmanEntry::of_static`. A transaction with a payment header becomes a Payment entry: its merchant
-and amount are the texts of the header's items, and its fields are the block's items. Any other
-entry becomes a Standard entry. siros-credman draws the icons Credential Manager decodes: `EntryIcon`
-holds the card's icon when its media is PNG or JPEG (android-credman-sys ABI.md §5), and
-`Icon::DEFAULT` otherwise, as Credential Manager drops an entry without an icon;
+siros-credman lays a drawn card and its transaction out with `CredmanEntry::of`, and a
+`StaticEntry` with `CredmanEntry::of_static`. A transaction with a payment header becomes a Payment
+entry: its merchant and amount are the texts of the header's items, and its fields are the block's
+items. Any other entry becomes a Standard entry. siros-credman draws the icons Credential Manager
+decodes: `EntryIcon` holds the card's icon when its media is PNG or JPEG (android-credman-sys
+ABI.md §5), and `Icon::DEFAULT` otherwise, as Credential Manager drops an entry without an icon;
 `StandardEntry::icon` and `PaymentEntry::method_icon` are `EntryIcon`s.
-siros-credman also judges A9 over a set of the core's `Display`: a set needs no wallet display, and
+siros-credman also judges A9 over a set of its `Display`: a set needs no wallet display, and
 the matcher sends `Full` delegation (K4), when `SetFacts` all hold and Credential Manager showed
 everything. `Fulfilment::check` judges a background fulfilment by a set's `SetFacts`.
 `SetFacts::of` fails with `NoName` when an item's label holds no visible character, as `emit` does.
@@ -2191,6 +2192,53 @@ The plans follow these rules:
   - Reading `of` is the gate for the count before the product. A request of enough plans to tell
     the two orders apart stalls the request parse first, so no black-box test observes the
     order.
+
+**Credential Manager's sets.** siros-credman's
+`display(&ConsentPlans, Choice, &[StaticEntry]) -> Result<Display, TooManySets>` shows the plans as
+Credential Manager's sets of slots. Each set opens with one slot per
+`StaticEntry`. Each plan gives the product of its slots' ways. In `Choice::First`, Credential
+Manager preselects each slot's first choice:
+
+- A single-choice slot is one Credential Manager slot of its options.
+- A `multiple` slot gives one way per credential: that credential's options, then one slot per
+  later credential. A later credential that the plan preselects lists its options before "none".
+  Any other lists "none" first.
+- An optional slot offers "none". It comes first when the plan preselects nothing in the slot, and
+  last otherwise.
+
+The first set opens on the default plan's selection (PaSO Core §7.4.1). A `multiple` slot opens on
+its preselection when the preselection is empty, or when it holds the slot's first option and only
+first options of other credentials. Every `Preselection` meets this in a plan of `ConsentPlans::of`.
+
+In `Choice::LetChoose`, each set is one selection: each fill of a First way, one slot per option it
+picks. Either shape offers each selection that the plans accept exactly once.
+
+- **The set bound.** `display` counts the sets before it builds a way or a set. Above 256 sets
+  (`MAX_PLANS`), LetChoose takes First's shape, and First returns `TooManySets`. Both shapes
+  offer every selection, so the End-User keeps every choice the plans accept. A `multiple` slot of
+  24 credentials gives 2^24 − 1 sets in LetChoose and 24 in First, so the count guards the
+  matcher's memory.
+  - The count reads each slot's runs of options: one run per credential in a `multiple` slot, one
+    run of every option otherwise. In First, each run opens a way. An optional slot that
+    preselects nothing adds a "none" way when its first way holds several slots. In LetChoose, a
+    slot of runs of r₁ … rₖ options gives (r₁ + 1) ⋯ (rₖ + 1) fills, less the empty fill when the
+    slot is required.
+  - The ways of a `multiple` slot of c credentials hold c(c+1)/2 slots, so the count builds none.
+  - The count depends on what the wallet holds. The matcher meets `Unplanned::TooMany` and
+    `TooManySets` as a request the wallet cannot meet: it emits no entry, and the Verifier learns
+    nothing of the wallet's holdings.
+  - The wallet meets `Unplanned::TooMany` on its own display. It tells the End-User, then answers
+    `access_denied` through `Route::unmet` (`TooManyPlans::unmet`). `TooManySets::unmet` gives
+    the same code.
+  - A test gates the order: past the bound, the refusal asks the allocator for less than one set
+    vector per plan and credential, and LetChoose asks no more than First's display.
+- **The wallet's settings.** The registration carries the wallet's `Choice` and `Preselection`,
+  and the matcher's `Env` takes them. Credential Manager then opens on the default of the wallet's
+  own display.
+
+`DisplaySet::select` reads the ids that Credential Manager returns, and it refuses ids that do not
+fit the set (`SelectionError`). `Selection::ids` gives the record ids for `with_handoff` or
+`Prepared::prepare`. A set shows one plan, so a selection holds one transaction at most (C3).
 
 #### The core's vocabulary (`json`, `cbor`, `ids`, `plugins`, `wallet`, `claims::kit`)
 
@@ -3448,7 +3496,7 @@ siros-openid4vp     the core: a request in, a response built               match
 ├── siros-paso      PaSO's transaction data; modules Paso, RandomIds, CoseEncrypt   transaction-data, sri; sealed-signals: cbor; scheme; default styled
 │   └── siros-ts12  TS12's PaSO metadata, settings and phase 2              transaction-data; siros-paso's scheme
 ├── siros-qes       CSC's QES transaction data                              sri; default resolve, sha3: its SHA-3 approval hashes
-├── siros-credman   Credential Manager's entries; the entry emission; the registration; register: its writer   match
+├── siros-credman   Credential Manager's sets and entries; the entry emission; the registration; register: its writer   match
 ├── siros-webuild   WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer     signed, uri
 └── siros-zkp-req   zkp_req's existing format, until the zkp_req proposal   resolve, cbor
 siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats; catalogs   derive | check | load | write | schemas | styled
@@ -3471,7 +3519,7 @@ siros-matcher       siros-dc-matcher: the core and the plug-ins without resolve,
 | siros-sdjwt | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract, `checked!` and `AllOf` |
 | siros-paso | the core; siros-explain; siros-syntax; siros-i18n with `derive`; siros-x509 under `resolve` | the traits it implements; PaSO View's values, read by its schemas `SCHEMAS` over siros-syntax's `ISO`; its statements, which show each value through the wallet's `:date`, `:time`, `:datetime` and `:currency` (section 4.14); under `styled`, siros-i18n's `styled`; an ad-hoc metadata JWT's `x5c` chain, its leaf's key and subject (Proof Metadata §5.3) |
 | siros-ts12 | the core; siros-paso; siros-explain; siros-syntax; siros-i18n under `resolve` | siros-paso's `scheme` renders TS12's entries (section 4.10.3); the error contract (section 4.13); `Keyed` and `AllOf`; the `Context` `Profile::bind` renders through |
-| siros-credman | the core; siros-explain; siros-syntax; siros-i18n | the consent entry it maps; its errors' contract; the registration's `AllOf` and `Keyed`; the registration's catalogs and the matcher's `Context`, which `Context::open` reads from them over the build's formatters, and under `register` siros-i18n's `write`, which compiles them (section 4.14) |
+| siros-credman | the core; siros-explain; siros-syntax; siros-i18n | the consent plans it shows and the drawn cards it maps; its errors' contract; the registration's `AllOf` and `Keyed`; the registration's catalogs and the matcher's `Context`, which `Context::open` reads from them over the build's formatters, and under `register` siros-i18n's `write`, which compiles them (section 4.14) |
 | siros-i18n | siros-explain; siros-syntax; siros-i18n-derive under `derive` | its errors' contract; the source reader and the schemas its modules' `[tables]`, `[schemas.<name>]` and `[formats.<name>]` sections load into (section 4.14); `#[derive(Message)]` |
 | siros-i18n-formats | siros-i18n; siros-syntax | the `Formatter` trait `Numbers` implements; the numbers it writes and the conditions its plural rules load into (`Number`, `Conditions`) |
 | siros-syntax | siros-explain | the contract of its errors `Malformed`, `SchemaError` and `Repeated` |
@@ -4511,9 +4559,9 @@ wallet's wording alone; the renderer reads the metadata, registered or ad-hoc, a
 credential blob should not be read by reading everything … a binary format that can be lazily
 loaded as needed efficiently". The wallet's writer precomputes everything but the request. Its
 layout is the OpenType table directory's, with WebAssembly's magic and version and PNG's signature
-bytes: a 16-byte header (the magic `89 53 43 4D 0D 0A 1A 0A`, version 1, the directory's length),
-a directory of 9-byte records (kind, offset, length), then the entries' bytes, which tile the
-rest of the blob exactly.
+bytes: an 18-byte header (the magic `89 53 43 4D 0D 0A 1A 0A`, version 2, the directory's length,
+the offer shape's code, the preselection's code), a directory of 9-byte records (kind, offset,
+length), then the entries' bytes, which tile the rest of the blob exactly.
 siros-credman's README (`## Format`) states the layout and the reader's rules in order.
 
 | Code | Kind | Entries | Bytes |
@@ -4535,10 +4583,11 @@ siros-credman's README (`## Format`) states the layout and the reader's rules in
   then the held text, or the compiled message and the formats it calls. `Context::resolve` serves
   a text alike whether a catalog holds it, compiles it, or a module loaded it. A context that
   opened a catalog loads messages alone (feature `load`; `LoadError::Configured`).
-- **Writing.** Only `Base::load(locale, priority, bidi, builder, sources)` makes a `Base` (feature
-  `register`): it loads the sources into one context under the bidi choice, built by the wallet's
-  `Builder`, its formatters and its schemas, and refuses a source the context refuses
-  (`ContextError::Source`) and sources of another locale (`ContextError::Locale`).
+- **Writing.** Only `Base::load(locale, priority, choice, preselection, bidi, builder, sources)`
+  makes a `Base` (feature `register`): it loads the sources into one context under the bidi
+  choice, built by the wallet's `Builder`, its formatters and its schemas, and refuses a source the
+  context refuses (`ContextError::Source`) and sources of another locale (`ContextError::Locale`).
+  The header carries the wallet's offer shape and preselection.
   `register::write(&Base, &[&dyn Message])` compiles the base's context into the wording, holding
   the texts of the statements it is given:
   `siros_openid4vp::matching::statements(wallet, formats, env, schemas)`, each card's title,
@@ -4551,7 +4600,8 @@ siros-credman's README (`## Format`) states the layout and the reader's rules in
 - **Reading.** `Registration::open(&dyn ReadAt, Functions)` reads the header, the directory and
   the priority list, checks the format's rules, and opens the wording over the matcher's
   formatters, the wallet builder's in its order. `Registration::context()` gives that context for
-  every request. The matcher reads the wording's header and head and its tables' records and keys,
+  every request. `Registration::choice()` and `Registration::preselection()` give the wallet's
+  settings. The matcher reads the wording's header and head and its tables' records and keys,
   then the bytes each resolution looks up (I37): a message, the formats it calls with the schemas
   they read, the index and texts of each table their rules and schemas read, and each schema a
   reader of values asks for. It reads each part into one buffer and walks the buffer where its
@@ -4564,7 +4614,8 @@ siros-credman's README (`## Format`) states the layout and the reader's rules in
   `styled`, and WE BUILD's siros-ts12, so the MF2 parser and compiler, the resource reader, `Context::module`,
   the schema-source parser and a formatter's loading half (`Load`) stay out of every matcher.
 - **Emitting.** The matcher passes that context to `Match::run` and `Views::of`, with an `Env` of
-  the registration's priority tags. `emit(&Display, &Context) -> Result<Emission, NotEmitted>` lays
+  the registration's priority tags, offer shape and preselection. It builds the display in that
+  offer shape. `emit(&Display, &Context) -> Result<Emission, NotEmitted>` lays
   out Credential Manager's entries from the display and the same context. The matcher resolves every
   text itself, through the code path the wallet runs. The emission fails as a whole on the first
   entry that does not emit: `NotEmitted` names the entry and holds the cause, a `ResolveError`
@@ -5039,8 +5090,8 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `Audience` | `session` | The audience a presentation's key binding states | Holds: private text; only `Session::audience` makes one |
 | `KeyPlace` | `routing` | A key's place among the request's agreeable keys | Holds: private `usize`; only `VerifierKeys::iter` makes one |
 | `KeyType` | `request` | A key's `kty` | Holds: borrows the key's text; only `AgreeableKey::kty` makes one |
-| `ChoiceId` | `matching` | An entry's id in a display set: a credential's or a static entry's | Holds: private text; only `Choice::id` makes one |
-| `DisplaySet` | `matching` | A set of a display, the only way to select | Holds: `Display::set` makes one or refuses `NoSet`; `select` takes the ids the platform returned |
+| `ChoiceId` | `credman::display` | A choice's id in a display set: an option's record id, a static entry's, or "none" | Holds: private text; only `Choice::id` makes one |
+| `DisplaySet` | `credman::display` | A set of a display, the only way to select | Holds: `Display::set` makes one or refuses `NoSet`; `select` takes the ids the platform returned |
 | `ArrayIndex` | `claims` | A position in a JSON array in a claims path pointer (§7.1) | Holds: a `usize` in its role; `Step::Beyond(Number)` holds an integer no `usize` holds, as received |
 | `IconReference` | `rows` | What an icon names: a wallet asset or a card's logo URI | Holds: an enum |
 | `Route` | `response` | Where and how an answer and an error go: the registered modes, the bound endpoint, the authenticated Client Identifier or Origin, the answering mode's encryption, the `nonce` N1 accepts | Fixed (values of two registries): private fields; only `RouteApi::new` makes one, from an `Authenticated` and the registry its envelope was read with, each mode read by `ModeHandle`; `state` and the Verifier's metadata are read from the `Authenticated` |
@@ -5148,15 +5199,17 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ConsentPlans` | `consent` | A matched request's consent plans, the default first | Holds: the private default plan and the others, at most `MAX_PLANS` in all; only `of` makes them; borrows from `Views` |
 | `ConsentPlan` | `consent` | One way to answer the request: its independent slots, at most one with a transaction (C3) | Holds: private slots; only `ConsentPlans::of` and `with_handoff` make one; `select` and `select_ids` validate a selection |
 | `ConsentSlot` | `consent` | One independent choice: its options, their transaction, its preselection | Holds: private fields; at least one option; a slot with a transaction is single-choice; only `ConsentPlans::of` and `with_handoff` make one |
-| `CredentialOption` | `consent` | A candidate with one option it answers: its record id, credential, format and drawn card | Holds: a private reference to its `EntryView`; only `ConsentPlans::of` makes one |
+| `CredentialOption` | `consent` | A candidate with one option it answers: its record id, credential, format, drawn card and transaction | Holds: a private reference to its `EntryView`; only `ConsentPlans::of` makes one |
 | `TooManyPlans` | `consent` | A consent of more than `MAX_PLANS` (256) plans, the wallet's bound | Holds: a unit struct; `unmet` gives `access_denied` |
 | `Unplanned` | `consent` | Why a matched request has no plans: too many plans, or a fault | Holds: an enum of `TooManyPlans` and `Fault` |
+| `ProductApi` | `product` | The cartesian product of lists, the last list advancing fastest: the plans of the slots' branches, and siros-credman's sets of the slots' ways | Holds: the free function `product`, generic over a `Clone` item |
 | `Preselection` | `rows` | What a `multiple` slot preselects: nothing, the first option, each credential's first option; a required slot that the policy leaves empty takes its first option | Holds: an enum whose every variant is a policy; `Env::new` takes `Nothing` |
 | `Icon` | `consent` | An icon of at least one byte with its image media type; the core's `rows` | Holds: public fields of checked types: `ImageMedia`, `NonZeroU32` |
 | `ImageMedia` | `consent` | The essence of a media type of top-level type `image` (RFC 6838 §4.2.3); the core's `rows` | Holds: private text; only `of` and `parse` make one, and the consts `PNG`, `JPEG`, `SVG` |
 | `ImageMediaApi` | `consent` | Reads the image media type of a media type or a text | Holds: the inherent methods of `ImageMedia` |
 | `NotImageMedia` | `consent` | A text that is no media type, or names no image | Holds: a refusal enum, one variant per rule |
-| `StaticEntry` | `consent` | An entry the wallet adds first to every set; the core's `matching` | Holds: public fields: a `StaticEntryId`, a `CardVisual` and its items |
+| `StaticEntry` | `credman::display` | An entry the wallet adds first to every set | Holds: public fields: a `StaticEntryId`, a `CardVisual` and its items |
+| `TooManySets` | `credman::display` | A display whose First shape holds more than `MAX_PLANS` (256) sets, the wallet's bound | Holds: a unit struct; `unmet` gives `TooManyPlans::unmet`, `access_denied` |
 | `ErrorCode` | `explain` | An error code: one or more of RFC 6749 Appendix A.7's `NQSCHAR` | Holds: private `&'static str`; `const fn new -> Option`; the specifications' codes as constants, a plug-in's by `checked!` |
 | `Curve` | `kept` | A JWK `crv` of the IANA registry | Holds: private `&'static str`; `const fn new -> Option`; `P_256` a constant |
 | `KeyAgreement` | `kept` | A JWE key agreement `alg` (RFC 7518 §4.6) | Holds: private `&'static str`; `const fn new -> Option`; `ECDH_ES` a constant |
@@ -5181,7 +5234,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `StandardEntry` | `credman::entry` | siros-credman's Standard entry (`AddEntryToSet`) | Holds: public fields of checked types; its icon an `EntryIcon` |
 | `PaymentEntry` | `credman::entry` | siros-credman's Payment entry (`AddPaymentEntryToSetV2`) | Holds: public fields of checked types; its method icon an `EntryIcon` |
 | `CredmanEntry` | `credman::entry` | A Standard or a Payment entry | Holds: an enum; `Payment` for an entry whose transaction holds a payment header |
-| `CredmanEntryApi` | `credman::entry` | Maps a consent entry, or a static entry, to Credential Manager's entry | Holds: a trait; `of` and `of_static` read core-made entries |
+| `CredmanEntryApi` | `credman::entry` | Maps a drawn card and its transaction, or a static entry, to Credential Manager's entry | Holds: a trait; `of` and `of_static` read core-made values |
 | `EntryIcon` | `credman::entry` | An icon Credential Manager draws: the card's PNG or JPEG, else `Icon::DEFAULT` | Holds: private field; only `EntryIconApi::of` makes one |
 | `EntryIconApi` | `credman::entry` | Reads a card's icon into an `EntryIcon` | Holds: the inherent methods of `EntryIcon` |
 | `TransactionData` | `credman::delegation` | Whether the request carries `transaction_data` (siros-credman's A9) | Holds: an enum read from the request |
@@ -5299,12 +5352,12 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `AnswerMembers` | `uri` | The members of an answer one reader declares, as received | Holds: private fields; only `ResponseUriAnswerApi::parse` makes them, and `get` answers declared names alone |
 | `EntryNaming` | `routing` | Whether a request's entries carry a name a static entry names | Holds: an enum; `QueryContext::naming` reads it |
 | `CandidateIndex` | `matching` | A candidate's position among its query's | Holds: private `usize`; only `Match::indexed_candidates` makes one |
-| `SetIndex` | `matching` | A set's position in a display | Holds: private `usize`; only `Display::set` makes one |
+| `SetIndex` | `credman::display` | A set's position in a display | Holds: private `usize`; only `Display::set` makes one |
 | `RecordIndex` | `resolve` | A record's position in phase 2's findings | Holds: private `usize`; the core makes one per record |
 | `EntryIndex` | `plugins` | A `transaction_data` entry by its position in the array | Holds: private `usize`; the core makes one per entry |
-| `SelectionError` | `matching` | A selection the core refuses: a set past the display's, or ids that do not fit the set's slots | Holds: a refusal enum, one variant per rule |
-| `DisplayApi` | `matching` | Reaches a set of a display | Holds: the inherent methods of `Display`; `set -> Result<_, SelectionError>` |
-| `DisplaySetApi` | `matching` | Reads the platform's returned ids into a selection | Holds: the inherent methods of `DisplaySet`; the ids are untrusted text it looks up |
+| `SelectionError` | `credman::display` | A selection siros-credman refuses: a set past the display's, or ids that do not fit the set's slots | Holds: a refusal enum, one variant per rule |
+| `DisplayApi` | `credman::display` | Reaches a set of a display | Holds: the inherent methods of `Display`; `set -> Result<_, SelectionError>` |
+| `DisplaySetApi` | `credman::display` | Reads the platform's returned ids into a selection | Holds: the inherent methods of `DisplaySet`; the ids are untrusted text it looks up |
 | `Carriage` | `plugins` | Whether a presentation can carry a profile's response members | Holds: an enum whose two variants are the answer |
 | `FormatQueryAdditions` | `plugins` | `options`, `carries` and `displayable` beside `answerable` and `draw` | Holds: a sketch of what `FormatQuery` holds; `displayable` refuses with `NoCandidate`, which `Match::run` turns into `ExcludedBy::Display` |
 | `ClaimsFormatAdditions` | `claims::kit` | `id`, `types`, `meta_matches` and `withheld` beside a format's readers | Holds: a sketch of what `ClaimsFormat` holds; `withheld` defaults to false; siros-sdjwt marks an array element `{"...": digest}`, which holds no value |
@@ -5392,16 +5445,16 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `Emission` | `credman::emit` | The display's sets as the matcher adds them: per set, per slot, its choices | Holds: private field; only `emit` makes one, once every choice emits |
 | `NotEmitted` | `credman::emit` | The first choice that does not emit, which fails the emission | Holds: public fields: the choice's `EntryId` and its `Unshown` cause |
 | `Unshown` | `credman::emit` | Why a choice does not emit: a `ResolveError` or a `NoName` | Holds: a refusal enum, one transparent variant per cause |
-| `Kind` | `credman::registration` | A registration entry's kind, which the directory writes as its code | Holds: an enum whose every variant is a kind of version 1; an unknown code is `Malformed::Kind` |
-| `Base` | `credman::registration` | The wallet's side of a registration (feature `register`): the priority list and the context the writer compiles | Holds: private fields; only `Base::load` makes one, so its sources load in its locale |
+| `Kind` | `credman::registration` | A registration entry's kind, which the directory writes as its code | Holds: an enum whose every variant is a kind of version 2; an unknown code is `Malformed::Kind` |
+| `Base` | `credman::registration` | The wallet's side of a registration (feature `register`): the priority list, the offer shape, the preselection and the context the writer compiles | Holds: private fields; only `Base::load` makes one, so its sources load in its locale |
 | `BaseApi` | `credman::registration` | Loads and reads a base | Holds: the inherent methods of `Base` |
 | `ContextError` | `credman::registration` | Why the wallet's sources do not load into a base (feature `register`) | Holds: a refusal enum, one variant per rule |
-| `Registration` | `credman::read` | A registration in a reader: header, directory and priority list read, the wording opened | Holds: private fields; only `Registration::open` makes one, every offset and length checked against the blob's size into a typed span |
-| `RegistrationApi` | `credman::read` | Opens a registration and gives its context | Holds: the inherent methods of `Registration`; `context` gives the wording's context for every request |
+| `Registration` | `credman::read` | A registration in a reader: header, directory and priority list read, the wording opened | Holds: private fields; only `Registration::open` makes one, every offset and length checked against the blob's size into a typed span, and each code of the offer shape and the preselection read into its enum |
+| `RegistrationApi` | `credman::read` | Opens a registration and gives its context and the wallet's settings | Holds: the inherent methods of `Registration`; `context` gives the wording's context for every request; `priority`, `choice` and `preselection` give the matcher's `Env` |
 | `Malformed` | `credman::read` | A rule of the format a blob breaks | Holds: a refusal enum, one variant per rule, checked in the README's order |
 | `ReadError` | `credman::read` | Why a registration is not read | Holds: a refusal enum: the reader's failure, memory, `Malformed`, a catalog that does not open (`Catalog`, its entry and `CatalogError`) |
 | `RegisterError` | `credman::register` | Why a registration is not written | Holds: a refusal enum, one variant per rule |
-| `CredmanApi` | `credman` | `register::write` and `emit` | Holds: the crate's free functions; `write` takes a `Base`, so its sources load |
+| `CredmanApi` | `credman` | `register::write`, `display` and `emit` | Holds: the crate's free functions; `write` takes a `Base`, so its sources load; `display` counts the sets before it builds a way or a set |
 | `RequiredClaim` | `webuild` | A claim CS-02 §8.2 requires | Holds: an enum whose every variant is a claim |
 
 #### The host modules (`host-sketch/`)
@@ -5823,7 +5876,7 @@ By module:
 | New crate | siros-x509 (x509-cert, der, spki, sha2, base64): `verifier_info` and the `dcql_query` in its evaluation's context; the leaf's key as a public JWK. siros-ts12 (siros-openid4vp, siros-paso, siros-syntax; siros-i18n under `resolve`). siros-syntax (siros-explain; ISO 4217 List One, vendored as `list-one.xml`): `checked!`, `Keyed`, `AllOf`, out of siros-explain, the schemas with `ISO`, and the ISO 4217 table. siros-i18n-derive: `#[derive(Message)]`. siros-i18n-formats (siros-i18n, siros-syntax): `Numbers`, `:number` and `:integer`. siros-credman (siros-openid4vp, siros-i18n, siros-syntax, icu_properties, rustc-hash): Credential Manager's entries and the registration. siros-webuild (siros-openid4vp): `Cs02Claims`, `Cs02ErrorAnswer`. |
 | siros-mdoc, siros-sdjwt | Their tests' sessions; `wallet_formats`; `placement`. siros-mdoc: B.2.6's handover with `HandoverUri`, `Thumbprint` and `SessionTranscript` from the session's binding facts, with the core's `cbor`; `DeviceKey`, `SignatureAlgorithm::made_on`, `DeviceAuthRefused`; the `DeviceMac` double behind `test-util`. siros-sdjwt: the registration view's `types` through `ViewAdditions`, `meta_matches` over them; `Resolved`, `PermanentClaim`, `ValidityClaim`, `JwkCoordinate`, `FixedSd`. |
 | siros-paso, siros-qes | `wanted`; `revalidate` from fetched resources; `authentication`; members by placement. siros-paso: the crate-private `render::Request` with one lifetime, `render::Typed::parse` with `LabelLimits` and `bound`; `PasoType::rendered_by`, `label_limit!`, `WalletVersion`, `adhoc::Read::parse`, `adhoc::Verified::of`, `PasoProfile::with_verified`, `PasoFinding::refused`, `BiometricClass`, the `RandomIds` module with uuid, the `IssuerTrust` module with siros-x509, the `CoseEncrypt` module and the `sealed-signals` feature, the `styled` feature, the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` doubles behind `test-util`. siros-qes: the `sha3` feature. |
-| siros-credman | `emit` over a `Display` and the matcher's `Context`: `Emission`, `Emitted`, `Shown`, `NotEmitted`, `Unshown`; the registration: `Kind`, `Base`, `ContextError`, its lazy reader `Registration` with `ReadError` and `Malformed`, and under feature `register` its writer `register::write` with `RegisterError`; `SetFacts::of` and `Field::of` over the resolved texts, and `Fulfilment::check` over a set's `SetFacts`. |
+| siros-credman | `display` over the `ConsentPlans` with `Display`, `DisplaySet`, `Choice`, `ChoiceId`, `SetIndex`, `Selection`, `SelectionError`, `StaticEntry` and `TooManySets`; `emit` over a `Display` and the matcher's `Context`: `Emission`, `Emitted`, `Shown`, `NotEmitted`, `Unshown`; the registration: `Kind`, `Base`, `ContextError`, its lazy reader `Registration` with `ReadError` and `Malformed`, and under feature `register` its writer `register::write` with `RegisterError`; `SetFacts::of` and `Field::of` over the resolved texts, and `Fulfilment::check` over a set's `SetFacts`. |
 | siros-zkp-req | What the core's API forces: its `Prover` module and `ProofRequest` (decision 13), `QueryContext`, `AllOf` refusals, an empty `wallet_formats`, `placement` `None`. |
 | siros-testkit | `TestPrefix` (both endpoint bases, configurable answers), `TestMode` (either channel, answers and errors, its body's channel `TestBody`, an unchecked key choice `TestChoice` with `Foreign`, an undeclared metadata name), the probes `read_query`, `read_parsed`, `read_phase_two`, `read_record`, `read_session` and `read_redirect_session` with `ProbeFormat`, `ProfileProbe` and `NamedPrefix`, `probe::dc_api` and `probe::sealed_to_b26` for their routes, `JweHaip` (a real ECDH-ES sealing), `fixtures::authenticate` and `fixtures::trust_config`, `TestResponseType`, `TestResponseParameters`, `TestPostContribution`, `TestAnswerReader`, `TestObjectRule`, `TestHash`, `TestScope`, a test trust service (registration-certificate answers too), the core's module doubles with their counters in `Cell`s, `test_host!`, signed fixtures as real JWS with `client_id`. |
 | siros-integration | The generator signs DC API requests over their parameters; `end_to_end.rs` gains every flow of section 5; the properties generate URI requests, by GET and by POST; the HAIP and WE BUILD builds, over hosts of the crates' `test-util` doubles. |
@@ -6714,16 +6767,16 @@ SIROS crate.
 | :-- | :-- |
 | `Matching::new` over `MatchCredential` (A1: the format table, `meta`, holder binding, usable credentials), `Failure`, `KeyHolding` | The registry's formats, the claims kit, `Facts::holder`, `Platform::usable`; `Refused` and `NoCandidate`. |
 | A1's rule that only `zkp_req` discloses a nym_auth attribute; `ZkpQuery`, `Matching::answer` (A2) | Deferred with zkp_req (Appendix A). |
-| `Offers`, `Offer`, `Member`, `Addition`, `Selection`, `Subset`, `MAX_OFFERS`, `MAX_ADDITIONS`, `MAX_EXAMINED` (A3) | The core's consent, its slots and options, and `matching::offer`. |
+| `Offers`, `Offer`, `Member`, `Addition`, `Selection`, `Subset`, `MAX_OFFERS`, `MAX_ADDITIONS`, `MAX_EXAMINED` (A3) | The core's consent plans, their slots and options, and siros-credman's `display`. |
 | `Transactions`, `BoundEntry`, `RequestEntries`, `TransactionSource`, `NoOffer` (T4) | Each profile's binding; the core's C3 and C4. |
 | `ConsentView::digest`, `PlanDigest`, `Planned::choose`, `Chosen` (A4) | The records (`matching::record`), which commit to the request's digest. Phase 2 derives them again with the matcher's code. |
 | `Chosen::prepare`, `Sign`, `Prepared::finish` (A5) | `Haip::sign`. |
 | The SD-JWT `aud` (A6); the SessionTranscript (A7) | The session's audience (KA18); siros-mdoc. |
 | One `vp_token`, `access_denied` on a decline, the record of the instances used (A8) | `AuthorizationResponse`; the recourse's `access_denied`; siros-wallet-state's `PresentationRecord`. |
 | `WalletDisplay::of`, `Fulfilment` (A9), `WalletDisplayNeeded`, and the picker's delegation (K4) | Carried over into siros-credman. `SetFacts::of` reads a field's length through a text function, and `Fulfilment::check` refuses a background fulfilment of a set that needs the wallet's display with `WalletDisplayNeeded`, whose `code` is `access_denied`. A Credential Manager set takes `Full` delegation when its entries need no wallet display, read from the consent entries and the credentials the app declares presentable in the background. |
-| `Pick`, `PickFault`, `Planned::picked` (K3) | `matching::display`, which reads the ids Credential Manager returns, and `Prepared::prepare`. |
+| `Pick`, `PickFault`, `Planned::picked` (K3) | siros-credman's `DisplaySet::select`, which reads the ids Credential Manager returns, and `Prepared::prepare`. |
 | `NymAuthRequest` from `PlanInput::verifier_id` (N2) | Deferred with zkp_req. |
-| `MatchRequest`, `Inconsistency`, the index types | The core's `Request`, `RecordError` and `SelectionError`. |
+| `MatchRequest`, `Inconsistency`, the index types | The core's `Request`, `RecordError` and `PlanSelectionError`, and siros-credman's `SelectionError`. |
 | `testing`: the verifier, the wallet, the host, PaSO | siros-testkit. |
 
 **What the plan's crates gain**, each in its milestone (section 10.9):
