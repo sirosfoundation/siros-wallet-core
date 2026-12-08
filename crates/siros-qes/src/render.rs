@@ -7,7 +7,6 @@
 
 use std::borrow::Cow;
 
-use rustc_hash::FxHashMap;
 use siros_i18n::{Context, Message, Text};
 use siros_openid4vp::claims::{ArrayIndex, Concrete};
 use siros_openid4vp::consent::{TransactionBlock, UiLabels};
@@ -20,7 +19,7 @@ use siros_openid4vp::rows::{
 use crate::approval::{
     ApprovalRequest, Creation, DocumentInfo, DocumentNumber, Framework, Link, SignatureQualifier,
 };
-use crate::documents::{DocumentHref, Fetched};
+use crate::documents::Held;
 use crate::rules::Excluded;
 
 /// The consent header's texts of the profile's own.
@@ -162,7 +161,7 @@ fn written(context: &Context, text: &str) -> Result<DisplayValue, Fault> {
 /// resolves.
 pub(crate) fn render(
     approval: &ApprovalRequest<'_>,
-    held: &FxHashMap<DocumentHref, Fetched>,
+    held: &Held,
     context: &Context,
 ) -> Result<TransactionBlock, NoCandidate> {
     let documents = approval
@@ -220,11 +219,7 @@ const fn key(name: &'static str) -> Concrete<'static> {
 
 /// Document `n`'s link as the approval shows it. Excluded when the wallet holds the document and
 /// it fails its checksum (§6.3, abort).
-fn linked(
-    link: Link<'_>,
-    n: DocumentNumber,
-    held: &FxHashMap<DocumentHref, Fetched>,
-) -> Result<Linked, NoCandidate> {
+fn linked(link: Link<'_>, n: DocumentNumber, held: &Held) -> Result<Linked, NoCandidate> {
     let target = match HttpsUrl::parse(link.href) {
         Ok(url) => Target::Url(url),
         Err(e @ (NotHttpsUrl::LabelOverflow | NotHttpsUrl::NotRegName)) => {

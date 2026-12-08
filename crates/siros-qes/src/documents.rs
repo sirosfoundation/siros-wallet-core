@@ -32,6 +32,36 @@ impl Borrow<str> for DocumentHref {
     }
 }
 
+/// The linked documents the wallet holds, sorted by `href`. A lookup compares about log2 n
+/// `href`s, and a Verifier's choice of `href`s cannot make it slower.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Held(Vec<(DocumentHref, Fetched)>);
+
+impl Held {
+    /// The documents; an `href` given twice holds the later one.
+    pub(crate) fn new(documents: impl IntoIterator<Item = (DocumentHref, Fetched)>) -> Self {
+        let mut documents: Vec<(DocumentHref, Fetched)> = documents.into_iter().collect();
+        documents.reverse();
+        documents.sort_by(|(a, _), (b, _)| a.0.cmp(&b.0));
+        documents.dedup_by(|(later, _), (kept, _)| later == kept);
+        Self(documents)
+    }
+
+    /// What fetching the document at `href` returned.
+    pub(crate) fn get(&self, href: &str) -> Option<&Fetched> {
+        let at = self
+            .0
+            .binary_search_by(|(held, _)| held.as_str().cmp(href))
+            .ok()?;
+        self.0.get(at).map(|(_, fetched)| fetched)
+    }
+
+    /// The documents, by `href`.
+    pub(crate) fn documents(&self) -> &[(DocumentHref, Fetched)] {
+        &self.0
+    }
+}
+
 /// What fetching a linked document returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fetched {

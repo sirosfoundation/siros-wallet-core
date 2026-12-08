@@ -42,7 +42,6 @@ mod rules;
 
 use std::error::Error;
 
-use rustc_hash::FxHashMap;
 use siros_explain::Explain;
 use siros_i18n::Context;
 use siros_openid4vp::detail;
@@ -68,6 +67,7 @@ pub use approval::{DocumentAt, DocumentNumber, Problem, SignatureQualifier};
 
 use approval::ApprovalRequest;
 use binding::Encoding;
+use documents::Held;
 pub use documents::{DocumentHref, FailedDocument, FailedDocuments, Fetched};
 pub use render::{QesText, QesTitle};
 pub use rules::{EntryPosition, Positions, QesRule};
@@ -132,14 +132,14 @@ pub const DOCUMENT: &str = "qes";
 /// of the documents that failed holds them too.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QesProfile {
-    held: FxHashMap<DocumentHref, Fetched>,
+    held: Held,
 }
 
 impl QesProfile {
     /// The profile holding the documents; a URL given twice holds the later one.
     pub fn new(held: impl IntoIterator<Item = (DocumentHref, Fetched)>) -> Self {
         Self {
-            held: held.into_iter().collect(),
+            held: Held::new(held),
         }
     }
 }
@@ -160,7 +160,7 @@ impl QesProfile {
             .documents
             .iter()
             .filter_map(|document| document.link)
-            .filter(|link| !self.held.contains_key(link.href))
+            .filter(|link| self.held.get(link.href).is_none())
             .filter_map(|link| {
                 link.checksum.map(|checksum| Unheld {
                     href: link.href,
@@ -330,7 +330,7 @@ impl<H> ProfileHost<H> for QesProfile {
             .iter()
             .flat_map(|finding| finding.documents())
             .map(|document| (document.href().clone(), document.fetched().clone()));
-        Self::new(self.held.clone().into_iter().chain(failed))
+        Self::new(self.held.documents().iter().cloned().chain(failed))
     }
 
     /// Presence.

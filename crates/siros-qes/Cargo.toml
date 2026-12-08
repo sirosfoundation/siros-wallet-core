@@ -25,7 +25,6 @@ thiserror = { workspace = true }
 siros-explain = { workspace = true }
 siros-syntax = { workspace = true }
 siros-i18n = { workspace = true, features = ["derive"] }
-rustc-hash = { workspace = true }
 
 [dev-dependencies]
 siros-qes = { path = ".", features = ["resolve", "sha3"] }

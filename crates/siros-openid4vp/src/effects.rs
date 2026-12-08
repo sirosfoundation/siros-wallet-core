@@ -15,7 +15,7 @@ pub use authzen::{
 
 use std::fmt;
 
-use rustc_hash::FxHashSet;
+use crate::names::NameIndex;
 
 use crate::rows::HttpsUrl;
 
@@ -25,13 +25,19 @@ use crate::rows::HttpsUrl;
 pub struct Resource(HttpsUrl);
 
 impl Resource {
-    /// One resource per distinct URL a profile wanted, in the order each URL first appears.
+    /// One resource per distinct URL a profile wanted, in the order each URL first appears. The
+    /// URLs are sorted once by their ASCII form, which equality reads.
     pub(crate) fn distinct(wanted: Vec<HttpsUrl>) -> Vec<Self> {
-        let mut seen = FxHashSet::default();
+        let index = NameIndex::new(wanted.iter().map(HttpsUrl::ascii).enumerate());
+        let firsts: Vec<bool> = wanted
+            .iter()
+            .enumerate()
+            .map(|(at, url)| index.position(url.ascii()) == Some(at))
+            .collect();
         wanted
             .into_iter()
-            .filter(|url| seen.insert(url.clone()))
-            .map(Self)
+            .zip(firsts)
+            .filter_map(|(url, first)| first.then_some(Self(url)))
             .collect()
     }
 
