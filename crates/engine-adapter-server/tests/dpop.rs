@@ -55,6 +55,15 @@ struct Holder {
 /// A leaf under `ca` with the SAN URIs `uris`. Its DER length is not a
 /// multiple of 3, so its RFC 4648 §4 encoding ends in padding.
 fn holder(ca: &Authority, uris: &[&str]) -> Holder {
+    holder_with(ca, uris, |_| {})
+}
+
+/// [`holder`], with `edit` applied to the leaf's parameters.
+fn holder_with(
+    ca: &Authority,
+    uris: &[&str],
+    edit: impl Fn(&mut rcgen::CertificateParams),
+) -> Holder {
     let issuer = rcgen::Issuer::from_params(&ca.params, &ca.key);
     loop {
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
@@ -66,6 +75,7 @@ fn holder(ca: &Authority, uris: &[&str]) -> Holder {
             .iter()
             .map(|uri| rcgen::SanType::URI((*uri).try_into().expect("an IA5 URI")))
             .collect();
+        edit(&mut params);
         let key = rcgen::KeyPair::generate().expect("the P-256 key");
         let leaf = params.signed_by(&key, &issuer).expect("the leaf");
         if leaf.der().len().is_multiple_of(3) {
@@ -212,6 +222,7 @@ async fn create(server: &Arc<EngineServer>, holder: &Holder) -> String {
         .to_owned()
 }
 
+/// The `wmp.message.poll` of `session`, named in the body.
 fn poll(session: &str) -> String {
     format!(
         r#"{{"jsonrpc":"2.0","id":"p","method":"wmp.message.poll","params":{{"wmp":{{"version":"0.1","session_id":"{session}"}}}}}}"#
@@ -288,6 +299,16 @@ async fn an_anchored_proof_authenticates_the_san_uri_of_its_leaf() {
         assert_eq!(answer.status, StatusCode::OK);
         assert!(answer.body.get("result").is_some(), "{}", answer.body);
 
+        // The body alone names the session (wmp-transport §4.5).
+        let proof = sign(
+            &holder,
+            &header(&holder),
+            &claims("POST", "/wmp", Some(&session)),
+        );
+        let answer = post(&server, "/wmp", &proof, None, &poll(&session)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.challenge);
+        assert!(answer.body.get("result").is_some(), "{}", answer.body);
+
         let proof = sign(
             &holder,
             &header(&holder),
@@ -318,6 +339,12 @@ async fn each_failed_check_refuses_the_request_with_its_cause() {
     let unanchored = holder(&stranger, &[SUBJECT]);
     let nameless = holder(&ca, &[]);
     let ambiguous = holder(&ca, &[SUBJECT, OTHER_SUBJECT]);
+    let tls_server = holder_with(&ca, &[SUBJECT], |params| {
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    });
+    let certificate_signer = holder_with(&ca, &[SUBJECT], |params| {
+        params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+    });
     let session = create(&server, &alice).await;
 
     let create_proof =
@@ -396,6 +423,31 @@ async fn each_failed_check_refuses_the_request_with_its_cause() {
             "no_subject",
         ),
         (
+            "a leaf whose extKeyUsage names serverAuth alone",
+            "/wmp".into(),
+            None,
+            create_proof(&tls_server),
+            "leaf_purpose",
+        ),
+        (
+            "a leaf whose keyUsage lacks digitalSignature",
+            "/wmp".into(),
+            None,
+            create_proof(&certificate_signer),
+            "leaf_purpose",
+        ),
+        (
+            "an x5c of five certificates",
+            "/wmp".into(),
+            None,
+            with_header(&|header| {
+                let mut chain = alice.chain.clone();
+                chain.extend(std::iter::repeat_n(ca.der.clone(), 3));
+                header.x5c = Some(chain.iter().map(|der| STANDARD.encode(der)).collect());
+            }),
+            "chain_too_long",
+        ),
+        (
             "the typ of RFC 9449",
             "/wmp".into(),
             None,
@@ -451,6 +503,17 @@ async fn each_failed_check_refuses_the_request_with_its_cause() {
             "request_mismatch",
         ),
         (
+            "a /wmp proof on the invitation route",
+            "/wmp/invitation".into(),
+            Some(session.as_str()),
+            sign(
+                &alice,
+                &header(&alice),
+                &claims("POST", "/wmp", Some(&session)),
+            ),
+            "request_mismatch",
+        ),
+        (
             "an iat beyond the skew",
             "/wmp".into(),
             None,
@@ -458,6 +521,17 @@ async fn each_failed_check_refuses_the_request_with_its_cause() {
             "timestamp_invalid",
         ),
         ("a replayed jti", "/wmp".into(), None, replayed, "replay"),
+        (
+            "a sid on a create",
+            "/wmp".into(),
+            None,
+            sign(
+                &alice,
+                &header(&alice),
+                &claims("POST", "/wmp", Some("ses-other")),
+            ),
+            "session_mismatch",
+        ),
         (
             "a sid for another session",
             "/wmp".into(),
@@ -506,6 +580,30 @@ async fn each_failed_check_refuses_the_request_with_its_cause() {
         "{}",
         answer.body
     );
+
+    // Mallory's proof binds her own session. Each body names Alice's.
+    let mallory_session = create(&server, &mallory).await;
+    let positional = format!(
+        r#"{{"jsonrpc":"2.0","id":"p","method":"wmp.message.poll","params":[{{"version":"0.1","session_id":"{session}"}}]}}"#
+    );
+    for (case, body) in [
+        ("a body that names another session", poll(&session)),
+        ("params by position", positional),
+    ] {
+        let proof = sign(
+            &mallory,
+            &header(&mallory),
+            &claims("POST", "/wmp", Some(&mallory_session)),
+        );
+        let answer = post(&server, "/wmp", &proof, Some(&mallory_session), &body).await;
+        assert_eq!(answer.status, StatusCode::OK, "{case}");
+        assert_eq!(
+            answer.body["error"]["code"],
+            serde_json::json!(-32602),
+            "{case}: {}",
+            answer.body
+        );
+    }
 
     let proof = flip_signature_bit(&sign(
         &alice,

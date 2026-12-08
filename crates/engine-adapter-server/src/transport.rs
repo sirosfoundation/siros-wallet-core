@@ -93,23 +93,60 @@ async fn post_wmp(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    // The principal: the bearer token the Go engine's WebSocket handshake
-    // validated. The adapter validates the token against the AS's JWKS
-    // (the config's `as_external_url`) and extracts the subject; a missing
-    // or invalid token is anonymous.
+    // The body as the peer decodes it, without the peer's size limit. A
+    // body that this decode refuses, the peer refuses too.
+    let options = wmp_core::jsonrpc::DecodeOptions {
+        max_size: Some(usize::MAX),
+        max_depth: None,
+    };
+    let message = match wmp_core::jsonrpc::decode_message(&body, options) {
+        Ok(message) => message,
+        Err(_) => {
+            return rpc_refused(
+                None,
+                wmp_core::error::RpcError::code(wmp_core::error::ERR_PARSE_ERROR),
+            )
+        }
+    };
+    let request = (!message.is_response()).then(|| message.as_request());
+    let in_body = match request
+        .as_ref()
+        .map(wmp_core::jsonrpc::Request::named_session)
+    {
+        Some(Ok(session)) => session,
+        Some(Err(refusal)) => return rpc_refused(request.as_ref(), refusal),
+        None => None,
+    };
+    let session = match named_session(&headers, in_body) {
+        Ok(session) => session,
+        Err(reason) => return rpc_refused(request.as_ref(), invalid_params(reason)),
+    };
+    let is_session_create = request
+        .as_ref()
+        .is_some_and(|request| request.method == wmp_core::methods::METHOD_SESSION_CREATE);
+    // A create runs without a session. wmp-transport §4.3.1 refuses a create
+    // that names one, and wmp-invitation §5.3 lets a join create name its
+    // group session. The transport ignores the name, and the proof of a
+    // create binds no session.
+    let proven = if is_session_create {
+        None
+    } else {
+        session.as_deref()
+    };
+
+    // The principal: a bearer token validated against the AS's JWKS (the
+    // config's `as_external_url`), or a DPoP proof bound to `proven`. A
+    // missing or invalid bearer token is anonymous.
     let principal = match request_principal(
         &server,
         &headers,
         ("POST", "/wmp"),
-        rpc_method(&body).as_deref() == Some("wmp.session.create"),
+        proven,
+        is_session_create,
     ) {
         Ok(principal) => principal,
         Err(refusal) => return dpop_refused(refusal),
     };
-
-    // The WMP session the request names, for context enrichment.
-    let session_id = header_session_id(&headers);
-    let _ = session_id;
 
     let ctx = wmp_core::context::RequestContext {
         principal,
@@ -161,7 +198,16 @@ async fn get_wmp_ws(
     // The principal from the upgrade request's bearer token, as §3.4
     // allows ("authentication MAY be performed at the HTTP level before
     // the upgrade"). Without one the engine's session methods refuse.
-    let principal = match request_principal(&server, &headers, ("GET", "/wmp"), false) {
+    let Ok(session) = named_session(&headers, None) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let principal = match request_principal(
+        &server,
+        &headers,
+        ("GET", "/wmp"),
+        session.as_deref(),
+        false,
+    ) {
         Ok(principal) => principal,
         Err(refusal) => return dpop_refused(refusal),
     };
@@ -489,8 +535,32 @@ async fn post_invitation(
 ) -> Response {
     use wmp_core::invitation::new_invitation;
 
+    let body_value =
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
+    // The session the request names: the header, and the join target.
+    let in_body = match body_value.get("session_id") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(id)) if id.is_empty() => None,
+        Some(serde_json::Value::String(id)) => Some(id.clone()),
+        Some(_) => {
+            return error_response(
+                wmp_core::error::ERR_INVALID_PARAMS as i64,
+                "session_id is not a string",
+            )
+        }
+    };
+    let session = match named_session(&headers, in_body) {
+        Ok(session) => session,
+        Err(reason) => return error_response(wmp_core::error::ERR_INVALID_PARAMS as i64, reason),
+    };
     // The principal: the bearer token the AS validated (the sender).
-    let principal = match request_principal(&server, &headers, ("POST", "/wmp/invitation"), false) {
+    let principal = match request_principal(
+        &server,
+        &headers,
+        ("POST", "/wmp/invitation"),
+        session.as_deref(),
+        false,
+    ) {
         Ok(principal) => principal,
         Err(refusal) => return dpop_refused(refusal),
     };
@@ -564,8 +634,6 @@ async fn post_invitation(
     // purpose defaults to `session` (the 1:1 shape); anything else the
     // core names is refused (`-32602`) — an unknown purpose is a client
     // error, never a silent session invitation.
-    let body_value =
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
     let purpose = body_value
         .get("purpose")
         .and_then(serde_json::Value::as_str)
@@ -586,17 +654,12 @@ async fn post_invitation(
         // caller owns. wmp-invitation §5.3 step 2 requires the responder to
         // be authorized to add participants. An unknown session and a
         // foreign one answer the same `-32602` (wmp-transport §4.3.1).
-        let session_id = body_value
-            .get("session_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        if session_id.is_empty() {
+        let Some(session_id) = session else {
             return error_response(
                 wmp_core::error::ERR_INVALID_PARAMS as i64,
                 "the join invitation names no session",
             );
-        }
+        };
         let owner = principal.key();
         if !server
             .store
@@ -671,11 +734,13 @@ fn error_response(code: i64, message: &str) -> Response {
 /// or `tenant` — W10's tenant-bound tokens, whose rotating pseudonym
 /// subject cannot key a session, so the tenant owns it.
 ///
-/// `route` is the HTTP method and the path below the public URL.
+/// `route` is the HTTP method and the path below the public URL. `session`
+/// is the session the request names, which a DPoP proof binds.
 fn request_principal(
     server: &EngineServer,
     headers: &HeaderMap,
     route: (&'static str, &'static str),
+    session: Option<&str>,
     is_session_create: bool,
 ) -> Result<Option<wmp_core::principal::Principal>, wmp_core::proof::ProofError> {
     let Some(auth_value) = headers
@@ -687,11 +752,10 @@ fn request_principal(
     if let Some(parsed) = wmp_core::proof::ParsedAuth::parse(auth_value) {
         if matches!(parsed.scheme, wmp_core::proof::AuthScheme::Dpop) {
             let (method, path) = route;
-            let session_id = header_session_id(headers);
             let request = crate::dpop::ProvenRequest {
                 method,
                 path,
-                session_id: session_id.as_deref(),
+                session_id: session,
                 is_session_create,
             };
             return dpop_principal(server, parsed.credential, &request).map(Some);
@@ -755,18 +819,56 @@ fn dpop_refused(refusal: wmp_core::proof::ProofError) -> Response {
         .into_response()
 }
 
-/// The JSON-RPC method of a request body (used to distinguish
-/// `wmp.session.create` — the one request whose DPoP proof may omit `sid`,
-/// PR #46).
-fn rpc_method(body: &[u8]) -> Option<String> {
-    let parsed: serde_json::Value = serde_json::from_slice(body).ok()?;
-    parsed.get("method")?.as_str().map(str::to_owned)
+/// The session a request names (wmp-transport §4.5): each
+/// `Wmp-Session-Id` header, and `in_body`, the session its body names.
+///
+/// # Errors
+///
+/// The reason for a `-32602`: a header is not visible ASCII, or two of
+/// these values differ.
+fn named_session(
+    headers: &HeaderMap,
+    in_body: Option<String>,
+) -> Result<Option<String>, &'static str> {
+    let mut named = in_body;
+    for value in headers.get_all("wmp-session-id") {
+        let value = value
+            .to_str()
+            .map_err(|_| "Wmp-Session-Id is not visible ASCII")?;
+        match &named {
+            Some(session) if session != value => return Err("the request names two sessions"),
+            Some(_) => {}
+            None => named = Some(value.to_owned()),
+        }
+    }
+    Ok(named)
 }
 
-/// The `Wmp-Session-Id` header (wmp-transport.md §4.5).
-fn header_session_id(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("wmp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned)
+/// A `-32602` refusal that states `reason`.
+fn invalid_params(reason: &str) -> wmp_core::error::RpcError {
+    wmp_core::error::RpcError::new(
+        wmp_core::error::ERR_INVALID_PARAMS,
+        Some(serde_json::json!({ "reason": reason })),
+    )
+}
+
+/// The JSON-RPC answer that refuses `request` with `error`. A refused
+/// notification gets no answer.
+fn rpc_refused(
+    request: Option<&wmp_core::jsonrpc::Request>,
+    error: wmp_core::error::RpcError,
+) -> Response {
+    if request.is_some_and(wmp_core::jsonrpc::Request::is_notification) {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let id = request.and_then(|request| request.id.clone());
+    match serde_json::to_vec(&wmp_core::jsonrpc::new_error_response(id, error)) {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }

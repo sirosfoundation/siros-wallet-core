@@ -9,11 +9,15 @@ All notable changes to this workspace. The format follows
 
 - **The DPoP per-request proof is verified (wmp-core §4.4.8)**:
   - The ES256 signature must verify under the key of the `x5c` leaf.
-  - The `x5c` chain needs an RFC 5280 path to a certificate in `ENGINE_DPOP_TRUST_ANCHORS_PEM`.
+  - The `x5c` chain holds at most 4 certificates. It needs an RFC 5280 path to a certificate in `ENGINE_DPOP_TRUST_ANCHORS_PEM`.
+  - The leaf's keyUsage must assert `digitalSignature`, and its extKeyUsage must name `clientAuth` or `anyExtendedKeyUsage` (RFC 5280 §4.2.1.3, §4.2.1.12).
   - The principal is the one SAN URI of the leaf.
-  - The server checks `htm`, `htu`, `iat` within 30 s, `jti` replay and `sid`.
+  - The server checks `htm`, `htu`, `iat` within 30 s, and `jti` replay within one process.
+  - `sid` names the session the request names. A create proof carries no `sid`.
   - A failed check answers `401` with the RFC 9449 §7.1 `DPoP` challenge. Its `error_description` names the check.
   - A deployment without anchors or without `ENGINE_PUBLIC_URL` refuses every DPoP proof.
+- **One session per request (wmp-transport §4.5)**: the `Wmp-Session-Id` header and the body must name the same session, else `-32602`.
+- **`params` and its `wmp` member are objects (wmp-core §3.1, §3.2)**: the peer answers `-32602` to either one by position.
 
 ### Added
 

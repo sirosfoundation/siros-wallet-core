@@ -283,6 +283,19 @@ impl Peer {
             is_notification: request.is_notification(),
             ..ctx.clone()
         };
+        // The session the request names, read once (wmp-transport §4.5).
+        // The handlers read `params` into typed structs, and the transports
+        // bind credentials to `named_session`. Both readings agree only on
+        // object params.
+        let named = match request.named_session() {
+            Ok(named) => named,
+            Err(refusal) => {
+                if request.is_notification() {
+                    return Ok(None);
+                }
+                return self.respond(&new_error_response(request.id.clone(), refusal));
+            }
+        };
         if let Some(authorizer) = &self.authorizer {
             if !authorizer.authorize(&ctx, &request.method, &params_value(&request)?) {
                 return self.respond(&new_error_response(
@@ -305,8 +318,8 @@ impl Peer {
         // Enrich the context with the unauthenticated sender claim and the
         // named session. Callers verify identity assertions, and the owner
         // gate verifies ownership.
-        let ctx = self.enrich_context(&ctx, &request);
-        if let Err(refusal) = self.owner_gate(&ctx, &request) {
+        let ctx = self.enrich_context(&ctx, &request, named.as_deref());
+        if let Err(refusal) = self.owner_gate(&ctx, &request.method, named.as_deref()) {
             if request.is_notification() {
                 return Ok(None);
             }
@@ -395,12 +408,17 @@ impl Peer {
     /// the nonce stand in for authentication on the create, and the spec
     /// names no credential for the invitee's later requests. Anyone who
     /// learns such a session's id therefore acts in it.
-    fn owner_gate(&self, ctx: &RequestContext, request: &Request) -> Result<(), RpcError> {
-        let Some(named) = named_session_id(request) else {
+    fn owner_gate(
+        &self,
+        ctx: &RequestContext,
+        method: &str,
+        named: Option<&str>,
+    ) -> Result<(), RpcError> {
+        let Some(named) = named else {
             return Ok(());
         };
-        if request.method == METHOD_SESSION_CREATE
-            || request.method == METHOD_SESSION_RESUME
+        if method == METHOD_SESSION_CREATE
+            || method == METHOD_SESSION_RESUME
             || self.store().is_none()
             || ctx
                 .session
@@ -425,10 +443,15 @@ impl Peer {
         ))
     }
 
-    /// Adds the sender and the session named in the request's `wmp`
-    /// metadata to the context. These are unauthenticated claims. The
+    /// Adds the sender in the request's `wmp` metadata and the `named`
+    /// session to the context. These are unauthenticated claims. The
     /// context's session is the named one, or none.
-    fn enrich_context(&self, ctx: &RequestContext, request: &Request) -> RequestContext {
+    fn enrich_context(
+        &self,
+        ctx: &RequestContext,
+        request: &Request,
+        named: Option<&str>,
+    ) -> RequestContext {
         let mut ctx = RequestContext {
             session: None,
             ..ctx.clone()
@@ -446,8 +469,8 @@ impl Peer {
                 ctx.sender = sender.to_owned();
             }
         }
-        if let (Some(session_id), Some(store)) = (named_session_id(request), self.store()) {
-            ctx.session = store.get(&session_id);
+        if let (Some(session_id), Some(store)) = (named, self.store()) {
+            ctx.session = store.get(session_id);
         }
         ctx
     }
@@ -1597,14 +1620,6 @@ impl FlowMessage {
             ),
         }
     }
-}
-
-/// The session that `params.wmp.session_id` names: a non-empty string in
-/// object params. Positional params name no session.
-fn named_session_id(request: &Request) -> Option<String> {
-    let params = params_value(request).ok()?;
-    let session_id = params.get("wmp")?.get("session_id")?.as_str()?;
-    (!session_id.is_empty()).then(|| session_id.to_owned())
 }
 
 /// The params of a request as a parsed value.

@@ -31,7 +31,7 @@ fn session_create_omits_sid_from_the_canonical_payload() {
     ));
     assert!(
         payload.session_binding_matches(None, true),
-        "sid is optional on session.create"
+        "the create proof omits sid"
     );
 }
 

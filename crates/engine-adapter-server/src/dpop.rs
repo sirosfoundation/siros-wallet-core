@@ -9,16 +9,20 @@
 //! registers. The server reaches neither, so the deployment names the CAs
 //! it accepts.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
-use rustc_hash::FxHashMap;
+use rustc_hash::FxHashSet;
 use siros_openid4vp::host::Timestamp;
 use siros_trust::{Certificate, IssuerChain};
 use wmp_core::principal::{Principal, PrincipalMode};
 use wmp_core::proof::{ProofError, ProofHeader, ProofPayload, PROOF_TYPE};
+use x509_cert::der::oid::db::rfc5280::{ANY_EXTENDED_KEY_USAGE, ID_KP_CLIENT_AUTH};
 use x509_cert::der::Decode as _;
 use x509_cert::ext::pkix::name::GeneralName;
-use x509_cert::ext::pkix::SubjectAltName;
+use x509_cert::ext::pkix::{ExtendedKeyUsage, KeyUsage, SubjectAltName};
 
 use crate::config::Config;
 
@@ -26,13 +30,20 @@ use crate::config::Config;
 /// §8.5.1.
 const CLOCK_SKEW_SECS: u64 = 30;
 
+/// The most certificates an `x5c` chain may hold. The verifier checks one
+/// signature per link before it reaches an anchor (RFC 5280 §6.1), so an
+/// unanchored chain costs that many verifications. wmp-core §7.4 anchors
+/// at a trust-list CA or a national CA. A leaf, one intermediate, the
+/// issuing CA and its root fit.
+const MAX_CHAIN: usize = 4;
+
 /// The request a proof must bind.
 pub(crate) struct ProvenRequest<'a> {
     /// The HTTP method, which `htm` must name (RFC 9449 §4.2).
     pub(crate) method: &'static str,
     /// The route below the public URL, which `htu` must name.
     pub(crate) path: &'static str,
-    /// The session the `Wmp-Session-Id` header names.
+    /// The session the request names (wmp-transport §4.5).
     pub(crate) session_id: Option<&'a str>,
     /// Whether the request is a `wmp.session.create`, whose proof omits
     /// `sid` (wmp-core §4.4.8).
@@ -43,7 +54,38 @@ pub(crate) struct ProvenRequest<'a> {
 /// the skew window (RFC 9449 §11.1).
 pub(crate) struct DpopVerifier {
     checks: Option<Checks>,
-    seen: parking_lot::Mutex<FxHashMap<String, i64>>,
+    seen: parking_lot::Mutex<SeenProofs>,
+}
+
+/// The `jti` values of accepted proofs that the skew window still admits.
+/// Each lives in this process alone.
+#[derive(Default)]
+struct SeenProofs {
+    /// The `jti` of each admitted proof.
+    jtis: FxHashSet<String>,
+    /// The same `jti` values, the earliest deadline first. A deadline is
+    /// the last second at which the `iat` check admits the proof.
+    deadlines: BinaryHeap<Reverse<(i64, String)>>,
+}
+
+impl SeenProofs {
+    /// Records `jti`, whose proof the skew window admits until `deadline`.
+    /// It first forgets each `jti` whose deadline lies before `now`.
+    fn admit(&mut self, jti: String, deadline: i64, now: i64) -> Result<(), ProofError> {
+        while let Some(Reverse((earliest, _))) = self.deadlines.peek() {
+            if *earliest >= now {
+                break;
+            }
+            if let Some(Reverse((_, expired))) = self.deadlines.pop() {
+                self.jtis.remove(&expired);
+            }
+        }
+        if !self.jtis.insert(jti.clone()) {
+            return Err(ProofError::Replay);
+        }
+        self.deadlines.push(Reverse((deadline, jti)));
+        Ok(())
+    }
 }
 
 /// What the verifier checks a proof against.
@@ -69,7 +111,7 @@ impl DpopVerifier {
         };
         Self {
             checks,
-            seen: parking_lot::Mutex::new(FxHashMap::default()),
+            seen: parking_lot::Mutex::new(SeenProofs::default()),
         }
     }
 
@@ -120,7 +162,7 @@ impl DpopVerifier {
             eprintln!("engine-server: DPoP chain refused: {}", refusal.code());
             return Err(ProofError::UntrustedChain);
         }
-        let subject = san_uri(chain.leaf().der())?;
+        let subject = client_identity(chain.leaf().der())?;
         // Step 3: the method and the URI (RFC 9449 §4.3, steps 8 and 9).
         if payload.htm != request.method || !checks.names_route(&payload.htu, request.path) {
             return Err(ProofError::RequestMismatch);
@@ -136,22 +178,12 @@ impl DpopVerifier {
         if payload.jti.is_empty() {
             return Err(ProofError::MalformedJws);
         }
-        self.admit(payload.jti, payload.iat, now)?;
+        let deadline = payload
+            .iat
+            .checked_add_unsigned(CLOCK_SKEW_SECS)
+            .ok_or(ProofError::TimestampInvalid)?;
+        self.seen.lock().admit(payload.jti, deadline, now)?;
         Ok(Principal::new(subject, "").in_mode(mode))
-    }
-
-    /// Records `jti`, issued at `iat`, as seen. It forgets each `jti`
-    /// whose proof the skew window already refuses at `now`.
-    fn admit(&self, jti: String, iat: i64, now: i64) -> Result<(), ProofError> {
-        let mut seen = self.seen.lock();
-        seen.retain(|_, issued| now.saturating_sub(*issued).unsigned_abs() <= CLOCK_SKEW_SECS);
-        match seen.entry(jti) {
-            std::collections::hash_map::Entry::Occupied(_) => Err(ProofError::Replay),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(iat);
-                Ok(())
-            }
-        }
     }
 }
 
@@ -205,6 +237,9 @@ fn json_segment<T: serde::de::DeserializeOwned>(segment: &str) -> Result<T, Proo
 /// The chain of the `x5c` header: each entry the standard base64 (RFC 4648
 /// §4) of a DER certificate, leaf first (RFC 7515 §4.1.6).
 fn certificate_chain(x5c: &[String]) -> Result<IssuerChain, ProofError> {
+    if x5c.len() > MAX_CHAIN {
+        return Err(ProofError::ChainTooLong);
+    }
     let mut certificates = x5c.iter().map(|entry| {
         BASE64_STANDARD
             .decode(entry)
@@ -220,12 +255,34 @@ fn certificate_chain(x5c: &[String]) -> Result<IssuerChain, ProofError> {
     })
 }
 
-/// The one SAN URI of the leaf `der` (RFC 5280 §4.2.1.6).
-fn san_uri(der: &[u8]) -> Result<String, ProofError> {
+/// The one SAN URI of the leaf `der` (RFC 5280 §4.2.1.6), once the leaf's
+/// purpose admits a client's signature.
+///
+/// A present keyUsage must assert `digitalSignature` (RFC 5280 §4.2.1.3).
+/// A present extKeyUsage must name `id-kp-clientAuth` or
+/// `anyExtendedKeyUsage` (RFC 5280 §4.2.1.12).
+fn client_identity(der: &[u8]) -> Result<String, ProofError> {
     let certificate =
         x509_cert::Certificate::from_der(der).map_err(|_| ProofError::MalformedChain)?;
-    let names = certificate
-        .tbs_certificate()
+    let tbs = certificate.tbs_certificate();
+    let key_usage = tbs
+        .get_extension::<KeyUsage>()
+        .map_err(|_| ProofError::MalformedChain)?;
+    if key_usage.is_some_and(|(_, usage)| !usage.digital_signature()) {
+        return Err(ProofError::LeafPurpose);
+    }
+    let extended = tbs
+        .get_extension::<ExtendedKeyUsage>()
+        .map_err(|_| ProofError::MalformedChain)?;
+    if extended.is_some_and(|(_, purposes)| {
+        !purposes
+            .0
+            .iter()
+            .any(|purpose| *purpose == ID_KP_CLIENT_AUTH || *purpose == ANY_EXTENDED_KEY_USAGE)
+    }) {
+        return Err(ProofError::LeafPurpose);
+    }
+    let names = tbs
         .get_extension::<SubjectAltName>()
         .map_err(|_| ProofError::MalformedChain)?;
     let mut uris = names

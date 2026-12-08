@@ -51,21 +51,18 @@ impl ProofPayload {
         serde_json::to_vec(self).map_err(|_| ProofError::MalformedJws)
     }
 
-    /// Whether the proof's session binding is valid for this request.
-    /// `session.create` carries no session id (PR #46), so `sid` is optional
-    /// there; every other request MUST carry it and it MUST match the
-    /// session the request names.
+    /// Whether the proof's session binding is valid for this request
+    /// (§4.4.8). A `session.create` proof omits `sid`. Every other proof
+    /// carries the `sid` of the session the request names.
     pub fn session_binding_matches(
         &self,
         session_id: Option<&str>,
         is_session_create: bool,
     ) -> bool {
-        if is_session_create {
-            return true;
-        }
         match (&self.sid, session_id) {
-            (Some(expected), Some(actual)) => expected == actual,
-            _ => false,
+            (None, None) => is_session_create,
+            (Some(expected), Some(actual)) => !is_session_create && expected == actual,
+            (Some(_), None) | (None, Some(_)) => false,
         }
     }
 }
@@ -124,9 +121,16 @@ pub enum ProofError {
     /// The signature does not verify under the leaf's key.
     #[error("the signature is invalid")]
     InvalidSignature,
+    /// The `x5c` chain holds more certificates than the receiver checks.
+    #[error("the certificate chain is too long")]
+    ChainTooLong,
     /// The chain has no path to a trust anchor.
     #[error("the certificate chain is untrusted")]
     UntrustedChain,
+    /// The leaf's keyUsage or extKeyUsage excludes signing a client's
+    /// request (RFC 5280 §4.2.1.3, §4.2.1.12).
+    #[error("the leaf certificate's purpose excludes client signatures")]
+    LeafPurpose,
     /// The leaf names no SAN URI, or more than one.
     #[error("the leaf certificate names no single SAN URI")]
     NoSubject,
@@ -160,7 +164,9 @@ impl ProofError {
             Self::NoCertificateChain => "no_certificate_chain",
             Self::MalformedChain => "malformed_chain",
             Self::InvalidSignature => "invalid_signature",
+            Self::ChainTooLong => "chain_too_long",
             Self::UntrustedChain => "untrusted_chain",
+            Self::LeafPurpose => "leaf_purpose",
             Self::NoSubject => "no_subject",
             Self::SessionMismatch => "session_mismatch",
             Self::RequestMismatch => "request_mismatch",
