@@ -6,6 +6,7 @@ use siros_openid4vp::arrival::ReceivedForm;
 use siros_openid4vp::authenticate::{Authenticated, BoundEndpoint};
 use siros_openid4vp::ids::Nonce;
 use siros_openid4vp::modes::{DcApiJwt, DirectPostJwt, KeyChoice};
+use siros_openid4vp::plugins::{Build, Registry};
 use siros_openid4vp::request::ClientMetadata;
 use siros_openid4vp::routing::Mode;
 
@@ -28,8 +29,10 @@ pub struct NymAuthRequest<'r> {
 impl<'r> NymAuthRequest<'r> {
     /// The nym_auth request of `request`, its `verifier_id` in the form `verifier_id`.
     ///
-    /// The request meets the policy ([`admitted`]): signed, answered in an encrypted Response
-    /// Mode, and without a registration certificate. The core authenticated it: its Verifier is
+    /// The request meets the policy ([`admitted`]) over `registry`, the registry the core read it
+    /// with: signed, answered in an encrypted Response Mode
+    /// ([`crate::policy::encrypted_mode`]), and without a registration certificate. The core
+    /// authenticated it: its Verifier is
     /// trusted, and over the Digital Credentials API the calling origin is one it expects. The
     /// session's SessionTranscript binds the thumbprint of the key the core encrypts the
     /// response to: [`KeyChoice::of`] over `client_metadata` (OpenID4VP 1.0, Section 8.3).
@@ -41,11 +44,12 @@ impl<'r> NymAuthRequest<'r> {
     /// # Errors
     ///
     /// [`RequestRefusal`]: the first rule `request` breaks.
-    pub fn new(
+    pub fn new<H: Build>(
         request: &'r Authenticated<'r>,
         verifier_id: VerifierIdForm,
+        registry: &Registry<H>,
     ) -> Result<Self, RequestRefusal> {
-        let verifier_id = match admitted(request, verifier_id)? {
+        let verifier_id = match admitted(request, verifier_id, registry)? {
             Some(verifier_id) => verifier_id,
             None => semantic_id(request).map_err(RequestRefusal::VerifierId)?,
         };

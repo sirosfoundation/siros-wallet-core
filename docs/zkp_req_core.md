@@ -144,9 +144,10 @@ artifacts from their reference copies.
   (`siros-trust`) of the same Document Signer for the same query (N3), or gives `OtherIssuer`.
 * `attestation::OpenedSeed::open(credential, &SecretSeed)` requires `SHA-256(secret_seed) = ssc`;
   `Answer::new` opens it again for each answer.
-* `request::NymAuthRequest::new(&VerifiedRequest, VerifierIdForm)` (feature `request`) gives the
-  `Session` of a verified request that is signed (`openid4vp-v1-signed` over the DC API),
-  trusted, asks for an encrypted response and carries no registration certificate, or the
+* `request::NymAuthRequest::new(&Authenticated, VerifierIdForm, &Registry)` (feature `request`)
+  gives the `Session` of a verified request that is signed (`openid4vp-v1-signed` over the DC
+  API), trusted, answered in a Response Mode `policy::encrypted_mode` admits over the registry
+  and carries no registration certificate, or the
   `RequestRefusal`. Its `verifier_id` is the Client Identifier, or `semantic_id:` and the
   access certificate's semantics identifier: under a WRPAC natural-person policy its
   `serialNumber`, under a legal-person policy its `organizationIdentifier` (ETSI TS 119 475,
@@ -157,7 +158,8 @@ artifacts from their reference copies.
   gives the `Prepared` of the answer in the request's session: `data_to_sign`, `statement`,
   `job(device_signature)`, `assemble(&ProofOutput)`, and `prove(device_signature, prover)` for a
   linked prover.
-* `request_object::check_request(request_object, signing, channel)` and
+* `request_object::check_request(request_object, signing, channel, &Registry)`, whose Response
+  Mode meets `policy::encrypted_mode` as the wallet's does, and
   `CheckedRequest::handover(jwk_thumbprint)`, which panics on a thumbprint of no key in the
   request, with `VerifierId::x509_san_dns(&ClientId, Intermediary)` or
   `VerifierId::semantic(&SemanticIdentifier)`, give the Verifier's `Session`.

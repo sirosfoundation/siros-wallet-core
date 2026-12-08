@@ -671,6 +671,11 @@ All notable changes to this workspace. The format follows
   beyond f64's range, such as `1e400`, as the core's token: a member that no rule converts accepts
   it. An `_req_sets` entry that is an unsigned integer beyond `u64` is `OptionFault::OutOfRange`.
   A `ver` that is an integer other than 1, of any size, is `ParamFault::Value`.
+- `siros-zkp-catalogues`' `policy::encrypted_mode` is nym_auth's Response Mode rule: a mode the
+  rulebook names on the request's channel, whose answers the core's `Registry` seals
+  (`Registry::seals`). `check_request`, `signed_and_encrypted`, `admitted` and
+  `NymAuthRequest::new` take the `Registry` and call it. `direct_post.cwt` passes once a
+  registration seals it; the core registers none (design doc, decision 14).
 - `siros-trust` takes the core's `Timestamp` and identifiers. Its chain
   reader is part of the crate, without a feature, on the workspace's
   `x509-cert`, `der`, `p256` and `p384`.

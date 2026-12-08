@@ -7,13 +7,31 @@ use siros_openid4vp::authenticate::{Authenticated, VerifierId as AuthenticatedId
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::ids::ClientId;
 use siros_openid4vp::json::Node;
-use siros_openid4vp::modes::{DcApiJwt, DirectPostJwt};
-use siros_openid4vp::routing::{Carries, Mode, ModeName};
+use siros_openid4vp::plugins::{Build, Registry};
+use siros_openid4vp::routing::{Carries, ChannelKind, ModeName};
 
 use crate::verifier_id::{Intermediary, VerifierId, VerifierIdForm, VerifierIdRule};
 
 /// The Client Identifier Prefix of an unsigned redirect request (OpenID4VP 1.0, Section 5.9.3).
 const REDIRECT_URI: &str = "redirect_uri";
+
+/// The Response Modes nym_auth admits, each on its channel ([`encrypted_mode`]).
+const RESPONSE_MODES: [(ChannelKind, &str); 3] = [
+    (ChannelKind::Uri, "direct_post.cwt"),
+    (ChannelKind::Uri, "direct_post.jwt"),
+    (ChannelKind::DcApi, "dc_api.jwt"),
+];
+
+/// Whether the Response Mode `name` of a request on `channel` meets nym_auth's rule. The
+/// rulebook names the mode on the channel (nym_auth catalogue, "Response confidentiality"):
+/// `direct_post.cwt` (`zkp_req`, Section 6.2) or `direct_post.jwt` over redirects, `dc_api.jwt`
+/// over the Digital Credentials API. `registry` seals its answers ([`Registry::seals`];
+/// OpenID4VP 1.0, Section 8.3). The core seals `direct_post.jwt` and `dc_api.jwt`.
+/// `direct_post.cwt` passes once a registration seals it (design doc, decision 14).
+#[must_use]
+pub fn encrypted_mode<H: Build>(registry: &Registry<H>, channel: ChannelKind, name: &str) -> bool {
+    RESPONSE_MODES.contains(&(channel, name)) && registry.seals(channel, name)
+}
 
 /// The `format` of a registration certificate in `verifier_info` (ETSI TS 119 472-2 V1.2.1,
 /// OIDFVP-HAIP-COMMON-REQ-RO-15).
@@ -39,8 +57,7 @@ pub enum PolicyRule {
     /// `nonce` is empty or holds a character outside the ASCII URL-safe ones (OpenID4VP 1.0,
     /// Section 5.2).
     NonceMalformed,
-    /// The Response Mode is not one the channel allows: `direct_post.jwt` over redirects,
-    /// `dc_api.jwt` over the Digital Credentials API.
+    /// The Response Mode breaks [`encrypted_mode`].
     ResponseMode,
     /// A redirect request has no `response_uri`.
     ResponseUriMissing,
@@ -152,8 +169,8 @@ pub enum DcApiProtocol {
 
 /// The Client Identifier of `request` when it meets the policy: signed under a prefix other
 /// than `redirect_uri`, over the Digital Credentials API as `openid4vp-v1-signed`, and answered
-/// in an encrypted Response Mode of its channel the core routes (`direct_post.jwt` over
-/// redirects, `dc_api.jwt` over the Digital Credentials API). The core authenticated a request
+/// in the Response Mode the core routes, which meets [`encrypted_mode`] over `registry`. The
+/// core authenticated a request
 /// before the wallet reads it: its Verifier is trusted. A request that carries a registration
 /// certificate in `verifier_info` is refused: the catalogue takes the semantic identifier from
 /// it, and no intake authenticates it.
@@ -161,9 +178,10 @@ pub enum DcApiProtocol {
 /// # Errors
 ///
 /// [`RequestRefusal`]: the first rule `request` breaks.
-pub fn signed_and_encrypted<R: PolicyRequest>(
-    request: &R,
-) -> Result<&ClientId<'_>, RequestRefusal> {
+pub fn signed_and_encrypted<'r, R: PolicyRequest, H: Build>(
+    request: &'r R,
+    registry: &Registry<H>,
+) -> Result<&'r ClientId<'r>, RequestRefusal> {
     let policy = RequestRefusal::Policy;
     let client = request
         .client()
@@ -172,11 +190,14 @@ pub fn signed_and_encrypted<R: PolicyRequest>(
     if request.dc_api_request() == Some(DcApiProtocol::Multisigned) {
         return Err(policy(PolicyRule::Multisigned));
     }
-    let encrypted = match request.dc_api_request() {
-        None => request.response_mode() == Some(DirectPostJwt.name()),
-        Some(_) => request.response_mode() == Some(DcApiJwt.name()),
+    let channel = match request.dc_api_request() {
+        None => ChannelKind::Uri,
+        Some(_) => ChannelKind::DcApi,
     };
-    if !encrypted {
+    if !request
+        .response_mode()
+        .is_some_and(|mode| encrypted_mode(registry, channel, mode.as_str()))
+    {
         return Err(policy(PolicyRule::ResponseMode));
     }
     let formats = attestation_formats(request.verifier_info()).map_err(policy)?;
@@ -220,11 +241,12 @@ fn attestation_formats(verifier_info: Option<&Node<'_>>) -> Result<Vec<String>, 
 /// # Errors
 ///
 /// [`RequestRefusal`]: the first rule `request` breaks.
-pub fn admitted<R: PolicyRequest>(
+pub fn admitted<R: PolicyRequest, H: Build>(
     request: &R,
     form: VerifierIdForm,
+    registry: &Registry<H>,
 ) -> Result<Option<VerifierId>, RequestRefusal> {
-    let client = signed_and_encrypted(request)?;
+    let client = signed_and_encrypted(request, registry)?;
     match form {
         VerifierIdForm::X509SanDns => VerifierId::x509_san_dns(client, Intermediary::Absent)
             .map(Some)

@@ -19,7 +19,7 @@ use siros_openid4vp::authenticate::{Authenticated, OriginPolicy, TrustConfig};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::host::{Seconds, Timestamp};
 use siros_openid4vp::jose::Skew;
-use siros_openid4vp::plugins::Registry;
+use siros_openid4vp::plugins::{Registry, RegistryBuilder};
 use siros_openid4vp::refusal::Refusal;
 use siros_openid4vp::request::Query;
 use siros_openid4vp::uri::{Fetch, FetchAnswer};
@@ -125,16 +125,28 @@ pub fn signed_request(query: &Value, nonce: &str) -> SignedRequest {
     }
 }
 
+/// The registry the tests' core reads a request with: siros-testkit's OpenID4VP plug-ins, its
+/// test format and `x509_san_dns`. It seals `direct_post.jwt` and `dc_api.jwt`.
+pub fn registry() -> Registry<TestHost> {
+    registry_with(|_| {})
+}
+
+/// The registry of [`registry`], with what `register` adds.
+pub fn registry_with(register: impl FnOnce(&mut RegistryBuilder<TestHost>)) -> Registry<TestHost> {
+    let mut builder = Registry::<TestHost>::builder();
+    siros_testkit::fixtures::openid4vp(&mut builder);
+    builder.format(TestFormat::new().unwrap());
+    builder.client_prefix(X509SanDns);
+    register(&mut builder);
+    builder.build().unwrap()
+}
+
 impl SignedRequest {
     /// `with` of the request as the core authenticates it: fetched by its `request_uri`, its
     /// `x509_san_dns` Client Identifier bound to the access certificate's key, and the trust
     /// service's permit.
     pub fn authenticated<R>(&self, with: impl FnOnce(&Authenticated<'_>) -> R) -> R {
-        let mut builder = Registry::<TestHost>::builder();
-        siros_testkit::fixtures::openid4vp(&mut builder);
-        builder.format(TestFormat::new().unwrap());
-        builder.client_prefix(X509SanDns);
-        let registry = builder.build().unwrap();
+        let registry = registry();
         let host = TestHost::default();
         let config = TrustConfig {
             skew: Skew::new(Seconds(60)).unwrap(),
@@ -247,8 +259,8 @@ pub fn prepared(
     let usable = usable(query, &nym, data, now)?;
     let answer = Answer::new(pair, usable, &SecretSeed::new(Zeroizing::new(*seed)))
         .map_err(Presenting::Unanswerable)?;
-    let request =
-        NymAuthRequest::new(request, VerifierIdForm::X509SanDns).map_err(Presenting::Request)?;
+    let request = NymAuthRequest::new(request, VerifierIdForm::X509SanDns, &registry())
+        .map_err(Presenting::Request)?;
     Prepared::new(answer, &request).map_err(Presenting::Prove)
 }
 

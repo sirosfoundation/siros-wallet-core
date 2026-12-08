@@ -7,9 +7,11 @@ use siros_mdoc::{Handover, HandoverUri, SessionTranscript, Thumbprint};
 use siros_openid4vp::cbor::CborError;
 use siros_openid4vp::ids::{ClientId, Nonce, Origin};
 use siros_openid4vp::json::Node;
+use siros_openid4vp::plugins::{Build, Registry};
 use siros_openid4vp::request::AgreeableKey;
+use siros_openid4vp::routing::ChannelKind;
 
-use crate::policy::{ClientIdFault, PolicyRule};
+use crate::policy::{encrypted_mode, ClientIdFault, PolicyRule};
 
 /// The channel a request arrived on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,15 +52,17 @@ pub struct CheckedRequest {
     encryption_keys: Vec<Value>,
 }
 
-/// Checks a validated Request Object against the policy.
+/// Checks a validated Request Object against the policy. The Response Mode meets
+/// [`encrypted_mode`] over `registry`.
 ///
 /// # Errors
 ///
 /// [`PolicyRule`]: the first rule the request breaks.
-pub fn check_request(
+pub fn check_request<H: Build>(
     request_object: &Value,
     signing: Signing,
     channel: Channel,
+    registry: &Registry<H>,
 ) -> Result<CheckedRequest, PolicyRule> {
     if signing == Signing::Unsigned {
         return Err(PolicyRule::Unsigned);
@@ -73,21 +77,19 @@ pub fn check_request(
     }
     let nonce = text("nonce").ok_or(PolicyRule::NonceMissing)?;
     let nonce = Nonce::parse(nonce.to_owned()).map_err(|_| PolicyRule::NonceMalformed)?;
+    let kind = match channel {
+        Channel::Redirect => ChannelKind::Uri,
+        Channel::DcApi { .. } => ChannelKind::DcApi,
+    };
+    if !text("response_mode").is_some_and(|mode| encrypted_mode(registry, kind, mode)) {
+        return Err(PolicyRule::ResponseMode);
+    }
     let endpoint = match channel {
         Channel::Redirect => {
-            if !matches!(
-                text("response_mode"),
-                Some("direct_post.cwt" | "direct_post.jwt")
-            ) {
-                return Err(PolicyRule::ResponseMode);
-            }
             let uri = text("response_uri").ok_or(PolicyRule::ResponseUriMissing)?;
             Endpoint::ResponseUri(uri.to_owned())
         }
         Channel::DcApi { origin } => {
-            if text("response_mode") != Some("dc_api.jwt") {
-                return Err(PolicyRule::ResponseMode);
-            }
             let expected = request.get("expected_origins").and_then(Value::as_array);
             if !expected
                 .is_some_and(|list| list.iter().any(|o| o.as_str() == Some(origin.as_str())))

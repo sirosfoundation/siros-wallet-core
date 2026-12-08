@@ -21,7 +21,8 @@
 mod presenting;
 
 pub use presenting::{
-    nym_query, prepared, present, read_query, signed_request, usable, Presenting, SignedRequest,
+    nym_query, prepared, present, read_query, registry, registry_with, signed_request, usable,
+    Presenting, SignedRequest,
 };
 
 use std::str::FromStr;
@@ -340,6 +341,7 @@ pub fn session(query: &Value, nonce: &str) -> Session {
         &request_object(query, nonce),
         Signing::Signed,
         Channel::Redirect,
+        &registry(),
     )
     .unwrap();
     let thumbprint = ec_jwk_thumbprint(&encryption_jwk()).unwrap();

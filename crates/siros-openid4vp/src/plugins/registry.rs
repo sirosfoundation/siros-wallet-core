@@ -645,6 +645,15 @@ impl<H: Build> RegisteredMode<H> {
     pub(crate) const fn carries_errors(&self) -> bool {
         matches!(self, Self::Errors(_))
     }
+
+    /// Whether the core seals its answers. Each registration kind answers, so a sealing a later
+    /// kind adds, such as decision 14's COSE for `direct_post.cwt`, states it here.
+    pub(crate) const fn sealed(&self) -> bool {
+        match self {
+            Self::Jwe(..) => true,
+            Self::Clear(_) | Self::Errors(_) => false,
+        }
+    }
 }
 
 impl<H: Build> Clone for RegisteredMode<H> {
@@ -1197,6 +1206,16 @@ impl<H: Build> Registry<H> {
     #[must_use]
     pub fn builder() -> RegistryBuilder<H> {
         RegistryBuilder::default()
+    }
+
+    /// Whether the core seals the answers of the mode registered under the name on the channel
+    /// (OpenID4VP 1.0 §8.3): a `jwe_mode` registration.
+    #[must_use]
+    pub fn seals(&self, channel: ChannelKind, name: &str) -> bool {
+        self.modes.iter().any(|registered| {
+            let mode = registered.mode();
+            registered.sealed() && mode.channel() == channel && mode.name().as_str() == name
+        })
     }
 
     /// Whether a Client Identifier Prefix of the name is registered (feature `signed`).

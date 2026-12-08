@@ -5082,7 +5082,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `DynProfile` | `host` | An `ErasedProfile` with phase 2's methods over `H` | Holds: a trait with a blanket implementation over `ProfileHost<H>` |
 | `JweHost` | `host` | A host whose registry takes a JWE mode: `NoHost`, or a host holding `Haip` | Holds: a trait over `Build`; `jwe_mode` bounds it, so a host without `Haip` does not compile with it (E0277) |
 | `Registry` | `host` | The core's registry typed by the build's host (`Build`) | Holds: private fields; plug-ins enter through `RegistryApi`, each stored as its host's `Plugins` type, and a module-bounded registration keeps the module's accessor, the core's one path to it |
-| `RegistryApi` | `host` | Registers a plug-in whose host bounds the build meets; `client_prefix` bounds `Haip`, `jwe_mode` `JweHost`, `request_encryption` `RequestDecryption` | Holds: the inherent methods of `Registry`; each module bound sits in its method's `where` clause; `mode`, `jwe_mode` and `error_mode` take `M` by name, whose `TypeId` the registration records |
+| `RegistryApi` | `host` | Registers a plug-in whose host bounds the build meets; `client_prefix` bounds `Haip`, `jwe_mode` `JweHost`, `request_encryption` `RequestDecryption` | Holds: the inherent methods of `Registry`; each module bound sits in its method's `where` clause; `mode`, `jwe_mode` and `error_mode` take `M` by name, whose `TypeId` the registration records; `seals` answers whether a `jwe_mode` registration holds a name on a channel |
 | `HostedFormat` | `host` | A format the registry of `H` takes: a `Format` for `NoHost`, a `FormatHost<H>` for a host | Holds: a conversion trait with one impl per host kind, so a feature changes no signature |
 | `HostedProfile` | `host` | A profile the registry of `H` takes: a `Profile` for `NoHost`, a `ProfileHost<H>` for a host | Holds: a conversion trait with one impl per host kind |
 | `FetchedRecord` | `host` | A record with the resources its profile wanted, each with what the caller fetched | Holds: private fields; only the core's phase 2 makes one |
@@ -7290,9 +7290,10 @@ waits for zkp_req's own plan, which builds on the core's traits as any extension
 - A sealing extension point beside the core's JWE sealing, for `direct_post.cwt`'s COSE.
 - `Handover::of(&Session)` for siros-zkp-catalogues: its Verifier side
   (`CheckedRequest::transcript`) and its wallet side (`NymAuthRequest::new`) build a `Handover`
-  from their own request, with `DcApiJwt` or `DirectPostJwt`, the one mode per channel nym_auth's
-  policy admits and so the routed one, and the key `KeyChoice::of` chooses, which it binds into its
-  session transcript before phase 2.
+  from their own request, with the key `KeyChoice::of` chooses under the channel's JWE mode,
+  `DcApiJwt` or `DirectPostJwt`, which it binds into its session transcript before phase 2.
+  nym_auth's policy also admits `direct_post.cwt` once a registration seals it
+  (`policy::encrypted_mode`); that mode's sealing brings its key rule here.
 
 siros-zkp-catalogues keeps what siros-mdoc's and siros-trust's API changes force on it: a device key
 off its curve refused as `FormError::DeviceKey`, code `device_key_curve`, `AdmittedIssuer::resolve`

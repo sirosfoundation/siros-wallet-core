@@ -14,13 +14,19 @@ use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use siros_openid4vp::cbor::Value as Cbor;
 use siros_openid4vp::ids::{ClientId, Origin};
+use siros_openid4vp::json::Node;
+use siros_openid4vp::modes::DirectPostJwt;
 use siros_openid4vp::request::Query;
+use siros_openid4vp::routing::{ChannelKind, Mode, ModeName};
+use siros_testkit::TestMode;
 use siros_trust::Certificate;
 use siros_zkp_catalogues::attestation::{SecretSeed, Unusable};
 use siros_zkp_catalogues::catalogue::{CatalogueRule, ContextFault, NymAuthQuery, ParamFault, Prf};
 use siros_zkp_catalogues::date::DateTime;
 use siros_zkp_catalogues::outcome::{CredentialCode, InvalidRequest, ItemCode, ZkpError};
-use siros_zkp_catalogues::policy::{ClientIdFault, PolicyRule};
+use siros_zkp_catalogues::policy::{
+    signed_and_encrypted, ClientIdFault, DcApiProtocol, PolicyRequest, PolicyRule, RequestRefusal,
+};
 use siros_zkp_catalogues::presenter::{Answer, ProveError, Unanswerable};
 use siros_zkp_catalogues::prover::{ProofFailure, ProverFailure};
 use siros_zkp_catalogues::request_object::{check_request, Channel, Signing};
@@ -177,9 +183,74 @@ fn prove(device: u8, fail: Option<ProverFailure>) -> Got {
 fn policy(edit: impl FnOnce(&mut Value), signing: Signing, channel: Channel) -> Got {
     let mut request = request_object(&query(None, false), NONCE);
     edit(&mut request);
-    match check_request(&request, signing, channel) {
+    match check_request(&request, signing, channel, &registry()) {
         Ok(_) => Got::Accepted,
         Err(rule) => Got::Policy(rule),
+    }
+}
+
+/// A signed request by URI under [`CLIENT_ID`], which the core routes to `mode`, as the policy
+/// reads it.
+struct Routed {
+    client: ClientId<'static>,
+    mode: ModeName,
+}
+
+impl PolicyRequest for Routed {
+    fn client(&self) -> Option<&ClientId<'_>> {
+        Some(&self.client)
+    }
+
+    fn dc_api_request(&self) -> Option<DcApiProtocol> {
+        None
+    }
+
+    fn response_mode(&self) -> Option<ModeName> {
+        Some(self.mode)
+    }
+
+    fn verifier_info(&self) -> Option<&Node<'_>> {
+        None
+    }
+}
+
+/// nym_auth catalogue, "Response confidentiality": a redirect request's mode is `direct_post.cwt`
+/// (`zkp_req`, Section 6.2) or `direct_post.jwt`, and its answer is sealed. The Verifier's
+/// `check_request` and the wallet's `signed_and_encrypted` give one verdict.
+/// `direct_post.cwt` passes once a registration seals it (design doc, decision 14).
+#[test]
+fn one_response_mode_rule() {
+    let cwt = ModeName::new("direct_post.cwt").unwrap();
+    let unnamed = ModeName::new("direct_post.sealed").unwrap();
+    let refused = Some(PolicyRule::ResponseMode);
+    // A mode, how a registration adds it (sealed, in the clear, or not at all), the verdict.
+    let cases = [
+        (DirectPostJwt.name(), None, None),
+        (cwt, Some(true), None),
+        (cwt, Some(false), refused),
+        (cwt, None, refused),
+        (unnamed, Some(true), refused),
+    ];
+    for (mode, sealed, want) in cases {
+        let registry = registry_with(|builder| match sealed {
+            Some(true) => builder.jwe_mode(TestMode::new(mode, ChannelKind::Uri)),
+            Some(false) => builder.mode(TestMode::new(mode, ChannelKind::Uri)),
+            None => {}
+        });
+        let mut request = request_object(&query(None, false), NONCE);
+        request["response_mode"] = json!(mode.as_str());
+        let checked = check_request(&request, Signing::Signed, Channel::Redirect, &registry).err();
+        assert_eq!(checked, want, "check_request, {mode} {sealed:?}");
+        let routed = Routed {
+            client: ClientId::parse(CLIENT_ID.to_owned()).unwrap(),
+            mode,
+        };
+        let policed = match signed_and_encrypted(&routed, &registry) {
+            Ok(_) => None,
+            Err(RequestRefusal::Policy(rule)) => Some(rule),
+            Err(refusal) => panic!("{refusal:?}"),
+        };
+        assert_eq!(policed, want, "signed_and_encrypted, {mode} {sealed:?}");
     }
 }
 
