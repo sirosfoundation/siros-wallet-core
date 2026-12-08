@@ -878,6 +878,11 @@ All notable changes to this workspace. The format follows
 - `ValkeySessionStore` indexes its sessions in the sorted set `engine:session-expiry`, scored by
   expiry. A score only rises. `cleanup` removes the expired entries with one `ZREMRANGEBYSCORE`.
   A sweep holds no session lock, unless the store lacks an atomic token rotation.
+- `wmp_core::jcs::canonical_bytes` computes the RFC 8785 form with serde_jcs. It refuses a
+  duplicate key (wmp-core §5.4).
+- `ChallengeSignaturePayload::canonical_bytes` answers the RFC 8785 form that wmp-core §4.4.3
+  signs. Its members sort by key.
+- `ProofPayload::canonical_bytes` answers the RFC 8785 form of the DPoP proof payload (§4.4.8).
 - `ValkeySessionStore` rotates a resumption token through a compare-and-set script. Of the
   rotations that present one token at once, exactly one succeeds (core §4.5.2).
 - `ValkeySessionStore::create_if_absent` writes with `SET NX` and refuses a taken identifier as

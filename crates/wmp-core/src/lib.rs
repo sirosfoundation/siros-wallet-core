@@ -39,6 +39,7 @@ pub mod evidence;
 pub mod flowcontext;
 pub mod handler;
 pub mod invitation;
+pub mod jcs;
 pub mod jsonrpc;
 pub mod methods;
 pub mod mls;

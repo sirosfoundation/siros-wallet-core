@@ -122,8 +122,8 @@ pub struct ResponderAuth {
 }
 
 /// The payload the §4.4.3 `signed_challenge` signature covers, and the
-/// §4.4.5 responder authentication reuses (core §4.4.3, PR #61): the
-/// JCS-canonicalized form is the field order below.
+/// §4.4.5 responder authentication reuses (core §4.4.3, PR #61). The
+/// signature covers its RFC 8785 form.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChallengeSignaturePayload {
     /// The challenge signed: the responder's challenge for §4.4.3, the
@@ -138,16 +138,14 @@ pub struct ChallengeSignaturePayload {
 }
 
 impl ChallengeSignaturePayload {
-    /// The JCS-canonicalized JSON bytes of the payload (§4.4.3: the
-    /// UTF-8 encoding of the canonicalized object, the detached JWS's
-    /// payload).
+    /// The detached JWS's payload: the RFC 8785 form of the payload, as
+    /// UTF-8 bytes (§4.4.3).
     ///
     /// # Errors
     ///
-    /// Never in practice: the payload is plain strings. The result
-    /// mirrors serde's own error for completeness.
+    /// The refusals of [`crate::jcs::canonical_bytes`].
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
-        serde_json::to_vec(self)
+        crate::jcs::canonical_bytes(self)
     }
 }
 
