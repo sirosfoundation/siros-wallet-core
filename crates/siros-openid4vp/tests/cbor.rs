@@ -4,7 +4,7 @@
 
 use siros_openid4vp::cbor::cose::{CoseShape, coset, read_sign1};
 use siros_openid4vp::cbor::{
-    CborError, Value, decode, encode, encode_deterministic, of_json, to_json,
+    CborError, MAX_DEPTH, Value, decode, encode, encode_deterministic, of_json, to_json,
 };
 use siros_openid4vp::json::Node;
 use siros_testkit::reading::model_value;
@@ -25,7 +25,7 @@ fn embedded(bytes: Vec<u8>) -> Value {
 fn a_key_twice_is_refused_at_every_depth() {
     let repeated = |e: &CborError| matches!(e, CborError::RepeatedKey(_));
     let deep = format!("{}00", "81".repeat(300));
-    let keyed = format!("{}00{}", "a1".repeat(200), "00".repeat(200));
+    let keyed = format!("{}00{}", "a1".repeat(MAX_DEPTH), "00".repeat(MAX_DEPTH));
     // (name, CBOR, the refusal expected, if any).
     type Fixture<'a> = (&'a str, &'a str, Option<fn(&CborError) -> bool>);
     let cases: [Fixture<'_>; 20] = [
@@ -67,7 +67,7 @@ fn a_key_twice_is_refused_at_every_depth() {
             "a2f601f702",
             Some(|e| matches!(e, CborError::Simple { value: 23 })),
         ),
-        ("200 maps nested in keys", keyed.as_str(), None),
+        ("32 maps nested in keys", keyed.as_str(), None),
         ("a repeat inside a key", "a1a2010001000a", Some(repeated)),
         (
             "a byte after the item",
@@ -83,7 +83,7 @@ fn a_key_twice_is_refused_at_every_depth() {
         (
             "300 nested arrays",
             deep.as_str(),
-            Some(|e| matches!(e, CborError::Depth { levels: 256 })),
+            Some(|e| matches!(e, CborError::Depth { levels: MAX_DEPTH })),
         ),
     ];
     for (name, text, refused) in cases {

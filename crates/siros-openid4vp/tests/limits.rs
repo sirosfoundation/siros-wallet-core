@@ -8,6 +8,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use siros_openid4vp::arrival::Unreadable;
+use siros_openid4vp::cbor::{self, CborError};
 use siros_openid4vp::json::{JsonError, MAX_DEPTH, MAX_TEXT, Node};
 use siros_openid4vp::request::MetadataError;
 
@@ -160,4 +161,33 @@ fn a_text_past_max_text_is_refused_before_it_is_read() {
         "{heap:?} for {} bytes",
         hostile.len()
     );
+}
+
+/// `levels` CBOR arrays, each inside the one before, around a 0.
+fn nested_cbor(levels: usize) -> Vec<u8> {
+    let mut bytes = vec![0x81; levels];
+    bytes.push(0x00);
+    bytes
+}
+
+/// RFC 8949 §10 lets the wallet bound nesting. A hostile depth is refused at its 33rd level,
+/// before the reading asks for a byte of heap.
+#[test]
+fn cbor_nesting_past_max_depth_is_refused_where_it_opens() {
+    cbor::decode(&nested_cbor(cbor::MAX_DEPTH)).expect("32 levels read");
+    assert!(matches!(
+        cbor::decode(&nested_cbor(cbor::MAX_DEPTH + 1)),
+        Err(CborError::Depth {
+            levels: cbor::MAX_DEPTH
+        })
+    ));
+    let hostile = nested_cbor(1_000_000);
+    let (read, heap) = measured(|| cbor::decode(&hostile).map(drop));
+    assert!(matches!(
+        read,
+        Err(CborError::Depth {
+            levels: cbor::MAX_DEPTH
+        })
+    ));
+    assert_eq!(heap.bytes, 0);
 }

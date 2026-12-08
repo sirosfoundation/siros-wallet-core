@@ -6,9 +6,6 @@ use ciborium::value::{Integer, Value};
 
 use super::CborError;
 
-/// The deepest nesting of arrays, maps and tags [`decode`](super::decode) reads.
-pub(super) const DEPTH: usize = 256;
-
 /// `undefined` (RFC 8949 §3.3).
 const UNDEFINED: u8 = 23;
 

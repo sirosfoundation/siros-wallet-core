@@ -17,7 +17,16 @@ use siros_explain::Explain;
 
 use crate::json::{Distinct, JsonError, Node, Number};
 pub use crate::plugins::members::Item;
-use read::{DEPTH, Lengths, Reader};
+use read::{Lengths, Reader};
+
+/// The deepest nesting of arrays, maps and tags [`decode`] reads. RFC 8949 §10 lets a decoder
+/// limit nesting; this is the wallet's bound.
+///
+/// - ISO/IEC 18013-5 Annex D's DeviceResponse nests 7 levels. Each item it embeds nests 4 at most.
+/// - siros-zkp-req's presentation reader reads 32 levels.
+/// - Each level takes a frame of the reader, of the key check and of the key forms. A key's form
+///   copies the forms of the maps inside it, so that work grows with the size times the depth.
+pub const MAX_DEPTH: usize = 32;
 
 /// Why bytes are no CBOR data item the wallet reads, or a value does not convert.
 #[derive(Debug, thiserror::Error, Explain)]
@@ -114,7 +123,7 @@ pub enum CborError {
 ///
 /// The bytes are no data item ciborium's `Value` holds, bytes follow it, or a map repeats a key.
 pub fn decode(bytes: &[u8]) -> Result<Value, CborError> {
-    read(Reader::new(bytes, DEPTH, Lengths::Any))
+    read(Reader::new(bytes, MAX_DEPTH, Lengths::Any))
 }
 
 /// One data item as [`decode`] reads it, with definite lengths alone (RFC 8949 §4.2.1) and
