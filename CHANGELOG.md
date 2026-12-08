@@ -16,6 +16,9 @@ All notable changes to this workspace. The format follows
   request, and its trust decision states the DID document. The request verifies under the
   `publicKeyJwk` of the verification method its `kid` names. `DidRefusal` names each refused
   rule (A5, A6).
+- `siros-did`'s feature `mls` adds `DecentralizedIdentifierMls`, which reads `did:mls` (wmp-mls §9).
+  The request verifies under its `x5c` leaf, and the trust service evaluates the leaf's
+  `x509_hash`. The form `decentralized_identifier:did:mls:` is the one OpenID4VP 1.0 defines.
 - `siros-paso::scheme`, behind the feature `scheme`, renders another scheme's transaction data
   with PaSO's engine. A `Scheme` holds the scheme's settings: its type prefix, its registration
   document's key, its `LabelLimits`, the Key Binding JWT claims or mdoc elements its presentation

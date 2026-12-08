@@ -15,9 +15,18 @@ siros-explain = { workspace = true }
 siros-syntax = { workspace = true }
 siros-i18n = { workspace = true }
 thiserror = { workspace = true }
+siros-x509 = { workspace = true, optional = true }
+
+[features]
+# `DecentralizedIdentifierMls`: the did:mls method, its Verifier named by its x5c leaf (wmp-mls §9).
+mls = ["dep:siros-x509"]
 
 [dev-dependencies]
 siros-testkit = { workspace = true }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "mls"
+required-features = ["mls"]

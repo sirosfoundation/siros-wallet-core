@@ -3358,6 +3358,7 @@ dependencies = [
  "siros-openid4vp",
  "siros-syntax",
  "siros-testkit",
+ "siros-x509",
  "thiserror 2.0.21",
 ]
 

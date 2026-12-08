@@ -2525,6 +2525,26 @@ parameter"). The caller's trust service resolves the DID and decides the trust.
 - **Endpoint.** The trust decision's `endpoints` vouch for a `response_uri` they list exactly
   (`Framework`; A12 otherwise). Without them the request vouches (`Request`).
 
+**`did:mls`** (feature `mls`; wmp-mls §9, wmp-openid4x §7.9 option 3, spec PRs #49 and #60). A
+build that serves MLS groups registers `DecentralizedIdentifierMls` in place of
+`DecentralizedIdentifier`. It reads every other method as `DecentralizedIdentifier` does.
+
+- A `did:mls` DID names an MLS group by its RFC 9420 GroupId in base64url. The group is the
+  presentation's audience, so the Verifier keeps the group's Client Identifier.
+- Its DID document derives from the DID and holds no verification method (spec PR #60). No
+  resolution is asked, and the `kid` stays unread.
+- The protected header's `x5c` names the key (A5, `X509Refusal`; siros-x509's `X5c::of`). The
+  request verifies under the leaf's key (A8).
+- One evaluation asks the Verifier's trust: `Evaluation::Decide { subject: { type: "client_id",
+  id: "x509_hash:<the leaf hash>" }, action: { name: "credential-verifier" }, resource: <the
+  chain>, context: <the claim's context> }`. The trust service thus lists the Verifier as it
+  lists an `x509_hash` Verifier (origin/main efd6410e, issue #210).
+- `Permit` binds the key of the leaf the permitted resource carries (`Decided::derived`, the
+  core's `x5c` reader); the core refuses a `Deny` as A6. The endpoint rule is
+  `DecentralizedIdentifier`'s.
+
+The form `did:mls:<group>` without the prefix names the prefix `did`, which A2 refuses (§5.9.3).
+
 ### 4.5 Rules
 
 Each rule has one owner and one code. A routed rule answers with an error response on the
@@ -3736,7 +3756,7 @@ primitives crates, so each mechanism is a feature of the core.
 ```text
 siros-openid4vp     the core: a request in, a response built               match | resolve | register | dc-api | uri | signed | request-decryption | cbor | transaction-data | sha3 | blake2 | k12 | sri | claims
 ├── siros-x509      x509_hash, x509_san_dns                                 signed
-├── siros-did       decentralized_identifier                                signed
+├── siros-did       decentralized_identifier; mls: did:mls                  signed; mls: siros-x509
 ├── siros-mdoc      mso_mdoc; B.2.6's handover; module DeviceMac            claims; resolve: cbor; register: register
 ├── siros-sdjwt     dc+sd-jwt                                               claims; register: register
 ├── siros-paso      PaSO's transaction data; modules Paso, RandomIds, CoseEncrypt   transaction-data, sri; sealed-signals: cbor; scheme; default styled
@@ -3759,7 +3779,7 @@ siros-matcher       siros-dc-matcher: the core and the plug-ins without resolve,
 | :-- | :-- | :-- |
 | siros-openid4vp | siros-explain; siros-syntax; siros-i18n without default features, with `derive` | the error contract (section 4.13); `checked!`, `Keyed`, `AllOf`, and the `Value` a `ClaimText` holds; its statements, the `Context` its extension points receive and the `Text` its outputs hold (section 4.14) |
 | siros-x509 | the core; siros-explain; siros-syntax; siros-i18n | the traits it implements; its errors' contract and `checked!`; the `Context` its prefix claim resolves the Verifier's name through (`ClaimText::Text`) |
-| siros-did | the core; siros-explain; siros-syntax; siros-i18n | as siros-x509 |
+| siros-did | the core; siros-explain; siros-syntax; siros-i18n; siros-x509 under `mls` | as siros-x509; under `mls`, a `did:mls` request's `x5c` chain and its leaf's key |
 | siros-qes | the core; siros-explain; siros-syntax; siros-i18n with `derive` | the traits it implements; its errors' contract, `checked!` and `AllOf`; its statements `QesTitle` and `QesText` |
 | siros-webuild | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract and `checked!` |
 | siros-zkp-req | the core; siros-mdoc | the DCQL reader, `json`, `cbor` and the identifiers it reads a query with; it implements no plug-in trait (Appendix A); siros-mdoc's `DocType` for `meta.doctype_value` |
@@ -5769,6 +5789,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `X509Hash` | `lib` | siros-x509's `x509_hash`, for every host | Holds: a unit struct |
 | `X509SanDns` | `lib` | siros-x509's `x509_san_dns`, for every host | Holds: a unit struct |
 | `DecentralizedIdentifier` | `lib` | siros-did's `decentralized_identifier`, for every host | Holds: a unit struct |
+| `DecentralizedIdentifierMls` | `lib` | siros-did's `decentralized_identifier` with `did:mls`, for every host, under `mls` | Holds: a unit struct |
 | `Did` | `did` | A DID (DID Core §3.1) | Holds: private fields; `Did::parse` alone makes one |
 | `DidUrl` | `did` | A DID URL naming a fragment of its DID's document (DID Core §3.2) | Holds: private fields; `DidUrl::of` alone makes one, from its DID |
 | `DidRefusal` | `lib` | Why a claim or its decisions break `decentralized_identifier`'s rule (A5, A6) | Holds: an enum with an `Explain` id per variant |
@@ -6222,6 +6243,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | Unauthenticated, core | A1, A2, A3, A6 (a `Deny` on the access evaluation; a `Deny` on a resolution before the access evaluation's `Permit`), A7 (an `alg` the test `Haip` does not state, before any question), A8 (a payload altered after signing; an attacker's signature with its header `jwk` beside the Verifier's `x5c`), A9 to A13, A14 (`TestObjectRule`'s refusal under its own code) | 14 |
 | A5, siros-x509 | `x509_hash`: the identifier no base64url of 32 octets; the leaf's hash unequal. `x509_san_dns`: the identifier no DNS name in preferred name syntax; no dNSName of the leaf naming it; without `endpoints`, a `response_uri` on another host (A12). Both: `x5c` absent; `x5c` empty; an item no base64; an item no DER certificate; an item with one trailing byte (x509-cert's entry point); the leaf's key no uncompressed P-256 point | 11 |
 | A5, A6, siros-did | A5: the identifier no DID (a method name with a capital, an empty method-specific id); no `kid`; a `kid` of another DID, the DID itself, an empty fragment, a relative `kid`. A6: no document; a document of another `id`; `verificationMethod` no array, a method without `id`; no method named; two methods named; no `publicKeyJwk`; a private member; a `Deny` on the trust question after the resolution's `Permit` | 16 |
+| siros-did with `mls` | `did:mls:` without the prefix (A2); `x5c` absent (A5); a Request Object under another key (A8) | 3 |
 | Routed | P1 (absent, a type no registered type names); C5 (absent, no registered mode on the channel, `direct_post`); P5; P6; P7; N1; S3; S4; C7 (no key the rule accepts, no `enc` it accepts) | 13 |
 | Entry points | fluent-uri's parse (U3: an invalid percent-encoding); serde_urlencoded's read through `QueryRead` (U4: an unknown name twice); `ClientId::parse` (U3: `%FF` in `client_id`); base64 (U10: a part no base64url); the `json` module under JOSE: a header member twice (U10), a payload member twice (U3), a JWS JSON member twice (U10), a signature object's member twice (U10), an unprotected header's member twice (U10); RFC 7515 §7.2.1 (U10: one name in both headers) | 10 |
 | Response URI answer | no JSON object; a member twice; a relative `redirect_uri`; a registered reader's refusal (`AnswerError::Reader`: siros-webuild's `Cs02ErrorAnswer` over an `error` outside RFC 6749 Appendix A.7) | 4 |
@@ -6235,7 +6257,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
 | Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `Sign1Fault::Label` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
-| **Total** | | **187** |
+| **Total** | | **190** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing
@@ -6706,7 +6728,7 @@ lines all read 0.
 ```text
 siros-openid4vp       the core: a request in, a response built
 ├── siros-x509        x509_hash, x509_san_dns
-├── siros-did         decentralized_identifier
+├── siros-did         decentralized_identifier; did:mls
 ├── siros-mdoc        mso_mdoc; B.2.6's handover; module DeviceMac; the stored mdoc's reading and registration
 ├── siros-sdjwt       dc+sd-jwt; the issued SD-JWT's reading, registration and selection
 ├── siros-paso        PaSO's transaction data; modules Paso, RandomIds, CoseEncrypt; scheme
@@ -6737,7 +6759,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | :-- | :-- | :-- | :-- |
 | siros-openid4vp | wallet-rs | `match`, `resolve`, `dc-api`, `uri`, `signed`, `request-decryption`, `cbor`, `transaction-data`, `sha3`, `blake2`, `k12`, `sri`, `claims` | siros-explain; siros-syntax; siros-i18n without default features, with `derive` |
 | siros-x509 | wallet-rs | none | the core (`signed`); siros-explain; siros-syntax; siros-i18n |
-| siros-did | new (section 4.4), origin/main's `intake::signature` DID arm | none | the core (`signed`); siros-explain; siros-syntax; siros-i18n |
+| siros-did | new (section 4.4), origin/main's `intake::signature` DID arm and engine `did:mls` | `mls` | the core (`signed`); siros-explain; siros-syntax; siros-i18n; `mls`: siros-x509 |
 | siros-mdoc | wallet-rs | `resolve`, `test-util` | the core (`claims`; `resolve`: `cbor`); siros-explain; siros-syntax |
 | siros-sdjwt | wallet-rs | `resolve` | the core (`claims`); siros-explain; siros-syntax |
 | siros-paso | wallet-rs | `resolve`, `sealed-signals`, `scheme`, `test-util` | the core (`transaction-data`, `sri`; `sealed-signals`: `cbor`); siros-explain; siros-syntax; siros-i18n with `derive`; `resolve`: siros-x509 |

@@ -11,7 +11,9 @@
 //!   context. Its decision carries the DID document under `trust_metadata`.
 //!
 //! A resolution's `Permit` grants nothing, so the crate reads the trust decision's document and
-//! binds the key from it. The trust service resolves the DID and decides the trust.
+//! binds the key from it. The trust service resolves the DID and decides the trust. With the
+//! feature `mls`, `DecentralizedIdentifierMls` also reads `did:mls`, whose Verifier signs under
+//! its `x5c` leaf (wmp-mls §9).
 //!
 //! ```
 //! use siros_did::DecentralizedIdentifier;
@@ -43,6 +45,8 @@
 
 mod claim;
 mod did;
+#[cfg(feature = "mls")]
+mod mls;
 
 use siros_explain::Explain;
 use siros_openid4vp::authenticate::{
@@ -140,8 +144,62 @@ pub enum DidRefusal {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DecentralizedIdentifier;
 
+/// `decentralized_identifier` with the `did:mls` method (wmp-mls §9; wmp-openid4x §7.9 option 3;
+/// spec PRs #49 and #60). A `did:mls` request verifies under its `x5c` leaf. The trust service
+/// evaluates the leaf's `x509_hash` Client Identifier, and resolves nothing. Every other method
+/// reads as [`DecentralizedIdentifier`] reads it. A build registers one of the two, since the
+/// registry refuses a prefix name twice.
+#[cfg(feature = "mls")]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DecentralizedIdentifierMls;
+
 pub(crate) fn refused(rule: DidRefusal) -> Box<dyn Explain> {
     Box::new(rule)
+}
+
+/// The claim's DID (A5).
+fn did(claim: &ClientClaim<'_>) -> Result<Did, Box<dyn Explain>> {
+    Did::parse(claim.original()).ok_or_else(|| {
+        refused(DidRefusal::Syntax {
+            original: claim.original().to_owned(),
+        })
+    })
+}
+
+/// The claim of a DID the trust service resolves: its `kid` a DID URL of the DID (A5).
+fn resolved<'c>(
+    claim: ClientClaim<'c>,
+    did: Did,
+) -> Result<Box<dyn PrefixClaim + 'c>, Box<dyn Explain>> {
+    let syntax = || {
+        refused(DidRefusal::Syntax {
+            original: claim.original().to_owned(),
+        })
+    };
+    let kid = claim
+        .signed()
+        .header()
+        .kid()
+        .ok_or_else(|| refused(DidRefusal::KidAbsent))?;
+    let kid = DidUrl::of(&did, kid.as_str()).ok_or_else(|| {
+        refused(DidRefusal::Kid {
+            kid: kid.as_str().to_owned(),
+            did: did.to_string(),
+        })
+    })?;
+    let (Some(did_id), Some(kid_id)) = (
+        EntityId::parse(did.to_string()),
+        EntityId::parse(kid.to_string()),
+    ) else {
+        return Err(syntax());
+    };
+    Ok(Box::new(DidClaim {
+        claim,
+        did,
+        kid,
+        did_id,
+        kid_id,
+    }))
 }
 
 impl ClientPrefix for DecentralizedIdentifier {
@@ -156,35 +214,30 @@ impl<H> PrefixHost<H> for DecentralizedIdentifier {
         claim: ClientClaim<'c>,
         _host: &H,
     ) -> Result<Box<dyn PrefixClaim + 'c>, Box<dyn Explain>> {
-        let syntax = || {
-            refused(DidRefusal::Syntax {
-                original: claim.original().to_owned(),
-            })
-        };
-        let did = Did::parse(claim.original()).ok_or_else(syntax)?;
-        let kid = claim
-            .signed()
-            .header()
-            .kid()
-            .ok_or_else(|| refused(DidRefusal::KidAbsent))?;
-        let kid = DidUrl::of(&did, kid.as_str()).ok_or_else(|| {
-            refused(DidRefusal::Kid {
-                kid: kid.as_str().to_owned(),
-                did: did.to_string(),
-            })
-        })?;
-        let (Some(did_id), Some(kid_id)) = (
-            EntityId::parse(did.to_string()),
-            EntityId::parse(kid.to_string()),
-        ) else {
-            return Err(syntax());
-        };
-        Ok(Box::new(DidClaim {
-            claim,
-            did,
-            kid,
-            did_id,
-            kid_id,
-        }))
+        let did = did(&claim)?;
+        resolved(claim, did)
+    }
+}
+
+#[cfg(feature = "mls")]
+impl ClientPrefix for DecentralizedIdentifierMls {
+    fn name(&self) -> PrefixName {
+        DECENTRALIZED_IDENTIFIER
+    }
+}
+
+#[cfg(feature = "mls")]
+impl<H> PrefixHost<H> for DecentralizedIdentifierMls {
+    fn claim<'c>(
+        &'c self,
+        claim: ClientClaim<'c>,
+        _host: &H,
+    ) -> Result<Box<dyn PrefixClaim + 'c>, Box<dyn Explain>> {
+        let did = did(&claim)?;
+        if did.method() == mls::MLS {
+            return mls::MlsClaim::read(claim)
+                .map(|claim| Box::new(claim) as Box<dyn PrefixClaim + 'c>);
+        }
+        resolved(claim, did)
     }
 }
