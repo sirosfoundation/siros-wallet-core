@@ -1,6 +1,6 @@
 //! `check_tampered`: the records phase 2 rejects or falls back on.
 
-use crate::common::HaipHost;
+use crate::common::{HaipHost, sri};
 use serde_json::{Value, json};
 use siros_openid4vp::matching::{EntryView, Views};
 use siros_openid4vp::request::{Multiplicity, QuerySet};
@@ -202,7 +202,7 @@ pub(super) fn renewed(
     for (key, content) in &mut target.documents {
         if key == "paso" {
             let mut document: Value = serde_json::from_slice(content).expect("a PaSO document");
-            document["integrity"] = json!("sha256-renewed");
+            document["integrity"] = json!(sri(b"renewed metadata"));
             *content = document.to_string().into_bytes();
         }
     }

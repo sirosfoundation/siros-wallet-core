@@ -6886,7 +6886,7 @@ SIROS crate.
 | `ServedTypes`, `Unserved`, `TypeRepeated`, `SourceInputs` (K1) | Superseded: the registration holds the documents, and phase 1 binds over them in the matcher and the wallet alike. |
 | `Binding::kb_jwt_claims`, `Jti`, `KbJwtInputs`, `HashAlg`, `AlgClaim`, `HashesAlgFault` (T7) | The core's `txhash` (B.3.3.1); siros-paso's `respond` and `sca`; siros-ts12's `jti`, `response_mode` and `amr`. |
 | `Amr`, `AmrCategories`, `Factor`, `Inherence`, `Knowledge`, `Possession` | The core's `host::authentication`; siros-paso's `amr` and `BiometricClass`. |
-| `Payment`, `PaymentAmount`, `CurrencyCode`, `Integrity`, `IntegrityFault` | siros-paso's Payment rulebook; siros-paso's schema `paso_currency` over siros-syntax's ISO 4217 table; the core's `sri`. |
+| `Payment`, `PaymentAmount`, `CurrencyCode`, `Integrity`, `IntegrityFault` | siros-paso's Payment rulebook; siros-paso's schema `paso_currency` over siros-syntax's ISO 4217 table; the core's `sri`. `sri::Integrity::parse` keeps the strongest algorithm's digests (W3C SRI §3.3.4) that decode as RFC 4648 §4's base64 of its length, and `matches` compares bytes. |
 | `ts12`: payment, login_risk_transaction, account_access, emandate; `Ts12PayloadFault`, `MemberPath` | siros-ts12: payment and login_risk_transaction (CS-12 §7.1 item 1); account_access and emandate find no metadata in the `ts12` document (section 4.10.2). |
 | `TypeId`, `TypeFamily`, `Ts12Type`, `EmptyTypeId` | The registry's type prefixes, `urn:paso:sca:` and `urn:eudi:sca:`. |
 | `definition::grapheme` with its generated table | siros-paso, over unicode-segmentation. |

@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256, Sha512};
 use sha3::Sha3_256;
 use siros_openid4vp::hash::{Blake2, HashAlgorithm, K12, Sha2, Sha3};
 use siros_openid4vp::host::CoreHost;
+use siros_openid4vp::ids::InvalidId;
 use siros_openid4vp::matching::{Accepted, Match};
 use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::request::Request;
@@ -139,26 +140,68 @@ fn subresource_integrity_follows_the_w3c_example() {
     let body = b"alert('Hello, world.');";
     let s384 = "sha384-H8BRh8j48O9oYatfu5AZzq6A9RINhZO5H16dQZngK7T62em8MUt1FLm52t+eX6xO";
     let s512 = "sha512-Q2bFTOhEALkN8hOms2FKTDLy7eugP2zFZ1T8LCvX42Fp3WoNr3bjZSAHeOsHrbV1Fu9/A0EzCinRE7Af1ofPrw==";
+    // `printf %s "$text" | openssl dgst -<alg> -binary | base64`, OpenSSL 3, of the example's
+    // body and of "x".
+    let s256 = "sha256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng=";
+    let x384 = "sha384-11LCxR+6DimqGQVwqdQlPkQHegWNMpf6OlYw1b0BJiL5fCisrtMTtcg7uZDKp9qF";
+    let x512 = "sha512-pKvURIxJVi2CgRXROh/M6pJ/UrTVRZKX+LQ+QtqJI4vBNibkPcs43bCCSIkn7JBPtCBXRDmD6IWFF51QVRr+Yg==";
+    let url = |metadata: &str| metadata.replace('+', "-").replace('/', "_");
+    // The core refuses metadata in two cases, so nothing matches it.
+    let refused = [
+        // No token is valid metadata of a supported algorithm (§3.3.3). §3.3.5 would match any
+        // content; the core refuses on purpose.
+        url(s256),
+        "md5-AAAA".to_owned(),
+        "sha384-".to_owned(),
+        String::new(),
+        // No digest of the strongest algorithm is the base64 of its result (§2.1): a missing
+        // pad, an extra pad, another length. §3.3.5 matches no content.
+        s256.trim_end_matches('=').to_owned(),
+        format!("{s256}="),
+        format!("sha384-{}", &s256["sha256-".len()..]),
+        "sha384-AAAA".to_owned(),
+        format!("{s384} sha512-AAAA"),
+    ];
+    for metadata in refused {
+        assert_eq!(
+            sri::Integrity::parse(&metadata),
+            Err(InvalidId {
+                what: "W3C SRI integrity metadata",
+                value: metadata.clone(),
+            }),
+            "{metadata:?}"
+        );
+        assert!(
+            !sri::matches(body, &SriMetadata::written(metadata.clone())),
+            "{metadata:?}"
+        );
+    }
     let cases = [
+        (body.to_vec(), s256.to_owned(), true),
         (body.to_vec(), s384.to_owned(), true),
         (body.to_vec(), s512.to_owned(), true),
         (body.to_vec(), format!("{s384} {s512}"), true),
-        // The strongest algorithm decides; any of its digests may match.
+        // §3.3.4: the strongest algorithm decides, and any of its digests may match. A weaker
+        // algorithm's digest takes no part.
+        (body.to_vec(), format!("{x384} {s512}"), true),
+        (body.to_vec(), format!("{s384} {x512}"), false),
+        (body.to_vec(), format!("{x512} {s512}"), true),
         (body.to_vec(), format!("sha384-AAAA {s512}"), true),
-        (body.to_vec(), format!("{s384} sha512-AAAA"), false),
+        (body.to_vec(), format!("{s512} {}", url(s384)), true),
         ([&body[..], b" "].concat(), s384.to_owned(), false),
-        (body.to_vec(), "md5-AAAA".to_owned(), false),
         // §3.3.3: an option, an algorithm in any case, an unsupported algorithm beside one.
         (body.to_vec(), format!("{s384}?ct=a"), true),
         (body.to_vec(), s384.replace("sha384", "SHA384"), true),
         (body.to_vec(), format!("{s384} md5-AAAA"), true),
-        // CSP3's base64-value: `=` ends it, twice at most, and it is not empty. A weaker
-        // algorithm's digest breaks the metadata that the strongest would pass.
-        (body.to_vec(), format!("{s512} sha384-A=A"), false),
-        (body.to_vec(), format!("{s512} sha384-A==="), false),
-        (body.to_vec(), format!("{s512} sha384-"), false),
-        (body.to_vec(), "sha384-".to_owned(), false),
-        (body.to_vec(), String::new(), false),
+        // §3.3.3 passes over a token that is no valid metadata (§3.5): its digest is no CSP2
+        // `base64-value`, or an option holds no VCHAR. Tokens split at ASCII white space only,
+        // so U+00A0 stays inside a token.
+        (body.to_vec(), format!("{s512} sha384-A=A"), true),
+        (body.to_vec(), format!("{s512} sha384-A==="), true),
+        (body.to_vec(), format!("{s512} sha384-"), true),
+        (body.to_vec(), format!("{s384} {}", url(s512)), true),
+        (body.to_vec(), format!("{x512} {s512}?\u{e9}"), false),
+        (body.to_vec(), format!("{x512} x\u{a0}{s512}"), false),
         (
             body.to_vec(),
             sri::integrity(body).as_str().to_owned(),
@@ -174,13 +217,7 @@ fn subresource_integrity_follows_the_w3c_example() {
         let written = SriMetadata::written(metadata);
         assert_eq!(sri::matches(&content, &written), want, "{written:?}");
     }
-    assert_eq!(
-        sri::integrity(body).as_str(),
-        format!(
-            "sha256-{}",
-            base64::engine::general_purpose::STANDARD.encode(Sha256::digest(body))
-        )
-    );
+    assert_eq!(sri::integrity(body).as_str(), s256);
 }
 
 /// What phase 2 answered: the VP Token's and the Authorization Response's JSON, and the delivery.
