@@ -795,6 +795,18 @@
       ]
     },
     {
+      "name": "siros-federation",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
       "name": "siros-attestation",
       "names": [
         "siros-openid4vp",

@@ -54,6 +54,7 @@ proves its sources complete for each locale it ships.
 | `siros-openid4vp` | The core: a request in, a response built. Arrival, the envelope, routing, Verifier authentication, DCQL, matching and consent, phase 2, and every extension point's trait |
 | `siros-x509` | The `x509_hash` and `x509_san_dns` Client Identifier Prefixes |
 | `siros-did` | The `decentralized_identifier` Client Identifier Prefix: the `kid`'s verification method in the DID document the trust service resolves; under `mls`, `did:mls` with the Verifier named by its `x5c` leaf, and the drafts' `did` prefix of WMP's `did:mls` Client Identifier |
+| `siros-federation` | The `openid_federation` Client Identifier Prefix: the key and the metadata of the Trust Chain the trust service resolves, which replace `client_metadata`; without `signed`, the prefix's declaration for a matcher |
 | `siros-attestation` | The `verifier_attestation` Client Identifier Prefix: the Verifier Attestation JWT, its issuer's trust and signature, and the `cnf` key the request verifies under |
 | `siros-mdoc` | `mso_mdoc`: B.2.6's handover, the `DeviceMac` module, the stored mdoc's reading (`stored`), and its registration: the view with `validityInfo` (`registration`) |
 | `siros-sdjwt` | `dc+sd-jwt`: the issued SD-JWT read into its document and view with validity (`Registered`), and its presentation with a compact Key Binding JWT |
@@ -89,6 +90,7 @@ siros-openid4vp       the core: a request in, a response built   match | resolve
 ├── siros-x509        x509_hash, x509_san_dns                     signed
 ├── siros-did         decentralized_identifier; mls: did:mls      signed; mls: siros-x509
 ├── siros-attestation verifier_attestation                        signed; siros-x509
+├── siros-federation  openid_federation                           signed: signed
 ├── siros-mdoc        mso_mdoc; B.2.6's handover; module DeviceMac; the stored mdoc's reading and registration   claims; resolve: resolve, cbor; register: register
 ├── siros-sdjwt       dc+sd-jwt; the issued SD-JWT's registration and presentation   claims; resolve: resolve; register: register
 ├── siros-paso        PaSO's transaction data; modules Paso, RandomIds, IssuerTrust, CoseEncrypt; resolve: siros-x509's x5c   transaction-data, sri; resolve: resolve; sealed-signals: cbor; scheme; styled: siros-i18n's styled

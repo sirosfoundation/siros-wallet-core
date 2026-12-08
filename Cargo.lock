@@ -3398,6 +3398,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "siros-federation"
+version = "0.1.0"
+dependencies = [
+ "fluent-uri",
+ "siros-explain",
+ "siros-i18n",
+ "siros-openid4vp",
+ "siros-syntax",
+ "siros-testkit",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "siros-i18n"
 version = "0.1.0"
 dependencies = [
@@ -3463,6 +3476,7 @@ dependencies = [
  "siros-credman",
  "siros-did",
  "siros-explain",
+ "siros-federation",
  "siros-i18n",
  "siros-mdoc",
  "siros-openid4vp",
@@ -3706,6 +3720,8 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "siros-explain",
+ "siros-federation",
+ "siros-i18n",
  "siros-mdoc",
  "siros-openid4vp",
  "siros-testkit",

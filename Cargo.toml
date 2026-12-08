@@ -6,6 +6,7 @@ members = [
     "crates/siros-x509",
     "crates/siros-did",
     "crates/siros-attestation",
+    "crates/siros-federation",
     "crates/siros-paso",
     "crates/siros-qes",
     "crates/siros-credman",
@@ -85,6 +86,7 @@ siros-syntax = { path = "crates/siros-syntax" }
 siros-x509 = { path = "crates/siros-x509" }
 siros-did = { path = "crates/siros-did" }
 siros-attestation = { path = "crates/siros-attestation" }
+siros-federation = { path = "crates/siros-federation" }
 siros-credman = { path = "crates/siros-credman" }
 siros-consent-ui = { path = "crates/siros-consent-ui" }
 siros-webuild = { path = "crates/siros-webuild" }

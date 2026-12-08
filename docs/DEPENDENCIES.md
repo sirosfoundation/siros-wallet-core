@@ -26,7 +26,7 @@ The engine should consume these before writing anything:
 | --- | --- |
 | `siros-openid4vp` | Every OpenID4VP rule: arrival, authentication, DCQL, matching, the response and its sealing through the `Haip` module the engine implements; JSON and CBOR with distinct member names. |
 | `siros-trust` | Issuer chains from `x5c`/`x5chain`, path validation with the RFC 5280 rules, admission witnesses — the local-trust seam the engine's guarantee-level enum leaves open. |
-| `siros-sdjwt`, `siros-mdoc`, `siros-x509`, `siros-did`, `siros-attestation` | The plug-ins the engine's builds register with the core. |
+| `siros-sdjwt`, `siros-mdoc`, `siros-x509`, `siros-did`, `siros-attestation`, `siros-federation` | The plug-ins the engine's builds register with the core. |
 
 ## The jose-rs caveats the vectors must cover
 

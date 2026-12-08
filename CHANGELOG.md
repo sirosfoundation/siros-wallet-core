@@ -26,6 +26,14 @@ All notable changes to this workspace. The format follows
   decision states, and the request under its `cnf` key. A decision on the Verifier, with the
   `cnf` key as its resource, gives its name and facts. `AttestationRefusal` names each refused
   rule (A5, A6).
+- `siros-federation` implements the `openid_federation` Client Identifier Prefix (OpenID4VP 1.0
+  §5.9.3). The trust service resolves the Entity. Its trust decision states the final metadata at
+  `trust_metadata.metadata.openid_credential_verifier`, and that metadata replaces
+  `client_metadata`. The request verifies under the metadata's key. Its `request_uris`,
+  `response_uris` and `redirect_uris` constrain the endpoints. The Request Object holds OpenID
+  Federation 1.0 §12.1.1.1's `sub`, `jti` and `exp` rules. `FederationRefusal` names each
+  refused rule (A5, A6). Without its default feature `signed`, the crate declares the
+  prefix alone, for a matcher's `RegistryBuilder::declared_prefix`.
 - `siros-paso::scheme`, behind the feature `scheme`, renders another scheme's transaction data
   with PaSO's engine. A `Scheme` holds the scheme's settings: its type prefix, its registration
   document's key, its `LabelLimits`, the Key Binding JWT claims or mdoc elements its presentation
