@@ -27,8 +27,8 @@ fn client_metadata() -> Value {
 }
 
 fn review(query: &Value, metadata: &Value) -> Value {
-    let answer = review_zkp_req_request(to_js(query), to_js(metadata))
-        .expect("the review serializes");
+    let answer =
+        review_zkp_req_request(to_js(query), to_js(metadata)).expect("the review serializes");
     serde_wasm_bindgen::from_value(answer).expect("the answer is JSON")
 }
 
