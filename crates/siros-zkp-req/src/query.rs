@@ -139,9 +139,10 @@ impl ZkpReqQuery {
     /// [`RequestRule`]: the first rule the query breaks: OpenID4VP 1.0, Section 6.1's `claims`
     /// and `meta`, which the core's reader leaves to the format, then Sections 1.1, 2 and 2.1.
     pub fn parse(query: &Query<'_>) -> Result<Self, RequestRule> {
+        // The core's reader bounds the query's depth and length before serde_json reads it.
+        let claims = claims(query)?;
         let object: Map<String, Value> =
             serde_json::from_str(query.object().get()).map_err(|_| RequestRule::QueryNotObject)?;
-        let claims = claims(query)?;
         let meta = match object.get("meta") {
             None => return Err(RequestRule::MetaInvalid(MemberFault::Absent)),
             Some(Value::Object(meta)) => meta,

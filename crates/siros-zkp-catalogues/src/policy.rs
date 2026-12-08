@@ -3,11 +3,11 @@
 //! request the credential picker reads.
 
 use serde_json::value::RawValue;
-use serde_json::Value;
 use siros_openid4vp::arrival::{DcApiRequest, ReceivedForm};
 use siros_openid4vp::authenticate::{Authenticated, VerifierId as AuthenticatedId};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::ids::ClientId;
+use siros_openid4vp::json::Node;
 use siros_openid4vp::modes::{DcApiJwt, DirectPostJwt};
 use siros_openid4vp::routing::{Carries, Mode, ModeName};
 
@@ -198,14 +198,15 @@ fn attestation_formats(verifier_info: Option<&RawValue>) -> Result<Vec<String>, 
     let Some(raw) = verifier_info else {
         return Ok(Vec::new());
     };
-    let entries: Vec<Value> =
-        serde_json::from_str(raw.get()).map_err(|_| PolicyRule::VerifierInfo)?;
+    let Node::Array(entries) = Node::from_raw(raw).map_err(|_| PolicyRule::VerifierInfo)? else {
+        return Err(PolicyRule::VerifierInfo);
+    };
     entries
         .iter()
         .map(|entry| {
             entry
                 .get("format")
-                .and_then(Value::as_str)
+                .and_then(Node::as_str)
                 .map(str::to_owned)
                 .ok_or(PolicyRule::VerifierInfo)
         })
