@@ -118,49 +118,53 @@ impl OpenMlsProvider {
     /// signature keypair mints here (never a panic in library code).
     #[allow(clippy::needless_return)]
     pub fn for_identity(identity: &str) -> Result<Self, HandlerError> {
-        Self::for_identity_with_certificate(identity, None)
+        Self::for_identity_with_certificate_and_key(identity, None, None)
     }
 
-    /// A provider whose MLS credential is the X.509 certificate chain
-    /// (wmp-mls §2.3: "each participant uses the MLS credential type
-    /// appropriate for their scheme" — the `mtls`/`x5c` schemes carry the
-    /// subscriber certificate, not a bare identity string). The chain is
-    /// DER, leaf first; the MLS credential carries it so the group's peers
-    /// find the member by certificate (found live at the Cleverbase
-    /// interop: Echo's MLS refused to decrypt our messages because our
-    /// member carried a BasicCredential while the scheme called for X.509).
+    /// A provider whose signer is `private_key_der`, and whose MLS
+    /// credential is the X.509 certificate chain when one is given.
     ///
-    /// The member signs with a fresh Ed25519 key here — blind to the
-    /// chain's key algorithm; [`Self::for_identity_with_certificate_and_key`]
-    /// is the form that carries the leaf's own private key.
-    pub fn for_identity_with_certificate(
-        identity: &str,
-        certificate_chain_der: Option<Vec<Vec<u8>>>,
-    ) -> Result<Self, HandlerError> {
-        Self::for_identity_with_certificate_and_key(identity, certificate_chain_der, None)
-    }
-
-    /// The signer-accepting form of [`Self::for_identity_with_certificate`]:
-    /// the certificate's own private key signs the member's group
-    /// operations. RFC 9420 §5.3.1: the leaf node's signature key is the
-    /// credential's key — a chain whose leaf is P-256 must sign with that
-    /// P-256 key, not with a fresh Ed25519 pair (the mismatch refuses:
-    /// "the leaf node signature is not valid").
+    /// wmp-mls §2.3: "each participant uses the MLS credential type
+    /// appropriate for their scheme". The `mtls`/`x5c` schemes carry the
+    /// subscriber certificate chain, DER, leaf first. The group's peers
+    /// find the member by it. Without a chain the credential is basic.
     ///
-    /// `private_key_der` is the leaf's private key, PKCS#8 (RFC 5958) —
-    /// the one DER form that names its own algorithm (the OID), so the
-    /// signer type derives from the key itself: Ed25519 (RFC 8410 §7)
+    /// `private_key_der` is a PKCS#8 key (RFC 5958): Ed25519 (RFC 8410)
     /// or P-256 (RFC 5915). Without a key the member signs with a fresh
-    /// Ed25519 pair (the current behaviour).
+    /// Ed25519 pair.
+    ///
+    /// # Errors
+    ///
+    /// The MLS error (`-31004`) refuses these, because RFC 9420 §5.3 makes
+    /// the leaf certificate's key the LeafNode's `signature_key`:
+    ///
+    /// - a chain without a key;
+    /// - a key that [`wmp_core::binding::prove_leaf_key`] refuses for the
+    ///   chain's leaf;
+    /// - a key of another algorithm.
     pub fn for_identity_with_certificate_and_key(
         identity: &str,
         certificate_chain_der: Option<Vec<Vec<u8>>>,
         private_key_der: Option<Vec<u8>>,
     ) -> Result<Self, HandlerError> {
         let crypto = OpenMlsRustCrypto::default();
-        let signer = match private_key_der {
-            Some(der) => signer_from_pkcs8_der(&der)?,
-            None => fresh_ed25519_signer()?,
+        let leaf = certificate_chain_der
+            .as_deref()
+            .and_then(<[Vec<u8>]>::first);
+        let signer = match (leaf, private_key_der) {
+            (Some(leaf), Some(der)) => {
+                let binding = wmp_core::binding::pkcs8_signer(&der)
+                    .and_then(|signer| wmp_core::binding::prove_leaf_key(leaf, &signer));
+                binding.map_err(|err| mls_error(&err.to_string()))?;
+                signer_from_pkcs8_der(&der)?
+            }
+            (Some(_), None) => {
+                return Err(mls_error(
+                    "a certificate chain needs its leaf's private key (RFC 9420 §5.3)",
+                ))
+            }
+            (None, Some(der)) => signer_from_pkcs8_der(&der)?,
+            (None, None) => fresh_ed25519_signer()?,
         };
         Ok(Self {
             crypto,
@@ -170,6 +174,22 @@ impl OpenMlsProvider {
             groups: Mutex::new(FxHashMap::default()),
             next: Mutex::new(1),
         })
+    }
+
+    /// The cipher suite that the provider's signer serves: X25519 for an
+    /// Ed25519 signer, P-256 for a P-256 signer.
+    ///
+    /// # Errors
+    ///
+    /// The MLS error (`-31004`) for a signer of another scheme.
+    pub fn cipher_suite(&self) -> Result<i64, HandlerError> {
+        match self.signer.signature_scheme() {
+            SignatureScheme::ED25519 => Ok(CIPHER_SUITE_X25519_AES128_GCM),
+            SignatureScheme::ECDSA_SECP256R1_SHA256 => Ok(CIPHER_SUITE_P256_AES128_GCM),
+            other => Err(mls_error(&format!(
+                "the signer's scheme {other:?} serves no suite of this provider"
+            ))),
+        }
     }
 
     /// The suite a number names, or `-32602` (an unknown suite).

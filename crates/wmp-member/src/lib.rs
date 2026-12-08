@@ -34,7 +34,7 @@ pub mod responder;
 #[cfg(feature = "pdp")]
 pub use authzen::SpocpPdp;
 pub use authzen::{AuthZenEntity, AuthZenRequest, Decision};
-pub use identity::{key_public, leaf_dns_names, leaf_public_key, PublicKey};
+pub use identity::leaf_dns_names;
 pub use invite::ParsedInvite;
 #[cfg(all(feature = "mls", feature = "pdp"))]
 pub use join::WmpSurface;

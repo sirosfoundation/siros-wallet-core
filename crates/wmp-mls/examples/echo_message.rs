@@ -4,6 +4,8 @@
 //! ```sh
 //! cargo run -p wmp-mls --example echo_message -- <key_package_b64> <plaintext>
 //! ```
+//! The member's certificate chain is `/tmp/opencode/device-round-cert.pem`,
+//! and its PKCS#8 key is `/tmp/opencode/device-round-key.pem`.
 //! Prints, on separate lines: the group id, the commit, the welcome, the
 //! ciphertext, the epoch — the WMP calls' fields.
 
@@ -48,14 +50,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         cert_chain.len(),
         cert_chain.first().map_or(0, <Vec<u8>>::len)
     );
-    let provider = OpenMlsProvider::for_identity_with_certificate(
-        identity,
-        if cert_chain.is_empty() {
-            None
-        } else {
-            Some(cert_chain)
-        },
-    )?;
+    // The leaf's PKCS#8 key: RFC 9420 §5.3 makes it the member's signer.
+    let key = std::fs::read_to_string("/tmp/opencode/device-round-key.pem")
+        .ok()
+        .and_then(|pem| {
+            use base64::Engine;
+            let body = pem
+                .split("-----BEGIN PRIVATE KEY-----")
+                .nth(1)?
+                .split("-----END PRIVATE KEY-----")
+                .next()?;
+            let clean: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+            base64::engine::general_purpose::STANDARD.decode(clean).ok()
+        });
+    let provider = if cert_chain.is_empty() {
+        OpenMlsProvider::for_identity(identity)?
+    } else {
+        OpenMlsProvider::for_identity_with_certificate_and_key(identity, Some(cert_chain), key)?
+    };
 
     let (kp_bytes, echo_suite) = {
         use openmls::prelude::tls_codec::Deserialize as _;

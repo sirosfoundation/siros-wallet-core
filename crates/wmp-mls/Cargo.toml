@@ -11,7 +11,8 @@ rust-version = "1.94"
 description = "The OpenMLS-backed MlsProvider for the WMP engine (RFC 9420 group encryption)."
 
 [dependencies]
-wmp-core = { path = "../wmp-core" }
+# `binding`: the signer proves that it holds the leaf certificate's key.
+wmp-core = { path = "../wmp-core", features = ["binding"] }
 # The 0.10 line (issue #114): openmls_rust_crypto 0.7.0-rc.1 carries
 # hpke-rs 0.8 → hpke-rs-libcrux 0.8.1 → libcrux ≥0.0.10, lifting the eight
 # RUSTSEC advisories the 0.8 line's libcrux =0.0.7 carried. The 0.10 line

@@ -279,19 +279,44 @@ fn a_certificate_signed_member_runs_the_full_group_lifecycle() {
     assert_eq!(decrypted, plaintext, "the round trip answers the plaintext");
 }
 
-/// A key of an algorithm the suites do not carry (P-384) refuses the MLS
-/// error — fail closed, never a fresh-key fallback that would sign beside
-/// the certificate.
+/// RFC 9420 §5.3: the leaf certificate's key is the LeafNode's
+/// `signature_key`. The provider refuses, with the MLS error, each key
+/// that is not the leaf's: never a fresh key that signs beside the
+/// certificate.
 #[test]
-fn an_unsupported_key_algorithm_refuses() {
-    let refused = OpenMlsProvider::for_identity_with_certificate_and_key(
-        "wallet-a",
-        Some(vec![P256_CERT_DER.to_vec()]),
-        Some(P384_KEY_PKCS8.to_vec()),
-    )
-    .map(|provider| provider.identity().to_owned())
-    .expect_err("a P-384 key refuses");
-    assert_eq!(refused.to_rpc().code, wmp_core::error::ERR_MLS_ERROR);
+fn the_provider_refuses_a_key_that_is_not_the_leafs() {
+    let refusals = [
+        (
+            "a P-384 key",
+            Some(P384_KEY_PKCS8.to_vec()),
+            wmp_core::binding::BindingError::PrivateKey.to_string(),
+        ),
+        (
+            "another P-256 key",
+            Some(P256_KEY_B_PKCS8.to_vec()),
+            wmp_core::binding::BindingError::Mismatch.to_string(),
+        ),
+        (
+            "no key",
+            None,
+            "a certificate chain needs its leaf's private key (RFC 9420 §5.3)".to_owned(),
+        ),
+    ];
+    for (case, key, reason) in refusals {
+        let refused = OpenMlsProvider::for_identity_with_certificate_and_key(
+            "wallet-a",
+            Some(vec![P256_CERT_DER.to_vec()]),
+            key,
+        )
+        .map(|provider| provider.identity().to_owned())
+        .expect_err(case)
+        .to_rpc();
+        assert_eq!(refused.code, wmp_core::error::ERR_MLS_ERROR, "{case}");
+        let data: serde_json::Value =
+            serde_json::from_str(refused.data.expect("the refusal's data").get())
+                .expect("the data is JSON");
+        assert_eq!(data, serde_json::json!({ "reason": reason }), "{case}");
+    }
 }
 
 // ─── The test-side codec ───────────────────────────────────────────────────

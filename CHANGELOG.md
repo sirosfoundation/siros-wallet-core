@@ -746,6 +746,16 @@ All notable changes to this workspace. The format follows
   `BackendProxyPdp` and wmp-member's `SpocpPdp` read their PDP through it. `BackendProxyPdp`
   answers a `PdpError` where it read a missing decision as untrusted. `SpocpPdp` denies on an HTTP
   error status.
+- `wmp_core::binding::prove_leaf_key`, behind the feature `binding`, proves that a signer holds a
+  leaf certificate's key (RFC 9420 §5.3). The signer signs a probe that the certificate's key
+  verifies.
+- wmp-mls's `OpenMlsProvider::for_identity_with_certificate_and_key` refuses a key that is not the
+  leaf's, and a chain without a key. `for_identity_with_certificate` leaves: it signed with a fresh
+  Ed25519 key beside the certificate. `OpenMlsProvider::cipher_suite` names the suite of the signer.
+- wmp-member reads the binding from the provider. `key_public`, `leaf_public_key` and `PublicKey`
+  leave.
+- The server's participant credentials, PEM and PKCS#11, prove their key through
+  `wmp_core::binding`.
 - `Profile::on_session_close` runs after `wmp.session.close` closed the session. A refused close
   runs no hook.
 - A flow id is scoped to its session (wmp-core §6.2). The engine runtime keys its flows, its KV

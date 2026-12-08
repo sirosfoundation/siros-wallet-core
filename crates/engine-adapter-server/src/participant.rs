@@ -33,21 +33,15 @@ pub trait ParticipantCredential: Send + Sync {
     ) -> Result<String, String>;
 }
 
-/// The startup self-check shared by every credential home: the key
-/// signs a probe the chain's leaf must verify — the same check a
-/// counterpart's parser runs on the served document, moved to the
-/// deployment's start line so a pair that does not hold together fails
-/// loudly once, not per request.
-fn probe(credential: &dyn ParticipantCredential, chain_leaf: &[u8]) -> Result<(), String> {
-    let verifying = jose_rs::jwk::cert::public_jwk_from_certificate_der(chain_leaf)
-        .map_err(|err| format!("the chain's leaf does not parse: {err}"))?;
-    let header = jose_rs::header::JoseHeader::new(credential.algorithm());
-    let probe = credential
-        .sign_compact(b"participant-credential-probe", &header)
-        .map_err(|err| format!("the signing key does not sign: {err}"))?;
-    jose_rs::jws::compact::verify_with_jwk(&verifying, &probe)
-        .map_err(|_| "the signing key does not match the certificate chain's leaf".to_owned())?;
-    Ok(())
+/// The startup self-check of every credential home: the signer proves
+/// that it holds the chain leaf's key ([`wmp_core::binding::prove_leaf_key`]).
+/// A pair that does not hold together fails once, at the start line, and
+/// never reaches a counterpart.
+fn bind(chain: &[Vec<u8>], signer: &dyn kryptering::Signer) -> Result<(), String> {
+    let leaf = chain
+        .first()
+        .ok_or_else(|| "the chain is empty".to_owned())?;
+    wmp_core::binding::prove_leaf_key(leaf, signer).map_err(|err| err.to_string())
 }
 
 // ── The PEM home ──────────────────────────────────────────────────────────
@@ -81,18 +75,23 @@ impl PemParticipantCredential {
             }
         };
         jwk.alg = Some(algorithm.to_owned());
-        let credential = Self {
+        let jws_algorithm: jose_rs::JwsAlgorithm = algorithm
+            .parse()
+            .map_err(|err| format!("the participant key's algorithm {algorithm}: {err}"))?;
+        let key =
+            jose_rs::jwk::jwk_to_signature_key(&jwk, jws_algorithm, jose_rs::jwk::JwkOp::Sign)
+                .map_err(|err| format!("the participant key does not sign: {err}"))?;
+        let signature_algorithm = jws_algorithm
+            .to_crypto()
+            .map_err(|err| format!("the participant key's algorithm {algorithm}: {err}"))?;
+        let signer = kryptering::SoftwareSigner::new(signature_algorithm, key)
+            .map_err(|err| format!("the participant key does not sign: {err}"))?;
+        bind(&chain, &signer)?;
+        Ok(Self {
             chain,
             jwk,
             algorithm,
-        };
-        let leaf = credential
-            .chain
-            .first()
-            .cloned()
-            .ok_or_else(|| "the chain is empty".to_owned())?;
-        probe(&credential, &leaf)?;
-        Ok(credential)
+        })
     }
 }
 
@@ -207,20 +206,14 @@ impl Pkcs11ParticipantCredential {
                 .map_err(|err| {
                     format!("the PKCS#11 key object {key_label:?} does not sign: {err}")
                 })?;
-        let credential = Self {
+        bind(&chain, &signer)?;
+        Ok(Self {
             chain,
             algorithm,
             signer,
             _session: session,
             _provider: provider,
-        };
-        let leaf = credential
-            .chain
-            .first()
-            .cloned()
-            .ok_or_else(|| "the chain is empty".to_owned())?;
-        probe(&credential, &leaf)?;
-        Ok(credential)
+        })
     }
 }
 

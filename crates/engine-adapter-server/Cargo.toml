@@ -10,7 +10,8 @@ publish = false
 description = "The standalone container host of the Rust WMP engine: HTTP+SSE transport, session management, health probes — the drop-in replacement for go-wallet-backend --mode=engine"
 
 [dependencies]
-wmp-core = { path = "../wmp-core" }
+# `binding`: the participant key proves that it holds its leaf certificate's key.
+wmp-core = { path = "../wmp-core", features = ["binding"] }
 # The MLS provider (the `mls` feature): the OpenMLS-backed cryptography.
 wmp-mls = { path = "../wmp-mls", optional = true }
 engine-core = { path = "../engine-core" }
@@ -34,14 +35,14 @@ x509-cert = { workspace = true }
 # The DPoP `htu` comparison after RFC 3986 normalization (RFC 9449 §4.3).
 url = "2.5.8"
 ureq = { version = "2", features = ["json"] }
-# The PKCS#11 credential (issue #100, the `pkcs11` feature): kryptering's
-# token-backed signer — CS-15 §8.4's WSCA/QSCD, the key never leaves the
-# token. Optional and off by default, so the default build keeps the
-# workspace's rustcrypto-only kryptering pin; the pkcs11 feature turns
-# kryptering's own pkcs11 module on for this build.
+# The participant key's signer, which proves that it holds its leaf's key.
+# The default build keeps the workspace's rustcrypto-only kryptering pin.
+# The `pkcs11` feature turns kryptering's pkcs11 module on: the token-backed
+# signer of issue #100, CS-15 §8.4's WSCA/QSCD, whose key never leaves the
+# token.
 kryptering = { version = "0.7", default-features = false, features = [
     "rustcrypto",
-], optional = true }
+] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 parking_lot = "0.12"
 async-trait = "0.1"
@@ -78,7 +79,7 @@ mls = ["dep:wmp-mls"]
 # The PKCS#11 participant credential (issue #100): the signing key lives
 # on a token — CS-15 §8.4's WSCA/QSCD — and kryptering's Pkcs11Signer
 # signs through the same jose-rs JWS layer the software credential rides.
-pkcs11 = ["dep:kryptering", "kryptering/pkcs11"]
+pkcs11 = ["kryptering/pkcs11"]
 
 [lints]
 workspace = true

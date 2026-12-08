@@ -32,6 +32,8 @@
 )]
 
 pub mod authzen;
+#[cfg(feature = "binding")]
+pub mod binding;
 pub mod channel_transport;
 pub mod context;
 pub mod discovery;

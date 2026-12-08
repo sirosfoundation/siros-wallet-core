@@ -8,7 +8,7 @@ use serde::Deserialize;
 #[cfg(all(feature = "mls", feature = "pdp"))]
 use crate::authzen::{AuthZenRequest, Decision, SpocpPdp};
 #[cfg(all(feature = "mls", feature = "pdp"))]
-use crate::identity::{key_public, leaf_dns_names, leaf_public_key, PublicKey};
+use crate::identity::leaf_dns_names;
 #[cfg(all(feature = "mls", feature = "pdp"))]
 use crate::invite::ParsedInvite;
 #[cfg(all(feature = "mls", feature = "pdp"))]
@@ -158,25 +158,23 @@ impl WmpSurface {
                     key_path.display()
                 )
             })?;
-        let key_public = key_public(&key_der)
-            .with_context(|| format!("the identity key {}", key_path.display()))?;
-        let leaf_public = leaf_public_key(leaf).with_context(|| "the chain leaf's public key")?;
-        if key_public != leaf_public {
-            return Err(anyhow!(
-                "the identity key {} is not the chain leaf's key — the MLS credential's key must bind (RFC 9420 §5.3.1)",
-                key_path.display()
-            ));
-        }
-        let served_suite = match &key_public {
-            PublicKey::Ed25519(_) => wmp_core::mls::CIPHER_SUITE_X25519_AES128_GCM,
-            PublicKey::P256(_) => wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM,
-        };
+        // The provider refuses a key that is not the leaf's (RFC 9420 §5.3).
         let provider = wmp_mls::OpenMlsProvider::for_identity_with_certificate_and_key(
             &config.identity,
             Some(chain_der),
             Some(key_der),
         )
-        .map_err(|e| anyhow!("the member provider: {}", e.to_rpc()))?;
+        .map_err(|e| {
+            anyhow!(
+                "the identity key {} and chain {}: {}",
+                key_path.display(),
+                chain_path.display(),
+                e.to_rpc()
+            )
+        })?;
+        let served_suite = provider
+            .cipher_suite()
+            .map_err(|e| anyhow!("the member provider: {}", e.to_rpc()))?;
         let config_invites = config
             .invites
             .iter()
