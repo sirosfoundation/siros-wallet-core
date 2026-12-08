@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::Arc;
 
 use serde_json::value::RawValue;
 
@@ -38,10 +39,11 @@ impl<'r> Parameters<'r> {
         let raw = RawObject::parse(text)?;
         let read = raw
             .members()
-            .filter(|(name, _)| *name != "client_metadata")
+            .iter()
+            .filter(|(name, _)| name != "client_metadata")
             .map(|(name, value)| {
                 Node::from_member(value).map(|value| Member {
-                    name: Cow::Owned(name.to_owned()),
+                    name: name.clone(),
                     value,
                 })
             })
@@ -203,18 +205,39 @@ impl<'r> Signer<'r> {
 
 /// The request's parameters, signatures, routing and `client_metadata`, its mode and hash
 /// algorithms the registry's it was read with, which every later step reads. The channel is the
-/// received form's.
+/// received form's. A clone shares what the envelope read.
 #[derive(Debug, Clone)]
-pub struct Envelope<'r> {
+pub struct Envelope<'r>(Arc<Read<'r>>);
+
+/// What an [`Envelope`] read, once.
+#[derive(Debug)]
+struct Read<'r> {
     #[cfg(feature = "transaction-data")]
     hashes: Hashes<'r>,
     scopes: Scopes<'r>,
     received: &'r Received<'r>,
-    parameters: Parameters<'r>,
+    parameters: Held<'r>,
     signatures: Signatures<'r>,
     routing: Routing<'r>,
     client_metadata: Result<ClientMetadata<'r>, MetadataError>,
     nonce: Result<Nonce<'r>, NonceError>,
+}
+
+/// The parameters an envelope reads: an unsigned DC API request's stay its [`Received`]'s, and a
+/// Request Object's are the envelope's.
+#[derive(Debug)]
+enum Held<'r> {
+    Received(&'r Parameters<'r>),
+    Payload(Parameters<'r>),
+}
+
+impl<'r> Held<'r> {
+    const fn get(&self) -> &Parameters<'r> {
+        match self {
+            Self::Received(parameters) => parameters,
+            Self::Payload(parameters) => parameters,
+        }
+    }
 }
 
 /// Why a request holds no `nonce` (§5.2), which `Request::parse` refuses.
@@ -245,11 +268,16 @@ impl<'r> Envelope<'r> {
         let routes: &'r dyn Routes = registry;
         let (parameters, signatures) = match received.form() {
             ReceivedForm::DcApi { request, .. } => match request {
-                DcApiRequest::Unsigned(parameters) => (parameters.clone(), Signatures::Unsigned),
+                DcApiRequest::Unsigned(parameters) => {
+                    (Held::Received(parameters), Signatures::Unsigned)
+                }
                 DcApiRequest::Signed(jws) => {
                     let parameters = object(jws)?;
                     let client_id = client_id(&parameters)?;
-                    (parameters, Signatures::One { jws, client_id })
+                    (
+                        Held::Payload(parameters),
+                        Signatures::One { jws, client_id },
+                    )
                 }
                 DcApiRequest::Multisigned(jws) => {
                     jws.signatures()
@@ -270,7 +298,10 @@ impl<'r> Envelope<'r> {
                             member: ClientIdPlacement::UnprotectedHeader,
                         });
                     }
-                    (parameters, Signatures::Many(Multisigned::read(jws)?))
+                    (
+                        Held::Payload(parameters),
+                        Signatures::Many(Multisigned::read(jws)?),
+                    )
                 }
             },
             ReceivedForm::Uri { uri, object: jws } => {
@@ -282,18 +313,22 @@ impl<'r> Envelope<'r> {
                         inner: client_id.map(|inner| inner.to_string()),
                     });
                 }
-                (parameters, Signatures::One { jws, client_id })
+                (
+                    Held::Payload(parameters),
+                    Signatures::One { jws, client_id },
+                )
             }
         };
-        let routing = Routing::read(&parameters, &channel(received), routes);
-        let client_metadata = ClientMetadata::parse(parameters.raw("client_metadata"));
-        let nonce = match parameters.text("nonce") {
+        let given = parameters.get();
+        let routing = Routing::read(given, &channel(received), routes);
+        let client_metadata = ClientMetadata::parse(given.raw("client_metadata"));
+        let nonce = match given.text("nonce") {
             Some(Some(nonce)) if !nonce.is_empty() => {
                 Nonce::parse(nonce).map_err(|_| NonceError::Unsafe)
             }
             _ => Err(NonceError::Absent),
         };
-        Ok(Self {
+        Ok(Self(Arc::new(Read {
             #[cfg(feature = "transaction-data")]
             hashes: routes.hashes(),
             scopes: routes.scopes(),
@@ -303,27 +338,27 @@ impl<'r> Envelope<'r> {
             routing,
             client_metadata,
             nonce,
-        })
+        })))
     }
 
     /// The hash algorithms of the registry the envelope was read with (B.3.3.1; feature
     /// `transaction-data`).
     #[cfg(feature = "transaction-data")]
     #[must_use]
-    pub const fn hashes(&self) -> Hashes<'r> {
-        self.hashes
+    pub fn hashes(&self) -> Hashes<'r> {
+        self.0.hashes
     }
 
     /// The scope queries of the registry the envelope was read with (§5.5).
     #[must_use]
-    pub const fn scopes(&self) -> Scopes<'r> {
-        self.scopes
+    pub fn scopes(&self) -> Scopes<'r> {
+        self.0.scopes
     }
 
     /// What the request asks of its answer: every later step reads it here.
     #[must_use]
-    pub const fn routing(&self) -> &Routing<'r> {
-        &self.routing
+    pub fn routing(&self) -> &Routing<'r> {
+        &self.0.routing
     }
 
     /// `client_metadata` as read, or C6's refusal of it, which the matcher's rules report.
@@ -331,13 +366,13 @@ impl<'r> Envelope<'r> {
     /// # Errors
     ///
     /// The metadata breaks C6.
-    pub const fn client_metadata(&self) -> Result<&ClientMetadata<'r>, &MetadataError> {
-        self.client_metadata.as_ref()
+    pub fn client_metadata(&self) -> Result<&ClientMetadata<'r>, &MetadataError> {
+        self.0.client_metadata.as_ref()
     }
 
     /// The `nonce` N1 accepts, read once for the request's rules and its route.
-    pub(crate) const fn nonce(&self) -> Result<&Nonce<'r>, NonceError> {
-        match &self.nonce {
+    pub(crate) fn nonce(&self) -> Result<&Nonce<'r>, NonceError> {
+        match &self.0.nonce {
             Ok(nonce) => Ok(nonce),
             Err(e) => Err(*e),
         }
@@ -345,34 +380,34 @@ impl<'r> Envelope<'r> {
 
     /// The request as received.
     #[must_use]
-    pub const fn received(&self) -> &'r Received<'r> {
-        self.received
+    pub fn received(&self) -> &'r Received<'r> {
+        self.0.received
     }
 
     /// The channel the received form names.
     #[must_use]
     pub fn channel(&self) -> Channel<'r> {
-        channel(self.received)
+        channel(self.0.received)
     }
 
     /// The parameters: the Request Object's alone when there is one (§5.10.1, RFC 9101 §6.3).
     #[must_use]
-    pub const fn parameters(&self) -> &Parameters<'r> {
-        &self.parameters
+    pub fn parameters(&self) -> &Parameters<'r> {
+        self.0.parameters.get()
     }
 
     /// The signatures.
     #[must_use]
-    pub const fn signatures(&self) -> &Signatures<'r> {
-        &self.signatures
+    pub fn signatures(&self) -> &Signatures<'r> {
+        &self.0.signatures
     }
 
     /// The `client_id` of a Request Object ([`Signatures::One`]); `None` for an unsigned DC API
     /// request, whose `client_id` the wallet ignores (A.2), and for a multisigned one, whose
     /// signatures each name theirs.
     #[must_use]
-    pub const fn client_id(&self) -> Option<&ClientId<'r>> {
-        match &self.signatures {
+    pub fn client_id(&self) -> Option<&ClientId<'r>> {
+        match &self.0.signatures {
             Signatures::One { client_id, .. } => client_id.as_ref(),
             Signatures::Unsigned | Signatures::Many(_) => None,
         }
@@ -381,7 +416,7 @@ impl<'r> Envelope<'r> {
     /// `verifier_info` as received, for the trust service (reading 22).
     #[must_use]
     pub fn verifier_info(&self) -> Option<&'r RawValue> {
-        self.parameters.raw("verifier_info")
+        self.0.parameters.get().raw("verifier_info")
     }
 }
 

@@ -1,13 +1,14 @@
 //! DCQL (OpenID4VP 1.0 §6): the Credential Queries and Credential Sets of `dcql_query`. The
 //! protocol reads `id`, `format`, `multiple`, `require_cryptographic_holder_binding` and
-//! `trusted_authorities`; the whole query object goes to its format.
+//! `trusted_authorities`; the whole query object goes to its format. Each is read where the
+//! request's tree holds it, and each query's text where the request's text holds it.
 
 use serde_json::value::RawValue;
 
 use super::rules::DcqlRule;
-use super::sets::QueryIndex;
+use super::sets::{MAX_POSITIONS, QueryIndex};
 use crate::ids::{AuthorityType, AuthorityValue, FormatId, QueryId};
-use crate::json::{self, RawObject};
+use crate::json::{self, Node};
 use crate::refusal::Refusal;
 
 /// How many credentials a query takes (§6.1 `multiple`).
@@ -76,37 +77,53 @@ fn refuse(rule: DcqlRule) -> Refusal {
 }
 
 impl<'a> Dcql<'a> {
-    pub(crate) fn parse(raw: &'a RawValue) -> Result<Self, Refusal> {
-        let object = RawObject::parse(raw.get()).map_err(|e| refuse(DcqlRule::NotObject(e)))?;
-        let credentials: Vec<&'a RawValue> = object
+    /// The query of a `dcql_query`: its text, and its value in the request's tree. More queries
+    /// than [`MAX_POSITIONS`] are refused before a query is read.
+    pub(crate) fn parse(raw: &'a RawValue, tree: &Node<'a>) -> Result<Self, Refusal> {
+        let object = tree
+            .as_object()
+            .ok_or_else(|| refuse(DcqlRule::NotObject(tree.not_object())))?;
+        let credentials = object
             .get("credentials")
-            .and_then(|credentials| json::items(credentials).ok())
-            .filter(|credentials: &Vec<&RawValue>| !credentials.is_empty())
+            .and_then(Node::as_array)
+            .filter(|credentials| !credentials.is_empty())
+            .ok_or_else(|| refuse(DcqlRule::Credentials))?;
+        if credentials.len() > MAX_POSITIONS {
+            return Err(refuse(DcqlRule::TooMany));
+        }
+        let texts = json::member(raw, "credentials")
+            .ok()
+            .flatten()
+            .and_then(|texts| json::items(texts).ok())
+            .filter(|texts| texts.len() == credentials.len())
             .ok_or_else(|| refuse(DcqlRule::Credentials))?;
         let sets = object
             .get("credential_sets")
             .map(|sets| {
-                json::items(sets)
-                    .ok()
-                    .filter(|sets: &Vec<&RawValue>| !sets.is_empty())
+                sets.as_array()
+                    .filter(|sets| !sets.is_empty())
                     .ok_or_else(|| refuse(DcqlRule::Sets))
             })
             .transpose()?;
-        Self::of(credentials, sets)
+        Self::of(
+            texts.into_iter().zip(credentials).collect(),
+            sets.map(|sets| sets.iter().collect()),
+        )
     }
 
-    /// The query of its Credential Queries and its Credential Sets, each as written: one query of
-    /// a `dcql_query`, or the union of the queries registered scope values stand for.
+    /// The query of its Credential Queries, each its text and its tree, and its Credential Sets:
+    /// one query of a `dcql_query`, or the union of the queries registered scope values stand
+    /// for.
     pub(crate) fn of(
-        credentials: Vec<&'a RawValue>,
-        sets: Option<Vec<&'a RawValue>>,
+        credentials: Vec<(&'a RawValue, &Node<'a>)>,
+        sets: Option<Vec<&Node<'a>>>,
     ) -> Result<Self, Refusal> {
         let queries = credentials
             .into_iter()
             .enumerate()
-            .map(|(k, raw)| {
+            .map(|(k, (raw, tree))| {
                 let index = QueryIndex::new(k).ok_or_else(|| refuse(DcqlRule::TooMany))?;
-                Query::parse(index, raw)
+                Query::parse(index, raw, tree)
             })
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(twice) = queries
@@ -179,13 +196,16 @@ impl<'a> Query<'a> {
     ///
     /// The first [`DcqlRule`] the query breaks.
     pub fn read_all(dcql_query: &'a RawValue) -> Result<Vec<Self>, Refusal> {
-        Dcql::parse(dcql_query).map(|dcql| dcql.queries)
+        let tree = Node::from_raw(dcql_query).map_err(|e| refuse(DcqlRule::NotObject(e)))?;
+        Dcql::parse(dcql_query, &tree).map(|dcql| dcql.queries)
     }
 
-    fn parse(index: QueryIndex, raw: &'a RawValue) -> Result<Self, Refusal> {
-        let object =
-            RawObject::parse(raw.get()).map_err(|e| refuse(DcqlRule::QueryNotObject(e)))?;
-        let text = |name: &str| object.get(name).and_then(|value| json::string(value).ok());
+    /// The query at `index`: its text, for its format, and its tree.
+    fn parse(index: QueryIndex, raw: &'a RawValue, tree: &Node<'a>) -> Result<Self, Refusal> {
+        let object = tree
+            .as_object()
+            .ok_or_else(|| refuse(DcqlRule::QueryNotObject(tree.not_object())))?;
+        let text = |name: &str| object.get(name).and_then(Node::string);
         let id = text("id")
             .and_then(|id| QueryId::parse(id).ok())
             .ok_or_else(|| refuse(DcqlRule::QueryId))?;
@@ -198,12 +218,11 @@ impl<'a> Query<'a> {
             })?;
         let flag = |name: &'static str, absent: bool| match object.get(name) {
             None => Ok(absent),
-            Some(value) => json::boolean(value).map_err(|_| {
-                refuse(DcqlRule::Flag {
-                    query: id.to_string(),
-                    name,
-                })
-            }),
+            Some(Node::Bool(value)) => Ok(*value),
+            Some(_) => Err(refuse(DcqlRule::Flag {
+                query: id.to_string(),
+                name,
+            })),
         };
         let multiple = if flag("multiple", false)? {
             Multiplicity::Many
@@ -261,72 +280,56 @@ impl<'a> TrustedAuthority<'a> {
         }
     }
 
-    fn parse_all(raw: &'a RawValue) -> Option<Vec<Self>> {
-        let items = json::items(raw).ok()?;
-        if items.is_empty() {
-            return None;
-        }
-        items.into_iter().map(Self::parse).collect()
+    fn parse_all(tree: &Node<'a>) -> Option<Vec<Self>> {
+        let items = tree.as_array().filter(|items| !items.is_empty())?;
+        items.iter().map(Self::parse).collect()
     }
 
-    fn parse(raw: &'a RawValue) -> Option<Self> {
-        let object = RawObject::parse(raw.get()).ok()?;
-        let kind = AuthorityType::parse(json::string(object.get("type")?).ok()?).ok()?;
-        let values = json::items(object.get("values")?).ok()?;
-        let values = values
-            .into_iter()
-            .map(|value| {
-                json::string(value)
-                    .ok()
-                    .and_then(|value| AuthorityValue::parse(value).ok())
-            })
+    fn parse(tree: &Node<'a>) -> Option<Self> {
+        let kind = AuthorityType::parse(tree.get("type")?.string()?).ok()?;
+        let values = tree
+            .get("values")?
+            .as_array()
+            .filter(|values| !values.is_empty())?
+            .iter()
+            .map(|value| AuthorityValue::parse(value.string()?).ok())
             .collect::<Option<Vec<_>>>()?;
-        (!values.is_empty()).then_some(Self { kind, values })
+        Some(Self { kind, values })
     }
 }
 
 impl CredentialSet {
-    fn parse(raw: &RawValue, queries: &[Query<'_>]) -> Result<Self, Refusal> {
+    /// The set its tree holds; refused at its first fault, reading left to right.
+    fn parse(tree: &Node<'_>, queries: &[Query<'_>]) -> Result<Self, Refusal> {
         let malformed = || refuse(DcqlRule::Set);
-        let object = RawObject::parse(raw.get()).map_err(|_| malformed())?;
-        let options: Vec<Vec<&RawValue>> = object
+        let object = tree.as_object().ok_or_else(malformed)?;
+        let options = object
             .get("options")
-            .and_then(|options| {
-                json::items(options)
-                    .ok()?
-                    .into_iter()
-                    .map(|option| json::items(option).ok())
-                    .collect()
-            })
-            .filter(|options: &Vec<Vec<&RawValue>>| {
-                !options.is_empty() && options.iter().all(|o| !o.is_empty())
-            })
-            .ok_or_else(malformed)?;
-        let options = options
-            .into_iter()
+            .and_then(Node::as_array)
+            .filter(|options| !options.is_empty())
+            .ok_or_else(malformed)?
+            .iter()
             .map(|option| {
                 option
-                    .into_iter()
+                    .as_array()
+                    .filter(|option| !option.is_empty())
+                    .ok_or_else(malformed)?
+                    .iter()
                     .map(|id| {
-                        let id = json::string(id).map_err(|_| malformed())?;
+                        let id = id.as_str().ok_or_else(malformed)?;
                         queries
                             .iter()
                             .position(|q| q.id == *id)
                             .and_then(QueryIndex::new)
-                            .ok_or_else(|| refuse(DcqlRule::SetQuery { id: id.to_string() }))
+                            .ok_or_else(|| refuse(DcqlRule::SetQuery { id: id.to_owned() }))
                     })
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
         let need = match object.get("required") {
-            None => SetNeed::Required,
-            Some(value) => {
-                if json::boolean(value).map_err(|_| malformed())? {
-                    SetNeed::Required
-                } else {
-                    SetNeed::Optional
-                }
-            }
+            None | Some(Node::Bool(true)) => SetNeed::Required,
+            Some(Node::Bool(false)) => SetNeed::Optional,
+            Some(_) => return Err(malformed()),
         };
         Ok(Self { options, need })
     }

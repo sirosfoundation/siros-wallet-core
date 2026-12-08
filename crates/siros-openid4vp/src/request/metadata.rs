@@ -32,11 +32,10 @@ pub enum MetadataError {
 }
 
 /// The client metadata: an object whose `vp_formats_supported`, when present, is an object, and
-/// whose `jwks`, when present, is a JWK Set, its keys held apart.
+/// whose `jwks`, when present, is a JWK Set.
 #[derive(Debug, Clone)]
 pub struct ClientMetadata<'a> {
     object: Object<'a>,
-    keys: Vec<Node<'a>>,
 }
 
 impl<'a> ClientMetadata<'a> {
@@ -47,7 +46,6 @@ impl<'a> ClientMetadata<'a> {
             None => {
                 return Ok(Self {
                     object: Object::default(),
-                    keys: Vec::new(),
                 });
             }
             Some(raw) => match Node::from_member(raw)? {
@@ -61,15 +59,13 @@ impl<'a> ClientMetadata<'a> {
         {
             return Err(MetadataError::VpFormats);
         }
-        let keys = match object.get("jwks") {
-            None => Vec::new(),
-            Some(jwks) => jwks
-                .get("keys")
-                .and_then(Node::as_array)
-                .ok_or(MetadataError::Jwks)?
-                .to_vec(),
-        };
-        Ok(Self { object, keys })
+        if object
+            .get("jwks")
+            .is_some_and(|jwks| jwks.get("keys").and_then(Node::as_array).is_none())
+        {
+            return Err(MetadataError::Jwks);
+        }
+        Ok(Self { object })
     }
 
     /// The Verifier's `vp_formats_supported` value for a format; `None` when it states nothing.
@@ -89,7 +85,14 @@ impl<'a> ClientMetadata<'a> {
     /// The `jwks` keys the wallet can agree a key with, in the Verifier's order.
     #[must_use]
     pub fn agreeable_keys(&self) -> Vec<AgreeableKey<'_>> {
-        self.keys.iter().filter_map(AgreeableKey::of).collect()
+        self.object
+            .get("jwks")
+            .and_then(|jwks| jwks.get("keys"))
+            .and_then(Node::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(AgreeableKey::of)
+            .collect()
     }
 }
 

@@ -10,7 +10,8 @@ use std::fmt;
 use serde_json::value::RawValue;
 
 #[cfg(feature = "uri")]
-use crate::json::{self, RawObject};
+use crate::json;
+use crate::json::Node;
 #[cfg(feature = "uri")]
 use crate::request::Query;
 
@@ -66,13 +67,13 @@ pub trait ScopeQuery: Send + Sync {
     fn query(&self) -> &'static str;
 }
 
-/// A registered scope query as the registry read it: its value, its Credential Queries and its
-/// Credential Sets, each as written.
+/// A registered scope query as the registry read it: its value, its Credential Queries, each its
+/// text and its tree, and its Credential Sets.
 #[derive(Debug, Clone)]
 pub(crate) struct ScopeEntry {
     pub(crate) value: ScopeValue,
-    pub(crate) credentials: Vec<&'static RawValue>,
-    pub(crate) sets: Vec<&'static RawValue>,
+    pub(crate) credentials: Vec<(&'static RawValue, Node<'static>)>,
+    pub(crate) sets: Vec<Node<'static>>,
     #[cfg_attr(
         not(feature = "uri"),
         expect(dead_code, reason = "the registry of a URI build checks the ids")
@@ -86,29 +87,29 @@ impl ScopeEntry {
     pub(crate) fn read(query: &dyn ScopeQuery) -> Option<Self> {
         let raw = json::value(query.query()).ok()?;
         let queries = Query::read_all(raw).ok()?;
-        let object = RawObject::parse(raw.get()).ok()?;
-        let credentials = json::items(object.get("credentials")?).ok()?;
-        let sets: Vec<&'static RawValue> = object
-            .get("credential_sets")
-            .map(|sets| json::items(sets).ok())
-            .unwrap_or(Some(Vec::new()))?;
+        let tree = Node::from_raw(raw).ok()?;
+        let nodes = tree.get("credentials")?.as_array()?;
+        let texts = json::items(json::member(raw, "credentials").ok()??).ok()?;
+        if texts.len() != nodes.len() {
+            return None;
+        }
+        let sets = match tree.get("credential_sets") {
+            None => Vec::new(),
+            Some(sets) => sets.as_array()?.to_vec(),
+        };
         let mut ids: Vec<String> = queries.iter().map(|query| query.id().to_string()).collect();
-        for credential in &credentials {
-            let claims = RawObject::parse(credential.get())
-                .ok()?
-                .get("claims")
-                .map(|claims| json::items(claims).ok())
-                .unwrap_or(Some(Vec::new()))?;
+        for credential in nodes {
+            let claims = match credential.get("claims") {
+                None => &[][..],
+                Some(claims) => claims.as_array()?,
+            };
             for claim in claims {
-                let id = RawObject::parse(claim.get())
-                    .ok()?
-                    .get("id")
-                    .map(|id| json::string(id).ok());
-                if let Some(id) = id {
-                    ids.push(format!("claim {}", id?));
+                if let Some(id) = claim.as_object()?.get("id") {
+                    ids.push(format!("claim {}", id.as_str()?));
                 }
             }
         }
+        let credentials = texts.into_iter().zip(nodes.iter().cloned()).collect();
         Some(Self {
             value: query.scope(),
             credentials,

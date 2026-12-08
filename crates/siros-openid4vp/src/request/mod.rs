@@ -10,7 +10,6 @@ mod metadata;
 mod rules;
 mod sets;
 
-use std::borrow::Cow;
 use std::fmt;
 
 use rustc_hash::FxHashSet;
@@ -144,21 +143,21 @@ impl<'a> Request<'a> {
         };
         let dcql = match scoped {
             Some(entries) => {
+                let queries: usize = entries.iter().map(|entry| entry.credentials.len()).sum();
+                if queries > MAX_POSITIONS {
+                    return Err(Refused::one(Refusal::new(DcqlRule::TooMany)));
+                }
                 let credentials = entries
                     .iter()
-                    .flat_map(|entry| entry.credentials.iter().copied())
+                    .flat_map(|entry| entry.credentials.iter().map(|(raw, tree)| (*raw, tree)))
                     .collect();
-                let sets: Vec<_> = entries
-                    .iter()
-                    .flat_map(|entry| entry.sets.iter().copied())
-                    .collect();
+                let sets: Vec<_> = entries.iter().flat_map(|entry| &entry.sets).collect();
                 dcql::Dcql::of(credentials, (!sets.is_empty()).then_some(sets))
             }
-            None => dcql::Dcql::parse(
-                parameters
-                    .raw("dcql_query")
-                    .ok_or_else(|| structure(StructureRule::DcqlAbsent))?,
-            ),
+            None => match (parameters.raw("dcql_query"), parameters.json("dcql_query")) {
+                (Some(raw), Some(tree)) => dcql::Dcql::parse(raw, tree),
+                _ => return Err(structure(StructureRule::DcqlAbsent)),
+            },
         }
         .map_err(Refused::one)?;
         let alternatives =
@@ -174,21 +173,31 @@ impl<'a> Request<'a> {
         // DC API alone.
         let signed_dc_api = matches!(channel, Channel::DcApi(_))
             && !matches!(envelope.signatures(), Signatures::Unsigned);
-        let expected_origins = match parameters.raw("expected_origins").filter(|_| signed_dc_api) {
+        let expected_origins = match parameters
+            .json("expected_origins")
+            .filter(|_| signed_dc_api)
+        {
             None => Vec::new(),
-            Some(raw) => strings(raw)
+            Some(origins) => origins
+                .as_array()
                 .and_then(|origins| {
                     origins
-                        .into_iter()
-                        .map(|origin| ExpectedOrigin::parse(origin).ok())
+                        .iter()
+                        .map(|origin| ExpectedOrigin::parse(origin.string()?).ok())
                         .collect()
                 })
                 .ok_or_else(|| structure(StructureRule::ExpectedOrigins))?,
         };
-        let entries = match parameters.raw("transaction_data") {
+        let entries = match parameters.json("transaction_data") {
             None => Vec::new(),
-            Some(raw) => strings(raw)
-                .filter(|entries| !entries.is_empty())
+            Some(entries) => entries
+                .as_array()
+                .filter(|entries| {
+                    !entries.is_empty()
+                        && entries
+                            .iter()
+                            .all(|entry| matches!(entry, json::Node::String(_)))
+                })
                 .ok_or_else(|| structure(StructureRule::TransactionData))
                 .and_then(decode_entries)?,
         };
@@ -239,7 +248,7 @@ impl<'a> Request<'a> {
     /// The `client_id` of a Request Object; `None` for an unsigned and a multisigned DC API
     /// request.
     #[must_use]
-    pub const fn client_id(&self) -> Option<&ClientId<'a>> {
+    pub fn client_id(&self) -> Option<&ClientId<'a>> {
         self.envelope.client_id()
     }
 
@@ -352,24 +361,21 @@ impl<'a> Request<'a> {
 
     /// The digest of the request as received.
     #[must_use]
-    pub const fn digest(&self) -> &'a RequestDigest {
+    pub fn digest(&self) -> &'a RequestDigest {
         self.envelope.received().digest()
     }
 }
 
-fn strings(raw: &RawValue) -> Option<Vec<Cow<'_, str>>> {
-    json::items(raw)
-        .ok()?
-        .into_iter()
-        .map(|item| json::string(item).ok())
-        .collect()
-}
-
-/// Rule C0: every entry decodes; the first that does not is refused.
-fn decode_entries(raw: Vec<Cow<'_, str>>) -> Result<Vec<Entry<'_>>, Refused> {
-    raw.into_iter()
+/// Rule C0: every entry decodes; the first that does not is refused. Each entry is one of the
+/// strings the parameters' tree holds.
+fn decode_entries<'a>(entries: &[json::Node<'a>]) -> Result<Vec<Entry<'a>>, Refused> {
+    entries
+        .iter()
         .enumerate()
-        .map(|(k, text)| {
+        .map(|(k, entry)| {
+            let text = entry
+                .string()
+                .ok_or_else(|| structure(StructureRule::TransactionData))?;
             Entry::decode(text).map_err(|malformed| {
                 Refused::one(Refusal::new(UndecodedEntry {
                     entry: EntryIndex(k),
@@ -390,7 +396,9 @@ fn combinations(sets: &[CredentialSet]) -> Option<usize> {
 }
 
 /// The alternatives (§6.4.2), counted before they are built. A set of one choice adds the same
-/// queries to every alternative, so the enumeration runs over the other sets alone.
+/// queries to every alternative, so the enumeration runs over the other sets alone. Each of them
+/// has at least two choices, so the sum of their choices stays within their product,
+/// [`MAX_ALTERNATIVES`]. One buffer holds each alternative's listing in turn.
 fn alternatives(
     queries: &[Query<'_>],
     sets: Option<&[CredentialSet]>,
@@ -405,30 +413,38 @@ fn alternatives(
     let mut fixed = Firsts::new();
     let mut varying: Vec<Vec<Vec<Listed>>> = Vec::new();
     for (position, set) in sets.iter().enumerate() {
-        let mut choices: Vec<Vec<Listed>> = set
-            .options()
-            .iter()
-            .map(|option| Firsts::new().of(position, option))
-            .collect();
-        if set.need() == SetNeed::Optional {
-            choices.push(Vec::new());
-        }
-        match <[Vec<Listed>; 1]>::try_from(choices) {
-            Ok([only]) => fixed.add(only),
-            Err(choices) => varying.push(choices),
+        match (set.options(), set.need()) {
+            ([only], SetNeed::Required) => fixed.add(Listed::of(position, only)),
+            (options, need) => {
+                let mut choices: Vec<Vec<Listed>> = options
+                    .iter()
+                    .map(|option| {
+                        let mut firsts = Firsts::new();
+                        firsts.add(Listed::of(position, option));
+                        firsts.listed
+                    })
+                    .collect();
+                if need == SetNeed::Optional {
+                    choices.push(Vec::new());
+                }
+                varying.push(choices);
+            }
         }
     }
     let mut seen: FxHashSet<QuerySet> = FxHashSet::default();
     let mut out: Vec<Alternative> = Vec::new();
+    let mut listed: Vec<Listed> = Vec::new();
     each_combination(&varying, &mut Vec::new(), &mut |chosen| {
-        let mut listed: Vec<Listed> = fixed
-            .listed
-            .iter()
-            .chain(chosen.iter().copied().flatten())
-            .copied()
-            .collect();
+        listed.clear();
+        listed.extend(
+            fixed
+                .listed
+                .iter()
+                .chain(chosen.iter().copied().flatten())
+                .copied(),
+        );
         listed.sort_unstable();
-        let alternative = Alternative::of(Firsts::new().of_listed(listed));
+        let alternative = Alternative::of(Firsts::queries(&listed));
         if seen.insert(alternative.set) {
             out.push(alternative);
         }
@@ -443,6 +459,17 @@ struct Listed {
     set: usize,
     offset: usize,
     query: QueryIndex,
+}
+
+impl Listed {
+    /// The queries of the option of the set at `position`, each at its place in the option.
+    fn of(position: usize, option: &[QueryIndex]) -> impl Iterator<Item = Self> {
+        option.iter().enumerate().map(move |(offset, query)| Self {
+            set: position,
+            offset,
+            query: *query,
+        })
+    }
 }
 
 /// Queries each listed once, at the first place they came.
@@ -469,20 +496,17 @@ impl Firsts {
         }
     }
 
-    /// The queries of the option of the set at `position`, each at its first offset.
-    fn of(mut self, position: usize, option: &[QueryIndex]) -> Vec<Listed> {
-        self.add(option.iter().enumerate().map(|(offset, query)| Listed {
-            set: position,
-            offset,
-            query: *query,
-        }));
-        self.listed
-    }
-
-    /// The queries of `listed`, sorted, each once.
-    fn of_listed(mut self, listed: Vec<Listed>) -> Vec<QueryIndex> {
-        self.add(listed);
-        self.listed.iter().map(|listed| listed.query).collect()
+    /// The queries of a listing in its order, each at its first place.
+    fn queries(listed: &[Listed]) -> Vec<QueryIndex> {
+        let mut seen = QuerySet::empty();
+        listed
+            .iter()
+            .filter_map(|listed| {
+                let first = !seen.contains(listed.query);
+                seen = seen.with(listed.query);
+                first.then_some(listed.query)
+            })
+            .collect()
     }
 }
 

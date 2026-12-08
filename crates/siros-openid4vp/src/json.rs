@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use serde::Deserialize;
-use serde::de::{Deserializer, MapAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use siros_explain::Explain;
 
@@ -185,6 +185,35 @@ impl<'a> Node<'a> {
             Node::Array(items) => Node::Array(items.into_iter().map(Node::into_owned).collect()),
             Node::Object(object) => Node::Object(object.into_owned()),
         }
+    }
+
+    /// The string as the text holds it, when the value is one: borrowed from the text when it
+    /// holds no escape.
+    pub(crate) fn string(&self) -> Option<Cow<'a, str>> {
+        match self {
+            Node::String(text) => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    /// The JSON type's name.
+    const fn kind(&self) -> &'static str {
+        match self {
+            Node::Null => "null",
+            Node::Bool(_) => "boolean",
+            Node::Number(_) => "number",
+            Node::String(_) => "string",
+            Node::Array(_) => "array",
+            Node::Object(_) => "object",
+        }
+    }
+
+    /// The fault of a value that is no object where an object belongs.
+    pub(crate) fn not_object(&self) -> JsonError {
+        JsonError::Syntax(format!(
+            "invalid type: {}, expected a JSON object",
+            self.kind()
+        ))
     }
 
     /// The string, when the value is one.
@@ -868,9 +897,49 @@ impl<'a> RawObject<'a> {
             .map(|(_, value)| *value)
     }
 
-    /// The members in text order.
-    pub fn members(&self) -> impl Iterator<Item = (&str, &'a RawValue)> {
-        self.0.iter().map(|(name, value)| (name.as_ref(), *value))
+    /// The members in text order, each name as the text holds it.
+    #[must_use]
+    pub fn members(&self) -> &[(Cow<'a, str>, &'a RawValue)] {
+        &self.0
+    }
+}
+
+/// The raw value of an object's member. The reading keeps no other member.
+pub(crate) fn member<'a>(raw: &'a RawValue, name: &str) -> Result<Option<&'a RawValue>, JsonError> {
+    let mut reader = serde_json::Deserializer::from_str(bounded(raw.get())?);
+    let found = Find(name).deserialize(&mut reader)?;
+    reader.end()?;
+    Ok(found)
+}
+
+/// The member a [`member`] reading looks for.
+struct Find<'n>(&'n str);
+
+impl<'de> DeserializeSeed<'de> for Find<'_> {
+    type Value = Option<&'de RawValue>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Find<'_> {
+    type Value = Option<&'de RawValue>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut found = None;
+        while let Some(Text(name)) = map.next_key()? {
+            if name == self.0 {
+                found = Some(map.next_value()?);
+            } else {
+                let IgnoredAny = map.next_value()?;
+            }
+        }
+        Ok(found)
     }
 }
 
