@@ -5186,7 +5186,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `X509Refusal` | `plugins` | One variant per `x509_hash` and `x509_san_dns` rule (A5) | Holds: a refusal enum, one variant per rule |
 | `LeafHashApi` | `plugins` | Parses the hash an original identifier names | Holds: the inherent methods of `LeafHash` |
 | `SanDnsNameApi` | `plugins` | Parses a DNS name; compares it with a dNSName and an endpoint's host (RFC 5280 §7.2) | Holds: the inherent methods of `SanDnsName` |
-| `X5cApi` | `plugins` | Reads the chain from a protected header, its leaf and its certificates | Holds: the inherent methods of `X5c` |
+| `X5cApi` | `plugins` | Reads the chain from a protected header, its leaf and its certificates, and writes the chain as an evaluation's `x5c` resource (`resource`) | Holds: the inherent methods of `X5c` |
 | `ChainCertificateApi` | `plugins` | Reads a certificate's hash, Subject and EC or EdDSA key as a public JWK | Holds: the inherent methods of `ChainCertificate`; `key -> Result<VerificationKey, X509Refusal>` |
 | `SpkiKey` | `plugins` | Reads the EC or EdDSA key of a SubjectPublicKeyInfo as a public JWK (RFC 5480 §2.1.1, §2.2; RFC 8410 §3, §4) | Holds: a trait with `&self`; refuses another key with `X509Refusal::Key` |
 | `ViewAdditions` | `kept` | A credential's types: its own, then those its metadata extends, nearest first (SD-JWT VC §6.4) | Holds: a trait of the core's registration view (`Debug`), so a profile names the core alone |

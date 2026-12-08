@@ -9,8 +9,9 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use der::Decode;
 use der::asn1::ObjectIdentifier;
 use sha2::{Digest, Sha256};
+use siros_openid4vp::effects::{Entity, EntityId, EntityType};
 use siros_openid4vp::jose::{ProtectedHeader, PublicJwk, VerificationKey};
-use siros_openid4vp::json::Node;
+use siros_openid4vp::json::{Node, Object};
 use spki::SubjectPublicKeyInfoOwned;
 use x509_cert::Certificate;
 
@@ -21,6 +22,7 @@ use crate::names::LeafHash;
 const EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
 /// secp256r1 (RFC 5480 §2.1.1.1).
 const SECP256R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
+const X5C: EntityType = siros_syntax::checked!(EntityType, "x5c");
 
 /// A position in `x5c`, the leaf at 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +141,22 @@ impl X5c {
     /// Each certificate, the leaf first, in the order received.
     pub fn certificates(&self) -> impl Iterator<Item = &ChainCertificate> {
         std::iter::once(&self.leaf).chain(&self.rest)
+    }
+
+    /// The chain as an evaluation's resource: `{ type: "x5c", id: <the leaf hash>, properties:
+    /// { x5c: [<each item as received>] } }`.
+    #[must_use]
+    pub fn resource(&self) -> Entity {
+        let items = Node::Array(
+            self.certificates()
+                .map(|certificate| Node::String(Cow::Owned(certificate.text().to_owned())))
+                .collect(),
+        );
+        Entity {
+            kind: X5C,
+            id: EntityId::digest(self.leaf.hash().octets()),
+            properties: Some(Object::single(Cow::Borrowed("x5c"), items)),
+        }
     }
 }
 

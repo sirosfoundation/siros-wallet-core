@@ -1,8 +1,6 @@
 //! A claim an X.509 prefix read: its evaluation in AuthZEN's shape, the binding of the leaf's key
 //! from the decision, and the endpoint rule (§5.9.3, §15.8.2).
 
-use std::borrow::Cow;
-
 use siros_i18n::Context;
 use siros_openid4vp::authenticate::{
     ClientBinding, ClientClaim, EndpointBasis, PrefixClaim, Unbound, Vocabulary,
@@ -12,14 +10,12 @@ use siros_openid4vp::effects::{
 };
 use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::jose::{Skew, VerificationKey};
-use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::uri::ResponseUri;
 
 use crate::chain::X5c;
 use crate::names::SanDnsName;
 
 const CLIENT_ID: EntityType = siros_syntax::checked!(EntityType, "client_id");
-const X5C: EntityType = siros_syntax::checked!(EntityType, "x5c");
 const VERIFIER: ActionName = siros_syntax::checked!(ActionName, "credential-verifier");
 
 /// What vouches for the `response_uri` without `endpoints` in the decision.
@@ -66,12 +62,6 @@ impl PrefixClaim for X509Claim<'_> {
     /// One evaluation: the full Client Identifier as the subject, the action
     /// `credential-verifier`, the leaf hash as the resource with each `x5c` item as received.
     fn questions(&self) -> Vec<Evaluation> {
-        let items = Node::Array(
-            self.chain
-                .certificates()
-                .map(|certificate| Node::String(Cow::Owned(certificate.text().to_owned())))
-                .collect(),
-        );
         vec![Evaluation::Decide {
             subject: Entity {
                 kind: CLIENT_ID,
@@ -82,11 +72,7 @@ impl PrefixClaim for X509Claim<'_> {
                 name: VERIFIER,
                 properties: None,
             },
-            resource: Entity {
-                kind: X5C,
-                id: EntityId::digest(self.chain.leaf().hash().octets()),
-                properties: Some(Object::single(Cow::Borrowed("x5c"), items)),
-            },
+            resource: self.chain.resource(),
             context: Some(self.claim.context()),
         }]
     }
