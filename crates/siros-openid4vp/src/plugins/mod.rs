@@ -362,8 +362,9 @@ pub struct Shown<'i> {
 /// gives where that placement says; the registry refuses a profile naming a member the placement
 /// does not hold (`MemberPlacement`) or one the format's proof writes itself (`MemberTwice`,
 /// through `reserved`). The phase-2 half, `FormatHost`, answers a query as phase 2 reads it, over
-/// the host modules its bounds name, with a `Presentation` of §8.1's two forms. siros-mdoc,
-/// siros-sdjwt and siros-zkp-req implement it; siros-testkit's `TestFormat` is the double.
+/// the host modules its bounds name, with a `Presentation` of §8.1's two forms. siros-mdoc and
+/// siros-sdjwt implement it; siros-testkit's `TestFormat` is the double. zkp_req's plug-in comes
+/// with the zkp_req plan (design doc, Appendix A).
 pub trait Format: DynClone + Send + Sync {
     /// The Credential Format Identifier it owns.
     fn id(&self) -> FormatId<'_>;

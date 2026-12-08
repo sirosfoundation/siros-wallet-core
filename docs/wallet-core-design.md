@@ -3632,7 +3632,7 @@ siros-openid4vp     the core: a request in, a response built               match
 ├── siros-credman   Credential Manager's sets and entries; the entry emission; the registration; register: its writer   match
 ├── siros-consent-ui the wallet app's consent screen and its JSON           resolve; default styled
 ├── siros-webuild   WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer     signed, uri
-└── siros-zkp-req   zkp_req's existing format, until the zkp_req proposal   resolve, cbor
+└── siros-zkp-req   zkp_req's protocol layer; no plug-in yet (Appendix A)   resolve, cbor
 siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats; catalogs   derive | check | load | write | schemas | styled
 siros-i18n-formats  Numbers: :number and :integer, configured by a module's [number] section   write
 siros-syntax        checked!, Keyed, AllOf; the value kinds as schemas; ISO with the ISO 4217 table   write
@@ -3648,7 +3648,7 @@ siros-matcher       siros-dc-matcher: the core and the plug-ins without resolve,
 | siros-x509 | the core; siros-explain; siros-syntax; siros-i18n | the traits it implements; its errors' contract and `checked!`; the `Context` its prefix claim resolves the Verifier's name through (`ClaimText::Text`) |
 | siros-qes | the core; siros-explain; siros-syntax; siros-i18n with `derive` | the traits it implements; its errors' contract, `checked!` and `AllOf`; its statements `QesTitle` and `QesText` |
 | siros-webuild | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract and `checked!` |
-| siros-zkp-req | the core; siros-mdoc | the traits it implements; siros-mdoc's `DocType` for `meta.doctype_value` |
+| siros-zkp-req | the core; siros-mdoc | the DCQL reader, `json`, `cbor` and the identifiers it reads a query with; it implements no plug-in trait (Appendix A); siros-mdoc's `DocType` for `meta.doctype_value` |
 | siros-mdoc | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract, `checked!` and `AllOf` |
 | siros-sdjwt | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract, `checked!` and `AllOf` |
 | siros-paso | the core; siros-explain; siros-syntax; siros-i18n with `derive`; siros-x509 under `resolve` | the traits it implements; PaSO View's values, read by its schemas `SCHEMAS` over siros-syntax's `ISO`; its statements, which show each value through the wallet's `:date`, `:time`, `:datetime` and `:currency` (section 4.14); under `styled`, siros-i18n's `styled`; an ad-hoc metadata JWT's `x5c` chain, its leaf's key and subject (Proof Metadata §5.3) |
@@ -3896,7 +3896,7 @@ implement the same trait.
 
 | Extension point | Implemented by | Inputs (core-made) | The core checks | Registry refuses | Host bounds | Feature | For real in | Double |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
-| `Format`, `FormatHost` | a credential format | `Query`, `QueryContext`, `AnsweredContext`, `Credential`, `Usable`, `Session` | refusals as `AllOf<Refusal>`, `displayable`'s refusal as `ExcludedBy::Display`, a `Presentation` of §8.1's two forms, `wallet_formats` a JSON object, `placement` read once at build | a format id twice | `FormatHost<H>`'s, taken through `HostedFormat<H: Build>` | `match`, `resolve` | siros-mdoc, siros-sdjwt, siros-zkp-req | siros-testkit `TestFormat` |
+| `Format`, `FormatHost` | a credential format | `Query`, `QueryContext`, `AnsweredContext`, `Credential`, `Usable`, `Session` | refusals as `AllOf<Refusal>`, `displayable`'s refusal as `ExcludedBy::Display`, a `Presentation` of §8.1's two forms, `wallet_formats` a JSON object, `placement` read once at build | a format id twice | `FormatHost<H>`'s, taken through `HostedFormat<H: Build>` | `match`, `resolve` | siros-mdoc, siros-sdjwt | siros-testkit `TestFormat` |
 | `Profile`, `ProfileHost` | a transaction data type | `Binding` with its `additions`, `Answered`, `FetchedRecord`, `Authentication`; `reserves` the `Credential` with its `ViewAdditions` | members within `members(placement)`, refusals with their codes, `reserves`' answer or its `Fault` | a type prefix twice, a member twice, a member the format's placement does not hold (`MemberPlacement`) | `ProfileHost<H>`'s, taken through `HostedProfile<H: Build>` | `match`, `resolve` | siros-paso, siros-ts12, siros-qes | `TestProfile` |
 | `ClientPrefix`, `PrefixHost` | a Client Identifier Prefix | `ClientClaim`, `Decided` | the `alg` against `Haip::verifies` before any question (A7), the signature under the bound key (A8), the endpoint the core binds | a prefix name twice; `origin` | `PrefixHost<H>`'s; its registration `client_prefix` `Has<dyn Haip>` | `signed` | siros-x509 | `TestPrefix` |
 | `ObjectRule` | a rule on a Request Object's claims | the payload's claims, after A10 | its refusal under its own code (A14) | | none | `signed` | siros-webuild's `Cs02Claims` | `TestObjectRule` |
