@@ -318,7 +318,15 @@ impl Peer {
         // Enrich the context with the unauthenticated sender claim and the
         // named session. Callers verify identity assertions, and the owner
         // gate verifies ownership.
-        let ctx = self.enrich_context(&ctx, &request, named.as_deref());
+        let ctx = match self.enrich_context(&ctx, &request, named.as_deref()) {
+            Ok(ctx) => ctx,
+            Err(refusal) => {
+                if request.is_notification() {
+                    return Ok(None);
+                }
+                return self.respond(&new_error_response(request.id.clone(), refusal));
+            }
+        };
         if let Err(refusal) = self.owner_gate(&ctx, &request.method, named.as_deref()) {
             if request.is_notification() {
                 return Ok(None);
@@ -367,8 +375,15 @@ impl Peer {
     }
 
     /// The session with this identifier, if the peer holds one.
-    pub fn session(&self, id: &str) -> Option<Session> {
-        self.store().and_then(|store| store.get(id))
+    ///
+    /// # Errors
+    ///
+    /// The store's error when it fails to answer.
+    pub fn session(&self, id: &str) -> Result<Option<Session>, StoreError> {
+        match self.store() {
+            Some(store) => store.get(id),
+            None => Ok(None),
+        }
     }
 
     /// The store: the builder's, else the handler's, else none.
@@ -446,19 +461,23 @@ impl Peer {
     /// Adds the sender in the request's `wmp` metadata and the `named`
     /// session to the context. These are unauthenticated claims. The
     /// context's session is the named one, or none.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the session store fails to answer.
     fn enrich_context(
         &self,
         ctx: &RequestContext,
         request: &Request,
         named: Option<&str>,
-    ) -> RequestContext {
+    ) -> Result<RequestContext, RpcError> {
         let mut ctx = RequestContext {
             session: None,
             ..ctx.clone()
         };
         let params = match params_value(request) {
             Ok(params) => params,
-            Err(_) => return ctx,
+            Err(_) => return Ok(ctx),
         };
         if let Some(sender) = params
             .get("wmp")
@@ -470,9 +489,11 @@ impl Peer {
             }
         }
         if let (Some(session_id), Some(store)) = (named, self.store()) {
-            ctx.session = store.get(session_id);
+            ctx.session = store
+                .get(session_id)
+                .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
         }
-        ctx
+        Ok(ctx)
     }
 
     /// Routes an inbound response to a pending [`Peer::call`].
@@ -611,7 +632,7 @@ impl Peer {
     /// The negotiated version of the session, or [`VERSION`] — the
     /// `version_for` the [`PeerContext`](crate::profile::PeerContext)
     /// implementation exposes.
-    fn version_for_session(&self, session_id: &str) -> String {
+    fn version_for_session(&self, session_id: &str) -> Result<String, HandlerError> {
         self.version_for(session_id)
     }
 
@@ -638,9 +659,14 @@ impl Peer {
     }
 
     /// The negotiated version of the session, or [`VERSION`].
-    fn version_for(&self, session_id: &str) -> String {
-        self.recorded_version(&self.version_key(session_id))
-            .unwrap_or_else(|| VERSION.to_string())
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the session store fails to answer.
+    fn version_for(&self, session_id: &str) -> Result<String, HandlerError> {
+        Ok(self
+            .recorded_version(&self.version_key(session_id))?
+            .unwrap_or_else(|| VERSION.to_string()))
     }
 
     fn version_key(&self, session_id: &str) -> String {
@@ -653,52 +679,77 @@ impl Peer {
     }
 
     /// The version on record for a session: the store's, else the cache's.
-    fn recorded_version(&self, key: &str) -> Option<String> {
-        if let Some(version) = self.stored_version(key) {
-            return Some(version);
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the session store fails to answer, or a holder of
+    /// the cache's lock panicked.
+    fn recorded_version(&self, key: &str) -> Result<Option<String>, HandlerError> {
+        if let Some(version) = self.stored_version(key)? {
+            return Ok(Some(version));
         }
-        self.versions.lock().ok()?.get(key).cloned()
+        Ok(self.versions.lock().map_err(internal)?.get(key).cloned())
     }
 
     /// The version recorded in the session store, if any.
-    fn stored_version(&self, key: &str) -> Option<String> {
-        if key.is_empty() {
-            return None;
-        }
-        let session = self.store()?.get(key)?;
-        let version = session.metadata.get(METADATA_KEY_VERSION)?.clone();
-        (!version.is_empty()).then_some(version)
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the session store fails to answer.
+    fn stored_version(&self, key: &str) -> Result<Option<String>, HandlerError> {
+        let Some(store) = self.store().filter(|_| !key.is_empty()) else {
+            return Ok(None);
+        };
+        let Some(session) = store.get(key).map_err(internal)? else {
+            return Ok(None);
+        };
+        Ok(session
+            .metadata
+            .get(METADATA_KEY_VERSION)
+            .filter(|version| !version.is_empty())
+            .cloned())
     }
 
     /// Remembers the version negotiated for a session, so messages of one
     /// session never carry the version negotiated for another. When the
     /// session store already holds the version nothing is cached: the store
     /// is authoritative and its expiry also ends the entry.
-    fn record_version(&self, session_id: &str, version: &str) {
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the session store fails to answer, or a holder of
+    /// the cache's lock panicked.
+    fn record_version(&self, session_id: &str, version: &str) -> Result<(), HandlerError> {
         if version.is_empty() {
-            return;
+            return Ok(());
         }
         let key = self.version_key(session_id);
-        if self.stored_version(&key).is_some() {
-            return;
+        if self.stored_version(&key)?.is_some() {
+            return Ok(());
         }
-        if let Ok(mut versions) = self.versions.lock() {
-            versions.insert(key, version.to_owned());
-        }
+        self.versions
+            .lock()
+            .map_err(internal)?
+            .insert(key, version.to_owned());
+        Ok(())
     }
 
     /// Drops the cached version of a session that is gone. A close the
     /// handler refused (the session still exists) keeps its version.
-    fn forget_version(&self, session_id: &str) {
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the session store fails to answer, or a holder of
+    /// the cache's lock panicked.
+    fn forget_version(&self, session_id: &str) -> Result<(), HandlerError> {
         let key = self.version_key(session_id);
         if let Some(store) = self.store() {
-            if store.get(&key).is_some() {
-                return;
+            if store.get(&key).map_err(internal)?.is_some() {
+                return Ok(());
             }
         }
-        if let Ok(mut versions) = self.versions.lock() {
-            versions.remove(&key);
-        }
+        self.versions.lock().map_err(internal)?.remove(&key);
+        Ok(())
     }
 
     /// Handles an inbound `wmp.message.*` for an orchestrator peer.
@@ -885,7 +936,7 @@ impl Peer {
         if self.store().is_some() && !result.wmp.session_id.is_empty() {
             self.run_create_hooks(ctx, ps, &mut result)?;
         }
-        self.record_version(&result.wmp.session_id, &result.wmp.version);
+        self.record_version(&result.wmp.session_id, &result.wmp.version)?;
         serde_json::to_value(result).map_err(internal)
     }
 
@@ -904,7 +955,7 @@ impl Peer {
         // A handler that owns the session lifecycle (the session service)
         // has already stored the session with its owner and token expiry;
         // never replace that record with a bare copy.
-        let existing = store.get(&result.wmp.session_id);
+        let existing = store.get(&result.wmp.session_id).map_err(internal)?;
         if self.handler.session_store().is_some() && existing.is_none() {
             // The handler persists its own sessions and the record is gone
             // (it expired and was swept meanwhile). Recreating a bare copy
@@ -979,7 +1030,7 @@ impl Peer {
                 .to_string();
         }
         self.run_resume_hooks(ctx, ps)?;
-        self.record_version(&ps.session_id, &result.wmp.version);
+        self.record_version(&ps.session_id, &result.wmp.version)?;
         serde_json::to_value(result).map_err(internal)
     }
 
@@ -996,8 +1047,8 @@ impl Peer {
             return Ok(());
         }
         let session = self
-            .store()
-            .and_then(|store| store.get(&ps.session_id))
+            .session(&ps.session_id)
+            .map_err(internal)?
             .ok_or_else(|| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?;
         self.registry.run_session_resumers(ctx, &session, ps)
     }
@@ -1011,7 +1062,7 @@ impl Peer {
         offered: Version,
         negotiated: Version,
     ) -> Result<Version, HandlerError> {
-        let Some(recorded) = self.recorded_version(&self.version_key(session_id)) else {
+        let Some(recorded) = self.recorded_version(&self.version_key(session_id))? else {
             return Ok(negotiated);
         };
         // The recorded version must still be supported; never advertise one
@@ -1058,7 +1109,7 @@ impl Peer {
             session_id = identity.session_id.clone();
         }
         fill_member(&mut meta, "session_id", &session_id)?;
-        fill_member(&mut meta, "version", &self.version_for(&session_id))?;
+        fill_member(&mut meta, "version", &self.version_for(&session_id)?)?;
         fill_member(&mut meta, "sender", &identity.sender)?;
         obj.insert("wmp".to_owned(), serde_json::Value::Object(meta));
         Ok(value)
@@ -1088,7 +1139,7 @@ impl Peer {
                 // exists, and a second worker is not launched.
                 return Ok(Some(serde_json::json!({
                     "wmp": {
-                        "version": self.version_for(&session),
+                        "version": self.version_for(&session)?,
                         "session_id": session,
                     },
                     "flow_id": ps.flow_id,
@@ -1351,7 +1402,7 @@ impl Peer {
         }
         let cancelled = serde_json::json!({
             "wmp": {
-                "version": self.version_for(&ps.wmp.session_id),
+                "version": self.version_for(&ps.wmp.session_id)?,
                 "session_id": ps.wmp.session_id,
             },
             "flow_id": ps.flow_id,
@@ -1411,18 +1462,22 @@ impl Peer {
     /// Closes the session the request names through the handler. Only a
     /// close that the handler accepted runs the session-close hooks, on
     /// the session as the store held it before the close.
+    ///
+    /// # Errors
+    ///
+    /// The handler's refusal, and `-32603` when the session store fails
+    /// to answer.
     fn close_session(
         &self,
         ctx: &RequestContext,
         ps: &SessionCloseParams,
     ) -> Result<(), HandlerError> {
-        let closing = self.store().and_then(|store| store.get(&ps.wmp.session_id));
+        let closing = self.session(&ps.wmp.session_id).map_err(internal)?;
         self.handler.session_close(ctx, ps)?;
-        self.forget_version(&ps.wmp.session_id);
         if let Some(session) = closing {
             self.registry.run_session_close_hooks(ctx, &session, ps);
         }
-        Ok(())
+        self.forget_version(&ps.wmp.session_id)
     }
 
     /// Resolves a WMP identifier to an endpoint using the registered
@@ -1469,11 +1524,11 @@ impl crate::profile::PeerContext for Peer {
         self.call_value(ctx, method, params)
     }
 
-    fn session(&self, id: &str) -> Option<Session> {
+    fn session(&self, id: &str) -> Result<Option<Session>, StoreError> {
         Peer::session(self, id)
     }
 
-    fn version_for(&self, session_id: &str) -> String {
+    fn version_for(&self, session_id: &str) -> Result<String, HandlerError> {
         self.version_for_session(session_id)
     }
 
@@ -1710,7 +1765,7 @@ fn update_if_present(store: &Arc<dyn SessionStore>, session: Session) -> Result<
         Err(StoreError::Unsupported) => {}
         other => return other,
     }
-    if store.get(&session.id).is_none() {
+    if store.get(&session.id)?.is_none() {
         return Err(StoreError::NoSuchSession);
     }
     store.update(session)

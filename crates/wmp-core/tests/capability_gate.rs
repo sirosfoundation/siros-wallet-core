@@ -346,8 +346,10 @@ fn a_start_on_an_expired_session_answers_session_expired() {
     let session_id = create_session_ttl(&peer, &ctx, true, Some(2));
 
     // The store still holds the record — expiry does not remove it.
-    // The store still holds the record — expiry does not remove it.
-    assert!(store.get(&session_id).is_some(), "the record is present");
+    assert!(
+        store.get(&session_id).expect("get").is_some(),
+        "the record is present"
+    );
 
     // Advance past the TTL: the same start now names an expired session.
     now.store(2000, std::sync::atomic::Ordering::SeqCst);

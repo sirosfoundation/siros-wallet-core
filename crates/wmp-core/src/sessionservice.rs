@@ -337,12 +337,18 @@ impl SessionService {
             .ok_or_else(|| RpcError::code(ERR_NOT_AUTHORIZED))?;
         let offered = offered_version(&p.wmp.version)?;
         let negotiated = negotiate_version(offered, &self.cfg.versions)?;
-        let session = match self.cfg.store.get(&p.session_id) {
+        let stored = self
+            .cfg
+            .store
+            .get(&p.session_id)
+            .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
+        let session = match stored {
             Some(session) if session.owned_by(&principal.key()) => session,
             _ => return Err(RpcError::code(ERR_SESSION_NOT_FOUND).into()),
         };
         if session.is_expired(now) {
-            self.expire(now, &session);
+            self.expire(now, &session)
+                .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
             return Err(RpcError::code(ERR_SESSION_EXPIRED).into());
         }
         // All messages of a session use the version negotiated at create.
@@ -422,6 +428,7 @@ impl SessionService {
             .cfg
             .store
             .get(&p.wmp.session_id)
+            .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?
             .filter(|session| session.owned_by(&principal.key()))
             .ok_or_else(|| RpcError::code(ERR_SESSION_NOT_FOUND))?;
         self.cfg
@@ -460,7 +467,10 @@ impl SessionService {
         };
         let mut removed = 0;
         for session in expired {
-            if self.expire(now, &session) {
+            if self
+                .expire(now, &session)
+                .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?
+            {
                 removed += 1;
             }
         }
@@ -472,27 +482,28 @@ impl SessionService {
     /// deleted before the hooks run, so concurrent sweeps and resume attempts
     /// in this process run the hooks at most once per session. Reports
     /// whether this call expired the session.
-    fn expire(&self, now: i64, session: &Session) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// The store's error when it fails to read or delete the session, or
+    /// when a holder of the stripe lock panicked.
+    fn expire(&self, now: i64, session: &Session) -> Result<bool, StoreError> {
         let current = {
-            let Ok(_guard) = self.lock_for(&session.id) else {
-                return false;
-            };
-            let Some(current) = self.cfg.store.get(&session.id) else {
-                return false;
+            let _guard = self.lock_for(&session.id)?;
+            let Some(current) = self.cfg.store.get(&session.id)? else {
+                return Ok(false);
             };
             if !current.is_expired(now) {
-                return false;
+                return Ok(false);
             }
-            if self.cfg.store.delete(&session.id).is_err() {
-                return false;
-            }
+            self.cfg.store.delete(&session.id)?;
             current
         };
         // The stripe is released before the hooks run, as in go-wmp.
         for hook in &self.cfg.expire_hooks {
             hook.on_session_expire(&current);
         }
-        true
+        Ok(true)
     }
 
     /// Maps a rotation that found no live session. If the caller's own
@@ -505,16 +516,18 @@ impl SessionService {
         principal: &crate::principal::Principal,
         id: &str,
     ) -> HandlerError {
-        let Some(session) = self.cfg.store.get(id) else {
-            return RpcError::code(ERR_SESSION_NOT_FOUND).into();
+        let session = match self.cfg.store.get(id) {
+            Ok(Some(session)) => session,
+            Ok(None) => return RpcError::code(ERR_SESSION_NOT_FOUND).into(),
+            Err(_) => return RpcError::code(ERR_INTERNAL_ERROR).into(),
         };
         if !session.owned_by(&principal.key()) || !session.is_expired(now) {
             return RpcError::code(ERR_SESSION_NOT_FOUND).into();
         }
-        if !self.expire(now, &session) {
-            return RpcError::code(ERR_INTERNAL_ERROR).into();
+        match self.expire(now, &session) {
+            Ok(true) => RpcError::code(ERR_SESSION_EXPIRED).into(),
+            Ok(false) | Err(_) => RpcError::code(ERR_INTERNAL_ERROR).into(),
         }
-        RpcError::code(ERR_SESSION_EXPIRED).into()
     }
 
     /// The version to use on resume: the one stored at create, provided the
@@ -551,7 +564,7 @@ impl SessionService {
             other => return other,
         }
         let _guard = self.lock_for(&session.id)?;
-        if self.cfg.store.get(&session.id).is_some() {
+        if self.cfg.store.get(&session.id)?.is_some() {
             return Err(StoreError::SessionExists);
         }
         self.cfg.store.create(session)
@@ -566,7 +579,7 @@ impl SessionService {
             other => return other,
         }
         let _guard = self.lock_for(id)?;
-        let session = self.cfg.store.get(id).ok_or(StoreError::NoSuchSession)?;
+        let session = self.cfg.store.get(id)?.ok_or(StoreError::NoSuchSession)?;
         let updated = rotation.apply(&session)?;
         self.cfg.store.update(updated.clone())?;
         Ok(updated)

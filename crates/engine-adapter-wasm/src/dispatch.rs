@@ -110,7 +110,7 @@ impl Dispatcher {
         method: &str,
         params: &serde_json::Value,
     ) -> Result<serde_json::Value, DispatchError> {
-        let ctx = self.context_for(params);
+        let ctx = self.context_for(params)?;
 
         match method {
             "wmp.session.create" => {
@@ -199,7 +199,11 @@ impl Dispatcher {
     /// The request context: the wallet's principal, with the session
     /// resolved from the envelope the way the peer resolves it —
     /// everything the capability gate needs.
-    fn context_for(&self, params: &serde_json::Value) -> RequestContext {
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the session store fails to answer.
+    fn context_for(&self, params: &serde_json::Value) -> Result<RequestContext, DispatchError> {
         let mut ctx = RequestContext {
             principal: Some(wmp_core::principal::Principal::new(PRINCIPAL, "")),
             ..RequestContext::default()
@@ -210,12 +214,12 @@ impl Dispatcher {
             .and_then(|id| id.as_str())
         {
             if !session_id.is_empty() {
-                if let Some(session) = self.store.get(session_id) {
-                    ctx.session = Some(session);
-                }
+                ctx.session = self.store.get(session_id).map_err(|_| {
+                    HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR))
+                })?;
             }
         }
-        ctx
+        Ok(ctx)
     }
 }
 

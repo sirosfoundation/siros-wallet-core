@@ -117,7 +117,7 @@ fn token_rotation_is_single_use_and_checked_by_every_store() {
         assert_eq!(updated.resumption_token_expires_at, Some(500), "{name}");
         assert_eq!(
             store.get("ses-1"),
-            Some(updated),
+            Ok(Some(updated)),
             "{name}: the store holds the successor"
         );
         assert_eq!(
@@ -165,5 +165,5 @@ fn listing_and_cleanup_respect_expiry() {
     assert_eq!(store.list(50).expect("list").len(), 1);
     assert_eq!(store.list_expired(50).expect("list").len(), 1);
     assert_eq!(store.cleanup(50).expect("cleanup"), 1);
-    assert!(store.get("ses-dead").is_none());
+    assert_eq!(store.get("ses-dead"), Ok(None));
 }

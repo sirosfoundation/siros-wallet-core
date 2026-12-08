@@ -195,7 +195,12 @@ pub trait SessionStore: Send + Sync {
     /// Returns a copy of the session with this identifier, if stored.
     /// Expiry is not checked here; the caller decides with
     /// [`Session::is_expired`].
-    fn get(&self, id: &str) -> Option<Session>;
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Backend`] when the store fails to answer. The caller
+    /// must not read that failure as an absent session.
+    fn get(&self, id: &str) -> Result<Option<Session>, StoreError>;
 
     /// Replaces the stored session with `session`.
     fn update(&self, session: Session) -> Result<(), StoreError>;
@@ -275,8 +280,13 @@ impl SessionStore for MemorySessionStore {
         Ok(())
     }
 
-    fn get(&self, id: &str) -> Option<Session> {
-        self.sessions.read().ok()?.get(id).cloned()
+    fn get(&self, id: &str) -> Result<Option<Session>, StoreError> {
+        Ok(self
+            .sessions
+            .read()
+            .map_err(StoreError::poisoned)?
+            .get(id)
+            .cloned())
     }
 
     fn update(&self, session: Session) -> Result<(), StoreError> {
@@ -436,8 +446,13 @@ impl SessionStore for FileSessionStore {
         })
     }
 
-    fn get(&self, id: &str) -> Option<Session> {
-        self.sessions.read().ok()?.get(id).cloned()
+    fn get(&self, id: &str) -> Result<Option<Session>, StoreError> {
+        Ok(self
+            .sessions
+            .read()
+            .map_err(StoreError::poisoned)?
+            .get(id)
+            .cloned())
     }
 
     fn update(&self, session: Session) -> Result<(), StoreError> {

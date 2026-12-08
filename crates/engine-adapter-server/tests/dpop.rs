@@ -287,7 +287,12 @@ async fn an_anchored_proof_authenticates_the_san_uri_of_its_leaf() {
         );
 
         let session = create(&server, &holder).await;
-        let owner = server.store.get(&session).expect("the session").owner;
+        let owner = server
+            .store
+            .get(&session)
+            .expect("the store answers")
+            .expect("the session")
+            .owner;
         assert_eq!(owner, Principal::new(subject, "").key());
 
         let proof = sign(

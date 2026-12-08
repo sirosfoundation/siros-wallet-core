@@ -15,7 +15,7 @@ use wmp_core::handler::HandlerError;
 use wmp_core::methods::*;
 use wmp_core::profile::{DispatchResult, PeerContext, Profile};
 use wmp_core::registry::Registry;
-use wmp_core::session::Session;
+use wmp_core::session::{Session, StoreError};
 use wmp_core::subflow::SubFlowRequestError;
 use wmp_core::types::Metadata;
 use wmp_core::version::VERSION;
@@ -187,8 +187,8 @@ impl PeerContext for ResponderPeer {
         }
     }
 
-    fn session(&self, _id: &str) -> Option<Session> {
-        None
+    fn session(&self, _id: &str) -> Result<Option<Session>, StoreError> {
+        Ok(None)
     }
 
     fn claim_flow_route(

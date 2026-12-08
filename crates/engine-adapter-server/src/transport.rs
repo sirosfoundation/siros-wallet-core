@@ -335,8 +335,10 @@ async fn get_events(
     };
     // The session must exist: a stream for a session nobody created has
     // nothing to stream and nothing to resume into.
-    if wmp_core::session::SessionStore::get(&*server.store, &session).is_none() {
-        return (StatusCode::NOT_FOUND, "no such session").into_response();
+    match wmp_core::session::SessionStore::get(&*server.store, &session) {
+        Ok(Some(_)) => {}
+        Ok(None) => return (StatusCode::NOT_FOUND, "no such session").into_response(),
+        Err(err) => return store_failed(&err),
     }
 
     // The client's last received event id: the `Last-Event-ID` header
@@ -386,12 +388,26 @@ async fn get_healthz() -> &'static str {
     "ok"
 }
 
-/// `GET /readyz` — readiness: the session store answers.
+/// `GET /readyz` — readiness: the session store answers a read. A store
+/// that fails, such as a poisoned lock or a dead backend, answers `503`.
 async fn get_readyz(State(server): State<Arc<EngineServer>>) -> Response {
-    // The store answers a read: a poisoned lock or a dead backend surfaces
-    // here, not in a client's flow.
-    let _probe = wmp_core::session::SessionStore::get(&*server.store, "readyz-probe");
-    (StatusCode::OK, "ready").into_response()
+    match wmp_core::session::SessionStore::get(&*server.store, "readyz-probe") {
+        Ok(_) => (StatusCode::OK, "ready").into_response(),
+        Err(err) => {
+            eprintln!("engine-server: readyz: the session store failed: {err}");
+            (StatusCode::SERVICE_UNAVAILABLE, "the session store failed").into_response()
+        }
+    }
+}
+
+/// The `500` of a session store that failed to answer.
+fn store_failed(err: &wmp_core::session::StoreError) -> Response {
+    eprintln!("engine-server: the session store failed: {err}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the session store failed",
+    )
+        .into_response()
 }
 
 /// `GET /.well-known/wmp-configuration` (CS-15 §7.2): the discovery
@@ -667,11 +683,13 @@ async fn post_invitation(
             );
         };
         let owner = principal.key();
-        if !server
-            .store
-            .get(&session_id)
-            .is_some_and(|session| session.owned_by(&owner))
-        {
+        let group = match server.store.get(&session_id) {
+            Ok(group) => group,
+            Err(err) => {
+                return error_response(wmp_core::error::ERR_INTERNAL_ERROR as i64, &err.to_string())
+            }
+        };
+        if !group.is_some_and(|session| session.owned_by(&owner)) {
             return error_response(
                 wmp_core::error::ERR_INVALID_PARAMS as i64,
                 "the join invitation names no session the caller owns",
@@ -789,9 +807,7 @@ fn request_principal(
         .and_then(wmp_core::proof::ParsedAuth::parse);
     let token = match parsed {
         Some(parsed) if matches!(parsed.scheme, wmp_core::proof::AuthScheme::Dpop) => {
-            return dpop_principal(server, parsed.credential, route)
-                .map(Some)
-                .map_err(CredentialRefusal::Dpop);
+            return dpop_principal(server, parsed.credential, route).map(Some);
         }
         Some(parsed) if matches!(parsed.scheme, wmp_core::proof::AuthScheme::Bearer) => {
             parsed.credential
@@ -852,15 +868,18 @@ fn dpop_principal(
     server: &EngineServer,
     proof: &str,
     request: &crate::dpop::ProvenRequest<'_>,
-) -> Result<wmp_core::principal::Principal, wmp_core::proof::ProofError> {
+) -> Result<wmp_core::principal::Principal, CredentialRefusal> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .ok_or(wmp_core::proof::ProofError::TimestampInvalid)?;
+        .ok_or(CredentialRefusal::Dpop(
+            wmp_core::proof::ProofError::TimestampInvalid,
+        ))?;
     server
         .dpop
         .verify(proof, request, server.config.principal_mode, now)
+        .map_err(CredentialRefusal::Dpop)
 }
 
 /// The `401` of a refused DPoP proof (wmp-core §4.4.8). The RFC 9449 §7.1

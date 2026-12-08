@@ -43,9 +43,12 @@ fn sessions_survive_a_restart() {
 
     // Reopen: the state survived.
     let reopened = FileSessionStore::open(&path);
-    assert!(reopened.get("ses-persist-1").is_some(), "the live session");
     assert!(
-        reopened.get("ses-persist-2").is_none(),
+        reopened.get("ses-persist-1").expect("get").is_some(),
+        "the live session"
+    );
+    assert!(
+        reopened.get("ses-persist-2").expect("get").is_none(),
         "the deleted session"
     );
 }

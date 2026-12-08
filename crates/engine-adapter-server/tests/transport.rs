@@ -9,7 +9,9 @@ use engine_adapter_server::{config::Config, EngineServer};
 use engine_core::runtime::{FlowContext, FlowHandler};
 use tower::ServiceExt;
 use wmp_core::handler::HandlerError;
+use wmp_core::invitation::MemoryInvitationStore;
 use wmp_core::methods::*;
+use wmp_core::session::{Session, SessionStore, StoreError};
 use wmp_core::types::Metadata;
 
 fn test_server() -> Arc<EngineServer> {
@@ -179,6 +181,75 @@ async fn the_health_probes_answer() {
         .await
         .expect("serve");
     assert_eq!(readyz.status(), StatusCode::OK);
+}
+
+/// A session store whose backend is down: every call fails.
+struct DownStore;
+
+fn down() -> StoreError {
+    StoreError::Backend("the backend is down".to_owned())
+}
+
+impl SessionStore for DownStore {
+    fn create(&self, _session: Session) -> Result<(), StoreError> {
+        Err(down())
+    }
+    fn get(&self, _id: &str) -> Result<Option<Session>, StoreError> {
+        Err(down())
+    }
+    fn update(&self, _session: Session) -> Result<(), StoreError> {
+        Err(down())
+    }
+    fn delete(&self, _id: &str) -> Result<(), StoreError> {
+        Err(down())
+    }
+    fn get_by_metadata(&self, _: i64, _: &str, _: &str) -> Result<Vec<Session>, StoreError> {
+        Err(down())
+    }
+    fn list(&self, _now: i64) -> Result<Vec<Session>, StoreError> {
+        Err(down())
+    }
+    fn cleanup(&self, _now: i64) -> Result<usize, StoreError> {
+        Err(down())
+    }
+}
+
+/// A store failure is never an absent session. Readiness answers `503`,
+/// and a request that names a session answers `-32603`. The unknown
+/// session's `-31000` would tell the client that its session is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_store_never_reads_as_an_absent_session() {
+    let server = Arc::new(EngineServer::with_stores(
+        Config {
+            listen_addr: "127.0.0.1:0".to_owned(),
+            ..Config::default()
+        },
+        Arc::new(DownStore),
+        Arc::new(MemoryInvitationStore::default()),
+    ));
+    let readyz = engine_adapter_server::transport::router(server.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/readyz")
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(readyz.status(), StatusCode::SERVICE_UNAVAILABLE, "readyz");
+
+    let (status, body) = post_wmp(
+        &server,
+        r#"{"jsonrpc":"2.0","id":"poll-1","method":"wmp.message.poll","params":{"wmp":{"version":"0.1","session_id":"ses-any"}}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let response: serde_json::Value = serde_json::from_slice(&body).expect("parse");
+    assert_eq!(
+        response.pointer("/error/code"),
+        Some(&serde_json::json!(-32603)),
+        "{response}"
+    );
 }
 
 // ─── The SSE event stream (wmp-transport.md §4.3) ───────────────────────────

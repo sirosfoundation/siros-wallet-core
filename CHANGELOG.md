@@ -727,6 +727,11 @@ All notable changes to this workspace. The format follows
   (`AnswerError::Unlisted`).
 - `siros-zkp-catalogues`: nym_auth's transcript reads the authenticated Verifier's metadata.
   `check_request` takes the route's encryption keys as an argument.
+- `SessionStore::get` answers `Result<Option<Session>, StoreError>`. So do `Peer::session` and
+  `PeerContext::session`. `PeerContext::version_for` answers `Result<String, HandlerError>`.
+  A request whose session the store fails to read answers `-32603`. An absent session answers
+  `-31000`.
+  `GET /readyz` answers `503` when the session store fails a read.
 - `wmp_core::session::StoreError::Backend` reports a failed store: a poisoned lock, a failed file
   write or a failed Valkey command. `StoreError::Unsupported` reports only an operation that the
   store lacks, so `SessionService` and the peer run their in-process fallbacks only then.
@@ -862,6 +867,8 @@ All notable changes to this workspace. The format follows
 
 ### Fixed
 
+- The Valkey stores work inside a Tokio runtime of either flavour. They run each command through
+  `Valkey::run`.
 - `ValkeySessionStore` rotates a resumption token through a compare-and-set script. Of the
   rotations that present one token at once, exactly one succeeds (core §4.5.2).
 - `ValkeySessionStore::create_if_absent` writes with `SET NX` and refuses a taken identifier as

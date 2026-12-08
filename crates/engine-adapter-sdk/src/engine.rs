@@ -104,11 +104,10 @@ impl WmpEngine {
         self.channel.read_outbound()
     }
 
-    /// The engine's session store, for the health probe.
+    /// The health probe: whether the engine's session store answers a
+    /// read. An empty store is ready.
     pub fn is_ready(&self) -> bool {
-        // The store answers a read: the engine is alive.
-        wmp_core::session::SessionStore::get(&*self.store, "sdk-probe").is_some() || true
-        // an empty store is ready too
+        wmp_core::session::SessionStore::get(&*self.store, "sdk-probe").is_ok()
     }
 }
 

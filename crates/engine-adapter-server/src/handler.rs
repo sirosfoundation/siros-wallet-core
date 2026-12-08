@@ -285,7 +285,11 @@ impl Handler for EngineHandler {
                     )
                     .into());
                 }
-                if self.session_store.get(&group).is_none() {
+                let stored = self
+                    .session_store
+                    .get(&group)
+                    .map_err(|_| RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR))?;
+                if stored.is_none() {
                     return Err(RpcError::new(
                         wmp_core::error::ERR_NOT_AUTHORIZED,
                         Some(serde_json::json!({

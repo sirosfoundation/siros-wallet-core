@@ -114,7 +114,10 @@ fn concurrent_rotations_leave_exactly_one_successor() {
                 assert_eq!(result, &Err(StoreError::TokenMismatch), "round {round}");
             }
         }
-        let stored = store.get(&id).expect("the session stays");
+        let stored = store
+            .get(&id)
+            .expect("the store answers")
+            .expect("the session stays");
         assert_eq!(
             Some(&&stored.resumption_token),
             winners.first(),
@@ -149,7 +152,7 @@ fn a_taken_session_id_or_nonce_refuses_the_second_write() {
             store.create_if_absent(second),
             Err(StoreError::SessionExists)
         );
-        assert_eq!(store.get(&id), Some(first), "the first session stays");
+        assert_eq!(store.get(&id), Ok(Some(first)), "the first session stays");
         store.delete(&id).expect("delete");
     }
     {

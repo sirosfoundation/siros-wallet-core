@@ -165,10 +165,8 @@ impl SessionStore for ValkeySessionStore {
         self.write(&session, None).map(|_written| ())
     }
 
-    /// Answers `None` for a session that the store fails to answer: the
-    /// trait carries no error here.
-    fn get(&self, id: &str) -> Option<Session> {
-        self.read(&session_key(id)).ok().flatten()
+    fn get(&self, id: &str) -> Result<Option<Session>, StoreError> {
+        self.read(&session_key(id))
     }
 
     fn update(&self, session: Session) -> Result<(), StoreError> {
