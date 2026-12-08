@@ -1,6 +1,8 @@
 //! wmp-invitation §2.3: the invitation signature is a detached compact JWS
 //! with `b64: false` and `crit: ["b64"]`. It covers the RFC 8785 form of
-//! every field except `signature`, UTF-8 encoded.
+//! every field except `signature`, UTF-8 encoded. Two oracles stand apart
+//! from the signer: Python's JSON output gives the payload, and RustCrypto's
+//! ECDSA checks the signature over the RFC 7797 signing input.
 
 use engine_adapter_server::invitation::{InvitationKey, SignatureRefusal};
 use wmp_core::invitation::{decode_base64url, Invitation, InvitationError};
@@ -59,20 +61,23 @@ fn the_signature_is_a_detached_unencoded_jws_over_the_jcs_payload() {
             "crit": ["b64"],
         })
     );
-    let public: jose_rs::jwk::Jwk = serde_json::from_str(key.public_jwk_json()).expect("the JWK");
-    let jws = jose_rs::jws::json::FlattenedJws {
-        payload: None,
-        protected: protected.to_owned(),
-        header: None,
-        signature: signature.to_owned(),
+    // RFC 7797 §3: with `b64: false`, the signing input is the protected
+    // header's base64url, a period, and the payload octets as they are.
+    // RFC 7518 §3.4: an ES256 signature is R and S, 32 octets each.
+    use p256::ecdsa::signature::Verifier as _;
+    let public: serde_json::Value = serde_json::from_str(key.public_jwk_json()).expect("the JWK");
+    let coordinate = |name: &str| {
+        decode_base64url(public[name].as_str().expect("a coordinate")).expect("base64url")
     };
-    jose_rs::jws::json::verify_flattened_with_jwk_opts(
-        &public,
-        &jws,
-        Some(PAYLOAD.as_bytes()),
-        &jose_rs::jws::compact::VerifyOptions::new(),
-    )
-    .expect("the signature covers the oracle's payload");
+    let point = [vec![0x04], coordinate("x"), coordinate("y")].concat();
+    let verifying = p256::ecdsa::VerifyingKey::from_sec1_bytes(&point).expect("a P-256 point");
+    let signature =
+        p256::ecdsa::Signature::from_slice(&decode_base64url(signature).expect("base64url"))
+            .expect("R and S");
+    let input = [protected.as_bytes(), b".", PAYLOAD.as_bytes()].concat();
+    verifying
+        .verify(&input, &signature)
+        .expect("the signature covers the oracle's payload");
     assert_eq!(key.verify(&invitation), Ok(()));
 }
 

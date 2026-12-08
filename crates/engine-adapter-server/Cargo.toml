@@ -65,6 +65,9 @@ path = "src/main.rs"
 # The well-known signed-form tests (issue #100): real self-signed
 # participant certificates to sign the document under.
 rcgen = "0.14"
+# The invitation signature test verifies with RustCrypto's ECDSA, apart from
+# the jose-rs that signs.
+p256 = { workspace = true, features = ["ecdsa"] }
 
 [features]
 # The Valkey-backed shared outbox (issue #65): a multi-replica deployment
