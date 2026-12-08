@@ -778,6 +778,38 @@ All notable changes to this workspace. The format follows
   crate alone.
 - `proving/Cargo.lock` holds what proving's manifests name. AGENTS.md's gates and CI's proving
   job run `cargo metadata --locked` on proving, which refuses a lock that lags the manifests.
+- `engine-core`'s OpenID4VCI flow carries `main`'s fixes up to `e441a7b8`:
+  - The resume checks the authorization response's `iss` before the token
+    exchange (RFC 9207). `require_authorization_response_issuer` makes it
+    required. The browser page forwards the callback's `iss` and refuses two.
+  - An auxiliary-data claims path reads by OpenID4VCI 1.0 Appendix C for the
+    credential's format. An unrecognised `to_wallet` or required `to_issuer`
+    entry refuses the credential. An unrecognised optional `to_issuer` entry
+    is left out.
+  - The flow issues every configuration of the selected set, under one token.
+  - `credential_response_encryption` reads at the issuer level (§12.2.4). A
+    configuration's member overrides it. An auxiliary-data delivery forces
+    the encryption offer.
+  - The Credential Request is a JWE when the issuer publishes
+    `credential_request_encryption` (§11.3).
+  - The host may hold the response-encryption key and open the response. Its
+    ask carries the negotiated `alg` and `enc`.
+  - An ask made for one configuration names its `credential_configuration_id`.
+    The completion carries each entry's format, the flow's
+    `credential_issuer`, the response's `credential_metadata` and the
+    encrypted flag.
+  - The wallet's notification flow is the only §10 sender.
+  - The runtime routes an `authorization_complete` to the flow its `state`
+    names.
+  - `engine-adapter-server`'s response-encryption asks wait 90 seconds.
+  - `engine-adapter-wasm` forwards the `signingKey` host callback.
+  - The engine logs each credential response's status.
+    `ENGINE_LOG_REFUSAL_BODIES=1` logs a refusal's first 256 bytes.
+  - The engine decrypts a credential response JWE of up to 4 MiB, the fetch
+    cap, on jose-rs 0.13.1.
+- `engine-core`'s OpenID4VCI tests live in `tests/`. `engine-adapter-server`'s
+  tests live in `tests/`, apart from four tests of private functions in
+  `ports.rs`.
 
 ### Removed
 
