@@ -147,7 +147,7 @@ impl Outbox {
             }
             return Err(ReplayGap);
         };
-        if last_id + 1 < oldest {
+        if last_id.saturating_add(1) < oldest {
             return Err(ReplayGap);
         }
         // A client at 0 replays from the OLDEST RETAINED event (the whole

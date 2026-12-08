@@ -101,6 +101,11 @@ fn replay_returns_the_events_after_the_last_id() {
     assert!(outbox.replay("ses-1", 3).expect("at the newest").is_empty());
     // A client ahead of every event has none.
     assert!(outbox.replay("ses-1", 9).expect("ahead").is_empty());
+    // The largest cursor a `Last-Event-ID` parses to is ahead too.
+    assert!(outbox
+        .replay("ses-1", u64::MAX)
+        .expect("the largest cursor")
+        .is_empty());
     // A fresh session (no log) replays nothing.
     assert!(outbox
         .replay("another-session", 0)
