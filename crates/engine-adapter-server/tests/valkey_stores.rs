@@ -1,15 +1,24 @@
-//! The atomic operations of the Valkey stores, run against the store that
-//! `VALKEY_URL` names. Without `VALKEY_URL` these tests run the memory
-//! stores alone: `VALKEY_URL=redis://… cargo test --features valkey --test
-//! valkey_stores` runs both.
+//! The Valkey stores, run against the store that `VALKEY_URL` names. Each
+//! test is ignored, and it panics without `VALKEY_URL`:
+//! `VALKEY_URL=redis://… cargo test --features valkey --test valkey_stores
+//! -- --ignored`. `wmp-core/tests/session.rs` checks the memory and file
+//! stores against the same rules.
 
 #![cfg(feature = "valkey")]
 
 use std::sync::{Arc, Barrier};
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use engine_adapter_server::config::Config;
 use engine_adapter_server::valkey_stores::{ValkeyInvitationStore, ValkeySessionStore};
-use wmp_core::invitation::{new_invitation, Invitation, InvitationStore, MemoryInvitationStore};
-use wmp_core::session::{MemorySessionStore, Rotation, Session, SessionStore, StoreError};
+use engine_adapter_server::EngineServer;
+use tower::ServiceExt;
+use wmp_core::invitation::{new_invitation, Invitation, InvitationStore};
+use wmp_core::session::{Rotation, Session, SessionStore, StoreError};
+
+/// The reason each test is ignored.
+const NEEDS_VALKEY: &str = "needs the Valkey store that VALKEY_URL names";
 
 /// The rounds of the race. Each round starts its rotations at one barrier.
 const ROUNDS: usize = 50;
@@ -43,95 +52,85 @@ fn invitation(sender: &str, secs: i64) -> Invitation {
     invitation
 }
 
-fn valkey_url() -> Option<String> {
-    std::env::var("VALKEY_URL").ok()
+fn valkey_url() -> String {
+    std::env::var("VALKEY_URL").unwrap_or_else(|_| panic!("{NEEDS_VALKEY}"))
 }
 
-fn session_stores() -> Vec<(&'static str, Arc<dyn SessionStore>)> {
-    let mut stores: Vec<(&'static str, Arc<dyn SessionStore>)> =
-        vec![("memory", Arc::new(MemorySessionStore::new()))];
-    if let Some(url) = valkey_url() {
-        let store = ValkeySessionStore::new(&url)
-            .unwrap_or_else(|err| panic!("VALKEY_URL is set but the store answers: {err}"));
-        stores.push(("valkey", Arc::new(store)));
-    }
-    stores
+fn session_store() -> Arc<ValkeySessionStore> {
+    Arc::new(
+        ValkeySessionStore::new(&valkey_url())
+            .unwrap_or_else(|err| panic!("the session store at VALKEY_URL answers: {err}")),
+    )
 }
 
-fn invitation_stores() -> Vec<(&'static str, Arc<dyn InvitationStore>)> {
-    let mut stores: Vec<(&'static str, Arc<dyn InvitationStore>)> =
-        vec![("memory", Arc::new(MemoryInvitationStore::new()))];
-    if let Some(url) = valkey_url() {
-        let store = ValkeyInvitationStore::new(&url)
-            .unwrap_or_else(|err| panic!("VALKEY_URL is set but the store answers: {err}"));
-        stores.push(("valkey", Arc::new(store)));
-    }
-    stores
+fn invitation_store() -> Arc<ValkeyInvitationStore> {
+    Arc::new(
+        ValkeyInvitationStore::new(&valkey_url())
+            .unwrap_or_else(|err| panic!("the invitation store at VALKEY_URL answers: {err}")),
+    )
 }
 
 /// Core §4.5.2: the token is single-use. Of the rotations that present one
 /// token at once, exactly one succeeds, and the store holds its successor.
 #[test]
+#[ignore = "needs the Valkey store that VALKEY_URL names"]
 fn concurrent_rotations_leave_exactly_one_successor() {
-    for (name, store) in session_stores() {
-        for round in 0..ROUNDS {
-            let id = unique(&format!("ses-race-{round}"));
-            let now = now();
-            store
-                .create_if_absent(Session {
-                    id: id.clone(),
-                    resumption_token: "tok-0".to_owned(),
-                    expires_at: Some(now + 600),
-                    ..Session::default()
+    let store = session_store();
+    for round in 0..ROUNDS {
+        let id = unique(&format!("ses-race-{round}"));
+        let now = now();
+        store
+            .create_if_absent(Session {
+                id: id.clone(),
+                resumption_token: "tok-0".to_owned(),
+                expires_at: Some(now + 600),
+                ..Session::default()
+            })
+            .expect("create");
+        let barrier = Arc::new(Barrier::new(RIVALS));
+        let rivals: Vec<_> = (1..=RIVALS)
+            .map(|rival| {
+                let (store, barrier, id) = (store.clone(), barrier.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let token = format!("tok-{rival}");
+                    let rotation =
+                        Rotation::new(now, "tok-0", &token, None).expect("a fresh token");
+                    barrier.wait();
+                    (token.clone(), store.rotate_resumption_token(&id, &rotation))
                 })
-                .expect("create");
-            let barrier = Arc::new(Barrier::new(RIVALS));
-            let rivals: Vec<_> = (1..=RIVALS)
-                .map(|rival| {
-                    let (store, barrier, id) = (store.clone(), barrier.clone(), id.clone());
-                    std::thread::spawn(move || {
-                        let token = format!("tok-{rival}");
-                        let rotation =
-                            Rotation::new(now, "tok-0", &token, None).expect("a fresh token");
-                        barrier.wait();
-                        (token.clone(), store.rotate_resumption_token(&id, &rotation))
-                    })
-                })
-                .collect();
-            let results: Vec<_> = rivals
-                .into_iter()
-                .map(|rival| rival.join().expect("the rival finishes"))
-                .collect();
-            let winners: Vec<&String> = results
-                .iter()
-                .filter_map(|(token, result)| result.as_ref().ok().map(|_| token))
-                .collect();
-            assert_eq!(winners.len(), 1, "{name} round {round}: {results:?}");
-            for (token, result) in &results {
-                if Some(&token) != winners.first() {
-                    assert_eq!(
-                        result,
-                        &Err(StoreError::TokenMismatch),
-                        "{name} round {round}"
-                    );
-                }
+            })
+            .collect();
+        let results: Vec<_> = rivals
+            .into_iter()
+            .map(|rival| rival.join().expect("the rival finishes"))
+            .collect();
+        let winners: Vec<&String> = results
+            .iter()
+            .filter_map(|(token, result)| result.as_ref().ok().map(|_| token))
+            .collect();
+        assert_eq!(winners.len(), 1, "round {round}: {results:?}");
+        for (token, result) in &results {
+            if Some(&token) != winners.first() {
+                assert_eq!(result, &Err(StoreError::TokenMismatch), "round {round}");
             }
-            let stored = store.get(&id).expect("the session stays");
-            assert_eq!(
-                Some(&&stored.resumption_token),
-                winners.first(),
-                "{name} round {round}: the store holds the winner's token"
-            );
-            store.delete(&id).expect("delete");
         }
+        let stored = store.get(&id).expect("the session stays");
+        assert_eq!(
+            Some(&&stored.resumption_token),
+            winners.first(),
+            "round {round}: the store holds the winner's token"
+        );
+        store.delete(&id).expect("delete");
     }
 }
 
 /// A taken identifier refuses a second create (`SET NX`), and a taken nonce
 /// refuses a second invitation (wmp-invitation §2.4: the nonce is unique).
 #[test]
+#[ignore = "needs the Valkey store that VALKEY_URL names"]
 fn a_taken_session_id_or_nonce_refuses_the_second_write() {
-    for (name, store) in session_stores() {
+    {
+        let store = session_store();
         let id = unique("ses-taken");
         let first = Session {
             id: id.clone(),
@@ -148,17 +147,13 @@ fn a_taken_session_id_or_nonce_refuses_the_second_write() {
         };
         assert_eq!(
             store.create_if_absent(second),
-            Err(StoreError::SessionExists),
-            "{name}"
+            Err(StoreError::SessionExists)
         );
-        assert_eq!(
-            store.get(&id),
-            Some(first),
-            "{name}: the first session stays"
-        );
+        assert_eq!(store.get(&id), Some(first), "the first session stays");
         store.delete(&id).expect("delete");
     }
-    for (name, store) in invitation_stores() {
+    {
+        let store = invitation_store();
         let first = invitation("first", 600);
         let nonce = first.nonce.clone();
         store.put(&nonce, &first).expect("the first put");
@@ -167,22 +162,18 @@ fn a_taken_session_id_or_nonce_refuses_the_second_write() {
             ..first.clone()
         };
         let refusal = store.put(&nonce, &second).expect_err("the nonce is taken");
-        assert!(
-            refusal.to_string().ends_with("already exists"),
-            "{name}: {refusal}"
-        );
+        assert!(refusal.to_string().ends_with("already exists"), "{refusal}");
         let consumed = store.consume(now(), &nonce).expect("the first invitation");
-        assert_eq!(consumed.sender, "first", "{name}");
+        assert_eq!(consumed.sender, "first");
     }
 }
 
 /// Each Valkey key expires one second after its record's expiry
 /// (wmp-invitation §2.4: the nonce is cleaned up after `expires_at`).
 #[test]
+#[ignore = "needs the Valkey store that VALKEY_URL names"]
 fn a_valkey_key_expires_with_its_record() {
-    let Some(url) = valkey_url() else {
-        return;
-    };
+    let url = valkey_url();
     let config = fred::prelude::Config::from_url(&url).expect("the url parses");
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let client = fred::prelude::Client::new(config, None, None, None);
@@ -237,4 +228,85 @@ fn a_valkey_key_expires_with_its_record() {
         refusal.to_string().contains("no readable expires_at"),
         "{refusal}"
     );
+}
+
+/// One JSON-RPC request on `POST /wmp` as the bearer `alice`, answering the
+/// status and the parsed reply.
+async fn post_wmp(app: &axum::Router, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/wmp")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer alice")
+        .body(Body::from(body.to_string()))
+        .expect("build request");
+    let response = app.clone().oneshot(request).await.expect("serve");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("read body");
+    (
+        status,
+        serde_json::from_slice(&bytes).expect("a JSON-RPC reply"),
+    )
+}
+
+/// The engine's routes read and write the Valkey stores from inside their
+/// runtime. Each store command blocks the route's task, so a store that
+/// called `Handle::block_on` there would panic.
+async fn the_routes_reach_the_valkey_stores() {
+    let server = Arc::new(EngineServer::with_stores(
+        Config::default(),
+        session_store(),
+        invitation_store(),
+    ));
+    let app = engine_adapter_server::transport::router(server);
+    let (status, created) = post_wmp(
+        &app,
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": "c", "method": "wmp.session.create",
+            "params": { "wmp": { "version": "0.1" } }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let session = created["result"]["wmp"]["session_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the create answers a session: {created}"));
+    let (status, polled) = post_wmp(
+        &app,
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": "p", "method": "wmp.message.poll",
+            "params": { "wmp": { "version": "0.1", "session_id": session } }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{polled}");
+    assert!(
+        polled["result"]["messages"].is_array(),
+        "the owner gate reads the session from Valkey: {polled}"
+    );
+    let ready = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/readyz")
+                .body(Body::empty())
+                .expect("build request"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(ready.status(), StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the Valkey store that VALKEY_URL names"]
+async fn the_routes_reach_the_valkey_stores_on_a_multi_thread_runtime() {
+    the_routes_reach_the_valkey_stores().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "needs the Valkey store that VALKEY_URL names"]
+async fn the_routes_reach_the_valkey_stores_on_a_current_thread_runtime() {
+    the_routes_reach_the_valkey_stores().await;
 }

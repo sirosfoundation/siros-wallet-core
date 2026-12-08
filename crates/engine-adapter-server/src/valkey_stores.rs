@@ -1,6 +1,8 @@
 //! The Valkey-backed session and invitation stores (#109): the production
-//! persistence for multi-replica deployments. The same `fred` client the
-//! shared outbox uses (issue #65), behind the same `valkey` feature.
+//! persistence for multi-replica deployments. Each store holds its own
+//! Valkey connection, of the type the shared outbox uses (issue #65), behind
+//! the same `valkey` feature. That connection drives each command from the
+//! stores' synchronous traits, inside or outside a runtime.
 //!
 //! The [`SessionStore`] and [`InvitationStore`] traits are the boundary;
 //! this module provides the Valkey implementation. Sessions live at
@@ -26,42 +28,12 @@ use wmp_core::session::{Rotation, Session, SessionStore, StoreError};
 use fred::bytes::Bytes;
 use fred::prelude::*;
 use fred::types::{Expiration, SetOptions};
-use std::sync::Arc;
+
+use crate::valkey::Valkey;
 
 const SESSION_PREFIX: &str = "engine:sessions:";
 const SESSION_INDEX: &str = "engine:session-ids";
 const INVITATION_PREFIX: &str = "engine:invitations:";
-
-/// The shared Valkey runtime + client (the same pattern as the outbox: a
-/// dedicated tokio runtime the sync trait methods drive through `block_on`).
-struct Valkey {
-    client: Client,
-    runtime: tokio::runtime::Handle,
-}
-
-impl Valkey {
-    fn new(url: &str) -> Result<Self, String> {
-        let config =
-            Config::from_url(url).map_err(|err| format!("the valkey url does not parse: {err}"))?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| format!("the valkey runtime failed: {err}"))?;
-        let handle = runtime.handle().clone();
-        let client = handle
-            .block_on(async {
-                let client = Client::new(config, None, None, None);
-                client.init().await?;
-                Ok::<Client, fred::error::Error>(client)
-            })
-            .map_err(|err| format!("the valkey connection failed: {err}"))?;
-        std::mem::forget(runtime);
-        Ok(Self {
-            client,
-            runtime: handle,
-        })
-    }
-}
 
 /// The refusal of a failed Valkey command or a session that does not encode.
 fn backend(err: impl std::fmt::Display) -> StoreError {
@@ -92,7 +64,7 @@ fn expiry(expires_at: i64) -> Expiration {
 /// The Valkey-backed [`SessionStore`]: sessions as JSON at
 /// `engine:sessions:<id>` with Valkey TTLs, a SET index for listing.
 pub struct ValkeySessionStore {
-    valkey: Arc<Valkey>,
+    valkey: Valkey,
 }
 
 impl ValkeySessionStore {
@@ -100,15 +72,14 @@ impl ValkeySessionStore {
     /// `redis://`), starting the shared runtime.
     pub fn new(url: &str) -> Result<Self, String> {
         Ok(Self {
-            valkey: Arc::new(Valkey::new(url)?),
+            valkey: Valkey::connect(url)?,
         })
     }
 
     /// The stored bytes at `key`.
     fn read_bytes(&self, key: &str) -> Result<Option<Bytes>, StoreError> {
         self.valkey
-            .runtime
-            .block_on(async { self.valkey.client.get(key).await })
+            .run(async { self.valkey.client.get(key).await })
             .map_err(backend)
     }
 
@@ -121,8 +92,7 @@ impl ValkeySessionStore {
 
     fn ids(&self) -> Result<Vec<String>, StoreError> {
         self.valkey
-            .runtime
-            .block_on(async { self.valkey.client.smembers(SESSION_INDEX).await })
+            .run(async { self.valkey.client.smembers(SESSION_INDEX).await })
             .map_err(backend)
     }
 
@@ -134,8 +104,7 @@ impl ValkeySessionStore {
         let value = serde_json::to_vec(session).map_err(backend)?;
         let expire = session.expires_at.map(expiry);
         self.valkey
-            .runtime
-            .block_on(async {
+            .run(async {
                 let written: Option<String> = self
                     .valkey
                     .client
@@ -159,8 +128,7 @@ impl ValkeySessionStore {
     ) -> Result<bool, StoreError> {
         let written: i64 = self
             .valkey
-            .runtime
-            .block_on(async {
+            .run(async {
                 self.valkey
                     .client
                     .eval(
@@ -183,8 +151,7 @@ impl ValkeySessionStore {
     /// Removes the session at `key` and its index entry.
     fn remove(&self, key: &str) -> Result<(), StoreError> {
         self.valkey
-            .runtime
-            .block_on(async {
+            .run(async {
                 let _removed: i64 = self.valkey.client.del(key).await?;
                 let _unindexed: i64 = self.valkey.client.srem(SESSION_INDEX, key).await?;
                 Ok::<(), fred::error::Error>(())
@@ -295,7 +262,7 @@ impl SessionStore for ValkeySessionStore {
 
 /// The Valkey-backed [`InvitationStore`]: nonces as keys with TTLs.
 pub struct ValkeyInvitationStore {
-    valkey: Arc<Valkey>,
+    valkey: Valkey,
 }
 
 impl ValkeyInvitationStore {
@@ -303,7 +270,7 @@ impl ValkeyInvitationStore {
     /// store; the two share the client's protocol but not the connection).
     pub fn new(url: &str) -> Result<Self, String> {
         Ok(Self {
-            valkey: Arc::new(Valkey::new(url)?),
+            valkey: Valkey::connect(url)?,
         })
     }
 
@@ -330,8 +297,7 @@ impl InvitationStore for ValkeyInvitationStore {
             serde_json::to_vec(inv).map_err(|e| InvitationError::Nonce(format!("encode: {e}")))?;
         let written: Option<String> = self
             .valkey
-            .runtime
-            .block_on(async {
+            .run(async {
                 self.valkey
                     .client
                     .set(
@@ -357,8 +323,7 @@ impl InvitationStore for ValkeyInvitationStore {
         // GETDEL: the atomic single-use consume.
         let value: Option<Vec<u8>> = self
             .valkey
-            .runtime
-            .block_on(async { self.valkey.client.getdel(key).await })
+            .run(async { self.valkey.client.getdel(key).await })
             .ok()?;
         let inv: Invitation = serde_json::from_slice(&value?).ok()?;
         if inv.is_expired(now) {
