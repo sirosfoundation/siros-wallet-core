@@ -87,12 +87,11 @@ pub struct OpenMlsProvider {
     signer: SignatureKeyPair,
     /// The member's WMP identifier string (the basic credential identity).
     identity: String,
-    /// The member's X.509 certificate chain (DER, leaf first) when the
-    /// identity authenticates by certificate (the `mtls`/`x5c` schemes):
-    /// the MLS credential is X.509 (wmp-mls §2.3: "each participant uses
-    /// the MLS credential type appropriate for their scheme"). Absent = the
-    /// basic credential (the `did`/`opaque` schemes).
-    certificate_chain: Vec<Vec<u8>>,
+    /// The member's MLS credential (wmp-mls §2.3: "each participant uses
+    /// the MLS credential type appropriate for their scheme"): the X.509
+    /// chain for the `mtls`/`x5c` schemes, the basic identity for the
+    /// `did`/`opaque` schemes.
+    credential: Credential,
     groups: Mutex<FxHashMap<String, MlsGroup>>,
     next: Mutex<u64>,
 }
@@ -148,9 +147,19 @@ impl OpenMlsProvider {
         private_key_der: Option<Vec<u8>>,
     ) -> Result<Self, HandlerError> {
         let crypto = OpenMlsRustCrypto::default();
-        let leaf = certificate_chain_der
-            .as_deref()
-            .and_then(<[Vec<u8>]>::first);
+        let leaf = match certificate_chain_der.as_deref() {
+            None => None,
+            Some([]) => {
+                return Err(mls_error(
+                    "an empty certificate chain names no leaf (RFC 9420 §5.3)",
+                ))
+            }
+            Some([leaf, ..]) => Some(leaf),
+        };
+        let credential = match certificate_chain_der.as_deref() {
+            Some(chain) => x509_credential(chain)?,
+            None => BasicCredential::new(identity.as_bytes().to_vec()).into(),
+        };
         let signer = match (leaf, private_key_der) {
             (Some(leaf), Some(der)) => {
                 let binding = wmp_core::binding::pkcs8_signer(&der)
@@ -170,7 +179,7 @@ impl OpenMlsProvider {
             crypto,
             signer,
             identity: identity.to_owned(),
-            certificate_chain: certificate_chain_der.unwrap_or_default(),
+            credential,
             groups: Mutex::new(FxHashMap::default()),
             next: Mutex::new(1),
         })
@@ -211,43 +220,10 @@ impl OpenMlsProvider {
         }
     }
 
-    /// The member's own credential bundle: the X.509 certificate chain
-    /// when the identity authenticates by certificate (wmp-mls §2.3:
-    /// "each participant uses the MLS credential type appropriate for
-    /// their scheme" — the mtls/x5c schemes carry the chain, and the
-    /// group's peers find the member by it), the basic credential
-    /// otherwise (the did/opaque schemes' bare identity string).
+    /// The member's credential with its signer's public key.
     fn credential(&self) -> CredentialWithKey {
-        let credential = if !self.certificate_chain.is_empty() {
-            // The X.509 credential content: the TLS-encoded certificate
-            // chain (each cert: uint16 length + DER bytes), which
-            // VLBytes wraps with the outer length during serialization.
-            let mut content = Vec::new();
-            for cert in &self.certificate_chain {
-                // The certificate length rides the MLS varint encoding
-                // (RFC 9420 §5.3: 0xxxxxxx for 0-127, 01xxxxxx xxxxxxxx
-                // for 128-16383), NOT a uint16 — the uint16 form writes
-                // `03 36` for 822 bytes where the protocol expects `43 36`.
-                // Found live at the interop: Echo's ts-mls stopped with
-                // "Data length exceeds buffer" on the uint16 form.
-                let len = cert.len().min(16383);
-                if len < 128 {
-                    content.push(len as u8);
-                } else {
-                    content.push(0x40 | ((len >> 8) & 0x3F) as u8);
-                    content.push((len & 0xFF) as u8);
-                }
-                content.extend_from_slice(cert);
-            }
-            openmls::credentials::Credential::new(
-                openmls::credentials::CredentialType::X509,
-                content,
-            )
-        } else {
-            BasicCredential::new(self.identity.as_bytes().to_vec()).into()
-        };
         CredentialWithKey {
-            credential,
+            credential: self.credential.clone(),
             signature_key: self.signer.public().to_vec().into(),
         }
     }
@@ -718,6 +694,23 @@ fn fresh_ed25519_signer() -> Result<SignatureKeyPair, HandlerError> {
 /// OID, so the two parses cannot borrow each other's keys; anything
 /// else refuses (never a silent fallback that signs with a key the
 /// certificate never certified).
+/// The X.509 credential of RFC 9420 §5.3: `Certificate certificates<V>`,
+/// each certificate an `opaque cert_data<V>`. tls_codec writes each length
+/// as RFC 9420 §2.1.2's variable-size integer.
+///
+/// # Errors
+///
+/// The MLS error (`-31004`) for a certificate beyond the integer's 30 bits.
+fn x509_credential(chain: &[Vec<u8>]) -> Result<Credential, HandlerError> {
+    let mut content = Vec::new();
+    for cert in chain {
+        tls_codec::VLByteSlice(cert)
+            .tls_serialize(&mut content)
+            .map_err(|err| mls_error(&format!("a certificate of {} bytes: {err}", cert.len())))?;
+    }
+    Ok(Credential::new(CredentialType::X509, content))
+}
+
 fn signer_from_pkcs8_der(der: &[u8]) -> Result<SignatureKeyPair, HandlerError> {
     if let Ok(ed) = ed25519_dalek::SigningKey::from_pkcs8_der(der) {
         return Ok(SignatureKeyPair::from_raw(

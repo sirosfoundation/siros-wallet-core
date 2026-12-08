@@ -911,6 +911,9 @@ All notable changes to this workspace. The format follows
   §2.4). It refuses an invitation without a readable `expires_at` (§2.1).
 - Each Valkey key expires one second after its record's expiry. A session key kept its full
   lifetime from each write, and every nonce key lived 86400 s.
+- wmp-mls writes each certificate length of the X.509 credential as RFC 9420 §2.1.2's
+  variable-size integer: one byte to 63, two to 16383, four beyond. A length from 64 to 127 took
+  one byte, and a length beyond 16383 was clamped. The provider refuses an empty chain.
 
 ## [0.1.2] — 2026-11-06
 

@@ -282,35 +282,42 @@ fn a_certificate_signed_member_runs_the_full_group_lifecycle() {
 /// RFC 9420 §5.3: the leaf certificate's key is the LeafNode's
 /// `signature_key`. The provider refuses, with the MLS error, each key
 /// that is not the leaf's: never a fresh key that signs beside the
-/// certificate.
+/// certificate. A chain without a leaf has no key to match.
 #[test]
 fn the_provider_refuses_a_key_that_is_not_the_leafs() {
+    let chain = || vec![P256_CERT_DER.to_vec()];
     let refusals = [
         (
             "a P-384 key",
+            chain(),
             Some(P384_KEY_PKCS8.to_vec()),
             wmp_core::binding::BindingError::PrivateKey.to_string(),
         ),
         (
             "another P-256 key",
+            chain(),
             Some(P256_KEY_B_PKCS8.to_vec()),
             wmp_core::binding::BindingError::Mismatch.to_string(),
         ),
         (
             "no key",
+            chain(),
             None,
             "a certificate chain needs its leaf's private key (RFC 9420 §5.3)".to_owned(),
         ),
+        (
+            "an empty chain",
+            Vec::new(),
+            Some(P256_KEY_PKCS8.to_vec()),
+            "an empty certificate chain names no leaf (RFC 9420 §5.3)".to_owned(),
+        ),
     ];
-    for (case, key, reason) in refusals {
-        let refused = OpenMlsProvider::for_identity_with_certificate_and_key(
-            "wallet-a",
-            Some(vec![P256_CERT_DER.to_vec()]),
-            key,
-        )
-        .map(|provider| provider.identity().to_owned())
-        .expect_err(case)
-        .to_rpc();
+    for (case, chain, key, reason) in refusals {
+        let refused =
+            OpenMlsProvider::for_identity_with_certificate_and_key("wallet-a", Some(chain), key)
+                .map(|provider| provider.identity().to_owned())
+                .expect_err(case)
+                .to_rpc();
         assert_eq!(refused.code, wmp_core::error::ERR_MLS_ERROR, "{case}");
         let data: serde_json::Value =
             serde_json::from_str(refused.data.expect("the refusal's data").get())
@@ -393,4 +400,48 @@ fn a_certificate_bound_members_package_carries_the_chain_and_the_signers_key() {
         credential.serialized_content().ends_with(P256_CERT_DER),
         "the package's credential carries the leaf certificate",
     );
+}
+
+/// RFC 9420 §5.3 writes the X.509 credential as `Certificate
+/// certificates<V>`, each certificate an `opaque cert_data<V>`. Each length
+/// prefix is RFC 9420 §2.1.2's variable-size integer: one byte to 63, two
+/// bytes to 16383, four bytes to 2^30 - 1. The chain's entries after the
+/// leaf are opaque bytes of each boundary length.
+#[test]
+fn the_x509_credential_prefixes_each_certificate_with_its_rfc_9420_length() {
+    let blob = |len: usize| vec![0xa5_u8; len];
+    // The leaf: 332 bytes, the two-byte form 0x4000 | 332.
+    let rows: [(Vec<u8>, &[u8]); 5] = [
+        (P256_CERT_DER.to_vec(), &[0x41, 0x4c]),
+        (blob(63), &[0x3f]),
+        (blob(64), &[0x40, 0x40]),
+        (blob(16383), &[0x7f, 0xff]),
+        (blob(16384), &[0x80, 0x00, 0x40, 0x00]),
+    ];
+    let mut expected = Vec::new();
+    for (cert, prefix) in &rows {
+        expected.extend_from_slice(prefix);
+        expected.extend_from_slice(cert);
+    }
+    let provider = OpenMlsProvider::for_identity_with_certificate_and_key(
+        "wallet-a",
+        Some(rows.iter().map(|(cert, _)| cert.clone()).collect()),
+        Some(P256_KEY_PKCS8.to_vec()),
+    )
+    .expect("the provider mints from the certificate's key");
+    let package = provider
+        .generate_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
+        .expect("the package mints");
+    use openmls::prelude::tls_codec::Deserialize as _;
+    let package_in = openmls::key_packages::KeyPackageIn::tls_deserialize_exact(
+        decode(&package.key_package).as_slice(),
+    )
+    .expect("the package parses off the wire");
+    let content = package_in
+        .unverified_credential()
+        .credential
+        .serialized_content()
+        .to_vec();
+    assert_eq!(content.len(), expected.len(), "the content's length");
+    assert!(content == expected, "the content is the prefixed chain");
 }
