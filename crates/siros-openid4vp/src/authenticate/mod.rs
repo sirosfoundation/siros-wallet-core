@@ -21,7 +21,7 @@ use siros_i18n::{Context, ResolveError};
 use siros_syntax::AllOf;
 
 #[cfg(feature = "signed")]
-use crate::effects::{Decided, Evaluation};
+use crate::effects::{Decided, Decision, Evaluation};
 #[cfg(feature = "signed")]
 use crate::envelope::Parameters;
 #[cfg(feature = "signed")]
@@ -34,6 +34,10 @@ use crate::json::Object;
 #[cfg(feature = "signed")]
 use crate::json::{Member, Node};
 use crate::refusal::{ErrorCode, Refusal};
+#[cfg(feature = "signed")]
+use crate::rows::ClaimText;
+#[cfg(feature = "signed")]
+use crate::text::DisplayText;
 use crate::text::TextError;
 #[cfg(feature = "signed")]
 use crate::uri::RequestUri;
@@ -336,6 +340,100 @@ pub enum Unbound {
     #[error("a text of the binding: {0}")]
     #[explain(id = "authenticate.unbound.unworded")]
     Unworded(#[from] ResolveError),
+}
+
+#[cfg(feature = "signed")]
+/// A decision's context in the vocabulary every prefix of this workspace reads, which the
+/// caller's trust service writes: `name`, a string the consent shows; `facts`, an object of what
+/// the framework states about the Verifier (`ClientBinding::facts`); `endpoints`, an array of the
+/// URIs the framework allows (A12). A prefix reads its own members beside them.
+#[derive(Debug, Clone)]
+pub struct Vocabulary<'d> {
+    name: Option<DisplayText>,
+    facts: Option<&'d Object<'static>>,
+    endpoints: Option<Vec<&'d str>>,
+}
+
+#[cfg(feature = "signed")]
+impl<'d> Vocabulary<'d> {
+    /// The vocabulary of a decision's context; none of its members for a decision without one.
+    ///
+    /// # Errors
+    ///
+    /// - [`Unbound::Denied`]: a member of another type binds nothing (A6).
+    /// - [`Unbound::Name`]: `name` breaks the rule of display text ([`DisplayText::label`], A6).
+    pub fn read(decision: &'d Decision) -> Result<Self, Unbound> {
+        let member = |name: &str| {
+            decision
+                .context
+                .as_ref()
+                .and_then(|context| context.get(name))
+        };
+        let name = member("name")
+            .map(|name| {
+                DisplayText::label(name.as_str().ok_or(Unbound::Denied)?).map_err(Unbound::Name)
+            })
+            .transpose()?;
+        let facts = member("facts")
+            .map(|facts| facts.as_object().ok_or(Unbound::Denied))
+            .transpose()?;
+        let endpoints = member("endpoints")
+            .map(|endpoints| {
+                endpoints
+                    .as_array()
+                    .ok_or(Unbound::Denied)?
+                    .iter()
+                    .map(|uri| uri.as_str().ok_or(Unbound::Denied))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        Ok(Self {
+            name,
+            facts,
+            endpoints,
+        })
+    }
+
+    /// `name` as written.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_ref().map(DisplayText::as_str)
+    }
+
+    /// `name` as the wallet's `context` words a text the framework wrote (`ClaimText::Text`).
+    ///
+    /// # Errors
+    ///
+    /// `context` words no such text.
+    pub fn worded(&self, context: &Context) -> Result<Option<Text>, ResolveError> {
+        self.name
+            .as_ref()
+            .map(|name| {
+                context.resolve(&ClaimText::Text {
+                    value: name.as_str().to_owned(),
+                })
+            })
+            .transpose()
+    }
+
+    /// `facts`.
+    #[must_use]
+    pub const fn facts(&self) -> Option<&'d Object<'static>> {
+        self.facts
+    }
+
+    /// What `endpoints` vouch for: a `response_uri` they list exactly, apart from the request
+    /// (`EndpointBasis::Framework`); `Unbound::Endpoint` for one off the list (A12); `None`
+    /// without `endpoints`.
+    #[must_use]
+    pub fn vouches(&self, response_uri: &ResponseUri) -> Option<Result<EndpointBasis, Unbound>> {
+        self.endpoints.as_ref().map(|endpoints| {
+            endpoints
+                .contains(&response_uri.as_str())
+                .then_some(EndpointBasis::Framework)
+                .ok_or(Unbound::Endpoint)
+        })
+    }
 }
 
 /// Where answers go, as the core bound it: the platform over the DC API; by URI the request's

@@ -5,16 +5,14 @@ use std::borrow::Cow;
 
 use siros_i18n::Context;
 use siros_openid4vp::authenticate::{
-    ClientBinding, ClientClaim, EndpointBasis, PrefixClaim, Unbound,
+    ClientBinding, ClientClaim, EndpointBasis, PrefixClaim, Unbound, Vocabulary,
 };
 use siros_openid4vp::effects::{
-    Action, ActionName, Decided, Entity, EntityId, EntityType, Evaluation, Verdict,
+    Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation, Verdict,
 };
 use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::jose::{Skew, VerificationKey};
 use siros_openid4vp::json::{Node, Object};
-use siros_openid4vp::rows::ClaimText;
-use siros_openid4vp::text::DisplayText;
 use siros_openid4vp::uri::ResponseUri;
 
 use crate::chain::X5c;
@@ -56,46 +54,11 @@ impl<'c> X509Claim<'c> {
     }
 }
 
-/// The decision's context member of that name.
-fn member<'d>(decided: &Decided<'d>, name: &str) -> Option<&'d Node<'static>> {
-    decided
-        .replies()
-        .first()
-        .and_then(|reply| reply.answer().context.as_ref())
-        .and_then(|context| context.get(name))
-}
-
-/// A decision's context as §4.4's vocabulary reads it: `name` a string, `facts` an object,
-/// `endpoints` an array of URIs. A member outside it binds nothing (A6).
-struct Vocabulary<'d> {
-    name: Option<&'d str>,
-    facts: Option<&'d Object<'static>>,
-    endpoints: Option<Vec<&'d str>>,
-}
-
-impl<'d> Vocabulary<'d> {
-    fn read(decided: &Decided<'d>) -> Result<Self, Unbound> {
-        let name = member(decided, "name")
-            .map(|name| name.as_str().ok_or(Unbound::Denied))
-            .transpose()?;
-        let facts = member(decided, "facts")
-            .map(|facts| facts.as_object().ok_or(Unbound::Denied))
-            .transpose()?;
-        let endpoints = member(decided, "endpoints")
-            .map(|endpoints| {
-                endpoints
-                    .as_array()
-                    .ok_or(Unbound::Denied)?
-                    .iter()
-                    .map(|uri| uri.as_str().ok_or(Unbound::Denied))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?;
-        Ok(Self {
-            name,
-            facts,
-            endpoints,
-        })
+/// The decision on the claim's one evaluation; another count binds nothing (A6).
+fn decision<'d>(decided: &Decided<'d>) -> Result<&'d Decision, Unbound> {
+    match decided.replies() {
+        [reply] => Ok(reply.answer()),
+        _ => Err(Unbound::Denied),
     }
 }
 
@@ -138,29 +101,15 @@ impl PrefixClaim for X509Claim<'_> {
         _skew: Skew,
         context: &Context,
     ) -> Result<ClientBinding, Unbound> {
-        let permitted = !decided.replies().is_empty()
-            && decided
-                .replies()
-                .iter()
-                .all(|reply| reply.answer().verdict == Verdict::Permit);
-        if !permitted {
+        let decision = decision(&decided)?;
+        if decision.verdict != Verdict::Permit {
             return Err(Unbound::Denied);
         }
-        let vocabulary = Vocabulary::read(&decided)?;
-        let name = vocabulary
-            .name
-            .map(|name| DisplayText::label(name).map_err(Unbound::Name))
-            .transpose()?;
+        let vocabulary = Vocabulary::read(decision)?;
         Ok(ClientBinding {
             key: self.key.clone(),
-            name: name
-                .map(|name| {
-                    context.resolve(&ClaimText::Text {
-                        value: name.into_string(),
-                    })
-                })
-                .transpose()?,
-            facts: vocabulary.facts.cloned(),
+            name: vocabulary.worded(context)?,
+            facts: vocabulary.facts().cloned(),
             host: match &self.rule {
                 Rule::Hash => None,
                 Rule::San(name) => Some(name.dns_name().clone()),
@@ -176,11 +125,8 @@ impl PrefixClaim for X509Claim<'_> {
         decided: Decided<'_>,
         response_uri: &ResponseUri,
     ) -> Result<EndpointBasis, Unbound> {
-        if let Some(endpoints) = Vocabulary::read(&decided)?.endpoints {
-            return endpoints
-                .contains(&response_uri.as_str())
-                .then_some(EndpointBasis::Framework)
-                .ok_or(Unbound::Endpoint);
+        if let Some(vouched) = Vocabulary::read(decision(&decided)?)?.vouches(response_uri) {
+            return vouched;
         }
         match &self.rule {
             Rule::Hash => Ok(EndpointBasis::Request),

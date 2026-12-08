@@ -898,6 +898,15 @@ pub trait PrefixClaim {
 /// words no text of the binding, which ends the authentication with a `Fault`.
 pub enum Unbound { Denied, Endpoint, Name(TextError), Unworded(ResolveError) }    // A6, A12
 
+/// A decision's context in the vocabulary every prefix of the workspace reads, and the caller's
+/// trust service writes: `name`, a string the consent shows; `facts`, an object of what the
+/// framework states; `endpoints`, an array of the URIs the framework allows. `read` refuses a
+/// member of another type with `Unbound::Denied` (A6). `worded` words `name` as `ClaimText::Text`;
+/// `vouches` gives `Framework` for a `response_uri` the `endpoints` list exactly, A12 for one off
+/// the list, and `None` without `endpoints`. A prefix reads its own members beside them.
+pub struct Vocabulary<'d> { name: Option<&'d str>, facts: Option<&'d Object<'static>>,
+                            endpoints: Option<Vec<&'d str>> }
+
 /// The core binds it: over the DC API the platform's; by URI the request's `response_uri`, with
 /// the basis `PrefixClaim::endpoint` gives.
 pub enum BoundEndpoint { DcApi, ResponseUri { uri: ResponseUri, basis: EndpointBasis } }
@@ -2406,16 +2415,16 @@ vocabulary below.
   properties: { x5c: [<each item as received>] } }, context: { channel } }`, for both prefixes.
   The context's `channel` is `dc_api` or `uri`; it adds `origin` over the DC API, and
   `response_uri` and `request_uri` by URI (§15.8.2).
-- **Binding** (`PrefixClaim::bind`). `Permit` binds the leaf's key. The decision's context may
-  hold `name`, a string the consent shows, and `facts`, an object of what the framework states
-  about the Verifier (`ClientBinding::facts`), for the plug-ins that read it. `Deny` is A6
-  (`Unbound::Denied`). A `name` that breaks the rule of display text is A6 too
-  (`DisplayText::label`, `Unbound::Name`). `x509_san_dns` binds its checked DNS name as
-  `ClientBinding::host`.
+- **Binding** (`PrefixClaim::bind`). `Permit` binds the leaf's key. The decision's context is
+  read as the core's `Vocabulary`: `name`, a string the consent shows, and `facts`, an object of
+  what the framework states about the Verifier (`ClientBinding::facts`), for the plug-ins that
+  read it. `Deny` is A6 (`Unbound::Denied`). A `name` that breaks the rule of display text is A6
+  too (`DisplayText::label`, `Unbound::Name`): `Vocabulary::read` refuses it for every prefix.
+  `x509_san_dns` binds its checked DNS name as `ClientBinding::host`.
 - **Endpoint** (`PrefixClaim::endpoint`, by URI alone; over the DC API the endpoint is
   `BoundEndpoint::DcApi`). A decision whose context holds `endpoints`, an array of URIs, vouches
-  for the request's `response_uri` when it equals one of them exactly (basis `Framework`;
-  `Unbound::Endpoint`, A12, otherwise). Without `endpoints`, `x509_hash` vouches by the request
+  for the request's `response_uri` when it equals one of them exactly (`Vocabulary::vouches`,
+  basis `Framework`; `Unbound::Endpoint`, A12, otherwise). Without `endpoints`, `x509_hash` vouches by the request
   (basis `Request`). `x509_san_dns` vouches when the `response_uri`'s host is the DNS name
   (`SanDnsName::hosts`; basis `Framework`, since the certificate names the host; A12 otherwise;
   §5.9.3). The core binds the `response_uri` with the basis given.
@@ -5017,6 +5026,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ClientPrefix` | `authenticate` | A prefix plug-in: names its prefix (§5.9.3) | Holds: a trait; `name` returns a checked `PrefixName` |
 | `PrefixClaim` | `authenticate` | A claim's evaluations, then its binding and endpoint from their decisions | Fixed (caller list): `questions` gives `Evaluation`s; `bind` and `endpoint` read `Decided`, the decisions on the claim's own evaluations |
 | `Unbound` | `authenticate` | One variant per rule: A6's `Deny`, A6's name that breaks the rule of display text, A12, and a binding's text the wallet's context does not word | Holds: a refusal enum, one variant per rule |
+| `Vocabulary` | `authenticate` | A decision's `name`, `facts` and `endpoints`, which every prefix reads | Holds: private fields, `name` a `DisplayText` label; only `read` makes one, from a decision whose members have their types |
 | `BoundEndpoint` | `authenticate` | The DC API, or the request's `response_uri` with what vouches for it | Holds: an enum; `ResponseUri` holds a parsed `ResponseUri` and an `EndpointBasis` |
 | `EndpointBasis` | `authenticate` | The framework or the request vouches for a `response_uri` (RFC 6749 §4.1.2.1) | Holds: an enum whose every variant is a basis |
 | `ClientBinding` | `authenticate` | The key a prefix binds, the framework's name and facts for the Verifier, and the host the prefix authenticated | Holds: public fields that hold their own rule: a checked `VerificationKey`, a resolved `Text`, an `Object<'static>`, a `DnsName` |

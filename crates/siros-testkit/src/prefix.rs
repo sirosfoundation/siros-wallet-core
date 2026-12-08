@@ -13,7 +13,7 @@ use siros_explain::Explain;
 use siros_i18n::Context;
 use siros_openid4vp::authenticate::{
     ClientBinding, ClientClaim, ClientPrefix, EndpointBasis, PrefixClaim, PrefixHost, PrefixName,
-    Unbound,
+    Unbound, Vocabulary,
 };
 use siros_openid4vp::effects::{
     Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation, Verdict,
@@ -22,7 +22,6 @@ use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::ids::DnsName;
 use siros_openid4vp::jose::{Skew, VerificationKey};
 use siros_openid4vp::json::{Node, Object};
-use siros_openid4vp::text::DisplayText;
 use siros_openid4vp::uri::ResponseUri;
 
 use crate::format::DoubleText;
@@ -104,13 +103,12 @@ fn text(value: &str) -> Node<'static> {
     Node::String(Cow::Owned(value.to_owned()))
 }
 
-/// The decision's context member.
-fn stated<'d>(decided: &Decided<'d>, name: &str) -> Option<&'d Node<'static>> {
-    decided
-        .replies()
-        .first()
-        .and_then(|reply| reply.answer().context.as_ref())
-        .and_then(|context| context.get(name))
+/// The vocabulary of the claim's one decision; another count binds nothing (A6).
+fn vocabulary<'d>(decided: &Decided<'d>) -> Result<Vocabulary<'d>, Unbound> {
+    match decided.replies() {
+        [reply] => Vocabulary::read(reply.answer()),
+        _ => Err(Unbound::Denied),
+    }
 }
 
 impl PrefixClaim for TestClaim<'_> {
@@ -154,16 +152,14 @@ impl PrefixClaim for TestClaim<'_> {
         if !permitted || decided.replies().is_empty() {
             return Err(Unbound::Denied);
         }
-        let name = stated(&decided, "name")
-            .and_then(Node::as_str)
-            .map(|name| DisplayText::label(name).map_err(Unbound::Name))
-            .transpose()?;
+        let vocabulary = vocabulary(&decided)?;
         Ok(ClientBinding {
             key: self.key.clone(),
-            name: name
-                .map(|name| context.resolve(&DoubleText::written(name.as_str())))
+            name: vocabulary
+                .name()
+                .map(|name| context.resolve(&DoubleText::written(name)))
                 .transpose()?,
-            facts: stated(&decided, "facts").and_then(Node::as_object).cloned(),
+            facts: vocabulary.facts().cloned(),
             host: match self.prefix {
                 TestPrefix::Request => None,
                 TestPrefix::Framework(host) => Some(host.clone()),
@@ -176,14 +172,8 @@ impl PrefixClaim for TestClaim<'_> {
         decided: Decided<'_>,
         response_uri: &ResponseUri,
     ) -> Result<EndpointBasis, Unbound> {
-        if let Some(endpoints) = stated(&decided, "endpoints") {
-            let listed = endpoints.as_array().is_some_and(|uris| {
-                uris.iter()
-                    .any(|uri| uri.as_str() == Some(response_uri.as_str()))
-            });
-            return listed
-                .then_some(EndpointBasis::Framework)
-                .ok_or(Unbound::Endpoint);
+        if let Some(vouched) = vocabulary(&decided)?.vouches(response_uri) {
+            return vouched;
         }
         match self.prefix {
             TestPrefix::Request => Ok(EndpointBasis::Request),
