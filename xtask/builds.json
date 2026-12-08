@@ -783,6 +783,18 @@
       ]
     },
     {
+      "name": "siros-did",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
       "name": "siros-mdoc",
       "names": [
         "siros-openid4vp",

@@ -11,6 +11,11 @@ All notable changes to this workspace. The format follows
   encoding as written (`Written::encoding`, `Content`). `distinct_map` takes its pairs too.
 - `siros-openid4vp::cbor::Composed` writes a data item around held `Item`s, each in its
   encoding, its maps in their pairs' order. `Item::from(&Written)` holds a part as written.
+- `siros-did` implements the `decentralized_identifier` Client Identifier Prefix (OpenID4VP 1.0
+  §5.9.3). The trust service resolves the DID through the Trust Registry Profile's resolution
+  request, and its trust decision states the DID document. The request verifies under the
+  `publicKeyJwk` of the verification method its `kid` names. `DidRefusal` names each refused
+  rule (A5, A6).
 - `siros-paso::scheme`, behind the feature `scheme`, renders another scheme's transaction data
   with PaSO's engine. A `Scheme` holds the scheme's settings: its type prefix, its registration
   document's key, its `LabelLimits`, the Key Binding JWT claims or mdoc elements its presentation

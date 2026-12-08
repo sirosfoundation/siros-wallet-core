@@ -4,6 +4,7 @@ members = [
     # The presentation core, docs/wallet-core-design.md.
     "crates/siros-openid4vp",
     "crates/siros-x509",
+    "crates/siros-did",
     "crates/siros-paso",
     "crates/siros-qes",
     "crates/siros-credman",
@@ -81,6 +82,7 @@ siros-explain = { path = "crates/siros-explain" }
 siros-explain-derive = { path = "crates/siros-explain-derive" }
 siros-syntax = { path = "crates/siros-syntax" }
 siros-x509 = { path = "crates/siros-x509" }
+siros-did = { path = "crates/siros-did" }
 siros-credman = { path = "crates/siros-credman" }
 siros-consent-ui = { path = "crates/siros-consent-ui" }
 siros-webuild = { path = "crates/siros-webuild" }
