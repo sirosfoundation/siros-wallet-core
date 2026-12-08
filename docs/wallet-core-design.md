@@ -7055,7 +7055,8 @@ siros-i18n's `src/package/merkle.rs:52` (decision 21); the table fixes the rest.
 | Matcher target (new) | `cargo build --locked --release --target wasm32-wasip1 -p <crate>` for each shipped crate of the plan, with and without its default features; `cargo xtask matcher`: I10's build and its tree |
 | Documentation (new) | `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features` over the plan's crates (I26) |
 | Per-merge tier (new) | `cargo test --locked --workspace --all-features -- --ignored` on pushes to `main`: I35, I36, the integration properties at the model's size |
-| WASM, Proving workspace, Browser presenter, UniFFI async smoke (JVM), UniFFI bindings (Swift) | As they are; milestone 9 regenerates the bindings they check |
+| Proving workspace | In `proving/`: `cargo metadata --locked --format-version 1`, which refuses a lock that lags the manifests; fmt; clippy and the tests under `--locked`; the two systems' real proofs |
+| WASM, Browser presenter, UniFFI async smoke (JVM), UniFFI bindings (Swift) | As they are; milestone 9 regenerates the bindings they check |
 
 **xtask.** The gates I25, I39 and I10 run as `cargo xtask`, the cargo-xtask pattern: a workspace
 binary crate (`publish = false`) behind a `.cargo/config.toml` alias. It reads `cargo metadata`

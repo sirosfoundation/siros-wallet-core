@@ -1866,7 +1866,7 @@ dependencies = [
 name = "siros-i18n"
 version = "0.1.0"
 dependencies = [
- "icu_properties",
+ "dyn-clone",
  "rustc-hash",
  "siros-explain",
  "siros-i18n-derive",
@@ -1882,6 +1882,14 @@ dependencies = [
  "quote",
  "siros-derive-internals",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "siros-i18n-formats"
+version = "0.1.0"
+dependencies = [
+ "siros-i18n",
+ "siros-syntax",
 ]
 
 [[package]]
@@ -1959,6 +1967,7 @@ dependencies = [
  "sha2 0.11.1",
  "siros-explain",
  "siros-i18n",
+ "siros-i18n-formats",
  "siros-openid4vp",
  "siros-qes",
  "siros-syntax",

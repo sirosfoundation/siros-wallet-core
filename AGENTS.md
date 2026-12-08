@@ -134,6 +134,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --all-featur
 cargo test --locked --workspace --all-features
 cargo test --locked -p siros-paso -p siros-ts12 --no-default-features
 python3 scripts/check_panic_sites.py Cargo.toml proving/Cargo.toml
+cargo metadata --locked --format-version 1 --manifest-path proving/Cargo.toml > /dev/null
 cargo xtask builds
 cargo xtask alone
 ```

@@ -636,6 +636,8 @@ All notable changes to this workspace. The format follows
 - CI builds the documentation with warnings denied, runs clippy over the
   libraries without default features, and denies warnings when it checks each
   crate alone.
+- `proving/Cargo.lock` holds what proving's manifests name. AGENTS.md's gates and CI's proving
+  job run `cargo metadata --locked` on proving, which refuses a lock that lags the manifests.
 
 ### Removed
 
