@@ -10,7 +10,7 @@ use siros_openid4vp::json::Node;
 use siros_openid4vp::modes::{DcApiJwt, DirectPostJwt};
 use siros_openid4vp::routing::{Carries, Mode, ModeName};
 
-use crate::verifier_id::{prefix, Intermediary, VerifierId, VerifierIdForm, VerifierIdRule};
+use crate::verifier_id::{Intermediary, VerifierId, VerifierIdForm, VerifierIdRule};
 
 /// The Client Identifier Prefix of an unsigned redirect request (OpenID4VP 1.0, Section 5.9.3).
 const REDIRECT_URI: &str = "redirect_uri";
@@ -167,7 +167,7 @@ pub fn signed_and_encrypted<R: PolicyRequest>(
     let policy = RequestRefusal::Policy;
     let client = request
         .client()
-        .filter(|client| prefix(client) != Some(REDIRECT_URI))
+        .filter(|client| client.prefixed().map(|(prefix, _)| prefix) != Some(REDIRECT_URI))
         .ok_or(policy(PolicyRule::Unsigned))?;
     if request.dc_api_request() == Some(DcApiProtocol::Multisigned) {
         return Err(policy(PolicyRule::Multisigned));

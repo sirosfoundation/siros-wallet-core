@@ -56,12 +56,6 @@ pub enum Intermediary {
 /// The Client Identifier Prefix of `x509_san_dns` (OpenID4VP 1.0, Section 5.9.3).
 pub(crate) const X509_SAN_DNS: &str = "x509_san_dns";
 
-/// The Client Identifier Prefix of `client_id`: the text before its first `:` (OpenID4VP 1.0,
-/// Section 5.9.1); `None` without one.
-pub(crate) fn prefix<'c>(client_id: &'c ClientId<'_>) -> Option<&'c str> {
-    client_id.as_str().split_once(':').map(|(prefix, _)| prefix)
-}
-
 impl VerifierId {
     /// The `semantic` form: `"semantic_id:"` and the end Relying Party's semantics identifier,
     /// from the registration certificate when present, else from the access certificate.
@@ -80,7 +74,7 @@ impl VerifierId {
         client_id: &ClientId<'_>,
         intermediary: Intermediary,
     ) -> Result<Self, VerifierIdRule> {
-        if prefix(client_id) != Some(X509_SAN_DNS) {
+        if client_id.prefixed().map(|(prefix, _)| prefix) != Some(X509_SAN_DNS) {
             return Err(VerifierIdRule::ClientIdPrefix);
         }
         if intermediary == Intermediary::Named {

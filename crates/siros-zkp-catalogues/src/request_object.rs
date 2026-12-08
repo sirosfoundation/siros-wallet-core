@@ -10,7 +10,6 @@ use siros_openid4vp::json::Node;
 use siros_openid4vp::request::AgreeableKey;
 
 use crate::policy::{ClientIdFault, PolicyRule};
-use crate::verifier_id::prefix;
 
 /// The channel a request arrived on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +68,7 @@ pub fn check_request(
     let client_id = text("client_id").ok_or(PolicyRule::ClientIdMissing)?;
     let client_id = ClientId::parse(client_id.to_owned())
         .map_err(|_| PolicyRule::ClientId(ClientIdFault::Syntax))?;
-    if prefix(&client_id).is_none() {
+    if client_id.prefixed().is_none() {
         return Err(PolicyRule::ClientId(ClientIdFault::Unprefixed));
     }
     let nonce = text("nonce").ok_or(PolicyRule::NonceMissing)?;
