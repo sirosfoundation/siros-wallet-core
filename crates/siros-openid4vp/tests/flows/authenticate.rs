@@ -3,17 +3,20 @@
 //! (A11), the endpoint (A12, A13), each refusal's route; the registry's and the configuration's
 //! rules; and the tamper cases, each failing for its rule with no `Authenticated` built.
 
+use std::borrow::Cow;
+
 use siros_explain::Explain;
 use siros_openid4vp::arrival::{DcApiProtocols, Received};
 use siros_openid4vp::authenticate::{
     BoundEndpoint, EndpointBasis, OriginPolicy, PrefixFault, PrefixName, TrustConfig,
     Unauthenticated, VerifierId,
 };
-use siros_openid4vp::effects::Verdict;
+use siros_openid4vp::effects::{Decision, Evaluation, Verdict};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::host::Seconds;
 use siros_openid4vp::ids::{DnsName, Origin};
 use siros_openid4vp::jose::{Skew, SkewTooLarge, TimeError};
+use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::matching::Accepted;
 use siros_openid4vp::plugins::{Registry, RegistryError};
 use siros_openid4vp::recourse::{ErrorTarget, Failure, Rejected};
@@ -143,30 +146,114 @@ fn a_name_the_context_words_none_of_ends_the_authentication_as_a_fault() {
     assert!(rejected.route().is_none());
 }
 
+/// The refusal of the test request by URI whose Request Object is `object`, under the faulty
+/// prefix and the trust service.
+fn under(
+    prefix: FaultyPrefix,
+    object: &str,
+    decide: impl FnMut(&Evaluation) -> Decision,
+) -> Box<Rejected<'static>> {
+    let mut builder = Registry::<TestHost>::builder();
+    fixtures::openid4vp(&mut builder);
+    builder.format(TestFormat::new().expect("format"));
+    builder.client_prefix(prefix);
+    let registry: &'static Registry<TestHost> =
+        Box::leak(Box::new(builder.build().expect("registry")));
+    let uri: &'static str = Box::leak(link("test%3Averifier", "").into_boxed_str());
+    let object: &'static str = Box::leak(object.to_owned().into_boxed_str());
+    let received: &'static Received<'static> =
+        Box::leak(Box::new(fetched(uri, object).expect("fetched")));
+    let envelope: &'static Envelope<'static> = Box::leak(Box::new(envelope(received)));
+    envelope
+        .questions(registry, &config(), &TestHost::default())
+        .and_then(|pending| {
+            pending.authenticate(decide, &config(), english(), &TestHost::default())
+        })
+        .map(drop)
+        .expect_err("the faulty prefix authenticates nothing")
+}
+
+/// Each decision a `Permit` that states the test Verifier's key as `jwk`.
+fn stating(_: &Evaluation) -> Decision {
+    let key = siros_testkit::jose::verifier_key().expect("the test Verifier's key");
+    Decision {
+        verdict: Verdict::Permit,
+        context: Some(Object::single(
+            Cow::Borrowed("jwk"),
+            Node::Object(key.jwk().object().clone()),
+        )),
+    }
+}
+
+/// The wallet's fault that ends the authentication of the test request under the faulty prefix,
+/// each decision [`stating`] the test Verifier's key.
+fn faulty(prefix: FaultyPrefix) -> PrefixFault {
+    let rejected = under(prefix, &request_object(&uri_payload("")), stating);
+    let Failure::Fault(fault) = rejected.failure() else {
+        panic!("{:?}", rejected.failure())
+    };
+    super::common::among::<PrefixFault>(fault)
+        .cloned()
+        .unwrap_or_else(|| panic!("a PrefixFault: {fault:?}"))
+}
+
 /// A claim that asks a resolution alone ends the authentication with the wallet's fault. A
 /// resolution's `Permit` states that the subject resolved and grants nothing (AuthZEN Trust
 /// Registry Profile), so no key binds from it.
 #[test]
 fn a_claim_without_an_access_evaluation_is_the_wallets_fault() {
-    let mut builder = Registry::<TestHost>::builder();
-    fixtures::openid4vp(&mut builder);
-    builder.format(TestFormat::new().expect("format"));
-    builder.client_prefix(FaultyPrefix::ResolutionAlone);
-    let registry = builder.build().expect("registry");
-    let uri = link("test%3Averifier", "");
-    let object = request_object(&uri_payload(""));
-    let received = fetched(&uri, &object).expect("fetched");
-    let envelope = envelope(&received);
-    let rejected = authenticated(&envelope, &registry, &TestTrust::default(), &config())
-        .map(drop)
-        .expect_err("a resolution alone");
-    let Failure::Fault(fault) = rejected.failure() else {
-        panic!("{:?}", rejected.failure())
-    };
     assert_eq!(
-        super::common::among::<PrefixFault>(fault),
-        Some(&PrefixFault::Undecided),
-        "{fault:?}"
+        faulty(FaultyPrefix::ResolutionAlone),
+        PrefixFault::Undecided
+    );
+}
+
+/// A prefix that binds a key outside the access evaluations' decisions ends the authentication
+/// with the wallet's fault, though the key is the one a decision states. The core takes a key
+/// from the access evaluations' own decisions alone: a resolution's `Permit` grants nothing
+/// (AuthZEN Trust Registry Profile), so the `jwk` its context states binds nothing either.
+#[test]
+fn a_key_outside_the_access_evaluations_decisions_is_the_wallets_fault() {
+    for prefix in [FaultyPrefix::KeyOutside, FaultyPrefix::ResolutionKey] {
+        assert_eq!(faulty(prefix), PrefixFault::Unstated, "{prefix:?}");
+    }
+}
+
+/// The core reads the key an `x5c` resource names: its first certificate's (RFC 7515 §4.1.6),
+/// the key the trust service evaluates. A plug-in that offers the attacker's header `jwk` beside
+/// the Verifier's chain binds the chain's key, and the attacker's signature fails A8.
+#[test]
+fn an_x5c_resource_binds_its_first_certificates_key_alone() {
+    use siros_testkit::x509::{Leaf, certificate, point, x5c};
+
+    let leaf = certificate(&Leaf {
+        subject: "verifier.example",
+        point: point(VERIFIER_SECRET.octets()).expect("a point"),
+        dns: &[],
+    })
+    .expect("the root signs");
+    let items: Vec<String> = x5c(&leaf)
+        .expect("the chain")
+        .iter()
+        .map(|item| format!("\"{item}\""))
+        .collect();
+    let attacker = P256Scalar::new([7; 32]).expect("a scalar");
+    let jwk = siros_testkit::jose::key_jwk(&attacker)
+        .expect("the attacker's JWK")
+        .json_compact()
+        .to_string();
+    let header = format!(
+        r#"{{"alg":"ES256","typ":"oauth-authz-req+jwt","x5c":[{}],"jwk":{jwk}}}"#,
+        items.join(",")
+    );
+    let object = compact_jws(&attacker, &header, &uri_payload("")).expect("signs");
+    let trust = TestTrust::default();
+    let rejected = under(FaultyPrefix::HeaderJwk, &object, |evaluation| {
+        trust.decide(evaluation)
+    });
+    assert!(
+        matches!(cause(&rejected), Unauthenticated::Signature),
+        "{rejected:?}"
     );
 }
 
@@ -268,6 +355,27 @@ fn each_a_rule_refuses_with_its_code_and_route() {
         matches!(cause(&rejected), Unauthenticated::Untrusted { client_id: id } if id == "test:verifier")
     );
     assert_eq!(target(&rejected), unverified());
+    // A6: a Deny on a resolution, though the access evaluation permits (AuthZEN 1.0 §5.5). The
+    // core refuses before the prefix reads the decisions, so the key the Deny states binds
+    // nothing and faults nothing.
+    let rejected = under(
+        FaultyPrefix::ResolutionKey,
+        &request_object(&uri_payload("")),
+        |evaluation| match evaluation {
+            Evaluation::Resolve { .. } => Decision {
+                verdict: Verdict::Deny,
+                ..stating(evaluation)
+            },
+            Evaluation::Decide { .. } => stating(evaluation),
+        },
+    );
+    assert!(
+        matches!(
+            cause(&rejected),
+            Unauthenticated::Untrusted { client_id: id } if id == "test:verifier"
+        ),
+        "{rejected:?}"
+    );
     // A9: expired, not yet valid.
     let now = 1_785_000_000_i64;
     for (extra, why) in [

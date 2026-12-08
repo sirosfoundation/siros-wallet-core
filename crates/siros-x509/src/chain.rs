@@ -5,12 +5,11 @@ use std::borrow::Cow;
 use std::fmt;
 
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD;
 use der::Decode;
-use der::asn1::ObjectIdentifier;
 use sha2::{Digest, Sha256};
 use siros_openid4vp::effects::{Entity, EntityId, EntityType};
-use siros_openid4vp::jose::{ProtectedHeader, PublicJwk, VerificationKey};
+use siros_openid4vp::jose::{ProtectedHeader, VerificationKey};
 use siros_openid4vp::json::{Node, Object};
 use spki::SubjectPublicKeyInfoOwned;
 use x509_cert::Certificate;
@@ -18,10 +17,6 @@ use x509_cert::Certificate;
 use crate::X509Refusal;
 use crate::names::LeafHash;
 
-/// id-ecPublicKey (RFC 5480 §2.1.1).
-const EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
-/// secp256r1 (RFC 5480 §2.1.1.1).
-const SECP256R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
 const X5C: EntityType = siros_syntax::checked!(EntityType, "x5c");
 
 /// A position in `x5c`, the leaf at 0.
@@ -191,11 +186,9 @@ impl ChainCertificate {
 
 /// The key of a SubjectPublicKeyInfo (spki's type, which x509-cert's certificates hold).
 pub trait SpkiKey {
-    /// The key as a public JWK, whose algorithms the verifying module states (`Haip::verifies`):
-    /// id-ecPublicKey on the named curve secp256r1, secp384r1 or secp521r1 with an uncompressed
-    /// point (RFC 5480 §2.1.1, §2.2) as an `EC` key of `P-256`, `P-384` or `P-521` (RFC 7518
-    /// §6.2.1); id-Ed25519 or id-Ed448 without parameters (RFC 8410 §3, §4) as an `OKP` key
-    /// (RFC 8037 §2). The verifying module checks the point's place on its curve.
+    /// The key as the core reads it (`VerificationKey::of_spki`): an EC key on P-256, P-384 or
+    /// P-521 with an uncompressed point (RFC 5480 §2.1.1, §2.2), or an Ed25519 or Ed448 key (RFC
+    /// 8410 §3).
     ///
     /// # Errors
     ///
@@ -203,70 +196,8 @@ pub trait SpkiKey {
     fn key(&self) -> Result<VerificationKey, X509Refusal>;
 }
 
-/// The named curves of RFC 5480 §2.1.1.1 the key reads, with each JWK `crv` (RFC 7518 §6.2.1.1)
-/// and each coordinate's octets (SEC 1 §2.3.3).
-const EC_CURVES: [(ObjectIdentifier, &str, usize); 3] = [
-    (SECP256R1, "P-256", 32),
-    (ObjectIdentifier::new_unwrap("1.3.132.0.34"), "P-384", 48),
-    (ObjectIdentifier::new_unwrap("1.3.132.0.35"), "P-521", 66),
-];
-
-/// The EdDSA keys of RFC 8410 §3, with each JWK `crv` (RFC 8037 §2) and its key's octets (RFC
-/// 8032 §5.1.5, §5.2.5).
-const EDWARDS: [(ObjectIdentifier, &str, usize); 2] = [
-    (ObjectIdentifier::new_unwrap("1.3.101.112"), "Ed25519", 32),
-    (ObjectIdentifier::new_unwrap("1.3.101.113"), "Ed448", 57),
-];
-
 impl SpkiKey for SubjectPublicKeyInfoOwned {
     fn key(&self) -> Result<VerificationKey, X509Refusal> {
-        let bits = self.subject_public_key.as_bytes().ok_or(X509Refusal::Key)?;
-        let text = |value: String| Node::String(Cow::Owned(value));
-        let members = if self.algorithm.oid == EC_PUBLIC_KEY {
-            let named = self
-                .algorithm
-                .parameters
-                .as_ref()
-                .map(|parameters| parameters.decode_as::<ObjectIdentifier>());
-            let Some(Ok(named)) = named else {
-                return Err(X509Refusal::Key);
-            };
-            let (_, crv, octets) = EC_CURVES
-                .iter()
-                .find(|(oid, _, _)| *oid == named)
-                .ok_or(X509Refusal::Key)?;
-            let [4, coordinates @ ..] = bits else {
-                return Err(X509Refusal::Key);
-            };
-            let (x, y) = coordinates
-                .split_at_checked(*octets)
-                .ok_or(X509Refusal::Key)?;
-            if y.len() != *octets {
-                return Err(X509Refusal::Key);
-            }
-            vec![
-                (Cow::Borrowed("kty"), text("EC".to_owned())),
-                (Cow::Borrowed("crv"), text((*crv).to_owned())),
-                (Cow::Borrowed("x"), text(URL_SAFE_NO_PAD.encode(x))),
-                (Cow::Borrowed("y"), text(URL_SAFE_NO_PAD.encode(y))),
-            ]
-        } else {
-            let (_, crv, octets) = EDWARDS
-                .iter()
-                .find(|(oid, _, _)| *oid == self.algorithm.oid)
-                .ok_or(X509Refusal::Key)?;
-            if self.algorithm.parameters.is_some() || bits.len() != *octets {
-                return Err(X509Refusal::Key);
-            }
-            vec![
-                (Cow::Borrowed("kty"), text("OKP".to_owned())),
-                (Cow::Borrowed("crv"), text((*crv).to_owned())),
-                (Cow::Borrowed("x"), text(URL_SAFE_NO_PAD.encode(bits))),
-            ]
-        };
-        let jwk = Node::object(members).map_err(|_| X509Refusal::Key)?;
-        PublicJwk::parse(jwk)
-            .map(VerificationKey::of)
-            .map_err(|_| X509Refusal::Key)
+        VerificationKey::of_spki(self).ok_or(X509Refusal::Key)
     }
 }

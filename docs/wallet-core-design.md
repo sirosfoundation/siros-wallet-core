@@ -901,10 +901,12 @@ pub trait PrefixClaim {
 /// prefix's rule, with the plug-in's cause, which the core reports under the prefix's name
 /// (`Unauthenticated::Binding`, A6). `Unworded`: the wallet's context words no text of the
 /// binding, which ends the authentication with a `Fault`.
-pub enum Unbound { Denied, Rule(Box<dyn Explain>), Endpoint, Name(TextError), Unworded(ResolveError) } // A6, A12
+pub enum Unbound { Denied, Rule(Box<dyn Explain>), Endpoint, Name(TextError),
+                   Unworded(ResolveError), Fault(PrefixFault) }           // A6, A12
 /// A plug-in that breaks the core's contract with it, which ends the authentication with a
-/// `Fault`.
-pub enum PrefixFault { Undecided }
+/// `Fault` (`Unbound::Fault` from `bind`).
+pub enum PrefixFault { Undecided, Unstated, Unasked { evaluation: usize },
+                       Underived { evaluation: usize }, Miscounted { read: usize, asked: usize } }
 
 /// A decision's context in the vocabulary every prefix of the workspace reads, and the caller's
 /// trust service writes: `name`, a string the consent shows; `facts`, an object of what the
@@ -926,9 +928,31 @@ pub enum EndpointBasis { Framework, Request }
 /// `name`: the Verifier's name the framework states, resolved. `facts`: what the trust framework
 /// states about the Verifier, for the plug-ins that read it. `host`: the DNS name the prefix
 /// authenticated, such as `x509_san_dns`'s (§5.9.3), for the consent's domain.
-pub struct ClientBinding { pub key: VerificationKey, pub name: Option<Text>,
+pub struct ClientBinding { pub key: BoundKey, pub name: Option<Text>,
                            pub facts: Option<Object<'static>>,
                            pub host: Option<DnsName<'static>> }
+/// The key a signature verifies under (A8) and its `KeySource`; only `Decided::stated` and
+/// `Decided::derived` make one.
+pub struct BoundKey { key: VerificationKey, source: KeySource }
+/// `Stated`: a member of the context of the decision on the claim's access evaluation at
+/// `evaluation`. `Resource`: the resource of the access evaluation at `evaluation`, whose
+/// `Permit` asserts that the resource's key belongs to the subject.
+pub enum KeySource { Stated { evaluation: usize }, Resource { evaluation: usize } }
+impl<'a> Decided<'a> {
+    /// The claim's `N` decisions with their evaluations, in the claim's order;
+    /// `PrefixFault::Miscounted` when the claim asked another count.
+    pub fn replies<const N: usize>(&self) -> Result<&'a [Reply<Evaluation>; N], Unbound>;
+    /// The public JWK `member`, found by identity among the context nodes of the access
+    /// evaluations' decisions. A resolution's `Permit` grants nothing, so its context binds no
+    /// key. A6 (`Unbound::Rule`) for a member that is no public JWK, `PrefixFault::Unstated` for
+    /// a node outside those contexts.
+    pub fn stated(&self, member: &Node<'static>) -> Result<BoundKey, Unbound>;
+    /// The key the core reads of the resource of the claim's `Decide` at `evaluation`, by the
+    /// resource's type: for `x5c` the first certificate's key (RFC 7515 §4.1.6), for `jwk` the
+    /// public JWK `properties.jwk`. `PrefixFault::Unasked` for another evaluation,
+    /// `PrefixFault::Underived` for a type without a reader or a resource without its key.
+    pub fn derived(&self, evaluation: usize) -> Result<BoundKey, Unbound>;
+}
 
 pub enum OriginPolicy { Accept, Evaluate }        // unsigned DC API requests
 pub struct TrustConfig { pub skew: Skew, pub origins: OriginPolicy }
@@ -944,9 +968,9 @@ pub trait ObjectRule: DynClone + Send + Sync {
 /// `"origin"` or the prefix's name.
 pub enum VerifierId<'r> { Origin(&'r Origin<'r>),
                           Client { client_id: ClientId<'r>, prefix: PrefixName } }
-/// Only `Pending::authenticate` makes one; `id()`, `name()`, `facts()`, `host()`, `metadata()`
-/// and `endpoint()` read it.
-pub struct Verifier<'r> { id: VerifierId<'r>, name: Option<Text>,
+/// Only `Pending::authenticate` makes one; `id()`, `key()`, `name()`, `facts()`, `host()`,
+/// `metadata()` and `endpoint()` read it. `key` is `None` for an Origin.
+pub struct Verifier<'r> { id: VerifierId<'r>, key: Option<KeySource>, name: Option<Text>,
                           facts: Option<Object<'static>>, host: Option<DnsName<'static>>,
                           metadata: Option<&'r RawValue>, endpoint: BoundEndpoint }
 
@@ -997,7 +1021,10 @@ impl<H: Build> RegistryBuilder<H> {
 The Client Identifier is classified once (§5.9.1): the text before the first `:` names the
 registered prefix, or `origin` (A1). Any other text before a `:`, and an identifier without one
 (a pre-registered client, §5.9.2), is A2. A prefix reads the core-made `ClientClaim` and returns
-a key and a basis for the endpoint; the core verifies the signature under that key and binds the
+a key and a basis for the endpoint. The key is a `BoundKey`, which only the core makes from the
+access evaluations' decisions. It is a member of such a decision's context (`Decided::stated`),
+or the key the core reads of a permitted resource by its type (`Decided::derived`). A
+resolution's context binds nothing. The core records its `KeySource` on the `Verifier`. The core verifies the signature under that key and binds the
 endpoint itself, so a prefix reaches no endpoint and no key the request and the decisions do not
 give. `ClientId::prefixed` (§5.9.1) is the one reading of a prefix: the classification, the
 `ClientClaim`'s original identifier and `WalletMetadata::of` call it. A build without `signed`
@@ -1020,8 +1047,9 @@ pub struct Action { pub name: ActionName, pub properties: Option<Object<'static>
 /// The two requests of the AuthZEN Trust Registry Profile (draft-johansson-authzen-trust).
 /// `Resolve`: the decision's context carries the subject's `trust_metadata`, such as a DID
 /// document; its `Permit` states that the subject resolved and grants nothing. `Decide`: an
-/// access evaluation (§6.1), which requires subject, action and resource. `subject()` and
-/// `context()` read either.
+/// access evaluation (§6.1), which requires subject, action and resource; its `Permit` asserts
+/// that the resource's key belongs to the subject (the profile's full evaluation of a
+/// name-to-key binding). `subject()` and `context()` read either.
 pub enum Evaluation {
     Resolve { subject: Entity, context: Option<Object<'static>> },
     Decide { subject: Entity, action: Action, resource: Entity, context: Option<Object<'static>> },
@@ -2424,7 +2452,8 @@ vocabulary below.
   properties: { x5c: [<each item as received>] } }, context: { channel } }`, for both prefixes.
   The context's `channel` is `dc_api` or `uri`; it adds `origin` over the DC API, and
   `response_uri` and `request_uri` by URI (§15.8.2).
-- **Binding** (`PrefixClaim::bind`). `Permit` binds the leaf's key. The decision's context is
+- **Binding** (`PrefixClaim::bind`). `Permit` binds the key of the leaf the permitted resource
+  carries (`Decided::derived`, the core's `x5c` reader). The decision's context is
   read as the core's `Vocabulary`: `name`, a string the consent shows, and `facts`, an object of
   what the framework states about the Verifier (`ClientBinding::facts`), for the plug-ins that
   read it. The core refuses a `Deny` as A6 (`Unauthenticated::Untrusted`). A `name` that breaks
@@ -5035,17 +5064,19 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ClientPrefix` | `authenticate` | A prefix plug-in: names its prefix (§5.9.3) | Holds: a trait; `name` returns a checked `PrefixName` |
 | `PrefixClaim` | `authenticate` | A claim's evaluations, then its binding and endpoint from their decisions | Fixed (caller list): `questions` gives `Evaluation`s; `bind` and `endpoint` read `Decided`, the decisions on the claim's own evaluations |
 | `Unbound` | `authenticate` | One variant per rule: A6's `Deny`, A6's name that breaks the rule of display text, A6 with the prefix's rule, A12, and a binding's text the wallet's context does not word | Holds: a refusal enum, one variant per rule |
-| `PrefixFault` | `authenticate` | A plug-in that breaks the core's contract with it: a claim without an access evaluation | Holds: a fault enum, one variant per breach |
+| `PrefixFault` | `authenticate` | A plug-in that breaks the core's contract with it: a claim without an access evaluation, a key outside the access decisions, a resource it did not ask about or the core reads no key of, a count of decisions the claim did not ask | Holds: a fault enum, one variant per breach |
 | `Vocabulary` | `authenticate` | A decision's `name`, `facts` and `endpoints`, which every prefix reads | Holds: private fields, `name` a `DisplayText` label; only `read` makes one, from a decision whose members have their types |
 | `BoundEndpoint` | `authenticate` | The DC API, or the request's `response_uri` with what vouches for it | Holds: an enum; `ResponseUri` holds a parsed `ResponseUri` and an `EndpointBasis` |
 | `EndpointBasis` | `authenticate` | The framework or the request vouches for a `response_uri` (RFC 6749 §4.1.2.1) | Holds: an enum whose every variant is a basis |
-| `ClientBinding` | `authenticate` | The key a prefix binds, the framework's name and facts for the Verifier, and the host the prefix authenticated | Holds: public fields that hold their own rule: a checked `VerificationKey`, a resolved `Text`, an `Object<'static>`, a `DnsName` |
+| `ClientBinding` | `authenticate` | The key a prefix binds, the framework's name and facts for the Verifier, and the host the prefix authenticated | Holds: public fields that hold their own rule: a `BoundKey`, a resolved `Text`, an `Object<'static>`, a `DnsName` |
+| `BoundKey` | `authenticate` | The key a signature verifies under, with where it came from | Holds: private fields; only `Decided::stated` and `Decided::derived` make one, from the claim's access decisions |
+| `KeySource` | `authenticate` | Where a bound key came from: an access decision's member, or an access evaluation's resource | Holds: an enum whose every variant names a place in the claim's access decisions |
 | `OriginPolicy` | `authenticate` | Accept the platform's Origin, or evaluate it | Holds: an enum whose every variant is a policy |
 | `TrustConfig` | `authenticate` | The skew and the Origin policy | Holds: public fields of checked types: `Skew` and an enum |
 | `Unauthenticated` | `authenticate` | One variant per A rule, and A6's unsafe name apart, each text led by its rule; A6's name a `TextError`, A9 a `TimeError`, A13 a `NotHttps`, A14 a `Refusal` | Holds: a refusal enum, one variant per rule |
 | `UnauthenticatedApi` | `authenticate` | The A rule's code; A14's the rule's | Holds: the inherent methods of `Unauthenticated` |
 | `VerifierId` | `authenticate` | An Origin, or a Client Identifier and the prefix that authenticated it | Holds: an enum of checked `Origin`, and `ClientId` with the registered `PrefixName` |
-| `Verifier` | `authenticate` | The authenticated Verifier, its name, facts, host, metadata and endpoint | Holds: private fields; only `PendingApi::authenticate` makes one |
+| `Verifier` | `authenticate` | The authenticated Verifier, its key's source, name, facts, host, metadata and endpoint | Holds: private fields; only `PendingApi::authenticate` makes one |
 | `VerifierApi` | `authenticate` | Reads the authenticated Verifier | Holds: the inherent methods of `Verifier` |
 | `Pending` | `authenticate` | A request's evaluations, each in its slot beside what asked it | Fixed (caller list; parallel collections): `Asked` holds each claim with its own `Slots` beside the prefix the registry holds; `authenticate` fills them through the caller's `decide` |
 | `Asked` | `authenticate` | The Origin's evaluation, nothing, or each signature's claim | Holds: private enum; each variant holds its own slots |
@@ -6124,13 +6155,13 @@ code) and the member its text names, so a crash or another rule fails it.
 | Table | Fixtures | Count |
 | :-- | :-- | --: |
 | Unreadable | U1 to U14, U16 to U19, one each | 18 |
-| Unauthenticated, core | A1, A2, A3, A6, A7 (an `alg` the test `Haip` does not state, before any question), A8 to A13, A14 (`TestObjectRule`'s refusal under its own code) | 12 |
+| Unauthenticated, core | A1, A2, A3, A6 (a `Deny` on the access evaluation; a `Deny` on a resolution before the access evaluation's `Permit`), A7 (an `alg` the test `Haip` does not state, before any question), A8 (a payload altered after signing; an attacker's signature with its header `jwk` beside the Verifier's `x5c`), A9 to A13, A14 (`TestObjectRule`'s refusal under its own code) | 14 |
 | A5, siros-x509 | `x509_hash`: the identifier no base64url of 32 octets; the leaf's hash unequal. `x509_san_dns`: the identifier no DNS name in preferred name syntax; no dNSName of the leaf naming it; without `endpoints`, a `response_uri` on another host (A12). Both: `x5c` absent; `x5c` empty; an item no base64; an item no DER certificate; an item with one trailing byte (x509-cert's entry point); the leaf's key no uncompressed P-256 point | 11 |
 | Routed | P1 (absent, a type no registered type names); C5 (absent, no registered mode on the channel, `direct_post`); P5; P6; P7; N1; S3; S4; C7 (no key the rule accepts, no `enc` it accepts) | 13 |
 | Entry points | fluent-uri's parse (U3: an invalid percent-encoding); serde_urlencoded's read through `QueryRead` (U4: an unknown name twice); `ClientId::parse` (U3: `%FF` in `client_id`); base64 (U10: a part no base64url); the `json` module under JOSE: a header member twice (U10), a payload member twice (U3), a JWS JSON member twice (U10), a signature object's member twice (U10), an unprotected header's member twice (U10); RFC 7515 §7.2.1 (U10: one name in both headers) | 10 |
 | Response URI answer | no JSON object; a member twice; a relative `redirect_uri`; a registered reader's refusal (`AnswerError::Reader`: siros-webuild's `Cs02ErrorAnswer` over an `error` outside RFC 6749 Appendix A.7) | 4 |
 | Registry | a prefix twice; `PrefixName::new` refusing `origin`; a mode name twice on one channel; an answer and an error registration of one name and channel by modes of different types (`ModeTwice`); an error mode over the DC API (`ErrorModeChannel`); a DC API mode declaring a metadata name (`MetadataChannel`); a response type twice; a hash name twice; a transaction data profile without `sha-256` (`Sha256Absent`); a scope value twice; a scope query the DCQL reader refuses; a query id two scope queries share; `RequestPost` twice; `EncryptedRequests` without `RequestPost`; a name two parts declare (`NameTwice`); a name the core writes (`NameReserved`) | 16 |
-| Extension outputs | a `Fault` with a cause checked for that cause by type: a mode's body of another channel than the request's (`RouteBreach::BodyChannel`); a `Jwe` choice from a mode registered with `mode` (`KeyInTheClear`); a `Plain` choice from one registered with `jwe_mode` (`NoKey`); a key of other metadata than the request's (`Foreign`, siros-testkit's `TestChoice::Foreign`); a key whose curve or `alg` the sealing statement does not admit (`Unstated`); an `enc` the Verifier does not list (`Unlisted`); a digest of another length than `octets` (`HashesError::Digest`); a contribution writing a name it did not declare (`MetadataRefused::Undeclared`); a response parameter of an undeclared name (`ParameterBreach::Undeclared`); a response parameter written twice (`ParameterBreach::Twice`); a format's `vp_formats_supported` value that is no object (`NotObject`); `FormBody::of` of a nested member (`NotForm::Serializer`); `FormBody::of` of pairs naming `response` twice (`NotForm::Repeated`); `DcApiData::of` of an array (`NotObject`); `PostBody::of` of the form media type (`FormMedia`); a drawn `EphemeralKey` on a curve `decrypts` does not state (`Fault`); a claim without a `Decide` (`PrefixFault::Undecided`) | 17 |
+| Extension outputs | a `Fault` with a cause checked for that cause by type: a mode's body of another channel than the request's (`RouteBreach::BodyChannel`); a `Jwe` choice from a mode registered with `mode` (`KeyInTheClear`); a `Plain` choice from one registered with `jwe_mode` (`NoKey`); a key of other metadata than the request's (`Foreign`, siros-testkit's `TestChoice::Foreign`); a key whose curve or `alg` the sealing statement does not admit (`Unstated`); an `enc` the Verifier does not list (`Unlisted`); a digest of another length than `octets` (`HashesError::Digest`); a contribution writing a name it did not declare (`MetadataRefused::Undeclared`); a response parameter of an undeclared name (`ParameterBreach::Undeclared`); a response parameter written twice (`ParameterBreach::Twice`); a format's `vp_formats_supported` value that is no object (`NotObject`); `FormBody::of` of a nested member (`NotForm::Serializer`); `FormBody::of` of pairs naming `response` twice (`NotForm::Repeated`); `DcApiData::of` of an array (`NotObject`); `PostBody::of` of the form media type (`FormMedia`); a drawn `EphemeralKey` on a curve `decrypts` does not state (`Fault`); a claim without a `Decide` (`PrefixFault::Undecided`); a bound key outside the decisions (`PrefixFault::Unstated`); a key of a resolution's context (`PrefixFault::Unstated`) | 19 |
 | Configuration | a skew past 300 s | 1 |
 | Error recourse | a DC API failure under each `DcApiErrors`; A8 under a `Framework` binding, `Listed`; A8 under a `Request` binding, `Unverified`; U12 through `Rejected::unreadable`, `Unverified`; U14, no route; A13, no route; C7's error in the plain form; C5's `direct_post` error, plain to the `response_uri`; C5 `Unsupported` by URI, `Unroutable`; a DC API request naming no registered mode, A.4's error from the core | 11 |
 | The POST and the DC API protocols | U11 (a JWE after a GET; a JWE after a POST without `EncryptedRequests`, which posted no key; a JWE whose `alg` `RequestDecryption::decrypts` does not state; one that does not decrypt under the posted key); U1 for the unsigned protocol under `SIGNED` | 5 |
@@ -6139,7 +6170,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
 | Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `Sign1Fault::Label` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
-| **Total** | | **167** |
+| **Total** | | **171** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing
@@ -6151,7 +6182,9 @@ fixtures keep their texts and codes.
 C8. A leaf other than the one the identifier hashes is A5 (`X509Refusal::Hash`). A
 `response_uri` outside the decision's `endpoints` is A12; one by `http` is A13. A multisigned
 `client_id` moved into an unprotected header is U17. An `x509_san_dns` request whose leaf names
-another DNS name is A5 (`X509Refusal::San`). A Request Object encrypted to another key is U11. A TS12 entry altered after the Request Object was
+another DNS name is A5 (`X509Refusal::San`). A plug-in that offers a header `jwk` beside an
+`x5c` chain binds the leaf's key (`Decided::derived`), so a request signed under the header's key
+is A8. A Request Object encrypted to another key is U11. A TS12 entry altered after the Request Object was
 signed is A8. A signature under an `alg` the build's `Haip` does not state is A7, though the
 signature verifies, and the caller is asked nothing. A test mode that writes a DC API body on a URI
 route is a `Fault` caused by `RouteBreach::BodyChannel`, and no `Delivery` leaves; so is one that

@@ -460,6 +460,8 @@ impl<'e, H: CoreHost> Pending<'e, H> {
             envelope,
             verifier: Verifier {
                 id,
+                #[cfg(feature = "signed")]
+                key: stated.key,
                 name: stated.name,
                 facts: stated.facts,
                 host: stated.host,
@@ -562,9 +564,11 @@ impl<'e, H: CoreHost> Pending<'e, H> {
     }
 }
 
-/// What a prefix's binding states of the Verifier: the framework's name, its facts and the host
-/// the prefix authenticated.
+/// What a prefix's binding states of the Verifier: the framework's name, its facts, the host the
+/// prefix authenticated, and where its key came from.
 struct Stated {
+    #[cfg(feature = "signed")]
+    key: Option<super::KeySource>,
     name: Option<Text>,
     facts: Option<Object<'static>>,
     host: Option<DnsName<'static>>,
@@ -573,6 +577,8 @@ struct Stated {
 impl Stated {
     /// An Origin's: the platform states nothing of it.
     const NOTHING: Self = Self {
+        #[cfg(feature = "signed")]
+        key: None,
         name: None,
         facts: None,
         host: None,
@@ -582,6 +588,7 @@ impl Stated {
     #[cfg(feature = "signed")]
     fn of(binding: ClientBinding) -> Self {
         Self {
+            key: Some(binding.key.source().clone()),
             name: binding.name,
             facts: binding.facts,
             host: binding.host,
@@ -705,7 +712,7 @@ impl<'e> Check<'_, 'e> {
             | BoundEndpoint::DcApi => unverified(),
         };
         let failed = |cause| Failed::rule(cause, route.clone());
-        haip.verify(&binding.key, signed)
+        haip.verify(binding.key.key(), signed)
             .map_err(|_| failed(Unauthenticated::Signature))?;
         self.validity()
             .map_err(|cause| failed(Unauthenticated::Validity(cause)))?;
@@ -723,7 +730,8 @@ impl<'e> Check<'_, 'e> {
 
     /// A6 for a decision that binds nothing or names the Verifier with a text the wallet cannot
     /// show, with the prefix's rule when the decisions break it, and A12 for an endpoint the
-    /// decision omits, on `route`; the wallet's fault for a binding its context does not word.
+    /// decision omits, on `route`; the wallet's fault for a binding its context does not word, and
+    /// for a prefix that breaks the core's contract.
     fn unbound(
         &self,
         client_id: &ClientId<'_>,
@@ -755,9 +763,9 @@ impl<'e> Check<'_, 'e> {
                 },
                 route,
             ),
-            unworded @ Unbound::Unworded(_) => Box::new(Failed::Fault(caused(
+            fault @ (Unbound::Unworded(_) | Unbound::Fault(_)) => Box::new(Failed::Fault(caused(
                 detail!("{client_id}: binding", client_id = client_id.to_string()),
-                unworded,
+                fault,
             ))),
         }
     }

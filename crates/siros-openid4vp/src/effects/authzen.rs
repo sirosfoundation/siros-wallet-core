@@ -118,7 +118,8 @@ pub struct Action {
 pub enum Evaluation {
     /// The profile's resolution request: a subject without an action or a resource. The
     /// decision's context carries the subject's `trust_metadata`, such as a DID document. Its
-    /// `Permit` states that the subject resolved, and grants nothing.
+    /// `Permit` states that the subject resolved, and grants nothing. The core binds nothing of
+    /// its context (`Decided::stated`).
     Resolve {
         /// The subject to resolve.
         subject: Entity,
@@ -126,7 +127,11 @@ pub enum Evaluation {
         context: Option<Object<'static>>,
     },
     /// An AuthZEN access evaluation request (§6.1): may the subject perform the action on the
-    /// resource, in the context? AuthZEN requires all three of subject, action and resource.
+    /// resource, in the context? AuthZEN requires all three of subject, action and resource. A
+    /// `Permit` asserts that the resource's key belongs to the subject, as the Trust Registry
+    /// Profile's full evaluation of a name-to-key binding does. The core binds the key it reads
+    /// of the resource (`Decided::derived`), or a key the decision's context states
+    /// (`Decided::stated`).
     Decide {
         /// The subject: the Verifier as identified.
         subject: Entity,
@@ -211,8 +216,8 @@ impl<'a> Decided<'a> {
     }
 
     /// Each evaluation with its decision, in the order the claim asked them.
-    #[must_use]
-    pub const fn replies(&self) -> &'a [Reply<Evaluation>] {
+    #[cfg(feature = "signed")]
+    pub(crate) const fn each(&self) -> &'a [Reply<Evaluation>] {
         self.0
     }
 }

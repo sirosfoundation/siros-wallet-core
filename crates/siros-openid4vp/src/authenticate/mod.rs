@@ -5,6 +5,8 @@
 //! compile under the feature `signed`; a build without it refuses every signed request with A2,
 //! as a build registering no prefix does.
 
+#[cfg(feature = "signed")]
+mod key;
 mod pending;
 
 #[cfg(feature = "signed")]
@@ -27,9 +29,9 @@ use crate::envelope::Parameters;
 #[cfg(feature = "signed")]
 use crate::host::Timestamp;
 use crate::ids::{ClientId, DnsName, Origin};
-use crate::jose::Skew;
 #[cfg(feature = "signed")]
-use crate::jose::{Signed, VerificationKey};
+use crate::jose::Signed;
+use crate::jose::Skew;
 use crate::json::Object;
 #[cfg(feature = "signed")]
 use crate::json::{Member, Node};
@@ -43,6 +45,8 @@ use crate::text::TextError;
 use crate::uri::RequestUri;
 use crate::uri::ResponseUri;
 
+#[cfg(feature = "signed")]
+pub use key::{BoundKey, KeySource};
 pub use pending::{Authenticated, Pending};
 
 /// A Client Identifier Prefix (§5.9.1): the text before the first `:`, one or more characters of
@@ -245,10 +249,10 @@ impl PrefixRefusal {
 /// [`PrefixName`] refuses `origin`. `PrefixHost::claim` reads the core-made [`ClientClaim`] and
 /// returns its rule's refusal (A5) or a [`PrefixClaim`]: the evaluations the caller answers, the
 /// binding read from their decisions, and by URI what vouches for the `response_uri`. The prefix
-/// binds a key; the core checks the `alg` against `Haip::verifies` before it asks the caller
-/// (A7), verifies the signature under the bound key through the `Haip` the registration reached
-/// (A8), and binds the endpoint itself, so a prefix reaches no endpoint and no key the request
-/// and the decisions do not give.
+/// binds a [`BoundKey`], which the core alone makes from the decisions. The core checks the `alg`
+/// against `Haip::verifies` before it asks the caller (A7). It verifies the signature under the
+/// bound key through the `Haip` the registration reached (A8), and binds the endpoint itself. So a
+/// prefix reaches no endpoint and no key the request and the decisions do not give.
 #[cfg(feature = "signed")]
 pub trait ClientPrefix: DynClone + Send + Sync {
     /// The prefix as written before the `:`.
@@ -331,6 +335,37 @@ pub enum PrefixFault {
     #[error("the claim asks no access evaluation")]
     #[explain(id = "authenticate.fault.undecided")]
     Undecided,
+    /// The key the prefix binds lies in no access evaluation's decision context
+    /// ([`Decided::stated`]).
+    #[error("the bound key lies in no access evaluation's decision")]
+    #[explain(id = "authenticate.fault.unstated")]
+    Unstated,
+    /// The claim asked no access evaluation at this place, so it holds no resource to read a key
+    /// of ([`Decided::derived`]).
+    #[error("evaluation {evaluation} of the claim is no access evaluation")]
+    #[explain(id = "authenticate.fault.unasked")]
+    Unasked {
+        /// The evaluation's place in the claim's order.
+        evaluation: usize,
+    },
+    /// The core reads no key of the resource the prefix asked about: its type has no reader, or
+    /// it holds no key its reader reads ([`Decided::derived`]).
+    #[error("no key of the resource of evaluation {evaluation}")]
+    #[explain(id = "authenticate.fault.underived")]
+    Underived {
+        /// The evaluation's place in the claim's order.
+        evaluation: usize,
+    },
+    /// The prefix reads another count of decisions than its claim asked evaluations
+    /// ([`Decided::replies`]).
+    #[error("the prefix reads {read} decisions, and its claim asked {asked} evaluations")]
+    #[explain(id = "authenticate.fault.miscounted")]
+    Miscounted {
+        /// The count the prefix reads.
+        read: usize,
+        /// The count the claim asked.
+        asked: usize,
+    },
 }
 
 #[cfg(feature = "signed")]
@@ -363,6 +398,11 @@ pub enum Unbound {
     #[error("a text of the binding: {0}")]
     #[explain(id = "authenticate.unbound.unworded")]
     Unworded(#[from] ResolveError),
+    /// The prefix breaks the core's contract with it: a fault of the wallet, which ends the
+    /// authentication.
+    #[error("{0}")]
+    #[explain(id = "authenticate.unbound.fault")]
+    Fault(#[source] PrefixFault),
 }
 
 #[cfg(feature = "signed")]
@@ -489,8 +529,8 @@ pub enum EndpointBasis {
 /// What a prefix binds to the Verifier.
 #[derive(Debug, Clone)]
 pub struct ClientBinding {
-    /// The key the signature verifies under.
-    pub key: VerificationKey,
+    /// The key the signature verifies under, from the claim's decisions.
+    pub key: BoundKey,
     /// How the trust framework names the Verifier, for the consent: the framework's text as the
     /// wallet's context words it.
     pub name: Option<Text>,
@@ -688,11 +728,14 @@ impl VerifierId<'_> {
     }
 }
 
-/// The authenticated Verifier: who, how the framework names it, its metadata, its endpoint. Only
-/// [`Pending::authenticate`] makes one, inside the [`Authenticated`] it returns.
+/// The authenticated Verifier: who, how the framework names it, its metadata, its endpoint, and
+/// where its key came from. Only [`Pending::authenticate`] makes one, inside the
+/// [`Authenticated`] it returns.
 #[derive(Debug, Clone)]
 pub struct Verifier<'r> {
     id: VerifierId<'r>,
+    #[cfg(feature = "signed")]
+    key: Option<KeySource>,
     name: Option<Text>,
     facts: Option<Object<'static>>,
     host: Option<DnsName<'static>>,
@@ -705,6 +748,14 @@ impl<'r> Verifier<'r> {
     #[must_use]
     pub const fn id(&self) -> &VerifierId<'r> {
         &self.id
+    }
+
+    /// Where the key its Request Object verified under came from; `None` for an Origin, which
+    /// signs nothing.
+    #[cfg(feature = "signed")]
+    #[must_use]
+    pub const fn key(&self) -> Option<&KeySource> {
+        self.key.as_ref()
     }
 
     /// The framework's name for it.

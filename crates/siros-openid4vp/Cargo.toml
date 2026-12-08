@@ -27,8 +27,9 @@ dc-api = ["match"]
 # modes `direct_post.jwt` and `direct_post`.
 uri = ["signed", "resolve", "dep:serde_urlencoded", "fluent-uri/net"]
 # Signed Request Objects: Client Identifier Prefixes, the signature step of authentication (A7,
-# A8), the rules on a Request Object's claims (A14).
-signed = ["resolve"]
+# A8), the rules on a Request Object's claims (A14), and the key of an `x5c` resource's first
+# certificate (RFC 7515 §4.1.6), which links x509-cert.
+signed = ["resolve", "dep:x509-cert", "dep:der", "dep:spki"]
 # Encrypted Request Objects (§5.10): `EncryptedRequests`, `RequestDecryption`, `CompactJwe`.
 request-decryption = ["uri"]
 # CBOR (RFC 8949) with distinct map keys, and COSE through coset.
@@ -65,6 +66,9 @@ dyn-clone = { workspace = true }
 idna = { workspace = true }
 fluent-uri = { workspace = true }
 icu_properties = { workspace = true }
+x509-cert = { workspace = true, optional = true }
+der = { workspace = true, optional = true }
+spki = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests load the ISO schemas from their source.

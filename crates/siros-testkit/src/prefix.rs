@@ -1,6 +1,6 @@
 //! The test Verifier's Client Identifier Prefix (`test:`) and a trust service double, for the
-//! tests of Verifier authentication: the prefix binds the test Verifier's key ([`verifier_key`]),
-//! and vouches for the `response_uri` as the decision's `endpoints` list it, else on the basis it
+//! tests of Verifier authentication: the prefix asks about the test Verifier's key
+//! ([`verifier_key`]) as its resource and binds it from there, and vouches for the `response_uri` as the decision's `endpoints` list it, else on the basis it
 //! was made with; the trust service answers as configured, and under a WE BUILD build refuses a
 //! request without a registration certificate in its `verifier_info` (CS-02 §7.1). A
 //! [`FaultyPrefix`] breaks the core's contract with its plug-ins, for the core's faults.
@@ -16,11 +16,11 @@ use siros_openid4vp::authenticate::{
     Unbound, Vocabulary,
 };
 use siros_openid4vp::effects::{
-    Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation, Verdict,
+    Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation, Reply, Verdict,
 };
 use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::ids::DnsName;
-use siros_openid4vp::jose::{Skew, VerificationKey};
+use siros_openid4vp::jose::Skew;
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::uri::ResponseUri;
 
@@ -29,7 +29,8 @@ use crate::jose::verifier_key;
 
 const TEST: PrefixName = siros_syntax::checked!(PrefixName, "test");
 const CLIENT_ID: EntityType = siros_syntax::checked!(EntityType, "client_id");
-const KEY: EntityType = siros_syntax::checked!(EntityType, "test_key");
+const JWK: EntityType = siros_syntax::checked!(EntityType, "jwk");
+const X5C: EntityType = siros_syntax::checked!(EntityType, "x5c");
 const VERIFIER: ActionName = siros_syntax::checked!(ActionName, "credential-verifier");
 
 /// The `test` prefix. Without `endpoints` in the decision, `Request` vouches for any
@@ -61,7 +62,7 @@ impl<H> PrefixHost<H> for TestPrefix {
         Ok(Box::new(TestClaim {
             prefix: self,
             claim,
-            key,
+            jwk: Node::Object(key.jwk().object().clone()),
         }))
     }
 }
@@ -95,8 +96,18 @@ impl<H> PrefixHost<H> for NamedPrefix {
 /// A `test` prefix that breaks the core's contract with its plug-ins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaultyPrefix {
-    /// It asks a resolution of the Client Identifier alone, and binds the test Verifier's key.
+    /// It asks a resolution of the Client Identifier alone, and binds the `jwk` its decision
+    /// states.
     ResolutionAlone,
+    /// It asks about the test Verifier's key as the test prefix does, and binds a copy of the
+    /// key it holds itself.
+    KeyOutside,
+    /// It asks a resolution of the Client Identifier, then about the test Verifier's key as the
+    /// test prefix does, and binds the `jwk` the resolution's decision states.
+    ResolutionKey,
+    /// It asks about an `x5c` resource that carries the protected header's `x5c` and, beside
+    /// it, the header's `jwk`; it binds the key the core reads of that resource.
+    HeaderJwk,
 }
 
 impl ClientPrefix for FaultyPrefix {
@@ -117,41 +128,85 @@ impl<H> PrefixHost<H> for FaultyPrefix {
         Ok(Box::new(FaultyClaim {
             prefix: *self,
             claim,
-            key,
+            jwk: Node::Object(key.jwk().object().clone()),
         }))
     }
 }
 
-/// A claim the faulty prefix read, with the key it binds.
+/// A claim the faulty prefix read, with the test Verifier's public JWK.
 struct FaultyClaim<'c> {
     prefix: FaultyPrefix,
     claim: ClientClaim<'c>,
-    key: VerificationKey,
+    jwk: Node<'static>,
+}
+
+impl FaultyClaim<'_> {
+    /// The resolution of the Client Identifier.
+    fn resolution(&self) -> Evaluation {
+        Evaluation::Resolve {
+            subject: client(&self.claim),
+            context: Some(self.claim.context()),
+        }
+    }
+
+    /// The access evaluation of an `x5c` resource with the header's `x5c` and `jwk`.
+    fn header_question(&self) -> Evaluation {
+        let header = self.claim.signed().header();
+        let mut properties = Object::default();
+        for name in ["x5c", "jwk"] {
+            if let Some(member) = header.member(name) {
+                properties.set(Cow::Borrowed(name), member.clone().into_owned());
+            }
+        }
+        Evaluation::Decide {
+            subject: client(&self.claim),
+            action: Action {
+                name: VERIFIER,
+                properties: None,
+            },
+            resource: Entity {
+                kind: X5C,
+                id: EntityId::from(self.claim.client_id()),
+                properties: Some(properties),
+            },
+            context: Some(self.claim.context()),
+        }
+    }
 }
 
 impl PrefixClaim for FaultyClaim<'_> {
     fn questions(&self) -> Vec<Evaluation> {
         match self.prefix {
-            FaultyPrefix::ResolutionAlone => vec![Evaluation::Resolve {
-                subject: Entity {
-                    kind: CLIENT_ID,
-                    id: EntityId::from(self.claim.client_id()),
-                    properties: None,
-                },
-                context: Some(self.claim.context()),
-            }],
+            FaultyPrefix::ResolutionAlone => vec![self.resolution()],
+            FaultyPrefix::KeyOutside => vec![key_question(&self.claim, &self.jwk)],
+            FaultyPrefix::ResolutionKey => {
+                vec![self.resolution(), key_question(&self.claim, &self.jwk)]
+            }
+            FaultyPrefix::HeaderJwk => vec![self.header_question()],
         }
     }
 
     fn bind(
         &self,
-        _decided: Decided<'_>,
+        decided: Decided<'_>,
         _now: Timestamp,
         _skew: Skew,
         _context: &Context,
     ) -> Result<ClientBinding, Unbound> {
+        let key = match self.prefix {
+            FaultyPrefix::ResolutionAlone => {
+                let [resolution] = decided.replies::<1>()?;
+                decided.stated(resolved(resolution)?)?
+            }
+            FaultyPrefix::KeyOutside => decided.stated(&self.jwk)?,
+            FaultyPrefix::ResolutionKey => {
+                let [resolution, _] = decided.replies::<2>()?;
+                decided.stated(resolved(resolution)?)?
+            }
+            FaultyPrefix::HeaderJwk => decided.derived(0)?,
+        };
         Ok(ClientBinding {
-            key: self.key.clone(),
+            key,
             name: None,
             facts: None,
             host: None,
@@ -167,52 +222,70 @@ impl PrefixClaim for FaultyClaim<'_> {
     }
 }
 
-/// A claim the test prefix read, with the key it binds.
+/// A claim the test prefix read, with the test Verifier's public JWK.
 struct TestClaim<'c> {
     prefix: &'c TestPrefix,
     claim: ClientClaim<'c>,
-    key: VerificationKey,
+    jwk: Node<'static>,
+}
+
+/// The Client Identifier as the subject.
+fn client(claim: &ClientClaim<'_>) -> Entity {
+    Entity {
+        kind: CLIENT_ID,
+        id: EntityId::from(claim.client_id()),
+        properties: None,
+    }
+}
+
+/// The access evaluation of the test prefix: the Client Identifier as the subject, the test key
+/// as a `jwk` resource, the claim's context.
+fn key_question(claim: &ClientClaim<'_>, jwk: &Node<'static>) -> Evaluation {
+    Evaluation::Decide {
+        subject: client(claim),
+        action: Action {
+            name: VERIFIER,
+            properties: None,
+        },
+        resource: Entity {
+            kind: JWK,
+            id: EntityId::from(claim.client_id()),
+            properties: Some(Object::single(Cow::Borrowed("jwk"), jwk.clone())),
+        },
+        context: Some(claim.context()),
+    }
 }
 
 fn text(value: &str) -> Node<'static> {
     Node::String(Cow::Owned(value.to_owned()))
 }
 
-/// The vocabulary of the claim's one decision; another count binds nothing (A6).
-fn vocabulary<'d>(decided: &Decided<'d>) -> Result<Vocabulary<'d>, Unbound> {
-    match decided.replies() {
-        [reply] => Vocabulary::read(reply.answer()),
-        _ => Err(Unbound::Denied),
-    }
+/// The `jwk` a resolution's decision states.
+fn resolved(resolution: &Reply<Evaluation>) -> Result<&Node<'static>, Unbound> {
+    resolution
+        .answer()
+        .context
+        .as_ref()
+        .and_then(|context| context.get("jwk"))
+        .ok_or(Unbound::Denied)
+}
+
+/// The claim's one decision.
+fn decision<'d>(decided: &Decided<'d>) -> Result<&'d Decision, Unbound> {
+    let [reply] = decided.replies::<1>()?;
+    Ok(reply.answer())
 }
 
 impl PrefixClaim for TestClaim<'_> {
-    /// One evaluation: the Client Identifier as the subject, the test key as the resource; the
-    /// claim's context.
+    /// One evaluation: the Client Identifier as the subject, the test key as a `jwk` resource,
+    /// the claim's context.
     fn questions(&self) -> Vec<Evaluation> {
-        let context = Some(self.claim.context());
-        vec![Evaluation::Decide {
-            subject: Entity {
-                kind: CLIENT_ID,
-                id: EntityId::from(self.claim.client_id()),
-                properties: None,
-            },
-            action: Action {
-                name: VERIFIER,
-                properties: None,
-            },
-            resource: Entity {
-                kind: KEY,
-                id: EntityId::from(self.claim.client_id()),
-                properties: None,
-            },
-            context,
-        }]
+        vec![key_question(&self.claim, &self.jwk)]
     }
 
-    /// The test Verifier's key; the decision's `name` as written, worded by `context`, once display
-    /// text admits it as a label (A6); its `facts`; and under `Framework(host)` the host, as
-    /// `x509_san_dns` binds its DNS name.
+    /// The key of the resource, the test Verifier's; the decision's `name` as written, worded by
+    /// `context`, once display text admits it as a label (A6); its `facts`; and under
+    /// `Framework(host)` the host, as `x509_san_dns` binds its DNS name.
     fn bind(
         &self,
         decided: Decided<'_>,
@@ -220,9 +293,9 @@ impl PrefixClaim for TestClaim<'_> {
         _skew: Skew,
         context: &Context,
     ) -> Result<ClientBinding, Unbound> {
-        let vocabulary = vocabulary(&decided)?;
+        let vocabulary = Vocabulary::read(decision(&decided)?)?;
         Ok(ClientBinding {
-            key: self.key.clone(),
+            key: decided.derived(0)?,
             name: vocabulary
                 .name()
                 .map(|name| context.resolve(&DoubleText::written(name)))
@@ -240,7 +313,7 @@ impl PrefixClaim for TestClaim<'_> {
         decided: Decided<'_>,
         response_uri: &ResponseUri,
     ) -> Result<EndpointBasis, Unbound> {
-        if let Some(vouched) = vocabulary(&decided)?.vouches(response_uri) {
+        if let Some(vouched) = Vocabulary::read(decision(&decided)?)?.vouches(response_uri) {
             return vouched;
         }
         match self.prefix {

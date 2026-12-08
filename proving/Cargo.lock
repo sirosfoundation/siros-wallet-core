@@ -1913,6 +1913,7 @@ dependencies = [
  "blake2",
  "ciborium",
  "coset",
+ "der 0.8.3",
  "dyn-clone",
  "fluent-uri",
  "icu_properties",
@@ -1927,7 +1928,9 @@ dependencies = [
  "siros-explain",
  "siros-i18n",
  "siros-syntax",
+ "spki 0.8.1",
  "thiserror 2.0.21",
+ "x509-cert 0.3.0",
 ]
 
 [[package]]

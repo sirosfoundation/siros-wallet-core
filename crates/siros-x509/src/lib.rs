@@ -166,8 +166,10 @@ impl<H> PrefixHost<H> for X509Hash {
                 original: hash.text(),
             }));
         }
-        let key = chain.leaf().key().map_err(refused)?;
-        Ok(Box::new(X509Claim::new(claim, chain, key, Rule::Hash)))
+        // A5 refuses a leaf whose key no verifying module reads; the binding derives the key
+        // again, from the resource the trust service permits.
+        chain.leaf().key().map(drop).map_err(refused)?;
+        Ok(Box::new(X509Claim::new(claim, chain, Rule::Hash)))
     }
 }
 
@@ -188,7 +190,7 @@ impl<H> PrefixHost<H> for X509SanDns {
         if !name.names(chain.leaf()).map_err(refused)? {
             return Err(refused(X509Refusal::San { original: name }));
         }
-        let key = chain.leaf().key().map_err(refused)?;
-        Ok(Box::new(X509Claim::new(claim, chain, key, Rule::San(name))))
+        chain.leaf().key().map(drop).map_err(refused)?;
+        Ok(Box::new(X509Claim::new(claim, chain, Rule::San(name))))
     }
 }

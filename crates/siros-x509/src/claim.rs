@@ -9,7 +9,7 @@ use siros_openid4vp::effects::{
     Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation,
 };
 use siros_openid4vp::host::Timestamp;
-use siros_openid4vp::jose::{Skew, VerificationKey};
+use siros_openid4vp::jose::Skew;
 use siros_openid4vp::uri::ResponseUri;
 
 use crate::chain::X5c;
@@ -26,36 +26,23 @@ pub(crate) enum Rule {
     San(SanDnsName),
 }
 
-/// A claim read by an X.509 prefix: the claim, its chain, the leaf's key, the endpoint rule.
+/// A claim read by an X.509 prefix: the claim, its chain, the endpoint rule.
 pub(crate) struct X509Claim<'c> {
     claim: ClientClaim<'c>,
     chain: X5c,
-    key: VerificationKey,
     rule: Rule,
 }
 
 impl<'c> X509Claim<'c> {
-    pub(crate) const fn new(
-        claim: ClientClaim<'c>,
-        chain: X5c,
-        key: VerificationKey,
-        rule: Rule,
-    ) -> Self {
-        Self {
-            claim,
-            chain,
-            key,
-            rule,
-        }
+    pub(crate) const fn new(claim: ClientClaim<'c>, chain: X5c, rule: Rule) -> Self {
+        Self { claim, chain, rule }
     }
 }
 
-/// The decision on the claim's one evaluation; another count binds nothing (A6).
+/// The decision on the claim's one evaluation.
 fn decision<'d>(decided: &Decided<'d>) -> Result<&'d Decision, Unbound> {
-    match decided.replies() {
-        [reply] => Ok(reply.answer()),
-        _ => Err(Unbound::Denied),
-    }
+    let [reply] = decided.replies::<1>()?;
+    Ok(reply.answer())
 }
 
 impl PrefixClaim for X509Claim<'_> {
@@ -77,9 +64,10 @@ impl PrefixClaim for X509Claim<'_> {
         }]
     }
 
-    /// The decision binds the leaf's key, the decision's `name` as written (`ClaimText::Text`)
-    /// and its `facts`. `x509_san_dns` binds its DNS name as the host (§5.9.3). A context outside
-    /// the vocabulary and a name that display text refuses as a label bind nothing (A6).
+    /// The decision binds the key the core reads of the `x5c` resource, its first certificate's,
+    /// the decision's `name` as written (`ClaimText::Text`) and its `facts`. `x509_san_dns` binds
+    /// its DNS name as the host (§5.9.3). A context outside the vocabulary and a name that display
+    /// text refuses as a label bind nothing (A6).
     fn bind(
         &self,
         decided: Decided<'_>,
@@ -89,7 +77,7 @@ impl PrefixClaim for X509Claim<'_> {
     ) -> Result<ClientBinding, Unbound> {
         let vocabulary = Vocabulary::read(decision(&decided)?)?;
         Ok(ClientBinding {
-            key: self.key.clone(),
+            key: decided.derived(0)?,
             name: vocabulary.worded(context)?,
             facts: vocabulary.facts().cloned(),
             host: match &self.rule {
