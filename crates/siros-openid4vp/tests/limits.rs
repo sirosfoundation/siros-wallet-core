@@ -11,7 +11,7 @@ use siros_openid4vp::arrival::Unreadable;
 use siros_openid4vp::cbor::{self, CborError};
 use siros_openid4vp::claims::{Claims, ClaimsError, MAX_OPTIONS};
 use siros_openid4vp::jose::CompactJws;
-use siros_openid4vp::jose::{JsonJws, JwsError, MAX_SIGNATURES};
+use siros_openid4vp::jose::{JsonJws, JwsError, MAX_PART, MAX_SIGNATURES};
 use siros_openid4vp::json::{JsonError, MAX_DEPTH, MAX_TEXT, Node};
 use siros_openid4vp::refusal::{ErrorCode, Refused};
 use siros_openid4vp::request::{
@@ -19,7 +19,7 @@ use siros_openid4vp::request::{
 };
 
 use common::{parameters, request_of, test_queries, unsigned};
-use siros_testkit::fixtures::FixtureError;
+use siros_testkit::fixtures::{FixtureError, signed, signed_data, signed_parameters};
 
 /// The heap a thread asked for since its count began: the bytes of every allocation and
 /// reallocation, the largest one, and how many it asked for.
@@ -190,6 +190,38 @@ fn a_text_past_max_text_is_refused_before_it_is_read() {
         "{heap:?} for {} bytes",
         hostile.len()
     );
+}
+
+/// A signed request whose payload part holds `length` bytes of parameters.
+fn signed_of(length: usize) -> String {
+    let request = |pad: &str| {
+        let parameters = parameters(&test_queries(&["q"]), &format!(r#""x":"{pad}""#));
+        signed_parameters(&parameters).expect("parameters")
+    };
+    let pad = length - request("").len();
+    let parameters = parameters(
+        &test_queries(&["q"]),
+        &format!(r#""x":"{}""#, "a".repeat(pad)),
+    );
+    signed_data(&parameters).expect("signed data")
+}
+
+/// A JWS part of [`MAX_PART`] characters is read. A payload of one byte more encodes to 2 more
+/// characters, and its request is refused before the part is decoded.
+#[test]
+fn a_part_past_max_part_is_refused_before_it_is_decoded() {
+    let at_bound = signed_of(MAX_PART / 4 * 3);
+    signed(&at_bound).expect("a payload part of MAX_PART characters reads");
+    let hostile = signed_of(MAX_PART / 4 * 3 + 1);
+    let (read, heap) = measured(|| signed(&hostile).map(drop));
+    assert!(
+        matches!(
+            read,
+            Err(FixtureError::Unreadable(Unreadable::Jws(JwsError::TooLong)))
+        ),
+        "{read:?}"
+    );
+    assert!(heap.bytes < MAX_PART / 4, "{heap:?}");
 }
 
 /// A compact JWS splits into four slices at most: 8 MiB of dots are refused with 64 bytes of
@@ -377,8 +409,8 @@ fn multisigned(signatures: usize, payload: usize) -> String {
     )
 }
 
-/// Each signature copies the payload into its signing input. 10,000 signatures over 300 KiB ask
-/// for 3 GB; the bound refuses them after one reading of the text.
+/// Each signature copies the payload into its signing input. 10,000 signatures over 192 KiB, a
+/// payload [`MAX_PART`] holds, ask for 2 GB; the bound refuses them after one reading of the text.
 #[test]
 fn signatures_past_max_signatures_are_refused_before_they_are_read() {
     let honest = multisigned(MAX_SIGNATURES, 3);
@@ -388,11 +420,10 @@ fn signatures_past_max_signatures_are_refused_before_they_are_read() {
         JsonJws::parse(multisigned(MAX_SIGNATURES + 1, 3).as_str()).err(),
         Some(JwsError::Signatures)
     );
-    let hostile = multisigned(10_000, 300 << 10);
+    let hostile = multisigned(10_000, 192 << 10);
     let (read, heap) = measured(|| JsonJws::parse(hostile.as_str()).err());
     assert_eq!(read, Some(JwsError::Signatures));
     assert!(heap.bytes <= 64 * hostile.len(), "{heap:?}");
-    eprintln!("EVIDENCE signatures: {heap:?} for {} bytes", hostile.len());
 }
 
 /// `claim_sets` of [`MAX_OPTIONS`] options is read, and one more option is refused with the

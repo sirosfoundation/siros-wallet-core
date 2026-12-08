@@ -559,8 +559,9 @@ pub struct VerificationKey(PublicJwk);
 ```
 
 `CompactJws::parse` splits the text on `.` into exactly three parts, and stops at the fourth
-`.`. It decodes each part with base64's URL-safe alphabet without padding, and parses the header
-with the core's `json` module. It
+`.`. It refuses a part longer than `jose::MAX_PART`, 256 KiB as encoded, before it decodes the
+part (`JwsError::TooLong`). It decodes each part with base64's URL-safe alphabet without padding,
+and parses the header with the core's `json` module. It
 refuses per `JwsError`: an `alg` absent, no string, or `none` (RFC 8725 §3.2); a `crit` that is
 empty, sits outside the protected header, or names a header the wallet does not process (RFC
 7515 §4.1.11). `JsonJws::parse` reads the general and the flattened serialization the same way,
@@ -2432,7 +2433,7 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | U7 | `request_uri` no absolute `https` URI with a host | `invalid_request_uri` | End-User | RFC 9101 §5.2, §7 |
 | U8 | `request_uri_method` neither `get` nor `post` | `invalid_request_uri_method` | End-User | §5.1, §8.5 |
 | U9 | The GET failed | none: terminate | End-User | §5.10.2 |
-| U10 | A JWS `JwsError` refuses for its structure, base64url, JSON, an `alg` absent, no string or `none`, a name in both headers, or more than `jose::MAX_SIGNATURES` signatures (16, the wallet's bound) | `invalid_request_object` | Unverified when the payload decodes, else End-User | RFC 7515 §7, §7.2.1, RFC 8725 §3.2 |
+| U10 | A JWS `JwsError` refuses for its structure, base64url, JSON, an `alg` absent, no string or `none`, a name in both headers, more than `jose::MAX_SIGNATURES` signatures (16, the wallet's bound), or a part longer than `jose::MAX_PART` (256 KiB, the wallet's bound) | `invalid_request_object` | Unverified when the payload decodes, else End-User | RFC 7515 §7, §7.2.1, RFC 8725 §3.2 |
 | U11 | A JWE Request Object after a GET, which posted no key (reading 21); after a POST, a JWE that `JweError` refuses, its `alg` or `enc` included when `RequestDecryption::decrypts` states neither, or that `RequestDecryption::decrypt` cannot decrypt | `invalid_request_object` | End-User | §5.10, RFC 9101 §6.1, RFC 7516 §7.1, RFC 8725 §3.1 |
 | U12 | `typ` absent or other than `oauth-authz-req+jwt`, for each signature | `invalid_request_object` | Unverified | §5 |
 | U13 | A Request Object holding `request` or `request_uri` | `invalid_request_object` | Unverified | RFC 9101 §4 |

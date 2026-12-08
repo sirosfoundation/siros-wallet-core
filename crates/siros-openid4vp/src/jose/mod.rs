@@ -78,6 +78,10 @@ pub enum JwsError {
     #[error("the JWS carries more than {} signatures", MAX_SIGNATURES)]
     #[explain(id = "jws.signatures")]
     Signatures,
+    /// A part is longer than [`MAX_PART`] characters.
+    #[error("a JWS part is longer than {} characters", MAX_PART)]
+    #[explain(id = "jws.too_long")]
+    TooLong,
 }
 
 /// The most signatures a JWS JSON Serialization carries. RFC 7515 §7.2.1 sets no bound; this is
@@ -89,6 +93,19 @@ pub enum JwsError {
 ///
 /// The signing inputs then take 16 times the payload at most.
 pub const MAX_SIGNATURES: usize = 16;
+
+/// The longest base64url part of a JWS the wallet decodes: 256 KiB, as encoded. RFC 7515 sets no
+/// bound; this is the wallet's. A Request Object holds a few kilobytes. The matcher runs in the
+/// platform's process, where an exhausted heap traps, and a trap reads as no matching credential.
+pub const MAX_PART: usize = 256 << 10;
+
+/// A JWS part's octets, refused unread past [`MAX_PART`].
+fn part(encoded: &str) -> Result<Vec<u8>, JwsError> {
+    if encoded.len() > MAX_PART {
+        return Err(JwsError::TooLong);
+    }
+    decode(encoded).map_err(|_| JwsError::Base64)
+}
 
 impl From<JsonError> for JwsError {
     fn from(cause: JsonError) -> Self {
@@ -246,9 +263,9 @@ impl<'t> CompactJws<'t> {
     pub fn parse(text: impl Into<Cow<'t, str>>) -> Result<Self, JwsError> {
         let text = text.into();
         let [header_part, payload_part, signature] = segments(&text).ok_or(JwsError::Structure)?;
-        let header = ProtectedHeader::parse(&decode(header_part).map_err(|_| JwsError::Base64)?)?;
-        let payload = utf8(&decode(payload_part).map_err(|_| JwsError::Base64)?)?.into_owned();
-        let signature = JwsSignature(decode(signature).map_err(|_| JwsError::Base64)?);
+        let header = ProtectedHeader::parse(&part(header_part)?)?;
+        let payload = utf8(&part(payload_part)?)?.into_owned();
+        let signature = JwsSignature(part(signature)?);
         Ok(Self {
             header,
             payload,
@@ -315,7 +332,7 @@ impl JsonSignature {
             .get("protected")
             .and_then(Node::as_str)
             .ok_or(JwsError::Structure)?;
-        let header = ProtectedHeader::parse(&decode(protected).map_err(|_| JwsError::Base64)?)?;
+        let header = ProtectedHeader::parse(&part(protected)?)?;
         let unprotected = match members.get("header") {
             None => None,
             Some(Node::Object(unprotected)) => Some(unprotected.clone().into_owned()),
@@ -345,7 +362,7 @@ impl JsonSignature {
             header,
             unprotected,
             signing_input: format!("{protected}.{payload}"),
-            signature: JwsSignature(decode(signature).map_err(|_| JwsError::Base64)?),
+            signature: JwsSignature(part(signature)?),
         })
     }
 
@@ -375,7 +392,7 @@ impl<'t> JsonJws<'t> {
             .get("payload")
             .and_then(Node::as_str)
             .ok_or(JwsError::Structure)?;
-        let payload = utf8(&decode(payload_part).map_err(|_| JwsError::Base64)?)?.into_owned();
+        let payload = utf8(&part(payload_part)?)?.into_owned();
         let mut signatures = match members.get("signatures") {
             Some(Node::Array(items)) if items.len() > MAX_SIGNATURES => {
                 return Err(JwsError::Signatures);
@@ -577,5 +594,5 @@ impl<'t> CompactJwe<'t> {
 #[must_use]
 pub fn payload_text(text: &str) -> Option<String> {
     let [_, payload, _] = segments(text)?;
-    String::from_utf8(decode(payload).ok()?).ok()
+    String::from_utf8(part(payload).ok()?).ok()
 }
