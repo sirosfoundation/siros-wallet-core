@@ -648,6 +648,20 @@ All notable changes to this workspace. The format follows
   metadata. The strongest algorithm decides alone, so a weaker algorithm's malformed digest
   refuses nothing. `parse` keeps the strongest algorithm's digests that decode as RFC 4648 §4's
   base64 of its length, and refuses the metadata when none does. `matches` compares bytes.
+- `siros-openid4vp`'s `Evaluation` is an enum of the AuthZEN Trust Registry Profile's two
+  requests: `Resolve`, whose `Permit` grants nothing, and `Decide`, an access evaluation (AuthZEN
+  1.0 §6.1). The core refuses a `Deny` on any of a claim's evaluations as A6, and a claim
+  without a `Decide` ends with `PrefixFault::Undecided`. `Unbound::Rule` carries a prefix's own
+  A6 cause (`Unauthenticated::Binding`).
+- `ClientBinding::key` is a `BoundKey`, which only the core makes from a claim's access
+  decisions. `Decided::stated` reads a member of an access decision's context: a resolution's
+  `Permit` grants nothing. `Decided::derived` reads a permitted resource's key by its type: the
+  first certificate of an `x5c` (RFC 7515 §4.1.6), the `jwk` of a `jwk`. `Verifier::key`
+  records its `KeySource`.
+- `Decided::replies::<N>` gives a claim's `N` decisions, and another count ends with
+  `PrefixFault::Miscounted`.
+- `Vocabulary::read` refuses a decision's `name` that breaks the rule of display text
+  (`Unbound::Name`, A6), for every prefix that reads the vocabulary.
 - `siros-wallet-state` refuses a repeated member name in every object it reads, a `presentations` entry included. `CredentialEntry::format` is optional: the empty string reads as unknown. `PresentationRecord::new` takes `PresentationData` and `Audience`.
 - `siros-trust`: `Certificate::p256_key` and `p384_key` return `P256Point` and `P384Point`.
 - `siros-zkp-catalogues` refuses a device key off P-256 for the nym_auth form
