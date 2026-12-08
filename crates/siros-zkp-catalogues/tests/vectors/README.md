@@ -35,7 +35,7 @@ span are gone with those parameters.
 ```
 
 Codes: the `vp_token` reader's (`response_not_object`, `duplicate_member`, `response_too_deep`,
-`query_id_missing`, `presentations_not_array`, `presentations_empty`,
+`response_too_long`, `query_id_missing`, `presentations_not_array`, `presentations_empty`,
 `presentations_multiple_not_allowed`, `presentation_not_string`, `presentation_not_base64url`), the
 CBOR reader's (`cbor_truncated`, `cbor_trailing_bytes`, `cbor_unsupported`, `cbor_invalid_utf8`,
 `cbor_duplicate_key`, `cbor_too_deep`), the presentation's (`presentation_not_map`,

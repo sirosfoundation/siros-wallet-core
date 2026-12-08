@@ -39,11 +39,53 @@ pub enum JsonError {
     #[error("arrays and objects nest deeper than {} levels", MAX_DEPTH)]
     #[explain(id = "json.too_deep")]
     TooDeep,
+    /// The text is longer than [`MAX_TEXT`] bytes.
+    #[error("the text is longer than {} bytes", MAX_TEXT)]
+    #[explain(id = "json.too_long")]
+    TooLong,
 }
 
 /// The deepest nesting of arrays and objects the reader reads. RFC 8259 §9 lets an implementation
 /// limit it; this is the wallet's bound. Each level is one frame of the reader's recursion.
 pub const MAX_DEPTH: usize = 64;
+
+/// The longest JSON text the reader reads: 8 MiB. RFC 8259 §9 lets an implementation limit a
+/// text's size; this is the wallet's bound. A reading of a text this long asks for at most
+/// `MAX_TEXT * HEAP_PER_BYTE` heap bytes, which `isize::MAX` holds on every target.
+pub const MAX_TEXT: usize = 8 << 20;
+
+/// The most heap bytes a reading asks for per byte of text, on an allocator that never frees. A
+/// vector that grows by doubling from four slots has asked for at most four slots per item.
+///
+/// - serde_json's validation keeps a byte per open array or object, and a level takes 2 bytes: 4.
+/// - A string with an escape decodes into serde_json's scratch, then into its own text: 5.
+/// - An array's item takes four slots of its vector, and an item and its separator take 2 bytes.
+/// - An object's member takes four slots of its vector, the reader's or a `RawObject`'s. It takes
+///   one slot of the names sorted to find a repeat. A member and its separator take 5 bytes.
+const HEAP_PER_BYTE: usize = 4 + 5 + larger(ARRAY_PER_BYTE, OBJECT_PER_BYTE);
+
+const ARRAY_PER_BYTE: usize = 2 * size_of::<Node<'static>>();
+
+const OBJECT_PER_BYTE: usize = (4 * larger(
+    size_of::<Member<'static>>(),
+    size_of::<(Cow<'static, str>, &RawValue)>(),
+) + size_of::<&str>())
+.div_ceil(5);
+
+const _: () = assert!(MAX_TEXT <= isize::MAX as usize / HEAP_PER_BYTE);
+
+const fn larger(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
+}
+
+/// The text, when it is [`MAX_TEXT`] bytes long at most.
+const fn bounded(text: &str) -> Result<&str, JsonError> {
+    if text.len() <= MAX_TEXT {
+        Ok(text)
+    } else {
+        Err(JsonError::TooLong)
+    }
+}
 
 impl From<serde_json::Error> for JsonError {
     fn from(error: serde_json::Error) -> Self {
@@ -104,19 +146,19 @@ pub struct Number<'a> {
 impl<'a> Node<'a> {
     /// Parses a JSON text whose objects name each member once.
     pub fn parse(text: &'a str) -> Result<Self, JsonError> {
-        let raw: &'a RawValue = serde_json::from_str(text)?;
+        let raw: &'a RawValue = serde_json::from_str(bounded(text)?)?;
         Self::from_raw(raw)
     }
 
     /// Parses a JSON value already delimited by `serde_json`, read as a text of its own.
     pub fn from_raw(raw: &'a RawValue) -> Result<Self, JsonError> {
-        Reader::new(raw.get()).document(0)
+        Reader::new(bounded(raw.get())?).document(0)
     }
 
     /// Parses a member's value of a text's top-level object: its nesting counts that object's
     /// level.
     pub(crate) fn from_member(raw: &'a RawValue) -> Result<Self, JsonError> {
-        Reader::new(raw.get()).document(1)
+        Reader::new(bounded(raw.get())?).document(1)
     }
 
     /// The object of these members in their order; refused when a name repeats.
@@ -803,7 +845,7 @@ pub struct RawObject<'a>(Vec<(Cow<'a, str>, &'a RawValue)>);
 impl<'a> RawObject<'a> {
     /// Parses an object, refusing a repeated member name at its own level.
     pub fn parse(text: &'a str) -> Result<Self, JsonError> {
-        let Members(members) = serde_json::from_str(text)?;
+        let Members(members) = serde_json::from_str(bounded(text)?)?;
         let mut names: Vec<&str> = members.iter().map(|(name, _)| name.as_ref()).collect();
         names.sort_unstable();
         if let Some([name, _]) = names
@@ -834,7 +876,7 @@ impl<'a> RawObject<'a> {
 
 /// Parses a JSON string value borrowing from its text when it holds no escape.
 pub fn string(raw: &RawValue) -> Result<Cow<'_, str>, JsonError> {
-    serde_json::from_str::<Text<'_>>(raw.get())
+    serde_json::from_str::<Text<'_>>(bounded(raw.get())?)
         .map(|Text(text)| text)
         .map_err(JsonError::from)
 }

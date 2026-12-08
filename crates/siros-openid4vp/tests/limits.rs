@@ -8,10 +8,11 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use siros_openid4vp::arrival::Unreadable;
-use siros_openid4vp::json::{JsonError, MAX_DEPTH};
+use siros_openid4vp::json::{JsonError, MAX_DEPTH, MAX_TEXT, Node};
 use siros_openid4vp::request::MetadataError;
 
 use common::{parameters, request_of, test_queries, unsigned};
+use siros_testkit::fixtures::FixtureError;
 
 /// The heap a thread asked for since its count began: the bytes of every allocation and
 /// reallocation, and the largest one.
@@ -93,9 +94,9 @@ fn nesting_past_max_depth_is_refused_where_it_opens() {
     let past = request(&format!(r#""x":{}"#, nested(MAX_DEPTH)));
     assert!(matches!(
         unsigned(&past),
-        Err(siros_testkit::fixtures::FixtureError::Unreadable(
-            Unreadable::Json(JsonError::TooDeep)
-        ))
+        Err(FixtureError::Unreadable(Unreadable::Json(
+            JsonError::TooDeep
+        )))
     ));
     // client_metadata nests inside the parameters too.
     let metadata =
@@ -117,12 +118,45 @@ fn nesting_past_max_depth_is_refused_where_it_opens() {
     let (read, heap) = measured(|| unsigned(&hostile).map(drop));
     assert!(matches!(
         read,
-        Err(siros_testkit::fixtures::FixtureError::Unreadable(
-            Unreadable::Json(JsonError::TooDeep)
-        ))
+        Err(FixtureError::Unreadable(Unreadable::Json(
+            JsonError::TooDeep
+        )))
     ));
     assert!(
         heap.bytes <= 4 * hostile.len(),
+        "{heap:?} for {} bytes",
+        hostile.len()
+    );
+}
+
+/// A request of `length` bytes: its member `x` a string padded to that length.
+fn padded(length: usize) -> String {
+    let request = |pad: &str| parameters(&test_queries(&["q"]), &format!(r#""x":"{pad}""#));
+    let pad = length.saturating_sub(request("").len());
+    request(&"a".repeat(pad))
+}
+
+/// RFC 8259 §9 lets the wallet bound a text's size. A text one byte past the bound is refused
+/// before a byte of it is read.
+#[test]
+fn a_text_past_max_text_is_refused_before_it_is_read() {
+    let at_bound = padded(MAX_TEXT);
+    assert_eq!(at_bound.len(), MAX_TEXT);
+    let received = unsigned(&at_bound).expect("8 MiB read");
+    request_of(&received).expect("the request reads");
+    let hostile = padded(MAX_TEXT + 1);
+    let (read, heap) = measured(|| Node::parse(&hostile).map(drop));
+    assert_eq!(read, Err(JsonError::TooLong));
+    assert_eq!(heap.bytes, 0);
+    let (read, heap) = measured(|| unsigned(&hostile).map(drop));
+    assert!(matches!(
+        read,
+        Err(FixtureError::Unreadable(Unreadable::Json(
+            JsonError::TooLong
+        )))
+    ));
+    assert!(
+        heap.bytes < hostile.len() / 1024,
         "{heap:?} for {} bytes",
         hostile.len()
     );
