@@ -860,6 +860,17 @@ All notable changes to this workspace. The format follows
 - `docs/wallet-core-architecture.md`: `docs/wallet-core-design.md` is the
   contract of the presentation core.
 
+### Fixed
+
+- `ValkeySessionStore` rotates a resumption token through a compare-and-set script. Of the
+  rotations that present one token at once, exactly one succeeds (core §4.5.2).
+- `ValkeySessionStore::create_if_absent` writes with `SET NX` and refuses a taken identifier as
+  `SessionExists`. `update_if_present` writes with `SET XX`.
+- `ValkeyInvitationStore::put` writes with `SET NX` and refuses a taken nonce (wmp-invitation
+  §2.4). It refuses an invitation without a readable `expires_at` (§2.1).
+- Each Valkey key expires one second after its record's expiry. A session key kept its full
+  lifetime from each write, and every nonce key lived 86400 s.
+
 ## [0.1.2] — 2026-11-06
 
 The first release whose run completed: the 0.1.0 and 0.1.1 tags' runs
