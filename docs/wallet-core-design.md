@@ -891,9 +891,10 @@ pub enum ClaimChannel<'c> { DcApi(&'c Origin<'c>),
 pub trait PrefixClaim {
     fn questions(&self) -> Vec<Evaluation>;
     /// The key and what the framework states, from the decisions at `now` (A6); the Verifier's
-    /// name resolved through the wallet's `context`.
-    fn bind(&self, decided: Decided<'_>, now: Timestamp, skew: Skew, context: &Context)
-        -> Result<ClientBinding, Unbound>;
+    /// name resolved through the wallet's `context`. A JWS the decisions vouch for verifies
+    /// through `verifying`.
+    fn bind(&self, decided: Decided<'_>, now: Timestamp, skew: Skew, context: &Context,
+            verifying: Verifying<'_>) -> Result<ClientBinding, Unbound>;
     /// What vouches for the `response_uri` the request names (A12); asked by URI alone.
     fn endpoint(&self, decided: Decided<'_>, response_uri: &ResponseUri)
         -> Result<EndpointBasis, Unbound>;
@@ -908,7 +909,8 @@ pub enum Unbound { Denied, Rule(Box<dyn Explain>), Endpoint, Name(TextError),
 /// A plug-in that breaks the core's contract with it, which ends the authentication with a
 /// `Fault` (`Unbound::Fault` from `bind`).
 pub enum PrefixFault { Undecided, Unstated, Unasked { evaluation: usize },
-                       Underived { evaluation: usize }, Miscounted { read: usize, asked: usize } }
+                       Underived { evaluation: usize }, Unattested,
+                       Miscounted { read: usize, asked: usize } }
 
 /// A decision's context in the vocabulary every prefix of the workspace reads, and the caller's
 /// trust service writes: `name`, a string the consent shows; `facts`, an object of what the
@@ -933,13 +935,31 @@ pub enum EndpointBasis { Framework, Request }
 pub struct ClientBinding { pub key: BoundKey, pub name: Option<Text>,
                            pub facts: Option<Object<'static>>,
                            pub host: Option<DnsName<'static>> }
-/// The key a signature verifies under (A8) and its `KeySource`; only `Decided::stated` and
-/// `Decided::derived` make one.
+/// The key a signature verifies under (A8) and its `KeySource`; only `Decided::stated`,
+/// `Decided::derived` and `Verified::key` make one.
 pub struct BoundKey { key: VerificationKey, source: KeySource }
 /// `Stated`: a member of the context of the decision on the claim's access evaluation at
 /// `evaluation`. `Resource`: the resource of the access evaluation at `evaluation`, whose
-/// `Permit` asserts that the resource's key belongs to the subject.
-pub enum KeySource { Stated { evaluation: usize }, Resource { evaluation: usize } }
+/// `Permit` asserts that the resource's key belongs to the subject. `Attested`: a member of a
+/// JWS's claims, the JWS verified under the bound key from `issuer`.
+pub enum KeySource { Stated { evaluation: usize }, Resource { evaluation: usize },
+                     Attested { issuer: Box<KeySource> } }
+/// The `Haip` the prefix's registration reached, cut to `verifies` and `verify`. `verify` checks
+/// a JWS under a bound key: an `alg` the module states, the signature, a JSON object as payload.
+pub struct Verifying<'h>(&'h dyn Haip);
+impl Verifying<'_> {
+    pub fn verifies(&self) -> JwsAlgorithms;
+    pub fn verify(&self, key: &BoundKey, jws: &CompactJws<'_>) -> Result<Verified, Unverified>;
+}
+/// The claims of a JWS that verified. `key` binds the public JWK `member`, a node of the claims;
+/// `PrefixFault::Unattested` for a node outside them, A6 (`Unbound::Rule`) for no public JWK.
+pub struct Verified { claims: Object<'static>, issuer: KeySource }
+impl Verified {
+    pub fn claims(&self) -> &Object<'static>;
+    pub fn key(&self, member: &Node<'static>) -> Result<BoundKey, Unbound>;
+}
+pub enum Unverified { Algorithm { alg: String }, Signature(SignatureInvalid), Json(JsonError),
+                      Claims }
 impl<'a> Decided<'a> {
     /// The claim's `N` decisions with their evaluations, in the claim's order;
     /// `PrefixFault::Miscounted` when the claim asked another count.
@@ -1026,7 +1046,10 @@ registered prefix, or `origin` (A1). Any other text before a `:`, and an identif
 a key and a basis for the endpoint. The key is a `BoundKey`, which only the core makes from the
 access evaluations' decisions. It is a member of such a decision's context (`Decided::stated`),
 or the key the core reads of a permitted resource by its type (`Decided::derived`). A
-resolution's context binds nothing. The core records its `KeySource` on the `Verifier`. The core verifies the signature under that key and binds the
+resolution's context binds nothing. A JWS that verifies under such a key, as a Verifier
+Attestation does (§12), states a key in its claims (`Verified::key`).
+The core records its `KeySource` on the `Verifier`. A prefix reaches the `Haip` through
+`Verifying` alone: it verifies, and it signs and encrypts nothing. The core verifies the signature under that key and binds the
 endpoint itself, so a prefix reaches no endpoint and no key the request and the decisions do not
 give. `ClientId::prefixed` (§5.9.1) is the one reading of a prefix: the classification, the
 `ClientClaim`'s original identifier and `WalletMetadata::of` call it. A build without `signed`
@@ -5159,13 +5182,16 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ClientPrefix` | `authenticate` | A prefix plug-in: names its prefix (§5.9.3) | Holds: a trait; `name` returns a checked `PrefixName` |
 | `PrefixClaim` | `authenticate` | A claim's evaluations, then its binding and endpoint from their decisions | Fixed (caller list): `questions` gives `Evaluation`s; `bind` and `endpoint` read `Decided`, the decisions on the claim's own evaluations |
 | `Unbound` | `authenticate` | One variant per rule: A6's `Deny`, A6's name that breaks the rule of display text, A6 with the prefix's rule, A12, and a binding's text the wallet's context does not word | Holds: a refusal enum, one variant per rule |
-| `PrefixFault` | `authenticate` | A plug-in that breaks the core's contract with it: a claim without an access evaluation, a key outside the access decisions, a resource it did not ask about or the core reads no key of, a count of decisions the claim did not ask | Holds: a fault enum, one variant per breach |
+| `PrefixFault` | `authenticate` | A plug-in that breaks the core's contract with it: a claim without an access evaluation, a key outside the access decisions or the verified claims, a resource it did not ask about or the core reads no key of, a count of decisions the claim did not ask | Holds: a fault enum, one variant per breach |
+| `Verifying` | `authenticate` | The `Haip` a prefix's registration reached, cut to `verifies` and `verify` | Holds: a private reference; only the core makes one, for `bind` |
+| `Verified` | `authenticate` | The claims of a JWS that verified under a bound key | Holds: private fields; only `Verifying::verify` makes one |
+| `Unverified` | `authenticate` | Why a JWS does not verify under a bound key | Holds: a refusal enum, one variant per check |
 | `Vocabulary` | `authenticate` | A decision's `name`, `facts` and `endpoints`, which every prefix reads | Holds: private fields, `name` a `DisplayText` label; only `read` makes one, from a decision whose members have their types |
 | `BoundEndpoint` | `authenticate` | The DC API, or the request's `response_uri` with what vouches for it | Holds: an enum; `ResponseUri` holds a parsed `ResponseUri` and an `EndpointBasis` |
 | `EndpointBasis` | `authenticate` | The framework or the request vouches for a `response_uri` (RFC 6749 §4.1.2.1) | Holds: an enum whose every variant is a basis |
 | `ClientBinding` | `authenticate` | The key a prefix binds, the framework's name and facts for the Verifier, and the host the prefix authenticated | Holds: public fields that hold their own rule: a `BoundKey`, a resolved `Text`, an `Object<'static>`, a `DnsName` |
-| `BoundKey` | `authenticate` | The key a signature verifies under, with where it came from | Holds: private fields; only `Decided::stated` and `Decided::derived` make one, from the claim's access decisions |
-| `KeySource` | `authenticate` | Where a bound key came from: an access decision's member, or an access evaluation's resource | Holds: an enum whose every variant names a place in the claim's access decisions |
+| `BoundKey` | `authenticate` | The key a signature verifies under, with where it came from | Holds: private fields; only `Decided::stated`, `Decided::derived` and `Verified::key` make one, from the claim's access decisions |
+| `KeySource` | `authenticate` | Where a bound key came from: an access decision's member, an access evaluation's resource, or a verified JWS's member | Holds: an enum whose every variant names a place in the claim's access decisions, or a JWS verified under such a key |
 | `OriginPolicy` | `authenticate` | Accept the platform's Origin, or evaluate it | Holds: an enum whose every variant is a policy |
 | `TrustConfig` | `authenticate` | The skew and the Origin policy | Holds: public fields of checked types: `Skew` and an enum |
 | `Unauthenticated` | `authenticate` | One variant per A rule, and A6's unsafe name apart, each text led by its rule; A6's name a `TextError`, A9 a `TimeError`, A13 a `NotHttps`, A14 a `Refusal` | Holds: a refusal enum, one variant per rule |

@@ -3,7 +3,7 @@
 
 use siros_i18n::Context;
 use siros_openid4vp::authenticate::{
-    ClientBinding, ClientClaim, EndpointBasis, PrefixClaim, Unbound, Vocabulary,
+    ClientBinding, ClientClaim, EndpointBasis, PrefixClaim, Unbound, Verifying, Vocabulary,
 };
 use siros_openid4vp::effects::{
     Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation,
@@ -74,6 +74,7 @@ impl PrefixClaim for X509Claim<'_> {
         _now: Timestamp,
         _skew: Skew,
         context: &Context,
+        _verifying: Verifying<'_>,
     ) -> Result<ClientBinding, Unbound> {
         let vocabulary = Vocabulary::read(decision(&decided)?)?;
         Ok(ClientBinding {

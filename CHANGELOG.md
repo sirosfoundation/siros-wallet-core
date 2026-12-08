@@ -672,6 +672,9 @@ All notable changes to this workspace. The format follows
   `PrefixFault::Miscounted`.
 - `Vocabulary::read` refuses a decision's `name` that breaks the rule of display text
   (`Unbound::Name`, A6), for every prefix that reads the vocabulary.
+- `PrefixClaim::bind` receives `Verifying`, the `Haip`'s `verifies` and `verify` alone.
+  `Verifying::verify` checks a JWS under a `BoundKey`, and `Verified::key` binds a key its claims
+  state (`KeySource::Attested`).
 - `siros-wallet-state` refuses a repeated member name in every object it reads, a `presentations` entry included. `CredentialEntry::format` is optional: the empty string reads as unknown. `PresentationRecord::new` takes `PresentationData` and `Audience`.
 - `siros-trust`: `Certificate::p256_key` and `p384_key` return `P256Point` and `P384Point`.
 - `siros-zkp-catalogues` refuses a device key off P-256 for the nym_auth form

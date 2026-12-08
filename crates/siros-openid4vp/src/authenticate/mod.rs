@@ -46,7 +46,7 @@ use crate::uri::RequestUri;
 use crate::uri::ResponseUri;
 
 #[cfg(feature = "signed")]
-pub use key::{BoundKey, KeySource};
+pub use key::{BoundKey, KeySource, Unverified, Verified, Verifying};
 pub use pending::{Authenticated, Pending};
 
 /// A Client Identifier Prefix (§5.9.1): the text before the first `:`, one or more characters of
@@ -297,7 +297,8 @@ pub trait PrefixClaim {
     fn questions(&self) -> Vec<Evaluation>;
 
     /// The key and what the framework states, from the decisions at `now` (A6); the
-    /// framework's name for the Verifier as `context` words it.
+    /// framework's name for the Verifier as `context` words it. A JWS the decisions vouch for,
+    /// such as a Verifier Attestation, verifies through `verifying`.
     ///
     /// # Errors
     ///
@@ -309,6 +310,7 @@ pub trait PrefixClaim {
         now: Timestamp,
         skew: Skew,
         context: &Context,
+        verifying: Verifying<'_>,
     ) -> Result<ClientBinding, Unbound>;
 
     /// What vouches for the request's `response_uri` (A12). The core asks it of a URI request
@@ -356,6 +358,10 @@ pub enum PrefixFault {
         /// The evaluation's place in the claim's order.
         evaluation: usize,
     },
+    /// The key the prefix binds lies outside the verified claims ([`Verified::key`]).
+    #[error("the bound key lies outside the verified claims")]
+    #[explain(id = "authenticate.fault.unattested")]
+    Unattested,
     /// The prefix reads another count of decisions than its claim asked evaluations
     /// ([`Decided::replies`]).
     #[error("the prefix reads {read} decisions, and its claim asked {asked} evaluations")]

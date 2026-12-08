@@ -5,7 +5,8 @@
 use siros_explain::Explain;
 use siros_i18n::Context;
 use siros_openid4vp::authenticate::{
-    BoundKey, ClientBinding, ClientClaim, EndpointBasis, PrefixClaim, Unbound, Vocabulary,
+    BoundKey, ClientBinding, ClientClaim, EndpointBasis, PrefixClaim, Unbound, Verifying,
+    Vocabulary,
 };
 use siros_openid4vp::effects::{
     Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation,
@@ -191,6 +192,7 @@ impl PrefixClaim for DidClaim<'_> {
         _now: Timestamp,
         _skew: Skew,
         context: &Context,
+        _verifying: Verifying<'_>,
     ) -> Result<ClientBinding, Unbound> {
         let trust = trust(&decided)?;
         let key = self.key(&decided, trust)?;

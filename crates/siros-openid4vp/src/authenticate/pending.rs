@@ -10,7 +10,7 @@ use super::{BoundEndpoint, OriginPolicy, TrustConfig, Unauthenticated, Verifier,
 #[cfg(feature = "signed")]
 use super::{
     ClaimChannel, ClientBinding, ClientClaim, EndpointBasis, ObjectRule, PrefixClaim, PrefixFault,
-    PrefixName, PrefixRefusal, Unbound,
+    PrefixName, PrefixRefusal, Unbound, Verifying,
 };
 #[cfg(feature = "signed")]
 use crate::arrival::ReceivedForm;
@@ -677,7 +677,13 @@ impl<'e> Check<'_, 'e> {
             ))),
         })?;
         let binding = claim
-            .bind(decided, self.now, self.config.skew, self.context)
+            .bind(
+                decided,
+                self.now,
+                self.config.skew,
+                self.context,
+                Verifying::of(haip),
+            )
             .map_err(|unbound| self.unbound(client_id, prefix, unbound, unverified()))?;
         let endpoint = match self.envelope.channel() {
             Channel::DcApi(_) => BoundEndpoint::DcApi,

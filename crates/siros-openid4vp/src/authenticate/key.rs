@@ -1,17 +1,22 @@
 //! The key a prefix binds. Only the core makes one, from the decisions on the claim's access
-//! evaluations: a member of such a decision's context, or the key the core reads of a permitted
-//! resource. The core records where the key came from, and the authenticated Verifier carries
-//! the record.
+//! evaluations. A key is one of these:
+//! - a member of such a decision's context;
+//! - the key the core reads of a permitted resource;
+//! - a member of a JWS's claims that verified under such a key.
+//!
+//! The core records where the key came from, and the authenticated Verifier carries the record.
 
 use std::ptr;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use siros_explain::Explain;
 
 use super::{PrefixFault, Unbound};
 use crate::effects::{Decided, Entity, Evaluation, Reply};
-use crate::jose::{PublicJwk, VerificationKey};
-use crate::json::{Node, Object};
+use crate::host::{Haip, SignatureInvalid};
+use crate::jose::{CompactJws, JwsAlgorithms, PublicJwk, VerificationKey};
+use crate::json::{JsonError, Node, Object};
 
 /// The key a signature verifies under (A8), with where it came from. Only [`Decided::stated`]
 /// and [`Decided::derived`] make one, so a prefix binds no key that the decisions do not give.
@@ -48,6 +53,117 @@ pub enum KeySource {
         /// The evaluation's place.
         evaluation: usize,
     },
+    /// A member of a JWS's claims, such as a Verifier Attestation's `cnf` (OpenID4VP 1.0 §12).
+    /// The JWS verified under the issuer's bound key ([`Verifying::verify`]).
+    Attested {
+        /// Where the issuer's key came from.
+        issuer: Box<KeySource>,
+    },
+}
+
+/// The verifying part of the `Haip` the prefix's registration reached: the algorithms it states
+/// and its signature check. A binding verifies through it under a bound key alone.
+#[derive(Clone, Copy)]
+pub struct Verifying<'h>(&'h dyn Haip);
+
+impl<'h> Verifying<'h> {
+    pub(crate) const fn of(haip: &'h dyn Haip) -> Self {
+        Self(haip)
+    }
+
+    /// The algorithms the module verifies (`Haip::verifies`).
+    #[must_use]
+    pub fn verifies(&self) -> JwsAlgorithms {
+        self.0.verifies()
+    }
+
+    /// The claims of `jws`, verified under `key`: an `alg` the module states, the signature, and
+    /// a payload that is a JSON object.
+    ///
+    /// # Errors
+    ///
+    /// The module states no `alg` of the JWS, the signature does not verify under the key, or the
+    /// payload is no JSON object ([`Unverified`]).
+    pub fn verify(&self, key: &BoundKey, jws: &CompactJws<'_>) -> Result<Verified, Unverified> {
+        let alg = jws.header().alg();
+        if !self.0.verifies().accepts(alg) {
+            return Err(Unverified::Algorithm {
+                alg: alg.as_str().to_owned(),
+            });
+        }
+        self.0
+            .verify(&key.key, &jws.signed())
+            .map_err(Unverified::Signature)?;
+        let claims = match Node::parse(jws.payload()).map_err(Unverified::Json)? {
+            Node::Object(claims) => claims.into_owned(),
+            Node::Null | Node::Bool(_) | Node::Number(_) | Node::String(_) | Node::Array(_) => {
+                return Err(Unverified::Claims);
+            }
+        };
+        Ok(Verified {
+            claims,
+            issuer: key.source.clone(),
+        })
+    }
+}
+
+/// Why a JWS does not verify under a bound key.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+pub enum Unverified {
+    /// The module states no `alg` of the JWS (`Haip::verifies`; RFC 8725 §3.1).
+    #[error("the JWS's alg {alg} is none the module verifies")]
+    #[explain(id = "authenticate.unverified.algorithm")]
+    Algorithm {
+        /// The JWS's `alg`.
+        alg: String,
+    },
+    /// The signature does not verify under the key.
+    #[error("{0}")]
+    #[explain(id = "authenticate.unverified.signature")]
+    Signature(#[source] SignatureInvalid),
+    /// The payload is no JSON with unique member names.
+    #[error("the JWS's payload is no JSON: {0}")]
+    #[explain(id = "authenticate.unverified.json")]
+    Json(#[source] JsonError),
+    /// The payload is no JSON object.
+    #[error("the JWS's payload is no JSON object")]
+    #[explain(id = "authenticate.unverified.claims")]
+    Claims,
+}
+
+/// The claims of a JWS that verified under a bound key. Only [`Verifying::verify`] makes one.
+#[derive(Debug, Clone)]
+pub struct Verified {
+    claims: Object<'static>,
+    issuer: KeySource,
+}
+
+impl Verified {
+    /// The claims, as the verified payload writes them.
+    #[must_use]
+    pub const fn claims(&self) -> &Object<'static> {
+        &self.claims
+    }
+
+    /// The key the claims state: the public JWK `member` (RFC 7517), a node of the claims.
+    ///
+    /// # Errors
+    ///
+    /// `member` lies outside the claims, which ends the authentication with the wallet's fault
+    /// ([`PrefixFault::Unattested`]); the member is no public JWK, which breaks the prefix's rule
+    /// (A6, [`Unbound::Rule`]).
+    pub fn key(&self, member: &Node<'static>) -> Result<BoundKey, Unbound> {
+        if !holds(&self.claims, member) {
+            return Err(Unbound::Fault(PrefixFault::Unattested));
+        }
+        let jwk = PublicJwk::parse(member.clone()).map_err(|e| Unbound::Rule(Box::new(e)))?;
+        Ok(BoundKey {
+            key: VerificationKey::of(jwk),
+            source: KeySource::Attested {
+                issuer: Box::new(self.issuer.clone()),
+            },
+        })
+    }
 }
 
 impl<'a> Decided<'a> {

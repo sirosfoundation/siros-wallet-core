@@ -13,7 +13,7 @@ use siros_explain::Explain;
 use siros_i18n::Context;
 use siros_openid4vp::authenticate::{
     ClientBinding, ClientClaim, ClientPrefix, EndpointBasis, PrefixClaim, PrefixHost, PrefixName,
-    Unbound, Vocabulary,
+    Unbound, Verifying, Vocabulary,
 };
 use siros_openid4vp::effects::{
     Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation, Reply, Verdict,
@@ -192,6 +192,7 @@ impl PrefixClaim for FaultyClaim<'_> {
         _now: Timestamp,
         _skew: Skew,
         _context: &Context,
+        _verifying: Verifying<'_>,
     ) -> Result<ClientBinding, Unbound> {
         let key = match self.prefix {
             FaultyPrefix::ResolutionAlone => {
@@ -292,6 +293,7 @@ impl PrefixClaim for TestClaim<'_> {
         _now: Timestamp,
         _skew: Skew,
         context: &Context,
+        _verifying: Verifying<'_>,
     ) -> Result<ClientBinding, Unbound> {
         let vocabulary = Vocabulary::read(decision(&decided)?)?;
         Ok(ClientBinding {
