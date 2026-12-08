@@ -86,8 +86,8 @@ presentation flows, and keeps it pure and offline.
   registry), scope queries (§5.5), and the host's modules. Its inputs are core-made types, the core checks what it
   returns, its host bounds are the modules it calls, and the registry takes it and refuses a
   conflict. The core's own cases implement the same traits as peers: OpenID4VP's modes, the SHA-2
-  algorithms. siros-x509 implements `x509_hash` and `x509_san_dns`, and siros-did
-  `decentralized_identifier`; the core names no prefix,
+  algorithms. siros-x509 implements `x509_hash` and `x509_san_dns`, siros-did
+  `decentralized_identifier`, and siros-attestation `verifier_attestation`; the core names no prefix,
   format, profile or platform.
 - **Effects in the AuthZEN shape.** A trust question is an AuthZEN Authorization API 1.0
   evaluation (subject, action, resource, context → decision); phase 2's resources are fetches.
@@ -291,6 +291,7 @@ plays `FromRef`.
 | siros-openid4vp (core) | What OpenID4VP fixes, and the invariants no extension can break: every answer reaches the authenticated endpoint; a signature verifies under the key the prefix bound; phase 2 answers only records phase 1 derived; a record commits to the request as received. The host's access traits (`Has`, `MayHave`), the module it calls with no extension registered (`Platform`), and the modules its registrations bound (`Haip`, `RequestDecryption`). Arrival: DC API `data`, the Authorization Request URI, the Request Object's fetch step; `Received` and its digest; JOSE structure (compact and JSON JWS, JWT times, the JWE Request Object); the `Envelope`; routing over the registered response types and modes; request content (DCQL, `nonce`, `scope` through the registered scope queries); the Client Identifier's classification and dispatch to the registered prefix; the signature check under the bound key, by the module's stated algorithms; the effect types; the route, which binds the endpoint and the mode's encryption, the sealing of every encrypted answer, A.4's DC API error, and the session's binding facts; error responses, their `Route` and `ErrorRoute`; `Delivery`; the Response URI's `redirect_uri`; `wallet_metadata`'s and the POST's composition; phase 2 over an authenticated request. Every extension point's trait, its registration and the conflicts it refuses (section 4.12). As peers behind features: `vp_token`, OpenID4VP's modes, the SHA-2 hash algorithms, the POST of `wallet_metadata` (`RequestPost`), encrypted Request Objects (`EncryptedRequests`) with `RequestDecryption`, the `cbor` module, W3C SRI and the claims kit. |
 | siros-x509 (new) | `x509_hash` and `x509_san_dns`: the `x5c` chain, the leaf's hash, dNSName entries and key as a public JWK, the trust question with `verifier_info` and the DCQL query in its context, the endpoints the decision lists, the facts it states, `x509_san_dns`'s host rule. |
 | siros-did (new) | `decentralized_identifier`: the DID and the `kid` as a DID URL of it, the DID's resolution and the trust question as effects, the `kid`'s verification method in the resolved document, the endpoints the decision lists, the facts it states. Under `mls`: `did:mls` under its `x5c` leaf, and the drafts' `did` prefix. |
+| siros-attestation (new) | `verifier_attestation`: the Verifier Attestation JWT and its claims, the issuer's trust question, the attestation's signature under the issuer's `x5c` leaf or resolved key, its validity, the `cnf` key, the `redirect_uris` endpoint rule. |
 | siros-mdoc, siros-sdjwt | Read the session's binding facts; their `vp_formats_supported` members and their placement of a profile's members (`Format::placement`). siros-mdoc owns B.2.6's handover, the RFC 7638 thumbprint, ISO/IEC 18013-5's `SessionTranscript` and the `DeviceMac` module, with the core's `cbor`. siros-sdjwt matches `vct_values` against the credential type's `extends` chain. |
 | siros-paso, siros-qes | Revalidate from resources the caller fetched; place their response members by the format's placement. siros-paso defines the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` modules, verifies an ad-hoc metadata JWT (Proof Metadata §5.3) with siros-x509's `x5c` chain behind its `resolve` feature, classifies an inherence factor as `bio_strong` or `bio_weak` (Risk Signal Registry §2.8), seals signals with `CoseEncrypt` and the core's `cbor` behind its `sealed-signals` feature, and renders another scheme's entries under that scheme's settings (`scheme`, section 4.10.3). |
 | siros-ts12 (new) | TS12's `payment` and `login_risk_transaction` under `urn:eudi:sca:`, the wallet's part: the registration document with each type's display definitions as PaSO metadata, TS12's settings of siros-paso's `scheme`, TS12's Key Binding JWT claims (section 4.10.2). |
@@ -2583,6 +2584,69 @@ The build registers `DidMls` beside `DecentralizedIdentifierMls`.
   presentation's audience (wmp-mls §9.2: "`aud = did:mls:<group_id>`"). Over the DC API the
   audience stays `origin:<Origin>` (A.4, B.3.6).
 
+#### siros-attestation
+
+`VerifierAttestation` implements `ClientPrefix` and `PrefixHost<H>` for every host, for
+`verifier_attestation` (§5.9.3, §12). The protected header's `jwt` holds a Verifier Attestation
+JWT. Its issuer binds the original identifier to the `cnf` key, and the request verifies under
+that key. The metadata is the request's `client_metadata` (§5.9.3). The caller's trust service
+decides whether it trusts the issuer for Verifier Attestations.
+
+- **Claim** (A5; each refusal an `AttestationRefusal`).
+  - `jwt` is a string (`Jwt`) and a compact JWS (`Jws`), whose `typ` is
+    `verifier-attestation+jwt` (`Typ`; §12).
+  - Its payload is a JSON object (`Json`, `Claims`) with a string `iss` (`Iss`) and a string
+    `sub` (`Sub`).
+  - `sub` is the original identifier (`Subject`; §5.9.3: "MUST equal the sub claim value").
+  - `exp` is present (`Exp`), and `exp` and `nbf` are NumericDates (`Validity`; RFC 7519 §4.1.4,
+    §4.1.5).
+  - `cnf.jwk` is present (`Cnf`) and a public JWK (`CnfKey`; RFC 7800 §3.2).
+  - `redirect_uris`, when present, is an array of strings (`RedirectUris`).
+  - The attestation's `x5c`, when present, is a chain whose leaf names a key (`Chain`;
+    siros-x509's `X5c::of`).
+  - Without `x5c`, a `kid`, when present, is non-empty (`Kid`; RFC 7515 §4.1.4).
+- **Questions.** The issuer's access evaluation: `Evaluation::Decide { subject: { type:
+  "attestation_issuer", id: <iss> }, action: { name: "verifier-attestation" }, resource: <the
+  issuer's key>, context: <the claim's context, with attestation_jwt and attestation_subject> }`.
+  A `Permit` asserts that the resource's key belongs to the issuer. The context's members follow
+  origin/main's engine.
+  - With the attestation's `x5c`, the issuer's access evaluation comes first, its resource the
+    chain.
+  - Without it, the issuer's resolution comes first: `Evaluation::Resolve { subject: <the
+    issuer>, context: { kid: <the attestation's kid> } }`, without context when the attestation
+    names no `kid`. The issuer's access evaluation follows. Its resource is `{ type: "kid", id:
+    <the kid> }`, else `{ type: "jwks", id: <iss> }`, the issuer's JWK Set. §12 leaves the key's
+    retrieval out of scope.
+  - The Verifier's access evaluation comes last: `Evaluation::Decide { subject: { type:
+    "client_id", id: <the full Client Identifier> }, action: { name: "credential-verifier" },
+    resource: { type: "jwk", id: <the full Client Identifier>, properties: { jwk: <cnf.jwk> } },
+    context: <the issuer's context> }`. It is origin/main's verifier question
+    (`engine-core/src/oid4vp/trust.rs:245`, `:436-438`). Its decision names the Verifier. Two
+    Verifiers that one issuer attests thus get each its own `name` and `facts`.
+- **Binding.** The core refuses a `Deny` on any question (A6). The issuer's key is the leaf of
+  the chain the trust service permits (`Decided::derived`, the core's `x5c` reader), else the
+  `jwk` the issuer's access decision states (`Decided::stated`). A resolution's `Permit` grants
+  nothing, so the binding reads none of its context. The attestation verifies under that key
+  through `Verifying::verify`, then at the request's time within the skew. Each breach below is
+  A6 with its `AttestationRefusal` (`Unbound::Rule`):
+  - the attestation has an `x5c`, and the issuer's decision states a `jwk` too
+    (`IssuerKeyTwice`);
+  - the issuer's decision states no `jwk` (`IssuerKeyAbsent`). The core refuses a `jwk` that is
+    no public JWK with its `NotPublicJwk`;
+  - `Haip::verifies` does not state the attestation's `alg` (`Algorithm`; RFC 8725 §3.1);
+  - the attestation does not verify (`Signature`; §5.9.3: "The Wallet MUST validate the
+    signature on the Verifier attestation JWT");
+  - `exp` has passed or `nbf` is ahead (`Validity`; §12: "The Wallet MUST reject any Verifier
+    Attestation JWT with an expiration time that has passed").
+
+  The verified claims' `cnf.jwk` is the bound key (`Verified::key`; `KeySource::Attested`), and
+  the core verifies the request under it (A8). The Verifier's decision is read as the core's
+  `Vocabulary` for `name` and `facts`.
+- **Endpoint.** `redirect_uris`, when present, list the `response_uri` exactly, else A12 (§5.9.3:
+  "the Wallet MUST ensure the redirect_uri request parameter value exactly matches one of the
+  redirect_uris claim entries"). The Verifier's decision's `endpoints`, when present, list it
+  too. A list vouches (`Framework`); without one the request vouches (`Request`).
+
 ### 4.5 Rules
 
 Each rule has one owner and one code. A routed rule answers with an error response on the
@@ -2625,7 +2689,7 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | A1 | The `origin` prefix | `invalid_request` | Unverified | §5.9.3 |
 | A2 | A prefix the build does not register, or none | `invalid_request` | Unverified | §5.9.2, §8.5 |
 | A3 | A signed DC API request without `client_id` | `invalid_request` | DC API alone | A.2 |
-| A5 | A registered prefix's rule on the claim: siros-x509's `x509_hash` and `x509_san_dns` rules; siros-did's DID and `kid` rules (section 8.2 lists each) | `invalid_request` | Unverified | §5.9.3, RFC 7515 §4.1.6, RFC 5280 §4.2.1.6, §7.2, DID Core §3.1, §3.2 |
+| A5 | A registered prefix's rule on the claim: siros-x509's `x509_hash` and `x509_san_dns` rules; siros-did's DID and `kid` rules; siros-attestation's attestation rules (section 8.2 lists each) | `invalid_request` | Unverified | §5.9.3, §12, RFC 7515 §4.1.6, RFC 5280 §4.2.1.6, §7.2, DID Core §3.1, §3.2, RFC 7800 §3.2 |
 | A7 | A signature whose `alg` the `Haip` the prefix's registration reached does not state (`Haip::verifies`), refused before the caller is asked | `invalid_request_object` | Unverified | RFC 8725 §3.1 |
 | A6 | A `Deny` on any of the claim's evaluations, a decision that binds nothing, or a decision's name that breaks the rule of display text; with the prefix's rule when the decisions break it (`Unauthenticated::Binding`) | `invalid_request` | Unverified | §5.9.3, §15.8.2, AuthZEN 1.0 §5.5 |
 | A8 | The signature does not verify under the bound key, or the key does not fit its `alg` (`Haip::verify`) | `invalid_request_object` | Listed under a `Framework` binding, else Unverified | RFC 9101 §6.2 |
@@ -3795,6 +3859,7 @@ primitives crates, so each mechanism is a feature of the core.
 siros-openid4vp     the core: a request in, a response built               match | resolve | register | dc-api | uri | signed | request-decryption | cbor | transaction-data | sha3 | blake2 | k12 | sri | claims
 ├── siros-x509      x509_hash, x509_san_dns                                 signed
 ├── siros-did       decentralized_identifier; mls: did:mls                  signed; mls: siros-x509
+├── siros-attestation verifier_attestation                                  signed; siros-x509
 ├── siros-mdoc      mso_mdoc; B.2.6's handover; module DeviceMac            claims; resolve: cbor; register: register
 ├── siros-sdjwt     dc+sd-jwt                                               claims; register: register
 ├── siros-paso      PaSO's transaction data; modules Paso, RandomIds, CoseEncrypt   transaction-data, sri; sealed-signals: cbor; scheme; default styled
@@ -3818,6 +3883,7 @@ siros-matcher       siros-dc-matcher: the core and the plug-ins without resolve,
 | siros-openid4vp | siros-explain; siros-syntax; siros-i18n without default features, with `derive` | the error contract (section 4.13); `checked!`, `Keyed`, `AllOf`, and the `Value` a `ClaimText` holds; its statements, the `Context` its extension points receive and the `Text` its outputs hold (section 4.14) |
 | siros-x509 | the core; siros-explain; siros-syntax; siros-i18n | the traits it implements; its errors' contract and `checked!`; the `Context` its prefix claim resolves the Verifier's name through (`ClaimText::Text`) |
 | siros-did | the core; siros-explain; siros-syntax; siros-i18n; siros-x509 under `mls` | as siros-x509; under `mls`, a `did:mls` request's `x5c` chain and its leaf's key |
+| siros-attestation | the core; siros-explain; siros-syntax; siros-i18n; siros-x509 | as siros-x509; the attestation's `x5c` chain and its leaf's key |
 | siros-qes | the core; siros-explain; siros-syntax; siros-i18n with `derive` | the traits it implements; its errors' contract, `checked!` and `AllOf`; its statements `QesTitle` and `QesText` |
 | siros-webuild | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract and `checked!` |
 | siros-zkp-req | the core; siros-mdoc | the DCQL reader, `json`, `cbor` and the identifiers it reads a query with; it implements no plug-in trait (Appendix A); siros-mdoc's `DocType` for `meta.doctype_value` |
@@ -3854,7 +3920,7 @@ siros-zkp-catalogues `cbor`, `dc-api` and `uri` (its policy names `DcApiJwt` and
 | `resolve` | phase 2: `Route`, `AnswerRoute`, `Unroutable`, `Delivery`, the sealing of encrypted answers and `RouteBreach`, A.4's errors, `Rejected::reply`, `DcApiErrors`, `Reply`, the session's binding facts, `Prepared`, `ResponseParametersHost` and `ParameterBreach`, the authentication step and its Origin evaluation, the host access traits, `CoreHost`, `Build`'s case of a host holding a `Platform` with `FormatHost`, `ProfileHost`, `ModeHost`, `Haip` with `VerificationKey` and `PublicJwk`, `MetadataMember` | | the plug-ins' `resolve` |
 | `dc-api` | `Received::dc_api`; the modes `dc_api` and `dc_api.jwt` | | the app's DC API build, the matcher |
 | `uri` | URI arrival's parsers and steps: `AuthorizationUri::parse`, `RequestUri::parse`, `RedirectTarget::parse`, `Fetch`, `NoFetch`, `FormBody::of`; `RequestPost`, `WalletMetadata`, `RequestUriPost`, `PostContribution`, `EphemeralKey`, `KeyHandle`; `ResponseUriAnswer`, `AnswerReader`; `ScopeQuery` and `RegistryBuilder::scope`; the modes `direct_post.jwt` and `direct_post` | serde_urlencoded, form_urlencoded, fluent-uri `net` | the app's URI build, siros-webuild; implies `signed` and `resolve` |
-| `signed` | `ClientPrefix`, `PrefixHost`, `HostedPrefix`, `client_prefix`, the signature step of authentication (A7, A8), `ObjectRule` (A14), `Decided::of`, `Object::distinct`, `recourse::listed`; a build without it refuses a signed request with A2 (A1 for `origin`), as a build that registers no prefix does | | siros-x509, siros-did, siros-webuild; `uri` |
+| `signed` | `ClientPrefix`, `PrefixHost`, `HostedPrefix`, `client_prefix`, the signature step of authentication (A7, A8), `ObjectRule` (A14), `Decided::of`, `Object::distinct`, `recourse::listed`; a build without it refuses a signed request with A2 (A1 for `origin`), as a build that registers no prefix does | | siros-x509, siros-did, siros-attestation, siros-webuild; `uri` |
 | `request-decryption` | `EncryptedRequests`, `RequestDecryption`, `CompactJwe` | | the WE BUILD build; implies `uri` |
 | `cbor` | the `cbor` module and its COSE reading | ciborium, ciborium-io, ciborium-ll, half, coset | siros-mdoc's `resolve`; siros-paso's `sealed-signals` |
 | `transaction-data` | B.3.3.1: `txhash`, `HashAlgorithm` with its digest, `Hashes`, `Sha2` | | siros-paso, siros-ts12 |
@@ -4070,7 +4136,7 @@ implement the same trait.
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
 | `Format`, `FormatHost` | a credential format | `Query`, `QueryContext`, `AnsweredContext`, `Credential`, `Usable`, `Session` | refusals as `AllOf<Refusal>`, `displayable`'s refusal as `ExcludedBy::Display`, a `Presentation` of §8.1's two forms, `wallet_formats` a JSON object, `placement` read once at build | a format id twice | `FormatHost<H>`'s, taken through `HostedFormat<H: Build>` | `match`, `resolve` | siros-mdoc, siros-sdjwt | siros-testkit `TestFormat` |
 | `Profile`, `ProfileHost` | a transaction data type | `Binding` with its `additions`, `Answered`, `FetchedRecord`, `Authentication`; `reserves` the `Credential` with its `ViewAdditions` | members within `members(placement)`, refusals with their codes, `reserves`' answer or its `Fault` | a type prefix twice, a member twice, a member the format's placement does not hold (`MemberPlacement`) | `ProfileHost<H>`'s, taken through `HostedProfile<H: Build>` | `match`, `resolve` | siros-paso, siros-ts12, siros-qes | `TestProfile` |
-| `ClientPrefix`, `PrefixHost` | a Client Identifier Prefix | `ClientClaim`, `Decided` | the `alg` against `Haip::verifies` before any question (A7), the signature under the bound key (A8), the endpoint the core binds | a prefix name twice; `origin` | `PrefixHost<H>`'s; its registration `client_prefix` `Has<dyn Haip>` | `signed` | siros-x509, siros-did | `TestPrefix` |
+| `ClientPrefix`, `PrefixHost` | a Client Identifier Prefix | `ClientClaim`, `Decided` | the `alg` against `Haip::verifies` before any question (A7), the signature under the bound key (A8), the endpoint the core binds | a prefix name twice; `origin` | `PrefixHost<H>`'s; its registration `client_prefix` `Has<dyn Haip>` | `signed` | siros-x509, siros-did, siros-attestation | `TestPrefix` |
 | `ObjectRule` | a rule on a Request Object's claims | the payload's claims, after A10 | its refusal under its own code (A14) | | none | `signed` | siros-webuild's `Cs02Claims` | `TestObjectRule` |
 | `ResponseType` | a response type (RFC 6749 §8.4) | none | P1 against the registered names | a name twice | none | `match` | the core's `vp_token` | `TestResponseType` |
 | `ResponseParameters`, `ResponseParametersHost` | Authorization Response parameters (§8.1) | the response type's name, `Session` | members of the names the registry kept for the part (`ParameterBreach::Undeclared`), each once (`ParameterBreach::Twice`) | a name twice; `CORE_RESPONSE`: `vp_token`, `state`, `error`, `error_description`, `error_uri` | `ResponseParametersHost<H>`'s, taken through `HostedResponseParameters<H: Build>` | `match`, `resolve` | a profile's or a deployment's (`iss`, `id_token`) | `TestResponseParameters` |
@@ -5835,6 +5901,8 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `Did` | `did` | A DID (DID Core §3.1) | Holds: private fields; `Did::parse` alone makes one |
 | `DidUrl` | `did` | A DID URL naming a fragment of its DID's document (DID Core §3.2) | Holds: private fields; `DidUrl::of` alone makes one, from its DID |
 | `DidRefusal` | `lib` | Why a claim or its decisions break `decentralized_identifier`'s rule (A5, A6) | Holds: an enum with an `Explain` id per variant |
+| `VerifierAttestation` | `lib` | siros-attestation's `verifier_attestation`, for every host | Holds: a unit struct |
+| `AttestationRefusal` | `lib` | Why a claim or its decision break `verifier_attestation`'s rule (A5, A6) | Holds: an enum with an `Explain` id per variant |
 | `PasoProfile` | `lib` | siros-paso without `sealed-signals`, bound to `Platform`, `Haip`, `Paso`, `RandomIds`, `IssuerTrust` and `MayHave<dyn CoseEncrypt>` | Holds: a unit struct |
 | `PasoSealedSignals` | `lib` | siros-paso with `sealed-signals`: `PasoProfile`'s bounds, and the sealing with `CoseEncrypt` when held | Holds: a unit struct; a second type, since one crate holds both builds |
 | `Ts12` | `lib` | siros-ts12, bound to `Platform` and `RandomIds` | Holds: a unit struct |
@@ -6286,6 +6354,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | A5, siros-x509 | `x509_hash`: the identifier no base64url of 32 octets; the leaf's hash unequal. `x509_san_dns`: the identifier no DNS name in preferred name syntax; no dNSName of the leaf naming it; without `endpoints`, a `response_uri` on another host (A12). Both: `x5c` absent; `x5c` empty; an item no base64; an item no DER certificate; an item with one trailing byte (x509-cert's entry point); the leaf's key no uncompressed P-256 point | 11 |
 | A5, A6, siros-did | A5: the identifier no DID (a method name with a capital, an empty method-specific id); no `kid`; a `kid` of another DID, the DID itself, an empty fragment, a relative `kid`. A6: no document; a document of another `id`; `verificationMethod` no array, a method without `id`; no method named; two methods named; a relationship no array; the method referenced by neither relationship, named only by an embedded method; no `publicKeyJwk`; a private member; a `Deny` on the trust question after the resolution's `Permit` | 19 |
 | siros-did with `mls` | `x5c` absent (A5); a Request Object under another key (A8) | 2 |
+| A5, A6, siros-attestation | A5: no `jwt`; no JWS; another `typ`; no JSON; no object; no `iss`; no `sub`; another `sub`; no `exp`; `exp` no number; no `cnf.jwk`; a private `cnf.jwk`; `redirect_uris` no array; an empty `x5c`; an empty `kid`. A6: expired; not yet valid; `x5c` and a `jwk`; no `jwk` on the issuer's decision; a private issuer key; an `alg` the module does not state; an attacker's attestation of its own `cnf`, chained and resolved; a `Deny` on the access evaluations after a resolution's `Permit` | 24 |
 | Routed | P1 (absent, a type no registered type names); C5 (absent, no registered mode on the channel, `direct_post`); P5; P6; P7; N1; S3; S4; C7 (no key the rule accepts, no `enc` it accepts) | 13 |
 | Entry points | fluent-uri's parse (U3: an invalid percent-encoding); serde_urlencoded's read through `QueryRead` (U4: an unknown name twice); `ClientId::parse` (U3: `%FF` in `client_id`); base64 (U10: a part no base64url); the `json` module under JOSE: a header member twice (U10), a payload member twice (U3), a JWS JSON member twice (U10), a signature object's member twice (U10), an unprotected header's member twice (U10); RFC 7515 §7.2.1 (U10: one name in both headers) | 10 |
 | Response URI answer | no JSON object; a member twice; a relative `redirect_uri`; a registered reader's refusal (`AnswerError::Reader`: siros-webuild's `Cs02ErrorAnswer` over an `error` outside RFC 6749 Appendix A.7) | 4 |
@@ -6299,7 +6368,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
 | Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `Sign1Fault::Label` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
-| **Total** | | **192** |
+| **Total** | | **216** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing
@@ -6771,6 +6840,7 @@ lines all read 0.
 siros-openid4vp       the core: a request in, a response built
 ├── siros-x509        x509_hash, x509_san_dns
 ├── siros-did         decentralized_identifier; did:mls
+├── siros-attestation verifier_attestation
 ├── siros-mdoc        mso_mdoc; B.2.6's handover; module DeviceMac; the stored mdoc's reading and registration
 ├── siros-sdjwt       dc+sd-jwt; the issued SD-JWT's reading, registration and selection
 ├── siros-paso        PaSO's transaction data; modules Paso, RandomIds, CoseEncrypt; scheme
@@ -6802,6 +6872,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | siros-openid4vp | wallet-rs | `match`, `resolve`, `dc-api`, `uri`, `signed`, `request-decryption`, `cbor`, `transaction-data`, `sha3`, `blake2`, `k12`, `sri`, `claims` | siros-explain; siros-syntax; siros-i18n without default features, with `derive` |
 | siros-x509 | wallet-rs | none | the core (`signed`); siros-explain; siros-syntax; siros-i18n |
 | siros-did | new (section 4.4), origin/main's `intake::signature` DID arm and engine `did:mls` | `mls` | the core (`signed`); siros-explain; siros-syntax; siros-i18n; `mls`: siros-x509 |
+| siros-attestation | new (section 4.4), origin/main's `intake::attestation` | none | the core (`signed`); siros-explain; siros-syntax; siros-i18n; siros-x509 |
 | siros-mdoc | wallet-rs | `resolve`, `test-util` | the core (`claims`; `resolve`: `cbor`); siros-explain; siros-syntax |
 | siros-sdjwt | wallet-rs | `resolve` | the core (`claims`); siros-explain; siros-syntax |
 | siros-paso | wallet-rs | `resolve`, `sealed-signals`, `scheme`, `test-util` | the core (`transaction-data`, `sri`; `sealed-signals`: `cbor`); siros-explain; siros-syntax; siros-i18n with `derive`; `resolve`: siros-x509 |
@@ -6830,7 +6901,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | siros-zkp-req | `vp-token` | siros-openid4vp (`resolve`, `cbor`), siros-mdoc (no feature) |
 | siros-zkp-catalogues | `credential`, `request`, `test-fixtures` | siros-openid4vp (`resolve`, `cbor`, `dc-api`, `uri`), siros-zkp-req, siros-mdoc, siros-trust |
 | wmp-core, engine-ports | their own | none |
-| engine-core | its own | engine-ports, wmp-core; from milestone 9, siros-openid4vp and the plug-ins its builds register: siros-x509, siros-did, siros-sdjwt, siros-mdoc |
+| engine-core | its own | engine-ports, wmp-core; from milestone 9, siros-openid4vp and the plug-ins its builds register: siros-x509, siros-did, siros-attestation, siros-sdjwt, siros-mdoc |
 | engine-adapter-sdk, engine-adapter-server, engine-adapter-wasm, engine-conformance | their own | the engine crates |
 | `proving/`: siros-zkp-backend-longfellow, siros-zkp-backend-vega, siros-zkp-req-wasm, e2e | their own | siros-openid4vp, siros-zkp-req, siros-zkp-catalogues, siros-trust |
 
@@ -7004,7 +7075,8 @@ read it. Another CBOR tag's content shows as RFC 8949 §6.1 converts it.
 | `intake::redirect`: parameters by value, `request` by value, `request_uri` | `Fetch::of` for `request_uri`. The core refuses parameters and `request` by value (HAIP §5.1; U18, U19). |
 | `intake::reference`: `RequestUri`, `RequestUriMethod`, `WalletParameters`, `WalletMetadata`, `RequestObjectText` with its 256 KiB | `uri::Fetch`, `RequestPost` and `WalletMetadata` (§5.10). The size bound is the HTTP adapter's (Appendix B). |
 | `intake::signature` (§5.9.3) | `Pending::authenticate` (A7, A8) over the registered prefixes; its DID arm is siros-did. |
-| `intake::attestation` (`verifier_attestation`), `values::AttestationIssuer`, `values::TrustChain` (`openid_federation`) | Refused (A2, HAIP's width). A deployment registers a further prefix as a `ClientPrefix`. |
+| `intake::attestation` (`verifier_attestation`), `values::AttestationIssuer` | siros-attestation. |
+| `values::TrustChain` (`openid_federation`) | Refused (A2, HAIP's width). A deployment registers a further prefix as a `ClientPrefix`. |
 | `intake::trust`: `Trust`, `TrustSubject`, `KeyMaterial`, `Verdict`, `TrustAnswer` (H2) | AuthZEN's `Evaluation` and `Decision` (`effects::authzen`). |
 | `intake::request` | `Request::parse`. |
 | `intake::error::IntakeError` and its faults | `Unreadable`, `Unauthenticated`, `Refused`. |
@@ -7654,8 +7726,8 @@ The WE BUILD sources' own references, at source level:
   that would.
 - RFC 7591, OAuth 2.0 Dynamic Client Registration: pre-registered clients, which A2 refuses.
 - RFC 7636, PKCE: it serves `response_type` `code`, which P1 refuses.
-- RFC 7800, Proof-of-Possession Key Semantics for JWTs: `cnf` in a Verifier Attestation, whose
-  prefix A2 refuses; an SD-JWT VC's `cnf` is siros-sdjwt's, which the flows leave unchanged.
+- RFC 7800, Proof-of-Possession Key Semantics for JWTs: `cnf` in a Verifier Attestation, read by
+  siros-attestation (§3.2); an SD-JWT VC's `cnf` is siros-sdjwt's, which the flows leave unchanged.
 - RFC 8037, CFRG curves in JOSE: OKP keys; a HAIP host's `Haip` states ES256 alone (HAIP §7), and
   the JWE modes' key rule takes P-256 keys alone (HAIP §5).
 - RFC 8392, CBOR Web Token, deferred with zkp_req (Appendix A): `direct_post.cwt`'s body is an

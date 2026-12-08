@@ -8,6 +8,7 @@ use siros_i18n::Context;
 use siros_testkit::render::Language;
 
 // Each crate of `LINKED` the test names nowhere else, so that its rows link.
+use siros_attestation as _;
 use siros_consent_ui as _;
 use siros_credman as _;
 use siros_did as _;
@@ -24,7 +25,7 @@ use siros_webuild as _;
 use siros_x509 as _;
 
 /// The workspace crates this binary links: the integration's dependencies.
-const LINKED: [&str; 16] = [
+const LINKED: [&str; 17] = [
     "siros-openid4vp",
     "siros-sdjwt",
     "siros-mdoc",
@@ -36,6 +37,7 @@ const LINKED: [&str; 16] = [
     "siros-ts12",
     "siros-x509",
     "siros-did",
+    "siros-attestation",
     "siros-testkit",
     "siros-wallet-state",
     "siros-i18n",

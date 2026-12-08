@@ -21,6 +21,11 @@ All notable changes to this workspace. The format follows
   The request verifies under its `x5c` leaf, and the trust service evaluates the leaf's
   `x509_hash`. `DidMls` reads WMP's Client Identifier `did:mls:<group>`, whose prefix is the
   drafts' `did`.
+- `siros-attestation` implements the `verifier_attestation` Client Identifier Prefix (OpenID4VP 1.0
+  §5.9.3, §12). The attestation verifies under its issuer's `x5c` leaf or the key the issuer's
+  decision states, and the request under its `cnf` key. A decision on the Verifier, with the
+  `cnf` key as its resource, gives its name and facts. `AttestationRefusal` names each refused
+  rule (A5, A6).
 - `siros-paso::scheme`, behind the feature `scheme`, renders another scheme's transaction data
   with PaSO's engine. A `Scheme` holds the scheme's settings: its type prefix, its registration
   document's key, its `LabelLimits`, the Key Binding JWT claims or mdoc elements its presentation

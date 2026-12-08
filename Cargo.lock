@@ -3300,6 +3300,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38b58827f4464d87d377d175e90bf58eb00fd8716ff0a62f80356b5e61555d0d"
 
 [[package]]
+name = "siros-attestation"
+version = "0.1.0"
+dependencies = [
+ "siros-explain",
+ "siros-i18n",
+ "siros-openid4vp",
+ "siros-syntax",
+ "siros-testkit",
+ "siros-x509",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "siros-cldr"
 version = "0.1.0"
 dependencies = [
@@ -3445,6 +3458,7 @@ dependencies = [
  "serde_urlencoded",
  "sha2 0.11.1",
  "sha3 0.12.0",
+ "siros-attestation",
  "siros-consent-ui",
  "siros-credman",
  "siros-did",

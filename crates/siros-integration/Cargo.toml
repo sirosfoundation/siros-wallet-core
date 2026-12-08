@@ -26,6 +26,7 @@ siros-webuild = { workspace = true }
 siros-ts12 = { workspace = true }
 siros-x509 = { path = "../siros-x509" }
 siros-did = { workspace = true }
+siros-attestation = { workspace = true }
 siros-testkit = { workspace = true, features = ["paso"] }
 siros-wallet-state = { workspace = true }
 # The rows `check` reads; the integration's own statements.
