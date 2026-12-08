@@ -880,3 +880,18 @@ pub fn string(raw: &RawValue) -> Result<Cow<'_, str>, JsonError> {
         .map(|Text(text)| text)
         .map_err(JsonError::from)
 }
+
+/// Delimits a JSON text's value, left unparsed.
+pub fn value(text: &str) -> Result<&RawValue, JsonError> {
+    serde_json::from_str(bounded(text)?).map_err(JsonError::from)
+}
+
+/// Parses a JSON array into its items, each left unparsed.
+pub fn items(raw: &RawValue) -> Result<Vec<&RawValue>, JsonError> {
+    serde_json::from_str(bounded(raw.get())?).map_err(JsonError::from)
+}
+
+/// Parses a JSON `true` or `false`.
+pub fn boolean(raw: &RawValue) -> Result<bool, JsonError> {
+    serde_json::from_str(bounded(raw.get())?).map_err(JsonError::from)
+}

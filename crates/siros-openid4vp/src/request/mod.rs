@@ -350,8 +350,8 @@ impl<'a> Request<'a> {
 }
 
 fn strings(raw: &RawValue) -> Option<Vec<Cow<'_, str>>> {
-    let items: Vec<&RawValue> = serde_json::from_str(raw.get()).ok()?;
-    items
+    json::items(raw)
+        .ok()?
         .into_iter()
         .map(|item| json::string(item).ok())
         .collect()

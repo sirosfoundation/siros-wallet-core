@@ -80,13 +80,13 @@ impl<'a> Dcql<'a> {
         let object = RawObject::parse(raw.get()).map_err(|e| refuse(DcqlRule::NotObject(e)))?;
         let credentials: Vec<&'a RawValue> = object
             .get("credentials")
-            .and_then(|credentials| serde_json::from_str(credentials.get()).ok())
+            .and_then(|credentials| json::items(credentials).ok())
             .filter(|credentials: &Vec<&RawValue>| !credentials.is_empty())
             .ok_or_else(|| refuse(DcqlRule::Credentials))?;
         let sets = object
             .get("credential_sets")
             .map(|sets| {
-                serde_json::from_str(sets.get())
+                json::items(sets)
                     .ok()
                     .filter(|sets: &Vec<&RawValue>| !sets.is_empty())
                     .ok_or_else(|| refuse(DcqlRule::Sets))
@@ -198,7 +198,7 @@ impl<'a> Query<'a> {
             })?;
         let flag = |name: &'static str, absent: bool| match object.get(name) {
             None => Ok(absent),
-            Some(value) => serde_json::from_str::<bool>(value.get()).map_err(|_| {
+            Some(value) => json::boolean(value).map_err(|_| {
                 refuse(DcqlRule::Flag {
                     query: id.to_string(),
                     name,
@@ -262,7 +262,7 @@ impl<'a> TrustedAuthority<'a> {
     }
 
     fn parse_all(raw: &'a RawValue) -> Option<Vec<Self>> {
-        let items: Vec<&'a RawValue> = serde_json::from_str(raw.get()).ok()?;
+        let items = json::items(raw).ok()?;
         if items.is_empty() {
             return None;
         }
@@ -272,7 +272,7 @@ impl<'a> TrustedAuthority<'a> {
     fn parse(raw: &'a RawValue) -> Option<Self> {
         let object = RawObject::parse(raw.get()).ok()?;
         let kind = AuthorityType::parse(json::string(object.get("type")?).ok()?).ok()?;
-        let values: Vec<&'a RawValue> = serde_json::from_str(object.get("values")?.get()).ok()?;
+        let values = json::items(object.get("values")?).ok()?;
         let values = values
             .into_iter()
             .map(|value| {
@@ -291,7 +291,13 @@ impl CredentialSet {
         let object = RawObject::parse(raw.get()).map_err(|_| malformed())?;
         let options: Vec<Vec<&RawValue>> = object
             .get("options")
-            .and_then(|options| serde_json::from_str(options.get()).ok())
+            .and_then(|options| {
+                json::items(options)
+                    .ok()?
+                    .into_iter()
+                    .map(|option| json::items(option).ok())
+                    .collect()
+            })
             .filter(|options: &Vec<Vec<&RawValue>>| {
                 !options.is_empty() && options.iter().all(|o| !o.is_empty())
             })
@@ -315,7 +321,7 @@ impl CredentialSet {
         let need = match object.get("required") {
             None => SetNeed::Required,
             Some(value) => {
-                if serde_json::from_str(value.get()).map_err(|_| malformed())? {
+                if json::boolean(value).map_err(|_| malformed())? {
                     SetNeed::Required
                 } else {
                     SetNeed::Optional

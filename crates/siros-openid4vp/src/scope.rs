@@ -10,7 +10,7 @@ use std::fmt;
 use serde_json::value::RawValue;
 
 #[cfg(feature = "uri")]
-use crate::json::RawObject;
+use crate::json::{self, RawObject};
 #[cfg(feature = "uri")]
 use crate::request::Query;
 
@@ -84,27 +84,26 @@ impl ScopeEntry {
     /// The entry of a scope query; `None` when the core's DCQL reader refuses its query.
     #[cfg(feature = "uri")]
     pub(crate) fn read(query: &dyn ScopeQuery) -> Option<Self> {
-        let raw: &'static RawValue = serde_json::from_str(query.query()).ok()?;
+        let raw = json::value(query.query()).ok()?;
         let queries = Query::read_all(raw).ok()?;
         let object = RawObject::parse(raw.get()).ok()?;
-        let credentials: Vec<&'static RawValue> =
-            serde_json::from_str(object.get("credentials")?.get()).ok()?;
+        let credentials = json::items(object.get("credentials")?).ok()?;
         let sets: Vec<&'static RawValue> = object
             .get("credential_sets")
-            .map(|sets| serde_json::from_str(sets.get()).ok())
+            .map(|sets| json::items(sets).ok())
             .unwrap_or(Some(Vec::new()))?;
         let mut ids: Vec<String> = queries.iter().map(|query| query.id().to_string()).collect();
         for credential in &credentials {
             let claims = RawObject::parse(credential.get())
                 .ok()?
                 .get("claims")
-                .map(|claims| serde_json::from_str::<Vec<&RawValue>>(claims.get()).ok())
+                .map(|claims| json::items(claims).ok())
                 .unwrap_or(Some(Vec::new()))?;
             for claim in claims {
                 let id = RawObject::parse(claim.get())
                     .ok()?
                     .get("id")
-                    .map(|id| serde_json::from_str::<String>(id.get()).ok());
+                    .map(|id| json::string(id).ok());
                 if let Some(id) = id {
                     ids.push(format!("claim {}", id?));
                 }
