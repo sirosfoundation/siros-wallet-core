@@ -53,7 +53,7 @@ proves its sources complete for each locale it ships.
 | --- | --- |
 | `siros-openid4vp` | The core: a request in, a response built. Arrival, the envelope, routing, Verifier authentication, DCQL, matching and consent, phase 2, and every extension point's trait |
 | `siros-x509` | The `x509_hash` and `x509_san_dns` Client Identifier Prefixes |
-| `siros-did` | The `decentralized_identifier` Client Identifier Prefix: the `kid`'s verification method in the DID document the trust service resolves; under `mls`, `did:mls` with the Verifier named by its `x5c` leaf |
+| `siros-did` | The `decentralized_identifier` Client Identifier Prefix: the `kid`'s verification method in the DID document the trust service resolves; under `mls`, `did:mls` with the Verifier named by its `x5c` leaf, and the drafts' `did` prefix of WMP's `did:mls` Client Identifier |
 | `siros-mdoc` | `mso_mdoc`: B.2.6's handover, the `DeviceMac` module, the stored mdoc's reading (`stored`), and its registration: the view with `validityInfo` (`registration`) |
 | `siros-sdjwt` | `dc+sd-jwt`: the issued SD-JWT read into its document and view with validity (`Registered`), and its presentation with a compact Key Binding JWT |
 | `siros-paso` | PaSO's transaction data, with the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` modules; `sealed-signals` seals an mdoc's risk signals with the last. `scheme` renders another scheme's transaction data with PaSO's engine under that scheme's settings, its payment types under PaSO's Payment rulebook and its JSON numbers through value templates |

@@ -1,8 +1,8 @@
 //! `did:mls` (wmp-mls §9; origin/main 41868c6c, 9af0455f, efd6410e): the 1.0 form
-//! `decentralized_identifier:did:mls:` authenticates under its `x5c` leaf, and the trust service
-//! evaluates the leaf's `x509_hash`. The bare `did:mls:` form names no 1.0 prefix (A2).
+//! `decentralized_identifier:did:mls:` and WMP's form `did:mls:` authenticate under the `x5c`
+//! leaf, and the trust service evaluates the leaf's `x509_hash`.
 
-use siros_did::DecentralizedIdentifierMls;
+use siros_did::{DecentralizedIdentifierMls, DidMls};
 use siros_i18n::Context;
 use siros_openid4vp::arrival::{DcApiProtocols, Received};
 use siros_openid4vp::authenticate::{
@@ -30,6 +30,7 @@ fn registry() -> Registry<TestHost> {
     siros_testkit::fixtures::openid4vp(&mut builder);
     builder.format(TestFormat::new().expect("format"));
     builder.client_prefix(DecentralizedIdentifierMls);
+    builder.client_prefix(DidMls);
     builder.build().expect("registry")
 }
 
@@ -116,7 +117,6 @@ fn refused(rejected: &Rejected<'_>) -> Refused {
         _ => None,
     };
     let name = match cause {
-        Unauthenticated::UnknownPrefix { .. } => "A2",
         Unauthenticated::Prefix(_) => "A5",
         Unauthenticated::Untrusted { .. } => "A6",
         Unauthenticated::Signature => "A8",
@@ -125,61 +125,66 @@ fn refused(rejected: &Rejected<'_>) -> Refused {
     (name.to_owned(), rule, code)
 }
 
+/// The envelope of a signed DC API request.
+fn envelope<'r>(received: &'r Received<'r>) -> Envelope<'r> {
+    Envelope::parse(
+        received,
+        siros_testkit::fixtures::routing().expect("the routing registry"),
+    )
+    .expect("an envelope")
+}
+
 #[test]
 fn a_did_mls_request_authenticates_under_its_x5c_leaf_and_is_evaluated_by_its_x509_hash() {
     let registry = registry();
     let leaf = leaf();
-    let client_id = format!("decentralized_identifier:{GROUP}");
-    let data = data(
-        &VERIFIER_SECRET,
-        &header(&x5c(&leaf).expect("x5c")),
-        &client_id,
-    );
-    let received = received(&data);
-    let envelope = Envelope::parse(
-        &received,
-        siros_testkit::fixtures::routing().expect("the routing registry"),
-    )
-    .expect("an envelope");
     let trust = TestTrust::default();
-    let (asked, done) = outcome(&envelope, &registry, &|evaluation| trust.decide(evaluation));
-    // One question: no resolution, since the document derives from the DID (spec PR #60). Its
-    // subject is the leaf's x509_hash Client Identifier (§5.9.3; issue #210).
-    let [
-        Evaluation::Decide {
-            subject, resource, ..
-        },
-    ] = asked.as_slice()
-    else {
-        panic!("one access evaluation: {asked:?}")
-    };
-    assert_eq!(
-        (subject.kind.as_str(), subject.id.as_str()),
-        ("client_id", x509_hash(&leaf).as_str())
-    );
-    assert_eq!(resource.kind.as_str(), "x5c");
-    let done = done.expect("authenticated");
-    assert!(
-        matches!(done.verifier().id(), VerifierId::Client { client_id: id, .. } if id.as_str() == client_id),
-        "the Verifier keeps the group's Client Identifier, the presentation's audience"
-    );
-    // Another method still resolves through the trust service: its resolution is asked first.
+    // OpenID4VP 1.0's form, and WMP's: the drafts' `did` prefix, the whole Client Identifier the
+    // DID (wmp-mls §9.2; draft 22 §5.10.4).
+    for client_id in [
+        format!("decentralized_identifier:{GROUP}"),
+        GROUP.to_owned(),
+    ] {
+        let data = data(
+            &VERIFIER_SECRET,
+            &header(&x5c(&leaf).expect("x5c")),
+            &client_id,
+        );
+        let received = received(&data);
+        let envelope = envelope(&received);
+        let (asked, done) = outcome(&envelope, &registry, &|evaluation| trust.decide(evaluation));
+        // One question: no resolution, since the document derives from the DID (wmp-mls §9.3).
+        // Its subject is the leaf's x509_hash Client Identifier (§5.9.3; issue #210).
+        let [
+            Evaluation::Decide {
+                subject, resource, ..
+            },
+        ] = asked.as_slice()
+        else {
+            panic!(
+                "{client_id}: one access evaluation: {asked:?}, {:?}",
+                done.map(drop)
+            )
+        };
+        assert_eq!(
+            (subject.kind.as_str(), subject.id.as_str()),
+            ("client_id", x509_hash(&leaf).as_str()),
+            "{client_id}"
+        );
+        assert_eq!(resource.kind.as_str(), "x5c", "{client_id}");
+        let done = done.expect("authenticated");
+        assert!(
+            matches!(done.verifier().id(), VerifierId::Client { client_id: id, .. } if id.as_str() == client_id),
+            "{client_id}: the Verifier keeps the group's Client Identifier as written, the audience"
+        );
+    }
+    // Another method still resolves through the trust service, in both forms: its resolution is
+    // asked first.
     let did_jwk = siros_testkit::jose::key_jwk(&VERIFIER_SECRET)
         .expect("the Verifier's JWK")
         .json_compact()
         .to_string();
     let header = r#"{"alg":"ES256","typ":"oauth-authz-req+jwt","kid":"did:example:123#key-1"}"#;
-    let data = self::data(
-        &VERIFIER_SECRET,
-        header,
-        "decentralized_identifier:did:example:123",
-    );
-    let received = self::received(&data);
-    let envelope = Envelope::parse(
-        &received,
-        siros_testkit::fixtures::routing().expect("the routing registry"),
-    )
-    .expect("an envelope");
     let document = format!(
         r#"{{"id":"did:example:123","verificationMethod":[{{"id":"did:example:123#key-1","publicKeyJwk":{did_jwk}}}]}}"#
     );
@@ -196,15 +201,24 @@ fn a_did_mls_request_authenticates_under_its_x5c_leaf_and_is_evaluated_by_its_x5
         }
         decision
     };
-    let (asked, done) = outcome(&envelope, &registry, &decide);
-    assert_eq!(
-        asked
-            .iter()
-            .map(|question| question.subject().kind.as_str())
-            .collect::<Vec<_>>(),
-        ["key", "client_id"]
-    );
-    assert!(done.is_ok(), "{:?}", done.map(drop));
+    for client_id in [
+        "decentralized_identifier:did:example:123",
+        "did:example:123",
+    ] {
+        let data = self::data(&VERIFIER_SECRET, header, client_id);
+        let received = self::received(&data);
+        let envelope = envelope(&received);
+        let (asked, done) = outcome(&envelope, &registry, &decide);
+        assert_eq!(
+            asked
+                .iter()
+                .map(|question| question.subject().kind.as_str())
+                .collect::<Vec<_>>(),
+            ["key", "client_id"],
+            "{client_id}"
+        );
+        assert!(done.is_ok(), "{client_id}: {:?}", done.map(drop));
+    }
 }
 
 #[test]
@@ -216,15 +230,7 @@ fn each_did_mls_rule_refuses_its_request() {
     let trust = TestTrust::default();
     let permit = |evaluation: &Evaluation| trust.decide(evaluation);
     let other = P256Scalar::new([7; 32]).expect("a scalar");
-    let cases: [Case<'_>; 3] = [
-        // The bare form names the prefix `did`, which 1.0 does not define (§5.9.3).
-        (
-            &VERIFIER_SECRET,
-            &chain,
-            GROUP,
-            &permit,
-            ("A2".to_owned(), None, Some("invalid_request")),
-        ),
+    let cases: [Case<'_>; 2] = [
         // The 1.0 form without x5c: no key names the Verifier.
         (
             &VERIFIER_SECRET,
@@ -249,11 +255,7 @@ fn each_did_mls_rule_refuses_its_request() {
     for (key, header, client_id, decide, expected) in cases {
         let data = data(key, header, client_id);
         let received = received(&data);
-        let envelope = Envelope::parse(
-            &received,
-            siros_testkit::fixtures::routing().expect("the routing registry"),
-        )
-        .expect("an envelope");
+        let envelope = envelope(&received);
         let (_, done) = outcome(&envelope, &registry, decide);
         let rejected = done.map(drop).expect_err(client_id);
         assert_eq!(refused(&rejected), expected, "{client_id} under {header}");

@@ -13,7 +13,8 @@
 //! A resolution's `Permit` grants nothing, so the crate reads the trust decision's document and
 //! binds the key from it. The trust service resolves the DID and decides the trust. With the
 //! feature `mls`, `DecentralizedIdentifierMls` also reads `did:mls`, whose Verifier signs under
-//! its `x5c` leaf (wmp-mls §9).
+//! its `x5c` leaf (wmp-mls §9). `DidMls` reads the drafts' `did` prefix,
+//! which WMP's `did:mls` Client Identifier uses.
 //!
 //! ```
 //! use siros_did::DecentralizedIdentifier;
@@ -62,6 +63,8 @@ siros_explain::scope!("did");
 
 const DECENTRALIZED_IDENTIFIER: PrefixName =
     siros_syntax::checked!(PrefixName, "decentralized_identifier");
+#[cfg(feature = "mls")]
+const DID: PrefixName = siros_syntax::checked!(PrefixName, "did");
 
 /// Why a claim or its decisions break the `decentralized_identifier` prefix's rule: A5 for the
 /// claim, A6 for the decisions (`Unbound::Rule`).
@@ -153,15 +156,24 @@ pub struct DecentralizedIdentifier;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DecentralizedIdentifierMls;
 
+/// The `did` prefix of the OpenID4VP drafts, in which WMP writes a `did:mls` Client Identifier
+/// (wmp-mls §9.2). Draft 22 §5.10.4: "Since the DID URI is already defined to start with `did:`,
+/// this Client Identifier Scheme MUST NOT be prefixed additionally." The whole Client Identifier
+/// is the DID, and [`DecentralizedIdentifierMls`]'s rules read it. The Verifier keeps the Client
+/// Identifier as written, which a request by URI binds as the presentation's audience.
+#[cfg(feature = "mls")]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DidMls;
+
 pub(crate) fn refused(rule: DidRefusal) -> Box<dyn Explain> {
     Box::new(rule)
 }
 
-/// The claim's DID (A5).
-fn did(claim: &ClientClaim<'_>) -> Result<Did, Box<dyn Explain>> {
-    Did::parse(claim.original()).ok_or_else(|| {
+/// The DID `original` writes (A5).
+fn did(original: &str) -> Result<Did, Box<dyn Explain>> {
+    Did::parse(original).ok_or_else(|| {
         refused(DidRefusal::Syntax {
-            original: claim.original().to_owned(),
+            original: original.to_owned(),
         })
     })
 }
@@ -173,7 +185,7 @@ fn resolved<'c>(
 ) -> Result<Box<dyn PrefixClaim + 'c>, Box<dyn Explain>> {
     let syntax = || {
         refused(DidRefusal::Syntax {
-            original: claim.original().to_owned(),
+            original: did.to_string(),
         })
     };
     let kid = claim
@@ -214,7 +226,7 @@ impl<H> PrefixHost<H> for DecentralizedIdentifier {
         claim: ClientClaim<'c>,
         _host: &H,
     ) -> Result<Box<dyn PrefixClaim + 'c>, Box<dyn Explain>> {
-        let did = did(&claim)?;
+        let did = did(claim.original())?;
         resolved(claim, did)
     }
 }
@@ -233,11 +245,39 @@ impl<H> PrefixHost<H> for DecentralizedIdentifierMls {
         claim: ClientClaim<'c>,
         _host: &H,
     ) -> Result<Box<dyn PrefixClaim + 'c>, Box<dyn Explain>> {
-        let did = did(&claim)?;
-        if did.method() == mls::MLS {
-            return mls::MlsClaim::read(claim)
-                .map(|claim| Box::new(claim) as Box<dyn PrefixClaim + 'c>);
-        }
-        resolved(claim, did)
+        let did = did(claim.original())?;
+        mls_or_resolved(claim, did)
     }
+}
+
+#[cfg(feature = "mls")]
+impl ClientPrefix for DidMls {
+    fn name(&self) -> PrefixName {
+        DID
+    }
+}
+
+#[cfg(feature = "mls")]
+impl<H> PrefixHost<H> for DidMls {
+    fn claim<'c>(
+        &'c self,
+        claim: ClientClaim<'c>,
+        _host: &H,
+    ) -> Result<Box<dyn PrefixClaim + 'c>, Box<dyn Explain>> {
+        let did = did(claim.client_id().as_str())?;
+        mls_or_resolved(claim, did)
+    }
+}
+
+/// A `did:mls` claim, read under its `x5c` leaf; another DID's claim, resolved.
+#[cfg(feature = "mls")]
+fn mls_or_resolved<'c>(
+    claim: ClientClaim<'c>,
+    did: Did,
+) -> Result<Box<dyn PrefixClaim + 'c>, Box<dyn Explain>> {
+    if did.method() == mls::MLS {
+        return mls::MlsClaim::read(claim, &did)
+            .map(|claim| Box::new(claim) as Box<dyn PrefixClaim + 'c>);
+    }
+    resolved(claim, did)
 }

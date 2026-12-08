@@ -17,7 +17,7 @@ use siros_openid4vp::jose::Skew;
 use siros_openid4vp::uri::ResponseUri;
 use siros_x509::X5c;
 
-use crate::{DidRefusal, refused};
+use crate::{Did, DidRefusal, refused};
 
 /// The method name of `did:mls`.
 pub(crate) const MLS: &str = "mls";
@@ -36,7 +36,7 @@ pub(crate) struct MlsClaim<'c> {
 impl<'c> MlsClaim<'c> {
     /// The claim's `x5c` chain and its leaf's key (A5, `X509Refusal`). The `kid` stays unread: the
     /// document holds no verification method, and the `x5c` leaf names the key.
-    pub(crate) fn read(claim: ClientClaim<'c>) -> Result<Self, Box<dyn Explain>> {
+    pub(crate) fn read(claim: ClientClaim<'c>, did: &Did) -> Result<Self, Box<dyn Explain>> {
         let chain = X5c::of(claim.signed().header()).map_err(|rule| Box::new(rule) as _)?;
         // A5 refuses a leaf whose key no verifying module reads; the binding derives the key
         // again, from the resource the trust service permits.
@@ -50,7 +50,7 @@ impl<'c> MlsClaim<'c> {
         let verifier = EntityId::parse(format!("x509_hash:{}", chain.leaf().hash().text()))
             .ok_or_else(|| {
                 refused(DidRefusal::Syntax {
-                    original: claim.original().to_owned(),
+                    original: did.to_string(),
                 })
             })?;
         Ok(Self {

@@ -19,6 +19,7 @@ siros-x509 = { workspace = true, optional = true }
 
 [features]
 # `DecentralizedIdentifierMls`: the did:mls method, its Verifier named by its x5c leaf (wmp-mls §9).
+# `DidMls`: the drafts' `did` prefix, in which WMP writes a did:mls Client Identifier.
 mls = ["dep:siros-x509"]
 
 [dev-dependencies]
