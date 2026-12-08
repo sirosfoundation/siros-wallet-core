@@ -29,6 +29,9 @@ fn every_rendering_binding_and_response_holds_the_stated_properties() {
     // A path no case reaches checks nothing.
     for needed in [
         "rendered",
+        "renderings by the Mandate rulebook",
+        "rows checked for kind",
+        "ui labels checked for locale",
         "display_locale after the first tag",
         "display_locale a regional tag",
         "template labels replayed",
@@ -36,6 +39,7 @@ fn every_rendering_binding_and_response_holds_the_stated_properties() {
         "not compatible",
         "unsupported",
         "full-text rows",
+        "the wallet's own denial",
         "bound",
         "excluded View §4",
         "excluded no compatible entry",

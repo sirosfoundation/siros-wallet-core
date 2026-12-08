@@ -180,6 +180,10 @@ fn text(text: &str) -> Parsed {
     Parsed::Text(text.to_owned())
 }
 
+fn url(url: &str) -> Parsed {
+    Parsed::Url(url.to_owned())
+}
+
 /// The value of a typed kind a parse gave: its schema and its text.
 fn value(parsed: &Parsed) -> Option<&Value> {
     match parsed {
@@ -188,7 +192,11 @@ fn value(parsed: &Parsed) -> Option<&Value> {
         | Parsed::DateTime(value)
         | Parsed::Currency(value)
         | Parsed::Amount(value) => Some(value),
-        Parsed::Text(_) | Parsed::Markdown(_) | Parsed::Boolean(_) | Parsed::Frequency(_) => None,
+        Parsed::Text(_)
+        | Parsed::Url(_)
+        | Parsed::Markdown(_)
+        | Parsed::Boolean(_)
+        | Parsed::Frequency(_) => None,
     }
 }
 
@@ -372,12 +380,12 @@ fn value_kinds_parse_as_paso_view_section_3_states() {
         (
             K::Url,
             T("https://bücher.example/x?q=1"),
-            raw("https://xn--bcher-kva.example/x?q=1"),
+            Is(url("https://xn--bcher-kva.example/x?q=1")),
         ),
         (
             K::Url,
             T("https://shop.example/a"),
-            raw("https://shop.example/a"),
+            Is(url("https://shop.example/a")),
         ),
         (K::Url, T("http://shop.example"), Refused(Breach::NotUrl)),
     ];
@@ -442,12 +450,12 @@ fn calendar_dates_times_and_urls_follow_iso_8601_and_rfc_3492() {
         (
             K::Url,
             "https://user@bücher.example:8443/x",
-            Is(text("https://user@xn--bcher-kva.example:8443/x")),
+            Is(url("https://user@xn--bcher-kva.example:8443/x")),
         ),
         (
             K::Url,
             "https://Ü@bücher.example/",
-            Is(text("https://Ü@xn--bcher-kva.example/")),
+            Is(url("https://Ü@xn--bcher-kva.example/")),
         ),
         (K::Url, "https://shop.example/a b", Refused(Breach::NotUrl)),
         (K::Url, "https://", Refused(Breach::NotUrl)),

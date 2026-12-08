@@ -57,22 +57,20 @@ fn row(
     )
 }
 
-/// A transaction block's UI labels: (title, confirm, optional cancel).
-fn texts(transaction: &TransactionBlock) -> Option<(String, String, Option<String>)> {
+/// A transaction block's UI labels: (title, confirm, cancel).
+fn texts(transaction: &TransactionBlock) -> (String, String, String) {
     let labels = &transaction.ui_labels;
-    Some((
-        labels.get(UiLabels::TRANSACTION_TITLE)?.to_string(),
-        labels.get(UiLabels::AFFIRMATIVE_ACTION_LABEL)?.to_string(),
-        labels
-            .get(UiLabels::DENIAL_ACTION_LABEL)
-            .map(ToString::to_string),
-    ))
+    (
+        labels.title().to_string(),
+        labels.confirm().to_string(),
+        labels.deny().to_string(),
+    )
 }
 
-/// The texts of the consent header of an approval with that title, in the test app's English:
-/// QES defines title and affirmative action alone; cancel inherits the wallet root default.
-fn header(title: &str) -> Option<(String, String, Option<String>)> {
-    Some((title.to_owned(), "Approve".to_owned(), None))
+/// The texts of the consent header of an approval with that title, in the test app's English. The
+/// wallet words the cancel action.
+fn header(title: &str) -> (String, String, String) {
+    (title.to_owned(), "Approve".to_owned(), "Cancel".to_owned())
 }
 
 /// The attestation approving signatures, as an mdoc.
@@ -191,10 +189,7 @@ fn csc_7_1_2_is_rendered_by_6_4() {
         "no security hint"
     );
     assert_eq!(texts(transaction), header("Approve qualified signatures"));
-    assert_eq!(transaction.items[0].value_type, Some("label_only"));
-    assert_eq!(transaction.items[0].raw, None);
-    assert_eq!(transaction.items[1].value_type, Some("integer"));
-    // §7.1.2's `numSignatures`, as JSON writes it.
+    // §7.1.2's numSignatures and its first document's href, as data. JSON writes the count 2.
     let Ok(Node::Number(two)) = Node::parse("2") else {
         panic!("a JSON number");
     };
@@ -202,16 +197,9 @@ fn csc_7_1_2_is_rendered_by_6_4() {
         transaction.items[1].raw,
         Some(RawValue::Number(NumberLiteral::of(&two)))
     );
-    let doc1 = &transaction.items[2];
-    assert_eq!(doc1.items[2].value_type, Some("url"));
     assert_eq!(
-        doc1.items[2].raw,
+        transaction.items[2].items[2].raw,
         Some(RawValue::String(HREFS[0].to_owned()))
-    );
-    assert_eq!(doc1.items[3].value_type, Some("qes:integrity"));
-    assert_eq!(
-        doc1.items[3].raw,
-        Some(RawValue::String("unverified".to_owned()))
     );
 }
 
@@ -253,8 +241,8 @@ fn a_seal_a_nameless_document_and_an_embedded_link_are_rendered_by_6_4() {
         ]
     );
     assert_eq!(
-        view.entry.transaction().and_then(texts),
-        header("Approve qualified seals")
+        view.entry.transaction().map(texts),
+        Some(header("Approve qualified seals"))
     );
 }
 

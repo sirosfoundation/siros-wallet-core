@@ -9,17 +9,16 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use siros_i18n::Text;
 use siros_openid4vp::claims::Concrete;
-use siros_openid4vp::consent::{HeaderItem, PaymentHeader};
+use siros_openid4vp::consent::HeaderItem;
 use siros_openid4vp::plugins::{
     AttestedName, AttestedText, Binding, Carriage, NoCandidate, Profile,
 };
 use siros_openid4vp::rows::DisplayItem;
 use siros_paso::outcome::Outcome;
-use siros_paso::render::RowPosition;
 use siros_paso::{PasoProfile, Source};
 use siros_testkit::verifier::ISSUER;
 
-use crate::common::{Card, ExcludedBy, env, one_query, parameters, section, tables};
+use crate::common::{Card, ExcludedBy, PAY, env, one_query, parameters, section, tables};
 use crate::generate::Case;
 
 mod members;
@@ -127,6 +126,28 @@ fn concrete(path: &[Concrete<'_>]) -> Vec<Value> {
             Concrete::Index(index) => json!(index.position()),
         })
         .collect()
+}
+
+/// The paths of a Payment entry's payee name and amount when both show a text; `None` for any
+/// other entry. A claim shows a text when its metadata displays it, its declared type is neither
+/// `label_only` nor `image` (View §3), and its payload value is a value other than `null`.
+fn header_paths(entry: &Value, meta: &Value) -> Option<[Vec<Value>; 2]> {
+    if entry["type"] != PAY {
+        return None;
+    }
+    let claims = meta["claims"].as_array()?;
+    let texted = |keys: &[&str]| {
+        let path: Vec<Value> = keys.iter().map(|key| json!(key)).collect();
+        let claim = claims
+            .iter()
+            .find(|claim| claim["path"].as_array() == Some(&path))?;
+        let declared = claim.get("value_type").and_then(Value::as_str);
+        let text = claim.get("display").is_some()
+            && !matches!(declared, Some("label_only" | "image"))
+            && !at(&entry["payload"], &path).is_null();
+        text.then_some(path)
+    };
+    Some([texted(&["payee", "name"])?, texted(&["amount"])?])
 }
 
 /// OpenID4VP §7.1 over the payload: the concrete paths a claims path pointer selects. The cases
@@ -245,9 +266,19 @@ pub fn case(case: &Case, tally: &mut Tally) {
     };
     tally.add("bound");
     let view = &rendered.view;
+    let meta = given(&entry, &types).expect("the metadata that rendered");
     assert_eq!(bound.transaction.ui_labels, view.ui_labels, "P-ui_labels");
+    // The design doc's payment header (PSD2 RTS Art. 5(1)(a)): a Payment entry whose payee name and
+    // amount show a text carries a header that holds those two rows' items. Any other entry
+    // carries none.
+    let heads = header_paths(&entry, &meta);
+    let headed = |item: &DisplayItem| {
+        heads
+            .as_ref()
+            .is_some_and(|paths| paths.contains(&concrete(&item.id)))
+    };
     // Generic §3.2, Mandate §2.2: a row of a section shows under a group headed by the section.
-    // A payment header holds its two rows' items, and the other items leave them out.
+    // The other items leave the header's two out.
     let grouped: Vec<(Option<&Text>, &DisplayItem)> = bound
         .transaction
         .items
@@ -257,42 +288,37 @@ pub fn case(case: &Case, tally: &mut Tally) {
             rows => rows.iter().map(|row| (Some(&item.label), row)).collect(),
         })
         .collect();
-    let headed = |k: usize| {
-        view.payment
-            .is_some_and(|heads| k == heads.merchant().get() || k == heads.amount().get())
-    };
     let rows: Vec<(Option<&Text>, &DisplayItem)> = view
         .rows
         .iter()
-        .enumerate()
-        .filter(|(k, _)| !headed(*k))
-        .map(|(_, row)| (row.section.as_ref(), &row.item))
+        .filter(|row| !headed(&row.item))
+        .map(|row| (row.section.as_ref(), &row.item))
         .collect();
     assert_eq!(grouped, rows, "P-proxy rows");
-    if let Some(heads) = view.payment {
-        let item = |position: RowPosition| {
-            let item = &view.rows[position.get()].item;
-            HeaderItem {
-                id: item.id.clone(),
-                label: item.label.clone(),
-                value: item.text().expect("P-payment rows show a text").clone(),
-                value_type: item.value_type,
-                raw: item.raw.clone(),
-            }
-        };
-        assert_eq!(
-            bound.transaction.payment,
-            Some(PaymentHeader {
-                counterparty: item(heads.merchant()),
-                amount: item(heads.amount()),
-            }),
-            "P-payment header"
-        );
-        tally.add("payment boxes");
-    } else {
-        assert!(view.payment_texts().is_none(), "P-standard box");
-        assert_eq!(bound.transaction.payment, None, "P-standard box");
-        tally.add("standard boxes");
+    match heads {
+        Some([payee, amount]) => {
+            let header = bound
+                .transaction
+                .payment
+                .as_ref()
+                .expect("P-a Payment entry's header");
+            let row = |path: &[Value]| {
+                view.rows
+                    .iter()
+                    .find(|row| concrete(&row.item.id) == path)
+                    .map(|row| HeaderItem::of(row.item.clone()).expect("P-the row shows a text"))
+            };
+            assert_eq!(
+                (Some(&header.counterparty), Some(&header.amount)),
+                (row(&payee).as_ref(), row(&amount).as_ref()),
+                "P-payment header"
+            );
+            tally.add("payment boxes");
+        }
+        None => {
+            assert_eq!(bound.transaction.payment, None, "P-no payment header");
+            tally.add("standard boxes");
+        }
     }
     // What the response attests: the locale shown (Core §7.2), the stored metadata's integrity.
     let mut attested = vec![(
@@ -306,7 +332,6 @@ pub fn case(case: &Case, tally: &mut Tally) {
         ));
     }
     assert_eq!(bound.attested.pairs(), attested.as_slice(), "P-attested");
-    let meta = given(&entry, &types).expect("the metadata that rendered");
     let answered = Answer {
         context,
         request: &request,

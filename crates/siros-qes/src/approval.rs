@@ -134,11 +134,6 @@ impl SignatureCount {
         }
     }
 
-    /// The count's digits.
-    pub(crate) fn digits(&self) -> &str {
-        self.0.as_str()
-    }
-
     /// The count as the request writes it.
     pub(crate) const fn literal(&self) -> &NumberLiteral {
         &self.0

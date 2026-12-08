@@ -1,6 +1,6 @@
 //! The specifications' rules the checks state, written here from the specifications: PaSO's
-//! tables (the Mandate and Payment rulebooks' claims, the Default risk signal profile), View §4's
-//! locale matching, View §3's value kinds, and OpenID4VP §7.1's claims path pointers.
+//! tables (the Mandate and Payment rulebooks' claims, the Default risk signal profile), and
+//! OpenID4VP §7.1's claims path pointers.
 
 use serde_json::{Value, json};
 
@@ -107,51 +107,6 @@ fn default_profile() -> Vec<(String, u64)> {
             (row[0].clone(), row[2].parse().expect("a max_age"))
         })
         .collect()
-}
-
-/// The entry View §4 matches in an array for a locale: the first tagged entry RFC 4647 §3.4's
-/// Lookup finds, compared case-insensitively, else the first entry without a locale.
-fn matched<'a>(array: &'a [Value], locale: &str) -> Option<&'a Value> {
-    siros_testkit::fixtures::lookup_ranges(locale)
-        .iter()
-        .find_map(|range| {
-            array.iter().find(|e| {
-                e.get("locale")
-                    .and_then(Value::as_str)
-                    .is_some_and(|tag| tag.eq_ignore_ascii_case(range))
-            })
-        })
-        .or_else(|| array.iter().find(|e| e.get("locale").is_none()))
-}
-
-/// View §4 for one locale as a predicate: every array matches.
-pub fn complete(locale: &str, arrays: &[Vec<Value>]) -> bool {
-    arrays.iter().all(|array| matched(array, locale).is_some())
-}
-
-/// The entry View §4 matches in an array; `None` with a template entry, which a rendering may
-/// discard.
-pub fn preferred<'a>(array: &'a [Value], locale: &str, typed_by: &str) -> Option<&'a Value> {
-    if array
-        .iter()
-        .any(|e| e.get(typed_by).and_then(Value::as_str) == Some("template:mini_markdown"))
-    {
-        return None;
-    }
-    matched(array, locale)
-}
-
-/// The value kind a value type shows (View §3), a template's being its inner type's.
-pub fn kind_of(value_type: Option<&str>) -> &str {
-    match value_type.map(|vt| vt.strip_prefix("template:").unwrap_or(vt)) {
-        None => "text",
-        Some("iso_date") => "date",
-        Some("iso_time") => "time",
-        Some("iso_date_time") => "date_time",
-        Some("iso_currency") => "currency",
-        Some("iso_currency_amount") => "currency_amount",
-        Some(other) => other,
-    }
 }
 
 /// OpenID4VP §7.1 over a payload: the concrete paths a claims path pointer selects. The cases

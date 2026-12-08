@@ -103,7 +103,6 @@ pub const LIMITS: LabelLimits = LabelLimits {
     affirmative: label_limit!(30),
     denial: label_limit!(30),
     hint: label_limit!(250),
-    other: label_limit!(100),
 };
 
 /// `jti`, `response_mode`, `amr`, `transaction_data_hashes` and `transaction_data_hashes_alg` as

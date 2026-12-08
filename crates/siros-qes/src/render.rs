@@ -135,14 +135,6 @@ impl Integrity {
             Self::Unverified => QesText::Unverified,
         }
     }
-
-    /// Its canonical machine-readable status string.
-    const fn raw(self) -> &'static str {
-        match self {
-            Self::Verified => "verified",
-            Self::Unverified => "unverified",
-        }
-    }
 }
 
 /// The text `context` words for a message; the profile's fault, caused by the
@@ -185,7 +177,6 @@ pub(crate) fn render(
         .collect::<Result<Vec<_>, NoCandidate>>()?;
     let text = |message: &dyn Message| resolve(context, message);
     let qualifier = approval.qualifier;
-    let raw_count = RawValue::Number(approval.count.literal().clone());
     let mut items = vec![
         DisplayItem::label_only(vec![key("creates")], text(&QesText::creates(qualifier))?)
             .with_type("label_only"),
@@ -193,12 +184,12 @@ pub(crate) fn render(
             vec![key("count")],
             text(&QesText::Count)?,
             DisplayValue::Text(text(
-                &ClaimText::number(context.schemas(), approval.count.digits())
+                &ClaimText::number(context.schemas(), approval.count.literal().as_str())
                     .map_err(|e| crate::caused(detail!("the signature count's number"), e))?,
             )?),
         )
-        .with_type("integer")
-        .with_raw(raw_count),
+        .with_type("number")
+        .with_raw(RawValue::Number(approval.count.literal().clone())),
     ];
     for (idx, (n, document, linked)) in documents.into_iter().enumerate() {
         let section = text(&QesText::Section { document: n })?;
@@ -288,31 +279,24 @@ fn document_items(
     let Some(Linked { target, integrity }) = linked else {
         return Ok(items);
     };
-    let link_item = match target {
-        Target::Url(url) => DisplayItem::leaf(
-            at("link"),
-            text(&QesText::Link)?,
+    let (link, raw) = match target {
+        Target::Url(url) => (
             written(context, url.ascii())?,
-        )
-        .with_type("url")
-        .with_raw(RawValue::String(url.ascii().to_owned())),
-        Target::Embedded => DisplayItem::leaf(
-            at("link"),
-            text(&QesText::Link)?,
-            DisplayValue::Text(text(&QesText::Embedded)?),
+            Some(RawValue::String(url.ascii().to_owned())),
         ),
+        Target::Embedded => (DisplayValue::Text(text(&QesText::Embedded)?), None),
     };
-    items.push(link_item);
+    items.push(DisplayItem {
+        value_type: raw.is_some().then_some("url"),
+        raw,
+        ..DisplayItem::leaf(at("link"), text(&QesText::Link)?, link)
+    });
     if let Some(integrity) = integrity {
-        items.push(
-            DisplayItem::leaf(
-                at("integrity"),
-                text(&QesText::Integrity)?,
-                DisplayValue::Text(text(&integrity.text())?),
-            )
-            .with_type("qes:integrity")
-            .with_raw(RawValue::String(integrity.raw().to_owned())),
-        );
+        items.push(DisplayItem::leaf(
+            at("integrity"),
+            text(&QesText::Integrity)?,
+            DisplayValue::Text(text(&integrity.text())?),
+        ));
     }
     Ok(items)
 }

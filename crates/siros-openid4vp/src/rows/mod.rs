@@ -221,7 +221,8 @@ impl NumberLiteral {
     }
 }
 
-/// The JSON value a typed item shows (RFC 8259 §3), for a renderer that reads it as data.
+/// A typed item's value as its `value_type` reads it, for a renderer that reads it as data. A
+/// template's value is its interpolation, and a URL's its ASCII form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RawValue {
     /// `null`.
@@ -274,9 +275,10 @@ pub struct DisplayItem {
     /// The value.
     pub value: Option<DisplayValue>,
     /// The kind of value: the claims kit writes `boolean`, `null`, `number`, `bytes`, `iso_date`
-    /// or `iso_date_time`; a profile writes its own.
+    /// or `iso_date_time`; a profile writes its own. An item without a value shows its label
+    /// alone, whatever its type (PaSO Generic §3.1 rule 4).
     pub value_type: Option<&'static str>,
-    /// The JSON value the item shows.
+    /// The value as its `value_type` reads it.
     pub raw: Option<RawValue>,
     /// The items of a group, in the order they show.
     pub items: Vec<DisplayItem>,
@@ -324,7 +326,7 @@ impl DisplayItem {
         }
     }
 
-    /// The item with the JSON value it shows.
+    /// The item with its raw value.
     #[must_use]
     pub fn with_raw(self, raw: RawValue) -> Self {
         Self {

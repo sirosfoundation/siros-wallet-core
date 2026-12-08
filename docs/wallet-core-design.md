@@ -2072,7 +2072,9 @@ pub struct DisplayItem {
     pub items: Vec<DisplayItem>,
 }
 pub enum DisplayValue { Image(Image), Text(Text) }
-/// The JSON value an item shows (`rows`). A number keeps its literal (RFC 8259 §6).
+/// A typed item's value as its `value_type` reads it, for a renderer that reads it as data. A
+/// template's value is its interpolation, and a URL's its ASCII form (`rows`). A number keeps its
+/// literal (RFC 8259 §6).
 pub enum RawValue { Null, Bool(bool), Number(NumberLiteral), String(String) }
 pub enum Image { Embedded(ImageRef), Remote(RemoteImage) }
 /// An entry the wallet adds to every set, one per slot, first in every set (`matching`).
@@ -2092,8 +2094,20 @@ pub enum IconReference { Asset(Cow<'static, str>), Logo(Cow<'static, str>) }
 pub struct ImageMedia(Cow<'static, str>);
 ```
 
-An item's `raw` holds the JSON value of a boolean, `null`, a number or a date. A string and a byte
-string carry none. A group's id is the path of the object, the array or the section it gathers.
+An item's `raw` holds its value as its `value_type` reads it, for a renderer that reads the value
+as data. A template's `raw` is its interpolation, read by the template's inner type. A URL's `raw`
+is its ASCII form (RFC 3492). These items carry one, and every other item carries none:
+
+- the claims kit's boolean, `null`, number and date;
+- siros-paso's boolean, URL, frequency, date, time, date and time, currency and amount, written or
+  interpolated;
+- siros-qes's signature count and document URL.
+
+siros-paso gives an item the `value_type` its claim's metadata declares (PaSO View §3). A template's
+item carries the template's inner type. An item without a value shows its label alone, whatever its
+`value_type` (Generic §3.1 rule 4). siros-qes types its count `number`, a document's URL `url` and a
+label shown alone `label_only`. A group's id is the path of the object, the array or the section it
+gathers.
 
 The claims kit draws a card from the display entry of the wallet's locale. `ClaimsFormat::rendering`
 names the object that holds the entry's logo, background image and colours. It defaults to the
@@ -3183,7 +3197,7 @@ wallet cease and inform the Holder; phase 2's `NoCandidate` names the reason.
 | Claim labels: `display` entries with `lang`, `label`, `description` | `lang` read as the entry's locale, `label` as its name; `description` unused. TS12 was not written for View §4's Lookup, so its tags convert as TS12 means them: an entry whose array holds no entry under its language's generic tag (the tag without its region and variants, its script kept) is that language's text and converts under the generic tag, the first such entry in the array's order when several regions of one language stand alone; a grandfathered tag (RFC 5646 §2.1) stays whole. WE BUILD's claim labels tagged `en-GB` beside no `en` are English and convert to `en` | Proof Metadata §3.1 |
 | Locale matching, which TS12 leaves open | View §4 as written over the converted tags: the first tag of the priority list for which every label array matches by RFC 4647 Lookup or its default entry (section 4.14); no tag excludes the credential (§3.3.1: cease) | View §4 |
 | Label lengths in "characters" | The settings' `limits`; PaSO's rules on directional and control characters, and a visible character | Proof Metadata §3.3 |
-| `transaction_title`, `denial_action_label` absent | The wallet's title and denial label (§3.3.3) | Proof Metadata §3.2 |
+| `transaction_title`, `denial_action_label` absent | The wallet's title and denial label (§3.3.3), both in the block | Proof Metadata §3.2 |
 | `security_hint` | Shown exactly; absent, none | Proof Metadata §3.2 |
 | Order | The claims metadata's | View §2 |
 
@@ -4333,9 +4347,11 @@ extension point that writes a text takes `&Context` and returns `Text`: `FormatQ
 `Profile::bind`, the claims kit, `PrefixClaim::bind`. `Match::run`, `Views::of`, `Prepared::prepare`
 and `Pending::authenticate` take the wallet's `Context`, and `wallet_ui_labels` resolves the labels
 of a request without a transaction through it. A profile's `Bound` holds its resolved
-`TransactionBlock`, and what its record attests. In the shipped crates `Context::resolve` makes a
-`Text` from the wallet's wording, and siros-paso's renderer composes a PaSO label of the issuer's
-text and resolved values with `TextWriter` (I28).
+`TransactionBlock`, and what its record attests. The block holds every label its consent shows.
+The profile words a title and a confirm action the transaction lacks. The denial it lacks is the
+wallet's `WalletText::Deny` (PaSO Proof Metadata §3.2). In the shipped crates `Context::resolve`
+makes a `Text` from the wallet's wording, and siros-paso's renderer composes a PaSO label of the
+issuer's text and resolved values with `TextWriter` (I28).
 
 **The language.** The wallet picks the locale by the `Context` it passes, and the core uses that
 one context for a presentation. Fallback languages, and whether a presentation must stay in a
@@ -5272,7 +5288,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `Shown` | `credman::emit` | An entry as Credential Manager draws it, in its Standard or Payment form | Holds: an enum of boxed forms |
 | `DisplayItem` | `rows` | A leaf with a value, a label alone, or a group of items; its id the concrete path of the element it shows | Holds: public fields of `ConcretePath`, resolved `Text`, `DisplayValue` and `RawValue` |
 | `DisplayValue` | `rows` | An item's value: an image, or a text | Holds: an enum whose every variant is a value |
-| `RawValue` | `rows` | The JSON value an item shows: `null`, a boolean, a number's literal, a date's string | Holds: an enum; `Number` holds a `NumberLiteral` |
+| `RawValue` | `rows` | An item's value as its `value_type` reads it: `null`, a boolean, a number's literal, a typed string | Holds: an enum; `Number` holds a `NumberLiteral` |
 | `NumberLiteral` | `rows` | An RFC 8259 §6 number as written | Holds: private text; only `of` makes one, from a parsed JSON number |
 | `Image` | `rows` | An image an item shows: embedded, or fetched at phase 2 | Holds: an enum of checked parts |
 | `ImageSource` | `rows` | Where an embedded image came from | Holds: an enum; `Url` holds an `HttpsUrl` |

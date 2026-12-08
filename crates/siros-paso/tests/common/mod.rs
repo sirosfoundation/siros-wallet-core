@@ -20,7 +20,7 @@ use siros_openid4vp::rows::{Choice, DisplayItem, DisplayValue, Env};
 use siros_openid4vp::wallet::{Credential, Document, Facts, Holder};
 use siros_paso::Rendered;
 use siros_paso::outcome::Excluded;
-use siros_paso::render::{TransactionView, ViewRow};
+use siros_paso::render::{RowPosition, TransactionView, ViewRow};
 use siros_paso::rules::BindExcluded;
 use siros_paso::value::ValueKind;
 use siros_testkit::render::Language;
@@ -328,21 +328,13 @@ pub fn rows(view: &TransactionView) -> Vec<Shown> {
     view.rows.iter().map(row).collect()
 }
 
-/// A rendering's title, confirm action, optional deny action, and optional hint.
-pub fn actions(view: &TransactionView) -> (String, String, Option<String>, Option<String>) {
+/// A rendering's title, confirm action and hint.
+pub fn actions(view: &TransactionView) -> (String, String, Option<String>) {
+    let labels = &view.ui_labels;
     (
-        plain(
-            view.ui_labels
-                .get(UiLabels::TRANSACTION_TITLE)
-                .expect("transaction_title"),
-        ),
-        plain(
-            view.ui_labels
-                .get(UiLabels::AFFIRMATIVE_ACTION_LABEL)
-                .expect("affirmative_action_label"),
-        ),
-        view.ui_labels.get(UiLabels::DENIAL_ACTION_LABEL).map(plain),
-        view.ui_labels.get(UiLabels::SECURITY_HINT).map(plain),
+        plain(labels.title()),
+        plain(labels.confirm()),
+        labels.get(UiLabels::SECURITY_HINT).map(plain),
     )
 }
 
@@ -361,8 +353,8 @@ impl std::ops::Deref for Seen {
 }
 
 impl Seen {
-    /// The title, the confirm action, the optional deny action, and the optional hint.
-    pub fn text(&self) -> (String, String, Option<String>, Option<String>) {
+    /// The title, the confirm action, the hint.
+    pub fn text(&self) -> (String, String, Option<String>) {
         actions(&self.rendered.view)
     }
 
@@ -371,10 +363,17 @@ impl Seen {
         rows(&self.rendered.view)
     }
 
-    /// The payment's merchant and amount.
+    /// The texts of the rows the payment header shows: the merchant's, then the amount's.
     pub fn payment(&self) -> Option<(String, String)> {
-        let (merchant, amount) = self.view.payment_texts()?;
-        Some((plain(merchant), plain(amount)))
+        let header = self.view.payment?;
+        let text = |position: RowPosition| {
+            self.view
+                .rows
+                .get(position.get())
+                .and_then(|row| row.item.text())
+                .map(plain)
+        };
+        Some((text(header.merchant())?, text(header.amount())?))
     }
 
     /// The rows' labels.

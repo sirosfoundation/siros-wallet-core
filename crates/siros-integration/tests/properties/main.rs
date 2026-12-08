@@ -19,7 +19,7 @@ use spec::Spec;
 use tally::Tally;
 
 /// Every branch of the checks, by its tally name.
-const BRANCHES: [&str; 72] = [
+const BRANCHES: [&str; 68] = [
     "dressed wallets",
     "outcome TransactionView",
     "outcome Excluded [View §4]",
@@ -29,10 +29,6 @@ const BRANCHES: [&str; 72] = [
     "outcome NotCompatible [Risk Signals §7.3]",
     "outcome Unsupported [Proof Metadata §3.3]",
     "outcome Unsupported [Proof Metadata §3.3; View §3]",
-    "renderings by the Mandate rulebook",
-    "rows checked for kind",
-    "full-text rows",
-    "ui labels checked for locale",
     "refused C4",
     "refused C7",
     "refused C8",

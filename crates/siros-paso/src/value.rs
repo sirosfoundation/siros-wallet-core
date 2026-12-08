@@ -37,15 +37,6 @@ impl ValueKind {
             Self::Formatted(kind) => kind.as_str(),
         }
     }
-
-    /// The normative PaSO View §3 `value_type` wire string; `None` for plain text.
-    #[must_use]
-    pub const fn wire_name(self) -> Option<&'static str> {
-        match self {
-            Self::Image => Some("image"),
-            Self::Formatted(kind) => kind.wire_name(),
-        }
-    }
 }
 
 /// A value kind other than an image.
@@ -94,23 +85,6 @@ impl FormattedKind {
             Self::CurrencyAmount => "currency_amount",
             Self::MiniMarkdown => "mini_markdown",
             Self::Url => "url",
-        }
-    }
-
-    /// The normative PaSO View §3 `value_type` wire string; `None` for plain text.
-    #[must_use]
-    pub const fn wire_name(self) -> Option<&'static str> {
-        match self {
-            Self::Text => None,
-            Self::Boolean => Some("boolean"),
-            Self::Frequency => Some("frequency"),
-            Self::Date => Some("iso_date"),
-            Self::Time => Some("iso_time"),
-            Self::DateTime => Some("iso_date_time"),
-            Self::Currency => Some("iso_currency"),
-            Self::CurrencyAmount => Some("iso_currency_amount"),
-            Self::MiniMarkdown => Some("mini_markdown"),
-            Self::Url => Some("url"),
         }
     }
 }
@@ -265,8 +239,10 @@ impl<'k> Kinds<'k> {
 /// A written value of a kind other than an image, parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Parsed {
-    /// A text as shown: a text as written, a URL's [`HttpsUrl::ascii`].
+    /// A text as written.
     Text(String),
+    /// A URL as shown: its [`HttpsUrl::ascii`] form.
+    Url(String),
     /// A `mini_markdown` text as written.
     Markdown(String),
     /// A boolean.
@@ -295,25 +271,22 @@ pub enum Shown {
 }
 
 impl Parsed {
-    /// The machine-readable literal carried on a typed [`siros_openid4vp::rows::DisplayItem`];
-    /// `None` for plain text and `mini_markdown`.
+    /// The value as its `value_type` reads it, which a renderer reads as data: a URL's ASCII form,
+    /// a frequency's code, another typed value as written. `None` for plain text and
+    /// `mini_markdown`, whose text is the value.
     #[must_use]
-    pub fn raw(&self, kind: FormattedKind) -> Option<RawValue> {
-        match (kind, self) {
-            (FormattedKind::Text | FormattedKind::MiniMarkdown, _) => None,
-            (FormattedKind::Url, Self::Text(url)) => Some(RawValue::String(url.clone())),
-            (_, Self::Boolean(value)) => Some(RawValue::Bool(*value)),
-            (_, Self::Frequency(frequency)) => Some(RawValue::String(frequency.code().to_owned())),
-            (
-                _,
-                Self::Date(value)
-                | Self::Time(value)
-                | Self::DateTime(value)
-                | Self::Currency(value)
-                | Self::Amount(value),
-            ) => Some(RawValue::String(value.text().to_owned())),
-            (_, Self::Text(_) | Self::Markdown(_)) => None,
-        }
+    pub(crate) fn raw(&self) -> Option<RawValue> {
+        Some(match self {
+            Self::Url(url) => RawValue::String(url.clone()),
+            Self::Text(_) | Self::Markdown(_) => return None,
+            Self::Boolean(value) => RawValue::Bool(*value),
+            Self::Frequency(frequency) => RawValue::String(frequency.code().to_owned()),
+            Self::Date(value)
+            | Self::Time(value)
+            | Self::DateTime(value)
+            | Self::Currency(value)
+            | Self::Amount(value) => RawValue::String(value.text().to_owned()),
+        })
     }
 
     /// How the value shows alone: siros-openid4vp's [`ClaimText`] for a text, a date and a date
@@ -323,7 +296,7 @@ impl Parsed {
     pub fn shown(self) -> Shown {
         let statement: Box<dyn Message> = match self {
             Self::Markdown(text) => return Shown::Text(markdown::text(&text)),
-            Self::Text(value) => Box::new(ClaimText::Text { value }),
+            Self::Text(value) | Self::Url(value) => Box::new(ClaimText::Text { value }),
             Self::Boolean(true) => Box::new(BooleanText::Yes),
             Self::Boolean(false) => Box::new(BooleanText::No),
             Self::Frequency(frequency) => Box::new(frequency),
@@ -405,7 +378,7 @@ pub fn formatted(
             Err(_) => Ok(Err(bad(amount_breach(text, kinds)?))),
         },
         FormattedKind::Url => Ok(HttpsUrl::parse(text)
-            .map(|url| Parsed::Text(url.ascii().to_owned()))
+            .map(|url| Parsed::Url(url.ascii().to_owned()))
             .map_err(|_| bad(Breach::NotUrl))),
     }
 }

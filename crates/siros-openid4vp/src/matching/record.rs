@@ -49,11 +49,11 @@ impl RecordId {
 /// - a text: its UTF-8 length and its UTF-8 bytes, its styles left out;
 /// - an id: its count of steps, then per step `0` and the member name, or `1` and the index;
 /// - items: their count, then per item its id, its label, its value (`0` for none, `1` for an
-///   image, `2` and the text for a text), its kind of value and its JSON value as parts that may
+///   image, `2` and the text for a text), its kind of value and its raw value as parts that may
 ///   be absent, and its items;
-/// - a header's item: its id, its label, its text, and its kind of value and its JSON value as
+/// - a header's item: its id, its label, its text, and its kind of value and its raw value as
 ///   parts that may be absent;
-/// - a JSON value: `0` for `null`, `1` and `0` or `1` for a boolean, `2` and the literal for a
+/// - a raw value: `0` for `null`, `1` and `0` or `1` for a boolean, `2` and the literal for a
 ///   number, `3` and the text for a string.
 ///
 /// Images and colours stay out: the digest commits to texts and to the layout of the items.

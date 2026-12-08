@@ -259,12 +259,7 @@ fn the_profile_keeps_the_properties_the_model_states() {
                     .map(|item| item.label.to_string())
                     .as_deref()
                     == Some("userName")
-                && transaction
-                    .ui_labels
-                    .get(siros_openid4vp::consent::UiLabels::TRANSACTION_TITLE)
-                    .map(ToString::to_string)
-                    .as_deref()
-                    == Some(title),
+                && transaction.ui_labels.title().to_string() == title,
             "case {at}: {:?}",
             view.entry
         );

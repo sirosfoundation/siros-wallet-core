@@ -531,16 +531,6 @@ pub(super) fn more_items_than_the_wallets_bound_make_the_entry_not_compatible() 
         render(&hinted, &items(197)),
         Outcome::NotCompatible(NotCompatible::TooManyItems { items: 201, .. })
     );
-    // Any additional rulebook-defined `ui_labels` key also counts toward View §2's item bound.
-    let custom_ui = format!(
-        r#"{}, "ui_labels": {{"security_hint": [{{"locale": "en", "value": "Check"}}], "custom_notice": [{{"locale": "en", "value": "Extra"}}]}}}}"#,
-        meta.strip_suffix('}').expect("an object")
-    );
-    assert!(render(&custom_ui, &items(195)).is_ok());
-    decided!(
-        render(&custom_ui, &items(196)),
-        Outcome::NotCompatible(NotCompatible::TooManyItems { items: 201, .. })
-    );
     let wider = PasoProfile::default().with_bound(ItemBound::new(201).expect("bound"));
     assert!(render_with(CUSTOM, &meta, &items(198), &en(), &wider).is_ok());
     assert!(

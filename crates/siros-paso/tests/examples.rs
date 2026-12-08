@@ -6,27 +6,20 @@
 
 mod common;
 
-use std::borrow::Cow;
-
 use common::{Card, PAY, Seen, Shown, annex, en, entry, env, member, png, shown, sri};
 use siros_i18n::Context;
-use siros_openid4vp::claims::Concrete;
-use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::media::MediaType;
-use siros_openid4vp::rows::{DisplayValue, Env, HttpsUrl, Image, ImageRef, RawValue};
+use siros_openid4vp::rows::{DisplayValue, Env, HttpsUrl, Image, ImageRef};
 use siros_paso::image::ImageFailure;
 use siros_paso::outcome::{NotCompatible, Outcome, Unsupported};
 use siros_paso::{Fetch, PasoProfile};
 use siros_testkit::verifier::ISSUER;
 
-/// An expected title, confirm and optional deny actions, and optional hint.
-fn said(
-    (title, confirm, deny, hint): (&str, &str, Option<&str>, Option<&str>),
-) -> (String, String, Option<String>, Option<String>) {
+/// An expected title, confirm action and hint.
+fn said((title, confirm, hint): (&str, &str, Option<&str>)) -> (String, String, Option<String>) {
     (
         title.to_owned(),
         confirm.to_owned(),
-        deny.map(str::to_owned),
         hint.map(str::to_owned),
     )
 }
@@ -119,10 +112,7 @@ fn payment_a1_renders_as_its_screen_with_a_logo_that_verifies() {
     ));
     let repaired = entry_json.replace(written, &sri(&logo));
     let rendered = render(&repaired, &meta, &en(), &with_logo(url, logo.clone())).expect("renders");
-    assert_eq!(
-        rendered.text(),
-        said(("Confirm Payment", "Pay", None, None))
-    );
+    assert_eq!(rendered.text(), said(("Confirm Payment", "Pay", None)));
     let shown = rendered.rows();
     assert_eq!(
         shown[..2],
@@ -130,14 +120,6 @@ fn payment_a1_renders_as_its_screen_with_a_logo_that_verifies() {
             shown_row("Amount", amount("€49.99")),
             shown_row("Payee", plain("Acme Store"))
         ]
-    );
-    assert_eq!(
-        rendered.view.items()[0].value_type,
-        Some("iso_currency_amount")
-    );
-    assert_eq!(
-        rendered.view.items()[0].raw,
-        Some(RawValue::String("49.99 EUR".to_owned()))
     );
     assert_eq!(
         rendered.view.rows[2].item.value,
@@ -150,7 +132,6 @@ fn payment_a1_renders_as_its_screen_with_a_logo_that_verifies() {
             siros_openid4vp::rows::ImageHeight::new(64),
         ))))
     );
-    assert_eq!(rendered.view.rows[2].item.value_type, Some("image"));
     assert_eq!(
         common::plain(&rendered.view.rows[2].item.label),
         "Payee logo"
@@ -165,23 +146,9 @@ fn payment_a1_renders_as_its_screen_with_a_logo_that_verifies() {
         &with_logo(url, logo),
     ));
     assert_eq!(de.labels(), ["Betrag", "Empfänger", "Logo des Empfängers"]);
+    let (title, confirm, ..) = de.text();
     assert_eq!(
-        (
-            common::plain(
-                de.view
-                    .ui_labels
-                    .get(UiLabels::TRANSACTION_TITLE)
-                    .expect("title")
-            )
-            .as_str(),
-            common::plain(
-                de.view
-                    .ui_labels
-                    .get(UiLabels::AFFIRMATIVE_ACTION_LABEL)
-                    .expect("confirm")
-            )
-            .as_str()
-        ),
+        (title.as_str(), confirm.as_str()),
         ("Zahlung bestätigen", "Bezahlen")
     );
 }
@@ -197,10 +164,7 @@ fn core_a4_shows_core_a1_with_payment_a1s_metadata() {
     let meta = member(&annex("Payment.md", "A.1")[1], PAY);
     // Payment A.1's metadata titles the screen; the wallet's table formats the amount.
     let rendered = render(entry_json, &meta, &en(), &PasoProfile::default()).expect("renders");
-    assert_eq!(
-        rendered.text(),
-        said(("Confirm Payment", "Pay", None, None))
-    );
+    assert_eq!(rendered.text(), said(("Confirm Payment", "Pay", None)));
     assert_eq!(
         rendered.rows(),
         [
@@ -224,10 +188,7 @@ fn core_a4_shows_core_a1_with_payment_a1s_metadata() {
         &PasoProfile::default(),
     )
     .expect("renders");
-    assert_eq!(
-        rendered.text(),
-        said(("Payment Confirmation", "Pay", None, None))
-    );
+    assert_eq!(rendered.text(), said(("Payment Confirmation", "Pay", None)));
     assert_eq!(
         rendered.rows(),
         [
@@ -243,10 +204,7 @@ fn generic_a1_renders_in_payload_order_in_english_and_german() {
     let blocks = annex("Generic.md", "A.1");
     let meta = member(&blocks[1], "urn:paso:sca:global:generic:login:1");
     let rendered = render(&blocks[0], &meta, &en(), &PasoProfile::default()).expect("renders");
-    assert_eq!(
-        rendered.text(),
-        said(("Confirm Sign-In", "Sign In", None, None))
-    );
+    assert_eq!(rendered.text(), said(("Confirm Sign-In", "Sign In", None)));
     assert_eq!(
         rendered.rows(),
         [
@@ -255,7 +213,7 @@ fn generic_a1_renders_in_payload_order_in_english_and_german() {
             shown_row("Purpose", plain("Sign in to your account")),
         ]
     );
-    assert_eq!(rendered.payment(), None);
+    assert_eq!(rendered.view.payment, None);
     let de = view(render(
         &blocks[0],
         &meta,
@@ -263,23 +221,9 @@ fn generic_a1_renders_in_payload_order_in_english_and_german() {
         &PasoProfile::default(),
     ));
     assert_eq!(de.labels(), ["Dienstanbieter", "Gerät", "Zweck"]);
+    let (title, confirm, ..) = de.text();
     assert_eq!(
-        (
-            common::plain(
-                de.view
-                    .ui_labels
-                    .get(UiLabels::TRANSACTION_TITLE)
-                    .expect("title")
-            )
-            .as_str(),
-            common::plain(
-                de.view
-                    .ui_labels
-                    .get(UiLabels::AFFIRMATIVE_ACTION_LABEL)
-                    .expect("confirm")
-            )
-            .as_str()
-        ),
+        (title.as_str(), confirm.as_str()),
         ("Anmeldung bestätigen", "Anmelden")
     );
 }
@@ -306,7 +250,7 @@ fn generic_a2_needs_its_long_label_shortened_then_shows_its_screen() {
     let rendered = render(&blocks[0], &meta, &en(), &PasoProfile::default()).expect("renders");
     assert_eq!(
         rendered.text(),
-        said(("Authorize Data Sharing", "Authorize", None, None))
+        said(("Authorize Data Sharing", "Authorize", None))
     );
     assert_eq!(
         rendered.rows(),
@@ -320,12 +264,6 @@ fn generic_a2_needs_its_long_label_shortened_then_shows_its_screen() {
             shown_row(short, None),
         ]
     );
-    assert_eq!(rendered.view.items()[2].value_type, Some("iso_date"));
-    assert_eq!(
-        rendered.view.items()[2].raw,
-        Some(RawValue::String("2026-09-02".to_owned()))
-    );
-    assert_eq!(rendered.view.items()[3].value_type, Some("label_only"));
 }
 
 #[test]
@@ -336,12 +274,7 @@ fn generic_a3_shows_the_embedded_payment_as_a_section_and_the_hint() {
     let rendered = render(&blocks[0], &meta, &en(), &PasoProfile::default()).expect("renders");
     assert_eq!(
         rendered.text(),
-        said((
-            "Set Up Recurring Payment",
-            "Authorize Mandate",
-            None,
-            Some(hint)
-        ))
+        said(("Set Up Recurring Payment", "Authorize Mandate", Some(hint)))
     );
     assert_eq!(
         rendered.rows(),
@@ -358,17 +291,6 @@ fn generic_a3_shows_the_embedded_payment_as_a_section_and_the_hint() {
             ),
         ]
     );
-    // Embedded payment items are grouped inside a `["payment_payload"]` section node.
-    let items = rendered.view.items();
-    assert_eq!(items.len(), 3);
-    let payment_group = &items[2];
-    assert_eq!(
-        payment_group.id,
-        [Concrete::Key(Cow::Borrowed("payment_payload"))]
-    );
-    assert_eq!(common::plain(&payment_group.label), "Payment Details");
-    assert!(payment_group.value.is_none());
-    assert_eq!(payment_group.items.len(), 2);
     // security_hint has an English entry and no default: German first selects English (View
     // §4); German alone excludes the credential.
     let de_en = view(render(
@@ -392,7 +314,7 @@ fn generic_a4_shows_its_screen_and_the_metadatas_german_labels() {
     let rendered = render(&blocks[0], &meta, &en(), &PasoProfile::default()).expect("renders");
     assert_eq!(
         rendered.text(),
-        said(("Confirm Limit Change", "Change Limit", None, Some(hint)))
+        said(("Confirm Limit Change", "Change Limit", Some(hint)))
     );
     assert_eq!(
         rendered.rows(),
@@ -409,7 +331,6 @@ fn generic_a4_shows_its_screen_and_the_metadatas_german_labels() {
         said((
             "Limit-Änderung bestätigen",
             "Limit ändern",
-            None,
             Some(
                 "Eine Erhöhung des Tageslimits erhöht den Betrag, der bei Missbrauch maximal abfließen kann."
             )
@@ -429,12 +350,7 @@ fn mandate_a1_shows_the_rulebooks_claims_in_table_order_then_the_first_collectio
     let rendered = render(entry_json, "{}", &en(), &PasoProfile::default()).expect("renders");
     assert_eq!(
         rendered.text(),
-        said((
-            "Authorize Recurring Payment",
-            "Authorize Mandate",
-            None,
-            None
-        ))
+        said(("Authorize Recurring Payment", "Authorize Mandate", None))
     );
     let first = "First Collection";
     assert_eq!(
@@ -459,14 +375,6 @@ fn mandate_a1_shows_the_rulebooks_claims_in_table_order_then_the_first_collectio
             in_section(shown_row("Payee", plain("Streaming Co.")), first),
         ]
     );
-    let items = rendered.view.items();
-    let first_group = items.last().expect("First Collection group");
-    assert_eq!(
-        first_group.id,
-        [Concrete::Key(Cow::Borrowed("payment_payload"))]
-    );
-    assert_eq!(common::plain(&first_group.label), first);
-    assert_eq!(first_group.items.len(), 2);
 }
 
 #[test]
@@ -486,7 +394,7 @@ fn mandate_a2_draws_the_agents_logo_under_its_name_and_keeps_list_markers_litera
     let rendered = render(&repaired, "{}", &en(), &with_logo(url, logo)).expect("renders");
     assert_eq!(
         rendered.text(),
-        said(("Authorize Agent Purchase", "Authorize Agent", None, None))
+        said(("Authorize Agent Purchase", "Authorize Agent", None))
     );
     let conditions = "- Only from retailers listed at trusted-retailers.example/v1\n- Total price (incl. tax & shipping) **must** be ≤ the maximum amount\n- Single purchase only; agent **must not** retry after a failed attempt";
     let shown = rendered.rows();
@@ -535,12 +443,7 @@ fn mandate_a3_names_a_delegate_without_limits() {
     let rendered = render(entry_json, "{}", &en(), &PasoProfile::default()).expect("renders");
     assert_eq!(
         rendered.text(),
-        said((
-            "Authorize Account Delegate",
-            "Authorize Delegate",
-            None,
-            None
-        ))
+        said(("Authorize Account Delegate", "Authorize Delegate", None))
     );
     let conditions = "- View statements and download documents\n- **Must not** initiate transfers or change account-holder details\n- **Must not** add or remove other delegates";
     assert_eq!(

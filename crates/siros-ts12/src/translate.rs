@@ -394,14 +394,12 @@ impl<'d> TypeMetadata<'d> {
             });
         }
         let ui_label = |element: UiKey, labels: &'d Node<'d>| {
-            read_labels(labels, "value", || MetadataError::UiLabels {
-                element: element.clone(),
-            })
+            read_labels(labels, "value", || MetadataError::UiLabels { element })
         };
         let optional = |element: UiKey| {
             catalogue
                 .get(element.name())
-                .map(|labels| ui_label(element.clone(), labels))
+                .map(|labels| ui_label(element, labels))
                 .transpose()
         };
         Ok(Self {

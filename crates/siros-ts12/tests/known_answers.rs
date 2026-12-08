@@ -7,7 +7,6 @@
 mod common;
 
 use common::{CS12_IBAN, CS12_USER, TESTBED_IBAN, bound_entry};
-use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::plugins::{Bound, NoCandidate};
 use siros_openid4vp::rows::{DisplayValue, RawValue};
 use siros_paso::outcome::Excluded;
@@ -60,22 +59,13 @@ fn header(bound: &Bound) -> (String, String) {
     )
 }
 
-/// A UI label on `bound.transaction`, as plain text.
-fn ui_label(bound: &Bound, key: &str) -> String {
-    bound
-        .transaction
-        .ui_labels
-        .get(key)
-        .unwrap_or_else(|| panic!("missing ui_label {key}"))
-        .to_string()
-}
-
 fn pair(label: &str, value: &str) -> (String, String) {
     (label.to_owned(), value.to_owned())
 }
 
 /// KA21: CS-12 §8.1's payment, its `amount` the JSON number 129.95 (TS12 §4.3.1), shows its
-/// payee and its amount with its currency, and its confirm and cancel labels.
+/// payee and its amount with its currency, and its confirm and cancel labels. The amount's item
+/// reads the template's interpolation as `iso_currency_amount`, and its `raw` is that string.
 #[test]
 fn ka21_cs12s_payment_presents_its_header_and_action() {
     let bound = bound_entry(CS12_IBAN, CS12_PAYMENT, &["en-GB", "en"]).expect("offered");
@@ -90,11 +80,11 @@ fn ka21_cs12s_payment_presents_its_header_and_action() {
     assert_eq!(amount.value_type, Some("iso_currency_amount"));
     assert_eq!(amount.raw, Some(RawValue::String("129.95 EUR".to_owned())));
     assert_eq!(
-        ui_label(&bound, UiLabels::AFFIRMATIVE_ACTION_LABEL),
+        bound.transaction.ui_labels.confirm().to_string(),
         "Confirm Payment"
     );
     assert_eq!(
-        ui_label(&bound, UiLabels::DENIAL_ACTION_LABEL),
+        bound.transaction.ui_labels.deny().to_string(),
         "Cancel Payment"
     );
 }
@@ -126,7 +116,7 @@ fn ka23_the_test_beds_payment_hides_its_internal_fields() {
     // `payee.name` and `amount` show in the header, and `currency` (at level 2) in the items.
     assert_eq!(rows(&bound), [pair("Currency", "EUR")]);
     assert_eq!(
-        ui_label(&bound, UiLabels::AFFIRMATIVE_ACTION_LABEL),
+        bound.transaction.ui_labels.confirm().to_string(),
         "Confirm payment"
     );
 }
@@ -286,7 +276,7 @@ fn i33_the_test_beds_english_reaches_every_list_holding_english() {
     ] {
         let bound = bound_entry(&british(), CS12_LOGIN, locales).expect("offered");
         assert_eq!(
-            ui_label(&bound, UiLabels::AFFIRMATIVE_ACTION_LABEL),
+            bound.transaction.ui_labels.confirm().to_string(),
             "Confirm",
             "{locales:?}"
         );
@@ -320,7 +310,7 @@ fn i33_a_tag_standing_alone_answers_its_generic_tag() {
             Ok(bound) => {
                 assert!(answers, "{written} under {list}");
                 assert_eq!(
-                    ui_label(&bound, UiLabels::AFFIRMATIVE_ACTION_LABEL),
+                    bound.transaction.ui_labels.confirm().to_string(),
                     "Confirm",
                     "{written}"
                 );
@@ -349,7 +339,7 @@ fn i33_one_entry_takes_the_generic_tag() {
     };
     let confirm = |own: &str, tag: &'static str| {
         let bound = bound_entry(own, CS12_LOGIN, &[tag]).expect("offered");
-        ui_label(&bound, UiLabels::AFFIRMATIVE_ACTION_LABEL)
+        bound.transaction.ui_labels.confirm().to_string()
     };
     let regions = beside("en-US", "Approve");
     assert_eq!(confirm(&regions, "en-GB"), "Confirm");

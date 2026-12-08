@@ -554,11 +554,8 @@ fn a_transaction_binds_its_entry_through_the_record_into_the_response() {
     assert_eq!(
         selection
             .transaction()
-            .and_then(|tx| {
-                tx.ui_labels
-                    .get(siros_openid4vp::consent::UiLabels::TRANSACTION_TITLE)
-            })
-            .expect("the test app words the title")
+            .map(|tx| tx.ui_labels.title())
+            .expect("a transaction block")
             .to_string(),
         "entries 0"
     );

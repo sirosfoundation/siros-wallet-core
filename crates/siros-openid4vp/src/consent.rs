@@ -112,7 +112,8 @@ impl UiLabels {
 }
 
 /// The wallet's labels of a request without a transaction: [`WalletText::RequestTitle`],
-/// [`WalletText::Share`] and [`WalletText::Deny`].
+/// [`WalletText::Share`] and [`WalletText::Deny`]. A transaction's labels are its
+/// [`TransactionBlock::ui_labels`].
 ///
 /// # Errors
 ///
@@ -160,8 +161,9 @@ pub struct DrawnCard {
 pub struct TransactionBlock {
     /// The transaction data type (OpenID4VP 1.0 §5.1).
     pub r#type: String,
-    /// The labels the consent shows. The profile words each of the title, the confirm action
-    /// and the denial action that the transaction lacks.
+    /// The labels the consent shows: the title, the confirm and denial actions, and any other the
+    /// transaction gives. The profile words each of the three the transaction lacks. The denial is
+    /// the wallet's [`WalletText::Deny`] (PaSO Proof Metadata §3.2).
     pub ui_labels: UiLabels,
     /// The items, in the order they show. The payment header's two items stay out.
     pub items: Vec<DisplayItem>,
@@ -189,7 +191,7 @@ pub struct HeaderItem {
     pub value: Text,
     /// The kind of value.
     pub value_type: Option<&'static str>,
-    /// The JSON value the item shows.
+    /// The value as its `value_type` reads it.
     pub raw: Option<RawValue>,
 }
 

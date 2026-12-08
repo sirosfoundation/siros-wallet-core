@@ -1,4 +1,4 @@
-//! check_props.py `check_dressed` on one dressed case: PaSO View §2-4 on each rendering, the
+//! check_props.py `check_dressed` on one dressed case: the outcome of each PaSO rendering, the
 //! request rules with the real registry, each profile's binding rule against what the core bound
 //! or excluded, the box the core composes for each entry, then the display and the responses.
 
@@ -26,10 +26,11 @@ use siros_testkit::fixtures::{self, Held};
 use siros_testkit::probe::read_query;
 
 use crate::common::registry;
+use crate::display;
 use crate::generate::Dressed;
+use crate::outcome;
 use crate::spec::Spec;
 use crate::tally::Tally;
-use crate::{display, outcome};
 
 /// A dressed case as the checks read it: the request, the real registry, the wallet, its
 /// configuration, context and static entries, each query as its format parsed it.
@@ -264,8 +265,8 @@ pub fn check(dressed: &Dressed, spec: &Spec, tally: &mut Tally) {
     let env = &dressed.env;
     let context = crate::common::own_modules(env, dressed.amounts);
     let renders = renders(&request, &wallet, env, context);
-    // The PaSO renderer on every entry for every credential whose metadata lists its type, or
-    // that brings its own metadata.
+    // The outcome of the PaSO renderer on every entry for every credential whose metadata lists
+    // its type, or that brings its own metadata.
     for rendering in &renders {
         let credential = wallet
             .credentials()
@@ -279,15 +280,7 @@ pub fn check(dressed: &Dressed, spec: &Spec, tally: &mut Tally) {
             .get(entry.kind().as_str())
             .is_some();
         if json.get("metadata").is_some() || listed {
-            outcome::check(
-                &json,
-                &document,
-                &rendering.outcome,
-                env,
-                context,
-                spec,
-                tally,
-            );
+            tally.add(outcome::tag(&rendering.outcome));
         }
     }
     let accepted = match Accepted::new(&request, &*registry) {
@@ -631,32 +624,23 @@ fn boxes(
             .rendered(first, candidate.credential.id.as_str())
             .as_ref()
             .expect("the bound entry renders");
-        let t = &rendered.view;
         let transaction = view.entry.transaction().expect("a transaction block");
-        assert_eq!(transaction.ui_labels, t.ui_labels, "P-header");
-        let shown = t.items();
-        let hint = t.ui_labels.get(UiLabels::SECURITY_HINT);
-        match CredmanEntry::of(&view.entry) {
-            CredmanEntry::Payment(payment) => {
-                // View §2: merchant and amount show once, in the payment entry; every other
-                // transaction item stays an item, then the card's; the hint is the additional
-                // information.
-                let heads = t.payment.expect("P-payment rows");
-                let (merchant, amount) = t.payment_texts().expect("P-payment rows");
-                let rest: Vec<_> = t
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(k, _)| *k != heads.merchant().get() && *k != heads.amount().get())
-                    .map(|(_, row)| row.item.clone())
-                    .collect();
-                assert_eq!(rest.len() + 2, shown.len(), "P-proxy rows");
-                let mut want = rest;
-                want.extend(drawn.items.iter().cloned());
+        assert_eq!(transaction.ui_labels, rendered.view.ui_labels, "P-header");
+        let hint = transaction.ui_labels.get(UiLabels::SECURITY_HINT);
+        // The block's items, then the card's.
+        let mut want = transaction.items.clone();
+        want.extend(drawn.items.iter().cloned());
+        // The design doc's payment header (PSD2 RTS Art. 5(1)(a)): a block with a payment header
+        // shows as a Payment entry, any other block as a Standard entry. siros-paso's property
+        // suite checks which renderings carry a header.
+        match (transaction.payment.as_ref(), CredmanEntry::of(&view.entry)) {
+            (Some(header), CredmanEntry::Payment(payment)) => {
+                // Merchant and amount show once, in the payment entry; every other transaction
+                // item stays an item, then the card's; the hint is the additional information.
                 assert_eq!(payment.items, want, "P-proxy rows");
                 assert_eq!(
                     (&payment.merchant, &payment.amount),
-                    (merchant, amount),
+                    (&header.counterparty.value, &header.amount.value),
                     "P-payment box"
                 );
                 assert_eq!(
@@ -679,11 +663,8 @@ fn boxes(
                 );
                 tally.add("payment boxes");
             }
-            CredmanEntry::Standard(standard) => {
+            (None, CredmanEntry::Standard(standard)) => {
                 // The card stays the box's identity; the transaction's items come first.
-                assert!(t.payment_texts().is_none(), "P-standard box");
-                let mut want = shown;
-                want.extend(drawn.items.iter().cloned());
                 assert_eq!(standard.items, want, "P-proxy rows");
                 assert_eq!(
                     (standard.icon.icon(), &standard.title, &standard.subtitle),
@@ -697,6 +678,7 @@ fn boxes(
                 assert_eq!(standard.warning.as_ref(), hint, "P-hint on the entry");
                 tally.add("PaSO standard boxes");
             }
+            (header, entry) => panic!("P-payment header: {header:?} against {entry:?}"),
         }
         if hint.is_some() {
             tally.add("hints on entries");

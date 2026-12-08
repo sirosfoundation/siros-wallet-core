@@ -269,45 +269,18 @@ fn metadata_that_breaks_proof_metadata_section_3_makes_the_type_unsupported() {
             ..
         })
     );
-    // Proof Metadata §3.2-3.3: rulebook-defined ui_labels keys are validated as display arrays
-    // (100-grapheme default cap) and rendered into the open ui_labels map.
-    decided!(
-        render(
-            &format!(
-                r#"{{"claims": [{{"path": ["transaction_id"]}}, {}], "ui_labels": {{"x": 5}}}}"#,
-                n("")
-            ),
-            payload
-        ),
-        Outcome::Unsupported(Unsupported::EmptyArray { .. })
+    // Proof Metadata §3.2: "The Wallet SHALL ignore any unrecognised UI element identifiers."
+    // The entry renders as it does without the identifier: the same locale, labels and items. The
+    // identifier's array holds German alone, so View §4 over it would find no tag under `en`.
+    let bare = claims(&n(""));
+    let unrecognised = format!(
+        r#"{{"claims": [{{"path": ["transaction_id"]}}, {}], "ui_labels": {{"x": [{{"locale": "de", "value": "X"}}]}}}}"#,
+        n("")
     );
-    decided!(
-        render(
-            &format!(
-                r#"{{"claims": [{{"path": ["transaction_id"]}}, {}], "ui_labels": {{"rulebook_banner": [{{"locale": "en", "value": "{}"}}]}}}}"#,
-                n(""),
-                "b".repeat(101)
-            ),
-            payload
-        ),
-        Outcome::Unsupported(Unsupported::UiLabel {
-            violation: LabelViolation::TooLong {
-                clusters: 101,
-                max: 100
-            },
-            ..
-        })
-    );
-    assert!(
-        render(
-            &format!(
-                r#"{{"claims": [{{"path": ["transaction_id"]}}, {}], "ui_labels": {{"rulebook_banner": [{{"locale": "en", "value": "{}"}}]}}}}"#,
-                n(""),
-                "b".repeat(100)
-            ),
-            payload
-        )
-        .is_ok()
+    let view = render(&bare, payload).expect("renders").view;
+    assert_eq!(
+        render(&unrecognised, payload).map(|rendered| rendered.view),
+        Ok(view)
     );
 }
 

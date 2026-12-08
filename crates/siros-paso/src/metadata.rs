@@ -9,6 +9,7 @@ use std::num::NonZeroUsize;
 
 use siros_i18n::Message;
 use siros_openid4vp::claims::ClaimPath;
+use siros_openid4vp::consent::UiLabels;
 use siros_openid4vp::ids::LocaleTag;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::refusal::{ReprItem, ReprOption};
@@ -21,9 +22,8 @@ use crate::path::claim_text;
 use crate::template::{Referent, Referents, Template, nulls};
 use crate::value::{FormattedKind, ValueKind};
 
-/// A UI element identifier (Proof Metadata §3.2): the four standard identifiers plus any
-/// additional rulebook-defined key.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A UI element identifier the wallet recognises (Proof Metadata §3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UiKey {
     /// `transaction_title`.
     TransactionTitle,
@@ -31,46 +31,43 @@ pub enum UiKey {
     AffirmativeActionLabel,
     /// `denial_action_label`.
     DenialActionLabel,
-    /// `security_hint` (strictly plain text, shown verbatim).
+    /// `security_hint`.
     SecurityHint,
-    /// Any additional rulebook-defined UI element identifier.
-    Other(String),
 }
 
 impl UiKey {
-    /// The identifier.
+    const ALL: [Self; 4] = [
+        Self::TransactionTitle,
+        Self::AffirmativeActionLabel,
+        Self::DenialActionLabel,
+        Self::SecurityHint,
+    ];
+
+    /// The identifier, which keys its label in [`UiLabels`].
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub const fn name(self) -> &'static str {
         match self {
-            Self::TransactionTitle => "transaction_title",
-            Self::AffirmativeActionLabel => "affirmative_action_label",
-            Self::DenialActionLabel => "denial_action_label",
-            Self::SecurityHint => "security_hint",
-            Self::Other(name) => name.as_str(),
+            Self::TransactionTitle => UiLabels::TRANSACTION_TITLE,
+            Self::AffirmativeActionLabel => UiLabels::AFFIRMATIVE_ACTION_LABEL,
+            Self::DenialActionLabel => UiLabels::DENIAL_ACTION_LABEL,
+            Self::SecurityHint => UiLabels::SECURITY_HINT,
         }
     }
 
-    /// Parses a UI element identifier into a standard variant or [`Self::Other`].
+    /// The UI element of an identifier the wallet recognises.
     #[must_use]
-    pub fn parse(name: &str) -> Self {
-        match name {
-            "transaction_title" => Self::TransactionTitle,
-            "affirmative_action_label" => Self::AffirmativeActionLabel,
-            "denial_action_label" => Self::DenialActionLabel,
-            "security_hint" => Self::SecurityHint,
-            other => Self::Other(other.to_owned()),
-        }
+    pub fn of(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|key| key.name() == name)
     }
 
     /// Where its labels show.
     #[must_use]
-    pub const fn slot(&self) -> LabelSlot {
+    pub const fn slot(self) -> LabelSlot {
         match self {
             Self::TransactionTitle => LabelSlot::Title,
             Self::AffirmativeActionLabel => LabelSlot::Affirmative,
             Self::DenialActionLabel => LabelSlot::Denial,
             Self::SecurityHint => LabelSlot::Hint,
-            Self::Other(_) => LabelSlot::Other,
         }
     }
 }
@@ -117,7 +114,7 @@ impl ArrayAt {
                 violation,
             },
             Self::Ui { key } => Unsupported::UiLabel {
-                key: key.clone(),
+                key: *key,
                 violation,
             },
         }
@@ -357,6 +354,19 @@ const KINDS: [(&str, ValueKind); 10] = [
 ];
 
 impl ValueType {
+    /// The `value_type` an item of the claim carries; `None` for plain text. A template's item
+    /// carries its inner type, which formats the interpolation (View §3 `template:`). A label shown
+    /// alone keeps its claim's type: `label_only` is only the declared one (Generic §3.1 rule 4
+    /// shows a `null` custom claim's label alone).
+    pub(crate) fn item_type(self) -> Option<&'static str> {
+        match self {
+            Self::Plain => None,
+            Self::LabelOnly => Some("label_only"),
+            Self::Kind(kind) => type_name(kind),
+            Self::Template(inner) => type_name(ValueKind::Formatted(inner)),
+        }
+    }
+
     /// The value type a claim's `value_type` names; `None` for one the wallet does not support.
     /// A template's inner type reads a string: an image is resolved before the locale its
     /// interpolation needs is known, and no string is a boolean.
@@ -386,10 +396,15 @@ impl ValueType {
 /// The `value_type` naming a kind, `plain text` for text.
 #[must_use]
 pub fn kind_name(kind: ValueKind) -> &'static str {
+    type_name(kind).unwrap_or("plain text")
+}
+
+/// The `value_type` naming a kind; `None` for plain text, which View §3 names by omission.
+pub(crate) fn type_name(kind: ValueKind) -> Option<&'static str> {
     KINDS
         .iter()
         .find(|(_, known)| *known == kind)
-        .map_or("plain text", |(name, _)| name)
+        .map(|(name, _)| *name)
 }
 
 /// Whether a claim is `mandatory`: written `true`.
@@ -665,8 +680,9 @@ fn value_type(
 }
 
 impl<'m> UiLabel<'m> {
-    /// Every UI label of a `ui_labels` object (Proof Metadata §3.2), in the order written, each
-    /// validated under §3.3 and each template checked against the claims of `referents`.
+    /// The recognised UI labels of a `ui_labels` object, in the order written, each template
+    /// against the claims of `referents`. Proof Metadata §3.2: "The Wallet SHALL ignore any
+    /// unrecognised UI element identifiers", whatever their value.
     fn parse_all(
         node: &'m Node<'m>,
         limits: LabelLimits,
@@ -676,7 +692,8 @@ impl<'m> UiLabel<'m> {
         object
             .members()
             .iter()
-            .map(|member| Self::parse(UiKey::parse(&member.name), &member.value, limits, referents))
+            .filter_map(|member| UiKey::of(&member.name).map(|key| (key, &member.value)))
+            .map(|(key, value)| Self::parse(key, value, limits, referents))
             .collect()
     }
 
@@ -692,15 +709,14 @@ impl<'m> UiLabel<'m> {
         } else {
             Typing::Text
         };
-        let limit = limits.of(key.slot());
         let entries = DisplayArray::parse(
             node,
             &ArrayShape {
                 text: "value",
                 typed_by: "value_type",
                 typing,
-                limit,
-                at: ArrayAt::Ui { key: key.clone() },
+                limit: limits.of(key.slot()),
+                at: ArrayAt::Ui { key },
             },
             Referents {
                 claims: referents,

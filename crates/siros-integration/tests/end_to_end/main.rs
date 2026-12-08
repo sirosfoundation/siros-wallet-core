@@ -19,7 +19,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use siros_openid4vp::consent::{ConsentEntry, UiLabels};
+use siros_openid4vp::consent::ConsentEntry;
 use std::num::NonZeroU32;
 
 use siros_openid4vp::host::{
@@ -330,7 +330,8 @@ fn a2_envelopes(a2: &Value) -> Value {
         .collect()
 }
 
-/// Core A.4: the payment screen of A.1's transaction in English.
+/// Core A.4: the payment screen of A.1's transaction in English. A.1 gives no denial label, so the
+/// wallet words its own (Proof Metadata §3.2).
 fn assert_core_a4(answered: &Answered) {
     let transaction = answered
         .entry
@@ -338,19 +339,8 @@ fn assert_core_a4(answered: &Answered) {
         .expect("a payment's transaction block");
     let labels = &transaction.ui_labels;
     assert_eq!(
-        [
-            labels.get(UiLabels::TRANSACTION_TITLE).expect("title"),
-            labels
-                .get(UiLabels::AFFIRMATIVE_ACTION_LABEL)
-                .expect("confirm"),
-        ]
-        .map(ToString::to_string),
-        ["Payment Confirmation", "Pay"]
-    );
-    assert_eq!(
-        labels.get(UiLabels::DENIAL_ACTION_LABEL),
-        None,
-        "Core A.1 omits denial_action_label; the wallet uses root ui_labels"
+        [labels.title(), labels.confirm(), labels.deny()].map(ToString::to_string),
+        ["Payment Confirmation", "Pay", "Cancel"]
     );
     let header = transaction.payment.as_ref().expect("a payment's header");
     assert_eq!(

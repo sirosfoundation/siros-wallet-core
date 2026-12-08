@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 use siros_i18n::{Context, Text};
 use siros_openid4vp::consent::UiLabels;
+use siros_openid4vp::rows::WalletText;
 use siros_paso::Rendered;
 use siros_paso::mandate::MandateLabel;
 use siros_paso::markdown::plain as unmarked;
@@ -11,7 +12,7 @@ use siros_paso::outcome::Outcome;
 use crate::common::plain;
 
 use super::replay::{Array, Replay, shows_template};
-use super::{Tally, at, concrete, given, kind_of, mandate_claims, select};
+use super::{Tally, at, concrete, given, header_paths, kind_of, mandate_claims, select};
 
 /// View §2-4 on one entry rendered for the card: `display_locale` and each display array's text
 /// against View §4's step 1 replayed over the metadata and the payload (the credential excluded
@@ -44,6 +45,9 @@ pub(super) fn outcome(
         return;
     };
     tally.add("rendered");
+    if mandate {
+        tally.add("renderings by the Mandate rulebook");
+    }
     let locale = view.locale.as_str();
     assert_eq!(
         replay.select(locales, true).as_deref(),
@@ -116,12 +120,23 @@ pub(super) fn outcome(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         };
+        // View §3: an item carries its claim's declared value_type, a template's inner type.
+        assert_eq!(
+            row.item.value_type,
+            value_type
+                .as_deref()
+                .map(|declared| declared.strip_prefix("template:").unwrap_or(declared)),
+            "P-value_type {row:?}"
+        );
         match &row.item.value {
-            Some(_) => assert_eq!(
-                row.kind.map_or("<none>", |kind| kind.as_str()),
-                kind_of(value_type.as_deref()),
-                "P-kind {row:?}"
-            ),
+            Some(_) => {
+                assert_eq!(
+                    row.kind.map_or("<none>", |kind| kind.as_str()),
+                    kind_of(value_type.as_deref()),
+                    "P-kind {row:?}"
+                );
+                tally.add("rows checked for kind");
+            }
             None => {
                 tally.add("full-text rows");
                 assert!(
@@ -169,36 +184,24 @@ pub(super) fn outcome(
     assert_eq!(got, want, "P-coverage");
     let ui = meta.get("ui_labels");
     let ui_array = |key: &str| ui.and_then(|u| u.get(key)).and_then(Value::as_array);
-    let shown = plain;
-    let mut labels = vec![(
-        "security_hint",
-        view.ui_labels.get(UiLabels::SECURITY_HINT).map(shown),
-    )];
-    if !mandate {
-        labels.extend([
-            (
-                "transaction_title",
-                view.ui_labels.get(UiLabels::TRANSACTION_TITLE).map(shown),
-            ),
-            (
-                "affirmative_action_label",
-                view.ui_labels
-                    .get(UiLabels::AFFIRMATIVE_ACTION_LABEL)
-                    .map(shown),
-            ),
-            (
-                "denial_action_label",
-                view.ui_labels.get(UiLabels::DENIAL_ACTION_LABEL).map(shown),
-            ),
-        ]);
-    }
-    for (key, got) in labels {
+    // The given metadata words the Mandate rulebook's security_hint alone.
+    let keys: &[&str] = if mandate {
+        &[UiLabels::SECURITY_HINT]
+    } else {
+        &[
+            UiLabels::SECURITY_HINT,
+            UiLabels::TRANSACTION_TITLE,
+            UiLabels::AFFIRMATIVE_ACTION_LABEL,
+            UiLabels::DENIAL_ACTION_LABEL,
+        ]
+    };
+    for &key in keys {
+        let got = view.ui_labels.get(key).map(plain);
         if ui_array(key).is_none() {
-            if key == "denial_action_label" {
-                assert!(
-                    got.is_none(),
-                    "P-no wallet denial fallback in transaction ui_labels"
-                );
+            // View §2: the hint shows exactly when the metadata gives it. The rulebook words an
+            // absent title and confirm action, and the wallet an absent denial (checked below).
+            if key == UiLabels::SECURITY_HINT {
+                assert_eq!(got, None, "P-ui label {key} unwritten");
             }
             continue;
         }
@@ -208,21 +211,25 @@ pub(super) fn outcome(
         let shown = got.expect("P-a UI label the metadata gives shows");
         let (shows, template) = matches(&shown, want, "value", "value_type");
         assert!(shows, "P-replayed ui label {key}: {shown:?} against {want}");
+        tally.add("ui labels checked for locale");
         if template {
             tally.add("template labels replayed");
         }
     }
-    assert_eq!(
-        view.ui_labels.get(UiLabels::SECURITY_HINT).is_some(),
-        ui_array("security_hint").is_some(),
-        "P-hint"
-    );
-    if kind == "urn:paso:sca:global:payment:1"
-        && let Some((merchant, amount)) = view.payment_texts()
-    {
-        assert!(
-            !shown(merchant).trim().is_empty() && !shown(amount).trim().is_empty(),
-            "P-payment {view:?}"
-        );
+    // Proof Metadata §3.2: a denial label the metadata does not give is the wallet's own. The
+    // Mandate rulebook reads the metadata's security_hint alone.
+    if mandate || ui_array(UiLabels::DENIAL_ACTION_LABEL).is_none() {
+        let own = context
+            .resolve(&WalletText::Deny)
+            .expect("the test app words the denial");
+        assert_eq!(view.ui_labels.deny(), &own, "P-the wallet's own denial");
+        tally.add("the wallet's own denial");
     }
+    // The design doc's payment header (PSD2 RTS Art. 5(1)(a)): a Payment entry presents as a
+    // payment exactly when its payee name and amount show a text.
+    assert_eq!(
+        view.payment.is_some(),
+        header_paths(entry, &meta).is_some(),
+        "P-payment rows {view:?}"
+    );
 }
