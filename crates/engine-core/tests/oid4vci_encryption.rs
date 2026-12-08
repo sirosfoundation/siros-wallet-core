@@ -151,3 +151,35 @@ fn a_mismatched_algorithm_refuses() {
     let err = decrypt_encrypted_response("a.b.c.d.e", &key).expect_err("refuses");
     assert!(matches!(err, EncryptionError::Decrypt(_)));
 }
+
+/// The credential and deferred fetches admit a response of up to 4 MiB, and an encrypted
+/// response past 1 MiB is a JWE the decrypt must open. The issuer is jose-rs, as in
+/// `the_encrypted_response_roundtrips`.
+#[test]
+fn an_encrypted_response_over_1_mib_decrypts() {
+    let key = EphemeralResponseKey::generate().expect("keygen");
+    let mut recipient =
+        serde_json::from_value::<jose_rs::jwk::Jwk>(key.public_jwk.clone()).expect("public jwk");
+    recipient.alg = Some("ECDH-ES".to_owned());
+    let credential = "a".repeat(1 << 20);
+    let plaintext =
+        serde_json::to_vec(&serde_json::json!({ "credential": credential })).expect("serialize");
+    let jwe = jose_rs::jwe::compact::encrypt_with_jwk_header(
+        &recipient,
+        jose_rs::header::JoseHeader::for_jwe(
+            jose_rs::algorithm::JweAlgorithm::EcdhEs,
+            jose_rs::algorithm::JweEncryption::A256GCM,
+        ),
+        &plaintext,
+        jose_rs::algorithm::JweEncryption::A256GCM,
+    )
+    .expect("encrypt");
+    assert!(
+        (1 << 20) < jwe.len() && jwe.len() < (4 << 20),
+        "the JWE is {} bytes",
+        jwe.len()
+    );
+
+    let decrypted = decrypt_encrypted_response(&jwe, &key).expect("decrypt");
+    assert_eq!(decrypted.credential.as_deref(), Some(credential.as_str()));
+}
