@@ -17,6 +17,7 @@ use siros_explain::Explain;
 
 use crate::ids::KeyId;
 use crate::json::{JsonError, Node, Object};
+use crate::names::NameIndex;
 #[cfg(feature = "request-decryption")]
 use crate::request::{ContentEncryption, KeyAgreement};
 use parts::{decode, object, utf8};
@@ -329,9 +330,10 @@ impl JsonSignature {
                     header: "crit".to_owned(),
                 });
             }
+            let protected_names = NameIndex::new(header.members.names().enumerate());
             if let Some(name) = unprotected
                 .names()
-                .find(|name| header.members.get(name).is_some())
+                .find(|name| protected_names.position(name).is_some())
             {
                 return Err(JwsError::HeaderTwice {
                     header: name.to_owned(),
