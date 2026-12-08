@@ -484,9 +484,9 @@ async fn post_invitation(
     }
     if purpose == wmp_core::invitation::INVITATION_PURPOSE_JOIN {
         // The group the invitation joins its consumer into: a session the
-        // store must hold (the inviter's own group session), named by the
-        // caller. Unnamed or unknown: `-32602` — the invitation names a
-        // bootstrap target, never a guess.
+        // caller owns. wmp-invitation §5.3 step 2 requires the responder to
+        // be authorized to add participants. An unknown session and a
+        // foreign one answer the same `-32602` (wmp-transport §4.3.1).
         let session_id = body_value
             .get("session_id")
             .and_then(serde_json::Value::as_str)
@@ -498,10 +498,15 @@ async fn post_invitation(
                 "the join invitation names no session",
             );
         }
-        if server.store.get(&session_id).is_none() {
+        let owner = principal.key();
+        if !server
+            .store
+            .get(&session_id)
+            .is_some_and(|session| session.owned_by(&owner))
+        {
             return error_response(
                 wmp_core::error::ERR_INVALID_PARAMS as i64,
-                "the join invitation names an unknown session",
+                "the join invitation names no session the caller owns",
             );
         }
         invitation.session_id = session_id;
