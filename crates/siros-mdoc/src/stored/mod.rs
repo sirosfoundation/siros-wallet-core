@@ -80,7 +80,6 @@ pub(crate) use dates::{Day, Tdate};
 pub(crate) use {position, text_value};
 
 mod dates;
-mod device;
 mod device_key;
 mod error;
 mod issuer_auth;
@@ -92,7 +91,7 @@ mod names;
 mod signature;
 
 pub use crate::cose::{Curve, SignatureAlgorithm};
-pub use device::{DeviceNameSpaces, device_signing_input};
+pub use crate::device_authentication::{DeviceNameSpaces, device_signing_input};
 pub use device_key::{DeviceKey, P256Key, PointError};
 pub use error::{
     AlgorithmFault, ArrayIndex, CborError, CoseFault, DeviceKeyFault, DocTypeFault, EnvelopeFault,

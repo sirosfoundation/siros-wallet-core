@@ -4,7 +4,7 @@
 
 use sha2::{Digest, Sha256};
 use siros_explain::Explain;
-use siros_openid4vp::cbor::{self, CborError, Value, embedded};
+use siros_openid4vp::cbor::{self, CborError, Content, Item, Value, Written, embedded};
 use siros_openid4vp::detail;
 use siros_openid4vp::ids::{ClientId, Nonce, Origin};
 use siros_openid4vp::json::{Node, quote};
@@ -137,7 +137,7 @@ impl<'s> Handover<'s> {
 /// `[null, null, Handover]` from [`SessionTranscript::of`], or a transcript a Verifier holds
 /// ([`SessionTranscript::decode`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SessionTranscript(Vec<u8>);
+pub struct SessionTranscript(Item);
 
 impl SessionTranscript {
     /// B.2.6.1's `["OpenID4VPHandover", SHA-256(CBOR([clientId, nonce, thumbprint or null,
@@ -180,15 +180,15 @@ impl SessionTranscript {
             ),
         };
         let hash = Sha256::digest(cbor::encode(&Value::Array(info))?);
-        cbor::encode(&Value::Array(vec![
+        let encoded = cbor::encode(&Value::Array(vec![
             Value::Null,
             Value::Null,
             Value::Array(vec![
                 Value::Text(name.to_owned()),
                 Value::Bytes(hash.to_vec()),
             ]),
-        ]))
-        .map(Self)
+        ]))?;
+        Item::parse(encoded).map(Self)
     }
 
     /// The transcript a Verifier holds, its CBOR `encoded`: one data item, an array of
@@ -199,8 +199,9 @@ impl SessionTranscript {
     /// [`TranscriptError::Cbor`] when `encoded` is no single CBOR data item the wallet reads,
     /// [`TranscriptError::Items`] when the item is no array of three.
     pub fn decode(encoded: Vec<u8>) -> Result<Self, TranscriptError> {
-        match cbor::decode(&encoded)? {
-            Value::Array(items) if items.len() == 3 => Ok(Self(encoded)),
+        let written = Written::read(&encoded)?;
+        match written.content() {
+            Content::Array(items) if items.len() == 3 => Ok(Self(Item::from(&written))),
             _ => Err(TranscriptError::Items),
         }
     }
@@ -208,6 +209,11 @@ impl SessionTranscript {
     /// The encoding, as B.2.6's SessionTranscript examples print it.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    /// The transcript as a data item DeviceAuthentication holds.
+    pub(crate) fn item(&self) -> &Item {
         &self.0
     }
 
@@ -217,7 +223,7 @@ impl SessionTranscript {
     ///
     /// ciborium cannot write the tagged byte string.
     pub fn tagged_bytes(&self) -> Result<SessionTranscriptBytes, CborError> {
-        cbor::encode(&embedded(self.0.clone())).map(SessionTranscriptBytes)
+        cbor::encode(&embedded(self.0.as_bytes().to_vec())).map(SessionTranscriptBytes)
     }
 }
 

@@ -63,7 +63,7 @@ pub enum MemberValue {
 
 /// One CBOR data item in its encoding, its keys distinct at every depth. `Item::parse`, through
 /// `cbor::decode`, makes one, and so does a part of what `cbor::Written::read` read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Item(Vec<u8>);
 
 /// The part in its encoding as written: `Written::read` has refused a key twice at every depth.

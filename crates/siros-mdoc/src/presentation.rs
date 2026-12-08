@@ -27,7 +27,7 @@ use siros_openid4vp::request::AgreeableKey;
 
 use crate::cose::{DeviceKeyView, device_mac, device_signature};
 use crate::device_authentication::{
-    DeviceNameSpacesBytes, Element, ElementValue, device_authentication_bytes,
+    DeviceNameSpaces, Element, ElementValue, device_authentication_bytes,
 };
 use crate::device_mac::{DeviceMac, Mac};
 use crate::issuer_signed::{DOCUMENT, Disclosed, IssuerSigned};
@@ -241,7 +241,7 @@ pub(crate) fn present<H: Has<dyn Haip> + MayHave<dyn DeviceMac>>(
             refused,
         )
     })?;
-    let namespaces = DeviceNameSpacesBytes::of(&device).map_err(caused(id, "DeviceNameSpaces"))?;
+    let namespaces = DeviceNameSpaces::of(&device).map_err(caused(id, "DeviceNameSpaces"))?;
     let transcript = SessionTranscript::of(&Handover::of(presenting.session)?)
         .map_err(caused(id, "SessionTranscript"))?;
     let detached = device_authentication_bytes(&transcript, doctype, &namespaces)

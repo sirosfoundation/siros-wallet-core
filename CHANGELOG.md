@@ -630,6 +630,9 @@ All notable changes to this workspace. The format follows
   - `EnvelopeFault::NotMap` and `ItemFault::NotMap` are an IssuerSigned and an item that are no
     map.
   - `MdocError::RepeatedElement` names the namespace and the element.
+- `stored::device_signing_input` signs the DeviceAuthenticationBytes the presentation writes,
+  through coset's `sig_structure_data`. `stored::DeviceNameSpaces` is the presentation's
+  DeviceNameSpacesBytes. A `SessionTranscript` holds an `Item`.
 - `siros-mdoc`'s presentation carries the issuer's IssuerSignedItemBytes and IssuerAuth as
   written. The DeviceResponse keeps the CDDL's member order, as ISO/IEC 18013-5:2021 §8.1 admits
   and Annex D's example writes. `IssuerSigned::disclose` returns a `Composed`, and

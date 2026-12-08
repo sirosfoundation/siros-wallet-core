@@ -1,9 +1,13 @@
 //! What the device signs and authenticates (ISO/IEC 18013-5 §8.3.2.1.2.2, §9.1.3.4):
-//! DeviceNameSpacesBytes and DeviceAuthenticationBytes.
+//! DeviceNameSpacesBytes and DeviceAuthenticationBytes, and the Sig_structure over them.
 
+use crate::stored::{DocType, SigStructure};
 use crate::transcript::SessionTranscript;
 use siros_explain::Explain;
-use siros_openid4vp::cbor::{self, CborError, Item, Value, embedded};
+use siros_openid4vp::cbor::cose::coset::{
+    HeaderBuilder, ProtectedHeader, SignatureContext, iana, sig_structure_data,
+};
+use siros_openid4vp::cbor::{self, CborError, Composed, Item, Value, embedded};
 use siros_openid4vp::json::{JsonError, Node};
 use siros_openid4vp::plugins::MemberValue;
 
@@ -68,11 +72,22 @@ impl<'a> ElementValue<'a> {
     }
 }
 
-/// DeviceNameSpacesBytes: `#6.24(bstr .cbor DeviceNameSpaces)`, its bytes kept as written so the
-/// Verifier rebuilds DeviceAuthentication over them.
-pub(crate) struct DeviceNameSpacesBytes(Item);
+/// `DeviceNameSpacesBytes = #6.24(bstr .cbor DeviceNameSpaces)`: the map's encoding, one data item
+/// with distinct keys, kept as written so the Verifier rebuilds DeviceAuthentication over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceNameSpaces {
+    encoded: Vec<u8>,
+}
 
-impl DeviceNameSpacesBytes {
+impl DeviceNameSpaces {
+    /// No element: `{}`.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            encoded: vec![0xa0],
+        }
+    }
+
     /// `{ * NameSpace => { + DataElementIdentifier => DataElementValue } }`, each name space with
     /// its elements in the order given; refused when a name space, an element or a key at any
     /// depth comes twice, which `Item::parse` of the encoding finds.
@@ -89,29 +104,60 @@ impl DeviceNameSpacesBytes {
                 Ok((Value::Text((*namespace).to_owned()), Value::Map(items)))
             })
             .collect::<Result<Vec<_>, CborError>>()?;
-        Item::parse(cbor::encode(&Value::Map(map))?).map(Self)
+        let item = Item::parse(cbor::encode(&Value::Map(map))?)?;
+        Ok(Self {
+            encoded: item.as_bytes().to_vec(),
+        })
     }
 
     /// The tagged byte string DeviceSigned and DeviceAuthentication hold.
     pub(crate) fn tagged(&self) -> Value {
-        embedded(self.0.as_bytes().to_vec())
+        embedded(self.encoded.clone())
     }
 }
 
 /// DeviceAuthenticationBytes: `#6.24(bstr .cbor ["DeviceAuthentication", SessionTranscript,
 /// DocType, DeviceNameSpacesBytes])`, the detached payload of DeviceSignature and DeviceMac.
+/// The transcript keeps its own encoding.
 pub(crate) fn device_authentication_bytes(
     transcript: &SessionTranscript,
     doctype: &str,
-    namespaces: &DeviceNameSpacesBytes,
+    namespaces: &DeviceNameSpaces,
 ) -> Result<Vec<u8>, CborError> {
-    // A four-item array (RFC 8949 §3.1, major type 4) holding the transcript's own encoding.
-    let mut authentication = vec![0x84];
-    authentication.extend(cbor::encode(&Value::Text(
-        "DeviceAuthentication".to_owned(),
-    ))?);
-    authentication.extend_from_slice(transcript.as_bytes());
-    authentication.extend(cbor::encode(&Value::Text(doctype.to_owned()))?);
-    authentication.extend(cbor::encode(&namespaces.tagged())?);
+    let authentication = Composed::Array(vec![
+        Composed::Value(Value::Text("DeviceAuthentication".to_owned())),
+        Composed::Item(transcript.item()),
+        Composed::Value(Value::Text(doctype.to_owned())),
+        Composed::Value(namespaces.tagged()),
+    ])
+    .encode()?;
     cbor::encode(&embedded(authentication))
+}
+
+/// The `Sig_structure` an ES256 device key signs for DeviceAuthentication (ISO/IEC 18013-5
+/// §9.1.3.6): RFC 9052 §4.4's `["Signature1", << {1: -7} >>, h'', DeviceAuthenticationBytes]`.
+/// coset builds it, as it does for DeviceSignature, with §9's shortest heads.
+///
+/// # Errors
+///
+/// ciborium cannot write a text or a byte string.
+pub fn device_signing_input(
+    session_transcript: &SessionTranscript,
+    doc_type: &DocType,
+    name_spaces: &DeviceNameSpaces,
+) -> Result<SigStructure, CborError> {
+    let detached = device_authentication_bytes(session_transcript, doc_type.as_str(), name_spaces)?;
+    let protected = ProtectedHeader {
+        original_data: None,
+        header: HeaderBuilder::new()
+            .algorithm(iana::Algorithm::ES256)
+            .build(),
+    };
+    Ok(SigStructure::new(sig_structure_data(
+        SignatureContext::CoseSign1,
+        protected,
+        None,
+        &[],
+        &detached,
+    )))
 }

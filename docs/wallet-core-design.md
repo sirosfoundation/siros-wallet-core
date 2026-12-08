@@ -6715,7 +6715,7 @@ reader, so milestone 2 carries the reader over.
 | `issuer_auth::IssuerAuth`: `x5chain`, algorithm, Sig_structure | Carried over: the view's `issuer_alg` and `issuer_curve`; the chain for siros-trust. It reads through the core's `cose::read_sign1`, which builds its Sig_structure (section 4.9.4). |
 | `key_authorizations::KeyAuthorizations` (M3, B.2.1) | siros-mdoc's view (`key_authorizations`) and its placement of a profile's members. |
 | `disclosure`: `Disclosure`, `ElementId`, `device_response` (M2) | siros-mdoc's `IssuerSigned::disclose` and its DeviceResponse. |
-| `device`: `device_signing_input`, `DeviceNameSpaces`, `DeviceSignedElement` | siros-mdoc's `device_authentication`, made public for siros-zkp-catalogues; `DeviceNameSpacesBytes`. |
+| `device`: `device_signing_input`, `DeviceNameSpaces`, `DeviceSignedElement` | siros-mdoc's `device_authentication`, made public for siros-zkp-catalogues under `stored`. `DeviceNameSpaces` is the presentation's DeviceNameSpacesBytes. `device_signing_input` signs `device_authentication_bytes` through coset's `sig_structure_data`. |
 | `signature`: `SessionTranscript`, `SigStructure`, `MessageDigest`, `CoseAlgorithm` | siros-mdoc's `SessionTranscript` (section 6, commit 6) and coset's structures. |
 | `device_key`: `P256Key`, `PointError` | The view's `device_alg` and `device_curve`; the key stays the platform's. |
 | `es256::es256_verifies` (feature `crypto`) | The registration's issuer signature check, made with the app's crypto (section 4.3's credential registration row; HAIP §6.1.1); siros-zkp-catalogues' own check (section 10.5). |
