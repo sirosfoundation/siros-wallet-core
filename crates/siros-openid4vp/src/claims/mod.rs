@@ -20,6 +20,7 @@ use siros_explain::Explain;
 
 use crate::ids::ClaimId;
 use crate::json::{Node, Number};
+use crate::names::NameIndex;
 use crate::plugins::{OptionIndex, OptionItems, Options};
 use crate::request::Item;
 
@@ -387,17 +388,17 @@ impl<'a> Claims<'a> {
                 .map(|(k, claim)| Claim::parse(k, claim))
                 .collect::<Result<Vec<_>, _>>()?,
         };
-        if let Some(twice) = claims.iter().enumerate().find_map(|(k, claim)| {
-            claim.id.as_ref().filter(|id| {
-                claims
-                    .iter()
-                    .take(k)
-                    .any(|earlier| earlier.id.as_ref() == Some(*id))
-            })
-        }) {
-            return Err(ClaimsError::IdTwice {
-                id: twice.to_string(),
-            });
+        let positions = NameIndex::new(
+            claims
+                .iter()
+                .enumerate()
+                .filter_map(|(k, claim)| Some((k, claim.id.as_ref()?.as_str()))),
+        );
+        if let Some(id) = positions
+            .first_repeat()
+            .and_then(|k| claims.get(k)?.id.as_ref())
+        {
+            return Err(ClaimsError::IdTwice { id: id.to_string() });
         }
         let item = |k: usize| Item::new(k).ok_or(ClaimsError::TooMany);
         let options = match query.get("claim_sets") {
@@ -422,13 +423,7 @@ impl<'a> Claims<'a> {
                             .iter()
                             .map(|id| {
                                 let id = id.as_str().ok_or(ClaimsError::ClaimSets)?;
-                                let k = claims
-                                    .iter()
-                                    .position(|claim| {
-                                        claim.id.as_ref().is_some_and(|known| *known == *id)
-                                    })
-                                    .ok_or(ClaimsError::ClaimSets)?;
-                                item(k)
+                                item(positions.position(id).ok_or(ClaimsError::ClaimSets)?)
                             })
                             .collect::<Result<Vec<_>, _>>()?;
                         Ok(OptionItems::new(items))

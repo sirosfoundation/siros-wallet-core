@@ -80,6 +80,7 @@ pub mod jose;
 pub mod json;
 pub mod media;
 pub mod modes;
+mod names;
 pub mod plugins;
 #[cfg(feature = "match")]
 pub mod product;
