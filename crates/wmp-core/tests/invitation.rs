@@ -2,8 +2,8 @@
 //! the nonce store.
 
 use wmp_core::invitation::{
-    new_invitation, parse_invitation_uri, Invitation, InvitationError, InvitationStore,
-    MemoryInvitationStore,
+    new_invitation, parse_invitation_uri, validate_invitation_nonce, Invitation, InvitationError,
+    InvitationStore, MemoryInvitationStore,
 };
 use wmp_core::sessionservice::EntropyFn;
 
@@ -71,28 +71,62 @@ fn expiry_reads_rfc3339_and_refuses_the_unreadable() {
     assert!(!unbounded.is_expired(1_000_000_000));
 }
 
+/// The store refuses a taken nonce and an invitation without expiry
+/// (wmp-invitation §2.1, §2.4). A consume tells a live invitation, an
+/// expired one and an unknown nonce apart, and it is single-use.
 #[test]
-fn the_nonce_store_consumes_once_and_cleans_up() {
+fn the_nonce_store_consumes_once_and_tells_its_outcomes_apart() {
     let store = MemoryInvitationStore::new();
     let inv = new_invitation("p", "s", 60, 1_730_000_000, &entropy()).expect("invitation");
     store.put(&inv.nonce, &inv).expect("put");
-    assert!(store.put(&inv.nonce, &inv).is_err());
-    assert!(store
-        .consume(1_730_000_010, &inv.nonce)
-        .expect("consume")
-        .is_some());
-    assert!(store
-        .consume(1_730_000_010, &inv.nonce)
-        .expect("consume")
-        .is_none());
+    assert!(matches!(
+        store.put(&inv.nonce, &inv),
+        Err(InvitationError::NonceTaken(nonce)) if nonce == inv.nonce
+    ));
+    let unbounded = Invitation {
+        nonce: "nonce-unbounded".to_owned(),
+        ..Invitation::default()
+    };
+    assert!(matches!(
+        store.put(&unbounded.nonce, &unbounded),
+        Err(InvitationError::NoExpiry(_))
+    ));
+    assert!(matches!(
+        store.consume(1_730_000_010, &inv.nonce),
+        Ok(Some(found)) if found.nonce == inv.nonce
+    ));
+    assert!(matches!(store.consume(1_730_000_010, &inv.nonce), Ok(None)));
 
     let expired = new_invitation("p", "s", 1, 1_730_000_000, &entropy()).expect("invitation");
     store.put(&expired.nonce, &expired).expect("put");
-    assert!(store
-        .consume(1_730_000_100, &expired.nonce)
-        .expect("consume")
-        .is_none());
+    assert!(matches!(
+        store.consume(1_730_000_100, &expired.nonce),
+        Ok(None)
+    ));
     assert_eq!(store.cleanup(1_730_000_100).expect("cleanup"), 0);
+}
+
+/// An unknown nonce and an expired invitation refuse with `-31002` and the
+/// reason `invalid_invitation_nonce`, which wmp-invitation §4.2 step 6
+/// names for both.
+#[test]
+fn an_unknown_and_an_expired_nonce_refuse_alike() {
+    let store = MemoryInvitationStore::new();
+    // Issued at 1_730_000_000, it expires at 1_730_000_001.
+    let expired = new_invitation("p", "s", 1, 1_730_000_000, &entropy()).expect("invitation");
+    store.put(&expired.nonce, &expired).expect("put");
+    for (nonce, reason) in [
+        ("nonce-never-issued", "invalid_invitation_nonce"),
+        (expired.nonce.as_str(), "invalid_invitation_nonce"),
+    ] {
+        let refusal = validate_invitation_nonce(&store, 1_730_000_100, nonce, None)
+            .expect_err("the nonce refuses")
+            .to_rpc();
+        assert_eq!(refusal.code, -31002, "{nonce}");
+        let data: serde_json::Value =
+            serde_json::from_str(refusal.data.expect("the reason").get()).expect("JSON");
+        assert_eq!(data, serde_json::json!({ "reason": reason }), "{nonce}");
+    }
 }
 
 /// An expiry read as `t` is expired exactly from `t + 1` on; an unreadable

@@ -101,18 +101,15 @@ impl InvitationKey {
     ///
     /// # Errors
     ///
-    /// [`InvitationError::Sign`] for an `x509:san:dns` or `x509:san:uri`
-    /// sender, whose header §2.3 requires to carry `x5c`, and for a failed
-    /// signature.
+    /// [`InvitationError::NeedsX5c`] for an `x509:san:dns` or
+    /// `x509:san:uri` sender, whose header §2.3 requires to carry `x5c`.
+    /// [`InvitationError::Sign`] for a failed signature.
     pub fn sign(&self, invitation: &mut Invitation) -> Result<(), InvitationError> {
         if X5C_SCHEMES
             .iter()
             .any(|scheme| invitation.sender.starts_with(scheme))
         {
-            return Err(InvitationError::Sign(format!(
-                "the sender {:?} needs x5c (wmp-invitation §2.3), and the engine's invitation key has no certificate",
-                invitation.sender
-            )));
+            return Err(InvitationError::NeedsX5c(invitation.sender.clone()));
         }
         let payload = invitation.signing_payload()?;
         let mut header = jose_rs::header::JoseHeader::new("ES256");

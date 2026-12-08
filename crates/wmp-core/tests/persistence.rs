@@ -69,6 +69,7 @@ fn invitations_survive_a_restart() {
                     provider: "https://relay.example.com".to_owned(),
                     sender: "x509:san:dns:alice.example.com".to_owned(),
                     nonce: "nonce-persist-1".to_owned(),
+                    expires_at: Some("2100-01-01T00:00:00Z".to_owned()),
                     ..Default::default()
                 },
             )
@@ -77,16 +78,12 @@ fn invitations_survive_a_restart() {
 
     // Reopen: the nonce survived.
     let reopened = FileInvitationStore::open(&path).expect("the store reopens");
-    let inv = reopened
-        .consume(999_999_999_999, "nonce-persist-1")
-        .expect("the consume")
-        .expect("the invitation survived the restart");
-    assert_eq!(inv.nonce, "nonce-persist-1");
+    match reopened.consume(0, "nonce-persist-1") {
+        Ok(Some(inv)) => assert_eq!(inv.nonce, "nonce-persist-1"),
+        other => panic!("the invitation survived the restart: {other:?}"),
+    }
     assert!(
-        reopened
-            .consume(999_999_999_999, "nonce-persist-1")
-            .expect("the consume")
-            .is_none(),
+        matches!(reopened.consume(0, "nonce-persist-1"), Ok(None)),
         "the consume was single-use"
     );
 }
@@ -110,8 +107,12 @@ fn a_store_file_that_does_not_load_refuses_the_open() {
             Ok(_) => panic!("sessions at {}: the store opened", path.display()),
         }
         match FileInvitationStore::open(&path) {
-            Err(InvitationError::Nonce(reason)) => {
-                assert!(reason.starts_with(&expected), "invitations: {reason}");
+            Err(InvitationError::Load {
+                path: named,
+                reason,
+            }) => {
+                assert_eq!(named, path.display().to_string(), "invitations");
+                assert!(reason.starts_with(cause), "invitations: {reason}");
             }
             Err(other) => panic!("invitations at {}: {other}", path.display()),
             Ok(_) => panic!("invitations at {}: the store opened", path.display()),
@@ -131,6 +132,7 @@ fn a_consume_that_does_not_persist_refuses_and_keeps_the_nonce() {
     let store = FileInvitationStore::open(dir.join("invitations.json")).expect("the store opens");
     let invitation = Invitation {
         nonce: "nonce-durable".to_owned(),
+        expires_at: Some("2100-01-01T00:00:00Z".to_owned()),
         ..Default::default()
     };
     store.put("nonce-durable", &invitation).expect("the put");
@@ -141,14 +143,16 @@ fn a_consume_that_does_not_persist_refuses_and_keeps_the_nonce() {
     let refused = store.consume(0, "nonce-durable");
     mode(0o755).expect("the directory turns writable");
     assert!(probe.is_err(), "the read-only directory refuses a write");
-    match refused {
-        Err(InvitationError::Nonce(reason)) => assert!(reason.starts_with("write: "), "{reason}"),
-        other => panic!("the consume answered {other:?}"),
-    }
-    let consumed = store.consume(0, "nonce-durable").expect("the consume");
-    assert_eq!(
-        consumed.map(|inv| inv.nonce).as_deref(),
-        Some("nonce-durable")
+    assert!(
+        matches!(refused, Err(InvitationError::Store(_))),
+        "the consume answered {refused:?}"
+    );
+    assert!(
+        matches!(
+            store.consume(0, "nonce-durable"),
+            Ok(Some(inv)) if inv.nonce == "nonce-durable"
+        ),
+        "the nonce stays"
     );
 }
 

@@ -14,7 +14,7 @@ use engine_adapter_server::config::Config;
 use engine_adapter_server::valkey_stores::{ValkeyInvitationStore, ValkeySessionStore};
 use engine_adapter_server::EngineServer;
 use tower::ServiceExt;
-use wmp_core::invitation::{new_invitation, Invitation, InvitationStore};
+use wmp_core::invitation::{new_invitation, Invitation, InvitationError, InvitationStore};
 use wmp_core::session::{Rotation, Session, SessionStore, StoreError};
 
 /// The reason each test is ignored.
@@ -164,13 +164,14 @@ fn a_taken_session_id_or_nonce_refuses_the_second_write() {
             sender: "second".to_owned(),
             ..first.clone()
         };
-        let refusal = store.put(&nonce, &second).expect_err("the nonce is taken");
-        assert!(refusal.to_string().ends_with("already exists"), "{refusal}");
-        let consumed = store
-            .consume(now(), &nonce)
-            .expect("the consume")
-            .expect("the first invitation");
-        assert_eq!(consumed.sender, "first");
+        assert!(
+            matches!(store.put(&nonce, &second), Err(InvitationError::NonceTaken(taken)) if taken == nonce),
+            "the nonce is taken"
+        );
+        assert!(
+            matches!(store.consume(now(), &nonce), Ok(Some(inv)) if inv.sender == "first"),
+            "the first invitation stays"
+        );
     }
 }
 
@@ -221,18 +222,16 @@ fn a_valkey_key_expires_with_its_record() {
         (bound - 2..=bound).contains(&left),
         "the nonce key lives {left} s, bound {bound}"
     );
-    let refusal = invitations
-        .put(
-            &unique("inv-no-expiry"),
-            &Invitation {
-                expires_at: None,
-                ..Invitation::default()
-            },
-        )
-        .expect_err("an invitation without expiry");
+    let refusal = invitations.put(
+        &unique("inv-no-expiry"),
+        &Invitation {
+            expires_at: None,
+            ..Invitation::default()
+        },
+    );
     assert!(
-        refusal.to_string().contains("no readable expires_at"),
-        "{refusal}"
+        matches!(refusal, Err(InvitationError::NoExpiry(_))),
+        "an invitation without expiry: {refusal:?}"
     );
 }
 

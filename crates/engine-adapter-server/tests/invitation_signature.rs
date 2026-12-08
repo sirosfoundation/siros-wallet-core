@@ -121,7 +121,7 @@ fn each_broken_signature_refuses_with_its_cause() {
     let mut x509 = invitation();
     x509.sender = "x509:san:dns:wallet.example.com".to_owned();
     assert!(
-        matches!(key.sign(&mut x509), Err(InvitationError::Sign(reason)) if reason.contains("needs x5c")),
+        matches!(key.sign(&mut x509), Err(InvitationError::NeedsX5c(sender)) if sender == "x509:san:dns:wallet.example.com"),
         "an x509 sender"
     );
 }

@@ -768,6 +768,9 @@ All notable changes to this workspace. The format follows
 - `InvitationStore::consume` answers `Result<Option<Invitation>, InvitationError>`. The file store
   keeps the nonce when its removal does not reach the file, and the Valkey store answers a failed
   `GETDEL` or an undecodable record. `validate_invitation_nonce` answers `-32603` for either.
+- `InvitationError::Nonce` gives way to typed variants: `NonceTaken`, `NoExpiry`, `Poisoned`, `Load`,
+  `Encode` and `Store`. `NeedsX5c` names a sender whose header needs `x5c`. Every invitation store
+  refuses an invitation without a readable `expires_at` (wmp-invitation §2.1).
 - `Profile::on_session_close` runs after `wmp.session.close` closed the session. A refused close
   runs no hook.
 - A flow id is scoped to its session (wmp-core §6.2). The engine runtime keys its flows, its KV

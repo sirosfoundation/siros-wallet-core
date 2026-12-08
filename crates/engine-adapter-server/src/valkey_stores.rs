@@ -27,7 +27,7 @@
 //! - `create_if_absent` and the invitation `put` write with `SET NX`.
 //! - `update_if_present` writes with `SET XX`.
 
-use wmp_core::invitation::{Invitation, InvitationError, InvitationStore};
+use wmp_core::invitation::{expiry_of, Invitation, InvitationError, InvitationStore};
 use wmp_core::session::{Rotation, Session, SessionStore, StoreError};
 
 use fred::bytes::Bytes;
@@ -335,24 +335,15 @@ impl InvitationStore for ValkeyInvitationStore {
                     .await
             })
             .map(drop)
-            .map_err(|err| InvitationError::Nonce(format!("EXISTS: {err}")))
+            .map_err(|err| InvitationError::Store(format!("EXISTS: {err}")))
     }
 
-    /// Refuses an invitation without a readable `expires_at`, which
-    /// wmp-invitation §2.1 requires: §2.4 removes the nonce at that expiry.
+    /// The nonce key expires at the invitation's `expires_at`.
     fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
-        let expires_at = inv
-            .expires_at
-            .as_deref()
-            .and_then(wmp_core::invitation::rfc3339_to_unix)
-            .ok_or_else(|| {
-                InvitationError::Nonce(format!(
-                    "the invitation for nonce {nonce:?} names no readable expires_at"
-                ))
-            })?;
+        let expires_at = expiry_of(nonce, inv)?;
         let key = Self::key(nonce);
         let value =
-            serde_json::to_vec(inv).map_err(|e| InvitationError::Nonce(format!("encode: {e}")))?;
+            serde_json::to_vec(inv).map_err(|err| InvitationError::Encode(err.to_string()))?;
         let written: Option<String> = self
             .valkey
             .run(async {
@@ -367,12 +358,10 @@ impl InvitationStore for ValkeyInvitationStore {
                     )
                     .await
             })
-            .map_err(|e| InvitationError::Nonce(format!("write: {e}")))?;
+            .map_err(|err| InvitationError::Store(format!("SET: {err}")))?;
         match written {
             Some(_) => Ok(()),
-            None => Err(InvitationError::Nonce(format!(
-                "nonce {nonce:?} already exists"
-            ))),
+            None => Err(InvitationError::NonceTaken(nonce.to_owned())),
         }
     }
 
@@ -382,12 +371,12 @@ impl InvitationStore for ValkeyInvitationStore {
         let value: Option<Vec<u8>> = self
             .valkey
             .run(async { self.valkey.client.getdel(key).await })
-            .map_err(|e| InvitationError::Nonce(format!("getdel: {e}")))?;
+            .map_err(|err| InvitationError::Store(format!("GETDEL: {err}")))?;
         let Some(value) = value else {
             return Ok(None);
         };
         let inv: Invitation = serde_json::from_slice(&value)
-            .map_err(|e| InvitationError::Nonce(format!("decode: {e}")))?;
+            .map_err(|err| InvitationError::Unmarshal(err.to_string()))?;
         Ok(Some(inv).filter(|inv| !inv.is_expired(now)))
     }
 

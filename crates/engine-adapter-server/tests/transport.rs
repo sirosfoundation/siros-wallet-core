@@ -280,7 +280,7 @@ impl wmp_core::invitation::InvitationStore for DownInvitations {
 }
 
 fn invitations_down() -> wmp_core::invitation::InvitationError {
-    wmp_core::invitation::InvitationError::Nonce("the backend is down".to_owned())
+    wmp_core::invitation::InvitationError::Store("the backend is down".to_owned())
 }
 
 /// Readiness needs both stores: a failed invitation store answers `503`
