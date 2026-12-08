@@ -26,8 +26,9 @@ pub enum JsonError {
     #[error("{0}")]
     #[explain(id = "json.syntax")]
     Syntax(#[explain(skip)] String),
-    /// An object names a member twice: the first such name in code point order, of the first
-    /// object to end that repeats one.
+    /// An object names a member twice: the first such name in code point order. The reader
+    /// reports the first fault to complete, reading left to right; a repeat completes at its
+    /// object's end.
     #[error("an object repeats a member name: {member}")]
     #[explain(id = "json.duplicate_member")]
     DuplicateMember {
@@ -101,26 +102,7 @@ impl<'a> Node<'a> {
 
     /// Parses a JSON value already delimited by `serde_json`.
     pub fn from_raw(raw: &'a RawValue) -> Result<Self, JsonError> {
-        let text = raw.get().trim_matches([' ', '\t', '\n', '\r']);
-        match text.as_bytes().first() {
-            Some(b'{') => Object::parse(text).map(Node::Object),
-            Some(b'[') => {
-                let items: Vec<&'a RawValue> = serde_json::from_str(text)?;
-                items
-                    .into_iter()
-                    .map(Self::from_raw)
-                    .collect::<Result<_, _>>()
-                    .map(Node::Array)
-            }
-            Some(b'"') => Ok(Node::String(serde_json::from_str::<Text<'a>>(text)?.0)),
-            Some(b't' | b'f') => Ok(Node::Bool(serde_json::from_str(text)?)),
-            Some(b'n') => serde_json::from_str::<()>(text)
-                .map(|()| Node::Null)
-                .map_err(JsonError::from),
-            _ => Number::parse(text)
-                .map(Node::Number)
-                .map_err(|e| JsonError::Syntax(e.to_string())),
-        }
+        Reader::new(raw.get()).document()
     }
 
     /// The object of these members in their order; refused when a name repeats.
@@ -204,20 +186,6 @@ impl Node<'static> {
 }
 
 impl<'a> Object<'a> {
-    fn parse(text: &'a str) -> Result<Self, JsonError> {
-        let Members(raw) = serde_json::from_str(text)?;
-        let members = raw
-            .into_iter()
-            .map(|(name, value)| Node::from_raw(value).map(|value| Member { name, value }))
-            .collect::<Result<Vec<_>, _>>()?;
-        if let Some(name) = first_repeated(&members) {
-            return Err(JsonError::DuplicateMember {
-                member: name.to_owned(),
-            });
-        }
-        Ok(Object(members))
-    }
-
     /// The object of one member.
     #[must_use]
     pub fn single(name: Cow<'a, str>, value: Node<'a>) -> Self {
@@ -601,6 +569,175 @@ impl<'de> Visitor<'de> for TextVisitor {
 
     fn visit_str<E>(self, text: &str) -> Result<Self::Value, E> {
         Ok(Text(Cow::Owned(text.to_owned())))
+    }
+}
+
+/// A JSON value's text that serde_json accepted, read once in document order. Each string
+/// decodes through [`Text`], each number keeps its token, and each object refuses a repeated
+/// name when it ends.
+struct Reader<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    const fn new(text: &'a str) -> Self {
+        Self { text, at: 0 }
+    }
+
+    /// The text's one value, with white space around it alone.
+    fn document(mut self) -> Result<Node<'a>, JsonError> {
+        let value = self.value()?;
+        self.space();
+        match self.peek() {
+            None => Ok(value),
+            Some(_) => Err(self.unexpected()),
+        }
+    }
+
+    fn value(&mut self) -> Result<Node<'a>, JsonError> {
+        self.space();
+        match self.peek() {
+            Some(b'{') => self.object().map(Node::Object),
+            Some(b'[') => self.array().map(Node::Array),
+            Some(b'"') => self.string().map(Node::String),
+            Some(b't') => self.literal("true", Node::Bool(true)),
+            Some(b'f') => self.literal("false", Node::Bool(false)),
+            Some(b'n') => self.literal("null", Node::Null),
+            _ => self.number(),
+        }
+    }
+
+    fn object(&mut self) -> Result<Object<'a>, JsonError> {
+        self.expect(b'{')?;
+        let mut members = Vec::new();
+        self.space();
+        if !self.eat(b'}') {
+            loop {
+                self.space();
+                let name = self.string()?;
+                self.space();
+                self.expect(b':')?;
+                let value = self.value()?;
+                members.push(Member { name, value });
+                self.space();
+                if self.eat(b'}') {
+                    break;
+                }
+                self.expect(b',')?;
+            }
+        }
+        Object::new(members)
+    }
+
+    fn array(&mut self) -> Result<Vec<Node<'a>>, JsonError> {
+        self.expect(b'[')?;
+        let mut items = Vec::new();
+        self.space();
+        if self.eat(b']') {
+            return Ok(items);
+        }
+        loop {
+            items.push(self.value()?);
+            self.space();
+            if self.eat(b']') {
+                return Ok(items);
+            }
+            self.expect(b',')?;
+        }
+    }
+
+    /// The string from its quote to the quote that ends it, a backslash escaping the byte after
+    /// it (RFC 8259 §7).
+    fn string(&mut self) -> Result<Cow<'a, str>, JsonError> {
+        let start = self.at;
+        self.expect(b'"')?;
+        loop {
+            match self.next() {
+                Some(b'"') => break,
+                Some(b'\\') => {
+                    if self.next().is_none() {
+                        return Err(self.unexpected());
+                    }
+                }
+                Some(_) => {}
+                None => return Err(self.unexpected()),
+            }
+        }
+        let token = self
+            .text
+            .get(start..self.at)
+            .ok_or_else(|| self.unexpected())?;
+        serde_json::from_str::<Text<'a>>(token)
+            .map(|Text(text)| text)
+            .map_err(|e| JsonError::Syntax(format!("the string at byte {start}: {e}")))
+    }
+
+    /// The number's token: the bytes RFC 8259 §6's grammar draws on.
+    fn number(&mut self) -> Result<Node<'a>, JsonError> {
+        let start = self.at;
+        while matches!(
+            self.peek(),
+            Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+        ) {
+            self.at += 1;
+        }
+        let token = self
+            .text
+            .get(start..self.at)
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| self.unexpected())?;
+        Number::parse(token)
+            .map(Node::Number)
+            .map_err(|e| JsonError::Syntax(e.to_string()))
+    }
+
+    fn literal(&mut self, word: &str, node: Node<'a>) -> Result<Node<'a>, JsonError> {
+        let rest = self.text.as_bytes().get(self.at..).unwrap_or_default();
+        if rest.starts_with(word.as_bytes()) {
+            self.at += word.len();
+            Ok(node)
+        } else {
+            Err(self.unexpected())
+        }
+    }
+
+    /// Skips RFC 8259 §2's white space.
+    fn space(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.at += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.text.as_bytes().get(self.at).copied()
+    }
+
+    fn next(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.at += 1;
+        Some(byte)
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        let found = self.peek() == Some(byte);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    fn expect(&mut self, byte: u8) -> Result<(), JsonError> {
+        if self.eat(byte) {
+            Ok(())
+        } else {
+            Err(self.unexpected())
+        }
+    }
+
+    /// A byte serde_json's acceptance rules out: the reader and serde_json disagree.
+    fn unexpected(&self) -> JsonError {
+        JsonError::Syntax(format!("unexpected input at byte {}", self.at))
     }
 }
 
