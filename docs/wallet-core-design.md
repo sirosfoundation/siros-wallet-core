@@ -532,7 +532,7 @@ pub struct Signed<'s> { header: &'s ProtectedHeader, unprotected: Option<&'s Obj
                         signing_input: &'s [u8], signature: &'s JwsSignature }
 
 pub enum JwsError { Structure, Base64, Json(JsonError), Algorithm(Option<String>),
-                    Critical(String), HeaderTwice(String) }
+                    Critical(String), HeaderTwice(String), Signatures }
 
 /// A compact JWE Request Object (RFC 7516 §7.1): five parts; a protected header whose `alg` and
 /// `enc` are ones the decrypting module states (RFC 8725 §3.1); `crit` read as for a JWS.
@@ -2431,7 +2431,7 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | U7 | `request_uri` no absolute `https` URI with a host | `invalid_request_uri` | End-User | RFC 9101 §5.2, §7 |
 | U8 | `request_uri_method` neither `get` nor `post` | `invalid_request_uri_method` | End-User | §5.1, §8.5 |
 | U9 | The GET failed | none: terminate | End-User | §5.10.2 |
-| U10 | A JWS `JwsError` refuses for its structure, base64url, JSON, an `alg` absent, no string or `none`, or a name in both headers | `invalid_request_object` | Unverified when the payload decodes, else End-User | RFC 7515 §7, §7.2.1, RFC 8725 §3.2 |
+| U10 | A JWS `JwsError` refuses for its structure, base64url, JSON, an `alg` absent, no string or `none`, a name in both headers, or more than `jose::MAX_SIGNATURES` signatures (16, the wallet's bound) | `invalid_request_object` | Unverified when the payload decodes, else End-User | RFC 7515 §7, §7.2.1, RFC 8725 §3.2 |
 | U11 | A JWE Request Object after a GET, which posted no key (reading 21); after a POST, a JWE that `JweError` refuses, its `alg` or `enc` included when `RequestDecryption::decrypts` states neither, or that `RequestDecryption::decrypt` cannot decrypt | `invalid_request_object` | End-User | §5.10, RFC 9101 §6.1, RFC 7516 §7.1, RFC 8725 §3.1 |
 | U12 | `typ` absent or other than `oauth-authz-req+jwt`, for each signature | `invalid_request_object` | Unverified | §5 |
 | U13 | A Request Object holding `request` or `request_uri` | `invalid_request_object` | Unverified | RFC 9101 §4 |
@@ -5030,7 +5030,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ProtectedHeaderApi` | `jose` | Reads `alg`, `typ`, `kid` and a member | Holds: the inherent methods of `ProtectedHeader` |
 | `CompactJws` | `jose` | A compact JWS: three base64url parts, a header naming its `alg`, a UTF-8 payload (RFC 7515 §7.1) | Holds: private fields; `parse -> Result<_, JwsError>` |
 | `CompactJwsApi` | `jose` | Parses a compact JWS and reads it | Holds: the inherent methods of `CompactJws` |
-| `JsonJws` | `jose` | A JWS JSON Serialization with one signature or more (RFC 7515 §7.2.1) | Fixed (non-empty `Vec`): `first` and `rest` |
+| `JsonJws` | `jose` | A JWS JSON Serialization with one signature or more, `MAX_SIGNATURES` at most (RFC 7515 §7.2.1) | Fixed (non-empty `Vec`): `first` and `rest` |
 | `JsonSignature` | `jose` | A signature with its protected header, an unprotected header of disjoint names, its signing input (RFC 7515 §7.2.1) | Holds: private fields; only `JsonJwsApi::parse` makes one and refuses a name twice |
 | `JsonJwsApi` | `jose` | Parses a JWS JSON Serialization and reads its signatures | Holds: the inherent methods of `JsonJws` |
 | `JweError` | `jose` | One variant per JWE rule (U11) | Holds: a refusal enum, one variant per rule |

@@ -72,7 +72,21 @@ pub enum JwsError {
         /// The header's name.
         header: String,
     },
+    /// A JWS JSON Serialization carries more than [`MAX_SIGNATURES`] signatures.
+    #[error("the JWS carries more than {} signatures", MAX_SIGNATURES)]
+    #[explain(id = "jws.signatures")]
+    Signatures,
 }
+
+/// The most signatures a JWS JSON Serialization carries. RFC 7515 §7.2.1 sets no bound; this is
+/// the wallet's.
+///
+/// - OpenID4VP 1.0 §5.9.3 defines five Client Identifier Prefixes that sign a request.
+/// - Each signature keeps its own signing input, a copy of the payload (RFC 7515 §5.1 step 8).
+/// - Each signature asks the host for one trust evaluation.
+///
+/// The signing inputs then take 16 times the payload at most.
+pub const MAX_SIGNATURES: usize = 16;
 
 impl From<JsonError> for JwsError {
     fn from(cause: JsonError) -> Self {
@@ -364,6 +378,9 @@ impl<'t> JsonJws<'t> {
             .ok_or(JwsError::Structure)?;
         let payload = utf8(&decode(payload_part).map_err(|_| JwsError::Base64)?)?.into_owned();
         let mut signatures = match members.get("signatures") {
+            Some(Node::Array(items)) if items.len() > MAX_SIGNATURES => {
+                return Err(JwsError::Signatures);
+            }
             Some(Node::Array(items)) => items
                 .iter()
                 .map(|item| match item {

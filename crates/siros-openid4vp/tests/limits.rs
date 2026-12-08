@@ -9,6 +9,7 @@ use std::cell::Cell;
 
 use siros_openid4vp::arrival::Unreadable;
 use siros_openid4vp::cbor::{self, CborError};
+use siros_openid4vp::jose::{JsonJws, JwsError, MAX_SIGNATURES};
 use siros_openid4vp::json::{JsonError, MAX_DEPTH, MAX_TEXT, Node};
 use siros_openid4vp::refusal::{ErrorCode, Refused};
 use siros_openid4vp::request::{
@@ -351,4 +352,33 @@ fn the_factoring_of_a_wide_option_is_polynomial() {
     // Each of the 40 positions tests each block once at most, a test a few allocations: 40²
     // bounds the calls. The subset search asked for more than 2^24.
     assert!(heap.calls <= 40 * 40, "{heap:?}");
+}
+
+/// A JWS JSON Serialization of `signatures` signatures over a payload of `payload` bytes. Each
+/// signature's protected header is `{"alg":"ES256"}`.
+fn multisigned(signatures: usize, payload: usize) -> String {
+    let signature = r#"{"protected":"eyJhbGciOiJFUzI1NiJ9","signature":"AA"}"#;
+    format!(
+        r#"{{"payload":"{}","signatures":[{}]}}"#,
+        "YWFh".repeat(payload.div_ceil(3)),
+        vec![signature; signatures].join(",")
+    )
+}
+
+/// Each signature copies the payload into its signing input. 10,000 signatures over 300 KiB ask
+/// for 3 GB; the bound refuses them after one reading of the text.
+#[test]
+fn signatures_past_max_signatures_are_refused_before_they_are_read() {
+    let honest = multisigned(MAX_SIGNATURES, 3);
+    let jws = JsonJws::parse(honest.as_str()).expect("MAX_SIGNATURES signatures");
+    assert_eq!(jws.signatures().count(), MAX_SIGNATURES);
+    assert_eq!(
+        JsonJws::parse(multisigned(MAX_SIGNATURES + 1, 3).as_str()).err(),
+        Some(JwsError::Signatures)
+    );
+    let hostile = multisigned(10_000, 300 << 10);
+    let (read, heap) = measured(|| JsonJws::parse(hostile.as_str()).err());
+    assert_eq!(read, Some(JwsError::Signatures));
+    assert!(heap.bytes <= 64 * hostile.len(), "{heap:?}");
+    eprintln!("EVIDENCE signatures: {heap:?} for {} bytes", hostile.len());
 }
