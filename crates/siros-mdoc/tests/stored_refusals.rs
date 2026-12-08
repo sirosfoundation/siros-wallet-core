@@ -8,10 +8,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 use siros_mdoc::registration::{Registered, RegistrationError, Resolved};
 use siros_mdoc::stored::{
-    AlgorithmFault, CborError, CoseFault, DeviceKeyFault, DigestId, DocTypeFault, EnvelopeFault,
-    IssuerAuthFault, ItemFault, ItemMember, KeyAuthorizationsFault, MdocError, MemberFault,
-    NameFault, NameSpace, NameSpacesFault, PayloadFault, StoredMdoc, ValidityFault,
-    ValueDigestsFault,
+    AlgorithmFault, CborError, CoseFault, DeviceKeyFault, DigestId, DocTypeFault,
+    ElementIdentifier, EnvelopeFault, IssuerAuthFault, ItemFault, ItemMember,
+    KeyAuthorizationsFault, MdocError, MemberFault, NameFault, NameSpace, NameSpacesFault,
+    PayloadFault, StoredMdoc, ValidityFault, ValueDigestsFault,
 };
 use siros_openid4vp::cbor::cose::LayoutRule;
 use siros_openid4vp::cbor::{self, Value};
@@ -58,6 +58,16 @@ fn item(digest_id: i64, identifier: &str, value: Value) -> Value {
     ]))
 }
 
+/// The members of the honest credential's first `IssuerSignedItem`.
+fn given_name() -> Vec<(Value, Value)> {
+    vec![
+        (text("digestID"), int(0)),
+        (text("random"), Value::Bytes(vec![0x11; 16])),
+        (text("elementIdentifier"), text("given_name")),
+        (text("elementValue"), text("Ada")),
+    ]
+}
+
 /// SHA-256 over the encoded `IssuerSignedItemBytes`, tag included (9.1.2.5).
 fn digest(item: &Value) -> Value {
     Value::Bytes(Sha256::digest(encode(item)).to_vec())
@@ -76,6 +86,8 @@ struct Parts {
     payload: Option<Value>,
     detached: bool,
     signature: Value,
+    /// The key of a member `IssuerSigned` holds beside its two, with a null value.
+    extra_member: Option<Value>,
     document_doc_type: &'static str,
     documents: usize,
 }
@@ -117,6 +129,7 @@ fn honest() -> Parts {
         payload: None,
         detached: false,
         signature: Value::Bytes(vec![0; 64]),
+        extra_member: None,
         document_doc_type: DOC_TYPE,
         documents: 1,
     }
@@ -160,13 +173,15 @@ fn assemble(parts: &Parts) -> String {
         },
         parts.signature.clone(),
     ]);
-    let issuer_signed = map(vec![
+    let mut members = vec![
         (
-            "nameSpaces",
+            text("nameSpaces"),
             Value::Map(vec![(text(NAME_SPACE), Value::Array(parts.items.clone()))]),
         ),
-        ("issuerAuth", issuer_auth),
-    ]);
+        (text("issuerAuth"), issuer_auth),
+    ];
+    members.extend(parts.extra_member.clone().map(|key| (key, Value::Null)));
+    let issuer_signed = Value::Map(members);
     let document = map(vec![
         ("docType", text(parts.document_doc_type)),
         ("issuerSigned", issuer_signed),
@@ -207,6 +222,20 @@ fn each_rule_refuses_its_fixture() {
             "envelope",
             edited(|p| p.documents = 2),
             MdocError::Envelope(EnvelopeFault::Documents { count: 2 }),
+        ),
+        (
+            "envelope_not_map",
+            read(&URL_SAFE_NO_PAD.encode(encode(&map(vec![
+                ("docType", text(DOC_TYPE)),
+                ("issuerSigned", int(0)),
+            ])))),
+            MdocError::Envelope(EnvelopeFault::NotMap),
+        ),
+        (
+            // ISO/IEC 18013-5:2021 §8.3.2.1.2.2 and the DIS's §10.3.3 key each member by a tstr.
+            "envelope_key",
+            edited(|p| p.extra_member = Some(int(1))),
+            MdocError::Envelope(EnvelopeFault::Key),
         ),
         (
             "issuer_auth",
@@ -320,13 +349,31 @@ fn each_rule_refuses_its_fixture() {
             }),
         ),
         (
+            "item_not_map",
+            edited(|p| p.items[0] = item_bytes(&int(0))),
+            MdocError::Item(ItemFault::NotMap),
+        ),
+        (
+            // ISO/IEC 18013-5:2021 §8.3.2.1.2.2 and the DIS's §10.3.3 key each member by a tstr.
+            "item_key",
+            edited(|p| {
+                let mut members = given_name();
+                members.push((int(1), Value::Null));
+                p.items[0] = item_bytes(&Value::Map(members));
+            }),
+            MdocError::Item(ItemFault::Key),
+        ),
+        (
             "repeated_element",
             edited(|p| {
                 let again = item(2, "given_name", text("Augusta"));
                 p.digests.push((int(2), digest(&again)));
                 p.items.push(again);
             }),
-            MdocError::RepeatedElement,
+            MdocError::RepeatedElement {
+                namespace: NameSpace::new(NAME_SPACE),
+                element: ElementIdentifier::new("given_name"),
+            },
         ),
         (
             "item_digest",
@@ -341,6 +388,24 @@ fn each_rule_refuses_its_fixture() {
         .map(|(name, got, want)| format!("{name}: got {got:?}, want {want:?}"))
         .collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// ISO/IEC 18013-5's second edition opens IssuerSigned and IssuerSignedItem with `* tstr => RFU`,
+/// and a reader "shall not give an error" for one (DIS §8.3, §10.3.3). A member under a text key
+/// the reader does not know reads, and the item's digest covers it as written.
+#[test]
+fn a_member_under_another_text_key_reads() {
+    let mut parts = honest();
+    parts.extra_member = Some(text("rfu"));
+    let mut members = given_name();
+    members.push((text("rfu"), Value::Null));
+    parts.items[0] = item_bytes(&Value::Map(members));
+    parts.digests[0].1 = digest(&parts.items[0]);
+    let mdoc = StoredMdoc::parse(&assemble(&parts)).unwrap();
+    assert_eq!(
+        mdoc.name_spaces()[0].items()[0].bytes(),
+        encode(&parts.items[0])
+    );
 }
 
 /// The curves of ISO/IEC 18013-5 Table 22, by their labels and key types in RFC 9053 §7.1 and

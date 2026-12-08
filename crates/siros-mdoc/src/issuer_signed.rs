@@ -3,38 +3,17 @@
 //! items and IssuerAuth go out as written (§8.1).
 
 use siros_explain::Explain;
-use siros_openid4vp::cbor::{self, CborError, Composed, Content, Item, Value, Written};
+use siros_openid4vp::cbor::{self, CborError, Composed, Value, Written};
 use siros_openid4vp::json::Node;
 
-use crate::stored::{DocType, ElementIdentifier, IssuerAuth, MdocError, Mso, NameSpace};
+use crate::stored::{DocType, ElementIdentifier, MdocError, NameSpace, StoredMdoc};
 
 /// The document key under which a registration holds its IssuerSigned.
 pub const DOCUMENT: &str = "mso_mdoc";
 
-/// One IssuerSignedItem as issued: its IssuerSignedItemBytes as written, which the MSO's digest
-/// covers (§9.1.2.5), and what they say.
+/// IssuerSigned as the stored mdoc reads it: its items, IssuerAuth and the MSO.
 #[derive(Debug, Clone, PartialEq)]
-struct IssuedItem {
-    tagged: Item,
-    identifier: ElementIdentifier,
-    value: Value,
-}
-
-/// A name space's items as issued.
-#[derive(Debug, Clone, PartialEq)]
-struct IssuedNameSpace {
-    name: NameSpace,
-    items: Vec<IssuedItem>,
-}
-
-/// IssuerSigned: per name space the items as issued, and IssuerAuth, a COSE_Sign1 as written,
-/// with the docType of the MSO it carries.
-#[derive(Debug, Clone, PartialEq)]
-pub struct IssuerSigned {
-    namespaces: Vec<IssuedNameSpace>,
-    issuer_auth: IssuerAuth,
-    doctype: DocType,
-}
+pub struct IssuerSigned(StoredMdoc);
 
 /// An issuer-signed data element a presentation discloses, with the value the view shows.
 #[derive(Debug, Clone)]
@@ -54,23 +33,10 @@ pub enum IssuedError {
     #[error("no CBOR the wallet reads")]
     #[explain(id = "issued.cbor")]
     Cbor(#[from] CborError),
-    /// Another shape than ISO/IEC 18013-5's CDDL, or an unknown member.
-    #[error("{0}")]
-    #[explain(id = "issued.shape")]
-    Shape(#[explain(skip)] String),
-    /// IssuerAuth or its MSO is no structure the stored mdoc's reader reads.
-    #[error("the stored mdoc's reader refuses IssuerAuth or its MSO")]
+    /// The stored mdoc's reader refuses the IssuerSigned.
+    #[error("the stored mdoc's reader refuses the IssuerSigned")]
     #[explain(id = "issued.stored")]
     Stored(#[from] MdocError),
-    /// One element identifier twice in a name space.
-    #[error("{namespace}: {element} issued twice")]
-    #[explain(id = "issued.twice")]
-    Twice {
-        /// The name space.
-        namespace: NameSpace,
-        /// The element identifier.
-        element: ElementIdentifier,
-    },
     /// The view discloses an element the issuer did not sign.
     #[error("{namespace}: {element} was not issued")]
     #[explain(id = "issued.missing")]
@@ -91,135 +57,16 @@ pub enum IssuedError {
     },
 }
 
-fn shape(what: impl Into<String>) -> IssuedError {
-    IssuedError::Shape(what.into())
-}
-
-fn text<'w>(item: &'w Written<'_>, what: &str) -> Result<&'w str, IssuedError> {
-    match item.content() {
-        Content::Scalar(Value::Text(text)) => Ok(text),
-        _ => Err(shape(what)),
-    }
-}
-
-/// The embedded item's decoding: `#6.24(bstr .cbor item)`.
-fn unembedded(tagged: &Written<'_>, what: &str) -> Result<Value, IssuedError> {
-    let Content::Tag(24, inner) = tagged.content() else {
-        return Err(shape(format!("{what} that is no tag 24")));
-    };
-    let Content::Scalar(Value::Bytes(bytes)) = inner.content() else {
-        return Err(shape(format!("{what} that holds no byte string")));
-    };
-    Ok(cbor::decode(bytes)?)
-}
-
-/// A member name of an IssuerSignedItem.
-fn member_name(name: Value) -> Result<String, IssuedError> {
-    match name {
-        Value::Text(text) => Ok(text),
-        _ => Err(shape("an IssuerSignedItem key that is no text")),
-    }
-}
-
-impl IssuedItem {
-    /// `#6.24(bstr .cbor IssuerSignedItem)`: `digestID`, `random`, `elementIdentifier` and
-    /// `elementValue`, each once, nothing else.
-    fn read(tagged: &Written<'_>) -> Result<Self, IssuedError> {
-        let item = unembedded(tagged, "an IssuerSignedItemBytes")?;
-        let Value::Map(members) = item else {
-            return Err(shape("an IssuerSignedItem that is no map"));
-        };
-        let (mut digest_id, mut random, mut identifier, mut value) = (false, false, None, None);
-        for (name, item) in members {
-            match (member_name(name)?.as_str(), item) {
-                ("digestID", Value::Integer(_)) => digest_id = true,
-                ("random", Value::Bytes(_)) => random = true,
-                ("elementIdentifier", Value::Text(element)) => identifier = Some(element),
-                ("elementValue", element_value) => value = Some(element_value),
-                (other, _) => {
-                    return Err(shape(format!(
-                        "an IssuerSignedItem member {other}, unknown or of another type"
-                    )));
-                }
-            }
-        }
-        match (digest_id, random, identifier, value) {
-            (true, true, Some(identifier), Some(value)) => Ok(Self {
-                tagged: Item::from(tagged),
-                identifier: ElementIdentifier::new(&identifier),
-                value,
-            }),
-            _ => Err(shape("an IssuerSignedItem without its four members")),
-        }
-    }
-}
-
-impl IssuedNameSpace {
-    /// A name space's items, each element identifier once.
-    fn read(name: &Written<'_>, items: &Written<'_>) -> Result<Self, IssuedError> {
-        let name = NameSpace::new(text(name, "a name space that is no text")?);
-        let Content::Array(items) = items.content() else {
-            return Err(shape("a name space's items that are no array"));
-        };
-        let items = items
-            .iter()
-            .map(IssuedItem::read)
-            .collect::<Result<Vec<_>, _>>()?;
-        if let Some(twice) = items.iter().enumerate().find_map(|(k, item)| {
-            items
-                .iter()
-                .take(k)
-                .find(|before| before.identifier == item.identifier)
-        }) {
-            return Err(IssuedError::Twice {
-                element: twice.identifier.clone(),
-                namespace: name,
-            });
-        }
-        Ok(Self { name, items })
-    }
-}
-
 impl IssuerSigned {
-    /// The stored IssuerSigned: `nameSpaces`, when present, and `issuerAuth`, nothing else.
-    /// IssuerAuth and its MSO read as the stored mdoc reads them (`IssuerAuth::read`,
-    /// `Mso::read`).
+    /// The registration's IssuerSigned, read as `StoredMdoc::parse` reads one.
     pub fn read(document: &[u8]) -> Result<Self, IssuedError> {
-        let written = Written::read(document)?;
-        let Content::Map(members) = written.content() else {
-            return Err(shape("an IssuerSigned that is no map"));
-        };
-        let (mut namespaces, mut issuer_auth) = (Vec::new(), None);
-        for (name, item) in members {
-            match (text(name, "a key that is no text")?, item.content()) {
-                ("nameSpaces", Content::Map(spaces)) => {
-                    namespaces = spaces
-                        .iter()
-                        .map(|(name, items)| IssuedNameSpace::read(name, items))
-                        .collect::<Result<_, _>>()?;
-                }
-                ("issuerAuth", _) => issuer_auth = Some(IssuerAuth::read(item)?),
-                (other, _) => {
-                    return Err(shape(format!(
-                        "an IssuerSigned member {other}, unknown or of another type"
-                    )));
-                }
-            }
-        }
-        let (issuer_auth, payload) =
-            issuer_auth.ok_or_else(|| shape("an IssuerSigned without issuerAuth"))?;
-        let doctype = Mso::read(&payload)?.doc_type().clone();
-        Ok(Self {
-            namespaces,
-            issuer_auth,
-            doctype,
-        })
+        Ok(Self(StoredMdoc::read(&Written::read(document)?, None)?))
     }
 
     /// The MSO's `docType` (ISO/IEC 18013-5 §9.1.2.4).
     #[must_use]
     pub fn doctype(&self) -> &DocType {
-        &self.doctype
+        self.0.doc_type()
     }
 
     /// The IssuerSigned a presentation holds: the disclosed elements' items as issued, by name
@@ -233,26 +80,27 @@ impl IssuerSigned {
                 error(shown.namespace.clone(), shown.element.clone())
             };
             let item = self
-                .namespaces
+                .0
+                .name_spaces()
                 .iter()
-                .find(|space| space.name == shown.namespace)
+                .find(|space| *space.name() == shown.namespace)
                 .and_then(|space| {
                     space
-                        .items
+                        .items()
                         .iter()
-                        .find(|item| item.identifier == shown.element)
+                        .find(|item| *item.identifier() == shown.element)
                 })
                 .ok_or_else(|| {
                     named(|namespace, element| IssuedError::Missing { namespace, element })
                 })?;
-            if cbor::to_json(&item.value)? != *shown.shown {
+            if cbor::to_json(item.value())? != *shown.shown {
                 return Err(named(|namespace, element| IssuedError::Differs {
                     namespace,
                     element,
                 }));
             }
             let key = Value::Text(shown.namespace.as_str().to_owned());
-            let tagged = Composed::Item(&item.tagged);
+            let tagged = Composed::Item(item.item());
             match spaces.iter_mut().find(|(name, _)| *name == key) {
                 Some((_, items)) => items.push(tagged),
                 None => spaces.push((key, vec![tagged])),
@@ -272,7 +120,7 @@ impl IssuerSigned {
         }
         members.push((
             Value::Text("issuerAuth".to_owned()),
-            Composed::Item(self.issuer_auth.item()),
+            Composed::Item(self.0.issuer_auth().item()),
         ));
         Ok(Composed::Map(members))
     }

@@ -4,7 +4,7 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use siros_openid4vp::cbor::{self, Value, Written};
+use siros_openid4vp::cbor::{self, Content, Item, Value, Written};
 use siros_openid4vp::json::{Distinct, Named};
 
 use super::item::Read;
@@ -49,7 +49,7 @@ impl Named for IssuerSignedItem {
 /// wrote them, which the digest covers (ISO/IEC 18013-5:2021 §9.1.2.5), and what they say.
 #[derive(Clone, PartialEq)]
 pub struct IssuerSignedItem {
-    bytes: Vec<u8>,
+    bytes: Item,
     digest_id: DigestId,
     identifier: ElementIdentifier,
     value: Value,
@@ -69,6 +69,23 @@ impl StoredMdoc {
         let bytes = URL_SAFE_NO_PAD.decode(data).map_err(MdocError::Encoding)?;
         let root = Written::read(&bytes).map_err(|e| MdocError::Cbor(e.into()))?;
         let (issuer_signed, doc_type) = envelope(&root)?;
+        Self::read(issuer_signed, doc_type)
+    }
+
+    /// An `IssuerSigned`, the `docType` of its `Document` when there is one. It reads
+    /// `nameSpaces` and `issuerAuth`, and reads past a member under another text key. The second
+    /// edition's DIS opens the map with `* tstr => RFU` (§10.3.3), and a reader "shall not give
+    /// an error" for one (§8.3).
+    pub(crate) fn read(
+        issuer_signed: &Written<'_>,
+        doc_type: Option<&str>,
+    ) -> Result<Self, MdocError> {
+        let Content::Map(members) = issuer_signed.content() else {
+            return Err(MdocError::Envelope(EnvelopeFault::NotMap));
+        };
+        if members.iter().any(|(name, _)| name.text().is_none()) {
+            return Err(MdocError::Envelope(EnvelopeFault::Key));
+        }
         let auth = issuer_signed
             .get("issuerAuth")
             .ok_or(MdocError::IssuerAuth(IssuerAuthFault::Absent))?;
@@ -142,6 +159,11 @@ impl IssuerNameSpace {
 impl IssuerSignedItem {
     /// `IssuerSignedItemBytes`, `#6.24(bstr .cbor IssuerSignedItem)`, as the issuer wrote it.
     pub fn bytes(&self) -> &[u8] {
+        self.bytes.as_bytes()
+    }
+
+    /// `IssuerSignedItemBytes` as a data item a presentation holds.
+    pub(crate) fn item(&self) -> &Item {
         &self.bytes
     }
 
@@ -163,7 +185,9 @@ impl IssuerSignedItem {
     }
 
     /// `IssuerSignedItem = {"digestID": uint, "random": bstr, "elementIdentifier": tstr,
-    /// "elementValue": any}`.
+    /// "elementValue": any}` (ISO/IEC 18013-5:2021 §8.3.2.1.2.2). It reads past a member under
+    /// another text key, as the second edition's DIS admits (§8.3, §10.3.3). The digest covers
+    /// that member too, in the bytes as written.
     fn read(name_space: &NameSpace, tagged: &Written<'_>) -> Result<Self, MdocError> {
         let inner = tagged.untag(24).and_then(Read::bytes).ok_or_else(|| {
             MdocError::NameSpaces(NameSpacesFault::NotTagged {
@@ -171,6 +195,12 @@ impl IssuerSignedItem {
             })
         })?;
         let item = cbor::decode(inner).map_err(|e| MdocError::Item(ItemFault::Cbor(e.into())))?;
+        let Value::Map(members) = &item else {
+            return Err(MdocError::Item(ItemFault::NotMap));
+        };
+        if members.iter().any(|(name, _)| name.as_text().is_none()) {
+            return Err(MdocError::Item(ItemFault::Key));
+        }
         let missing = |member| MdocError::Item(ItemFault::Member { member });
         let Some(digest_id) = item.get("digestID").and_then(|id| id.as_unsigned()) else {
             return Err(missing(ItemMember::DigestId));
@@ -186,7 +216,7 @@ impl IssuerSignedItem {
             .get("elementValue")
             .ok_or(missing(ItemMember::ElementValue))?;
         Ok(Self {
-            bytes: tagged.encoding().to_vec(),
+            bytes: Item::from(tagged),
             digest_id: DigestId::new(digest_id),
             identifier: ElementIdentifier::new(identifier),
             value: value.clone(),
@@ -270,11 +300,14 @@ fn read_items(
     let mut read = Vec::with_capacity(items.len());
     for tagged in items {
         let item = IssuerSignedItem::read(name_space, tagged)?;
-        let digest = mso.digest_algorithm().digest(&item.bytes);
+        let digest = mso.digest_algorithm().digest(item.bytes());
         if mso.value_digest(name_space, item.digest_id) != Some(&digest) {
             return Err(MdocError::ItemDigest);
         }
         read.push(item);
     }
-    Distinct::new(read).map_err(|_| MdocError::RepeatedElement)
+    Distinct::new(read).map_err(|repeated| MdocError::RepeatedElement {
+        namespace: name_space.clone(),
+        element: ElementIdentifier::new(&repeated.name),
+    })
 }

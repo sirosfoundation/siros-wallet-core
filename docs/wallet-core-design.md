@@ -3111,12 +3111,13 @@ pub struct Item(Vec<u8>);
   DeviceMac: a COSE_Mac0 with `{1: 5}` (HMAC 256/256), a nil payload, and the tag over coset's
   `mac_structure_data`, because coset's builder MACs a set payload alone.
 - `issuer_signed.rs`: `IssuerSigned::read` reads the credential's `mso_mdoc` document,
-  `{? "nameSpaces": {NameSpace => [#6.24(IssuerSignedItem)]}, "issuerAuth": COSE_Sign1}`. Each
-  item holds `digestID`, `random`, `elementIdentifier` and `elementValue` once, an identifier
-  appears once per name space, and an unknown member is refused. `IssuerSigned::read` reads
-  through `Written`, and holds each IssuerSignedItemBytes as written (`Item`). It reads IssuerAuth
-  and its MSO as the stored mdoc reads them (`IssuerAuth::read`, `Mso::read`). Their refusal is
-  `IssuedError::Stored(MdocError)`.
+  `{? "nameSpaces": {NameSpace => [#6.24(IssuerSignedItem)]}, "issuerAuth": COSE_Sign1}`, as
+  `StoredMdoc::parse` reads an IssuerSigned. `IssuerSigned` holds that `StoredMdoc`: each
+  IssuerSignedItemBytes as written (`Item`), IssuerAuth and the MSO. The stored reader's refusal
+  is `IssuedError::Stored(MdocError)`. The reader reads past a member of IssuerSigned or of an
+  IssuerSignedItem under another text key, and refuses a key of another type
+  (`EnvelopeFault::Key`, `ItemFault::Key`). An item's digest covers such a member in the bytes as
+  written. The list of ISO/IEC 18013-5 sections below cites both editions for this rule.
   `disclose` returns a `Composed` of the disclosed items and IssuerAuth in those bytes, because
   the MSO digests the items' bytes (ISO/IEC 18013-5:2021 §9.1.2.5). Each item's value, read by
   RFC 8949 §6.1, must equal the view's; otherwise it faults, since the consent showed another value.
@@ -3236,13 +3237,15 @@ Public.Resource.Org posts it (`law.resource.org/pub/us/cfr/ibr/inc/iec/iec.18013
 - §8.1: the shortest integers and lengths, definite lengths, no key twice, and signed bytes used
   as received; sorted map keys "not required".
 - §8.3.2.1.2.2: the DeviceResponse, Document, IssuerSigned and DeviceSigned members, and the
-  `#6.24` wrappings.
+  `#6.24` wrappings. Its CDDL keys each member of IssuerSigned and IssuerSignedItem by a `tstr`.
+  The second edition's DIS (ISO/IEC DIS 18013-5:2025) opens both maps with `* tstr => RFU`
+  (§10.3.3). Its §8.3 states: an mdoc reader "shall not give an error when encountering an RFU".
 - §9.1.2.4: IssuerAuth as an untagged COSE_Sign1 and the MSO's members.
 - §9.1.2.5: the value digests over each IssuerSignedItemBytes.
 
-EMacKey's salt, the DeviceAuth members and the refusal of unknown members rest on OpenID4VP B.2.5
-and B.2.6, the frozen model's member names and open-source mdoc readers. Annex D's
-DeviceResponse is a known answer (section 10.3), and KA25 is one in another serialization.
+EMacKey's salt and the DeviceAuth members rest on OpenID4VP B.2.5 and B.2.6, the frozen model's
+member names and open-source mdoc readers. Annex D's DeviceResponse is a known answer (section
+10.3), and KA25 is one in another serialization.
 
 #### 4.9.5 Change inventory
 
@@ -5660,8 +5663,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `DeviceKeys` | `runtime` | The `Runtime` methods the mdoc encoding changes: sign, MAC under EMacKey, encrypt to a `COSE_Encrypt` | Fixed (constrained primitive): `encrypt_cose` returns a `SealedCose`; `mac` takes `&SessionTranscriptBytes` |
 | `ElementValue` | `mdoc/device` | A device-signed element's value as a CBOR data item | Holds: `DeviceNameSpacesBytes::of`, its one consumer, refuses a repeated key at any depth |
 | `DeviceNameSpacesBytes` | `mdoc/device` | `#6.24(bstr .cbor DeviceNameSpaces)`, each name space and element once (ISO/IEC 18013-5 §8.3.2.1.2.2) | Fixed (unique `Vec`): `of` refuses a repeated name space, element or key (`RepeatedKey`) |
-| `IssuedItem` | `mdoc/issuer` | An IssuerSignedItem as issued: its four members, its embedded bytes | Holds: private fields; only `IssuedItem::read` makes one |
-| `IssuerSigned` | `mdoc/issuer` | IssuerSigned with each element once per name space, and a COSE_Sign1 IssuerAuth (ISO/IEC 18013-5 §8.3.2.1.2.2) | Holds: private fields; `read -> Result<_, IssuedError>` refuses an element twice |
+| `IssuerSigned` | `mdoc/issuer` | IssuerSigned as the stored mdoc reads it: each element once per name space, and a COSE_Sign1 IssuerAuth (ISO/IEC 18013-5 §8.3.2.1.2.2) | Holds: a private `StoredMdoc`; `read -> Result<_, IssuedError>` refuses what `StoredMdoc::parse` refuses |
 | `IssuedError` | `mdoc/issuer` | One variant per IssuerSigned rule | Holds: a refusal enum, one variant per rule |
 | `DeviceAuth` | `mdoc/response` | `deviceSignature` with an IANA COSE algorithm, or `deviceMac` with the Verifier key | Fixed (integer with a range): `Signature` holds an `iana::Algorithm` |
 | `Presenting` | `mdoc/response` | One credential's presentation: its issued document, disclosed and device-signed elements, handover, device authentication | Fixed (relational rule outside a step): the docType comes from the document's MSO (`IssuerSigned::doctype`); `disclose` refuses an element the document lacks, and `DeviceNameSpacesBytes::of` a repeated one |
@@ -6708,7 +6710,7 @@ reader, so milestone 2 carries the reader over.
 
 | Capability | Lands in |
 | :-- | :-- |
-| `Mdoc::parse` (M1): base64url of an IssuerSigned, a Document or a one-document DeviceResponse; the Document's `docType` equal to the MSO's; items matching `valueDigests`; `IssuerNameSpace`, `IssuerSignedItem`, `MdocError` and its faults | Carried over into siros-mdoc's registration, beside `IssuerSigned::read`, which reads the IssuerSigned form alone: the view and the `mso_mdoc` document come from any stored form. |
+| `Mdoc::parse` (M1): base64url of an IssuerSigned, a Document or a one-document DeviceResponse; the Document's `docType` equal to the MSO's; items matching `valueDigests`; `IssuerNameSpace`, `IssuerSignedItem`, `MdocError` and its faults | Carried over into siros-mdoc's registration. `IssuerSigned::read` reads the IssuerSigned form through the same reader: the view and the `mso_mdoc` document come from any stored form. |
 | `mso`: `Mso`, `Validity`, `DigestAlgorithm`, `ItemDigest` | Carried over. The view's `device_alg`, `device_curve`, `key_authorizations` and validity come from the MSO. |
 | `issuer_auth::IssuerAuth`: `x5chain`, algorithm, Sig_structure | Carried over: the view's `issuer_alg` and `issuer_curve`; the chain for siros-trust. It reads through the core's `cose::read_sign1`, which builds its Sig_structure (section 4.9.4). |
 | `key_authorizations::KeyAuthorizations` (M3, B.2.1) | siros-mdoc's view (`key_authorizations`) and its placement of a profile's members. |
@@ -6747,9 +6749,9 @@ algorithm of another. `registration::Registered` builds the view from a stored m
 `issuer_curve: Option<Curve>`. `RegistrationError` is `Stored`, `Value`, `Metadata { cause }`,
 `FullDate` or `Tdate`, the last two with the name space and the element.
 `CertificateChain::new` is crate-private, and `first` and `certificates` give `DerCertificate`s.
-`IssuerSigned` holds its `IssuedNameSpace`s, each a `NameSpace` and its `IssuedItem`s, the stored
-`IssuerAuth` and the `DocType` that `IssuerSigned::doctype` gives. `Disclosed` and
-`IssuedError::{Twice, Missing, Differs}` name a `NameSpace` and an `ElementIdentifier`.
+`IssuerSigned` holds the `StoredMdoc` of its document, whose MSO gives `IssuerSigned::doctype`.
+`Disclosed`, `IssuedError::{Missing, Differs}` and `MdocError::RepeatedElement` name a
+`NameSpace` and an `ElementIdentifier`.
 `IssuerAuth::signature` gives an `IssuerSignature`. `StoredMdoc.name_spaces`,
 `IssuerNameSpace.items` and `KeyAuthorizations::data_elements` are `Distinct`, the last of
 `DataElements { name_space, identifiers }`.

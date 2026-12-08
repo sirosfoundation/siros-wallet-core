@@ -9,9 +9,7 @@ use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use siros_mdoc::Mdoc;
 use siros_mdoc::issuer_signed::{Disclosed, IssuedError, IssuerSigned};
-use siros_mdoc::stored::{
-    CoseFault, ElementIdentifier, IssuerAuthFault, MdocError, NameSpace, PayloadFault,
-};
+use siros_mdoc::stored::{CoseFault, ElementIdentifier, IssuerAuthFault, MdocError, NameSpace};
 use siros_mdoc::{DeviceMac, Mac, SessionTranscriptBytes, TestDeviceMac};
 use siros_openid4vp::cbor::cose::Label;
 use siros_openid4vp::cbor::cose::coset::iana;
@@ -315,8 +313,8 @@ fn the_presented_items_are_the_issued_ones_the_mso_digests() {
         }
     }
     assert_eq!(covered_items, 3);
-    // Refusals: a value other than the view's, an element never issued, an unknown member, a
-    // label in both of IssuerAuth's buckets, a payload that is no MSO.
+    // Refusals: a value other than the view's, an element never issued, and a label in both of
+    // IssuerAuth's buckets, which the refusal names.
     let other = Node::parse("2").unwrap();
     let wrong = |element| Disclosed {
         namespace: NameSpace::new("ns1"),
@@ -334,12 +332,6 @@ fn the_presented_items_are_the_issued_ones_the_mso_digests() {
     let Value::Map(mut members) = decode(&issued).unwrap() else {
         panic!("a map")
     };
-    members.push((Value::Text("errors".into()), Value::Null));
-    assert!(matches!(
-        IssuerSigned::read(&encode(&Value::Map(members.clone())).unwrap()),
-        Err(IssuedError::Shape(_))
-    ));
-    let _errors = members.pop();
     members[1].1 = CoseSign1Builder::new()
         .protected(
             HeaderBuilder::new()
@@ -357,34 +349,11 @@ fn the_presented_items_are_the_issued_ones_the_mso_digests() {
         .to_cbor_value()
         .unwrap();
     assert!(matches!(
-        IssuerSigned::read(&encode(&Value::Map(members.clone())).unwrap()),
+        IssuerSigned::read(&encode(&Value::Map(members)).unwrap()),
         Err(IssuedError::Stored(MdocError::IssuerAuth(
             IssuerAuthFault::Cose(CoseFault::BothBuckets {
                 label: Label::Int(1)
             })
-        )))
-    ));
-    let mut no_mso = members.clone();
-    no_mso[1].1 = CoseSign1Builder::new()
-        .protected(
-            HeaderBuilder::new()
-                .algorithm(iana::Algorithm::ES256)
-                .build(),
-        )
-        .unprotected(
-            HeaderBuilder::new()
-                .value(33, Value::Bytes(vec![0x30, 0x00]))
-                .build(),
-        )
-        .payload(vec![1])
-        .signature(vec![2])
-        .build()
-        .to_cbor_value()
-        .unwrap();
-    assert!(matches!(
-        IssuerSigned::read(&encode(&Value::Map(no_mso)).unwrap()),
-        Err(IssuedError::Stored(MdocError::Payload(
-            PayloadFault::NotTagged
         )))
     ));
 }

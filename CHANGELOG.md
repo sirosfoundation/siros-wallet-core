@@ -622,6 +622,14 @@ All notable changes to this workspace. The format follows
 - Phase 2's `IssuerSigned::read` reads IssuerAuth and its MSO as the stored mdoc does.
   `IssuedError::Stored(MdocError)` (id `issued.stored`) takes the place of
   `IssuedError::IssuerAuth`.
+- Phase 2's `IssuerSigned` holds the `StoredMdoc` of its document, and `IssuedError::{Shape,
+  Twice}` leave. `IssuerSignedItem` holds its bytes as an `Item`.
+  - `StoredMdoc::parse` reads past a member of IssuerSigned or of an IssuerSignedItem under
+    another text key, as the second edition's DIS admits (§8.3, §10.3.3). It refuses a member
+    keyed by no text: `EnvelopeFault::Key` and `ItemFault::Key`.
+  - `EnvelopeFault::NotMap` and `ItemFault::NotMap` are an IssuerSigned and an item that are no
+    map.
+  - `MdocError::RepeatedElement` names the namespace and the element.
 - `siros-mdoc`'s presentation carries the issuer's IssuerSignedItemBytes and IssuerAuth as
   written. The DeviceResponse keeps the CDDL's member order, as ISO/IEC 18013-5:2021 §8.1 admits
   and Annex D's example writes. `IssuerSigned::disclose` returns a `Composed`, and

@@ -7,7 +7,7 @@ use siros_explain::Explain;
 use siros_openid4vp::cbor::CborError as Core;
 use siros_openid4vp::cbor::cose::{Bucket, Label, LayoutRule, ParameterRule, Sign1Fault};
 
-use super::names::{DigestId, NameSpace};
+use super::names::{DigestId, ElementIdentifier, NameSpace};
 
 /// Why a stored credential is no mdoc [`StoredMdoc::parse`](super::StoredMdoc::parse) reads.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
@@ -60,12 +60,18 @@ pub enum MdocError {
     /// `IssuerSignedItemBytes`, each namespace once.
     #[explain(id = "stored.mdoc_error.name_spaces")]
     NameSpaces(#[source] NameSpacesFault),
-    /// An `IssuerSignedItem` lacks `digestID`, `random`, `elementIdentifier` or `elementValue`.
+    /// An `IssuerSignedItem` is no map, keys a member by no text, or lacks `digestID`, `random`,
+    /// `elementIdentifier` or `elementValue`.
     #[explain(id = "stored.mdoc_error.item")]
     Item(#[source] ItemFault),
     /// A namespace holds an element identifier twice.
     #[explain(id = "stored.mdoc_error.repeated_element")]
-    RepeatedElement,
+    RepeatedElement {
+        /// The namespace.
+        namespace: NameSpace,
+        /// The element identifier.
+        element: ElementIdentifier,
+    },
     /// The digest of an `IssuerSignedItemBytes` is not the one `valueDigests` lists under its
     /// namespace and `digestID`.
     #[explain(id = "stored.mdoc_error.item_digest")]
@@ -86,6 +92,15 @@ pub enum EnvelopeFault {
     #[error("the `Document` has no `issuerSigned`")]
     #[explain(id = "stored.envelope_fault.issuer_signed")]
     IssuerSigned,
+    /// `IssuerSigned` is no map.
+    #[error("`IssuerSigned` is no map")]
+    #[explain(id = "stored.envelope_fault.not_map")]
+    NotMap,
+    /// `IssuerSigned` keys a member by no text. ISO/IEC 18013-5:2021 §8.3.2.1.2.2 keys each of
+    /// its members by a `tstr`, and so does the second edition's DIS (§10.3.3).
+    #[error("`IssuerSigned` keys a member by no text")]
+    #[explain(id = "stored.envelope_fault.key")]
+    Key,
 }
 
 /// Why `issuerAuth` is no `COSE_Sign1` with its payload.
@@ -495,6 +510,15 @@ pub enum ItemFault {
         /// The member.
         member: ItemMember,
     },
+    /// The tagged bytes hold no map.
+    #[error("the tagged bytes hold no map")]
+    #[explain(id = "stored.item_fault.not_map")]
+    NotMap,
+    /// The item keys a member by no text. ISO/IEC 18013-5:2021 §8.3.2.1.2.2 keys each of its
+    /// members by a `tstr`, and so does the second edition's DIS (§10.3.3).
+    #[error("the item keys a member by no text")]
+    #[explain(id = "stored.item_fault.key")]
+    Key,
 }
 
 impl ItemMember {
@@ -537,7 +561,7 @@ impl MdocError {
             Self::Validity(_) => "validity",
             Self::NameSpaces(_) => "name_spaces",
             Self::Item(_) => "item",
-            Self::RepeatedElement => "repeated_element",
+            Self::RepeatedElement { .. } => "repeated_element",
             Self::ItemDigest => "item_digest",
         }
     }
