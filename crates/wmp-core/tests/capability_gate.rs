@@ -229,9 +229,10 @@ fn ctx() -> RequestContext {
 /// A start naming a session the store no longer holds — the engine-restart
 /// shape (#48's repro: the in-memory store emptied, the wallet's session id
 /// naming nothing) — answers `-31000` Session not found, with data naming
-/// the session and the capability, and never reaches the profile: the
-/// client's session recovery can re-create and retry, instead of reading a
-/// capability refusal into it.
+/// the session, and never reaches the profile: the client's session
+/// recovery can re-create and retry, instead of reading a capability
+/// refusal into it. The peer's owner gate answers it, before the flow's
+/// capability is known.
 #[test]
 fn a_start_on_a_session_the_store_no_longer_holds_answers_session_not_found() {
     // The wallet's session, created against the pre-restart store.
@@ -255,10 +256,6 @@ fn a_start_on_a_session_the_store_no_longer_holds_answers_session_not_found() {
     assert_eq!(
         answer["error"]["data"]["session_id"], session_id,
         "the data names the gone session"
-    );
-    assert_eq!(
-        answer["error"]["data"]["capability"], "flows",
-        "the data names the capability the flow needed"
     );
     assert_eq!(
         profile.starts.load(std::sync::atomic::Ordering::SeqCst),

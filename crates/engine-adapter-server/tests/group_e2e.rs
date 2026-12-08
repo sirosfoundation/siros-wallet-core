@@ -287,9 +287,16 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
     .await;
     assert_eq!(close_status, StatusCode::NO_CONTENT, "the member close");
 
-    // A deliver to the group AFTER the leave: the member's box gets
-    // nothing new (the poll answers the same entries — the leave dropped
-    // the membership, no new delivery lands).
+    // A deliver to the group after the leave writes no event for the
+    // member: the close dropped the membership.
+    let member_events = || {
+        server
+            .outbox
+            .replay(&session_m, 0)
+            .expect("the member's log")
+            .len()
+    };
+    let before_leave = member_events();
     let (deliver_status, _) = post_wmp(
         &app,
         serde_json::json!({
@@ -306,6 +313,14 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
     )
     .await;
     assert_eq!(deliver_status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        member_events(),
+        before_leave,
+        "the left member receives no group delivery"
+    );
+
+    // The closed member's session is gone, so its poll answers -31000
+    // (wmp-transport §4.3.1).
     let (_, polled_again) = post_wmp(
         &app,
         serde_json::json!({
@@ -320,15 +335,12 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
         .to_string(),
     )
     .await;
-    let after_messages = polled_again
-        .pointer("/result/messages")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        after_messages.len() == 1,
-        "the left member's box carries only its pre-leave delivery ({} entries), never the post-leave one",
-        after_messages.len()
+    assert_eq!(
+        polled_again
+            .pointer("/error/code")
+            .and_then(serde_json::Value::as_i64),
+        Some(-31000),
+        "the closed member's poll refuses: {polled_again}"
     );
 }
 

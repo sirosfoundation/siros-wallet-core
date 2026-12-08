@@ -91,10 +91,15 @@ fn ctx() -> RequestContext {
     }
 }
 
-/// `wmp.session.create` offering `mcp` (unless `offer_mcp` is false),
-/// answering the negotiated session id. The negotiated capabilities ride
-/// the result too (the assertions' source).
-fn create_session(peer: &Arc<Peer>, offer_mcp: bool) -> (String, RequestContext) {
+/// A created session: its id and the capabilities its create negotiated.
+struct Created {
+    id: String,
+    capabilities: Value,
+}
+
+/// `wmp.session.create` offering `mcp` (unless `offer_mcp` is false), as the
+/// principal of [`ctx`].
+fn create_session(peer: &Arc<Peer>, offer_mcp: bool) -> Created {
     let mut params = json!({
         "wmp": { "version": "0.1" },
         "capabilities_offered": { "flows": {} },
@@ -113,29 +118,27 @@ fn create_session(peer: &Arc<Peer>, offer_mcp: bool) -> (String, RequestContext)
         .expect("create answers a response")
         .expect("create answers a result");
     let value: Value = serde_json::from_slice(&response).expect("a JSON response");
-    let session_id = value["result"]["wmp"]["session_id"]
-        .as_str()
-        .expect("the session id")
-        .to_owned();
-    // The per-session context: the session the tools calls name.
-    let mut session_ctx = ctx();
-    session_ctx.session = Some(wmp_core::session::Session {
-        id: session_id.clone(),
-        capabilities: serde_json::from_value(value["result"]["capabilities"].clone())
-            .expect("the negotiated capabilities parse"),
-        ..Default::default()
-    });
-    (session_id, session_ctx)
+    Created {
+        id: value["result"]["wmp"]["session_id"]
+            .as_str()
+            .expect("the session id")
+            .to_owned(),
+        capabilities: value["result"]["capabilities"].clone(),
+    }
 }
 
-/// One request against the peer, answering the parsed result or the
+/// One request against the peer as the principal of [`ctx`], naming
+/// `session` in its `wmp` metadata. It answers the parsed result or the
 /// JSON-RPC error object.
 fn request(
     peer: &Arc<Peer>,
-    ctx: &RequestContext,
+    session: Option<&str>,
     method: &str,
-    params: Value,
+    mut params: Value,
 ) -> Result<Value, Value> {
+    if let Some(session) = session {
+        params["wmp"] = json!({ "version": "0.1", "session_id": session });
+    }
     let body = json!({
         "jsonrpc": "2.0",
         "id": "r1",
@@ -143,7 +146,7 @@ fn request(
         "params": params,
     });
     let response = peer
-        .handle_request_sync(ctx, &serde_json::to_vec(&body).expect("serializes"))
+        .handle_request_sync(&ctx(), &serde_json::to_vec(&body).expect("serializes"))
         .expect("the request answers a response")
         .expect("the request answers a payload");
     let value: Value = serde_json::from_slice(&response).expect("a JSON response");
@@ -156,14 +159,14 @@ fn request(
 #[test]
 fn a_session_offering_mcp_negotiates_the_capability_and_lists_tools() {
     let peer = mcp_peer(true);
-    let (_, session_ctx) = create_session(&peer, true);
+    let session = create_session(&peer, true);
     // The negotiation carried the `mcp` params (the supported side's).
-    let session = session_ctx.session.as_ref().expect("the session");
     assert!(
-        session.capabilities.0.contains_key(CAPABILITY_MCP),
+        session.capabilities.get(CAPABILITY_MCP).is_some(),
         "the session negotiated the mcp capability"
     );
-    let list = request(&peer, &session_ctx, "tools/list", json!({})).expect("the list answers");
+    let list =
+        request(&peer, Some(&session.id), "tools/list", json!({})).expect("the list answers");
     let tools = list["tools"].as_array().expect("the list carries tools");
     assert!(tools
         .iter()
@@ -181,15 +184,16 @@ fn a_session_offering_mcp_negotiates_the_capability_and_lists_tools() {
 #[test]
 fn a_session_not_offering_mcp_refuses_every_tools_call() {
     let peer = mcp_peer(true);
-    let (_, session_ctx) = create_session(&peer, false);
-    let err = request(&peer, &session_ctx, "tools/list", json!({})).expect_err("the list refuses");
+    let session = create_session(&peer, false);
+    let err =
+        request(&peer, Some(&session.id), "tools/list", json!({})).expect_err("the list refuses");
     assert_eq!(
         err["error"]["code"],
         wmp_core::error::ERR_CAPABILITY_NOT_SUPPORTED
     );
     let err = request(
         &peer,
-        &session_ctx,
+        Some(&session.id),
         "tools/call",
         json!({ "name": "wallet.debug.status" }),
     )
@@ -203,9 +207,9 @@ fn a_session_not_offering_mcp_refuses_every_tools_call() {
 #[test]
 fn a_call_naming_no_session_refuses() {
     let peer = mcp_peer(true);
-    let _ = create_session(&peer, true);
+    create_session(&peer, true);
     let err =
-        request(&peer, &ctx(), "tools/list", json!({})).expect_err("the no-session call refuses");
+        request(&peer, None, "tools/list", json!({})).expect_err("the no-session call refuses");
     assert_eq!(
         err["error"]["code"],
         wmp_core::error::ERR_CAPABILITY_NOT_SUPPORTED
@@ -215,8 +219,8 @@ fn a_call_naming_no_session_refuses() {
 #[test]
 fn an_engine_opting_out_refuses_even_the_offering_session() {
     let peer = mcp_peer(false);
-    let (_, session_ctx) = create_session(&peer, true);
-    let err = request(&peer, &session_ctx, "tools/list", json!({}))
+    let session = create_session(&peer, true);
+    let err = request(&peer, Some(&session.id), "tools/list", json!({}))
         .expect_err("the opted-out engine refuses");
     assert_eq!(
         err["error"]["code"],
@@ -227,10 +231,10 @@ fn an_engine_opting_out_refuses_even_the_offering_session() {
 #[test]
 fn a_call_answers_the_debug_tool_and_an_unknown_tool_refuses() {
     let peer = mcp_peer(true);
-    let (_, session_ctx) = create_session(&peer, true);
+    let session = create_session(&peer, true);
     let call = request(
         &peer,
-        &session_ctx,
+        Some(&session.id),
         "tools/call",
         json!({ "name": "wallet.debug.status", "arguments": {} }),
     )
@@ -241,7 +245,7 @@ fn a_call_answers_the_debug_tool_and_an_unknown_tool_refuses() {
 
     let err = request(
         &peer,
-        &session_ctx,
+        Some(&session.id),
         "tools/call",
         json!({ "name": "wallet.not-a-tool" }),
     )

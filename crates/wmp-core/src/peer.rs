@@ -302,9 +302,16 @@ impl Peer {
                 ));
             }
         }
-        // Enrich the context with the (unauthenticated) sender and session
-        // claims; callers verify identity assertions and ownership.
+        // Enrich the context with the unauthenticated sender claim and the
+        // named session. Callers verify identity assertions, and the owner
+        // gate verifies ownership.
         let ctx = self.enrich_context(&ctx, &request);
+        if let Err(refusal) = self.owner_gate(&ctx, &request) {
+            if request.is_notification() {
+                return Ok(None);
+            }
+            return self.respond(&new_error_response(request.id.clone(), refusal));
+        }
         let params = params_value(&request)?;
         let this = self.clone();
         let final_step: ChainStep =
@@ -358,29 +365,79 @@ impl Peer {
             .or_else(|| self.handler.session_store())
     }
 
+    /// The owner gate. A request that names a session in
+    /// `params.wmp.session_id` must name one that `ctx.principal` owns.
+    /// wmp-core §8.7.1 accepts a message on a session only from the
+    /// principal the session is bound to.
+    ///
+    /// The gate answers in this order:
+    ///
+    /// - A request without an authenticated principal answers `-31002`, as
+    ///   the create does. wmp-transport §4.3.1 refuses it before any session
+    ///   lookup, so the answer reveals no session.
+    /// - A request that names no owned session answers `-31000`, and its data
+    ///   echoes the named session. wmp-transport §4.3.1 answers an unknown
+    ///   session and a foreign one alike.
+    ///
+    /// The gate admits these requests unchecked:
+    ///
+    /// - `wmp.session.create`, which names no session yet;
+    /// - `wmp.session.resume`, which proves ownership in the session service
+    ///   (§4.5);
+    /// - a request that names no session. wmp-core §3.2 makes `session_id`
+    ///   optional, and the spec names no answer for such a request, so the
+    ///   peer dispatches it;
+    /// - every request of a peer without a session store, which holds no
+    ///   session to own.
+    fn owner_gate(&self, ctx: &RequestContext, request: &Request) -> Result<(), RpcError> {
+        let Some(named) = named_session_id(request) else {
+            return Ok(());
+        };
+        if request.method == METHOD_SESSION_CREATE
+            || request.method == METHOD_SESSION_RESUME
+            || self.store().is_none()
+        {
+            return Ok(());
+        }
+        let Some(principal) = ctx.principal.as_ref().filter(|p| p.is_authenticated()) else {
+            return Err(RpcError::code(ERR_NOT_AUTHORIZED));
+        };
+        if ctx
+            .session
+            .as_ref()
+            .is_some_and(|session| session.owned_by(&principal.key()))
+        {
+            return Ok(());
+        }
+        Err(RpcError::new(
+            ERR_SESSION_NOT_FOUND,
+            Some(serde_json::json!({ "session_id": named })),
+        ))
+    }
+
     /// Adds the sender and the session named in the request's `wmp`
-    /// metadata to the context. These are unauthenticated claims.
+    /// metadata to the context. These are unauthenticated claims. The
+    /// context's session is the named one, or none.
     fn enrich_context(&self, ctx: &RequestContext, request: &Request) -> RequestContext {
+        let mut ctx = RequestContext {
+            session: None,
+            ..ctx.clone()
+        };
         let params = match params_value(request) {
             Ok(params) => params,
-            Err(_) => return ctx.clone(),
+            Err(_) => return ctx,
         };
-        let mut ctx = ctx.clone();
-        if let Some(wmp) = params.get("wmp") {
-            if let Some(sender) = wmp.get("sender").and_then(|s| s.as_str()) {
-                if !sender.is_empty() {
-                    ctx.sender = sender.to_owned();
-                }
+        if let Some(sender) = params
+            .get("wmp")
+            .and_then(|wmp| wmp.get("sender"))
+            .and_then(|s| s.as_str())
+        {
+            if !sender.is_empty() {
+                ctx.sender = sender.to_owned();
             }
-            if let Some(session_id) = wmp.get("session_id").and_then(|s| s.as_str()) {
-                if !session_id.is_empty() {
-                    if let Some(store) = self.store() {
-                        if let Some(session) = store.get(session_id) {
-                            ctx.session = Some(session);
-                        }
-                    }
-                }
-            }
+        }
+        if let (Some(session_id), Some(store)) = (named_session_id(request), self.store()) {
+            ctx.session = store.get(&session_id);
         }
         ctx
     }
@@ -1045,9 +1102,10 @@ impl Peer {
         // negotiation and bricks the wallet until a full app restart
         // (gdc 2026-11-17: a routine engine restart, every connected
         // wallet answered "Capability not supported" within 110ms).
-        // A start that names no session at all keeps the fail-closed
-        // -31005: nothing counts as negotiated there (core §10.3), and
-        // the client lost no session it could re-create.
+        // A peer without a session store admits a start that names no
+        // session, and that start keeps the fail-closed -31005: nothing
+        // counts as negotiated there (core §10.3). With a store, the owner
+        // gate refuses it first.
         let need = handler.required_capability(&ps.flow_type);
         if !need.is_empty() {
             match ctx.session.as_ref() {
@@ -1525,6 +1583,14 @@ impl FlowMessage {
             ),
         }
     }
+}
+
+/// The session that `params.wmp.session_id` names: a non-empty string in
+/// object params. Positional params name no session.
+fn named_session_id(request: &Request) -> Option<String> {
+    let params = params_value(request).ok()?;
+    let session_id = params.get("wmp")?.get("session_id")?.as_str()?;
+    (!session_id.is_empty()).then(|| session_id.to_owned())
 }
 
 /// The params of a request as a parsed value.

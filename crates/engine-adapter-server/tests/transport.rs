@@ -111,11 +111,23 @@ async fn a_notification_answers_empty() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unknown_method_answers_32601() {
+async fn an_unregistered_flow_type_answers_31005() {
     let server = test_server();
+    let (_, body) = post_wmp(
+        &server,
+        r#"{"jsonrpc":"2.0","id":"req-1","method":"wmp.session.create","params":{"wmp":{"version":"0.1"},"capabilities_offered":{"flows":{}},"security":{"mode":"tls"}}}"#,
+    )
+    .await;
+    let created: serde_json::Value = serde_json::from_slice(&body).expect("parse");
+    let session_id = created
+        .pointer("/result/wmp/session_id")
+        .and_then(serde_json::Value::as_str)
+        .expect("the session id");
     let (status, body) = post_wmp(
         &server,
-        r#"{"jsonrpc":"2.0","id":"req-x","method":"wmp.flow.start","params":{"wmp":{"version":"0.1"},"flow_type":"oid4vci","flow_id":"flow-1"}}"#,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":"req-x","method":"wmp.flow.start","params":{{"wmp":{{"version":"0.1","session_id":"{session_id}"}},"flow_type":"test.unregistered","flow_id":"flow-1"}}}}"#
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -136,7 +148,7 @@ async fn an_unknown_method_answers_32601() {
             .and_then(|e| e.get("data"))
             .and_then(|d| d.get("unsupported"))
             .and_then(serde_json::Value::as_str),
-        Some("oid4vci")
+        Some("test.unregistered")
     );
 }
 
@@ -422,7 +434,9 @@ async fn serve_once(document: &'static str) -> String {
     format!("http://{addr}/vct/PID")
 }
 
+/// A `wmp.resolve` in a session the request's principal creates first.
 async fn post_resolve(server: &Arc<EngineServer>, uri: &str) -> (StatusCode, Vec<u8>) {
+    let session_id = create_session(server).await;
     post_wmp(
         server,
         &serde_json::json!({
@@ -430,7 +444,7 @@ async fn post_resolve(server: &Arc<EngineServer>, uri: &str) -> (StatusCode, Vec
             "id": "req-resolve",
             "method": "wmp.resolve",
             "params": {
-                "wmp": { "version": "0.1" },
+                "wmp": { "version": "0.1", "session_id": session_id },
                 "type": "vctm",
                 "uri": uri,
             }
