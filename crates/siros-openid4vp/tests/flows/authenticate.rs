@@ -12,7 +12,7 @@ use siros_openid4vp::authenticate::{
 use siros_openid4vp::effects::Verdict;
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::host::Seconds;
-use siros_openid4vp::ids::Origin;
+use siros_openid4vp::ids::{DnsName, Origin};
 use siros_openid4vp::jose::{Skew, SkewTooLarge, TimeError};
 use siros_openid4vp::matching::Accepted;
 use siros_openid4vp::plugins::{Registry, RegistryError};
@@ -90,7 +90,9 @@ fn a_uri_request_authenticates_under_its_prefix() {
         )
         .expect("authenticated");
     let verifier = authenticated.verifier();
-    assert!(matches!(verifier.id(), VerifierId::Client(id) if id.as_str() == "test:verifier"));
+    assert!(
+        matches!(verifier.id(), VerifierId::Client { client_id: id, .. } if id.as_str() == "test:verifier")
+    );
     assert_eq!(
         verifier.name().map(ToString::to_string).as_deref(),
         Some("Example Verifier")
@@ -303,7 +305,7 @@ fn each_a_rule_refuses_with_its_code_and_route() {
     assert_eq!(target(&rejected), unverified());
     let rejected = refused(
         &uri_payload(""),
-        TestPrefix::Framework("elsewhere.example".to_owned()),
+        TestPrefix::Framework(DnsName::parse("elsewhere.example").expect("a DNS name")),
         &trust,
         &checked,
     );
@@ -513,7 +515,7 @@ fn a_multisigned_request_authenticates_by_its_first_good_signature_or_lists_each
     let done = authenticated(&envelope, &registry, &TestTrust::default(), &checked)
         .expect("authenticated");
     assert!(
-        matches!(done.verifier().id(), VerifierId::Client(id) if id.as_str() == "test:verifier")
+        matches!(done.verifier().id(), VerifierId::Client { client_id: id, .. } if id.as_str() == "test:verifier")
     );
     // A11: none does; each reason listed.
     let data = jws(&[
@@ -558,7 +560,9 @@ fn the_registry_and_the_configuration_refuse_what_their_rule_excludes() {
     let mut builder = Registry::<TestHost>::builder();
     siros_testkit::fixtures::openid4vp(&mut builder);
     builder.client_prefix(TestPrefix::Request);
-    builder.client_prefix(TestPrefix::Framework("verifier.example".to_owned()));
+    builder.client_prefix(TestPrefix::Framework(
+        DnsName::parse("verifier.example").expect("a DNS name"),
+    ));
     assert!(
         matches!(builder.build(), Err(RegistryError::PrefixTwice { prefix: name }) if name == "test")
     );

@@ -23,10 +23,6 @@ mod model;
 mod verifier;
 mod wire;
 
-pub use model::{
-    BuildError, CardImage, CardVisual, ConsentPlan, ConsentPlans, ConsentSlot, CredentialOption,
-    DisplayItem, DisplayValue, HandoffError, ImageResource, PlanSelectionError, RawValue, RecordId,
-    Slot, TransactionBlock, UiLabels, VerifierBlock, WalletConsent, WalletConsentSelection,
-    WalletConsents,
-};
+pub use model::{BuildError, WalletConsent, WalletConsents};
+pub use verifier::{VerifierBlock, VerifierError, VerifierRule};
 pub use wire::WireError;

@@ -25,17 +25,18 @@ pub enum Image {
     /// An image the matcher holds and verified.
     Embedded(ImageRef),
     /// An https image the matcher could not fetch: phase 2 fetches and verifies it before
-    /// answering. The matcher's platform draws no image; the wallet UI draws one once verified.
+    /// answering. The matcher's platform draws no image, and the wallet UI draws a placeholder.
     Remote(RemoteImage),
 }
 
 /// Where the bytes of an image the matcher holds came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageSource {
-    /// A Data URL, of the image's media type.
-    Data,
-    /// An https URL the bytes were fetched from.
-    Url(Box<HttpsUrl>),
+    /// A Data URL's decoded bytes (RFC 2397), of the image's media type.
+    Data(Box<[u8]>),
+    /// The https URL that the host fetched the bytes from, and the integrity metadata they
+    /// matched (PaSO View §3). The host holds the bytes.
+    Url(RemoteImage),
 }
 
 /// An image's width in pixels.
@@ -152,7 +153,7 @@ impl SriMetadata {
     }
 }
 
-/// An https image phase 2 fetches and verifies.
+/// An https image and its integrity metadata (W3C SRI).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteImage {
     url: Box<HttpsUrl>,

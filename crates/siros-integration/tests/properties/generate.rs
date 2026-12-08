@@ -4,7 +4,7 @@
 //! `_req` over four items, each entry a real transaction data type with its payload, each
 //! credential a card of a real format with display metadata, PaSO and QES documents.
 
-use crate::common::HaipHost;
+use crate::common::{HaipHost, png};
 use rand::Rng;
 use rand::seq::IndexedRandom;
 use rand_chacha::ChaCha8Rng;
@@ -79,42 +79,9 @@ const ALGS: [Option<&[&str]>; 10] = [
     Some(&["md5", "k12-512"]),
 ];
 
-/// A PNG of a size: the signature, an IHDR chunk, an empty IDAT and IEND, each with its CRC.
-pub fn png(width: u32, height: u32) -> Vec<u8> {
-    let chunk = |kind: &[u8], data: &[u8]| {
-        let mut out = u32::try_from(data.len())
-            .expect("a chunk length")
-            .to_be_bytes()
-            .to_vec();
-        out.extend_from_slice(kind);
-        out.extend_from_slice(data);
-        let mut crc = 0xFFFF_FFFFu32;
-        for byte in kind.iter().chain(data) {
-            crc ^= u32::from(*byte);
-            for _ in 0..8 {
-                crc = if crc & 1 == 1 {
-                    (crc >> 1) ^ 0xEDB8_8320
-                } else {
-                    crc >> 1
-                };
-            }
-        }
-        out.extend_from_slice(&(!crc).to_be_bytes());
-        out
-    };
-    let mut header = width.to_be_bytes().to_vec();
-    header.extend_from_slice(&height.to_be_bytes());
-    header.extend_from_slice(&[8, 2, 0, 0, 0]);
-    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    out.extend(chunk(b"IHDR", &header));
-    out.extend(chunk(b"IDAT", &[]));
-    out.extend(chunk(b"IEND", &[]));
-    out
-}
-
 /// The logo the host publishes.
 pub fn logo_png() -> Vec<u8> {
-    png(16, 16)
+    png(16, 16, &[])
 }
 
 /// What a fetch returns: the first logo and document as published, the second altered.

@@ -14,6 +14,7 @@ use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::jose::{Skew, VerificationKey};
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::rows::ClaimText;
+use siros_openid4vp::text::DisplayText;
 use siros_openid4vp::uri::ResponseUri;
 
 use crate::chain::X5c;
@@ -128,7 +129,8 @@ impl PrefixClaim for X509Claim<'_> {
     }
 
     /// `Permit` binds the leaf's key, the decision's `name` as written (`ClaimText::Text`) and
-    /// its `facts`; `Deny`, and a context outside the vocabulary, bind nothing (A6).
+    /// its `facts`. `x509_san_dns` binds its DNS name as the host (§5.9.3). `Deny`, a context
+    /// outside the vocabulary and a name that display text refuses as a label bind nothing (A6).
     fn bind(
         &self,
         decided: Decided<'_>,
@@ -145,17 +147,24 @@ impl PrefixClaim for X509Claim<'_> {
             return Err(Unbound::Denied);
         }
         let vocabulary = Vocabulary::read(&decided)?;
+        let name = vocabulary
+            .name
+            .map(|name| DisplayText::label(name).map_err(Unbound::Name))
+            .transpose()?;
         Ok(ClientBinding {
             key: self.key.clone(),
-            name: vocabulary
-                .name
+            name: name
                 .map(|name| {
                     context.resolve(&ClaimText::Text {
-                        value: name.to_owned(),
+                        value: name.into_string(),
                     })
                 })
                 .transpose()?,
             facts: vocabulary.facts.cloned(),
+            host: match &self.rule {
+                Rule::Hash => None,
+                Rule::San(name) => Some(name.dns_name().clone()),
+            },
         })
     }
 

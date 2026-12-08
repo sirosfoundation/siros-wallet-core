@@ -26,7 +26,7 @@ const STYLE_BITS: u8 = 0b111;
 impl Style {
     /// Every style, in the order [`Styles::iter`] gives them.
     #[cfg(feature = "styled")]
-    const ALL: [Self; 3] = [Self::Strong, Self::Emphasis, Self::Underline];
+    pub const ALL: [Self; 3] = [Self::Strong, Self::Emphasis, Self::Underline];
 
     /// The style markup of this name applies; `None` for another name.
     #[cfg(feature = "load")]

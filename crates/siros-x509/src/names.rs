@@ -5,6 +5,7 @@ use std::fmt;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use siros_openid4vp::ids::DnsName;
 use siros_openid4vp::uri::ResponseUri;
 use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
@@ -69,11 +70,10 @@ impl fmt::Display for HashText {
     }
 }
 
-/// A DNS name in preferred name syntax (RFC 1034 §3.5, RFC 1123 §2.1): dot-separated labels of
-/// 1 to 63 letters, digits and hyphens, neither starting nor ending with a hyphen, 253
-/// characters at most. A U-label is no such name (reading 14).
+/// The DNS name of an `x509_san_dns` Client Identifier, in preferred name syntax
+/// ([`DnsName`]). A U-label is no such name (reading 14).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SanDnsName(String);
+pub struct SanDnsName(DnsName<'static>);
 
 impl SanDnsName {
     /// The DNS name an original Client Identifier writes.
@@ -82,21 +82,11 @@ impl SanDnsName {
     ///
     /// The text is no DNS name in preferred name syntax.
     pub fn parse(original: &str) -> Result<Self, X509Refusal> {
-        let label = |label: &str| {
-            (1..=63).contains(&label.len())
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-        };
-        if original.len() <= 253 && original.split('.').all(label) {
-            Ok(Self(original.to_owned()))
-        } else {
-            Err(X509Refusal::SanSyntax {
-                original: original.to_owned(),
+        DnsName::parse(original.to_owned())
+            .map(Self)
+            .map_err(|refused| X509Refusal::SanSyntax {
+                original: refused.value,
             })
-        }
     }
 
     /// Whether a dNSName entry of the certificate's subjectAltName names it, compared after
@@ -113,7 +103,7 @@ impl SanDnsName {
             .map_err(X509Refusal::SubjectAltName)?;
         Ok(extension.is_some_and(|(_, SubjectAltName(names))| {
             names.iter().any(|name| match name {
-                GeneralName::DnsName(dns) => dns.as_str().eq_ignore_ascii_case(&self.0),
+                GeneralName::DnsName(dns) => dns.as_str().eq_ignore_ascii_case(self.as_str()),
                 _ => false,
             })
         }))
@@ -122,18 +112,24 @@ impl SanDnsName {
     /// Whether the `response_uri`'s host is the name, compared the same way.
     #[must_use]
     pub fn hosts(&self, uri: &ResponseUri) -> bool {
-        uri.host().eq_ignore_ascii_case(&self.0)
+        uri.host().eq_ignore_ascii_case(self.as_str())
     }
 
     /// The name.
     #[must_use]
     pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// The name as the core's [`DnsName`].
+    #[must_use]
+    pub const fn dns_name(&self) -> &DnsName<'static> {
         &self.0
     }
 }
 
 impl fmt::Display for SanDnsName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        self.0.fmt(f)
     }
 }

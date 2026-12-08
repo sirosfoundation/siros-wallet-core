@@ -135,7 +135,7 @@ impl<'a, H: CoreHost> Route<'a, H> {
                     .and_then(|mode| registry.error_mode(mode.name()))
                     .ok_or(Outcome::Unroutable(Unroutable))?;
                 let verifier = authenticated.verifier();
-                let (BoundEndpoint::ResponseUri { uri, .. }, VerifierId::Client(client_id)) =
+                let (BoundEndpoint::ResponseUri { uri, .. }, VerifierId::Client { client_id, .. }) =
                     (verifier.endpoint(), verifier.id())
                 else {
                     return Err(fault(detail!(

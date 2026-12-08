@@ -278,7 +278,7 @@ impl PolicyRequest for Envelope<'_> {
 impl PolicyRequest for Authenticated<'_> {
     fn client(&self) -> Option<&ClientId<'_>> {
         match self.verifier().id() {
-            AuthenticatedId::Client(client) => Some(client),
+            AuthenticatedId::Client { client_id, .. } => Some(client_id),
             AuthenticatedId::Origin(_) => None,
         }
     }

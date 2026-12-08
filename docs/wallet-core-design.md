@@ -885,9 +885,10 @@ pub trait PrefixClaim {
     fn endpoint(&self, decided: Decided<'_>, response_uri: &ResponseUri)
         -> Result<EndpointBasis, Unbound>;
 }
-/// `Unworded`: the wallet's context words no text of the binding, which ends the authentication
-/// with a `Fault`.
-pub enum Unbound { Denied, Endpoint, Unworded(ResolveError) }    // A6, A12
+/// `Name`: the decision's name for the Verifier breaks the rule of display text
+/// (`DisplayText::label`, §4.2), and A6 refuses the request. `Unworded`: the wallet's context
+/// words no text of the binding, which ends the authentication with a `Fault`.
+pub enum Unbound { Denied, Endpoint, Name(TextError), Unworded(ResolveError) }    // A6, A12
 
 /// The core binds it: over the DC API the platform's; by URI the request's `response_uri`, with
 /// the basis `PrefixClaim::endpoint` gives.
@@ -898,9 +899,11 @@ pub enum BoundEndpoint { DcApi, ResponseUri { uri: ResponseUri, basis: EndpointB
 pub enum EndpointBasis { Framework, Request }
 
 /// `name`: the Verifier's name the framework states, resolved. `facts`: what the trust framework
-/// states about the Verifier, for the plug-ins that read it.
+/// states about the Verifier, for the plug-ins that read it. `host`: the DNS name the prefix
+/// authenticated, such as `x509_san_dns`'s (§5.9.3), for the consent's domain.
 pub struct ClientBinding { pub key: VerificationKey, pub name: Option<Text>,
-                           pub facts: Option<Object<'static>> }
+                           pub facts: Option<Object<'static>>,
+                           pub host: Option<DnsName<'static>> }
 
 pub enum OriginPolicy { Accept, Evaluate }        // unsigned DC API requests
 pub struct TrustConfig { pub skew: Skew, pub origins: OriginPolicy }
@@ -912,12 +915,15 @@ pub trait ObjectRule: DynClone + Send + Sync {
     fn check(&self, claims: &Object<'_>) -> Option<Refusal>;
 }
 
-pub enum VerifierId<'r> { Origin(&'r Origin<'r>), Client(ClientId<'r>) }
-/// Only `Pending::authenticate` makes one; `id()`, `name()`, `facts()`, `metadata()` and
-/// `endpoint()` read it.
+/// `Client` holds the registered prefix that authenticated the identifier. `kind()` gives
+/// `"origin"` or the prefix's name.
+pub enum VerifierId<'r> { Origin(&'r Origin<'r>),
+                          Client { client_id: ClientId<'r>, prefix: PrefixName } }
+/// Only `Pending::authenticate` makes one; `id()`, `name()`, `facts()`, `host()`, `metadata()`
+/// and `endpoint()` read it.
 pub struct Verifier<'r> { id: VerifierId<'r>, name: Option<Text>,
-                          facts: Option<Object<'static>>, metadata: Option<&'r RawValue>,
-                          endpoint: BoundEndpoint }
+                          facts: Option<Object<'static>>, host: Option<DnsName<'static>>,
+                          metadata: Option<&'r RawValue>, endpoint: BoundEndpoint }
 
 /// The Origin's evaluation, nothing, or each signature's claim with the slots of its own
 /// evaluations (`Asked`), each claim beside the prefix the registry holds.
@@ -1999,7 +2005,7 @@ parameter A.2 lists, and the wallet ignores it (reading 12): the scope queries, 
 `RegistryBuilder::scope` sit under `uri`, and a DC API build holds an empty `Scopes`. HAIP and
 WE BUILD define no scope value, so their builds register none.
 
-#### Consent entries & common consent plans (`consent.rs`, `rows`, `matching`, `match`)
+#### Consent entries (`consent.rs`, `match`)
 
 The core composes a consent entry as platform-neutral data. A format plug-in draws a credential's
 `DrawnCard`. A profile binds a `TransactionBlock` for the query's transaction data. Every text in an
@@ -2240,12 +2246,39 @@ picks. Either shape offers each selection that the plans accept exactly once.
 fit the set (`SelectionError`). `Selection::ids` gives the record ids for `with_handoff` or
 `Prepared::prepare`. A set shows one plan, so a selection holds one transaction at most (C3).
 
-- **`siros-consent-ui`** (Wallet UI only; forbidden in every matcher build in `xtask/builds.json`):
-  wraps the exact same `ConsentPlans` with an authenticated `VerifierBlock` (from `Authenticated`)
-  into `WalletConsent { verifier, ui_labels, slots }` (or `WalletConsent::from_handoff` from
-  Credential Manager's returned `RecordId`s), validates selections into `WalletConsentSelection`
-  for `Prepared::prepare`, and serializes the JSON wire contract (UTF-16 `RichText` spans,
-  plain-text `security_hint`, exact RFC 8259 numeric literals).
+siros-consent-ui builds the wallet app's own consent screen. Its README states when the app shows
+the screen.
+
+The app builds the `VerifierBlock` once `Pending::authenticate` returns, before `Match::run`. The
+block reads the request and the trust decision alone. A trust framework's fact or a
+`client_metadata` text that the wallet cannot show breaks a rule of the block (`VerifierRule`).
+The app refuses the request with that rule through `Route::refusal`, as `invalid_request`. Every
+wallet then answers the request alike, whatever credentials it holds (OpenID4VP 1.0 §15.9).
+
+The block shows the framework's name as `name`, and the request's `client_name` as its own field.
+Its domain is a host that the client identifier, the trust framework or the platform
+authenticates:
+- the host that the prefix authenticated (`ClientBinding::host`), such as the DNS name of an
+  `x509_san_dns` Client Identifier (OpenID4VP 1.0 §5.9.3);
+- the host of a `response_uri` that the trust decision lists (`EndpointBasis::Framework`, A12);
+- the host of the DC API Origin, which the platform asserts (OpenID4VP 1.0 §2).
+
+A `WalletConsent` holds one plan, the `VerifierBlock` and the wallet's labels
+(`wallet_ui_labels`). `WalletConsent::of` takes the default plan. `WalletConsent::from_handoff`
+takes the plan that accepts Credential Manager's ids (`with_handoff`). The End-User's choice goes
+to the plan's `select` or `select_ids`. `WalletConsents` holds every plan under one Verifier and
+one set of labels. The app passes the ids that its UI returns to `with_handoff`, then to that
+plan's `select_ids`.
+
+`to_json` writes the crate README's wire schema. Every image on the wire is one of three kinds:
+- the bytes the core verified, as a Data URL;
+- a placeholder for a remote image that phase 2 fetches and verifies;
+- the wallet's stored copy of an icon.
+
+No image carries a URI for the UI to fetch. A fetch would show bytes the core never verified. It
+would also tell the image's host the time and the device's address (PaSO View §3, §5.3).
+`to_json` reads the host's fetched bytes by URL and checks them against the integrity metadata
+that the matcher verified. Every matcher row of `xtask/builds.json` forbids the crate.
 
 #### The core's vocabulary (`json`, `cbor`, `ids`, `plugins`, `wallet`, `claims::kit`)
 
@@ -2356,7 +2389,9 @@ vocabulary below.
 - **Binding** (`PrefixClaim::bind`). `Permit` binds the leaf's key. The decision's context may
   hold `name`, a string the consent shows, and `facts`, an object of what the framework states
   about the Verifier (`ClientBinding::facts`), for the plug-ins that read it. `Deny` is A6
-  (`Unbound::Denied`).
+  (`Unbound::Denied`). A `name` that breaks the rule of display text is A6 too
+  (`DisplayText::label`, `Unbound::Name`). `x509_san_dns` binds its checked DNS name as
+  `ClientBinding::host`.
 - **Endpoint** (`PrefixClaim::endpoint`, by URI alone; over the DC API the endpoint is
   `BoundEndpoint::DcApi`). A decision whose context holds `endpoints`, an array of URIs, vouches
   for the request's `response_uri` when it equals one of them exactly (basis `Framework`;
@@ -2409,7 +2444,7 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | A3 | A signed DC API request without `client_id` | `invalid_request` | DC API alone | A.2 |
 | A5 | A registered prefix's rule: siros-x509's `x509_hash` and `x509_san_dns` rules (section 8.2 lists each) | `invalid_request` | Unverified | §5.9.3, RFC 7515 §4.1.6, RFC 5280 §4.2.1.6, §7.2 |
 | A7 | A signature whose `alg` the `Haip` the prefix's registration reached does not state (`Haip::verifies`), refused before the caller is asked | `invalid_request_object` | Unverified | RFC 8725 §3.1 |
-| A6 | A `Deny`, or a decision that binds nothing | `invalid_request` | Unverified | §5.9.3, §15.8.2 |
+| A6 | A `Deny`, a decision that binds nothing, or a decision's name that breaks the rule of display text | `invalid_request` | Unverified | §5.9.3, §15.8.2 |
 | A8 | The signature does not verify under the bound key, or the key does not fit its `alg` (`Haip::verify`) | `invalid_request_object` | Listed under a `Framework` binding, else Unverified | RFC 9101 §6.2 |
 | A9 | The Request Object outside `exp`, `nbf` | `invalid_request_object` | as A8 | RFC 7519 §4.1.4, §4.1.5 |
 | A10 | `aud` present and other than `https://self-issued.me/v2` | `invalid_request_object` | as A8 | §5.8, RFC 7519 §4.1.3 (reading 13) |
@@ -3504,7 +3539,7 @@ siros-openid4vp     the core: a request in, a response built               match
 │   └── siros-ts12  TS12's PaSO metadata, settings and phase 2              transaction-data; siros-paso's scheme
 ├── siros-qes       CSC's QES transaction data                              sri; default resolve, sha3: its SHA-3 approval hashes
 ├── siros-credman   Credential Manager's sets and entries; the entry emission; the registration; register: its writer   match
-├── siros-consent-ui Wallet consent UI over ConsentPlans; VerifierBlock; UTF-16 JSON wire contract   resolve; default styled
+├── siros-consent-ui the wallet app's consent screen and its JSON           resolve; default styled
 ├── siros-webuild   WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer     signed, uri
 └── siros-zkp-req   zkp_req's existing format, until the zkp_req proposal   resolve, cbor
 siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats; catalogs   derive | check | load | write | schemas | styled
@@ -3528,7 +3563,7 @@ siros-matcher       siros-dc-matcher: the core and the plug-ins without resolve,
 | siros-paso | the core; siros-explain; siros-syntax; siros-i18n with `derive`; siros-x509 under `resolve` | the traits it implements; PaSO View's values, read by its schemas `SCHEMAS` over siros-syntax's `ISO`; its statements, which show each value through the wallet's `:date`, `:time`, `:datetime` and `:currency` (section 4.14); under `styled`, siros-i18n's `styled`; an ad-hoc metadata JWT's `x5c` chain, its leaf's key and subject (Proof Metadata §5.3) |
 | siros-ts12 | the core; siros-paso; siros-explain; siros-syntax; siros-i18n under `resolve` | siros-paso's `scheme` renders TS12's entries (section 4.10.3); the error contract (section 4.13); `Keyed` and `AllOf`; the `Context` `Profile::bind` renders through |
 | siros-credman | the core; siros-explain; siros-syntax; siros-i18n | the consent plans it shows and the drawn cards it maps; its errors' contract; the registration's `AllOf` and `Keyed`; the registration's catalogs and the matcher's `Context`, which `Context::open` reads from them over the build's formatters, and under `register` siros-i18n's `write`, which compiles them (section 4.14) |
-| siros-consent-ui | the core (`resolve`); siros-explain; siros-i18n (`styled` default) | `WalletConsent` and `VerifierBlock` projection over the same `ConsentPlans`, DC-API picker handoff (`from_handoff`), selection validation, and UTF-16 `RichText` JSON wire serialization; forbidden in every matcher build |
+| siros-consent-ui | the core with `resolve`; siros-explain; siros-i18n, with `styled` under `styled` | the plans, the authentication and the labels it shows (section 4.2); its errors' contract; the `Text` spans it writes |
 | siros-i18n | siros-explain; siros-syntax; siros-i18n-derive under `derive` | its errors' contract; the source reader and the schemas its modules' `[tables]`, `[schemas.<name>]` and `[formats.<name>]` sections load into (section 4.14); `#[derive(Message)]` |
 | siros-i18n-formats | siros-i18n; siros-syntax | the `Formatter` trait `Numbers` implements; the numbers it writes and the conditions its plural rules load into (`Number`, `Conditions`) |
 | siros-syntax | siros-explain | the contract of its errors `Malformed`, `SchemaError` and `Repeated` |
@@ -4171,6 +4206,9 @@ impl Text { pub fn spans(&self) -> &[Span]; }
 pub struct Span { pub text: String, pub styles: Styles }
 #[cfg(feature = "styled")]
 pub enum Style { Strong, Emphasis, Underline }
+/// Every style, in the order `Styles::iter` gives them.
+#[cfg(feature = "styled")]
+impl Style { pub const ALL: [Style; 3]; }
 /// A set of styles: `empty()`, `with(Style)`, `contains(Style)`, `iter()`.
 #[cfg(feature = "styled")]
 pub struct Styles(/* a set */);
@@ -4876,16 +4914,16 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `PrefixRefusal` | `authenticate` | A prefix rule a claim breaks, with the prefix the core called (A5) | Holds: a refusal struct; private fields; the core makes it from `ClientPrefix::claim`'s refusal |
 | `ClientPrefix` | `authenticate` | A prefix plug-in: names its prefix (§5.9.3) | Holds: a trait; `name` returns a checked `PrefixName` |
 | `PrefixClaim` | `authenticate` | A claim's evaluations, then its binding and endpoint from their decisions | Fixed (caller list): `questions` gives `Evaluation`s; `bind` and `endpoint` read `Decided`, the decisions on the claim's own evaluations |
-| `Unbound` | `authenticate` | One variant per rule: A6, A12, and a binding's text the wallet's context does not word | Holds: a refusal enum, one variant per rule |
+| `Unbound` | `authenticate` | One variant per rule: A6's `Deny`, A6's name that breaks the rule of display text, A12, and a binding's text the wallet's context does not word | Holds: a refusal enum, one variant per rule |
 | `BoundEndpoint` | `authenticate` | The DC API, or the request's `response_uri` with what vouches for it | Holds: an enum; `ResponseUri` holds a parsed `ResponseUri` and an `EndpointBasis` |
 | `EndpointBasis` | `authenticate` | The framework or the request vouches for a `response_uri` (RFC 6749 §4.1.2.1) | Holds: an enum whose every variant is a basis |
-| `ClientBinding` | `authenticate` | The key a prefix binds, the framework's name and facts for the Verifier | Holds: public fields that hold their own rule: a checked `VerificationKey`, a resolved `Text`, an `Object<'static>` |
+| `ClientBinding` | `authenticate` | The key a prefix binds, the framework's name and facts for the Verifier, and the host the prefix authenticated | Holds: public fields that hold their own rule: a checked `VerificationKey`, a resolved `Text`, an `Object<'static>`, a `DnsName` |
 | `OriginPolicy` | `authenticate` | Accept the platform's Origin, or evaluate it | Holds: an enum whose every variant is a policy |
 | `TrustConfig` | `authenticate` | The skew and the Origin policy | Holds: public fields of checked types: `Skew` and an enum |
-| `Unauthenticated` | `authenticate` | One variant per A rule, each text led by its rule; A9 a `TimeError`, A13 a `NotHttps`, A14 a `Refusal` | Holds: a refusal enum, one variant per rule |
+| `Unauthenticated` | `authenticate` | One variant per A rule, and A6's unsafe name apart, each text led by its rule; A6's name a `TextError`, A9 a `TimeError`, A13 a `NotHttps`, A14 a `Refusal` | Holds: a refusal enum, one variant per rule |
 | `UnauthenticatedApi` | `authenticate` | The A rule's code; A14's the rule's | Holds: the inherent methods of `Unauthenticated` |
-| `VerifierId` | `authenticate` | An Origin or a Client Identifier | Holds: an enum of checked `Origin` and `ClientId` |
-| `Verifier` | `authenticate` | The authenticated Verifier, its name, facts, metadata and endpoint | Holds: private fields; only `PendingApi::authenticate` makes one |
+| `VerifierId` | `authenticate` | An Origin, or a Client Identifier and the prefix that authenticated it | Holds: an enum of checked `Origin`, and `ClientId` with the registered `PrefixName` |
+| `Verifier` | `authenticate` | The authenticated Verifier, its name, facts, host, metadata and endpoint | Holds: private fields; only `PendingApi::authenticate` makes one |
 | `VerifierApi` | `authenticate` | Reads the authenticated Verifier | Holds: the inherent methods of `Verifier` |
 | `Pending` | `authenticate` | A request's evaluations, each in its slot beside what asked it | Fixed (caller list; parallel collections): `Asked` holds each claim with its own `Slots` beside the prefix the registry holds; `authenticate` fills them through the caller's `decide` |
 | `Asked` | `authenticate` | The Origin's evaluation, nothing, or each signature's claim | Holds: private enum; each variant holds its own slots |
@@ -5028,7 +5066,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `X509Hash` | `plugins` | The `x509_hash` prefix (§5.9.3) | Holds: a unit struct |
 | `X509SanDns` | `plugins` | The `x509_san_dns` prefix (§5.9.3) | Holds: a unit struct |
 | `LeafHash` | `plugins` | The leaf's SHA-256, 32 octets (§5.9.3) | Holds: a fixed array, private; `parse -> Result<_, X509Refusal>` |
-| `SanDnsName` | `plugins` | A DNS name in preferred name syntax with A-labels (RFC 1034 §3.5, RFC 5280 §4.2.1.6) | Holds: private `String`; `parse -> Result<_, X509Refusal>` |
+| `SanDnsName` | `plugins` | A DNS name in preferred name syntax with A-labels (RFC 1034 §3.5, RFC 5280 §4.2.1.6) | Holds: a private `DnsName`; `parse -> Result<_, X509Refusal>` |
 | `ChainCertificate` | `plugins` | A certificate's DER as received and its parse (RFC 5280 §4.1) | Holds: private fields; `X5c::of` reads one from each item, `from_der` takes DER alone (siros-paso's `RootCertificate::parse`) |
 | `X5c` | `plugins` | A non-empty `x5c` chain, the leaf first (RFC 7515 §4.1.6) | Fixed (non-empty `Vec`): `leaf` and `rest`; `of` refuses an absent, a non-array and an empty member |
 | `X509Refusal` | `plugins` | One variant per `x509_hash` and `x509_san_dns` rule (A5) | Holds: a refusal enum, one variant per rule |
@@ -5389,6 +5427,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `StaticEntryId` | `ids` | A static consent entry's id | Holds: private text; `parse` refuses an empty text |
 | `ClaimId` | `ids` | A claims query's id (§6.3's charset) | Holds: private text; `parse` refuses a text outside the charset |
 | `KeyId` | `ids` | A `kid` (RFC 7517 §4.5) | Holds: private text; `parse` holds any text |
+| `DnsName` | `ids` | A DNS name in preferred name syntax (RFC 1034 §3.5, RFC 1123 §2.1) | Holds: private text; `parse` refuses a text outside the syntax |
 | `CredentialType` | `ids` | A credential's type: a `vct` or a docType | Holds: private text; `parse` holds any text |
 | `Shown` | `credman::emit` | An entry as Credential Manager draws it, in its Standard or Payment form | Holds: an enum of boxed forms |
 | `DisplayItem` | `rows` | A leaf with a value, a label alone, or a group of items; its id the concrete path of the element it shows | Holds: public fields of `ConcretePath`, resolved `Text`, `DisplayValue` and `RawValue` |
@@ -5396,7 +5435,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `RawValue` | `rows` | An item's value as its `value_type` reads it: `null`, a boolean, a number's literal, a typed string | Holds: an enum; `Number` holds a `NumberLiteral` |
 | `NumberLiteral` | `rows` | An RFC 8259 §6 number as written | Holds: private text; only `of` makes one, from a parsed JSON number |
 | `Image` | `rows` | An image an item shows: embedded, or fetched at phase 2 | Holds: an enum of checked parts |
-| `ImageSource` | `rows` | Where an embedded image came from | Holds: an enum; `Url` holds an `HttpsUrl` |
+| `ImageSource` | `rows` | Where an embedded image came from | Holds: an enum; `Data` holds the decoded bytes, `Url` the `RemoteImage` the host's bytes matched |
 | `ImageWidth` | `rows` | An image's width | Holds: a `u32` in its role |
 | `ImageHeight` | `rows` | An image's height | Holds: a `u32` in its role |
 | `ImageRef` | `rows` | An embedded image's source, media type and size | Holds: private fields; `new` takes each in its role |
@@ -5589,7 +5628,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `Statements` | `§4.14` | A format's statements of a card before any request (feature `register`) | Holds: a trait over `Format`; the matcher links none |
 | `Formatter` | `§4.14` | Functions written in code, configured by the module sections it reads | Holds: a trait; the context checks each call against it as a module loads (`LoadError::Call`) |
 | `Span` | `§4.14` | A run of a `Text`: its text and its styles (feature `styled`) | Holds: public fields; `Text` holds its spans private, and `Context::resolve` and `TextWriter` make a `Text` (I28) |
-| `Style` | `§4.14` | A style MF2 markup opens | Holds: an enum whose every variant is a style |
+| `Style` | `§4.14` | A style MF2 markup opens | Holds: an enum whose every variant is a style; `ALL` lists each |
 | `Styles` | `§4.14` | A set of styles (feature `styled`) | Holds: private set; `with` adds a style once |
 | `TextWriter` | `§4.14` | A `Text` composed of resolved texts and issuer text, under `styled` each piece under the styles set | Holds: private fields; `finish` merges equal adjacent styles and drops empty text, so equal texts are equal values |
 
@@ -5612,14 +5651,14 @@ Phase 1, inside Credential Manager (feature `match`):
    registered DC API mode (`dc_api` or `dc_api.jwt`).
 4. Core: `Request::parse(&envelope)` (C0, DCQL, N1), over the registry the envelope holds.
 5. Core: `Accepted::new(&request, &registry)` (C1 to C8; the mode's rules, C7 for `dc_api.jwt`),
-   `Match::run`, `Consent::of`, `Views::of`, and `ConsentPlans::of(&matched, &views, &consent, context)`,
-   over the matcher's `Context`, the registration's wording (`Registration::context`), through which
-   siros-paso renders stored and ad-hoc metadata alike. Records commit to `received.digest()` and
-   to each entry's `shown` (plain-text `ShownDigest`); siros-credman's `display` and `emit` project
-   the common `ConsentPlans` into Credential Manager sets (`PaymentMapping` → `PaymentShown` /
-   `StandardShown`), and the matcher writes them and hides a refused request. When a set needs the
-   wallet's display (A9), the wallet app opens `siros_consent_ui::WalletConsent::from_handoff` over
-   the exact same `ConsentPlans` with the matcher's returned `RecordId`s.
+   `Match::run`, `Consent::of`, `Views::of` and `ConsentPlans::of`, over the matcher's `Context`,
+   the registration's wording (`Registration::context`). siros-paso renders stored and ad-hoc
+   metadata alike through it. Records commit to `received.digest()` and to each entry's `shown`.
+   siros-credman's `display` lays the plans out as sets, and its `emit` draws their entries. The
+   matcher writes them and hides a refused request. When a set needs the wallet's display (A9),
+   the wallet app shows `siros_consent_ui::WalletConsent::from_handoff` in phase 2. It builds the
+   `VerifierBlock` after step 9, then the plans over its own `Context`, and passes the returned
+   ids to `Prepared::prepare`.
 
 Phase 2, in the wallet app, after Credential Manager returns the chosen ids:
 
@@ -5672,9 +5711,11 @@ device) or from a QR code the wallet scans (cross device).
 5. Caller: decides the evaluation. Core: `authenticate`: the decision's endpoints, or
    `x509_san_dns`'s host rule (A6, A12), the signature (A8), the validity (A9), `aud` (A10), the
    registered Request Object rules (A14) → `Authenticated` with `BoundEndpoint::ResponseUri`.
-6. Core: the routing `Envelope::parse(&received, &registry)` read (P1; C5: a registered URI mode,
-   `direct_post.jwt`; P5, P6), `Request::parse` (S3, S4, N1, P7), `Accepted::new` (the mode's C7).
-   The wallet UI shows the consent with the Verifier's identity.
+6. Wallet app: `siros_consent_ui::VerifierBlock::of(&authenticated, ..)`. A `VerifierRule`
+   refuses the request through `route.refusal(..)`, before any match (section 4.2). Core: the
+   routing `Envelope::parse(&received, &registry)` read (P1; C5: a registered URI mode,
+   `direct_post.jwt`; P5, P6), `Request::parse` (S3, S4, N1, P7), `Accepted::new` (the mode's C7),
+   the match and the plans. The wallet UI shows the consent under the Verifier's block.
 7. Core: `Prepared::prepare` → `respond`: `Route::new` (the key rule under `Haip::agreements`,
    once, checked); `route.answering()`, whose `session()` holds the binding facts, from which
    siros-mdoc builds `Handover::Redirect { client_id, nonce, thumbprint, response_uri }`,

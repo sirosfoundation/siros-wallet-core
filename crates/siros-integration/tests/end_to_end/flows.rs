@@ -46,7 +46,7 @@ pub(super) const DNS: &str = "client.example.org";
 pub(super) const RESPONSE_URI: &str = "https://client.example.org/post";
 const REQUEST_URI: &str = "https%3A%2F%2Fclient.example.org%2Frequest%2F1";
 /// B.3.6's Client Identifier (KA18).
-const SAN: &str = "x509_san_dns:client.example.org";
+pub(super) const SAN: &str = "x509_san_dns:client.example.org";
 /// The `state` of the URI flows (§5.2).
 pub(super) const STATE: &str = "eyJhb-6-sVA";
 /// The `nonce` of every flow (§5.2's example).
@@ -56,7 +56,7 @@ pub(super) const NONCE: &str = "n-0S6_WzA2Mj";
 const PID_QUERY: &str = r#"{"credentials":[{"id":"pid","format":"dc+sd-jwt","meta":{"vct_values":["urn:eudi:pid:1"]},"claims":[{"path":["given_name"]}]}]}"#;
 
 /// The wallet's PID, an SD-JWT VC bound to an ES256 key.
-fn pid() -> Held {
+pub(super) fn pid() -> Held {
     Held::new(
         "pid",
         "dc+sd-jwt",
@@ -94,7 +94,7 @@ fn parameters(mode: &str, extra: &str) -> String {
 
 /// A Request Object's payload by URI: the Client Identifier, the mode to the Response URI with
 /// `state`, then `extra` members.
-fn uri_payload(client_id: &str, mode: &str, extra: &str) -> String {
+pub(super) fn uri_payload(client_id: &str, mode: &str, extra: &str) -> String {
     parameters(
         mode,
         &format!(

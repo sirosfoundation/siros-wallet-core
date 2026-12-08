@@ -157,7 +157,7 @@ pub fn resolve<'r>(
         url: shown.chars().take(60).collect(),
         failure,
     };
-    let (content, media, https) = match data_url(url) {
+    let (content, media, fetched) = match data_url(url) {
         Some((media, encoded)) => {
             if encoded.len() > MAX_BYTES {
                 return Err(refuse(url, ImageFailure::EncodedTooLarge));
@@ -198,10 +198,16 @@ pub fn resolve<'r>(
                     },
                 )
             })?;
-            (Cow::Borrowed(content), media, Some(https))
+            (
+                Cow::Borrowed(content),
+                media,
+                Some(RemoteImage::new(https, integrity)),
+            )
         }
     };
-    let shown = https.as_ref().map_or(url, HttpsUrl::ascii);
+    let shown = fetched
+        .as_ref()
+        .map_or(url, |fetched| fetched.url().ascii());
     let size = Size::of(&content, media).ok_or_else(|| refuse(shown, ImageFailure::Unreadable))?;
     if size.width > MAX_PIXELS || size.height > MAX_PIXELS {
         return Err(refuse(
@@ -215,7 +221,10 @@ pub fn resolve<'r>(
     let unreadable = || refuse(shown, ImageFailure::Unreadable);
     let width = u32::try_from(size.width).map_err(|_| unreadable())?;
     let height = u32::try_from(size.height).map_err(|_| unreadable())?;
-    let source = https.map_or(ImageSource::Data, |https| ImageSource::Url(Box::new(https)));
+    let source = match fetched {
+        Some(fetched) => ImageSource::Url(fetched),
+        None => ImageSource::Data(content.into_owned().into_boxed_slice()),
+    };
     Ok(Image::Embedded(ImageRef::new(
         source,
         media.image(),

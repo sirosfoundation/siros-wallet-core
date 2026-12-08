@@ -9,7 +9,7 @@ use siros_syntax::AllOf;
 use super::{BoundEndpoint, OriginPolicy, TrustConfig, Unauthenticated, Verifier, VerifierId};
 #[cfg(feature = "signed")]
 use super::{
-    ClaimChannel, ClientBinding, ClientClaim, EndpointBasis, ObjectRule, PrefixClaim,
+    ClaimChannel, ClientBinding, ClientClaim, EndpointBasis, ObjectRule, PrefixClaim, PrefixName,
     PrefixRefusal, Unbound,
 };
 #[cfg(feature = "signed")]
@@ -25,7 +25,7 @@ use crate::envelope::{Channel, Envelope, Signatures, Signer};
 use crate::host::CoreHost;
 #[cfg(feature = "signed")]
 use crate::host::{Host, Platform};
-use crate::ids::{ClientId, Origin};
+use crate::ids::{ClientId, DnsName, Origin};
 #[cfg(feature = "signed")]
 use crate::jose::{Signed, TimeError, Validity};
 use crate::json::{Node, Object};
@@ -78,6 +78,7 @@ enum Asked<'e, H> {
 enum Claimed<'e, H> {
     Read {
         client_id: ClientId<'e>,
+        prefix: PrefixName,
         signed: Signed<'e>,
         claim: Box<dyn PrefixClaim + 'e>,
         slots: Slots<Evaluation>,
@@ -92,6 +93,7 @@ impl<'e, H> Claimed<'e, H> {
         match read {
             Ok(Pieces {
                 client_id,
+                prefix,
                 signed,
                 claim,
                 haip,
@@ -99,6 +101,7 @@ impl<'e, H> Claimed<'e, H> {
                 let slots = Slots::of(claim.questions());
                 Self::Read {
                     client_id,
+                    prefix,
                     signed,
                     claim,
                     slots,
@@ -328,6 +331,7 @@ impl<'e> Envelope<'e> {
         }
         Ok(Pieces {
             client_id,
+            prefix: prefix.name(),
             signed,
             claim,
             haip,
@@ -348,6 +352,7 @@ impl<'e> Envelope<'e> {
 /// A signature's claim before its slots are counted.
 struct Pieces<'e, H> {
     client_id: ClientId<'e>,
+    prefix: PrefixName,
     signed: Signed<'e>,
     claim: Box<dyn PrefixClaim + 'e>,
     haip: HaipAccess<H>,
@@ -451,12 +456,13 @@ impl<'e, H: CoreHost> Pending<'e, H> {
             response_uri,
             asked,
         } = self;
-        let authenticated = |id, (name, facts): Named, endpoint| Authenticated {
+        let authenticated = |id, stated: Stated, endpoint| Authenticated {
             envelope,
             verifier: Verifier {
                 id,
-                name,
-                facts,
+                name: stated.name,
+                facts: stated.facts,
+                host: stated.host,
                 metadata: envelope.parameters().raw("client_metadata"),
                 endpoint,
             },
@@ -465,7 +471,7 @@ impl<'e, H: CoreHost> Pending<'e, H> {
         match asked {
             Asked::Nothing(origin) => Ok(authenticated(
                 VerifierId::Origin(origin),
-                (None, None),
+                Stated::NOTHING,
                 BoundEndpoint::DcApi,
             )),
             Asked::Origin(origin, slots) => {
@@ -477,7 +483,7 @@ impl<'e, H: CoreHost> Pending<'e, H> {
                 {
                     Ok(authenticated(
                         VerifierId::Origin(origin),
-                        (None, None),
+                        Stated::NOTHING,
                         BoundEndpoint::DcApi,
                     ))
                 } else {
@@ -504,6 +510,7 @@ impl<'e, H: CoreHost> Pending<'e, H> {
                     Claimed::Refused(cause) => Err(Failed::rule(cause, envelope.route())),
                     Claimed::Read {
                         client_id,
+                        prefix,
                         signed,
                         claim,
                         slots,
@@ -520,8 +527,8 @@ impl<'e, H: CoreHost> Pending<'e, H> {
                             )
                             .map(|(binding, endpoint)| {
                                 authenticated(
-                                    VerifierId::Client(client_id),
-                                    (binding.name, binding.facts),
+                                    VerifierId::Client { client_id, prefix },
+                                    Stated::of(binding),
                                     endpoint,
                                 )
                             })
@@ -554,8 +561,32 @@ impl<'e, H: CoreHost> Pending<'e, H> {
     }
 }
 
-/// How the framework names the Verifier and what it states, when a prefix bound it.
-type Named = (Option<Text>, Option<Object<'static>>);
+/// What a prefix's binding states of the Verifier: the framework's name, its facts and the host
+/// the prefix authenticated.
+struct Stated {
+    name: Option<Text>,
+    facts: Option<Object<'static>>,
+    host: Option<DnsName<'static>>,
+}
+
+impl Stated {
+    /// An Origin's: the platform states nothing of it.
+    const NOTHING: Self = Self {
+        name: None,
+        facts: None,
+        host: None,
+    };
+
+    /// What `binding` states.
+    #[cfg(feature = "signed")]
+    fn of(binding: ClientBinding) -> Self {
+        Self {
+            name: binding.name,
+            facts: binding.facts,
+            host: binding.host,
+        }
+    }
+}
 
 #[cfg(feature = "signed")]
 /// Each error of `results` when every result failed, else every result.
@@ -676,8 +707,9 @@ impl<'e> Check<'_, 'e> {
         Ok((binding, endpoint))
     }
 
-    /// A6 for a decision that binds nothing and A12 for an endpoint the decision omits, on
-    /// `route`; the wallet's fault for a binding its context does not word.
+    /// A6 for a decision that binds nothing or names the Verifier with a text the wallet cannot
+    /// show, and A12 for an endpoint the decision omits, on `route`; the wallet's fault for a
+    /// binding its context does not word.
     fn unbound(
         &self,
         client_id: &ClientId<'_>,
@@ -694,6 +726,13 @@ impl<'e> Check<'_, 'e> {
             Unbound::Endpoint => Failed::rule(
                 Unauthenticated::Endpoint {
                     response_uri: self.response_uri.map(|uri| uri.as_str().to_owned()),
+                },
+                route,
+            ),
+            Unbound::Name(cause) => Failed::rule(
+                Unauthenticated::Name {
+                    client_id: client_id.to_string(),
+                    cause,
                 },
                 route,
             ),

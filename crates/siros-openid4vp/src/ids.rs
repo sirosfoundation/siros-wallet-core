@@ -197,6 +197,24 @@ text_id!(
     |text| !text.is_empty() && text.bytes().all(|b| (0x20..=0x7e).contains(&b))
 );
 text_id!(
+    /// A DNS name in preferred name syntax (RFC 1034 §3.5, RFC 1123 §2.1): dot-separated labels
+    /// of 1 to 63 letters, digits and hyphens, neither starting nor ending with a hyphen, 253
+    /// characters at most. A U-label is no such name.
+    DnsName,
+    "DNS name",
+    |text| {
+        let label = |label: &str| {
+            (1..=63).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        };
+        text.len() <= 253 && text.split('.').all(label)
+    }
+);
+text_id!(
     /// The key a plug-in's document carries in a credential's registration.
     DocumentKey,
     "document key",

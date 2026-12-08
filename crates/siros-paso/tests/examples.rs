@@ -9,7 +9,9 @@ mod common;
 use common::{Card, PAY, Seen, Shown, annex, en, entry, env, member, png, shown, sri};
 use siros_i18n::Context;
 use siros_openid4vp::media::MediaType;
-use siros_openid4vp::rows::{DisplayValue, Env, HttpsUrl, Image, ImageRef};
+use siros_openid4vp::rows::{
+    DisplayValue, Env, HttpsUrl, Image, ImageRef, RemoteImage, SriMetadata,
+};
 use siros_paso::image::ImageFailure;
 use siros_paso::outcome::{NotCompatible, Outcome, Unsupported};
 use siros_paso::{Fetch, PasoProfile};
@@ -124,8 +126,9 @@ fn payment_a1_renders_as_its_screen_with_a_logo_that_verifies() {
     assert_eq!(
         rendered.view.rows[2].item.value,
         Some(DisplayValue::Image(Image::Embedded(ImageRef::new(
-            siros_openid4vp::rows::ImageSource::Url(Box::new(
+            siros_openid4vp::rows::ImageSource::Url(RemoteImage::new(
                 HttpsUrl::parse(url).expect("an https URL"),
+                SriMetadata::written(sri(&logo)),
             )),
             siros_openid4vp::rows::ImageMedia::PNG,
             siros_openid4vp::rows::ImageWidth::new(64),
@@ -387,9 +390,10 @@ fn mandate_a2_draws_the_agents_logo_under_its_name_and_keeps_list_markers_litera
         render(entry_json, "{}", &en(), &with_logo(url, logo.clone())),
         Err(Outcome::NotCompatible(NotCompatible::Image { .. }))
     ));
+    let integrity = sri(&logo);
     let repaired = entry_json.replace(
         "sha256-9zXk0Lq2nE7uH8sW4tY1pR3vQ6cB5aD8fG2hJ4kL6mN=",
-        &sri(&logo),
+        &integrity,
     );
     let rendered = render(&repaired, "{}", &en(), &with_logo(url, logo)).expect("renders");
     assert_eq!(
@@ -421,8 +425,9 @@ fn mandate_a2_draws_the_agents_logo_under_its_name_and_keeps_list_markers_litera
     assert_eq!(
         rendered.view.rows[2].item.value,
         Some(DisplayValue::Image(Image::Embedded(ImageRef::new(
-            siros_openid4vp::rows::ImageSource::Url(Box::new(
+            siros_openid4vp::rows::ImageSource::Url(RemoteImage::new(
                 HttpsUrl::parse(url).expect("an https URL"),
+                SriMetadata::written(integrity),
             )),
             siros_openid4vp::rows::ImageMedia::PNG,
             siros_openid4vp::rows::ImageWidth::new(96),

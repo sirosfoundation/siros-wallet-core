@@ -148,6 +148,40 @@ pub fn registry_with(paso: PasoProfile) -> Result<Registry<HaipHost>, String> {
     builder.build().map_err(|e| e.to_string())
 }
 
+/// A PNG of a size: the signature, an IHDR chunk, an IDAT chunk of `idat` and IEND, each with
+/// its CRC. It takes 57 bytes plus the length of `idat`.
+pub fn png(width: u32, height: u32, idat: &[u8]) -> Vec<u8> {
+    let chunk = |kind: &[u8], data: &[u8]| {
+        let mut out = u32::try_from(data.len())
+            .expect("a chunk length")
+            .to_be_bytes()
+            .to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let mut crc = 0xFFFF_FFFFu32;
+        for byte in kind.iter().chain(data) {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        out.extend_from_slice(&(!crc).to_be_bytes());
+        out
+    };
+    let mut header = width.to_be_bytes().to_vec();
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    out.extend(chunk(b"IHDR", &header));
+    out.extend(chunk(b"IDAT", idat));
+    out.extend(chunk(b"IEND", &[]));
+    out
+}
+
 /// W3C SRI integrity metadata with sha256.
 pub fn sri(content: &[u8]) -> String {
     format!("sha256-{}", STANDARD.encode(Sha256::digest(content)))

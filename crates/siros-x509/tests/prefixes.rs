@@ -20,6 +20,7 @@ use siros_openid4vp::json::{Member, Node, Object};
 use siros_openid4vp::plugins::Registry;
 use siros_openid4vp::recourse::{Failure, Rejected};
 use siros_openid4vp::request::Request;
+use siros_openid4vp::text::TextError;
 use siros_openid4vp::uri::{Fetch, FetchAnswer};
 use siros_testkit::jose::{VERIFIER_SECRET, compact_jws};
 use siros_testkit::render::Language;
@@ -249,7 +250,9 @@ fn a_dc_api_request_authenticates_under_either_prefix() {
         ..TestTrust::default()
     };
     let done = outcome(&envelope, &registry, &naming, &marked).expect("authenticated");
-    assert!(matches!(done.verifier().id(), VerifierId::Client(id) if id.as_str() == san));
+    assert!(
+        matches!(done.verifier().id(), VerifierId::Client { client_id: id, .. } if id.as_str() == san)
+    );
     assert_eq!(done.verifier().endpoint(), &BoundEndpoint::DcApi);
     assert_eq!(
         done.verifier().name().map(ToString::to_string).as_deref(),
@@ -273,6 +276,45 @@ fn a_dc_api_request_authenticates_under_either_prefix() {
     )
     .expect("an envelope");
     assert!(outcome(&envelope, &registry, &TestTrust::default(), english()).is_ok());
+}
+
+/// A6: a trust decision whose name for the Verifier breaks the rule of display text binds
+/// nothing. A bidi override would reorder the name on the consent screen.
+#[test]
+fn a6_refuses_a_framework_name_the_wallet_cannot_show() {
+    let good = leaf(&["rp.example.com"]);
+    let san = "x509_san_dns:rp.example.com";
+    let data = data(&header(&x5c(&good).expect("the chain")), &payload(san));
+    let origin = Origin::parse(ORIGIN).expect("origin");
+    let received = Received::dc_api("openid4vp-v1-signed", &data, origin, &DcApiProtocols::ALL)
+        .expect("received");
+    let envelope = Envelope::parse(
+        &received,
+        siros_testkit::fixtures::routing().expect("the routing registry"),
+    )
+    .expect("an envelope");
+    let registry = registry();
+    let spoofing = TestTrust {
+        name: Some("Bank\u{202e}".to_owned()),
+        ..TestTrust::default()
+    };
+    let rejected = outcome(&envelope, &registry, &spoofing, english())
+        .map(drop)
+        .expect_err("A6");
+    assert!(
+        matches!(
+            rejected.failure(),
+            Failure::Unauthenticated(Unauthenticated::Name {
+                client_id,
+                cause: TextError::Unsafe,
+            }) if client_id == san
+        ),
+        "{rejected:?}"
+    );
+    assert_eq!(
+        rejected.failure().code().map(|code| code.as_str()),
+        Some("invalid_request")
+    );
 }
 
 /// A12 or A6, with what the refusal names.

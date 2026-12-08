@@ -135,7 +135,10 @@ pub fn tx_metadata(rng: &mut ChaCha8Rng, kind: &str) -> Option<Value> {
 
 /// A Data URL of a PNG.
 pub fn data_png() -> String {
-    format!("data:image/png;base64,{}", STANDARD.encode(png(12, 12)))
+    format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(png(12, 12, &[]))
+    )
 }
 
 /// A type's payload, its members in the order the model writes them (`payload`).

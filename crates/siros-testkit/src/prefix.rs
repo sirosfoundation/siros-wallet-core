@@ -19,8 +19,10 @@ use siros_openid4vp::effects::{
     Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation, Verdict,
 };
 use siros_openid4vp::host::Timestamp;
+use siros_openid4vp::ids::DnsName;
 use siros_openid4vp::jose::{Skew, VerificationKey};
 use siros_openid4vp::json::{Node, Object};
+use siros_openid4vp::text::DisplayText;
 use siros_openid4vp::uri::ResponseUri;
 
 use crate::format::DoubleText;
@@ -39,7 +41,7 @@ pub enum TestPrefix {
     /// The request names the endpoint.
     Request,
     /// The identifier names the endpoint's host.
-    Framework(String),
+    Framework(DnsName<'static>),
 }
 
 impl ClientPrefix for TestPrefix {
@@ -136,7 +138,8 @@ impl PrefixClaim for TestClaim<'_> {
     }
 
     /// The test Verifier's key when every decision permits; the decision's `name` as written,
-    /// worded by `context`, and its `facts`.
+    /// worded by `context`, once display text admits it as a label (A6); its `facts`; and under
+    /// `Framework(host)` the host, as `x509_san_dns` binds its DNS name.
     fn bind(
         &self,
         decided: Decided<'_>,
@@ -151,13 +154,20 @@ impl PrefixClaim for TestClaim<'_> {
         if !permitted || decided.replies().is_empty() {
             return Err(Unbound::Denied);
         }
+        let name = stated(&decided, "name")
+            .and_then(Node::as_str)
+            .map(|name| DisplayText::label(name).map_err(Unbound::Name))
+            .transpose()?;
         Ok(ClientBinding {
             key: self.key.clone(),
-            name: stated(&decided, "name")
-                .and_then(Node::as_str)
-                .map(|name| context.resolve(&DoubleText::written(name)))
+            name: name
+                .map(|name| context.resolve(&DoubleText::written(name.as_str())))
                 .transpose()?,
             facts: stated(&decided, "facts").and_then(Node::as_object).cloned(),
+            host: match self.prefix {
+                TestPrefix::Request => None,
+                TestPrefix::Framework(host) => Some(host.clone()),
+            },
         })
     }
 
@@ -177,7 +187,9 @@ impl PrefixClaim for TestClaim<'_> {
         }
         match self.prefix {
             TestPrefix::Request => Ok(EndpointBasis::Request),
-            TestPrefix::Framework(host) if response_uri.host().eq_ignore_ascii_case(host) => {
+            TestPrefix::Framework(host)
+                if response_uri.host().eq_ignore_ascii_case(host.as_str()) =>
+            {
                 Ok(EndpointBasis::Framework)
             }
             TestPrefix::Framework(_) => Err(Unbound::Endpoint),

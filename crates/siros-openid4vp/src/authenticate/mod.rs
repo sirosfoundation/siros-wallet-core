@@ -26,7 +26,7 @@ use crate::effects::{Decided, Evaluation};
 use crate::envelope::Parameters;
 #[cfg(feature = "signed")]
 use crate::host::Timestamp;
-use crate::ids::{ClientId, Origin};
+use crate::ids::{ClientId, DnsName, Origin};
 use crate::jose::Skew;
 #[cfg(feature = "signed")]
 use crate::jose::{Signed, VerificationKey};
@@ -34,6 +34,7 @@ use crate::json::Object;
 #[cfg(feature = "signed")]
 use crate::json::{Member, Node};
 use crate::refusal::{ErrorCode, Refusal};
+use crate::text::TextError;
 #[cfg(feature = "signed")]
 use crate::uri::RequestUri;
 use crate::uri::ResponseUri;
@@ -322,6 +323,11 @@ pub enum Unbound {
     #[error("the response_uri is none the framework allows")]
     #[explain(id = "authenticate.unbound.endpoint")]
     Endpoint,
+    /// A6: the decision's name for the Verifier breaks the rule of display text
+    /// ([`crate::text::DisplayText::label`]).
+    #[error("the trust framework's name for the Verifier: {0}")]
+    #[explain(id = "authenticate.unbound.name")]
+    Name(#[source] TextError),
     /// The wallet's context words no text of the binding: a fault of the wallet, which ends the
     /// authentication.
     #[error("a text of the binding: {0}")]
@@ -367,6 +373,9 @@ pub struct ClientBinding {
     /// What the trust framework states about the Verifier (its decision's context `facts`), for
     /// the plug-ins that read it.
     pub facts: Option<Object<'static>>,
+    /// The host that the prefix authenticated, for the consent, such as `x509_san_dns`'s DNS
+    /// name (§5.9.3).
+    pub host: Option<DnsName<'static>>,
 }
 
 /// Whether the wallet asks the caller about the Origin of an unsigned DC API request.
@@ -441,6 +450,17 @@ pub enum Unauthenticated {
         /// The `client_id`.
         client_id: String,
     },
+    /// A6: the trust framework's name for the Verifier breaks the rule of display text
+    /// ([`crate::text::DisplayText::label`]).
+    #[error("A6 {client_id}: the trust framework's name for the Verifier: {cause}")]
+    #[explain(id = "authenticate.a6_name")]
+    Name {
+        /// The `client_id`.
+        client_id: String,
+        /// The rule the name breaks.
+        #[source]
+        cause: TextError,
+    },
     /// A8: the signature does not verify under the bound key.
     #[error("A8 the signature does not verify")]
     #[explain(id = "authenticate.a8")]
@@ -496,6 +516,7 @@ impl Unauthenticated {
             | Self::ClientIdAbsent
             | Self::Prefix(_)
             | Self::Untrusted { .. }
+            | Self::Name { .. }
             | Self::Endpoint { .. }
             | Self::EndpointScheme(_) => ErrorCode::INVALID_REQUEST,
         }
@@ -507,29 +528,31 @@ impl Unauthenticated {
 pub enum VerifierId<'r> {
     /// An unsigned DC API request: its Origin.
     Origin(&'r Origin<'r>),
-    /// A Client Identifier, prefix included.
-    Client(ClientId<'r>),
+    /// A Client Identifier, and the registered prefix that authenticated it (§5.9.1).
+    Client {
+        /// The Client Identifier, prefix included.
+        client_id: ClientId<'r>,
+        /// The prefix the registry matched.
+        prefix: PrefixName,
+    },
 }
 
 impl VerifierId<'_> {
-    /// The Verifier identifier's kind: `"origin"` for an unsigned DC API Origin (OpenID4VP 1.0
-    /// §5.9.3), or the Client Identifier Prefix before `:` (e.g. `"x509_san_dns"`, `"x509_hash"`).
+    /// `"origin"` for an Origin, else the prefix the registry matched.
     #[must_use]
-    pub fn kind(&self) -> &str {
+    pub const fn kind(&self) -> &'static str {
         match self {
             Self::Origin(_) => "origin",
-            Self::Client(client_id) => client_id
-                .prefixed()
-                .map_or("pre_registered", |(prefix, _)| prefix),
+            Self::Client { prefix, .. } => prefix.as_str(),
         }
     }
 
-    /// The Verifier's full identifier string (`origin` or `client_id`).
+    /// The Origin, or the Client Identifier with its prefix.
     #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
             Self::Origin(origin) => origin.as_str(),
-            Self::Client(client_id) => client_id.as_str(),
+            Self::Client { client_id, .. } => client_id.as_str(),
         }
     }
 }
@@ -541,6 +564,7 @@ pub struct Verifier<'r> {
     id: VerifierId<'r>,
     name: Option<Text>,
     facts: Option<Object<'static>>,
+    host: Option<DnsName<'static>>,
     metadata: Option<&'r RawValue>,
     endpoint: BoundEndpoint,
 }
@@ -562,6 +586,12 @@ impl<'r> Verifier<'r> {
     #[must_use]
     pub const fn facts(&self) -> Option<&Object<'static>> {
         self.facts.as_ref()
+    }
+
+    /// The host that its prefix authenticated (`ClientBinding::host`).
+    #[must_use]
+    pub const fn host(&self) -> Option<&DnsName<'static>> {
+        self.host.as_ref()
     }
 
     /// The request's `client_metadata` (§5.9.3: all metadata but the key).
