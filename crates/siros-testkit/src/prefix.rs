@@ -1,9 +1,9 @@
 //! The test Verifier's Client Identifier Prefix (`test:`) and a trust service double, for the
-//! tests of Verifier authentication: the prefix binds the test Verifier's key ([`verifier_key`])
-//! when the decision permits, and vouches for the `response_uri` as the decision's `endpoints`
-//! list it, else on the basis it was made with; the trust service answers as configured, and
-//! under a WE BUILD build refuses a request without a registration certificate in its
-//! `verifier_info` (CS-02 §7.1).
+//! tests of Verifier authentication: the prefix binds the test Verifier's key ([`verifier_key`]),
+//! and vouches for the `response_uri` as the decision's `endpoints` list it, else on the basis it
+//! was made with; the trust service answers as configured, and under a WE BUILD build refuses a
+//! request without a registration certificate in its `verifier_info` (CS-02 §7.1). A
+//! [`FaultyPrefix`] breaks the core's contract with its plug-ins, for the core's faults.
 //!
 //! [`verifier_key`]: crate::jose::verifier_key
 
@@ -92,6 +92,81 @@ impl<H> PrefixHost<H> for NamedPrefix {
     }
 }
 
+/// A `test` prefix that breaks the core's contract with its plug-ins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultyPrefix {
+    /// It asks a resolution of the Client Identifier alone, and binds the test Verifier's key.
+    ResolutionAlone,
+}
+
+impl ClientPrefix for FaultyPrefix {
+    fn name(&self) -> PrefixName {
+        TEST
+    }
+}
+
+impl<H> PrefixHost<H> for FaultyPrefix {
+    /// The claim, with the test Verifier's key; the test doubles' fault when the key does not
+    /// derive.
+    fn claim<'c>(
+        &'c self,
+        claim: ClientClaim<'c>,
+        _host: &H,
+    ) -> Result<Box<dyn PrefixClaim + 'c>, Box<dyn Explain>> {
+        let key = verifier_key().map_err(|fault| Box::new(fault) as Box<dyn Explain>)?;
+        Ok(Box::new(FaultyClaim {
+            prefix: *self,
+            claim,
+            key,
+        }))
+    }
+}
+
+/// A claim the faulty prefix read, with the key it binds.
+struct FaultyClaim<'c> {
+    prefix: FaultyPrefix,
+    claim: ClientClaim<'c>,
+    key: VerificationKey,
+}
+
+impl PrefixClaim for FaultyClaim<'_> {
+    fn questions(&self) -> Vec<Evaluation> {
+        match self.prefix {
+            FaultyPrefix::ResolutionAlone => vec![Evaluation::Resolve {
+                subject: Entity {
+                    kind: CLIENT_ID,
+                    id: EntityId::from(self.claim.client_id()),
+                    properties: None,
+                },
+                context: Some(self.claim.context()),
+            }],
+        }
+    }
+
+    fn bind(
+        &self,
+        _decided: Decided<'_>,
+        _now: Timestamp,
+        _skew: Skew,
+        _context: &Context,
+    ) -> Result<ClientBinding, Unbound> {
+        Ok(ClientBinding {
+            key: self.key.clone(),
+            name: None,
+            facts: None,
+            host: None,
+        })
+    }
+
+    fn endpoint(
+        &self,
+        _decided: Decided<'_>,
+        _response_uri: &ResponseUri,
+    ) -> Result<EndpointBasis, Unbound> {
+        Ok(EndpointBasis::Request)
+    }
+}
+
 /// A claim the test prefix read, with the key it binds.
 struct TestClaim<'c> {
     prefix: &'c TestPrefix,
@@ -135,9 +210,9 @@ impl PrefixClaim for TestClaim<'_> {
         }]
     }
 
-    /// The test Verifier's key when every decision permits; the decision's `name` as written,
-    /// worded by `context`, once display text admits it as a label (A6); its `facts`; and under
-    /// `Framework(host)` the host, as `x509_san_dns` binds its DNS name.
+    /// The test Verifier's key; the decision's `name` as written, worded by `context`, once display
+    /// text admits it as a label (A6); its `facts`; and under `Framework(host)` the host, as
+    /// `x509_san_dns` binds its DNS name.
     fn bind(
         &self,
         decided: Decided<'_>,
@@ -145,13 +220,6 @@ impl PrefixClaim for TestClaim<'_> {
         _skew: Skew,
         context: &Context,
     ) -> Result<ClientBinding, Unbound> {
-        let permitted = decided
-            .replies()
-            .iter()
-            .all(|reply| reply.answer().verdict == Verdict::Permit);
-        if !permitted || decided.replies().is_empty() {
-            return Err(Unbound::Denied);
-        }
         let vocabulary = vocabulary(&decided)?;
         Ok(ClientBinding {
             key: self.key.clone(),

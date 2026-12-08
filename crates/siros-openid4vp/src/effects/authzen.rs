@@ -177,14 +177,37 @@ pub struct Decision {
 }
 
 /// The decisions on one prefix claim's evaluations, in the order it asked them: its share of the
-/// step's filled slots. Only `Pending::authenticate` makes one.
+/// step's filled slots. Each decision is a `Permit`, and one at least answers a `Decide`. Only
+/// `Pending::authenticate` makes one.
 #[derive(Debug, Clone, Copy)]
 pub struct Decided<'a>(&'a [Reply<Evaluation>]);
 
+/// Why a claim's decisions bind nothing before its prefix reads them.
+#[cfg(feature = "signed")]
+pub(crate) enum Undecided {
+    /// A decision is a `Deny`: the access goes no further (AuthZEN §5.5).
+    Denied,
+    /// The claim asked no `Decide`, and a resolution's `Permit` grants nothing.
+    Unasked,
+}
+
 impl<'a> Decided<'a> {
+    /// A claim's decisions, when each is a `Permit` and one at least answers a `Decide`.
     #[cfg(feature = "signed")]
-    pub(crate) const fn of(replies: &'a [Reply<Evaluation>]) -> Self {
-        Self(replies)
+    pub(crate) fn of(replies: &'a [Reply<Evaluation>]) -> Result<Self, Undecided> {
+        if !replies
+            .iter()
+            .any(|reply| matches!(reply.question(), Evaluation::Decide { .. }))
+        {
+            return Err(Undecided::Unasked);
+        }
+        if replies
+            .iter()
+            .any(|reply| reply.answer().verdict == Verdict::Deny)
+        {
+            return Err(Undecided::Denied);
+        }
+        Ok(Self(replies))
     }
 
     /// Each evaluation with its decision, in the order the claim asked them.

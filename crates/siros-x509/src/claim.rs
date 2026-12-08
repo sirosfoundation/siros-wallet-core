@@ -6,7 +6,7 @@ use siros_openid4vp::authenticate::{
     ClientBinding, ClientClaim, EndpointBasis, PrefixClaim, Unbound, Vocabulary,
 };
 use siros_openid4vp::effects::{
-    Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation, Verdict,
+    Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation,
 };
 use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::jose::{Skew, VerificationKey};
@@ -77,9 +77,9 @@ impl PrefixClaim for X509Claim<'_> {
         }]
     }
 
-    /// `Permit` binds the leaf's key, the decision's `name` as written (`ClaimText::Text`) and
-    /// its `facts`. `x509_san_dns` binds its DNS name as the host (§5.9.3). `Deny`, a context
-    /// outside the vocabulary and a name that display text refuses as a label bind nothing (A6).
+    /// The decision binds the leaf's key, the decision's `name` as written (`ClaimText::Text`)
+    /// and its `facts`. `x509_san_dns` binds its DNS name as the host (§5.9.3). A context outside
+    /// the vocabulary and a name that display text refuses as a label bind nothing (A6).
     fn bind(
         &self,
         decided: Decided<'_>,
@@ -87,11 +87,7 @@ impl PrefixClaim for X509Claim<'_> {
         _skew: Skew,
         context: &Context,
     ) -> Result<ClientBinding, Unbound> {
-        let decision = decision(&decided)?;
-        if decision.verdict != Verdict::Permit {
-            return Err(Unbound::Denied);
-        }
-        let vocabulary = Vocabulary::read(decision)?;
+        let vocabulary = Vocabulary::read(decision(&decided)?)?;
         Ok(ClientBinding {
             key: self.key.clone(),
             name: vocabulary.worded(context)?,

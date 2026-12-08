@@ -882,7 +882,10 @@ pub enum ClaimChannel<'c> { DcApi(&'c Origin<'c>),
                             Uri { request_uri: &'c RequestUri,
                                   response_uri: Option<&'c ResponseUri> } }
 
-/// Each method reads `Decided`: the decisions on the claim's own evaluations, in its order.
+/// Each method reads `Decided`: the decisions on the claim's own evaluations, in its order. The
+/// core refuses a `Deny` among them as A6 before either method reads them. `questions` holds one
+/// `Decide` at least: a resolution grants nothing, and a claim without an access evaluation ends
+/// the authentication with a `Fault` (`PrefixFault::Undecided`).
 pub trait PrefixClaim {
     fn questions(&self) -> Vec<Evaluation>;
     /// The key and what the framework states, from the decisions at `now` (A6); the Verifier's
@@ -899,6 +902,9 @@ pub trait PrefixClaim {
 /// (`Unauthenticated::Binding`, A6). `Unworded`: the wallet's context words no text of the
 /// binding, which ends the authentication with a `Fault`.
 pub enum Unbound { Denied, Rule(Box<dyn Explain>), Endpoint, Name(TextError), Unworded(ResolveError) } // A6, A12
+/// A plug-in that breaks the core's contract with it, which ends the authentication with a
+/// `Fault`.
+pub enum PrefixFault { Undecided }
 
 /// A decision's context in the vocabulary every prefix of the workspace reads, and the caller's
 /// trust service writes: `name`, a string the consent shows; `facts`, an object of what the
@@ -1046,7 +1052,8 @@ impl<Q: Ask> Slots<Q> {
 pub struct Filled<Q: Ask> { replies: Vec<Reply<Q>> }
 /// One question and its answer: `question()`, `answer()`.
 pub struct Reply<Q: Ask> { question: Q, answer: Q::Answer }
-/// A prefix claim's own evaluations with their decisions; only `Pending::authenticate` makes one.
+/// A prefix claim's own evaluations with their decisions: each a `Permit`, one at least on a
+/// `Decide`. Only `Pending::authenticate` makes one.
 pub struct Decided<'a>(&'a [Reply<Evaluation>]);
 ```
 
@@ -2420,9 +2427,9 @@ vocabulary below.
 - **Binding** (`PrefixClaim::bind`). `Permit` binds the leaf's key. The decision's context is
   read as the core's `Vocabulary`: `name`, a string the consent shows, and `facts`, an object of
   what the framework states about the Verifier (`ClientBinding::facts`), for the plug-ins that
-  read it. `Deny` is A6 (`Unbound::Denied`). A `name` that breaks the rule of display text is A6
-  too (`DisplayText::label`, `Unbound::Name`): `Vocabulary::read` refuses it for every prefix.
-  `x509_san_dns` binds its checked DNS name as `ClientBinding::host`.
+  read it. The core refuses a `Deny` as A6 (`Unauthenticated::Untrusted`). A `name` that breaks
+  the rule of display text is A6 too (`DisplayText::label`, `Unbound::Name`): `Vocabulary::read`
+  refuses it for every prefix. `x509_san_dns` binds its checked DNS name as `ClientBinding::host`.
 - **Endpoint** (`PrefixClaim::endpoint`, by URI alone; over the DC API the endpoint is
   `BoundEndpoint::DcApi`). A decision whose context holds `endpoints`, an array of URIs, vouches
   for the request's `response_uri` when it equals one of them exactly (`Vocabulary::vouches`,
@@ -2475,7 +2482,7 @@ as `DcApiErrors` decides; by URI as the "By URI" column says:
 | A3 | A signed DC API request without `client_id` | `invalid_request` | DC API alone | A.2 |
 | A5 | A registered prefix's rule: siros-x509's `x509_hash` and `x509_san_dns` rules (section 8.2 lists each) | `invalid_request` | Unverified | §5.9.3, RFC 7515 §4.1.6, RFC 5280 §4.2.1.6, §7.2 |
 | A7 | A signature whose `alg` the `Haip` the prefix's registration reached does not state (`Haip::verifies`), refused before the caller is asked | `invalid_request_object` | Unverified | RFC 8725 §3.1 |
-| A6 | A `Deny`, a decision that binds nothing, or a decision's name that breaks the rule of display text; with the prefix's rule when the decisions break it (`Unauthenticated::Binding`) | `invalid_request` | Unverified | §5.9.3, §15.8.2 |
+| A6 | A `Deny` on any of the claim's evaluations, a decision that binds nothing, or a decision's name that breaks the rule of display text; with the prefix's rule when the decisions break it (`Unauthenticated::Binding`) | `invalid_request` | Unverified | §5.9.3, §15.8.2, AuthZEN 1.0 §5.5 |
 | A8 | The signature does not verify under the bound key, or the key does not fit its `alg` (`Haip::verify`) | `invalid_request_object` | Listed under a `Framework` binding, else Unverified | RFC 9101 §6.2 |
 | A9 | The Request Object outside `exp`, `nbf` | `invalid_request_object` | as A8 | RFC 7519 §4.1.4, §4.1.5 |
 | A10 | `aud` present and other than `https://self-issued.me/v2` | `invalid_request_object` | as A8 | §5.8, RFC 7519 §4.1.3 (reading 13) |
@@ -5028,6 +5035,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ClientPrefix` | `authenticate` | A prefix plug-in: names its prefix (§5.9.3) | Holds: a trait; `name` returns a checked `PrefixName` |
 | `PrefixClaim` | `authenticate` | A claim's evaluations, then its binding and endpoint from their decisions | Fixed (caller list): `questions` gives `Evaluation`s; `bind` and `endpoint` read `Decided`, the decisions on the claim's own evaluations |
 | `Unbound` | `authenticate` | One variant per rule: A6's `Deny`, A6's name that breaks the rule of display text, A6 with the prefix's rule, A12, and a binding's text the wallet's context does not word | Holds: a refusal enum, one variant per rule |
+| `PrefixFault` | `authenticate` | A plug-in that breaks the core's contract with it: a claim without an access evaluation | Holds: a fault enum, one variant per breach |
 | `Vocabulary` | `authenticate` | A decision's `name`, `facts` and `endpoints`, which every prefix reads | Holds: private fields, `name` a `DisplayText` label; only `read` makes one, from a decision whose members have their types |
 | `BoundEndpoint` | `authenticate` | The DC API, or the request's `response_uri` with what vouches for it | Holds: an enum; `ResponseUri` holds a parsed `ResponseUri` and an `EndpointBasis` |
 | `EndpointBasis` | `authenticate` | The framework or the request vouches for a `response_uri` (RFC 6749 §4.1.2.1) | Holds: an enum whose every variant is a basis |
@@ -5060,7 +5068,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `Ask` | `effects` | A question kind and the answer it takes | Holds: sealed trait: `Evaluation` takes `Decision`, `Resource` takes `Fetch` |
 | `Slots` | `effects` | One slot per question of one kind, in order | Fixed (caller list): typed slots only the step makes; its continuation fills each through the caller's function, once, in order |
 | `Filled` | `effects` | One answer of the question's kind per question, in order | Fixed (caller list): only `Slots::fill` makes one |
-| `Decided` | `effects` | A claim's own evaluations with their decisions, in its order | Fixed (caller list): private; only `Pending::authenticate` makes one, from its filled slots |
+| `Decided` | `effects` | A claim's own evaluations with their decisions, in its order | Holds: private; only `Pending::authenticate` makes one, from filled slots whose every decision is a `Permit` and one of which answers a `Decide` |
 | `MediaType` | `media` | A `Content-Type` value (RFC 9110 §8.3.1) and its essence, in every build | Holds: private fields; `parse -> Result<_, NotMediaType>` refuses another text, naming the rule; `form` gives `application/x-www-form-urlencoded` and `is_form` tests the essence; `effects` re-exports it |
 | `MediaTypeApi` | `media` | Parses a media type and reads its essence | Holds: the inherent methods of `MediaType` |
 | `NotMediaType` | `media` | The RFC 9110 rule a text breaks, at its byte offset | Holds: a refusal enum, one variant per rule |
@@ -6122,7 +6130,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | Entry points | fluent-uri's parse (U3: an invalid percent-encoding); serde_urlencoded's read through `QueryRead` (U4: an unknown name twice); `ClientId::parse` (U3: `%FF` in `client_id`); base64 (U10: a part no base64url); the `json` module under JOSE: a header member twice (U10), a payload member twice (U3), a JWS JSON member twice (U10), a signature object's member twice (U10), an unprotected header's member twice (U10); RFC 7515 §7.2.1 (U10: one name in both headers) | 10 |
 | Response URI answer | no JSON object; a member twice; a relative `redirect_uri`; a registered reader's refusal (`AnswerError::Reader`: siros-webuild's `Cs02ErrorAnswer` over an `error` outside RFC 6749 Appendix A.7) | 4 |
 | Registry | a prefix twice; `PrefixName::new` refusing `origin`; a mode name twice on one channel; an answer and an error registration of one name and channel by modes of different types (`ModeTwice`); an error mode over the DC API (`ErrorModeChannel`); a DC API mode declaring a metadata name (`MetadataChannel`); a response type twice; a hash name twice; a transaction data profile without `sha-256` (`Sha256Absent`); a scope value twice; a scope query the DCQL reader refuses; a query id two scope queries share; `RequestPost` twice; `EncryptedRequests` without `RequestPost`; a name two parts declare (`NameTwice`); a name the core writes (`NameReserved`) | 16 |
-| Extension outputs | a `Fault` with a cause checked for that cause by type: a mode's body of another channel than the request's (`RouteBreach::BodyChannel`); a `Jwe` choice from a mode registered with `mode` (`KeyInTheClear`); a `Plain` choice from one registered with `jwe_mode` (`NoKey`); a key of other metadata than the request's (`Foreign`, siros-testkit's `TestChoice::Foreign`); a key whose curve or `alg` the sealing statement does not admit (`Unstated`); an `enc` the Verifier does not list (`Unlisted`); a digest of another length than `octets` (`HashesError::Digest`); a contribution writing a name it did not declare (`MetadataRefused::Undeclared`); a response parameter of an undeclared name (`ParameterBreach::Undeclared`); a response parameter written twice (`ParameterBreach::Twice`); a format's `vp_formats_supported` value that is no object (`NotObject`); `FormBody::of` of a nested member (`NotForm::Serializer`); `FormBody::of` of pairs naming `response` twice (`NotForm::Repeated`); `DcApiData::of` of an array (`NotObject`); `PostBody::of` of the form media type (`FormMedia`); a drawn `EphemeralKey` on a curve `decrypts` does not state (`Fault`) | 16 |
+| Extension outputs | a `Fault` with a cause checked for that cause by type: a mode's body of another channel than the request's (`RouteBreach::BodyChannel`); a `Jwe` choice from a mode registered with `mode` (`KeyInTheClear`); a `Plain` choice from one registered with `jwe_mode` (`NoKey`); a key of other metadata than the request's (`Foreign`, siros-testkit's `TestChoice::Foreign`); a key whose curve or `alg` the sealing statement does not admit (`Unstated`); an `enc` the Verifier does not list (`Unlisted`); a digest of another length than `octets` (`HashesError::Digest`); a contribution writing a name it did not declare (`MetadataRefused::Undeclared`); a response parameter of an undeclared name (`ParameterBreach::Undeclared`); a response parameter written twice (`ParameterBreach::Twice`); a format's `vp_formats_supported` value that is no object (`NotObject`); `FormBody::of` of a nested member (`NotForm::Serializer`); `FormBody::of` of pairs naming `response` twice (`NotForm::Repeated`); `DcApiData::of` of an array (`NotObject`); `PostBody::of` of the form media type (`FormMedia`); a drawn `EphemeralKey` on a curve `decrypts` does not state (`Fault`); a claim without a `Decide` (`PrefixFault::Undecided`) | 17 |
 | Configuration | a skew past 300 s | 1 |
 | Error recourse | a DC API failure under each `DcApiErrors`; A8 under a `Framework` binding, `Listed`; A8 under a `Request` binding, `Unverified`; U12 through `Rejected::unreadable`, `Unverified`; U14, no route; A13, no route; C7's error in the plain form; C5's `direct_post` error, plain to the `response_uri`; C5 `Unsupported` by URI, `Unroutable`; a DC API request naming no registered mode, A.4's error from the core | 11 |
 | The POST and the DC API protocols | U11 (a JWE after a GET; a JWE after a POST without `EncryptedRequests`, which posted no key; a JWE whose `alg` `RequestDecryption::decrypts` does not state; one that does not decrypt under the posted key); U1 for the unsigned protocol under `SIGNED` | 5 |
@@ -6131,7 +6139,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
 | Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `Sign1Fault::Label` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
-| **Total** | | **166** |
+| **Total** | | **167** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing

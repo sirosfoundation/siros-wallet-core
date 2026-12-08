@@ -284,9 +284,12 @@ dyn_clone::clone_trait_object!(<H> HostedPrefix<H>);
 #[cfg(feature = "signed")]
 /// A claim a prefix read: its evaluations, then its binding from their decisions, then, by URI,
 /// what vouches for the endpoint. The core hands each method the decisions on the claim's own
-/// evaluations, one per evaluation, in the order `questions` gave them.
+/// evaluations, one per evaluation, in the order `questions` gave them. The core refuses a claim
+/// with a `Deny` among its decisions (A6) before either method reads them.
 pub trait PrefixClaim {
-    /// The evaluations for the caller, in order.
+    /// The evaluations for the caller, in order. One at least is a `Decide`: a resolution grants
+    /// nothing, and a claim without an access evaluation is the wallet's fault
+    /// ([`PrefixFault::Undecided`]).
     fn questions(&self) -> Vec<Evaluation>;
 
     /// The key and what the framework states, from the decisions at `now` (A6); the
@@ -319,10 +322,23 @@ pub trait PrefixClaim {
 }
 
 #[cfg(feature = "signed")]
+/// A prefix plug-in that breaks the core's contract with it: a fault of the wallet, which ends
+/// the authentication.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+pub enum PrefixFault {
+    /// The claim asked no `Decide`. A resolution's `Permit` states that the subject resolved and
+    /// grants nothing (AuthZEN Trust Registry Profile), so a claim needs an access evaluation.
+    #[error("the claim asks no access evaluation")]
+    #[explain(id = "authenticate.fault.undecided")]
+    Undecided,
+}
+
+#[cfg(feature = "signed")]
 /// Why a claim binds nothing.
 #[derive(Debug, thiserror::Error, Explain)]
 pub enum Unbound {
-    /// A6: a `Deny`, or a decision that binds nothing.
+    /// A6: a decision that binds nothing. The core refuses a `Deny` before the prefix reads the
+    /// decisions.
     #[error("the trust framework does not bind the Verifier")]
     #[explain(id = "authenticate.unbound.denied")]
     Denied,

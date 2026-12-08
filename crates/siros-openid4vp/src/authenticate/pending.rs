@@ -9,18 +9,18 @@ use siros_syntax::AllOf;
 use super::{BoundEndpoint, OriginPolicy, TrustConfig, Unauthenticated, Verifier, VerifierId};
 #[cfg(feature = "signed")]
 use super::{
-    ClaimChannel, ClientBinding, ClientClaim, EndpointBasis, ObjectRule, PrefixClaim, PrefixName,
-    PrefixRefusal, Unbound,
+    ClaimChannel, ClientBinding, ClientClaim, EndpointBasis, ObjectRule, PrefixClaim, PrefixFault,
+    PrefixName, PrefixRefusal, Unbound,
 };
 #[cfg(feature = "signed")]
 use crate::arrival::ReceivedForm;
 #[cfg(feature = "signed")]
 use crate::detail;
-#[cfg(feature = "signed")]
-use crate::effects::Decided;
 use crate::effects::{
     Action, ActionName, Decision, Entity, EntityId, EntityType, Evaluation, Slots, Verdict,
 };
+#[cfg(feature = "signed")]
+use crate::effects::{Decided, Reply, Undecided};
 use crate::envelope::{Channel, Envelope, Signatures, Signer};
 use crate::host::CoreHost;
 #[cfg(feature = "signed")]
@@ -523,7 +523,7 @@ impl<'e, H: CoreHost> Pending<'e, H> {
                                 prefix,
                                 claim.as_ref(),
                                 &signed,
-                                Decided::of(filled.replies()),
+                                filled.replies(),
                                 haip(host),
                             )
                             .map(|(binding, endpoint)| {
@@ -645,18 +645,30 @@ struct Check<'c, 'e> {
 
 #[cfg(feature = "signed")]
 impl<'e> Check<'_, 'e> {
-    /// A claim's binding (A6), endpoint (A12), signature (A8), validity (A9) and audience
-    /// (A10), each refusal with its route.
+    /// A claim's decisions and binding (A6), endpoint (A12), signature (A8), validity (A9) and
+    /// audience (A10), each refusal with its route.
     fn claim(
         &self,
         client_id: &ClientId<'_>,
         prefix: PrefixName,
         claim: &dyn PrefixClaim,
         signed: &Signed<'_>,
-        decided: Decided<'_>,
+        replies: &[Reply<Evaluation>],
         haip: &dyn crate::host::Haip,
     ) -> Result<(ClientBinding, BoundEndpoint), Box<Failed<'e>>> {
         let unverified = || self.envelope.route();
+        let decided = Decided::of(replies).map_err(|undecided| match undecided {
+            Undecided::Denied => Failed::rule(
+                Unauthenticated::Untrusted {
+                    client_id: client_id.to_string(),
+                },
+                unverified(),
+            ),
+            Undecided::Unasked => Box::new(Failed::Fault(caused(
+                detail!("{client_id}: questions", client_id = client_id.to_string()),
+                PrefixFault::Undecided,
+            ))),
+        })?;
         let binding = claim
             .bind(decided, self.now, self.config.skew, self.context)
             .map_err(|unbound| self.unbound(client_id, prefix, unbound, unverified()))?;

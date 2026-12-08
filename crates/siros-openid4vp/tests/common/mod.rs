@@ -88,10 +88,17 @@ pub fn viewed(view: &str) -> Credential<'_> {
 
 /// The `ResolveError` among an error's sources: the text the wallet's context words none of.
 pub fn unworded<'e>(error: &'e (dyn std::error::Error + 'static)) -> Option<&'e ResolveError> {
+    among(error)
+}
+
+/// The first error of type `T` among an error and its sources.
+pub fn among<'e, T: std::error::Error + 'static>(
+    error: &'e (dyn std::error::Error + 'static),
+) -> Option<&'e T> {
     let mut source = Some(error);
     while let Some(cause) = source {
-        if let Some(unworded) = cause.downcast_ref::<ResolveError>() {
-            return Some(unworded);
+        if let Some(found) = cause.downcast_ref::<T>() {
+            return Some(found);
         }
         source = cause.source();
     }

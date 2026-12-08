@@ -6,8 +6,8 @@
 use siros_explain::Explain;
 use siros_openid4vp::arrival::{DcApiProtocols, Received};
 use siros_openid4vp::authenticate::{
-    BoundEndpoint, EndpointBasis, OriginPolicy, PrefixName, TrustConfig, Unauthenticated,
-    VerifierId,
+    BoundEndpoint, EndpointBasis, OriginPolicy, PrefixFault, PrefixName, TrustConfig,
+    Unauthenticated, VerifierId,
 };
 use siros_openid4vp::effects::Verdict;
 use siros_openid4vp::envelope::Envelope;
@@ -22,7 +22,7 @@ use siros_openid4vp::request::Request;
 use siros_testkit::fixtures;
 use siros_testkit::fixtures::REQUEST_OBJECT_HEADER;
 use siros_testkit::jose::{P256Scalar, VERIFIER_SECRET, compact_jws};
-use siros_testkit::{TestFormat, TestHost, TestPrefix, TestTrust};
+use siros_testkit::{FaultyPrefix, TestFormat, TestHost, TestPrefix, TestTrust};
 
 use super::{
     RESPONSE_URI, authenticated, config, english, envelope, fetched, link, registry, registry_with,
@@ -141,6 +141,33 @@ fn a_name_the_context_words_none_of_ends_the_authentication_as_a_fault() {
     );
     assert_eq!(rejected.failure().code(), None);
     assert!(rejected.route().is_none());
+}
+
+/// A claim that asks a resolution alone ends the authentication with the wallet's fault. A
+/// resolution's `Permit` states that the subject resolved and grants nothing (AuthZEN Trust
+/// Registry Profile), so no key binds from it.
+#[test]
+fn a_claim_without_an_access_evaluation_is_the_wallets_fault() {
+    let mut builder = Registry::<TestHost>::builder();
+    fixtures::openid4vp(&mut builder);
+    builder.format(TestFormat::new().expect("format"));
+    builder.client_prefix(FaultyPrefix::ResolutionAlone);
+    let registry = builder.build().expect("registry");
+    let uri = link("test%3Averifier", "");
+    let object = request_object(&uri_payload(""));
+    let received = fetched(&uri, &object).expect("fetched");
+    let envelope = envelope(&received);
+    let rejected = authenticated(&envelope, &registry, &TestTrust::default(), &config())
+        .map(drop)
+        .expect_err("a resolution alone");
+    let Failure::Fault(fault) = rejected.failure() else {
+        panic!("{:?}", rejected.failure())
+    };
+    assert_eq!(
+        super::common::among::<PrefixFault>(fault),
+        Some(&PrefixFault::Undecided),
+        "{fault:?}"
+    );
 }
 
 #[test]

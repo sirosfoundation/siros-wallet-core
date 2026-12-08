@@ -104,7 +104,7 @@ pub use format::{DoubleText, TestFormat};
 pub use host::{JweHaip, TestHaip, TestHost, TestPlatform, digest_prefix, pin_and_device};
 pub use jose::TestRequestDecryption;
 pub use post::{TestAnswerReader, TestPostContribution};
-pub use prefix::{NamedPrefix, Registration, TestPrefix, TestTrust};
+pub use prefix::{FaultyPrefix, NamedPrefix, Registration, TestPrefix, TestTrust};
 pub use profile::{Binds, Stale, TestProfile};
 pub use published::{Published, PublishedResource};
 

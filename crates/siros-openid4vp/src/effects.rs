@@ -9,6 +9,8 @@
 mod authzen;
 
 pub use crate::media::{MediaType, NotMediaType};
+#[cfg(feature = "signed")]
+pub(crate) use authzen::Undecided;
 pub use authzen::{
     Action, ActionName, Decided, Decision, Entity, EntityId, EntityType, Evaluation, Verdict,
 };
