@@ -51,6 +51,11 @@ impl Valkey {
     }
 }
 
+/// The refusal of a failed Valkey command or a session that does not encode.
+fn backend(err: impl std::fmt::Display) -> StoreError {
+    StoreError::Backend(err.to_string())
+}
+
 fn session_key(id: &str) -> String {
     format!("{SESSION_PREFIX}{id}")
 }
@@ -89,14 +94,14 @@ impl ValkeySessionStore {
         self.valkey
             .runtime
             .block_on(async { self.valkey.client.smembers(SESSION_INDEX).await })
-            .map_err(|_| StoreError::Unsupported)
+            .map_err(backend)
     }
 }
 
 impl SessionStore for ValkeySessionStore {
     fn create(&self, session: Session) -> Result<(), StoreError> {
         let key = session_key(&session.id);
-        let value = serde_json::to_vec(&session).map_err(|_| StoreError::Unsupported)?;
+        let value = serde_json::to_vec(&session).map_err(backend)?;
         let expire = Self::session_ttl(&session);
         self.valkey
             .runtime
@@ -109,7 +114,7 @@ impl SessionStore for ValkeySessionStore {
                 let _: () = self.valkey.client.sadd(SESSION_INDEX, &key).await?;
                 Ok::<(), fred::error::Error>(())
             })
-            .map_err(|_| StoreError::Unsupported)
+            .map_err(backend)
     }
 
     fn get(&self, id: &str) -> Option<Session> {
@@ -129,7 +134,7 @@ impl SessionStore for ValkeySessionStore {
                 let _: () = self.valkey.client.srem(SESSION_INDEX, &key).await?;
                 Ok::<(), fred::error::Error>(())
             })
-            .map_err(|_| StoreError::Unsupported)
+            .map_err(backend)
     }
 
     fn get_by_metadata(
@@ -168,7 +173,7 @@ impl SessionStore for ValkeySessionStore {
                 .valkey
                 .runtime
                 .block_on(async { self.valkey.client.get(key.clone()).await })
-                .map_err(|_| StoreError::Unsupported)?;
+                .map_err(backend)?;
             match value {
                 None => dead.push(key), // the TTL expired the key; the index is stale
                 Some(bytes) => {

@@ -549,9 +549,7 @@ impl SessionService {
             Err(StoreError::Unsupported) => {}
             other => return other,
         }
-        let Ok(_guard) = self.lock_for(&session.id) else {
-            return Err(StoreError::Unsupported);
-        };
+        let _guard = self.lock_for(&session.id)?;
         if self.cfg.store.get(&session.id).is_some() {
             return Err(StoreError::SessionExists);
         }
@@ -577,9 +575,7 @@ impl SessionService {
             Err(StoreError::Unsupported) => {}
             other => return other,
         }
-        let Ok(_guard) = self.lock_for(id) else {
-            return Err(StoreError::Unsupported);
-        };
+        let _guard = self.lock_for(id)?;
         let session = self.cfg.store.get(id).ok_or(StoreError::NoSuchSession)?;
         if session.is_expired(now) {
             return Err(StoreError::NoSuchSession);
@@ -648,7 +644,7 @@ impl SessionService {
             .get(stripe)
             .unwrap_or(&self.zero)
             .lock()
-            .map_err(|_| StoreError::Unsupported)
+            .map_err(StoreError::poisoned)
     }
 
     fn new_session_id(&self) -> Result<String, HandlerError> {

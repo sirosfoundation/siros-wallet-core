@@ -32,6 +32,17 @@ pub enum StoreError {
     /// The store does not implement this optional operation.
     #[error("wmp: store does not support this operation")]
     Unsupported,
+    /// The store failed: a lock holder panicked, or the file or the
+    /// backend refused the operation.
+    #[error("wmp: the session store failed: {0}")]
+    Backend(String),
+}
+
+impl StoreError {
+    /// The refusal of a lock whose holder panicked.
+    pub fn poisoned<T>(_: T) -> Self {
+        Self::Backend("a lock holder panicked".to_owned())
+    }
 }
 
 /// The state of an active WMP session.
@@ -200,7 +211,7 @@ impl SessionStore for MemorySessionStore {
     fn create(&self, session: Session) -> Result<(), StoreError> {
         self.sessions
             .write()
-            .map_err(|_| StoreError::Unsupported)?
+            .map_err(StoreError::poisoned)?
             .insert(session.id.clone(), session);
         Ok(())
     }
@@ -212,7 +223,7 @@ impl SessionStore for MemorySessionStore {
     fn update(&self, session: Session) -> Result<(), StoreError> {
         self.sessions
             .write()
-            .map_err(|_| StoreError::Unsupported)?
+            .map_err(StoreError::poisoned)?
             .insert(session.id.clone(), session);
         Ok(())
     }
@@ -220,7 +231,7 @@ impl SessionStore for MemorySessionStore {
     fn delete(&self, id: &str) -> Result<(), StoreError> {
         self.sessions
             .write()
-            .map_err(|_| StoreError::Unsupported)?
+            .map_err(StoreError::poisoned)?
             .remove(id);
         Ok(())
     }
@@ -231,7 +242,7 @@ impl SessionStore for MemorySessionStore {
         key: &str,
         value: &str,
     ) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| {
@@ -242,7 +253,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn list(&self, now: i64) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| !sess.is_expired(now))
@@ -251,7 +262,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, StoreError> {
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
+        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
         let expired: Vec<String> = sessions
             .iter()
             .filter(|(_, sess)| sess.is_expired(now))
@@ -275,7 +286,7 @@ impl SessionStore for MemorySessionStore {
         if new_token.is_empty() || tokens_equal(new_token, old_token) {
             return Err(StoreError::InvalidNewToken);
         }
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
+        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
         let sess = sessions.get(id).ok_or(StoreError::NoSuchSession)?;
         if sess.is_expired(now) {
             return Err(StoreError::NoSuchSession);
@@ -297,7 +308,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn create_if_absent(&self, session: Session) -> Result<(), StoreError> {
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
+        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
         if sessions.contains_key(&session.id) {
             return Err(StoreError::SessionExists);
         }
@@ -306,7 +317,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn update_if_present(&self, session: Session) -> Result<(), StoreError> {
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
+        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
         if !sessions.contains_key(&session.id) {
             return Err(StoreError::NoSuchSession);
         }
@@ -315,7 +326,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn list_expired(&self, now: i64) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| sess.is_expired(now))
@@ -363,16 +374,17 @@ impl FileSessionStore {
 
     /// Atomically writes the sessions (tmp + rename).
     fn flush(&self, sessions: &FxHashMap<String, Session>) -> Result<(), StoreError> {
-        let bytes = serde_json::to_vec(sessions).map_err(|_| StoreError::Unsupported)?;
+        let bytes =
+            serde_json::to_vec(sessions).map_err(|err| StoreError::Backend(err.to_string()))?;
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, bytes)
-            .and_then(|_| std::fs::rename(&tmp, &self.path))
-            .map_err(|_| StoreError::Unsupported)
+            .and_then(|()| std::fs::rename(&tmp, &self.path))
+            .map_err(|err| StoreError::Backend(format!("{}: {err}", self.path.display())))
     }
 
     /// Runs `body` with the write lock, then flushes.
     fn mutate(&self, body: impl FnOnce(&mut FxHashMap<String, Session>)) -> Result<(), StoreError> {
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
+        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
         body(&mut sessions);
         self.flush(&sessions)
     }
@@ -407,7 +419,7 @@ impl SessionStore for FileSessionStore {
         key: &str,
         value: &str,
     ) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| {
@@ -418,7 +430,7 @@ impl SessionStore for FileSessionStore {
     }
 
     fn list(&self, now: i64) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| !sess.is_expired(now))
@@ -428,7 +440,7 @@ impl SessionStore for FileSessionStore {
 
     fn cleanup(&self, now: i64) -> Result<usize, StoreError> {
         let expired: Vec<String> = {
-            let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+            let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
             sessions
                 .iter()
                 .filter(|(_, sess)| sess.is_expired(now))
@@ -457,7 +469,7 @@ impl SessionStore for FileSessionStore {
         if new_token.is_empty() || tokens_equal(new_token, old_token) {
             return Err(StoreError::InvalidNewToken);
         }
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
+        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
         let session = sessions.get_mut(id).ok_or(StoreError::Unsupported)?;
         if !tokens_equal(&session.resumption_token, old_token) {
             return Err(StoreError::InvalidNewToken);
@@ -466,7 +478,7 @@ impl SessionStore for FileSessionStore {
         session.resumption_token_expires_at = expires_at;
         let snapshot = session.clone();
         drop(sessions);
-        let guard = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let guard = self.sessions.read().map_err(StoreError::poisoned)?;
         self.flush(&guard)?;
         Ok(snapshot)
     }

@@ -727,6 +727,9 @@ All notable changes to this workspace. The format follows
   (`AnswerError::Unlisted`).
 - `siros-zkp-catalogues`: nym_auth's transcript reads the authenticated Verifier's metadata.
   `check_request` takes the route's encryption keys as an argument.
+- `wmp_core::session::StoreError::Backend` reports a failed store: a poisoned lock, a failed file
+  write or a failed Valkey command. `StoreError::Unsupported` reports only an operation that the
+  store lacks, so `SessionService` and the peer run their in-process fallbacks only then.
 - `Profile::on_session_close` runs after `wmp.session.close` closed the session. A refused close
   runs no hook.
 - A flow id is scoped to its session (wmp-core §6.2). The engine runtime keys its flows, its KV
