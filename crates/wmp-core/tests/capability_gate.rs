@@ -91,8 +91,7 @@ impl Profile for GatedProfile {
         _ctx: &RequestContext,
         params: &FlowStartParams,
     ) -> Result<FlowStartResult, HandlerError> {
-        let _ = self
-            .starts
+        self.starts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(FlowStartResult {
             wmp: Metadata::default(),
