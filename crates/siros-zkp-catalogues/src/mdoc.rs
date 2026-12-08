@@ -7,7 +7,7 @@ use crate::date::{Date, DateTime};
 use crate::signature::{Es256Signature, SignatureLength};
 use siros_mdoc::stored::{
     CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, P256Key, SigStructure,
-    StoredMdoc,
+    StoredMdoc, UnixTime,
 };
 use siros_openid4vp::cbor::Value;
 
@@ -327,9 +327,6 @@ fn commitment(value: &Value) -> Result<Commitment, CommitmentFault> {
 }
 
 /// The MSO's validity time `time` as a [`DateTime`].
-fn instant(time: siros_openid4vp::host::Timestamp) -> Result<DateTime, FormError> {
-    i64::try_from(time.0)
-        .ok()
-        .and_then(DateTime::from_unix)
-        .ok_or(FormError::Validity)
+fn instant(time: UnixTime) -> Result<DateTime, FormError> {
+    DateTime::from_unix(time.seconds()).ok_or(FormError::Validity)
 }

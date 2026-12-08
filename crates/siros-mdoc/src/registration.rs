@@ -11,7 +11,9 @@ use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::known_object;
 use siros_openid4vp::wallet::{DocumentBytes, ViewBytes};
 
-use crate::stored::{Curve, Day, ElementIdentifier, MdocError, NameSpace, StoredMdoc, Tdate};
+use crate::stored::{
+    Curve, Day, ElementIdentifier, MdocError, NameSpace, StoredMdoc, Tdate, UnixTime,
+};
 
 /// The issuer's name from `x5chain`: any text its certificate states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,7 +265,7 @@ fn view(mdoc: &StoredMdoc, resolved: &Resolved<'_>) -> Result<Node<'static>, Reg
     let mso = mdoc.mso();
     let device = mso.device_key();
     let validity = mso.validity();
-    let seconds = |at: u64| Some(Node::integer(i128::from(at)));
+    let seconds = |at: UnixTime| Some(Node::integer(i128::from(at.seconds())));
     let cose = |alg: i64| Node::integer(i128::from(alg));
     let values = values(mdoc)?;
     let typed = Typed::of(mdoc)?;
@@ -281,8 +283,8 @@ fn view(mdoc: &StoredMdoc, resolved: &Resolved<'_>) -> Result<Node<'static>, Reg
         "device_curve" => Some(text(device.curve().name())),
         "key_authorizations" => Some(key_authorizations(mdoc)),
         "validity" => Some(Node::Object(known_object! {
-            "not_before" => seconds(validity.valid_from().0),
-            "not_after" => seconds(validity.valid_until().0),
+            "not_before" => seconds(validity.valid_from()),
+            "not_after" => seconds(validity.valid_until()),
         })),
     }))
 }

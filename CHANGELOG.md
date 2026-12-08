@@ -599,6 +599,9 @@ All notable changes to this workspace. The format follows
 
 ### Changed
 
+- `siros-mdoc::stored` reads a `validityInfo` time before 1970: `Validity` holds `UnixTime`, the
+  seconds from 1970-01-01T00:00:00Z, negative before it (RFC 8949 §3.4.2). The view's
+  `not_before` and `not_after` and `siros-zkp-catalogues`' `NymAuthMdoc` take the signed second.
 - `siros-wallet-state` refuses a repeated member name in every object it reads, a `presentations` entry included. `CredentialEntry::format` is optional: the empty string reads as unknown. `PresentationRecord::new` takes `PresentationData` and `Audience`.
 - `siros-trust`: `Certificate::p256_key` and `p384_key` return `P256Point` and `P384Point`.
 - `siros-zkp-catalogues` refuses a device key off P-256 for the nym_auth form

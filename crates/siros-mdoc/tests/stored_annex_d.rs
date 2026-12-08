@@ -7,7 +7,6 @@ use siros_mdoc::Mdoc;
 use siros_mdoc::registration::{Registered, Resolved};
 use siros_mdoc::stored::StoredMdoc;
 use siros_openid4vp::cbor::Value;
-use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::Shown;
 use siros_openid4vp::request::Item;
@@ -45,8 +44,8 @@ fn annex_d_known_answers() {
     assert_eq!(family_name.value(), &Value::Text("Doe".to_owned()));
     // D.4.1.2's validityInfo: 2020-10-01T13:30:02Z, valid until 2021-10-01T13:30:02Z.
     let validity = mdoc.mso().validity();
-    assert_eq!(validity.valid_from(), Timestamp(1_601_559_002));
-    assert_eq!(validity.valid_until(), Timestamp(1_633_095_002));
+    assert_eq!(validity.valid_from().seconds(), 1_601_559_002);
+    assert_eq!(validity.valid_until().seconds(), 1_633_095_002);
 
     // The registration's view: the Annex's type, values, signer, key and validity.
     let registered = Registered::of(&data, &Resolved::default()).unwrap();

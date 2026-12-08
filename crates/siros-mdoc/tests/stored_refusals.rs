@@ -1,5 +1,6 @@
 //! One refusal per construction rule of `StoredMdoc::parse` (ISO/IEC 18013-5, 8.3.2.1.2.2 and
 //! 9.1.2). The honest credential the fixtures edit is accepted: each fixture breaks only its rule.
+//! The validity's known answers edit the same credential.
 
 use base64::DecodeError;
 use base64::Engine;
@@ -482,4 +483,27 @@ fn registration_refusals() {
         dated(tdate("2026-09-02T10:15:30+01:00")),
         Err(RegistrationError::Tdate { .. })
     ));
+}
+
+/// `validityInfo`'s `tdate`s read to their seconds from 1970-01-01T00:00:00Z, negative before it
+/// (RFC 8949 §3.4.1 and §3.4.2, RFC 3339 §5.6). Python's `datetime` gives each answer; year 0000
+/// is 0001-01-01 less the 366 days of a leap year.
+#[test]
+fn validity_reads_each_tdate_to_its_second() {
+    const LAST: &str = "9999-12-31T23:59:59Z";
+    let answers = [
+        ("1969-12-31T00:00:00Z", -86_400),
+        ("0000-01-01T00:00:00Z", -62_167_219_200),
+        ("1900-03-01T00:00:00Z", -2_203_891_200),
+        ("2000-02-29T12:34:56Z", 951_827_696),
+    ];
+    for (written, seconds) in answers {
+        let mut parts = honest();
+        parts.validity = [written, written, LAST];
+        let mdoc = StoredMdoc::parse(&assemble(&parts)).unwrap();
+        let validity = mdoc.mso().validity();
+        assert_eq!(validity.signed().seconds(), seconds, "{written}");
+        assert_eq!(validity.valid_from().seconds(), seconds, "{written}");
+        assert_eq!(validity.valid_until().seconds(), 253_402_300_799, "{LAST}");
+    }
 }

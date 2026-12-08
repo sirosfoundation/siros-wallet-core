@@ -4,11 +4,10 @@ use rustc_hash::FxHashMap;
 use sha2::{Digest as _, Sha256, Sha384, Sha512};
 use siros_openid4vp::cbor::{self, Value};
 
-use super::dates::Tdate;
+use super::dates::{Tdate, UnixTime};
 use super::error::MemberFault;
 use super::item::Read as _;
 use super::names::DocType;
-use siros_openid4vp::host::Timestamp;
 
 use super::device_key::DeviceKey;
 use super::error::{
@@ -230,20 +229,21 @@ fn read_digests(
 /// `validityInfo`: `signed ≤ validFrom < validUntil` (ISO/IEC 18013-5, 9.1.2.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Validity {
-    signed: Timestamp,
-    valid_from: Timestamp,
-    valid_until: Timestamp,
+    signed: UnixTime,
+    valid_from: UnixTime,
+    valid_until: UnixTime,
 }
 
 impl Validity {
     fn read(item: Option<&Value>) -> Result<Self, ValidityFault> {
         let validity = item.ok_or(ValidityFault::Absent)?;
-        let time = |member: ValidityTime| -> Result<Timestamp, ValidityFault> {
+        let time = |member: ValidityTime| -> Result<UnixTime, ValidityFault> {
             validity
                 .get(member.name())
                 .and_then(|t| t.untag(0))
                 .and_then(Value::as_text)
-                .and_then(instant)
+                .and_then(Tdate::parse)
+                .map(Tdate::instant)
                 .ok_or(ValidityFault::Time { time: member })
         };
         let signed = time(ValidityTime::Signed)?;
@@ -261,24 +261,19 @@ impl Validity {
 
     /// `signed`: when the issuer signed the MSO.
     #[must_use]
-    pub fn signed(&self) -> Timestamp {
+    pub fn signed(&self) -> UnixTime {
         self.signed
     }
 
     /// `validFrom`: the MSO is valid from this second.
     #[must_use]
-    pub fn valid_from(&self) -> Timestamp {
+    pub fn valid_from(&self) -> UnixTime {
         self.valid_from
     }
 
     /// `validUntil`: the MSO is valid before this second.
     #[must_use]
-    pub fn valid_until(&self) -> Timestamp {
+    pub fn valid_until(&self) -> UnixTime {
         self.valid_until
     }
-}
-
-/// The instant of a `tdate` of ISO/IEC 18013-5, 9.1.2.4's form, a second of the years 1970 to 9999.
-fn instant(text: &str) -> Option<Timestamp> {
-    Tdate::parse(text)?.instant()
 }

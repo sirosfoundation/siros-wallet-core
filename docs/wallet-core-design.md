@@ -6715,8 +6715,9 @@ IssuerAuth COSE_Sign1 and the `DocType` that `IssuerSigned::doctype` gives. `Dis
 
 An mdoc's dates: tag 1004 holds RFC 8943's `full-date`, and tag 0 a `tdate` of
 `YYYY-MM-DDThh:mm:ssZ` over years 0000 to 9999, a leap second refused
-(`stored::dates`: `Day::full_date`, `Tdate::parse`). `validityInfo` keeps 1970 to 9999 in
-`stored::mso::instant`, which computes the instant from the `Tdate` (`Tdate::instant`).
+(`stored::dates`: `Day::full_date`, `Tdate::parse`). `validityInfo` reads each `Tdate` to its
+`UnixTime` (`Tdate::instant`): the seconds from 1970-01-01T00:00:00Z, negative before it, as RFC
+8949 §3.4.2 counts them.
 The view's `values` keep the text as written, so matching, disclosure and `IssuedError::Differs`
 read it. Another CBOR tag's content shows as RFC 8949 §6.1 converts it.
 

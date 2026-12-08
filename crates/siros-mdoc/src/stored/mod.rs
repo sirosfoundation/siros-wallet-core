@@ -75,6 +75,7 @@ macro_rules! position {
     };
 }
 
+pub use dates::UnixTime;
 pub(crate) use dates::{Day, Tdate};
 pub(crate) use {position, text_value};
 
