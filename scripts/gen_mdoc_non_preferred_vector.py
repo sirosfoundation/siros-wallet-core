@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerates crates/siros-mdoc/tests/vectors/non_preferred.json.
+"""Regenerates crates/siros-mdoc/tests/vectors/non_preferred.json and admitted_headers.json.
 
 An IssuerSigned (ISO/IEC 18013-5:2021 §8.3.2.1.2.2) in another serialization than RFC 8949 §4.1's
 preferred one. Its CBOR is written here byte by byte from RFC 8949 §3. The heads that differ:
@@ -23,6 +23,13 @@ the protected header's and the payload's bytes as written, under §9's shortest 
 signature follows RFC 6979 §3.2, so a second run writes the same file. `cryptography` verifies
 it, and cbor2 confirms that its own encoding of the decoded items differs from the bytes.
 
+admitted_headers.json holds the same IssuerSigned under unprotected buckets that RFC 9052 admits
+and coset 0.4.2 refuses. The signature does not cover the unprotected bucket, so it stays valid:
+
+- `{4: h'', 33: x5chain}`: Table 3 types `kid` as a bstr, an empty one included (§3.1).
+- `{33: x5chain, -18446744073709551616: h''}`: a label is an int (§3), and RFC 8949 §3.1's major
+  type 1 reaches -2^64.
+
     python3 scripts/gen_mdoc_non_preferred_vector.py   # needs cbor2 and cryptography
 """
 import base64
@@ -36,10 +43,10 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
-OUT = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "..", "crates", "siros-mdoc", "tests", "vectors", "non_preferred.json",
-)
+VECTORS = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "crates", "siros-mdoc", "tests", "vectors")
+OUT = os.path.join(VECTORS, "non_preferred.json")
+ADMITTED = os.path.join(VECTORS, "admitted_headers.json")
 
 # ---- CBOR (RFC 8949 §3), each head of a chosen width ----------------------
 def head(major, n, width=None):
@@ -172,12 +179,15 @@ signature = sign(ISSUER, sig_structure)
 ec.derive_private_key(ISSUER, ec.SECP256R1()).public_key().verify(
     encode_dss_signature(int.from_bytes(signature[:32], "big"), int.from_bytes(signature[32:], "big")),
     sig_structure, ec.ECDSA(hashes.SHA256()))
-issuer_auth = arr([bstr(protected), mp([(uint(33), bstr(CERTIFICATE))]), bstr(payload, 4),
-                   bstr(signature, 2)], 1)
-issuer_signed = mp([
-    (tstr("issuerAuth"), issuer_auth),
-    (tstr("nameSpaces"), mp([(tstr(NAME_SPACE), arr([written for _, written in items], 1))])),
-])
+def signed_under(unprotected):
+    """issuerAuth with the unprotected bucket `unprotected`, and the IssuerSigned around it."""
+    auth = arr([bstr(protected), unprotected, bstr(payload, 4), bstr(signature, 2)], 1)
+    return auth, mp([
+        (tstr("issuerAuth"), auth),
+        (tstr("nameSpaces"), mp([(tstr(NAME_SPACE), arr([written for _, written in items], 1))])),
+    ])
+
+issuer_auth, issuer_signed = signed_under(mp([(uint(33), bstr(CERTIFICATE))]))
 
 assert cbor2.dumps(cbor2.loads(issuer_signed)) != issuer_signed
 for _, written in items:
@@ -202,4 +212,20 @@ with open(OUT, "w") as out:
         "issuer_auth": issuer_auth.hex(),
         "sig_structure": sig_structure.hex(),
     }, out, indent=1)
+    out.write("\n")
+
+admitted = [
+    ("an empty kid", mp([(uint(4), bstr(b"")), (uint(33), bstr(CERTIFICATE))])),
+    ("the label -2^64", mp([(uint(33), bstr(CERTIFICATE)), (head(1, (1 << 64) - 1), bstr(b""))])),
+]
+cases = []
+for name, unprotected in admitted:
+    auth, signed = signed_under(unprotected)
+    read = cbor2.loads(unprotected)
+    assert read[33] == CERTIFICATE and read.get(4, b"") == b"" and len(read) == 2
+    assert name != "the label -2^64" or read[-(1 << 64)] == b""
+    assert cbor2.loads(auth)[1] == read
+    cases.append({"name": name, "issuer_signed": b64u(signed), "issuer_auth": auth.hex()})
+with open(ADMITTED, "w") as out:
+    json.dump({"doc_type": DOC_TYPE, "name_space": NAME_SPACE, "cases": cases}, out, indent=1)
     out.write("\n")

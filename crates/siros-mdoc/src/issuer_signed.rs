@@ -3,12 +3,10 @@
 //! items and IssuerAuth go out as written (§8.1).
 
 use siros_explain::Explain;
-use siros_openid4vp::cbor::cose::coset::CoseSign1;
-use siros_openid4vp::cbor::cose::{CoseShape, read_sign1};
 use siros_openid4vp::cbor::{self, CborError, Composed, Content, Item, Value, Written};
 use siros_openid4vp::json::Node;
 
-use crate::stored::{DocType, ElementIdentifier, NameSpace};
+use crate::stored::{DocType, ElementIdentifier, IssuerAuth, MdocError, Mso, NameSpace};
 
 /// The document key under which a registration holds its IssuerSigned.
 pub const DOCUMENT: &str = "mso_mdoc";
@@ -34,7 +32,7 @@ struct IssuedNameSpace {
 #[derive(Debug, Clone, PartialEq)]
 pub struct IssuerSigned {
     namespaces: Vec<IssuedNameSpace>,
-    issuer_auth: Item,
+    issuer_auth: IssuerAuth,
     doctype: DocType,
 }
 
@@ -60,10 +58,10 @@ pub enum IssuedError {
     #[error("{0}")]
     #[explain(id = "issued.shape")]
     Shape(#[explain(skip)] String),
-    /// IssuerAuth is no COSE_Sign1 the wallet reads.
-    #[error("IssuerAuth")]
-    #[explain(id = "issued.issuer_auth")]
-    IssuerAuth(#[from] CoseShape),
+    /// IssuerAuth or its MSO is no structure the stored mdoc's reader reads.
+    #[error("the stored mdoc's reader refuses IssuerAuth or its MSO")]
+    #[explain(id = "issued.stored")]
+    Stored(#[from] MdocError),
     /// One element identifier twice in a name space.
     #[error("{namespace}: {element} issued twice")]
     #[explain(id = "issued.twice")]
@@ -182,31 +180,10 @@ impl IssuedNameSpace {
     }
 }
 
-/// The MSO's `docType`: IssuerAuth's payload is an embedded item holding the MobileSecurityObject
-/// map.
-fn mso_doctype(issuer_auth: &CoseSign1) -> Result<DocType, IssuedError> {
-    let payload = issuer_auth
-        .payload
-        .as_deref()
-        .ok_or_else(|| shape("IssuerAuth without its MSO"))?;
-    let mso = unembedded(&Written::read(payload)?, "an MSO")?;
-    let Value::Map(members) = mso else {
-        return Err(shape("an MSO that is no map"));
-    };
-    members
-        .into_iter()
-        .find_map(|(key, value)| match (key, value) {
-            (Value::Text(key), Value::Text(doctype)) if key == "docType" => {
-                Some(DocType::new(&doctype))
-            }
-            _ => None,
-        })
-        .ok_or_else(|| shape("an MSO without a docType text"))
-}
-
 impl IssuerSigned {
-    /// The stored IssuerSigned: `nameSpaces`, when present, and `issuerAuth`, nothing else;
-    /// IssuerAuth's payload is the embedded MSO, which holds a `docType` text.
+    /// The stored IssuerSigned: `nameSpaces`, when present, and `issuerAuth`, nothing else.
+    /// IssuerAuth and its MSO read as the stored mdoc reads them (`IssuerAuth::read`,
+    /// `Mso::read`).
     pub fn read(document: &[u8]) -> Result<Self, IssuedError> {
         let written = Written::read(document)?;
         let Content::Map(members) = written.content() else {
@@ -221,9 +198,7 @@ impl IssuerSigned {
                         .map(|(name, items)| IssuedNameSpace::read(name, items))
                         .collect::<Result<_, _>>()?;
                 }
-                ("issuerAuth", _) => {
-                    issuer_auth = Some((Item::from(item), read_sign1(item.to_value())?));
-                }
+                ("issuerAuth", _) => issuer_auth = Some(IssuerAuth::read(item)?),
                 (other, _) => {
                     return Err(shape(format!(
                         "an IssuerSigned member {other}, unknown or of another type"
@@ -231,9 +206,9 @@ impl IssuerSigned {
                 }
             }
         }
-        let (issuer_auth, sign1) =
+        let (issuer_auth, payload) =
             issuer_auth.ok_or_else(|| shape("an IssuerSigned without issuerAuth"))?;
-        let doctype = mso_doctype(&sign1)?;
+        let doctype = Mso::read(&payload)?.doc_type().clone();
         Ok(Self {
             namespaces,
             issuer_auth,
@@ -297,7 +272,7 @@ impl IssuerSigned {
         }
         members.push((
             Value::Text("issuerAuth".to_owned()),
-            Composed::Item(&self.issuer_auth),
+            Composed::Item(self.issuer_auth.item()),
         ));
         Ok(Composed::Map(members))
     }

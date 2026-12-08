@@ -1,7 +1,7 @@
 //! The reading of a CBOR data item as the stored mdoc's structures name their members: a `Value`,
 //! or a `Written` that keeps each part's encoding as the issuer wrote it.
 
-use siros_openid4vp::cbor::{self, CborError, Content, Value, Written};
+use siros_openid4vp::cbor::{Content, Value, Written};
 
 /// A data item read for its members, elements and scalars.
 pub(crate) trait Read: Sized {
@@ -104,10 +104,4 @@ impl Read for Written<'_> {
             _ => None,
         }
     }
-}
-
-/// The value's encoding with the shortest heads (RFC 8949 §4.1): a byte string of the
-/// `Sig_structure` RFC 9052 §9 has the wallet write.
-pub(crate) fn raw(value: &Value) -> Result<Vec<u8>, CborError> {
-    cbor::encode(value)
 }

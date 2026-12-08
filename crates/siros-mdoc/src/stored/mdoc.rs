@@ -73,7 +73,7 @@ impl StoredMdoc {
             .get("issuerAuth")
             .ok_or(MdocError::IssuerAuth(IssuerAuthFault::Absent))?;
         let (issuer_auth, payload) = IssuerAuth::read(auth)?;
-        let mso = Mso::read(payload)?;
+        let mso = Mso::read(&payload)?;
         if doc_type.is_some_and(|d| *mso.doc_type() != d) {
             return Err(MdocError::DocType(DocTypeFault::Mismatch));
         }

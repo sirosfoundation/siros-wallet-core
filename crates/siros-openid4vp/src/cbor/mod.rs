@@ -156,7 +156,13 @@ pub enum CborError {
 /// The bytes are longer than [`MAX_INPUT`] ([`CborError::TooLong`]), before a byte is read. They
 /// are no data item ciborium's `Value` holds, bytes follow it, or a map repeats a key.
 pub fn decode(bytes: &[u8]) -> Result<Value, CborError> {
-    read(bytes, MAX_DEPTH, Lengths::Any)
+    read(reader(bytes, MAX_DEPTH, Lengths::Any)?, 0)
+}
+
+/// One data item as [`decode`] reads it, held inside `depth` levels of another item. Its levels
+/// count on from there, so the two items nest within one bound (RFC 8949 §10).
+fn decode_inside(bytes: &[u8], depth: usize) -> Result<Value, CborError> {
+    read(reader(bytes, MAX_DEPTH, Lengths::Any)?, depth)
 }
 
 /// One data item as [`decode`] reads it, with definite lengths alone (RFC 8949 §4.2.1) and
@@ -167,11 +173,11 @@ pub fn decode(bytes: &[u8]) -> Result<Value, CborError> {
 /// [`decode`]'s, an indefinite length ([`CborError::Indefinite`]), and nesting deeper than
 /// `depth` ([`CborError::Depth`]).
 pub fn decode_definite(bytes: &[u8], depth: usize) -> Result<Value, CborError> {
-    read(bytes, depth, Lengths::Definite)
+    read(reader(bytes, depth, Lengths::Definite)?, 0)
 }
 
 /// A reader of `bytes` that nests at most `depth` levels, once the bytes are within
-/// [`MAX_INPUT`]. [`decode`], [`decode_definite`] and [`Written::read`] read through it.
+/// [`MAX_INPUT`]. Each reading of this module reads through it.
 fn reader(bytes: &[u8], depth: usize, lengths: Lengths) -> Result<Reader<'_>, CborError> {
     if bytes.len() > MAX_INPUT {
         return Err(CborError::TooLong);
@@ -179,9 +185,9 @@ fn reader(bytes: &[u8], depth: usize, lengths: Lengths) -> Result<Reader<'_>, Cb
     Ok(Reader::new(bytes, depth, lengths))
 }
 
-fn read(bytes: &[u8], depth: usize, lengths: Lengths) -> Result<Value, CborError> {
-    let mut reader = reader(bytes, depth, lengths)?;
-    let mut value = reader.item(0)?;
+/// The data item `reader` reads, starting `depth` levels deep.
+fn read(mut reader: Reader<'_>, depth: usize) -> Result<Value, CborError> {
+    let mut value = reader.item(depth)?;
     reader.end()?;
     distinct_keys(&mut value)?;
     Ok(value)

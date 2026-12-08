@@ -603,6 +603,25 @@ All notable changes to this workspace. The format follows
 
 ### Changed
 
+- `siros-openid4vp::cbor::cose::read_sign1` reads a COSE_Sign1 with own code by the rules of RFC
+  9052 §3, §3.1 and §4.2. It returns a `Sign1`, and `Sign1Fault` names the rule a value breaks,
+  as a `LayoutRule` or a `ParameterRule`.
+  - It reads an empty `kid`, `IV` or `Partial IV`, and a label outside `i64`, which coset 0.4.2
+    refuses.
+  - It refuses `crit` in the unprotected bucket, and a `crit` label that the protected bucket
+    lacks (`Sign1Fault::Critical`). A `crit` label may lie from -1 to -65536 (RFC 8152 §16.2).
+  - A counter signature's protected bucket decodes within the COSE_Sign1's one depth bound.
+  - `Sign1::sig_structure` writes RFC 9052 §4.4's Sig_structure through coset.
+- `siros-mdoc::stored::IssuerAuth` reads through `read_sign1`.
+  - `IssuerAuthFault::Cose(CoseFault)` names the rule of `Sign1Fault`, a label with it.
+  - `IssuerAuthFault::Detached` (id `stored.issuer_auth_fault.detached`) is a nil payload.
+  - `AlgorithmFault::NotI64` (id `stored.algorithm_fault.not_i64`) is an `alg` that is a `tstr`
+    or an integer outside `i64`. `AlgorithmFault::Absent` is an absent `alg`.
+  - `IssuerAuthFault::{NotSign1, Protected, Payload, Signature}` and `AlgorithmFault::Header`
+    leave.
+- Phase 2's `IssuerSigned::read` reads IssuerAuth and its MSO as the stored mdoc does.
+  `IssuedError::Stored(MdocError)` (id `issued.stored`) takes the place of
+  `IssuedError::IssuerAuth`.
 - `siros-mdoc`'s presentation carries the issuer's IssuerSignedItemBytes and IssuerAuth as
   written. The DeviceResponse keeps the CDDL's member order, as ISO/IEC 18013-5:2021 §8.1 admits
   and Annex D's example writes. `IssuerSigned::disclose` returns a `Composed`, and

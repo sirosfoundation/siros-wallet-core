@@ -1,14 +1,19 @@
 //! RFC 8949 §5.6.1's distinct keys at every depth, through both readers, the byte range of each
-//! written part (RFC 8949 §3), RFC 9052 §3's header buckets, RFC 8949 §6's conversions between
+//! written part (RFC 8949 §3), RFC 9052's COSE_Sign1 rules and COSE_Encrypt's bucket check, RFC
+//! 8949 §6's conversions between
 //! JSON and CBOR over export_formats.py's `json_value` grammar, and RFC 8949 §4.2.1's
 //! deterministic encoding.
 
-use siros_openid4vp::cbor::cose::{CoseShape, coset, read_sign1};
+use siros_openid4vp::cbor::cose::coset::{self, AsCborValue as _};
+use siros_openid4vp::cbor::cose::{
+    Bucket, CoseShape, Label, LayoutRule, ParameterRule, Sign1Fault, read_encrypt, read_sign1,
+};
 use siros_openid4vp::cbor::{
     CborError, Content, MAX_DEPTH, Value, Written, decode, encode, encode_deterministic, of_json,
     to_json,
 };
 use siros_openid4vp::json::Node;
+use siros_testkit::alloc::measured;
 use siros_testkit::reading::model_value;
 
 fn unhex(text: &str) -> Vec<u8> {
@@ -203,45 +208,292 @@ fn a_bignum_keeps_its_tag() {
     }
 }
 
+/// The refusal a COSE_Sign1 fixture expects.
+#[derive(Debug)]
+enum Refused {
+    Layout(LayoutRule),
+    RepeatedProtectedKey,
+    Label(Bucket),
+    BothBuckets(Label),
+    Parameter(Bucket, i64, ParameterRule),
+    Critical(Label),
+    IvAndPartialIv,
+}
+
+impl Refused {
+    fn matches(&self, fault: &Sign1Fault) -> bool {
+        match (self, fault) {
+            (Self::Layout(want), Sign1Fault::Layout { rule }) => want == rule,
+            (Self::RepeatedProtectedKey, Sign1Fault::Protected(CborError::RepeatedKey(_)))
+            | (Self::IvAndPartialIv, Sign1Fault::IvAndPartialIv) => true,
+            (Self::Label(want), Sign1Fault::Label { bucket }) => want == bucket,
+            (Self::BothBuckets(want), Sign1Fault::BothBuckets { label })
+            | (Self::Critical(want), Sign1Fault::Critical { label }) => want == label,
+            (
+                Self::Parameter(want, wanted, broken),
+                Sign1Fault::Parameter {
+                    bucket,
+                    label,
+                    rule,
+                },
+            ) => (want, wanted, broken) == (bucket, label, rule),
+            _ => false,
+        }
+    }
+}
+
+/// One COSE_Sign1 per rule of RFC 9052 §3, §3.1 and §4.2, and of RFC 8152 §3.1 and §4.1 for the
+/// counter signature. The admitted rows hold headers that RFC 9052 admits and coset 0.4.2
+/// refuses.
 #[test]
-fn a_cose_label_sits_in_one_bucket_once() {
-    let alg = |value: i64| (Value::Integer(1.into()), Value::Integer(value.into()));
-    let kid = |byte: u8| (Value::Integer(4.into()), Value::Bytes(vec![byte]));
-    let sign1 = |protected: Vec<(Value, Value)>, unprotected: Vec<(Value, Value)>| {
+fn each_cose_sign1_rule_refuses_its_fixture() {
+    use Bucket::{Protected, Unprotected};
+    use Refused::{Layout, Parameter};
+    let int = |n: i128| Value::Integer(n.try_into().unwrap());
+    let pair = |label: i128, value: Value| (int(label), value);
+    let bstr = |bytes: &[u8]| Value::Bytes(bytes.to_vec());
+    let text = |text: &str| Value::Text(text.to_owned());
+    let array = |items: Vec<Value>| Value::Array(items);
+    let map = |pairs: Vec<(Value, Value)>| Value::Map(pairs);
+    let sign1 = |protected: Value, unprotected: Value| {
+        array(vec![protected, unprotected, bstr(b"p"), bstr(b"s")])
+    };
+    let serialized = |pairs: Vec<(Value, Value)>| Value::Bytes(encode(&map(pairs)).unwrap());
+    let with = |protected: Vec<(Value, Value)>, unprotected: Vec<(Value, Value)>| {
+        let mut both = vec![pair(1, int(-7))];
+        both.extend(protected);
+        sign1(serialized(both), map(unprotected))
+    };
+    let unprotected = |pairs: Vec<(Value, Value)>| with(Vec::new(), pairs);
+    // `crit` naming `label`, with the parameter `label` beside it.
+    let critical = |label: i128| {
+        with(
+            vec![pair(2, array(vec![int(label)])), pair(label, bstr(b""))],
+            Vec::new(),
+        )
+    };
+    let rows: [(&str, Value, Refused); 22] = [
+        (
+            "tag 18",
+            Value::Tag(18, Box::new(unprotected(Vec::new()))),
+            Layout(LayoutRule::Sign1),
+        ),
+        (
+            "three items",
+            array(vec![bstr(b""), map(Vec::new()), bstr(b"")]),
+            Layout(LayoutRule::Sign1),
+        ),
+        (
+            "a protected map",
+            sign1(map(Vec::new()), map(Vec::new())),
+            Layout(LayoutRule::ProtectedBucket),
+        ),
+        (
+            "an unprotected bstr",
+            sign1(bstr(b""), bstr(b"")),
+            Layout(LayoutRule::UnprotectedBucket),
+        ),
+        (
+            "a text payload",
+            array(vec![bstr(b""), map(Vec::new()), text("p"), bstr(b"")]),
+            Layout(LayoutRule::Payload),
+        ),
+        (
+            "a text signature",
+            array(vec![bstr(b""), map(Vec::new()), Value::Null, text("s")]),
+            Layout(LayoutRule::Signature),
+        ),
+        (
+            "protected bytes of an array",
+            sign1(Value::Bytes(unhex("80")), map(Vec::new())),
+            Layout(LayoutRule::ProtectedMap),
+        ),
+        (
+            "a protected label twice: the decoder refuses it",
+            sign1(Value::Bytes(unhex("a201260126")), map(Vec::new())),
+            Refused::RepeatedProtectedKey,
+        ),
+        (
+            "a float key",
+            unprotected(vec![(Value::Float(1.0), bstr(b""))]),
+            Refused::Label(Unprotected),
+        ),
+        (
+            "alg in both buckets",
+            unprotected(vec![pair(1, int(-7))]),
+            Refused::BothBuckets(Label::Int(1)),
+        ),
+        (
+            "alg -65536, outside the registry and its private range",
+            sign1(serialized(vec![pair(1, int(-65536))]), map(Vec::new())),
+            Parameter(Protected, 1, ParameterRule::Algorithm),
+        ),
+        (
+            "crit in the unprotected bucket",
+            unprotected(vec![pair(2, array(vec![int(1)]))]),
+            Parameter(Unprotected, 2, ParameterRule::CritBucket),
+        ),
+        (
+            "an empty crit",
+            with(vec![pair(2, array(Vec::new()))], Vec::new()),
+            Parameter(Protected, 2, ParameterRule::CritArray),
+        ),
+        (
+            "crit of 100, a label the registry leaves unassigned",
+            critical(100),
+            Parameter(Protected, 2, ParameterRule::CritLabel),
+        ),
+        (
+            "crit of -1, which the protected bucket lacks",
+            with(vec![pair(2, array(vec![int(-1)]))], Vec::new()),
+            Refused::Critical(Label::Int(-1)),
+        ),
+        (
+            "content type -1",
+            unprotected(vec![pair(3, int(-1))]),
+            Parameter(Unprotected, 3, ParameterRule::ContentFormat),
+        ),
+        (
+            "content type without a slash",
+            unprotected(vec![pair(3, text("cbor"))]),
+            Parameter(Unprotected, 3, ParameterRule::MediaType),
+        ),
+        (
+            "an integer kid",
+            unprotected(vec![pair(4, int(1))]),
+            Parameter(Unprotected, 4, ParameterRule::Bstr),
+        ),
+        (
+            "IV and Partial IV in one layer, apart in its buckets",
+            with(vec![pair(5, bstr(b"i"))], vec![pair(6, bstr(b"i"))]),
+            Refused::IvAndPartialIv,
+        ),
+        (
+            "a text counter signature",
+            unprotected(vec![pair(7, text("x"))]),
+            Parameter(Unprotected, 7, ParameterRule::CounterSignatureArray),
+        ),
+        (
+            "a counter signature of two items",
+            unprotected(vec![pair(7, array(vec![bstr(b""), map(Vec::new())]))]),
+            Layout(LayoutRule::CounterSignatureParts),
+        ),
+        (
+            "crit in a counter signature's unprotected bucket",
+            unprotected(vec![pair(
+                7,
+                array(vec![
+                    bstr(b""),
+                    map(vec![pair(2, array(vec![int(1)]))]),
+                    bstr(b"s"),
+                ]),
+            )]),
+            Parameter(Unprotected, 2, ParameterRule::CritBucket),
+        ),
+    ];
+    for (name, value, expected) in rows {
+        match read_sign1(value) {
+            Err(fault) if expected.matches(&fault) => {}
+            other => panic!("{name}: {other:?}, want {expected:?}"),
+        }
+    }
+    let empty_kid = map(vec![pair(4, bstr(b""))]);
+    let admitted = [
+        ("an empty kid", unprotected(vec![pair(4, bstr(b""))])),
+        (
+            "an empty protected kid",
+            with(vec![pair(4, bstr(b""))], Vec::new()),
+        ),
+        ("an empty IV", unprotected(vec![pair(5, bstr(b""))])),
+        (
+            "the label -2^64",
+            unprotected(vec![pair(-(1 << 64), bstr(b""))]),
+        ),
+        (
+            "a counter signature with an empty kid",
+            unprotected(vec![pair(7, array(vec![bstr(b""), empty_kid, bstr(b"s")]))]),
+        ),
+        // RFC 8152 §16.2 delegates -1 to -65536 and keeps the labels below for private use.
+        ("crit of -1, a delegated label", critical(-1)),
+        ("crit of -2^64, outside i64", critical(-(1 << 64))),
+    ];
+    for (name, value) in admitted {
+        assert!(
+            coset::CoseSign1::from_cbor_value(value.clone()).is_err(),
+            "{name}"
+        );
+        assert!(read_sign1(value).is_ok(), "{name}");
+    }
+    // An empty protected bucket, and alg in the unprotected one.
+    assert!(read_sign1(sign1(bstr(b""), map(vec![pair(1, int(-7))]))).is_ok());
+}
+
+#[global_allocator]
+static A: siros_testkit::alloc::Counting = siros_testkit::alloc::Counting::new();
+
+/// RFC 8949 §10 has a decoder bound nesting. A counter signature's protected bucket is a byte
+/// string the reader decodes, so 300 counter signatures, each in the protected bucket of the one
+/// before, nest 600 levels across the decodes. The reader refuses them at its bound. At most
+/// `levels / 2` buckets decode, each copying less than the input, so the reading asks for less
+/// than `levels` times the input's bytes.
+#[test]
+fn nested_counter_signatures_share_one_depth_bound() {
+    let int = |n: i64| Value::Integer(n.into());
+    let counter = |protected: Vec<u8>| {
         Value::Array(vec![
-            Value::Bytes(if protected.is_empty() {
-                Vec::new()
-            } else {
-                encode(&Value::Map(protected)).unwrap()
-            }),
-            Value::Map(unprotected),
-            Value::Bytes(b"payload".to_vec()),
-            Value::Bytes(b"signature".to_vec()),
+            Value::Bytes(protected),
+            Value::Map(Vec::new()),
+            Value::Bytes(Vec::new()),
         ])
     };
-    // A label in both buckets (RFC 9052 §3).
-    let both = sign1(vec![alg(-7)], vec![alg(-7)]);
-    assert!(matches!(read_sign1(both), Err(CoseShape::BothBuckets(_))));
-    // A label twice in the unprotected bucket.
-    let twice = sign1(vec![alg(-7)], vec![kid(1), kid(2)]);
-    assert!(matches!(
-        read_sign1(twice),
-        Err(CoseShape::Cose(coset::CoseError::DuplicateMapKey))
-    ));
-    // A label twice in the protected bucket's bytes: the decoder refuses it first.
-    let twice = Value::Array(vec![
-        Value::Bytes(unhex("a201260126")),
-        Value::Map(vec![]),
-        Value::Null,
-        Value::Bytes(vec![]),
+    let mut protected = Vec::new();
+    for _ in 0..299 {
+        protected = encode(&Value::Map(vec![(int(7), counter(protected))])).unwrap();
+    }
+    let protected = encode(&Value::Map(vec![
+        (int(1), int(-7)),
+        (int(7), counter(protected)),
+    ]))
+    .unwrap();
+    let input = protected.len();
+    let sign1 = Value::Array(vec![
+        Value::Bytes(protected),
+        Value::Map(Vec::new()),
+        Value::Bytes(b"p".to_vec()),
+        Value::Bytes(b"s".to_vec()),
     ]);
-    assert!(matches!(
-        read_sign1(twice),
-        Err(CoseShape::Protected(CborError::RepeatedKey(_)))
-    ));
-    // Disjoint buckets, and an empty protected bucket, read.
-    assert!(read_sign1(sign1(vec![alg(-7)], vec![kid(1)])).is_ok());
-    assert!(read_sign1(sign1(vec![], vec![alg(-7)])).is_ok());
+    let (read, heap) = measured(|| read_sign1(sign1));
+    let bytes = heap.bytes;
+    let Err(Sign1Fault::Protected(CborError::Depth { levels })) = read else {
+        panic!("{read:?}");
+    };
+    assert!(bytes < levels * input, "{bytes} bytes for {input}");
+}
+
+/// RFC 9052 §3: "Applications SHOULD verify that the same label does not occur in both the
+/// protected and unprotected header parameters." `read_encrypt` refuses a COSE_Encrypt whose
+/// label 1 sits in both buckets. Its protected bucket holds two labels, so the label's search among
+/// them decides.
+#[test]
+fn a_cose_encrypt_label_in_both_buckets_is_refused() {
+    let int = |n: i64| Value::Integer(n.into());
+    // alg A256GCM (RFC 9053 §4.1) and a kid, then an IV and alg again.
+    let protected = encode(&Value::Map(vec![
+        (int(1), int(3)),
+        (int(4), Value::Bytes(b"k".to_vec())),
+    ]))
+    .unwrap();
+    let encrypt = Value::Array(vec![
+        Value::Bytes(protected),
+        Value::Map(vec![(int(5), Value::Bytes(vec![0; 12])), (int(1), int(3))]),
+        Value::Null,
+        Value::Array(Vec::new()),
+    ]);
+    let read = read_encrypt(encrypt);
+    assert!(
+        matches!(&read, Err(CoseShape::BothBuckets(label)) if *label == int(1)),
+        "{read:?}"
+    );
 }
 
 /// A linear congruential draw in `0..n`.

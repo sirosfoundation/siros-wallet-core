@@ -8,11 +8,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 use siros_mdoc::registration::{Registered, RegistrationError, Resolved};
 use siros_mdoc::stored::{
-    AlgorithmFault, CborError, DeviceKeyFault, DigestId, DocTypeFault, EnvelopeFault,
+    AlgorithmFault, CborError, CoseFault, DeviceKeyFault, DigestId, DocTypeFault, EnvelopeFault,
     IssuerAuthFault, ItemFault, ItemMember, KeyAuthorizationsFault, MdocError, MemberFault,
     NameFault, NameSpace, NameSpacesFault, PayloadFault, StoredMdoc, ValidityFault,
     ValueDigestsFault,
 };
+use siros_openid4vp::cbor::cose::LayoutRule;
 use siros_openid4vp::cbor::{self, Value};
 use siros_openid4vp::claims::kit::{IssuedMetadata, MergeError};
 use siros_openid4vp::json::Node;
@@ -73,6 +74,7 @@ struct Parts {
     protected: Value,
     unprotected: Value,
     payload: Option<Value>,
+    detached: bool,
     signature: Value,
     document_doc_type: &'static str,
     documents: usize,
@@ -113,6 +115,7 @@ fn honest() -> Parts {
         protected: Value::Bytes(vec![0xa1, 0x01, 0x26]),
         unprotected: Value::Map(vec![(int(33), Value::Bytes(vec![0x30, 0x00]))]),
         payload: None,
+        detached: false,
         signature: Value::Bytes(vec![0; 64]),
         document_doc_type: DOC_TYPE,
         documents: 1,
@@ -150,7 +153,11 @@ fn assemble(parts: &Parts) -> String {
     let issuer_auth = Value::Array(vec![
         parts.protected.clone(),
         parts.unprotected.clone(),
-        Value::Bytes(encode(&payload)),
+        if parts.detached {
+            Value::Null
+        } else {
+            Value::Bytes(encode(&payload))
+        },
         parts.signature.clone(),
     ]);
     let issuer_signed = map(vec![
@@ -204,12 +211,28 @@ fn each_rule_refuses_its_fixture() {
         (
             "issuer_auth",
             edited(|p| p.signature = text("r and s")),
-            MdocError::IssuerAuth(IssuerAuthFault::Signature),
+            MdocError::IssuerAuth(IssuerAuthFault::Cose(CoseFault::Layout {
+                rule: LayoutRule::Signature,
+            })),
+        ),
+        (
+            "issuer_auth_detached",
+            edited(|p| p.detached = true),
+            MdocError::IssuerAuth(IssuerAuthFault::Detached),
         ),
         (
             "algorithm",
             edited(|p| p.protected = Value::Bytes(vec![0xa0])),
             MdocError::Algorithm(AlgorithmFault::Absent),
+        ),
+        (
+            // {1: "ES256"}: RFC 9052 Table 3 admits a tstr `alg`, and ISO/IEC 18013-5:2021
+            // §9.1.2.4's algorithms are integers.
+            "algorithm_not_i64",
+            edited(|p| {
+                p.protected = Value::Bytes(encode(&Value::Map(vec![(int(1), text("ES256"))])))
+            }),
+            MdocError::Algorithm(AlgorithmFault::NotI64),
         ),
         (
             "x5chain",

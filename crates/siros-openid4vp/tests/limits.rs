@@ -6,7 +6,7 @@ mod common;
 
 use siros_credman::{Display, display};
 use siros_openid4vp::arrival::{Unreadable, UriError};
-use siros_openid4vp::cbor::cose::{CoseShape, read_sign1};
+use siros_openid4vp::cbor::cose::{Bucket, Sign1Fault, read_sign1};
 use siros_openid4vp::cbor::{self, CborError};
 use siros_openid4vp::claims::{Claims, ClaimsError, MAX_OPTIONS};
 use siros_openid4vp::jose::CompactJws;
@@ -424,7 +424,12 @@ fn the_heaviest_cbor_at_max_input_is_refused_within_its_budget() {
     let sign1 = sign1_of_map_labels(4097, 29);
     let (read, heap) = measured(|| cbor::decode(&sign1).map(read_sign1));
     assert!(
-        matches!(read, Ok(Err(CoseShape::Layout { .. }))),
+        matches!(
+            read,
+            Ok(Err(Sign1Fault::Label {
+                bucket: Bucket::Protected
+            }))
+        ),
         "{read:?}"
     );
     assert!(

@@ -1,23 +1,24 @@
 //! `issuerAuth`: the issuer's `COSE_Sign1` over the MSO (ISO/IEC 18013-5, 9.1.2.4).
 
-use siros_openid4vp::cbor::{self, Written};
+use siros_openid4vp::cbor::cose::read_sign1;
+use siros_openid4vp::cbor::{Item, Value, Written};
 use siros_openid4vp::wallet::DerCertificate;
 
 use super::error::{ArrayIndex, MemberFault};
-use super::item::{Read, raw};
+use super::item::Read as _;
 
 use super::error::{AlgorithmFault, IssuerAuthFault, MdocError};
 use super::signature::{CoseAlgorithm, IssuerSignature, SigStructure};
 
-/// The COSE label of `alg` (RFC 9052, Section 3.1).
+/// The COSE label of `alg` (RFC 9052 §3.1).
 const ALG: i64 = 1;
-/// The COSE label of `x5chain` (RFC 9360).
+/// The COSE label of `x5chain` (RFC 9360 §2).
 const X5CHAIN: i64 = 33;
 
 /// `issuerAuth`, as the issuer wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssuerAuth {
-    encoded: Vec<u8>,
+    encoded: Item,
     algorithm: CoseAlgorithm,
     x5chain: CertificateChain,
     sig_structure: SigStructure,
@@ -25,46 +26,44 @@ pub struct IssuerAuth {
 }
 
 impl IssuerAuth {
-    /// `COSE_Sign1 = [protected: bstr, unprotected: map, payload: bstr, signature: bstr]`, and
-    /// the payload's content.
-    pub(crate) fn read<'w>(item: &'w Written<'_>) -> Result<(Self, &'w [u8]), MdocError> {
-        let fault = MdocError::IssuerAuth;
-        let Some([protected, unprotected, payload, signature]) = item.items() else {
-            return Err(fault(IssuerAuthFault::NotSign1));
-        };
-        let header = protected.bytes().ok_or(fault(IssuerAuthFault::Protected))?;
-        let algorithm = cbor::decode(header)
-            .map_err(|e| MdocError::Algorithm(AlgorithmFault::Header(e.into())))?
-            .get_int(ALG)
-            .and_then(Read::as_int)
-            .map(CoseAlgorithm::new)
+    /// An untagged `COSE_Sign1` the core's `cose::read_sign1` reads by RFC 9052's rules, and its
+    /// payload. ISO/IEC 18013-5:2021 §9.1.2.4 puts `alg` in the protected bucket and `x5chain` in
+    /// the unprotected one.
+    pub(crate) fn read(item: &Written<'_>) -> Result<(Self, Vec<u8>), MdocError> {
+        let sign1 = read_sign1(item.to_value())
+            .map_err(|fault| MdocError::IssuerAuth(IssuerAuthFault::Cose(fault.into())))?;
+        let alg = sign1
+            .protected()
+            .get(ALG)
             .ok_or(MdocError::Algorithm(AlgorithmFault::Absent))?;
-        let x5chain = x5chain(unprotected.get_int(X5CHAIN)).map_err(MdocError::X5chain)?;
-        let payload_bytes = payload.bytes().ok_or(fault(IssuerAuthFault::Payload))?;
-        let signature = signature.bytes().ok_or(fault(IssuerAuthFault::Signature))?;
-        // RFC 9052, Section 4.4: ["Signature1", protected, external_aad = h'', payload], with the
-        // protected header and the payload as the issuer wrote them.
-        let sig_structure = [
-            &[0x84, 0x6a][..],
-            b"Signature1",
-            &raw(&protected.to_value()).map_err(|e| MdocError::Cbor(e.into()))?,
-            &[0x40],
-            &raw(&payload.to_value()).map_err(|e| MdocError::Cbor(e.into()))?,
-        ]
-        .concat();
+        let algorithm = alg
+            .as_int()
+            .map(CoseAlgorithm::new)
+            .ok_or(MdocError::Algorithm(AlgorithmFault::NotI64))?;
+        let x5chain = x5chain(sign1.unprotected().get(X5CHAIN)).map_err(MdocError::X5chain)?;
+        let payload = sign1
+            .payload()
+            .ok_or(MdocError::IssuerAuth(IssuerAuthFault::Detached))?;
+        // RFC 9052 §4.4 with ISO/IEC 18013-5:2021 §9.1.2.4's empty external_aad.
+        let sig_structure = SigStructure::new(sign1.sig_structure(&[], payload));
         let auth = Self {
-            encoded: item.encoding().to_vec(),
+            encoded: Item::from(item),
             algorithm,
             x5chain,
-            sig_structure: SigStructure::new(sig_structure),
-            signature: signature.to_vec(),
+            sig_structure,
+            signature: sign1.signature().to_vec(),
         };
-        Ok((auth, payload_bytes))
+        Ok((auth, payload.to_vec()))
     }
 
     /// The `COSE_Sign1`, as the issuer wrote it.
     #[must_use]
     pub fn as_cbor(&self) -> &[u8] {
+        self.encoded.as_bytes()
+    }
+
+    /// The `COSE_Sign1` as a data item a presentation holds.
+    pub(crate) fn item(&self) -> &Item {
         &self.encoded
     }
 
@@ -93,8 +92,8 @@ impl IssuerAuth {
     }
 }
 
-/// `x5chain`: one certificate, or a non-empty array of them, the signer's first (RFC 9360).
-fn x5chain(item: Option<&Written<'_>>) -> Result<CertificateChain, MemberFault> {
+/// `x5chain`: one certificate, or a non-empty array of them, the signer's first (RFC 9360 §2).
+fn x5chain(item: Option<&Value>) -> Result<CertificateChain, MemberFault> {
     let item = item.ok_or(MemberFault::Absent)?;
     match (item.bytes(), item.items()) {
         (Some(der), _) => Ok(CertificateChain::new(der.to_vec(), Vec::new())),

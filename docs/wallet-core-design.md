@@ -2687,7 +2687,7 @@ date from 2026-11-02 (`crates/survey/`).
 | application/x-www-form-urlencoded | serde_urlencoded 0.7.1 behind the core's `uri`, to read the URI's query through the core's `QueryRead` and to write the forms through `FormBody::of` | The most used: axum, reqwest and actix-web read forms with it. It refuses a struct field given twice and accepts an unknown name's repeats, so the core's `Deserialize` refuses any name given twice (U4) and reads a parameter without a value as omitted. It decodes an escape that is no UTF-8 as U+FFFD, which each parameter the core reads refuses. Its serializer leaves `None` out and escapes as RFC 6749 Appendix B says. |
 | CBOR (RFC 8949) | ciborium 0.2.2 behind the core's `cbor` for `Value` and its encoder; own code reads RFC 8949 §3's heads into `Value` (section 4.9.4) | The most used. Its `Value` keeps both entries of a repeated key; `cbor::decode` refuses a key twice at any depth, and bytes after the item. Its reader reads a bignum as the equal integer and `undefined` as null, and ciborium-ll accepts an indefinite-length chunk inside an indefinite-length string (§3.2.3) and merges the two-byte simple encoding below 32 (§3.3). |
 | Media types (RFC 9110 §8.3.1) | own code: `MediaType::parse` | mime 0.3.17 refuses values RFC 9110 admits (OWS before `;`, HTAB in OWS, a quoted-pair, an empty parameter), its error names no rule, and it lowercases the text. |
-| COSE (RFC 9052) | coset 0.4.2 behind the core's `cbor`, re-exported by its `cbor` module (section 4.9.4) | Refuses a repeated label within a header bucket; `cbor::cose::read_sign1` refuses one label in both buckets (RFC 9052 §3). |
+| COSE (RFC 9052) | coset 0.4.2 behind the core's `cbor`, re-exported by its `cbor` module (section 4.9.4); own code reads a COSE_Sign1 | coset refuses a repeated label within a header bucket. Its header reading also refuses values RFC 9052 admits: an empty `kid`, and a label outside `i64`. `cbor::cose::read_sign1` reads a COSE_Sign1 by RFC 9052's rules, and coset writes its Sig_structure. `read_encrypt` reads through coset. Both refuse one label in both buckets. |
 | base64url (RFC 4648) | base64 0.23.1 (existing) | Already the core's; strict decoding without padding. |
 | SHA-256 | sha2 0.11.1 (existing) | Already the core's. |
 | KangarooTwelve (RFC 9861) | k12 0.5.1 (RustCrypto) behind the core's `k12` hash feature (section 4.9.1) | RFC 9861 §5's vectors hold 36 of 36; `k12.rs` and the crate agree on 1,992 of 1,992 digests. |
@@ -3046,15 +3046,30 @@ enables:
   follows RFC 8949 §6.1: a byte string in base64url, tags 21 to 23 by their hints, bignums as
   text, a non-finite double as null. Own code: the conversions run between ciborium's `Value`
   and the core's order-keeping `Node`, and serde's derive writes a byte string as an array.
-- `cose::read_sign1(Value)` reads an untagged COSE_Sign1. It first applies RFC 9052 §3's rule
-  that a label sits in one bucket alone, a check private to it.
-  - The protected bytes are decoded with distinct keys.
-  - A header key that is no `int` and no `tstr` is refused before any comparison (RFC 9052 §1.5).
-  - Labels compare in place by value, the protected ones sorted once.
+- `cose::read_sign1(Value)` reads an untagged COSE_Sign1 into a `Sign1` by the rules of RFC 9052
+  §3, §3.1 and §4.2, and RFC 8152 §3.1 for a counter signature. The rules are coset 0.4.2's, with
+  these changes:
+  - An empty `kid`, `IV` or `Partial IV` reads, as Table 3's `bstr` admits.
+  - An integer label or value outside `i64` reads, as RFC 8949 §3.1 admits.
+  - IV and Partial IV stay apart across both buckets, as §3.1 states.
+  - `crit` sits in the protected bucket, and so does each label it names (§3.1). A `crit` label
+    may lie in the range RFC 8152 §16.2 delegates, -1 to -65536.
+  - Each counter signature's protected bucket decodes inside the COSE_Sign1's one depth bound
+    (RFC 8949 §10). The unprotected bucket of a counter signature is read where it lies.
 
-  coset then refuses a label twice in one bucket. The module
-  re-exports `coset` and ciborium's `Value` for plug-ins' phase-2 code, which follows the core's
-  `resolve`.
+  Each bucket's labels are sorted once. The checks for a label in both buckets and for `crit`'s
+  labels search them. A label twice in one bucket meets `decode`'s refusal first.
+  `Sign1Fault` names the rule a value breaks: `LayoutRule` and `ParameterRule` are its causes.
+  `Sign1::sig_structure` writes RFC 9052 §4.4's Sig_structure through coset's
+  `sig_structure_data`, with the protected bytes as written.
+- `cose::read_encrypt(Value)` reads an untagged COSE_Encrypt through coset. Its bucket check
+  decodes the protected bytes with distinct keys. It refuses a header key that is no `int` and no
+  `tstr` before any comparison (RFC 9052 §1.5). Labels compare in place by value, the protected
+  ones sorted once. coset then refuses a label twice in one bucket.
+- RFC 9052 §3 states: "Applications SHOULD verify that the same label does not occur in both the
+  protected and unprotected header parameters." Both readers refuse such a label, by the
+  wallet's choice. The module re-exports `coset` and ciborium's `Value` for plug-ins' phase-2
+  code, which follows the core's `resolve`.
 
 The runtime contract changes with the encoding (commit 6). `Signature` and `Mac` carry the raw
 bytes the module made, which COSE embeds (RFC 9053 §2.1): their fields are private, `new` is the
@@ -3099,7 +3114,9 @@ pub struct Item(Vec<u8>);
   `{? "nameSpaces": {NameSpace => [#6.24(IssuerSignedItem)]}, "issuerAuth": COSE_Sign1}`. Each
   item holds `digestID`, `random`, `elementIdentifier` and `elementValue` once, an identifier
   appears once per name space, and an unknown member is refused. `IssuerSigned::read` reads
-  through `Written`, and holds each IssuerSignedItemBytes and IssuerAuth as written (`Item`).
+  through `Written`, and holds each IssuerSignedItemBytes as written (`Item`). It reads IssuerAuth
+  and its MSO as the stored mdoc reads them (`IssuerAuth::read`, `Mso::read`). Their refusal is
+  `IssuedError::Stored(MdocError)`.
   `disclose` returns a `Composed` of the disclosed items and IssuerAuth in those bytes, because
   the MSO digests the items' bytes (ISO/IEC 18013-5:2021 §9.1.2.5). Each item's value, read by
   RFC 8949 §6.1, must equal the view's; otherwise it faults, since the consent showed another value.
@@ -3203,7 +3220,7 @@ checks reading mdoc presentations through `model_shape`.
 | KA1 through `Thumbprint::of`; KA2, KA3, KA4 through `SessionTranscript::of(Handover::Redirect)`; KA5 through `Handover::DcApi` | OpenID4VP B.2.6.1, B.2.6.2, RFC 7638 | 5 of 5 |
 | Sig_structure and MAC_structure handed to the runtime equal ones built by hand | RFC 9052 §4.4, §6.3 | 2 of 2 |
 | A key twice: at the top, nested, in an array, in a tag, in an indefinite map and inside a key; 0.0 and -0.0 one key; 1 and 1.0, text and bytes, a tag and its content distinct; a byte after the item; a cut item; 300 nested arrays | RFC 8949 §5.6.1 | 18 of 18 |
-| COSE buckets: a label in both (coset accepts it, `read_sign1` refuses it); a label twice in one bucket refused; disjoint and empty buckets read | RFC 9052 §3 | 7 of 7 |
+| COSE_Sign1: one fixture per rule of `read_sign1`, each refused with its `Sign1Fault`; headers RFC 9052 admits and coset refuses read; 300 counter signatures nested through their protected buckets are refused at the depth bound, asking the allocator for less than the bound times the input; a COSE_Encrypt whose label 1 sits in both buckets is refused by `read_encrypt` as `BothBuckets` | RFC 9052 §3, §3.1, §4.2; RFC 8152 §3.1, §4.1, §16.2; RFC 8949 §10 | 22 of 22; 7 of 7; 1 of 1; 1 of 1 |
 | JSON to CBOR and back over export_formats.py's `json_value` grammar: decode of encode is identity, the read text equals the JSON's compact text, RFC 8949 §6.1 inverts §6.2 | RFC 8949 §6 | 10,000 of 10,000 |
 | Presented items digest to the MSO's value digests; 5 IssuerSigned refusals | the issuer stand-in | 3 of 3; 5 of 5 |
 | The reading against the frozen model: Python runs `fmt_mdoc.present` on 4 cases (no member; text, bytes, JSON and COSE_Encrypt members; a MAC on P-256; P-384 with doubles and control characters), compared as text with the designed presentation after `covered`; a wrong nonce refused | wallet-ref | 4 of 4; 4 of 4 |
@@ -6066,7 +6083,7 @@ code) and the member its text names, so a crash or another rule fails it.
 | siros-ts12, writer | `MetadataError::{Affirmative, ClaimsForm, CatalogueForm, Labels, NoClaimPath, ClaimPath, Level, ClaimLabels, UiLabels}`; `ComposeError::{Types, Both, UriForm, Unfetched}`; no document without SCA's `category` or a configured type | 15 |
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
-| Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `CoseShape::Layout` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
+| Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `Sign1Fault::Label` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
 | **Total** | | **166** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
@@ -6693,7 +6710,7 @@ reader, so milestone 2 carries the reader over.
 | :-- | :-- |
 | `Mdoc::parse` (M1): base64url of an IssuerSigned, a Document or a one-document DeviceResponse; the Document's `docType` equal to the MSO's; items matching `valueDigests`; `IssuerNameSpace`, `IssuerSignedItem`, `MdocError` and its faults | Carried over into siros-mdoc's registration, beside `IssuerSigned::read`, which reads the IssuerSigned form alone: the view and the `mso_mdoc` document come from any stored form. |
 | `mso`: `Mso`, `Validity`, `DigestAlgorithm`, `ItemDigest` | Carried over. The view's `device_alg`, `device_curve`, `key_authorizations` and validity come from the MSO. |
-| `issuer_auth::IssuerAuth`: `x5chain`, algorithm, Sig_structure | Carried over: the view's `issuer_alg` and `issuer_curve`; the chain for siros-trust. |
+| `issuer_auth::IssuerAuth`: `x5chain`, algorithm, Sig_structure | Carried over: the view's `issuer_alg` and `issuer_curve`; the chain for siros-trust. It reads through the core's `cose::read_sign1`, which builds its Sig_structure (section 4.9.4). |
 | `key_authorizations::KeyAuthorizations` (M3, B.2.1) | siros-mdoc's view (`key_authorizations`) and its placement of a profile's members. |
 | `disclosure`: `Disclosure`, `ElementId`, `device_response` (M2) | siros-mdoc's `IssuerSigned::disclose` and its DeviceResponse. |
 | `device`: `device_signing_input`, `DeviceNameSpaces`, `DeviceSignedElement` | siros-mdoc's `device_authentication`, made public for siros-zkp-catalogues; `DeviceNameSpacesBytes`. |
@@ -6730,8 +6747,8 @@ algorithm of another. `registration::Registered` builds the view from a stored m
 `issuer_curve: Option<Curve>`. `RegistrationError` is `Stored`, `Value`, `Metadata { cause }`,
 `FullDate` or `Tdate`, the last two with the name space and the element.
 `CertificateChain::new` is crate-private, and `first` and `certificates` give `DerCertificate`s.
-`IssuerSigned` holds its `IssuedNameSpace`s, each a `NameSpace` and its `IssuedItem`s, IssuerAuth
-as written and the `DocType` that `IssuerSigned::doctype` gives. `Disclosed` and
+`IssuerSigned` holds its `IssuedNameSpace`s, each a `NameSpace` and its `IssuedItem`s, the stored
+`IssuerAuth` and the `DocType` that `IssuerSigned::doctype` gives. `Disclosed` and
 `IssuedError::{Twice, Missing, Differs}` name a `NameSpace` and an `ElementIdentifier`.
 `IssuerAuth::signature` gives an `IssuerSignature`. `StoredMdoc.name_spaces`,
 `IssuerNameSpace.items` and `KeyAuthorizations::data_elements` are `Distinct`, the last of

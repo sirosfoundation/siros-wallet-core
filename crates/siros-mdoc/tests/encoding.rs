@@ -9,9 +9,11 @@ use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use siros_mdoc::Mdoc;
 use siros_mdoc::issuer_signed::{Disclosed, IssuedError, IssuerSigned};
-use siros_mdoc::stored::{ElementIdentifier, NameSpace};
+use siros_mdoc::stored::{
+    CoseFault, ElementIdentifier, IssuerAuthFault, MdocError, NameSpace, PayloadFault,
+};
 use siros_mdoc::{DeviceMac, Mac, SessionTranscriptBytes, TestDeviceMac};
-use siros_openid4vp::cbor::cose::CoseShape;
+use siros_openid4vp::cbor::cose::Label;
 use siros_openid4vp::cbor::cose::coset::iana;
 use siros_openid4vp::cbor::cose::coset::{AsCborValue, CoseSign1, CoseSign1Builder, HeaderBuilder};
 use siros_openid4vp::cbor::{Value, decode, embedded, encode};
@@ -356,13 +358,22 @@ fn the_presented_items_are_the_issued_ones_the_mso_digests() {
         .unwrap();
     assert!(matches!(
         IssuerSigned::read(&encode(&Value::Map(members.clone())).unwrap()),
-        Err(IssuedError::IssuerAuth(CoseShape::BothBuckets(_)))
+        Err(IssuedError::Stored(MdocError::IssuerAuth(
+            IssuerAuthFault::Cose(CoseFault::BothBuckets {
+                label: Label::Int(1)
+            })
+        )))
     ));
     let mut no_mso = members.clone();
     no_mso[1].1 = CoseSign1Builder::new()
         .protected(
             HeaderBuilder::new()
                 .algorithm(iana::Algorithm::ES256)
+                .build(),
+        )
+        .unprotected(
+            HeaderBuilder::new()
+                .value(33, Value::Bytes(vec![0x30, 0x00]))
                 .build(),
         )
         .payload(vec![1])
@@ -372,7 +383,9 @@ fn the_presented_items_are_the_issued_ones_the_mso_digests() {
         .unwrap();
     assert!(matches!(
         IssuerSigned::read(&encode(&Value::Map(no_mso)).unwrap()),
-        Err(IssuedError::Shape(_))
+        Err(IssuedError::Stored(MdocError::Payload(
+            PayloadFault::NotTagged
+        )))
     ));
 }
 

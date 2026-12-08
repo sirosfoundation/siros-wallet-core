@@ -1,5 +1,6 @@
-//! The issuer's bytes in a presentation (ISO/IEC 18013-5:2021 §8.1): KA25's items and issuerAuth
-//! as `scripts/gen_mdoc_non_preferred_vector.py` wrote them.
+//! The issuer's bytes in a presentation (ISO/IEC 18013-5:2021 §8.1): KA25's items and issuerAuth,
+//! and issuerAuth under headers RFC 9052 admits, as `scripts/gen_mdoc_non_preferred_vector.py`
+//! wrote them.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -11,6 +12,7 @@ use siros_testkit::fixtures::Held;
 use super::present;
 
 const NON_PREFERRED: &str = include_str!("../vectors/non_preferred.json");
+const ADMITTED: &str = include_str!("../vectors/admitted_headers.json");
 
 fn unhex(text: &str) -> Vec<u8> {
     (0..text.len())
@@ -101,4 +103,28 @@ fn the_presentation_carries_the_issuers_bytes() {
         get(issuer_signed, "issuerAuth").encoding(),
         unhex(vector["issuer_auth"].as_str().unwrap())
     );
+}
+
+/// An unprotected bucket that RFC 9052 admits and coset 0.4.2 refuses: an empty `kid` (§3.1), and
+/// the label -2^64 (§3). The registration reads each mdoc, and its presentation carries issuerAuth
+/// as written.
+#[test]
+fn an_admitted_header_goes_out_as_written() {
+    let vector: Json = serde_json::from_str(ADMITTED).unwrap();
+    let space = vector["name_space"].as_str().unwrap();
+    for case in vector["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let held = registered(case["issuer_signed"].as_str().unwrap());
+        let bytes = presented(
+            &held,
+            vector["doc_type"].as_str().unwrap(),
+            &[[space, "family_name"]],
+        );
+        let response = Written::read(&bytes).unwrap();
+        assert_eq!(
+            get(issuer_signed(&response), "issuerAuth").encoding(),
+            unhex(case["issuer_auth"].as_str().unwrap()),
+            "{name}"
+        );
+    }
 }

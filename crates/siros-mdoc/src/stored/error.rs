@@ -5,6 +5,7 @@ use std::fmt;
 use base64::DecodeError;
 use siros_explain::Explain;
 use siros_openid4vp::cbor::CborError as Core;
+use siros_openid4vp::cbor::cose::{Bucket, Label, LayoutRule, ParameterRule, Sign1Fault};
 
 use super::names::{DigestId, NameSpace};
 
@@ -22,11 +23,10 @@ pub enum MdocError {
     /// The top level is no `IssuerSigned`, `Document` or one-document `DeviceResponse`.
     #[explain(id = "stored.mdoc_error.envelope")]
     Envelope(#[source] EnvelopeFault),
-    /// `issuerAuth` is not an untagged `COSE_Sign1` with a protected header, a payload and a
-    /// signature as byte strings.
+    /// `issuerAuth` is absent, no untagged `COSE_Sign1` the core reads, or without its payload.
     #[explain(id = "stored.mdoc_error.issuer_auth")]
     IssuerAuth(#[source] IssuerAuthFault),
-    /// The protected header names no algorithm (label 1) as an integer.
+    /// The protected header names no algorithm (label 1) as an `i64` integer.
     #[explain(id = "stored.mdoc_error.algorithm")]
     Algorithm(#[source] AlgorithmFault),
     /// The unprotected header has no `x5chain` (label 33) of DER certificates.
@@ -88,42 +88,114 @@ pub enum EnvelopeFault {
     IssuerSigned,
 }
 
-/// Why `issuerAuth` is no `COSE_Sign1`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error, Explain)]
+/// Why `issuerAuth` is no `COSE_Sign1` with its payload.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error, Explain)]
 pub enum IssuerAuthFault {
     /// `IssuerSigned` has no `issuerAuth`.
     #[error("`IssuerSigned` has no `issuerAuth`")]
     #[explain(id = "stored.issuer_auth_fault.absent")]
     Absent,
-    /// It is not an array of four items.
-    #[error("it is not an array of four items")]
-    #[explain(id = "stored.issuer_auth_fault.not_sign1")]
-    NotSign1,
-    /// The protected header is not a byte string.
-    #[error("the protected header is not a byte string")]
-    #[explain(id = "stored.issuer_auth_fault.protected")]
-    Protected,
-    /// The payload is not a byte string.
-    #[error("the payload is not a byte string")]
-    #[explain(id = "stored.issuer_auth_fault.payload")]
-    Payload,
-    /// The signature is not a byte string.
-    #[error("the signature is not a byte string")]
-    #[explain(id = "stored.issuer_auth_fault.signature")]
-    Signature,
+    /// The core's COSE_Sign1 reading refuses it (`cose::read_sign1`).
+    #[error("the core's COSE_Sign1 reading refuses it")]
+    #[explain(id = "stored.issuer_auth_fault.cose")]
+    Cose(#[source] CoseFault),
+    /// The payload is nil. ISO/IEC 18013-5:2021 §9.1.2.4: "the payload shall be
+    /// MobileSecurityObjectBytes".
+    #[error("the payload is detached")]
+    #[explain(id = "stored.issuer_auth_fault.detached")]
+    Detached,
+}
+
+/// The rule of RFC 9052 or RFC 8152 a `COSE_Sign1` breaks: the core's [`Sign1Fault`], with its
+/// CBOR cause as the stored reader names it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error, Explain)]
+pub enum CoseFault {
+    /// No `[protected: bstr, unprotected: map, payload: bstr / nil, signature: bstr]` (RFC 9052
+    /// §4.2), or a counter signature of another layout (RFC 8152 §4.1). `rule` names the part.
+    #[error("no COSE_Sign1: {rule}")]
+    #[explain(id = "stored.cose_fault.layout")]
+    Layout {
+        /// The rule.
+        rule: LayoutRule,
+    },
+    /// The protected bucket's bytes are no CBOR data item with distinct keys (RFC 9052 §3), or
+    /// they nest past the bound of the COSE_Sign1.
+    #[error("the protected bucket's bytes")]
+    #[explain(id = "stored.cose_fault.protected")]
+    Protected(#[source] CborError),
+    /// A key of the bucket is no `int` or `tstr` (RFC 9052 §3).
+    #[error("a key of the {bucket} bucket is no label")]
+    #[explain(id = "stored.cose_fault.label")]
+    Label {
+        /// The bucket.
+        bucket: Bucket,
+    },
+    /// A label in both buckets, which the wallet refuses on RFC 9052 §3's "SHOULD verify".
+    #[error("the label {label} is in both the protected and the unprotected bucket")]
+    #[explain(id = "stored.cose_fault.both_buckets")]
+    BothBuckets {
+        /// The label.
+        label: Label,
+    },
+    /// A parameter breaks its rule of RFC 9052 §3.1's Table 3, or of RFC 8152 §3.1 for the
+    /// counter signature. `rule` names it.
+    #[error("the {bucket} bucket's parameter {label}: {rule}")]
+    #[explain(id = "stored.cose_fault.parameter")]
+    Parameter {
+        /// The bucket.
+        bucket: Bucket,
+        /// The parameter's label.
+        label: i64,
+        /// The rule.
+        rule: ParameterRule,
+    },
+    /// `crit` names a label that the protected bucket lacks (RFC 9052 §3.1).
+    #[error("crit names the label {label}, which the protected bucket lacks")]
+    #[explain(id = "stored.cose_fault.critical")]
+    Critical {
+        /// The label.
+        label: Label,
+    },
+    /// IV (label 5) and Partial IV (label 6) in one layer (RFC 9052 §3.1).
+    #[error("IV and Partial IV in one layer")]
+    #[explain(id = "stored.cose_fault.iv_and_partial_iv")]
+    IvAndPartialIv,
+}
+
+impl From<Sign1Fault> for CoseFault {
+    fn from(fault: Sign1Fault) -> Self {
+        match fault {
+            Sign1Fault::Layout { rule } => Self::Layout { rule },
+            Sign1Fault::Protected(e) => Self::Protected(e.into()),
+            Sign1Fault::Label { bucket } => Self::Label { bucket },
+            Sign1Fault::BothBuckets { label } => Self::BothBuckets { label },
+            Sign1Fault::Parameter {
+                bucket,
+                label,
+                rule,
+            } => Self::Parameter {
+                bucket,
+                label,
+                rule,
+            },
+            Sign1Fault::Critical { label } => Self::Critical { label },
+            Sign1Fault::IvAndPartialIv => Self::IvAndPartialIv,
+        }
+    }
 }
 
 /// Why the protected header names no algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum AlgorithmFault {
-    /// The header is not one CBOR item.
-    #[error("the header is not one CBOR item")]
-    #[explain(id = "stored.algorithm_fault.header")]
-    Header(#[source] CborError),
-    /// The header has no integer under label 1.
-    #[error("the header has no integer under label 1")]
+    /// The protected header has no `alg` (label 1).
+    #[error("the protected header has no label 1")]
     #[explain(id = "stored.algorithm_fault.absent")]
     Absent,
+    /// The protected header's `alg` is a `tstr`, or an integer outside `i64`. ISO/IEC
+    /// 18013-5:2021 §9.1.2.4's four algorithms are integers inside it.
+    #[error("the protected header's label 1 is no integer inside i64")]
+    #[explain(id = "stored.algorithm_fault.not_i64")]
+    NotI64,
 }
 
 /// Why the payload is no MSO.

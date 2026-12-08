@@ -95,7 +95,7 @@ pub use crate::cose::{Curve, SignatureAlgorithm};
 pub use device::{DeviceNameSpaces, device_signing_input};
 pub use device_key::{DeviceKey, P256Key, PointError};
 pub use error::{
-    AlgorithmFault, ArrayIndex, CborError, DeviceKeyFault, DocTypeFault, EnvelopeFault,
+    AlgorithmFault, ArrayIndex, CborError, CoseFault, DeviceKeyFault, DocTypeFault, EnvelopeFault,
     IssuerAuthFault, ItemFault, ItemMember, KeyAuthorizationsFault, MdocError, MemberFault,
     NameFault, NameSpacesFault, NamesFault, PayloadFault, ValidityFault, ValidityTime,
     ValueDigestsFault,
