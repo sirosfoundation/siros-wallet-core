@@ -33,7 +33,32 @@ use std::sync::Arc;
 
 /// One logged outbound event — the outbox's own type (one type, one truth:
 /// the in-memory and shared implementations log the same events).
-pub use crate::outbox::{LoggedEvent, ReplayGap};
+pub use crate::outbox::LoggedEvent;
+
+/// A failure of the store behind a shared outbox.
+#[derive(Debug, thiserror::Error)]
+#[error("the outbox store failed: {0}")]
+pub struct OutboxError(String);
+
+impl OutboxError {
+    /// The Valkey outbox is the only store that fails.
+    #[cfg(feature = "valkey")]
+    pub(crate) fn new(reason: String) -> Self {
+        Self(reason)
+    }
+}
+
+/// Why a replay answers no events.
+#[derive(Debug, thiserror::Error)]
+pub enum ReplayFailure {
+    /// The cursor lies below the retained window, so the client must resume
+    /// the session (wmp-transport §4.3.4).
+    #[error("the cursor lies below the retained window")]
+    Gap,
+    /// The store failed.
+    #[error(transparent)]
+    Store(#[from] OutboxError),
+}
 
 /// The engine's outbound event log: every session's events, written by the
 /// transport, read by the SSE route's replay and the resume result's
@@ -47,26 +72,27 @@ pub trait SharedOutbox: Send + Sync {
     /// Logs one outbound message under its session (`wmp.session_id` its
     /// params carry, the empty key when none does), broadcasting it to the
     /// live subscribers. The message arrives **already redacted**.
-    fn write(&self, session: &str, data: &[u8]) -> LoggedEvent;
+    fn write(&self, session: &str, data: &[u8]) -> Result<LoggedEvent, OutboxError>;
 
     /// The events after `last_id` the session still retains, oldest first.
     /// A client at 0 — a fresh connect, no `Last-Event-ID` — **replays the
     /// whole retained window** (issue #72): a stream that never delivered a
     /// byte carries no `lastEventId` to name what it missed. A client past
     /// 0 replays its gap; a `last_id` below the retained window answers
-    /// [`ReplayGap`].
-    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayGap>;
+    /// [`ReplayFailure::Gap`].
+    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayFailure>;
 
     /// How many events the session sent after `last_id` — the
     /// `wmp.session.resume` result's `missed_messages`. A gap counts as
     /// missed (the answer tells the client it is behind, never caught up).
-    fn missed_since(&self, session: &str, last_id: &str) -> i64 {
+    fn missed_since(&self, session: &str, last_id: &str) -> Result<i64, OutboxError> {
         let Ok(last) = last_id.parse::<u64>() else {
-            return 0;
+            return Ok(0);
         };
         match self.replay(session, last) {
-            Ok(events) => i64::try_from(events.len()).unwrap_or(i64::MAX),
-            Err(ReplayGap) => i64::MAX,
+            Ok(events) => Ok(i64::try_from(events.len()).unwrap_or(i64::MAX)),
+            Err(ReplayFailure::Gap) => Ok(i64::MAX),
+            Err(ReplayFailure::Store(err)) => Err(err),
         }
     }
 

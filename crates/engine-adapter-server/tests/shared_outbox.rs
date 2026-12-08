@@ -1,31 +1,17 @@
-//! The shared-outbox contract (issue #65): the same invariants the memory
-//! log's own tests pin, run THROUGH the [`SharedOutbox`] trait against
-//! every backend the deployment can pick — the in-memory default always,
-//! the Valkey backend when `VALKEY_URL` names a live store.
+//! The shared-outbox contract (issue #65): the invariants the memory log's
+//! own tests pin, run through the [`SharedOutbox`] trait. The memory backend
+//! runs by default. The Valkey backend runs in one ignored test against the
+//! store that `VALKEY_URL` names.
 //!
 //! The trait's `write` takes the session and the **already-redacted**
 //! bytes (the redaction stays the transport's job; a shared store never
 //! sees the withheld members), so these tests feed it plain messages.
+//!
+//! Each property takes a run prefix, so a store that outlives the test
+//! starts every session afresh.
 
-use engine_adapter_server::shared_outbox::SharedOutbox;
-
-/// The backends under test: the memory log always; Valkey when its URL is
-/// set (the conformance pattern of external-store suites on demand).
-fn backends() -> Vec<(&'static str, std::sync::Arc<dyn SharedOutbox>)> {
-    let memory: std::sync::Arc<dyn SharedOutbox> =
-        std::sync::Arc::new(engine_adapter_server::outbox::Outbox::new());
-    let mut out = vec![("memory", memory)];
-    if let Ok(url) = std::env::var("VALKEY_URL") {
-        match engine_adapter_server::valkey_outbox::ValkeyOutbox::new(&url) {
-            Ok(outbox) => {
-                let shared: std::sync::Arc<dyn SharedOutbox> = std::sync::Arc::new(outbox);
-                out.push(("valkey", shared));
-            }
-            Err(err) => panic!("VALKEY_URL is set but the store answers: {err}"),
-        }
-    }
-    out
-}
+use engine_adapter_server::outbox::Outbox;
+use engine_adapter_server::shared_outbox::{ReplayFailure, SharedOutbox};
 
 fn write(backend: &dyn SharedOutbox, session: &str, method: &str) -> u64 {
     let message = serde_json::json!({
@@ -36,86 +22,155 @@ fn write(backend: &dyn SharedOutbox, session: &str, method: &str) -> u64 {
             "result": {},
         }
     });
-    backend.write(session, message.to_string().as_bytes()).id
+    backend
+        .write(session, message.to_string().as_bytes())
+        .expect("the store takes the write")
+        .id
+}
+
+fn ids_are_per_session_and_start_at_one(outbox: &dyn SharedOutbox, run: &str) {
+    let first = format!("{run}-ids-1");
+    let second = format!("{run}-ids-2");
+    assert_eq!(write(outbox, &first, "wmp.flow.progress"), 1);
+    assert_eq!(write(outbox, &first, "wmp.flow.progress"), 2);
+    assert_eq!(
+        write(outbox, &second, "wmp.flow.progress"),
+        1,
+        "each session has its own sequence"
+    );
+}
+
+fn a_fresh_stream_replays_the_whole_window(outbox: &dyn SharedOutbox, run: &str) {
+    let session = format!("{run}-fresh");
+    write(outbox, &session, "wmp.flow.progress");
+    write(outbox, &session, "wmp.flow.progress");
+    // No Last-Event-ID (last_id 0): the whole retained window replays
+    // (issue #72's rule — the black-holed first stream).
+    let replayed = outbox.replay(&session, 0).expect("a fresh stream replays");
+    let ids: Vec<u64> = replayed.iter().map(|event| event.id).collect();
+    assert_eq!(ids, [1, 2], "the whole window, oldest first");
+}
+
+fn a_reconnect_replays_only_its_gap(outbox: &dyn SharedOutbox, run: &str) {
+    let session = format!("{run}-gap");
+    for _ in 0..3 {
+        write(outbox, &session, "wmp.flow.progress");
+    }
+    let replayed = outbox.replay(&session, 2).expect("the gap replays");
+    let ids: Vec<u64> = replayed.iter().map(|event| event.id).collect();
+    assert_eq!(ids, [3], "only the event after last_id");
+}
+
+fn a_missing_log_answers_the_gap_for_a_past_client_and_empty_for_a_fresh_one(
+    outbox: &dyn SharedOutbox,
+    run: &str,
+) {
+    let session = format!("{run}-never-written");
+    assert!(
+        outbox
+            .replay(&session, 0)
+            .is_ok_and(|events| events.is_empty()),
+        "a fresh client on an unwritten session misses nothing"
+    );
+    assert!(
+        matches!(outbox.replay(&session, 4), Err(ReplayFailure::Gap)),
+        "a past client on an unwritten session is behind a log that never existed"
+    );
+}
+
+fn the_missed_count_counts_the_gap(outbox: &dyn SharedOutbox, run: &str) {
+    let session = format!("{run}-count");
+    write(outbox, &session, "wmp.flow.progress");
+    write(outbox, &session, "wmp.flow.progress");
+    let missed = |last_id: &str| {
+        outbox
+            .missed_since(&session, last_id)
+            .expect("the store answers the count")
+    };
+    assert_eq!(missed("1"), 1, "one missed");
+    assert_eq!(missed("2"), 0, "none missed");
+    // An unparseable id counts nothing (the parse refuses, the answer 0).
+    assert_eq!(missed("0-beyond"), 0, "an unparseable id counts nothing");
+}
+
+/// A subscriber receives the session's next write. The Valkey listener
+/// subscribes on its own connection, so the property writes until an event
+/// arrives, for up to five seconds.
+fn a_subscriber_receives_the_live_tail(outbox: &dyn SharedOutbox, run: &str) {
+    let session = format!("{run}-live");
+    let mut subscriber = outbox.subscribe(&session);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        let id = write(outbox, &session, "wmp.flow.progress");
+        let wait = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < wait {
+            match subscriber.try_recv() {
+                Ok(event) => {
+                    assert!(event.id <= id, "the subscriber receives a written event");
+                    return;
+                }
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => panic!("the live tail broke: {err}"),
+            }
+        }
+    }
+    panic!("no written event reached the subscriber");
 }
 
 #[test]
 fn the_ids_are_per_session_and_start_at_one() {
-    for (name, outbox) in backends() {
-        assert_eq!(write(outbox.as_ref(), "ses-1", "wmp.flow.progress"), 1);
-        assert_eq!(write(outbox.as_ref(), "ses-1", "wmp.flow.progress"), 2);
-        assert_eq!(
-            write(outbox.as_ref(), "ses-2", "wmp.flow.progress"),
-            1,
-            "{name}: each session has its own sequence"
-        );
-    }
+    ids_are_per_session_and_start_at_one(&Outbox::new(), "memory");
 }
 
 #[test]
-fn a_fresh_stream_replays_the_whole_window() {
-    for (name, outbox) in backends() {
-        write(outbox.as_ref(), "ses-fresh", "wmp.flow.progress");
-        write(outbox.as_ref(), "ses-fresh", "wmp.flow.progress");
-        // No Last-Event-ID (last_id 0): the whole retained window replays
-        // (issue #72's rule — the black-holed first stream).
-        let replayed = outbox
-            .replay("ses-fresh", 0)
-            .unwrap_or_else(|_| panic!("{name}: a fresh stream replays"));
-        assert_eq!(replayed.len(), 2, "{name}: the whole window");
-        // Oldest first.
-        assert!(replayed[0].id < replayed[1].id, "{name}: oldest first");
-    }
+fn a_fresh_stream_replays_the_whole_retained_window() {
+    a_fresh_stream_replays_the_whole_window(&Outbox::new(), "memory");
 }
 
 #[test]
-fn a_reconnect_replays_only_its_gap() {
-    for (name, outbox) in backends() {
-        write(outbox.as_ref(), "ses-gap", "wmp.flow.progress"); // 1
-        write(outbox.as_ref(), "ses-gap", "wmp.flow.progress"); // 2
-        write(outbox.as_ref(), "ses-gap", "wmp.flow.progress"); // 3
-        let replayed = outbox
-            .replay("ses-gap", 2)
-            .unwrap_or_else(|_| panic!("{name}: the gap replays"));
-        assert_eq!(replayed.len(), 1, "{name}: only the missed event");
-        assert_eq!(replayed[0].id, 3, "{name}: the event after last_id");
-    }
+fn a_reconnect_replays_only_the_missed_events() {
+    a_reconnect_replays_only_its_gap(&Outbox::new(), "memory");
 }
 
 #[test]
-fn a_missing_log_answers_the_gap_for_a_past_client_and_empty_for_a_fresh_one() {
-    for (name, outbox) in backends() {
-        assert!(
-            outbox.replay("never-written", 0).is_ok(),
-            "{name}: a fresh client on an unwritten session misses nothing"
-        );
-        assert!(
-            outbox.replay("never-written", 4).is_err(),
-            "{name}: a past client on an unwritten session is behind a log that never existed"
-        );
-    }
+fn a_missing_log_answers_by_the_cursor() {
+    a_missing_log_answers_the_gap_for_a_past_client_and_empty_for_a_fresh_one(
+        &Outbox::new(),
+        "memory",
+    );
 }
 
 #[test]
-fn the_missed_count_counts_the_gap() {
-    for (name, outbox) in backends() {
-        write(outbox.as_ref(), "ses-count", "wmp.flow.progress");
-        write(outbox.as_ref(), "ses-count", "wmp.flow.progress");
-        assert_eq!(
-            outbox.missed_since("ses-count", "1"),
-            1,
-            "{name}: one missed"
-        );
-        assert_eq!(
-            outbox.missed_since("ses-count", "2"),
-            0,
-            "{name}: none missed"
-        );
-        // An unparseable id counts nothing (the parse refuses, the answer 0).
-        assert_eq!(
-            outbox.missed_since("ses-count", "0-beyond"),
-            0,
-            "{name}: an unparseable id counts nothing"
-        );
-    }
+fn the_missed_count_counts_the_missed_events() {
+    the_missed_count_counts_the_gap(&Outbox::new(), "memory");
+}
+
+#[test]
+fn a_memory_subscriber_receives_the_live_tail() {
+    a_subscriber_receives_the_live_tail(&Outbox::new(), "memory");
+}
+
+/// The Valkey backend under every property. Its sessions carry this run's
+/// process id and start time, so a store that outlives the test stays out
+/// of the way.
+#[cfg(feature = "valkey")]
+#[test]
+#[ignore = "needs the Valkey store that VALKEY_URL names"]
+fn the_valkey_outbox_keeps_the_contract() {
+    let url = std::env::var("VALKEY_URL").expect("VALKEY_URL names the store this test needs");
+    let outbox = engine_adapter_server::valkey_outbox::ValkeyOutbox::new(&url)
+        .unwrap_or_else(|err| panic!("the store at VALKEY_URL answers: {err}"));
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is past the epoch")
+        .as_nanos();
+    let run = format!("valkey-{}-{started}", std::process::id());
+    ids_are_per_session_and_start_at_one(&outbox, &run);
+    a_fresh_stream_replays_the_whole_window(&outbox, &run);
+    a_reconnect_replays_only_its_gap(&outbox, &run);
+    a_missing_log_answers_the_gap_for_a_past_client_and_empty_for_a_fresh_one(&outbox, &run);
+    the_missed_count_counts_the_gap(&outbox, &run);
+    a_subscriber_receives_the_live_tail(&outbox, &run);
 }

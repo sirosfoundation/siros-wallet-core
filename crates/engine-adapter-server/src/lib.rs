@@ -39,6 +39,8 @@ pub mod shared_outbox;
 pub mod token;
 pub mod transport;
 #[cfg(feature = "valkey")]
+mod valkey;
+#[cfg(feature = "valkey")]
 pub mod valkey_outbox;
 
 use std::sync::Arc;

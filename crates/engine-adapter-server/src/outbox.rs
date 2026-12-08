@@ -291,16 +291,25 @@ fn redact(message: &[u8]) -> Vec<u8> {
 /// [`Outbox::write`] derives the session from the message, so the adapter
 /// re-derives and writes the redacted bytes directly.
 impl crate::shared_outbox::SharedOutbox for Outbox {
-    fn write(&self, session: &str, data: &[u8]) -> LoggedEvent {
+    fn write(
+        &self,
+        session: &str,
+        data: &[u8],
+    ) -> Result<LoggedEvent, crate::shared_outbox::OutboxError> {
         let mut logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
         let log = logs
             .entry(session.to_owned())
             .or_insert_with(SessionLog::new);
-        log.push(data.to_vec())
+        Ok(log.push(data.to_vec()))
     }
 
-    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayGap> {
+    fn replay(
+        &self,
+        session: &str,
+        last_id: u64,
+    ) -> Result<Vec<LoggedEvent>, crate::shared_outbox::ReplayFailure> {
         Outbox::replay(self, session, last_id)
+            .map_err(|ReplayGap| crate::shared_outbox::ReplayFailure::Gap)
     }
 
     fn subscribe(&self, session: &str) -> tokio::sync::broadcast::Receiver<LoggedEvent> {
