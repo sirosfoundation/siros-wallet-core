@@ -52,6 +52,7 @@ siros_testkit::test_host! {
     }
 }
 
+mod as_written;
 mod device_auth;
 
 const P256: &str = r#"{"kty": "EC", "crv": "P-256", "kid": "reader-p256", "x": "AA", "y": "AQ", "use": "enc", "alg": "ECDH-ES"}"#;

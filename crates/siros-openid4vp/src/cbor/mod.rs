@@ -3,6 +3,7 @@
 //! and CBOR (RFC 8949 §6). [`cose`] reads COSE structures and re-exports coset for plug-ins'
 //! phase-2 code.
 
+mod composed;
 pub mod cose;
 mod read;
 mod written;
@@ -19,6 +20,7 @@ use siros_explain::Explain;
 
 use crate::json::{Distinct, JsonError, Node, Number};
 pub use crate::plugins::members::Item;
+pub use composed::Composed;
 use read::{Lengths, Reader};
 pub use written::{Content, Written};
 

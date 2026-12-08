@@ -61,10 +61,18 @@ pub enum MemberValue {
     Cbor(Item),
 }
 
-/// One CBOR data item in its encoding, its keys distinct at every depth; only `Item::parse`,
-/// through `cbor::decode`, makes one.
+/// One CBOR data item in its encoding, its keys distinct at every depth. `Item::parse`, through
+/// `cbor::decode`, makes one, and so does a part of what `cbor::Written::read` read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item(Vec<u8>);
+
+/// The part in its encoding as written: `Written::read` has refused a key twice at every depth.
+#[cfg(feature = "cbor")]
+impl From<&crate::cbor::Written<'_>> for Item {
+    fn from(written: &crate::cbor::Written<'_>) -> Self {
+        Self(written.encoding().to_vec())
+    }
+}
 
 impl Item {
     /// The item; refused for bytes that are no one data item with distinct keys at every depth.

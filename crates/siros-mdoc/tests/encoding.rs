@@ -271,6 +271,7 @@ fn the_presented_items_are_the_issued_ones_the_mso_digests() {
     let disclosed = stored
         .disclose(&[shown("ns1", "a"), shown("ns2", "c"), shown("ns1", "b")])
         .unwrap();
+    let disclosed = decode(&disclosed.encode().unwrap()).unwrap();
     // Each presented item's tagged bytes digest to the MSO's value digest of its digestID.
     let issuer_auth = CoseSign1::from_cbor_value(get(&disclosed, "issuerAuth").clone()).unwrap();
     let Value::Tag(24, mso) = decode(&issuer_auth.payload.unwrap()).unwrap() else {

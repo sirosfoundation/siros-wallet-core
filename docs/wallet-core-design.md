@@ -2736,7 +2736,7 @@ CBOR maps (the same probes):
 | minicbor 2.3.1 | BlueOak-1.0.0; 2026-10-18 | a map type: L; `map_iter`: both entries, the caller checks |
 | cbor4ii 1.2.4 | MIT; 2026-10-19 | `Value`: both entries kept; a map type: L; a derived struct: R |
 | coset 0.4.2 | Apache-2.0; 2026-03-02 | a label twice in one header bucket: R; one label in both buckets: A; a `CoseKey` member twice: R |
-| dcbor 0.25.2 | BSD-2-Clause-Patent; 2026-03-16 | R at every level. It decodes dCBOR, a deterministic profile; whether mdoc issuers' encodings meet it is unread (ISO/IEC 18013-5 is paywalled). |
+| dcbor 0.25.2 | BSD-2-Clause-Patent; 2026-03-16 | R at every level. It decodes dCBOR, a deterministic profile. ISO/IEC 18013-5:2021 §8.1 does not require sorted map keys, so an issuer's encoding need not meet it. |
 
 X.509 (`crates/x509-uri-probe.out`: a P-256 leaf, the leaf with one trailing byte, its outer
 length in a non-minimal form, its 433 truncations, its 3,464 single-bit flips). A flipped bit
@@ -3036,6 +3036,9 @@ enables:
   which a second encoding does not keep. Each part holds its span, and the key check copies each
   map key, so a reading asks for more heap per byte than `cbor::HEAP_PER_BYTE`. A map of
   2^21 + 1 pairs `0: 0`, the heaviest shape measured, asks for 260 bytes per byte.
+- `Composed` writes a data item around items the wallet holds: each `Item` keeps its encoding,
+  and each `Value` takes definite lengths and the shortest heads. Each map keeps its pairs' order
+  and holds each key once. `Item::from(&Written)` holds a part of what `Written::read` read.
 - `encode_deterministic`, RFC 8949 §4.2.1's core deterministic encoding, lands with its first
   caller (decision 9).
 - `encode`. `of_json(&Node)` follows RFC 8949 §6.2 and reads an integer as
@@ -3095,15 +3098,21 @@ pub struct Item(Vec<u8>);
 - `issuer_signed.rs`: `IssuerSigned::read` reads the credential's `mso_mdoc` document,
   `{? "nameSpaces": {NameSpace => [#6.24(IssuerSignedItem)]}, "issuerAuth": COSE_Sign1}`. Each
   item holds `digestID`, `random`, `elementIdentifier` and `elementValue` once, an identifier
-  appears once per name space, and an unknown member is refused. `disclose` returns the
-  disclosed items as issued, because the MSO digests their bytes. Each item's value, read by
+  appears once per name space, and an unknown member is refused. `IssuerSigned::read` reads
+  through `Written`, and holds each IssuerSignedItemBytes and IssuerAuth as written (`Item`).
+  `disclose` returns a `Composed` of the disclosed items and IssuerAuth in those bytes, because
+  the MSO digests the items' bytes (ISO/IEC 18013-5:2021 §9.1.2.5). Each item's value, read by
   RFC 8949 §6.1, must equal the view's; otherwise it faults, since the consent showed another value.
-  `nameSpaces` is left out when no element is disclosed, and IssuerAuth goes out as stored
-  (coset keeps the protected bytes).
+  `nameSpaces` is left out when no element is disclosed.
 - `presentation.rs`: the DeviceResponse `{"version": "1.0", "documents": [{"docType",
   "issuerSigned", "deviceSigned": {"nameSpaces", "deviceAuth": {"deviceSignature" or
-  "deviceMac"}}}], "status": 0}`, `encode`d and written in base64url without padding as a JSON
-  string (B.2.5). `DeviceAuth::choose` stays.
+  "deviceMac"}}}], "status": 0}`, written by `Composed::encode` and in base64url without padding
+  as a JSON string (B.2.5). ISO/IEC 18013-5:2021 §8.1 requires the shortest integers and
+  lengths and definite lengths. It states: "The fourth rule regarding sorting of map keys is not
+  required." The second edition's DIS (§8.3) says the sorting "should be implemented". Its maps
+  keep the CDDL's member order (§8.3.2.1.2.2). Both editions accept that order, and the Annex D
+  examples of both write it. The sorted order would change the bytes of every presentation.
+  `DeviceAuth::choose` stays.
 
 Each mdoc registration carries its issued IssuerSigned as the document under the key `mso_mdoc`
 (commit 5). Phase 2 alone reads it.
@@ -3204,14 +3213,19 @@ checks reading mdoc presentations through `model_shape`.
 **What rests on ISO/IEC 18013-5.** The handover and the transcript rest on OpenID4VP B.2.6's
 CDDL and hex (KA2 to KA5). The COSE layouts, detached payloads, the structures the runtime signs
 and the header buckets rest on RFC 9052; the algorithm identifiers rest on RFC 9053, IANA's
-registry through coset, and B.2.2 Table 2. The paywalled part covers the DeviceResponse,
-Document, IssuerSigned, DeviceSigned and DeviceAuth member names, the `#6.24` wrappings,
-IssuerSignedItem's four members, the MSO's members, EMacKey's salt, IssuerAuth as an untagged
-COSE_Sign1, and the refusal of unknown members. The design reads them from OpenID4VP B.2.5 and
-B.2.6, from the frozen model's member names, and from open-source mdoc readers. The reading and
-siros-mdoc encode one reading of them, so their gates catch a regression and miss a misreading.
-ISO/IEC 18013-5 Annex D's DeviceResponse, as an open-source library reproduces it, would serve as
-an independent known answer; locating one remains open after one search.
+registry through coset, and B.2.2 Table 2. The rest rests on ISO/IEC 18013-5:2021 as
+Public.Resource.Org posts it (`law.resource.org/pub/us/cfr/ibr/inc/iec/iec.18013-5.2021.pdf`):
+
+- §8.1: the shortest integers and lengths, definite lengths, no key twice, and signed bytes used
+  as received; sorted map keys "not required".
+- §8.3.2.1.2.2: the DeviceResponse, Document, IssuerSigned and DeviceSigned members, and the
+  `#6.24` wrappings.
+- §9.1.2.4: IssuerAuth as an untagged COSE_Sign1 and the MSO's members.
+- §9.1.2.5: the value digests over each IssuerSignedItemBytes.
+
+EMacKey's salt, the DeviceAuth members and the refusal of unknown members rest on OpenID4VP B.2.5
+and B.2.6, the frozen model's member names and open-source mdoc readers. Annex D's
+DeviceResponse is a known answer (section 10.3), and KA25 is one in another serialization.
 
 #### 4.9.5 Change inventory
 
@@ -6002,7 +6016,7 @@ By module:
 KA1 to KA6, KA8, KA12, KA13 and KA20 are derived and checked now by `ka/ka.py` (`ka/ka.out`: 12
 of 12 checks hold; KA6 has three). KA14, KA15, KA17, KA18 and KA21 to KA24 need the code; the
 implementation's tests reproduce every row with it. KA25 is data, which siros-mdoc's
-`tests/non_preferred.rs` reads. KA1 to KA5 run through siros-mdoc's
+`tests/non_preferred.rs` and `tests/presentation/as_written.rs` read. KA1 to KA5 run through siros-mdoc's
 `Thumbprint` and `Handover`, from a session's binding facts.
 
 | KA | Input | Expected | Source |
@@ -6025,7 +6039,7 @@ implementation's tests reproduce every row with it. KA25 is data, which siros-md
 | KA22 | CS-12 §7.2's `sca-user` type metadata; §8.1's `login_risk_transaction` entry; the priority list `[en-GB, en]` | offered; the selected tag `en-GB` over the `en` labels; the rows `Service` and `Action` | CS-12 §7.2, §8.1 |
 | KA23 | WE BUILD's test bed: its `sca-iban` configuration and its default payment (`amount` the JSON number 42.5); the priority list `[en-GB, en]` | offered; the header `Demo Merchant` and `42.50 EUR`; one row, `Currency`; `Confirm payment` | nxd-wallet-conformance-backend `179507e`; ISO 4217 |
 | KA24 | Each `Factor` | an `amr` value TS12 §3.6 lists, spelled as there | TS12 §3.6 |
-| KA25 | `scripts/gen_mdoc_non_preferred_vector.py`'s IssuerSigned, its heads longer than the shortest and its map keys unsorted (`non_preferred.json`) | `StoredMdoc::parse` accepts it; each item, issuerAuth and the IssuerSigned keep their bytes; the Sig_structure equals the generator's; one flipped item byte is `MdocError::ItemDigest` | ISO/IEC 18013-5:2021 §8.1, §9.1.2.5; RFC 8949 §3; RFC 9052 §4.4, §9 |
+| KA25 | `scripts/gen_mdoc_non_preferred_vector.py`'s IssuerSigned, its heads longer than the shortest and its map keys unsorted (`non_preferred.json`) | `StoredMdoc::parse` accepts it; each item, issuerAuth and the IssuerSigned keep their bytes; the Sig_structure equals the generator's; one flipped item byte is `MdocError::ItemDigest`; a presentation carries each item and issuerAuth in those bytes | ISO/IEC 18013-5:2021 §8.1, §9.1.2.5; RFC 8949 §3; RFC 9052 §4.4, §9 |
 
 KA2 to KA4 and KA18 take their Client Identifiers from the specification's examples; a session
 carries any identifier, so they check the handover and the KB-JWT apart from the prefix.
@@ -6716,8 +6730,8 @@ algorithm of another. `registration::Registered` builds the view from a stored m
 `issuer_curve: Option<Curve>`. `RegistrationError` is `Stored`, `Value`, `Metadata { cause }`,
 `FullDate` or `Tdate`, the last two with the name space and the element.
 `CertificateChain::new` is crate-private, and `first` and `certificates` give `DerCertificate`s.
-`IssuerSigned` holds its `IssuedNameSpace`s, each a `NameSpace` and its `IssuedItem`s, the
-IssuerAuth COSE_Sign1 and the `DocType` that `IssuerSigned::doctype` gives. `Disclosed` and
+`IssuerSigned` holds its `IssuedNameSpace`s, each a `NameSpace` and its `IssuedItem`s, IssuerAuth
+as written and the `DocType` that `IssuerSigned::doctype` gives. `Disclosed` and
 `IssuedError::{Twice, Missing, Differs}` name a `NameSpace` and an `ElementIdentifier`.
 `IssuerAuth::signature` gives an `IssuerSignature`. `StoredMdoc.name_spaces`,
 `IssuerNameSpace.items` and `KeyAuthorizations::data_elements` are `Distinct`, the last of
@@ -7390,8 +7404,9 @@ The WE BUILD sources' own references, at source level:
 - JWT Secured Authorization Response Mode (JARM): `query.jwt`, `fragment.jwt` and
   `form_post.jwt`, which C5 refuses; `direct_post.jwt` is OpenID4VP's (traced).
 - ISO/IEC 18013-5 (first and second editions): the mdoc format, siros-mdoc's conformance.
-  Section 4.9.4 writes its DeviceResponse and reads its IssuerSigned from OpenID4VP B.2.5 and
-  B.2.6 (traced), the frozen model's member names and open-source readers; paywalled, unread.
+  Section 4.9.4 writes its DeviceResponse and reads its IssuerSigned from §8.1, §8.3.2.1.2.2,
+  §9.1.2.4 and §9.1.2.5 of the 2021 edition as Public.Resource.Org posts it, and from OpenID4VP
+  B.2.5 and B.2.6 (traced). The rest is unread.
 - JSON-LD 1.1: W3C VCDM formats (B.1), which no format plug-in registers.
 - OpenID for Verifiable Credential Issuance 1.0: issuance, the caller's OpenID4VCI client (HAIP
   §4).
@@ -7449,8 +7464,8 @@ rustls `unbuffered`. Crates: the sources of every crate section 4.7 lists, from 
 
 Steps skipped and sources unreached:
 
-- ISO/IEC 18013-5 is paywalled; the SessionTranscript rows rest on OpenID4VP B.2.6 and the
-  existing siros-mdoc code.
+- ISO/IEC 18013-5:2021 is read at §8.1, §8.3.2.1.2.2, §9.1.2.4 and §9.1.2.5 alone; the
+  SessionTranscript rows rest on OpenID4VP B.2.6 and the existing siros-mdoc code.
 - The trace's scope is MUST, MUST NOT, REQUIRED, SHALL and SHALL NOT (in any case for RFC 3986);
   SHOULD, MAY and RFC 3986's other lower-case requirements are untraced.
 - RFC 5280 §5, §6, §6.3, §7.1, §7.4, §7.5 and §8 stand under one umbrella row (R5280-U1), their

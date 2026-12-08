@@ -2,13 +2,18 @@
 //! CBOR with one document (ISO/IEC 18013-5 §8.3.2.1.2.2): the issuer-signed items the option
 //! discloses as issued, the transaction's members as device-signed data elements, and the device
 //! authentication over DeviceAuthenticationBytes (§9.1.3).
+//!
+//! The DeviceResponse keeps the issuer's items and IssuerAuth as written. Its own parts take the
+//! shortest heads and definite lengths, which meet ISO/IEC 18013-5:2021 §8.1's rules for integers,
+//! lengths and indefinite-length items. Its maps keep the CDDL's member order. §8.1 states: "The
+//! fourth rule regarding sorting of map keys is not required."
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use siros_explain::Explain;
 use siros_openid4vp::cbor::cose::coset::AsCborValue;
 use siros_openid4vp::cbor::cose::coset::iana;
-use siros_openid4vp::cbor::{self, Value};
+use siros_openid4vp::cbor::{Composed, Value};
 use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::claims::kit::{Presenting, Revalidating};
 use siros_openid4vp::detail;
@@ -267,25 +272,27 @@ pub(crate) fn present<H: Has<dyn Haip> + MayHave<dyn DeviceMac>>(
         }
     };
     let text = |name: &str| Value::Text(name.to_owned());
-    let document = Value::Map(vec![
-        (text("docType"), text(doctype)),
+    let document = Composed::Map(vec![
+        (text("docType"), Composed::Value(text(doctype))),
         (text("issuerSigned"), issuer_signed),
         (
             text("deviceSigned"),
-            Value::Map(vec![
+            Composed::Value(Value::Map(vec![
                 (text("nameSpaces"), namespaces.tagged()),
                 (
                     text("deviceAuth"),
                     Value::Map(vec![(text(mode), structure)]),
                 ),
-            ]),
+            ])),
         ),
     ]);
-    let response = Value::Map(vec![
-        (text("version"), text("1.0")),
-        (text("documents"), Value::Array(vec![document])),
-        (text("status"), Value::Integer(0.into())),
+    let response = Composed::Map(vec![
+        (text("version"), Composed::Value(text("1.0"))),
+        (text("documents"), Composed::Array(vec![document])),
+        (text("status"), Composed::Value(Value::Integer(0.into()))),
     ]);
-    let bytes = cbor::encode(&response).map_err(caused(id, "the DeviceResponse"))?;
+    let bytes = response
+        .encode()
+        .map_err(caused(id, "the DeviceResponse"))?;
     Ok(Presentation::text(&URL_SAFE_NO_PAD.encode(bytes)))
 }
