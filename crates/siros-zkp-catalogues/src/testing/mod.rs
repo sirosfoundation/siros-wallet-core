@@ -21,8 +21,8 @@
 mod presenting;
 
 pub use presenting::{
-    nym_query, prepared, present, read_query, registry, registry_with, signed_request, usable,
-    Presenting, SignedRequest,
+    nym_query, prepared, present, read_query, registry, registry_with, signed_object,
+    signed_request, usable, Presenting, SignedRequest,
 };
 
 use std::str::FromStr;

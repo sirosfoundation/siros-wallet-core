@@ -6,11 +6,11 @@ use siros_openid4vp::arrival::{DcApiRequest, ReceivedForm};
 use siros_openid4vp::authenticate::{Authenticated, VerifierId as AuthenticatedId};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::ids::ClientId;
-use siros_openid4vp::json::Node;
+use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::plugins::{Build, Registry};
 use siros_openid4vp::routing::{Carries, ChannelKind, ModeName};
 
-use crate::verifier_id::{Intermediary, VerifierId, VerifierIdForm, VerifierIdRule};
+use crate::verifier_id::{Stated, VerifierId, VerifierIdForm, VerifierIdRule};
 
 /// The Client Identifier Prefix of an unsigned redirect request (OpenID4VP 1.0, Section 5.9.3).
 const REDIRECT_URI: &str = "redirect_uri";
@@ -35,7 +35,7 @@ pub fn encrypted_mode<H: Build>(registry: &Registry<H>, channel: ChannelKind, na
 
 /// The `format` of a registration certificate in `verifier_info` (ETSI TS 119 472-2 V1.2.1,
 /// OIDFVP-HAIP-COMMON-REQ-RO-15).
-const REGISTRATION_CERTIFICATE: &str = "registration_cert";
+const REGISTRATION_CERT_FORMAT: &str = "registration_cert";
 
 /// A rule of the policy that a request breaks. Each makes the request invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
@@ -65,8 +65,8 @@ pub enum PolicyRule {
     OriginNotExpected,
     /// `client_metadata` carries no response-encryption key in `jwks`.
     EncryptionKeyMissing,
-    /// `verifier_info` is no array of objects with a string `format` (OpenID4VP 1.0, Section
-    /// 5.1).
+    /// `verifier_info` breaks OpenID4VP 1.0, Section 5.1: it is a non-empty array of objects,
+    /// each with a string `format` and a `data` that is an object or a string.
     VerifierInfo,
 }
 
@@ -154,6 +154,10 @@ pub trait PolicyRequest {
 
     /// `verifier_info` as read.
     fn verifier_info(&self) -> Option<&Node<'_>>;
+
+    /// What the trust decision states about the Verifier (`Verifier::facts`); `None` before
+    /// the core authenticates the request, or when the decision states nothing.
+    fn facts(&self) -> Option<&Object<'static>>;
 }
 
 /// The DC API protocol a request arrived under (OpenID4VP 1.0, A.1).
@@ -169,11 +173,9 @@ pub enum DcApiProtocol {
 
 /// The Client Identifier of `request` when it meets the policy: signed under a prefix other
 /// than `redirect_uri`, over the Digital Credentials API as `openid4vp-v1-signed`, and answered
-/// in the Response Mode the core routes, which meets [`encrypted_mode`] over `registry`. The
-/// core authenticated a request
-/// before the wallet reads it: its Verifier is trusted. A request that carries a registration
-/// certificate in `verifier_info` is refused: the catalogue takes the semantic identifier from
-/// it, and no intake authenticates it.
+/// in the Response Mode the core routes, which meets [`encrypted_mode`] over `registry`. Its
+/// `verifier_info` meets OpenID4VP 1.0, Section 5.1. The core authenticated a request before
+/// the wallet reads it: its Verifier is trusted.
 ///
 /// # Errors
 ///
@@ -182,6 +184,15 @@ pub fn signed_and_encrypted<'r, R: PolicyRequest, H: Build>(
     request: &'r R,
     registry: &Registry<H>,
 ) -> Result<&'r ClientId<'r>, RequestRefusal> {
+    checked(request, registry).map(|(client, _)| client)
+}
+
+/// The Client Identifier of [`signed_and_encrypted`], and whether `verifier_info` carries a
+/// registration certificate.
+fn checked<'r, R: PolicyRequest, H: Build>(
+    request: &'r R,
+    registry: &Registry<H>,
+) -> Result<(&'r ClientId<'r>, bool), RequestRefusal> {
     let policy = RequestRefusal::Policy;
     let client = request
         .client()
@@ -200,43 +211,49 @@ pub fn signed_and_encrypted<'r, R: PolicyRequest, H: Build>(
     {
         return Err(policy(PolicyRule::ResponseMode));
     }
-    let formats = attestation_formats(request.verifier_info()).map_err(policy)?;
-    if formats
-        .iter()
-        .any(|format| format == REGISTRATION_CERTIFICATE)
-    {
-        return Err(RequestRefusal::VerifierId(
-            VerifierIdRule::RegistrationCertificate,
-        ));
+    let carried = carries_registration(request.verifier_info()).map_err(policy)?;
+    Ok((client, carried))
+}
+
+/// Whether `verifier_info` carries a registration certificate.
+///
+/// # Errors
+///
+/// [`PolicyRule::VerifierInfo`]: `verifier_info` breaks OpenID4VP 1.0, Section 5.1.
+fn carries_registration(verifier_info: Option<&Node<'_>>) -> Result<bool, PolicyRule> {
+    let Some(node) = verifier_info else {
+        return Ok(false);
+    };
+    let attestations = node
+        .as_array()
+        .filter(|attestations| !attestations.is_empty())
+        .ok_or(PolicyRule::VerifierInfo)?;
+    let mut carried = false;
+    for attestation in attestations {
+        let format = attestation
+            .get("format")
+            .and_then(Node::as_str)
+            .ok_or(PolicyRule::VerifierInfo)?;
+        if !matches!(
+            attestation.get("data"),
+            Some(Node::Object(_) | Node::String(_))
+        ) {
+            return Err(PolicyRule::VerifierInfo);
+        }
+        carried |= format == REGISTRATION_CERT_FORMAT;
     }
-    Ok(client)
+    Ok(carried)
 }
 
-/// The `format` of each attestation of `verifier_info` (OpenID4VP 1.0, Section 5.1): an array
-/// of objects, each with a string `format`.
-fn attestation_formats(verifier_info: Option<&Node<'_>>) -> Result<Vec<String>, PolicyRule> {
-    let Some(verifier_info) = verifier_info else {
-        return Ok(Vec::new());
-    };
-    let Node::Array(entries) = verifier_info else {
-        return Err(PolicyRule::VerifierInfo);
-    };
-    entries
-        .iter()
-        .map(|entry| {
-            entry
-                .get("format")
-                .and_then(Node::as_str)
-                .map(str::to_owned)
-                .ok_or(PolicyRule::VerifierInfo)
-        })
-        .collect()
-}
-
-/// What `request` meets of the policy and of the `verifier_id` rule its Client Identifier decides:
-/// the policy ([`signed_and_encrypted`]), and in the `x509_san_dns` form the Client Identifier's
-/// prefix. Gives the `verifier_id` of the `x509_san_dns` form; `None` in the `semantic` form,
-/// whose identifier the trust service states.
+/// The `verifier_id` in the form `form` of a `request` that meets the policy
+/// ([`signed_and_encrypted`]) and the `verifier_id` rules (nym_auth catalogue, "Verifier
+/// identity"). The rules read the trust decision's facts ([`Stated`]):
+///
+/// - A registration certificate in `verifier_info` needs the trust service's verdict.
+/// - The `x509_san_dns` form is the Client Identifier, under its prefix, without an
+///   intermediary.
+/// - The `semantic` form takes the verdict's semantics identifier, else the access
+///   certificate's.
 ///
 /// # Errors
 ///
@@ -245,14 +262,16 @@ pub fn admitted<R: PolicyRequest, H: Build>(
     request: &R,
     form: VerifierIdForm,
     registry: &Registry<H>,
-) -> Result<Option<VerifierId>, RequestRefusal> {
-    let client = signed_and_encrypted(request, registry)?;
+) -> Result<VerifierId, RequestRefusal> {
+    let (client, carried) = checked(request, registry)?;
+    let stated = Stated::of(request.facts(), carried).map_err(RequestRefusal::VerifierId)?;
     match form {
-        VerifierIdForm::X509SanDns => VerifierId::x509_san_dns(client, Intermediary::Absent)
-            .map(Some)
-            .map_err(RequestRefusal::VerifierId),
-        VerifierIdForm::Semantic => Ok(None),
+        VerifierIdForm::X509SanDns => VerifierId::x509_san_dns(client, stated.intermediary()),
+        VerifierIdForm::Semantic => stated
+            .semantic_identifier()
+            .map(|identifier| VerifierId::semantic(&identifier)),
     }
+    .map_err(RequestRefusal::VerifierId)
 }
 
 /// The DC API protocol of an envelope's request; `None` by URI.
@@ -293,10 +312,14 @@ impl PolicyRequest for Envelope<'_> {
     fn verifier_info(&self) -> Option<&Node<'_>> {
         Envelope::verifier_info(self)
     }
+
+    fn facts(&self) -> Option<&Object<'static>> {
+        None
+    }
 }
 
 /// The request the core authenticated: its Verifier's Client Identifier, its channel, its
-/// Response Mode and its `verifier_info`.
+/// Response Mode, its `verifier_info` and the trust decision's facts.
 impl PolicyRequest for Authenticated<'_> {
     fn client(&self) -> Option<&ClientId<'_>> {
         match self.verifier().id() {
@@ -315,5 +338,9 @@ impl PolicyRequest for Authenticated<'_> {
 
     fn verifier_info(&self) -> Option<&Node<'_>> {
         self.envelope().verifier_info()
+    }
+
+    fn facts(&self) -> Option<&Object<'static>> {
+        self.verifier().facts()
     }
 }

@@ -12,12 +12,7 @@ use siros_openid4vp::routing::Mode;
 
 use crate::policy::{admitted, PolicyRequest, PolicyRule, RequestRefusal};
 use crate::presenter::Session;
-use crate::semantic::SemanticIdentifier;
-use crate::verifier_id::{VerifierId, VerifierIdForm, VerifierIdRule};
-
-/// The member of the trust decision's facts that states the access certificate's semantics
-/// identifier (ETSI TS 119 475, Clause 5.1.3).
-pub const SEMANTICS_IDENTIFIER: &str = "semantics_identifier";
+use crate::verifier_id::VerifierIdForm;
 
 /// A request the core authenticated that meets the nym_auth policy, with the session it binds.
 #[derive(Clone)]
@@ -30,16 +25,16 @@ impl<'r> NymAuthRequest<'r> {
     /// The nym_auth request of `request`, its `verifier_id` in the form `verifier_id`.
     ///
     /// The request meets the policy ([`admitted`]) over `registry`, the registry the core read it
-    /// with: signed, answered in an encrypted Response Mode
-    /// ([`crate::policy::encrypted_mode`]), and without a registration certificate. The core
-    /// authenticated it: its Verifier is
+    /// with: signed, and answered in an encrypted Response Mode
+    /// ([`crate::policy::encrypted_mode`]). The core authenticated it: its Verifier is
     /// trusted, and over the Digital Credentials API the calling origin is one it expects. The
     /// session's SessionTranscript binds the thumbprint of the key the core encrypts the
     /// response to: [`KeyChoice::of`] over `client_metadata` (OpenID4VP 1.0, Section 8.3).
     ///
-    /// The `verifier_id` derives from the request: the Client Identifier in the `x509_san_dns`
-    /// form, `"semantic_id:"` and the semantics identifier the trust service states in the
-    /// decision's facts ([`SEMANTICS_IDENTIFIER`]) in the `semantic` form.
+    /// The `verifier_id` derives from the request and the facts the trust service states
+    /// ([`crate::verifier_id::Stated`]). It is the Client Identifier in the `x509_san_dns` form.
+    /// In the `semantic` form it is `"semantic_id:"` and the end Relying Party's semantics
+    /// identifier.
     ///
     /// # Errors
     ///
@@ -49,10 +44,7 @@ impl<'r> NymAuthRequest<'r> {
         verifier_id: VerifierIdForm,
         registry: &Registry<H>,
     ) -> Result<Self, RequestRefusal> {
-        let verifier_id = match admitted(request, verifier_id, registry)? {
-            Some(verifier_id) => verifier_id,
-            None => semantic_id(request).map_err(RequestRefusal::VerifierId)?,
-        };
+        let verifier_id = admitted(request, verifier_id, registry)?;
         let transcript = transcript(request)?;
         Ok(Self {
             request,
@@ -118,18 +110,4 @@ fn transcript(request: &Authenticated<'_>) -> Result<SessionTranscript, RequestR
         }
     };
     SessionTranscript::of(&handover).map_err(|_| RequestRefusal::Transcript)
-}
-
-/// The `semantic` form of `request`'s `verifier_id`: from the semantics identifier the trust
-/// service states.
-fn semantic_id(request: &Authenticated<'_>) -> Result<VerifierId, VerifierIdRule> {
-    let stated = request
-        .verifier()
-        .facts()
-        .and_then(|facts| facts.get(SEMANTICS_IDENTIFIER))
-        .and_then(|value| value.as_str())
-        .ok_or(VerifierIdRule::SemanticIdMissing)?;
-    let identifier =
-        SemanticIdentifier::parse_stated(stated).map_err(VerifierIdRule::SemanticId)?;
-    Ok(VerifierId::semantic(&identifier))
 }

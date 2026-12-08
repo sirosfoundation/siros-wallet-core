@@ -145,13 +145,16 @@ artifacts from their reference copies.
 * `attestation::OpenedSeed::open(credential, &SecretSeed)` requires `SHA-256(secret_seed) = ssc`;
   `Answer::new` opens it again for each answer.
 * `request::NymAuthRequest::new(&Authenticated, VerifierIdForm, &Registry)` (feature `request`)
-  gives the `Session` of a verified request that is signed (`openid4vp-v1-signed` over the DC
-  API), trusted, answered in a Response Mode `policy::encrypted_mode` admits over the registry
-  and carries no registration certificate, or the
-  `RequestRefusal`. Its `verifier_id` is the Client Identifier, or `semantic_id:` and the
-  access certificate's semantics identifier: under a WRPAC natural-person policy its
-  `serialNumber`, under a legal-person policy its `organizationIdentifier` (ETSI TS 119 475,
-  Clauses 5.1.3 and 5.1.5; TS 119 411-8).
+  gives the `Session` of a verified request, or the `RequestRefusal`. The request is signed
+  (`openid4vp-v1-signed` over the DC API), trusted, and answered in a Response Mode that
+  `policy::encrypted_mode` admits over the registry. A registration certificate in its
+  `verifier_info` needs the trust service's verdict in the decision's facts (design doc,
+  reading 22). Its `verifier_id` is one of two forms:
+  - the Client Identifier, refused when the verdict names an intermediary;
+  - `semantic_id:` and the end Relying Party's semantics identifier: the verdict's, else the
+    access certificate's. Under a WRPAC natural-person policy it is the `serialNumber`, under a
+    legal-person policy the `organizationIdentifier` (ETSI TS 119 475, Clauses 5.1.3 and 5.1.5;
+    TS 119 411-8).
 * `presenter::Answer::new(pair, attestation, secret_seed)` (feature `request`) holds when the
   attestation is usable for the pair's query, the seed opens `ssc` and the option's assertions
   hold, for an attestation tested at the pair's date; `Prepared::new(answer, &NymAuthRequest)`

@@ -676,6 +676,15 @@ All notable changes to this workspace. The format follows
   (`Registry::seals`). `check_request`, `signed_and_encrypted`, `admitted` and
   `NymAuthRequest::new` take the `Registry` and call it. `direct_post.cwt` passes once a
   registration seals it; the core registers none (design doc, decision 14).
+- `siros-zkp-catalogues` reads a registration certificate through the trust service's verdict
+  (design doc, reading 22). A request whose `verifier_info` carries a `registration_cert` needs
+  a `registration_cert` verdict in the decision's facts. Without one it is
+  `VerifierIdRule::RegistrationCertificate`. The `x509_san_dns` form refuses a
+  verdict that names an intermediary. The `semantic` form takes the verdict's semantics
+  identifier, else the access certificate's. `policy::admitted` gives the `verifier_id` of both
+  forms, `PolicyRequest::facts` reads the decision's facts, and `SEMANTICS_IDENTIFIER` moves to
+  `verifier_id`. `PolicyRule::VerifierInfo` follows OpenID4VP 1.0, Section 5.1: a non-empty
+  array, each attestation with a string `format` and an object or string `data`.
 - `siros-trust` takes the core's `Timestamp` and identifiers. Its chain
   reader is part of the crate, without a feature, on the workspace's
   `x509-cert`, `der`, `p256` and `p384`.

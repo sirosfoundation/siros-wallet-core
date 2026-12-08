@@ -337,11 +337,46 @@ pub fn cases() -> Vec<Case> {
         ),
         (
             "intermediary",
-            verifier_id(VerifierId::x509_san_dns(
-                &ClientId::parse(CLIENT_ID).unwrap(),
-                Intermediary::Named,
-            )),
+            stated(
+                VerifierIdForm::X509SanDns,
+                Some(registration_cert()),
+                Some(r#"{"registration_cert": {"intermediary": {"sub": "VATFR-12345678901"}}}"#),
+            ),
             Got::VerifierId(VerifierIdRule::Intermediary),
+        ),
+        // OpenID4VP 1.0, Section 5.1: `verifier_info` is a non-empty array of attestations.
+        (
+            "verifier_info_malformed",
+            stated(VerifierIdForm::X509SanDns, Some(json!({})), None),
+            Got::Policy(PolicyRule::VerifierInfo),
+        ),
+        // nym_auth catalogue, "Verifier identity": the query is invalid when the registration
+        // certificate names an intermediary. Facts without the trust service's verdict lack
+        // `intermediary`, and the wallet reads no unvalidated certificate (Section 5.1).
+        (
+            "registration_certificate",
+            stated(
+                VerifierIdForm::X509SanDns,
+                Some(registration_cert()),
+                Some(r#"{"semantics_identifier": "VATFR-12345678901"}"#),
+            ),
+            Got::VerifierId(VerifierIdRule::RegistrationCertificate),
+        ),
+        // The `semantic` form takes the identifier from the registration certificate when one is
+        // present. The access certificate's alone is no authenticated source for it.
+        (
+            "registration_certificate_semantic",
+            stated(
+                VerifierIdForm::Semantic,
+                Some(registration_cert()),
+                Some(r#"{"semantics_identifier": "VATFR-12345678901"}"#),
+            ),
+            Got::VerifierId(VerifierIdRule::RegistrationCertificate),
+        ),
+        (
+            "semantic_id_missing",
+            stated(VerifierIdForm::Semantic, None, None),
+            Got::VerifierId(VerifierIdRule::SemanticIdMissing),
         ),
     ]
 }

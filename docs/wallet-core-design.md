@@ -2609,6 +2609,27 @@ over-asking (CS-13 WU-INT-01). It ignores the formats it does not know (§5.11),
 the name the consent shows, the intermediated Relying Party's (CS-13 WU-INT-04), and with CS-13
 §7.5's warnings in its facts.
 
+The trust service states two members of its facts for nym_auth's `verifier_id`
+(siros-zkp-catalogues `verifier_id::Stated`; nym_auth rulebook, "Verifier identity"):
+- `semantics_identifier`, a string: the access certificate's semantics identifier (ETSI TS
+  119 475 §5.1.3).
+- `registration_cert`, an object: the service's verdict on a registration certificate it
+  validated. The verdict's `semantics_identifier` is the end Relying Party's. Its `intermediary`,
+  of any value, is present when the certificate names an intermediary.
+
+The service writes `registration_cert` only for a certificate that passed its checks; a failed
+certificate is its `Deny`. Facts without `registration_cert` therefore state no validated
+certificate:
+- A request whose `verifier_info` carries a `registration_cert` is refused
+  (`VerifierIdRule::RegistrationCertificate`). §5.1 lets a wallet use an attestation only after
+  it validates the signature and the binding.
+- Under HAIP's width the service ignores `verifier_info`, so nym_auth refuses every request that
+  carries a registration certificate.
+- The `semantic` form reads the top-level `semantics_identifier`. Its absence is
+  `SemanticIdMissing`.
+
+With a verdict, the `semantic` form reads the verdict's `semantics_identifier` alone.
+
 **23. The `redirect_uri` a Response URI returns** is a URI with a scheme (RFC 3986 §3), a fragment
 included: §8.2's example carries `#response_code=...`. A relative reference is
 `AnswerError::RedirectUri`.
@@ -7041,7 +7062,7 @@ maps onto the plan's crates:
 | `siros_oid4vp::{ClientId, ClientIdError, ClientIdPrefix}` | siros-zkp-catalogues `request_object`, `verifier_id`, `policy` | `ids::ClientId` and the registered prefix's `PrefixName` |
 | `siros_oid4vp::{Protocol, ResponseMode, AttestationFormat}` | siros-zkp-catalogues `request`, `policy` | The DC API protocols of `arrival`; the accepted mode's `ModeName`; `verifier_info` as received |
 | `siros_oid4vp::{Handover, JwkThumbprint, ec_jwk_thumbprint, Nonce, Origin}` | siros-zkp-catalogues `request_object`, `presenter`, `testing` | The core's `session` handover and thumbprint, siros-mdoc's from section 6's commit 6; `ids::{Nonce, Origin}` |
-| `siros_oid4vp::{SemanticIdentifier, SemanticIdError}` | siros-zkp-catalogues `verifier_id` | siros-zkp-catalogues' own `semantic` module, moved. Its input is `Verifier::facts()`, where the trust service states the access certificate's semantics identifier (ETSI TS 119 475 §5.1.3). |
+| `siros_oid4vp::{SemanticIdentifier, SemanticIdError}` | siros-zkp-catalogues `verifier_id` | siros-zkp-catalogues' own `semantic` module, moved. Its input is `Verifier::facts()`, where the trust service states the semantics identifiers of reading 22's contract. |
 | `siros_oid4vp::{Effect, EffectResult, IntakeState, Step, TrustAnswer}` | siros-zkp-catalogues `testing` | The core's `Fetch`, `Envelope::questions`, `Pending::authenticate` and `Decision`, over `siros_testkit::x509`'s certificates |
 | `siros_mdoc::{Mdoc, MdocError, IssuerSignedItem, ElementIdentifier, DigestAlgorithm, CoseAlgorithm, SigStructure, P256Key, PointError}` | siros-zkp-catalogues `mdoc`, `attestation`, tests | siros-mdoc's stored-mdoc reader (section 10.3) |
 | `siros_mdoc::es256_verifies` | siros-zkp-catalogues `attestation` | ECDSA verification through p256 in siros-zkp-catalogues |

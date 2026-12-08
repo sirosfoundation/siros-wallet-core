@@ -14,7 +14,7 @@ use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use siros_openid4vp::cbor::Value as Cbor;
 use siros_openid4vp::ids::{ClientId, Origin};
-use siros_openid4vp::json::Node;
+use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::modes::DirectPostJwt;
 use siros_openid4vp::request::Query;
 use siros_openid4vp::routing::{ChannelKind, Mode, ModeName};
@@ -29,10 +29,13 @@ use siros_zkp_catalogues::policy::{
 };
 use siros_zkp_catalogues::presenter::{Answer, ProveError, Unanswerable};
 use siros_zkp_catalogues::prover::{ProofFailure, ProverFailure};
+use siros_zkp_catalogues::request::NymAuthRequest;
 use siros_zkp_catalogues::request_object::{check_request, Channel, Signing};
 use siros_zkp_catalogues::system::{NymAuthSystem, Unsupported};
 use siros_zkp_catalogues::testing::read_query;
-use siros_zkp_catalogues::verifier_id::{Intermediary, LengthError, VerifierId, VerifierIdRule};
+use siros_zkp_catalogues::verifier_id::{
+    Intermediary, LengthError, VerifierId, VerifierIdForm, VerifierIdRule,
+};
 use siros_zkp_catalogues::verify::{
     verify, IssuerKeySetError, OwnQueryFault, ProofEncodingFault, ProofTimeError, Rejection,
     ResultsFault, Tolerance, VerifyInput,
@@ -58,6 +61,8 @@ enum Got {
     Verify(Rejection),
     Policy(PolicyRule),
     VerifierId(VerifierIdRule),
+    /// The wallet admits the request under this `verifier_id`.
+    Identified(String),
     Accepted,
 }
 
@@ -212,6 +217,10 @@ impl PolicyRequest for Routed {
     fn verifier_info(&self) -> Option<&Node<'_>> {
         None
     }
+
+    fn facts(&self) -> Option<&Object<'static>> {
+        None
+    }
 }
 
 /// nym_auth catalogue, "Response confidentiality": a redirect request's mode is `direct_post.cwt`
@@ -252,6 +261,36 @@ fn one_response_mode_rule() {
         };
         assert_eq!(policed, want, "signed_and_encrypted, {mode} {sealed:?}");
     }
+}
+
+/// A registration certificate (ETSI TS 119 475) whose payload names an intermediary, as
+/// `verifier_info` carries it (OpenID4VP 1.0, Section 5.1). The wallet reads no payload.
+const REGISTRATION_CERT: &str = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJWQVRCRS0wODc2ODY2MTQyIiwiaW50ZXJtZWRpYXJ5Ijp7InN1YiI6IlZBVEZSLTEyMzQ1Njc4OTAxIiwibmFtZSI6ImJyb2tlci5leGFtcGxlIn19.c2ln";
+
+/// `verifier_info` with [`REGISTRATION_CERT`].
+fn registration_cert() -> Value {
+    json!([{"format": "registration_cert", "data": REGISTRATION_CERT}])
+}
+
+/// What the wallet makes, in the form `form`, of the signed request that carries
+/// `verifier_info`, under a trust decision that states `facts`.
+fn stated(form: VerifierIdForm, verifier_info: Option<Value>, facts: Option<&str>) -> Got {
+    let mut object = request_object(&query(None, false), NONCE);
+    if let Some(verifier_info) = verifier_info {
+        object["verifier_info"] = verifier_info;
+    }
+    let facts = facts.map(|facts| match Node::parse(facts).unwrap().into_owned() {
+        Node::Object(facts) => facts,
+        _ => panic!("facts are an object"),
+    });
+    signed_object(&object).authenticated_stating(facts, |request| {
+        match NymAuthRequest::new(request, form, &registry()) {
+            Ok(request) => Got::Identified(request.session().verifier_id.as_str().to_owned()),
+            Err(RequestRefusal::Policy(rule)) => Got::Policy(rule),
+            Err(RequestRefusal::VerifierId(rule)) => Got::VerifierId(rule),
+            Err(RequestRefusal::Transcript) => panic!("the transcript encodes"),
+        }
+    })
 }
 
 fn verifier_id(result: Result<VerifierId, VerifierIdRule>) -> Got {
@@ -381,6 +420,34 @@ fn every_refusal_rule() {
     assert_eq!(
         policy(|_| {}, Signing::Signed, Channel::Redirect),
         Got::Accepted
+    );
+    // nym_auth catalogue, "Verifier identity": the trust service's verdict on the registration
+    // certificate admits it, and the `semantic` form takes the certificate's identifier.
+    let verdict = r#"{"semantics_identifier": "VATFR-12345678901",
+        "registration_cert": {"semantics_identifier": "VATBE-0876866142"}}"#;
+    assert_eq!(
+        stated(
+            VerifierIdForm::X509SanDns,
+            Some(registration_cert()),
+            Some(verdict)
+        ),
+        Got::Identified(CLIENT_ID.to_owned())
+    );
+    assert_eq!(
+        stated(
+            VerifierIdForm::Semantic,
+            Some(registration_cert()),
+            Some(verdict)
+        ),
+        Got::Identified("semantic_id:VATBE-0876866142".to_owned())
+    );
+    assert_eq!(
+        stated(
+            VerifierIdForm::Semantic,
+            None,
+            Some(r#"{"semantics_identifier": "VATFR-12345678901"}"#)
+        ),
+        Got::Identified("semantic_id:VATFR-12345678901".to_owned())
     );
     let failures: Vec<String> = cases
         .into_iter()

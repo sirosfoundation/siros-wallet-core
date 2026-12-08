@@ -19,6 +19,7 @@ use siros_openid4vp::authenticate::{Authenticated, OriginPolicy, TrustConfig};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::host::{Seconds, Timestamp};
 use siros_openid4vp::jose::Skew;
+use siros_openid4vp::json::Object;
 use siros_openid4vp::plugins::{Registry, RegistryBuilder};
 use siros_openid4vp::refusal::Refusal;
 use siros_openid4vp::request::Query;
@@ -107,13 +108,18 @@ pub struct SignedRequest {
 
 /// The Request Object of [`request_object`] for `query` and `nonce`, signed by the Verifier.
 pub fn signed_request(query: &Value, nonce: &str) -> SignedRequest {
+    signed_object(&request_object(query, nonce))
+}
+
+/// The Request Object `object`, signed by the Verifier.
+pub fn signed_object(object: &Value) -> SignedRequest {
     let (key, der) = verifier();
     let header =
         json!({"alg": "ES256", "typ": "oauth-authz-req+jwt", "x5c": [STANDARD.encode(&der)]});
     let input = format!(
         "{}.{}",
         URL_SAFE_NO_PAD.encode(header.to_string().as_bytes()),
-        URL_SAFE_NO_PAD.encode(request_object(query, nonce).to_string().as_bytes())
+        URL_SAFE_NO_PAD.encode(object.to_string().as_bytes())
     );
     let signature: Signature = key.sign(input.as_bytes());
     SignedRequest {
@@ -146,6 +152,16 @@ impl SignedRequest {
     /// `x509_san_dns` Client Identifier bound to the access certificate's key, and the trust
     /// service's permit.
     pub fn authenticated<R>(&self, with: impl FnOnce(&Authenticated<'_>) -> R) -> R {
+        self.authenticated_stating(None, with)
+    }
+
+    /// `with` of the request as [`SignedRequest::authenticated`] gives it, under a trust decision
+    /// that states `facts` about the Verifier.
+    pub fn authenticated_stating<R>(
+        &self,
+        facts: Option<Object<'static>>,
+        with: impl FnOnce(&Authenticated<'_>) -> R,
+    ) -> R {
         let registry = registry();
         let host = TestHost::default();
         let config = TrustConfig {
@@ -157,7 +173,10 @@ impl SignedRequest {
             .resume(FetchAnswer::Body(&self.object), &registry, &host)
             .unwrap();
         let envelope = Envelope::parse(&received, &registry).unwrap();
-        let trust = TestTrust::default();
+        let trust = TestTrust {
+            facts,
+            ..TestTrust::default()
+        };
         let context = Language::English.shared().unwrap();
         let authenticated = envelope
             .questions(&registry, &config, &host)
