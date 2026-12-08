@@ -558,8 +558,9 @@ pub struct PublicJwk(Object<'static>);
 pub struct VerificationKey(PublicJwk);
 ```
 
-`CompactJws::parse` splits the text on `.` into exactly three parts, decodes each with base64's
-URL-safe alphabet without padding, and parses the header with the core's `json` module. It
+`CompactJws::parse` splits the text on `.` into exactly three parts, and stops at the fourth
+`.`. It decodes each part with base64's URL-safe alphabet without padding, and parses the header
+with the core's `json` module. It
 refuses per `JwsError`: an `alg` absent, no string, or `none` (RFC 8725 §3.2); a `crit` that is
 empty, sits outside the protected header, or names a header the wallet does not process (RFC
 7515 §4.1.11). `JsonJws::parse` reads the general and the flattened serialization the same way,

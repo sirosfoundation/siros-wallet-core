@@ -11,9 +11,9 @@ use crate::detail;
 use crate::host::CoreHost;
 #[cfg(feature = "request-decryption")]
 use crate::host::EphemeralKey;
-use crate::jose::CompactJws;
 #[cfg(feature = "request-decryption")]
 use crate::jose::{CompactJwe, JwsError};
+use crate::jose::{CompactJws, segments};
 use crate::plugins::caused;
 use crate::plugins::{Build, Fault, Registry};
 use crate::recourse::{self, Rejected};
@@ -153,7 +153,7 @@ impl<'a> Fetch<'a> {
             FetchAnswer::Failed(failure) => return Err(end_user(Unreadable::Fetch(failure))),
             FetchAnswer::Body(body) => body,
         };
-        let text: Cow<'a, str> = if body.split('.').count() == 5 {
+        let text: Cow<'a, str> = if segments::<5>(body).is_some() {
             Cow::Owned(decrypted(body, method, registry, host).map_err(end_user)?)
         } else {
             Cow::Borrowed(body)

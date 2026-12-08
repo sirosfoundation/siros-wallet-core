@@ -20,6 +20,7 @@ use crate::json::{JsonError, Node, Object};
 use crate::names::NameIndex;
 #[cfg(feature = "request-decryption")]
 use crate::request::{ContentEncryption, KeyAgreement};
+pub(crate) use parts::segments;
 use parts::{decode, object, utf8};
 
 #[cfg(feature = "resolve")]
@@ -244,18 +245,14 @@ impl<'t> CompactJws<'t> {
     /// The text breaks a rule of [`JwsError`].
     pub fn parse(text: impl Into<Cow<'t, str>>) -> Result<Self, JwsError> {
         let text = text.into();
-        let (header, payload, signature) = match text.split('.').collect::<Vec<_>>()[..] {
-            [header, payload, signature] => (header, payload, signature),
-            _ => return Err(JwsError::Structure),
-        };
-        let signing_input = format!("{header}.{payload}");
-        let header = ProtectedHeader::parse(&decode(header).map_err(|_| JwsError::Base64)?)?;
-        let payload = utf8(&decode(payload).map_err(|_| JwsError::Base64)?)?.into_owned();
+        let [header_part, payload_part, signature] = segments(&text).ok_or(JwsError::Structure)?;
+        let header = ProtectedHeader::parse(&decode(header_part).map_err(|_| JwsError::Base64)?)?;
+        let payload = utf8(&decode(payload_part).map_err(|_| JwsError::Base64)?)?.into_owned();
         let signature = JwsSignature(decode(signature).map_err(|_| JwsError::Base64)?);
         Ok(Self {
             header,
             payload,
-            signing_input,
+            signing_input: format!("{header_part}.{payload_part}"),
             signature,
             text,
         })
@@ -527,10 +524,8 @@ impl<'t> CompactJwe<'t> {
     ///
     /// The text breaks a rule of [`JweError`].
     pub fn parse(text: &'t str, accepted: &JweAlgorithms) -> Result<Self, JweError> {
-        let parts: Vec<&str> = text.split('.').collect();
-        let [header, _, _, _, _] = parts.as_slice() else {
-            return Err(JweError::Structure);
-        };
+        let parts: [&str; 5] = segments(text).ok_or(JweError::Structure)?;
+        let [header, ..] = parts;
         let header = decode(header).map_err(|_| JweError::Base64)?;
         if parts.iter().any(|part| decode(part).is_err()) {
             return Err(JweError::Base64);
@@ -581,8 +576,6 @@ impl<'t> CompactJwe<'t> {
 /// holds: what a refused JWS still names (reading 3).
 #[must_use]
 pub fn payload_text(text: &str) -> Option<String> {
-    let [_, payload, _] = text.split('.').collect::<Vec<_>>()[..] else {
-        return None;
-    };
+    let [_, payload, _] = segments(text)?;
     String::from_utf8(decode(payload).ok()?).ok()
 }

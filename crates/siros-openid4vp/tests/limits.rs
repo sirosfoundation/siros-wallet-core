@@ -10,6 +10,7 @@ use std::cell::Cell;
 use siros_openid4vp::arrival::Unreadable;
 use siros_openid4vp::cbor::{self, CborError};
 use siros_openid4vp::claims::{Claims, ClaimsError, MAX_OPTIONS};
+use siros_openid4vp::jose::CompactJws;
 use siros_openid4vp::jose::{JsonJws, JwsError, MAX_SIGNATURES};
 use siros_openid4vp::json::{JsonError, MAX_DEPTH, MAX_TEXT, Node};
 use siros_openid4vp::refusal::{ErrorCode, Refused};
@@ -189,6 +190,16 @@ fn a_text_past_max_text_is_refused_before_it_is_read() {
         "{heap:?} for {} bytes",
         hostile.len()
     );
+}
+
+/// A compact JWS splits into four slices at most: 8 MiB of dots are refused with 64 bytes of
+/// heap, four slices of 16 bytes.
+#[test]
+fn a_compact_jws_of_dots_is_refused_within_four_slices() {
+    let dots = ".".repeat(8 << 20);
+    let (read, heap) = measured(|| CompactJws::parse(dots.as_str()).err());
+    assert_eq!(read, Some(JwsError::Structure));
+    assert!(heap.bytes <= 4 * size_of::<&str>(), "{heap:?}");
 }
 
 /// `levels` CBOR arrays, each inside the one before, around a 0.
