@@ -2295,6 +2295,9 @@ pub struct Distinct<T>(Vec<T>);
 pub struct FieldNames<const N: usize>([&'static str; N]);
 ```
 
+- `Node::parse` reads a text once, in document order. It refuses arrays and objects nested deeper
+  than `json::MAX_DEPTH`, 64 levels (`JsonError::TooDeep`), the wallet's bound under RFC 8259 §9.
+  The request's parameters object is the first level of its members and of `client_metadata`.
 - `known_object! { "name" => Option<Node>, .. }` writes the object of the members present, in the
   written order. A repeated name fails the build (E0080).
 - `cbor::distinct_map(pairs, read)` reads a decoded map, whose keys the decoder holds distinct, into
@@ -6567,7 +6570,7 @@ crate, onto the core's types, with each test whose expected value has an externa
 | :-- | :-- |
 | `cbor`: `decode`, `decode_sequence`, `Item`, `Kind`, `CborError`, `Unsupported`; definite lengths, distinct keys, depth 32, `MAX_INPUT` | The core's `cbor`: one RFC 8949 item, keys distinct at every depth, depth 256, RFC 8949 §3's heads (section 4.9.4). RFC 8742's sequences leave with the earlier port, their only caller. |
 | `cbor::Value::encode`: RFC 8949 §4.2.1's deterministic encoding | Carried over into the core's `cbor`, behind `cbor`. Its first caller is siros-zkp-req's presentation encoding (decision 9: "lands with its first caller"). |
-| `json`: `Json::parse_unique`, `JsonNumber`, `JsonFault`, `ReadFault`, `JsonTextError` | The core's `json`: a repeated name refused at every level, number texts kept. |
+| `json`: `Json::parse_unique`, `JsonNumber`, `JsonFault`, `ReadFault`, `JsonTextError` | The core's `json`: a repeated name refused at every level, number texts kept, nesting at most 64 levels (`MAX_DEPTH`). |
 | `base64url`, `base64`, `Base64Error` | The base64 crate, which each crate names (the owner's ruling against primitives crates). |
 | `chain::CertificateChain` | siros-x509's `X5c` for the Verifier. For the issuer, the DER chain that siros-mdoc and siros-sdjwt read and siros-trust takes. |
 | `date`: `Date`, `DateTime`, `is_leap` | siros-syntax's schemas `date` and `date_time`, a leap second in `date_time`'s check, for a shown value; siros-mdoc's `stored::dates` for its `full-date` and `tdate` elements and its MSO's instants; the core's `Timestamp` for instants; siros-zkp-catalogues' own `date` module for the zkp crates (section 10.5). |

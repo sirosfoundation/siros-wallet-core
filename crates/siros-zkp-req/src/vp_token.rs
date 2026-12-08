@@ -47,6 +47,7 @@ impl VpTokenError {
         match self {
             Self::NotJson(JsonError::Syntax(_)) | Self::NotObject => "response_not_object",
             Self::NotJson(JsonError::DuplicateMember { .. }) => "duplicate_member",
+            Self::NotJson(JsonError::TooDeep) => "response_too_deep",
             Self::QueryIdMissing => "query_id_missing",
             Self::NotArray => "presentations_not_array",
             Self::Empty => "presentations_empty",

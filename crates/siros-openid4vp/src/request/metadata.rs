@@ -40,7 +40,8 @@ pub struct ClientMetadata<'a> {
 }
 
 impl<'a> ClientMetadata<'a> {
-    /// Parses the client metadata; an absent parameter is an empty object.
+    /// Parses the client metadata, a member of the request's parameters; an absent parameter is
+    /// an empty object.
     pub fn parse(raw: Option<&'a RawValue>) -> Result<Self, MetadataError> {
         let object = match raw {
             None => {
@@ -49,7 +50,7 @@ impl<'a> ClientMetadata<'a> {
                     keys: Vec::new(),
                 });
             }
-            Some(raw) => match Node::from_raw(raw)? {
+            Some(raw) => match Node::from_member(raw)? {
                 Node::Object(object) => object,
                 _ => return Err(MetadataError::NotObject),
             },

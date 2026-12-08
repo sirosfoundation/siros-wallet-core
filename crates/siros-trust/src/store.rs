@@ -106,6 +106,7 @@ impl StoreError {
         match self {
             Self::Json(JsonError::Syntax(_)) => "trust_store_json",
             Self::Json(JsonError::DuplicateMember { .. }) => "trust_store_member_repeated",
+            Self::Json(JsonError::TooDeep) => "trust_store_too_deep",
             Self::NotArray => "trust_store_not_array",
             Self::Entry { error, .. } => error.code(),
             Self::Repeated(_) => "trust_store_entry_repeated",

@@ -35,7 +35,15 @@ pub enum JsonError {
         /// The name.
         member: String,
     },
+    /// Arrays and objects nest deeper than [`MAX_DEPTH`] levels.
+    #[error("arrays and objects nest deeper than {} levels", MAX_DEPTH)]
+    #[explain(id = "json.too_deep")]
+    TooDeep,
 }
+
+/// The deepest nesting of arrays and objects the reader reads. RFC 8259 §9 lets an implementation
+/// limit it; this is the wallet's bound. Each level is one frame of the reader's recursion.
+pub const MAX_DEPTH: usize = 64;
 
 impl From<serde_json::Error> for JsonError {
     fn from(error: serde_json::Error) -> Self {
@@ -100,9 +108,15 @@ impl<'a> Node<'a> {
         Self::from_raw(raw)
     }
 
-    /// Parses a JSON value already delimited by `serde_json`.
+    /// Parses a JSON value already delimited by `serde_json`, read as a text of its own.
     pub fn from_raw(raw: &'a RawValue) -> Result<Self, JsonError> {
-        Reader::new(raw.get()).document()
+        Reader::new(raw.get()).document(0)
+    }
+
+    /// Parses a member's value of a text's top-level object: its nesting counts that object's
+    /// level.
+    pub(crate) fn from_member(raw: &'a RawValue) -> Result<Self, JsonError> {
+        Reader::new(raw.get()).document(1)
     }
 
     /// The object of these members in their order; refused when a name repeats.
@@ -585,9 +599,10 @@ impl<'a> Reader<'a> {
         Self { text, at: 0 }
     }
 
-    /// The text's one value, with white space around it alone.
-    fn document(mut self) -> Result<Node<'a>, JsonError> {
-        let value = self.value()?;
+    /// The text's one value, with white space around it alone, `depth` levels inside the
+    /// document.
+    fn document(mut self, depth: usize) -> Result<Node<'a>, JsonError> {
+        let value = self.value(depth)?;
         self.space();
         match self.peek() {
             None => Ok(value),
@@ -595,11 +610,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn value(&mut self) -> Result<Node<'a>, JsonError> {
+    /// The value at the position, `depth` levels inside the document.
+    fn value(&mut self, depth: usize) -> Result<Node<'a>, JsonError> {
         self.space();
         match self.peek() {
-            Some(b'{') => self.object().map(Node::Object),
-            Some(b'[') => self.array().map(Node::Array),
+            Some(b'{') => self.object(deeper(depth)?).map(Node::Object),
+            Some(b'[') => self.array(deeper(depth)?).map(Node::Array),
             Some(b'"') => self.string().map(Node::String),
             Some(b't') => self.literal("true", Node::Bool(true)),
             Some(b'f') => self.literal("false", Node::Bool(false)),
@@ -608,7 +624,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn object(&mut self) -> Result<Object<'a>, JsonError> {
+    /// The object at the position, its members `depth` levels inside the document.
+    fn object(&mut self, depth: usize) -> Result<Object<'a>, JsonError> {
         self.expect(b'{')?;
         let mut members = Vec::new();
         self.space();
@@ -618,7 +635,7 @@ impl<'a> Reader<'a> {
                 let name = self.string()?;
                 self.space();
                 self.expect(b':')?;
-                let value = self.value()?;
+                let value = self.value(depth)?;
                 members.push(Member { name, value });
                 self.space();
                 if self.eat(b'}') {
@@ -630,7 +647,8 @@ impl<'a> Reader<'a> {
         Object::new(members)
     }
 
-    fn array(&mut self) -> Result<Vec<Node<'a>>, JsonError> {
+    /// The array at the position, its items `depth` levels inside the document.
+    fn array(&mut self, depth: usize) -> Result<Vec<Node<'a>>, JsonError> {
         self.expect(b'[')?;
         let mut items = Vec::new();
         self.space();
@@ -638,7 +656,7 @@ impl<'a> Reader<'a> {
             return Ok(items);
         }
         loop {
-            items.push(self.value()?);
+            items.push(self.value(depth)?);
             self.space();
             if self.eat(b']') {
                 return Ok(items);
@@ -738,6 +756,16 @@ impl<'a> Reader<'a> {
     /// A byte serde_json's acceptance rules out: the reader and serde_json disagree.
     fn unexpected(&self) -> JsonError {
         JsonError::Syntax(format!("unexpected input at byte {}", self.at))
+    }
+}
+
+/// The level of an array's or an object's content, the container `depth` levels inside the
+/// document.
+const fn deeper(depth: usize) -> Result<usize, JsonError> {
+    if depth < MAX_DEPTH {
+        Ok(depth + 1)
+    } else {
+        Err(JsonError::TooDeep)
     }
 }
 

@@ -1,0 +1,129 @@
+//! The wallet's bounds on what a Verifier sends. Each hostile input is refused with its bound's
+//! error before the work it asks for, and an honest input at the bound is read. A counting
+//! allocator measures the heap each reading asks for.
+
+mod common;
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+use siros_openid4vp::arrival::Unreadable;
+use siros_openid4vp::json::{JsonError, MAX_DEPTH};
+use siros_openid4vp::request::MetadataError;
+
+use common::{parameters, request_of, test_queries, unsigned};
+
+/// The heap a thread asked for since its count began: the bytes of every allocation and
+/// reallocation, and the largest one.
+#[derive(Debug, Clone, Copy, Default)]
+struct Heap {
+    bytes: usize,
+    largest: usize,
+}
+
+thread_local! {
+    static HEAP: Cell<Heap> = const { Cell::new(Heap { bytes: 0, largest: 0 }) };
+}
+
+/// Counts a request for `size` bytes on the calling thread. A thread whose locals are gone
+/// counts nothing.
+fn count(size: usize) {
+    HEAP.try_with(|heap| {
+        let Heap { bytes, largest } = heap.get();
+        heap.set(Heap {
+            bytes: bytes.saturating_add(size),
+            largest: largest.max(size),
+        });
+    })
+    .unwrap_or_default();
+}
+
+struct Counting;
+
+// SAFETY: each method counts, then forwards its arguments to the system allocator unchanged.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        // SAFETY: the caller's contract for `alloc` holds for `System.alloc`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        // SAFETY: the caller's contract for `alloc_zeroed` holds for `System.alloc_zeroed`.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count(new_size);
+        // SAFETY: `ptr` came from this allocator, which is the system allocator's.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` came from this allocator, which is the system allocator's.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// What `read` returns, and the heap it asked for on this thread.
+fn measured<T>(read: impl FnOnce() -> T) -> (T, Heap) {
+    HEAP.with(|heap| heap.set(Heap::default()));
+    let out = read();
+    (out, HEAP.with(Cell::get))
+}
+
+/// `levels` arrays, each inside the one before.
+fn nested(levels: usize) -> String {
+    format!("{}{}", "[".repeat(levels), "]".repeat(levels))
+}
+
+/// RFC 8259 §9 lets the wallet bound nesting. The request's parameters object is the first level,
+/// for its members and for `client_metadata` (C6) alike.
+#[test]
+fn nesting_past_max_depth_is_refused_where_it_opens() {
+    let request = |member: &str| parameters(&test_queries(&["q"]), member);
+    // A member's value at the bound reads, one level more is refused.
+    let at_bound = request(&format!(r#""x":{}"#, nested(MAX_DEPTH - 1)));
+    let received = unsigned(&at_bound).expect("64 levels read");
+    request_of(&received).expect("the request reads");
+    let past = request(&format!(r#""x":{}"#, nested(MAX_DEPTH)));
+    assert!(matches!(
+        unsigned(&past),
+        Err(siros_testkit::fixtures::FixtureError::Unreadable(
+            Unreadable::Json(JsonError::TooDeep)
+        ))
+    ));
+    // client_metadata nests inside the parameters too.
+    let metadata =
+        |levels: usize| request(&format!(r#""client_metadata":{{"x":{}}}"#, nested(levels)));
+    let at_bound = metadata(MAX_DEPTH - 2);
+    let received = unsigned(&at_bound).expect("received");
+    let request_at_bound = request_of(&received).expect("the request reads");
+    assert!(request_at_bound.envelope().client_metadata().is_ok());
+    let past = metadata(MAX_DEPTH - 1);
+    let received = unsigned(&past).expect("received");
+    let request_past = request_of(&received).expect("C6 is the matcher's");
+    assert_eq!(
+        request_past.envelope().client_metadata().err(),
+        Some(&MetadataError::Json(JsonError::TooDeep))
+    );
+    // A hostile depth is refused at its 65th level, without a frame per level: the heap is
+    // serde_json's validation, a byte per open level in a vector that doubles as it grows.
+    let hostile = request(&format!(r#""x":{}"#, nested(1_000_000)));
+    let (read, heap) = measured(|| unsigned(&hostile).map(drop));
+    assert!(matches!(
+        read,
+        Err(siros_testkit::fixtures::FixtureError::Unreadable(
+            Unreadable::Json(JsonError::TooDeep)
+        ))
+    ));
+    assert!(
+        heap.bytes <= 4 * hostile.len(),
+        "{heap:?} for {} bytes",
+        hostile.len()
+    );
+}

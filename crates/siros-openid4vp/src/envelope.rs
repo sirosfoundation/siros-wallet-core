@@ -40,7 +40,7 @@ impl<'r> Parameters<'r> {
             .members()
             .filter(|(name, _)| *name != "client_metadata")
             .map(|(name, value)| {
-                Node::from_raw(value).map(|value| Member {
+                Node::from_member(value).map(|value| Member {
                     name: Cow::Owned(name.to_owned()),
                     value,
                 })
