@@ -307,11 +307,19 @@ fn a_did_request_by_uri_binds_its_endpoint_as_the_trust_decision_lists_it() {
 
 #[test]
 fn a_request_object_under_another_key_is_refused_as_a8() {
-    // The document holds the Verifier's key; the Request Object is signed by another.
-    let other = P256Scalar::new([7; 32]).expect("a scalar");
+    // The document holds the Verifier's key. The attacker signs the Request Object and puts its
+    // own public key in the protected header's `jwk` (RFC 7515 §4.1.3), where a faulty prefix
+    // would read it.
+    let attacker = P256Scalar::new([7; 32]).expect("a scalar");
+    let jwk = key_jwk(&attacker)
+        .expect("the attacker's JWK")
+        .json_compact()
+        .to_string();
+    let header =
+        format!(r#"{{"alg":"ES256","typ":"oauth-authz-req+jwt","kid":"{KID}","jwk":{jwk}}}"#);
     let honest = honest();
     assert_eq!(
-        failure(&other, &header(KID), CLIENT_ID, &honest),
+        failure(&attacker, &header, CLIENT_ID, &honest),
         (Refused::Signature, Some("invalid_request_object"))
     );
 }
