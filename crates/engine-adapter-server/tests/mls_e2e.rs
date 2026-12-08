@@ -63,19 +63,44 @@ fn ctx() -> RequestContext {
     }
 }
 
-/// One request against the peer.
-fn request(peer: &Arc<Peer>, method: &str, params: Value) -> Result<Value, Value> {
-    let body = json!({
-        "jsonrpc": "2.0",
-        "id": "r1",
-        "method": method,
-        "params": params,
-    });
-    let response = peer
-        .handle_request_sync(&ctx(), &serde_json::to_vec(&body).expect("serializes"))
-        .expect("the request answers a response")
-        .expect("the request answers a payload");
-    let value: Value = serde_json::from_slice(&response).expect("a JSON response");
+/// Sends one message, answering the parsed response, or `None` for no
+/// response.
+fn send(peer: &Arc<Peer>, message: &Value) -> Option<Value> {
+    peer.handle_request_sync(&ctx(), &serde_json::to_vec(message).expect("serializes"))
+        .expect("the peer answers")
+        .map(|bytes| serde_json::from_slice(&bytes).expect("a JSON response"))
+}
+
+/// The session the [`ctx`] principal creates. Every MLS call names it,
+/// because the peer's owner gate admits a call only on an owned session.
+fn create_session(peer: &Arc<Peer>) -> String {
+    let created = send(
+        peer,
+        &json!({
+            "jsonrpc": "2.0", "id": "c1", "method": "wmp.session.create",
+            "params": { "wmp": { "version": "0.1" } }
+        }),
+    )
+    .expect("the create answers");
+    created["result"]["wmp"]["session_id"]
+        .as_str()
+        .expect("the session id")
+        .to_owned()
+}
+
+/// One request in `session`, answering the result or the error response.
+fn request(
+    peer: &Arc<Peer>,
+    session: &str,
+    method: &str,
+    mut params: Value,
+) -> Result<Value, Value> {
+    params["wmp"] = json!({ "version": "0.1", "session_id": session });
+    let value = send(
+        peer,
+        &json!({ "jsonrpc": "2.0", "id": "r1", "method": method, "params": params }),
+    )
+    .expect("a request answers");
     match value.get("error") {
         Some(_) => Err(value),
         None => Ok(value["result"].clone()),
@@ -85,53 +110,48 @@ fn request(peer: &Arc<Peer>, method: &str, params: Value) -> Result<Value, Value
 #[test]
 fn a_group_create_answers_the_callers_named_group() {
     let peer = mls_peer();
-    // The caller names the group (the params' group_id); the create
-    // answers it with the epoch 0.
-    let created = request(
-        &peer,
-        "wmp.mls.group.create",
-        json!({
-            "wmp": { "version": "0.1" },
-            "group_id": "grp-test-1",
-            "cipher_suite": 1,
-            "group_info": "",
-            "welcomes": {},
-        }),
-    )
-    .expect("the create answers");
+    let session = create_session(&peer);
+    let create = |group_id: &str, welcomes: Value| {
+        request(
+            &peer,
+            &session,
+            "wmp.mls.group.create",
+            json!({ "group_id": group_id, "cipher_suite": 1, "group_info": "", "welcomes": welcomes }),
+        )
+    };
+    let created = create("grp-test-1", json!({})).expect("the create answers");
     assert_eq!(created["group_id"], json!("grp-test-1"));
     assert_eq!(created["epoch"], json!(0));
     // The welcomes-naming create (participants) is the add flow's shape:
     // the create refuses it (-32602), never mints placeholder Welcomes.
-    let refused = request(
-        &peer,
-        "wmp.mls.group.create",
-        json!({
-            "wmp": { "version": "0.1" },
-            "group_id": "grp-test-2",
-            "cipher_suite": 1,
-            "group_info": "",
-            "welcomes": { "wallet-b": "welcome" },
-        }),
-    )
-    .expect_err("the participant-naming create refuses");
+    let refused = create("grp-test-2", json!({ "wallet-b": "welcome" }))
+        .expect_err("the participant-naming create refuses");
     assert_eq!(
         refused["error"]["code"],
         json!(wmp_core::error::ERR_INVALID_PARAMS)
+    );
+    let unnamed = create("", json!({})).expect_err("the unnamed create refuses");
+    assert_eq!(
+        unnamed["error"]["code"],
+        json!(wmp_core::error::ERR_INVALID_PARAMS)
+    );
+    let duplicate = create("grp-test-1", json!({})).expect_err("the second create refuses");
+    assert_eq!(
+        duplicate["error"]["code"],
+        json!(wmp_core::error::ERR_MLS_ERROR)
     );
 }
 
 #[test]
 fn a_join_announces_the_processed_welcome() {
     let peer = mls_peer();
+    let session = create_session(&peer);
     // A join without the processed Welcome refuses (-32602).
     let refused = request(
         &peer,
+        &session,
         "wmp.mls.group.join",
-        json!({
-            "wmp": { "version": "0.1" },
-            "welcome_processed": false,
-        }),
+        json!({ "welcome_processed": false }),
     )
     .expect_err("the unprocessed join refuses");
     assert_eq!(
@@ -140,82 +160,52 @@ fn a_join_announces_the_processed_welcome() {
     );
 }
 
+/// A staged commit that the group cannot process is refused with the MLS
+/// error, so an add or a removal never answers an epoch it did not reach.
 #[test]
-fn an_add_and_a_removal_answer_the_callers_staging() {
+fn a_commit_the_group_cannot_process_is_refused() {
     let peer = mls_peer();
-    // A group exists (the create); the add carries the caller's staged
-    // commit + welcome.
-    let _ = request(
+    let session = create_session(&peer);
+    request(
         &peer,
+        &session,
         "wmp.mls.group.create",
-        json!({
-            "wmp": { "version": "0.1" },
-            "group_id": "grp-lifecycle",
-            "cipher_suite": 1,
-            "group_info": "",
-            "welcomes": {},
-        }),
+        json!({ "group_id": "grp-lifecycle", "cipher_suite": 1, "group_info": "", "welcomes": {} }),
     )
     .expect("the create answers");
-    let added = request(
-        &peer,
-        "wmp.mls.group.add",
-        json!({
-            "wmp": { "version": "0.1" },
-            "participant": "wallet-b",
-            "commit": "commit",
-            "welcome": "welcome",
-        }),
-    )
-    .expect("the add answers");
-    assert!(added.get("epoch").is_some(), "the add names its epoch");
-    let removed = request(
-        &peer,
-        "wmp.mls.group.remove",
-        json!({
-            "wmp": { "version": "0.1" },
-            "participant": "wallet-b",
-            "commit": "commit",
-        }),
-    )
-    .expect("the removal answers");
-    assert!(
-        removed.get("epoch").is_some(),
-        "the removal names its epoch"
-    );
-    // The update notification answers empty (no result).
-    let updated = peer
-        .handle_request_sync(
-            &ctx(),
-            &serde_json::to_vec(&json!({
-                "jsonrpc": "2.0",
-                "method": "wmp.mls.group.update",
-                "params": {
-                    "wmp": { "version": "0.1" },
-                    "commit": "commit",
-                },
-            }))
-            .expect("serializes"),
-        )
-        .expect("the update answers a response");
-    // A notification: no id, no result expected back (the registry may
-    // answer an empty payload).
-    let _ = updated;
+    for (method, params) in [
+        (
+            "wmp.mls.group.add",
+            json!({ "participant": "wallet-b", "commit": "commit", "welcome": "welcome" }),
+        ),
+        (
+            "wmp.mls.group.remove",
+            json!({ "participant": "wallet-b", "commit": "commit" }),
+        ),
+        ("wmp.mls.group.update", json!({ "commit": "commit" })),
+    ] {
+        let refused = request(&peer, &session, method, params).expect_err("the commit refuses");
+        assert_eq!(
+            refused["error"]["code"],
+            json!(wmp_core::error::ERR_MLS_ERROR),
+            "{method}: {refused}"
+        );
+    }
 }
 
 #[test]
-fn a_fetch_answers_the_page_shape() {
+fn the_engine_serves_no_fetch() {
     let peer = mls_peer();
-    let fetched = request(
+    let session = create_session(&peer);
+    let refused = request(
         &peer,
+        &session,
         "wmp.message.fetch",
-        json!({
-            "wmp": { "version": "0.1" },
-            "since_epoch": 0,
-            "sessions": [],
-        }),
+        json!({ "since_epoch": 0, "sessions": [] }),
     )
-    .expect("the fetch answers");
-    assert_eq!(fetched["messages"], json!([]));
-    assert_eq!(fetched["has_more"], json!(false));
+    .expect_err("the fetch refuses");
+    assert_eq!(
+        refused["error"]["code"],
+        json!(wmp_core::error::ERR_CAPABILITY_NOT_SUPPORTED)
+    );
 }
