@@ -109,8 +109,8 @@ impl<'a> Request<'a> {
     /// DCQL's structure, `dcql_query` or a `scope` naming a query required (§5.1), a `scope`'s
     /// queries read as their union; Credential Sets allowing more than [`MAX_ALTERNATIVES`]
     /// alternatives; `nonce` absent, or N1 not URL-safe ASCII;
-    /// `expected_origins` and `transaction_data` breaking their structure; C0, every entry that
-    /// does not decode; P7, a URI request with a query waiving holder binding and no `state`.
+    /// `expected_origins` and `transaction_data` breaking their structure; C0, the first entry
+    /// that does not decode; P7, a URI request with a query waiving holder binding and no `state`.
     ///
     /// # Errors
     ///
@@ -365,20 +365,19 @@ fn strings(raw: &RawValue) -> Option<Vec<Cow<'_, str>>> {
         .collect()
 }
 
-/// Rule C0: every entry decodes, else the refusal of each that does not.
+/// Rule C0: every entry decodes; the first that does not is refused.
 fn decode_entries(raw: Vec<Cow<'_, str>>) -> Result<Vec<Entry<'_>>, Refused> {
-    let mut entries = Vec::new();
-    let mut refusals = Vec::new();
-    for (k, text) in raw.into_iter().enumerate() {
-        match Entry::decode(text) {
-            Ok(entry) => entries.push(entry),
-            Err(malformed) => refusals.push(Refusal::new(UndecodedEntry {
-                entry: EntryIndex(k),
-                malformed,
-            })),
-        }
-    }
-    Refused::of(refusals).map_or(Ok(entries), Err)
+    raw.into_iter()
+        .enumerate()
+        .map(|(k, text)| {
+            Entry::decode(text).map_err(|malformed| {
+                Refused::one(Refusal::new(UndecodedEntry {
+                    entry: EntryIndex(k),
+                    malformed,
+                }))
+            })
+        })
+        .collect()
 }
 
 /// The number of alternatives the sets allow before a repeated one is dropped: the product of
