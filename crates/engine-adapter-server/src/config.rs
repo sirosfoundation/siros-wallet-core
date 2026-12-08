@@ -134,6 +134,12 @@ pub struct Config {
     /// The invitation TTL in seconds when a create carries none
     /// (`ENGINE_INVITATION_TTL_SECS`, issue #77). Default 900.
     pub invitation_ttl_secs: i64,
+    /// The period in seconds of the sweep that removes expired sessions
+    /// and nonces (`ENGINE_SWEEP_INTERVAL_SECS`). Default 60.
+    /// [`EngineServer::spawn_sweeper`](crate::EngineServer::spawn_sweeper)
+    /// runs it.
+    #[serde(default = "default_sweep_interval_secs")]
+    pub sweep_interval_secs: std::num::NonZeroU64,
     /// The persistence path (`ENGINE_PERSISTENCE_PATH`): when non-empty,
     /// the session and invitation stores persist as JSON files under this
     /// directory (`sessions.json` and `invitations.json`), surviving
@@ -152,6 +158,11 @@ pub struct Config {
     /// invitations, the mailbox, the SSE outbox, the well-known, MCP
     /// tools. `ENGINE_RELAY_MODE`.
     pub relay_mode: bool,
+}
+
+/// The sweep period: 60 seconds.
+fn default_sweep_interval_secs() -> std::num::NonZeroU64 {
+    std::num::NonZeroU64::MIN.saturating_add(59)
 }
 
 impl Default for Config {
@@ -182,6 +193,7 @@ impl Default for Config {
             pkcs11_alg: "ES256".to_owned(),
             dpop_trust_anchors_pem: String::new(),
             invitation_ttl_secs: 900,
+            sweep_interval_secs: default_sweep_interval_secs(),
             persistence_path: String::new(),
             mcp_tools: true,
             relay_mode: false,
@@ -303,6 +315,11 @@ impl Config {
         if let Some(value) = text("ENGINE_INVITATION_TTL_SECS") {
             if let Ok(parsed) = value.trim().parse() {
                 config.invitation_ttl_secs = parsed;
+            }
+        }
+        if let Some(value) = text("ENGINE_SWEEP_INTERVAL_SECS") {
+            if let Ok(parsed) = value.trim().parse() {
+                config.sweep_interval_secs = parsed;
             }
         }
         if let Some(value) = text("ENGINE_PERSISTENCE_PATH") {

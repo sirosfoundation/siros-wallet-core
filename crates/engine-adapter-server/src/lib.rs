@@ -56,6 +56,8 @@ use wmp_core::peer::Peer;
 pub struct EngineServer {
     /// The WMP peer the POST handler dispatches through.
     pub peer: Arc<Peer>,
+    /// The peer's handler. [`EngineServer::sweep`] sweeps its stores.
+    handler: Arc<handler::EngineHandler>,
     /// The session store the engine and the health probe share.
     pub store: Arc<dyn wmp_core::session::SessionStore>,
     /// The token validator both transport paths authenticate through.
@@ -192,7 +194,7 @@ impl EngineServer {
                     .ok()
             })
             .flatten();
-        let (peer, runtime) = build_peer(
+        let (peer, runtime, handler) = build_peer(
             &peer_config,
             &peer_store,
             ports.clone(),
@@ -237,6 +239,7 @@ impl EngineServer {
 
         Self {
             peer,
+            handler,
             store,
             validator,
             runtime,
@@ -263,6 +266,45 @@ impl EngineServer {
     ) -> Self {
         self.participant_credential = credential;
         self
+    }
+
+    /// Removes the sessions and the nonces that expired by the system
+    /// clock. Each call blocks on the stores.
+    ///
+    /// # Errors
+    ///
+    /// An unreadable clock, or the first store that fails.
+    pub fn sweep(&self) -> Result<handler::Swept, handler::SweepError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+            .ok_or(handler::SweepError::Clock)?;
+        self.handler.sweep(now)
+    }
+
+    /// Runs [`EngineServer::sweep`] every `config.sweep_interval_secs` on
+    /// the current Tokio runtime, until the task is aborted. A failed sweep
+    /// is logged. The next tick retries it, and `/readyz` reports a store
+    /// that stays down. A deployment that builds the server through
+    /// [`EngineServer::with_stores`] calls this once.
+    #[must_use = "dropping the handle detaches the sweeper; abort it to stop the sweeps"]
+    pub fn spawn_sweeper(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let server = Arc::clone(self);
+        let period = std::time::Duration::from_secs(self.config.sweep_interval_secs.get());
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(period);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticks.tick().await;
+                let sweeper = Arc::clone(&server);
+                match tokio::task::spawn_blocking(move || sweeper.sweep()).await {
+                    Ok(Ok(_swept)) => {}
+                    Ok(Err(err)) => eprintln!("engine-server: sweep: {err}"),
+                    Err(err) => eprintln!("engine-server: the sweep task failed: {err}"),
+                }
+            }
+        })
     }
 
     /// Revokes the token identified by `jti` (engine-parity.md §8 G2):
@@ -311,7 +353,11 @@ fn build_peer(
     outbox: Arc<Outbox>,
     invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
     invitation_key: Option<&Arc<crate::invitation::InvitationKey>>,
-) -> (Arc<Peer>, Arc<engine_core::runtime::FlowRuntime>) {
+) -> (
+    Arc<Peer>,
+    Arc<engine_core::runtime::FlowRuntime>,
+    Arc<handler::EngineHandler>,
+) {
     // The peer needs a handler; the handler needs the runtime; the runtime
     // needs the peer. Break the cycle: build the runtime over a
     // placeholder peer first, then the real handler, then the real peer,
@@ -334,7 +380,7 @@ fn build_peer(
         invitations,
         invitation_key,
     );
-    let peer = wmp_core::peer::PeerBuilder::new(handler)
+    let peer = wmp_core::peer::PeerBuilder::new(handler.clone())
         .session_store(store.clone())
         .transport(Arc::new(crate::outbox::OutboxTransport::new(outbox)))
         .max_message_size(config.max_message_size)
@@ -382,7 +428,7 @@ fn build_peer(
     };
     let peer = peer.build();
     runtime.set_peer(peer.clone());
-    (peer, runtime)
+    (peer, runtime, handler)
 }
 
 /// A placeholder handler that answers every request with `-32601`,
@@ -417,6 +463,7 @@ async fn async_main() {
         .unwrap_or_else(config::Config::from_env);
 
     let server = Arc::new(EngineServer::new(config.clone()));
+    let sweeper = server.spawn_sweeper();
     let app = transport::router(server);
 
     let listener = tokio::net::TcpListener::bind(&config.listen_addr)
@@ -449,10 +496,11 @@ async fn async_main() {
         }
     };
 
-    if let Err(err) = axum::serve(listener, app)
+    let served = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
-        .await
-    {
+        .await;
+    sweeper.abort();
+    if let Err(err) = served {
         eprintln!("engine-server: {err}");
         std::process::exit(1);
     }

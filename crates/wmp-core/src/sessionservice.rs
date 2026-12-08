@@ -450,11 +450,12 @@ impl SessionService {
             Err(StoreError::Unsupported) => {
                 // Cleanup must not run between a fallback rotation's read
                 // and write, so hold every stripe.
-                let guards: Vec<_> = self
+                let guards = self
                     .locks
                     .iter()
-                    .filter_map(|lock| lock.lock().ok())
-                    .collect();
+                    .map(|lock| lock.lock())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
                 let count = self
                     .cfg
                     .store

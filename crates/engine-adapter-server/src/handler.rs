@@ -141,6 +141,29 @@ impl EngineHandler {
         handler
     }
 
+    /// Removes the sessions and the nonces that expired at `now` (unix
+    /// seconds). The session service runs the expire hooks of each removed
+    /// session. wmp-invitation §2.4 removes a nonce at its expiry.
+    ///
+    /// # Errors
+    ///
+    /// The first store that fails. The other store is not swept.
+    pub fn sweep(&self, now: i64) -> Result<Swept, SweepError> {
+        let sessions = self
+            .session
+            .service()
+            .sweep(now)
+            .map_err(SweepError::Sessions)?;
+        let invitations = self
+            .invitations
+            .cleanup(now)
+            .map_err(SweepError::Invitations)?;
+        Ok(Swept {
+            sessions,
+            invitations,
+        })
+    }
+
     /// The message mailbox (issue #77): `wmp.message.deliver` writes,
     /// `wmp.message.poll` reads. The builder's setter (the peer's
     /// constructor path keeps the default).
@@ -581,6 +604,29 @@ pub(crate) fn system_clock() -> Clock {
             .map(|d| d.as_secs() as i64)
             .unwrap_or_default()
     })
+}
+
+/// The records that one sweep removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Swept {
+    /// The expired sessions.
+    pub sessions: usize,
+    /// The expired nonces.
+    pub invitations: usize,
+}
+
+/// Why a sweep failed.
+#[derive(Debug, thiserror::Error)]
+pub enum SweepError {
+    /// The system clock reads before the unix epoch, or past `i64` seconds.
+    #[error("the system clock is unreadable")]
+    Clock,
+    /// The session store failed.
+    #[error("the session sweep failed: {0}")]
+    Sessions(HandlerError),
+    /// The invitation store failed.
+    #[error("the invitation cleanup failed: {0}")]
+    Invitations(wmp_core::invitation::InvitationError),
 }
 
 /// An unexpected failure as the handler's `-32603`.

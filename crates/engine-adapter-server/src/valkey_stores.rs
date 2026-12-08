@@ -8,10 +8,17 @@
 //! this module provides the Valkey implementation. Sessions live at
 //! `engine:sessions:<id>`, nonces at `engine:invitations:<nonce>`. Each key
 //! expires through `EXAT` one second after its record's expiry, the first
-//! second at which `is_expired` holds. A SET index (`engine:session-ids`)
-//! tracks the live session ids for listing — the standard Redis pattern,
-//! no SCAN needed. The store's `cleanup` sweeps the index for sessions
-//! whose Valkey TTL has already expired (the skew-tolerance catch).
+//! second at which `is_expired` holds.
+//!
+//! A sorted set (`engine:session-expiry`) indexes each session key by its
+//! record's `expires_at`. A session without an expiry scores `+inf`.
+//!
+//! - `list` reads the keys that score `now` or later.
+//! - `cleanup` reads the keys that score before `now`. It removes each one
+//!   whose record expired or is gone. It re-scores a record that a later
+//!   write extended.
+//!
+//! A sweep thus reads only the expired entries.
 //!
 //! The token rotation and the creates are atomic in the store, so replicas
 //! that share it agree:
@@ -32,7 +39,7 @@ use fred::types::{Expiration, SetOptions};
 use crate::valkey::Valkey;
 
 const SESSION_PREFIX: &str = "engine:sessions:";
-const SESSION_INDEX: &str = "engine:session-ids";
+const SESSION_INDEX: &str = "engine:session-expiry";
 const INVITATION_PREFIX: &str = "engine:invitations:";
 
 /// The refusal of a failed Valkey command or a session that does not encode.
@@ -61,8 +68,14 @@ fn expiry(expires_at: i64) -> Expiration {
     Expiration::EXAT(expires_at.saturating_add(1))
 }
 
+/// The index score of a record that expires at `expires_at` (unix seconds).
+/// A unix second is exact in an `f64` until the year 285 million.
+fn score(expires_at: Option<i64>) -> f64 {
+    expires_at.map_or(f64::INFINITY, |at| at as f64)
+}
+
 /// The Valkey-backed [`SessionStore`]: sessions as JSON at
-/// `engine:sessions:<id>` with Valkey TTLs, a SET index for listing.
+/// `engine:sessions:<id>` with Valkey TTLs, indexed by expiry.
 pub struct ValkeySessionStore {
     valkey: Valkey,
 }
@@ -90,9 +103,35 @@ impl ValkeySessionStore {
             .transpose()
     }
 
-    fn ids(&self) -> Result<Vec<String>, StoreError> {
+    /// The indexed session keys whose score lies in `[min, max]`.
+    fn indexed(&self, min: f64, max: f64) -> Result<Vec<String>, StoreError> {
         self.valkey
-            .run(async { self.valkey.client.smembers(SESSION_INDEX).await })
+            .run(async {
+                self.valkey
+                    .client
+                    .zrangebyscore(SESSION_INDEX, min, max, false, None)
+                    .await
+            })
+            .map_err(backend)
+    }
+
+    /// Scores `key` by `expires_at` in the index.
+    fn index(&self, key: &str, expires_at: Option<i64>) -> Result<(), StoreError> {
+        self.valkey
+            .run(async {
+                self.valkey
+                    .client
+                    .zadd::<i64, _, _>(
+                        SESSION_INDEX,
+                        None,
+                        None,
+                        false,
+                        false,
+                        (score(expires_at), key),
+                    )
+                    .await
+            })
+            .map(|_added| ())
             .map_err(backend)
     }
 
@@ -111,7 +150,18 @@ impl ValkeySessionStore {
                     .set(&key, value, expire, options, false)
                     .await?;
                 if written.is_some() {
-                    let _added: i64 = self.valkey.client.sadd(SESSION_INDEX, &key).await?;
+                    let _added: i64 = self
+                        .valkey
+                        .client
+                        .zadd(
+                            SESSION_INDEX,
+                            None,
+                            None,
+                            false,
+                            false,
+                            (score(session.expires_at), key.as_str()),
+                        )
+                        .await?;
                 }
                 Ok::<bool, fred::error::Error>(written.is_some())
             })
@@ -153,7 +203,7 @@ impl ValkeySessionStore {
         self.valkey
             .run(async {
                 let _removed: i64 = self.valkey.client.del(key).await?;
-                let _unindexed: i64 = self.valkey.client.srem(SESSION_INDEX, key).await?;
+                let _unindexed: i64 = self.valkey.client.zrem(SESSION_INDEX, key).await?;
                 Ok::<(), fred::error::Error>(())
             })
             .map_err(backend)
@@ -191,7 +241,7 @@ impl SessionStore for ValkeySessionStore {
     }
 
     fn list(&self, now: i64) -> Result<Vec<Session>, StoreError> {
-        let keys = self.ids()?;
+        let keys = self.indexed(score(Some(now)), f64::INFINITY)?;
         let mut sessions = Vec::with_capacity(keys.len());
         for key in keys {
             if let Some(session) = self.read(&key)? {
@@ -203,22 +253,25 @@ impl SessionStore for ValkeySessionStore {
         Ok(sessions)
     }
 
+    /// Valkey's TTL removed most expired records already. Counts the
+    /// index entries that this call removed.
     fn cleanup(&self, now: i64) -> Result<usize, StoreError> {
-        // Valkey's TTL expired most sessions; this sweep catches the skew
-        // cases and cleans the index of dead keys.
-        let keys = self.ids()?;
-        let mut dead = Vec::new();
+        // An entry expired when its score is below `now`, since
+        // `is_expired` holds when `now > expires_at`.
+        let keys = self.indexed(f64::NEG_INFINITY, score(Some(now.saturating_sub(1))))?;
+        let mut removed = 0;
         for key in keys {
             match self.read(&key)? {
-                None => dead.push(key), // the TTL expired the key; the index is stale
-                Some(session) if session.is_expired(now) => dead.push(key),
-                Some(_) => {}
+                Some(session) if !session.is_expired(now) => {
+                    self.index(&key, session.expires_at)?;
+                }
+                Some(_) | None => {
+                    self.remove(&key)?;
+                    removed += 1;
+                }
             }
         }
-        for key in &dead {
-            self.remove(key)?;
-        }
-        Ok(dead.len())
+        Ok(removed)
     }
 
     fn rotate_resumption_token(

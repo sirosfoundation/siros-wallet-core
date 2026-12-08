@@ -233,6 +233,57 @@ fn a_valkey_key_expires_with_its_record() {
     );
 }
 
+/// The sweep reads the expiry index. It drops the entry of an expired
+/// session and keeps a live one, so the index stays bounded.
+#[test]
+#[ignore = "needs the Valkey store that VALKEY_URL names"]
+fn a_sweep_drops_the_index_entry_of_an_expired_session() {
+    let url = valkey_url();
+    let config = fred::prelude::Config::from_url(&url).expect("the url parses");
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let client = fred::prelude::Client::new(config, None, None, None);
+    runtime
+        .block_on(fred::prelude::ClientLike::init(&client))
+        .expect("connect");
+    let indexed = |id: &str| -> Option<f64> {
+        runtime
+            .block_on(fred::prelude::SortedSetsInterface::zscore(
+                &client,
+                "engine:session-expiry",
+                format!("engine:sessions:{id}"),
+            ))
+            .expect("ZSCORE")
+    };
+
+    let store = session_store();
+    let dead = unique("ses-dead");
+    let live = unique("ses-live");
+    for (id, expires_at) in [(&dead, now() - 5), (&live, now() + 900)] {
+        store
+            .create(Session {
+                id: id.clone(),
+                expires_at: Some(expires_at),
+                ..Session::default()
+            })
+            .expect("create");
+    }
+    assert!(indexed(&dead).is_some(), "the expired session is indexed");
+
+    let removed = store.cleanup(now()).expect("cleanup");
+    assert!(removed >= 1, "the sweep removed {removed} entries");
+    assert_eq!(indexed(&dead), None, "the expired entry is gone");
+    assert!(indexed(&live).is_some(), "the live entry stays");
+    assert!(
+        store
+            .list(now())
+            .expect("list")
+            .iter()
+            .any(|session| session.id == live),
+        "the live session is listed"
+    );
+    store.delete(&live).expect("delete");
+}
+
 /// One JSON-RPC request on `POST /wmp` as the bearer `alice`, answering the
 /// status and the parsed reply.
 async fn post_wmp(app: &axum::Router, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
