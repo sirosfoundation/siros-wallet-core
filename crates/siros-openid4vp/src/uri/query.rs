@@ -8,12 +8,13 @@ use std::fmt;
 use serde::de::{self, MapAccess, Visitor};
 
 use crate::arrival::{Unreadable, UriError};
+use crate::names::NameIndex;
 
 /// What serde_urlencoded reads from an Authorization Request URI's query: the four parameters
 /// the core reads, as decoded, or the first name given twice (U4). A parameter without a value
 /// is read as omitted (RFC 6749 §3.1), so it counts toward no repetition; every other name is
 /// ignored, its value unread. serde_urlencoded's error holds a message alone, so the repetition
-/// travels as the value, and the read stops at it.
+/// travels as the value. The names given are sorted once to find it.
 #[derive(Debug)]
 pub(super) enum QueryRead<'a> {
     /// Each name once.
@@ -66,7 +67,7 @@ impl<'de> de::Deserialize<'de> for QueryRead<'de> {
                 f.write_str("an application/x-www-form-urlencoded query")
             }
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<QueryRead<'de>, M::Error> {
-                let mut seen: Vec<Cow<'de, str>> = Vec::new();
+                let mut given: Vec<Cow<'de, str>> = Vec::new();
                 let mut client_id = None;
                 let mut request_uri = None;
                 let mut method = None;
@@ -76,9 +77,6 @@ impl<'de> de::Deserialize<'de> for QueryRead<'de> {
                     if value.is_empty() {
                         continue;
                     }
-                    if seen.contains(&name) {
-                        return Ok(QueryRead::Repeated(name));
-                    }
                     match name.as_ref() {
                         "client_id" => client_id = Some(value),
                         "request_uri" => request_uri = Some(value),
@@ -86,7 +84,12 @@ impl<'de> de::Deserialize<'de> for QueryRead<'de> {
                         "request" => request = true,
                         _ => {}
                     }
-                    seen.push(name);
+                    given.push(name);
+                }
+                let repeat =
+                    NameIndex::new(given.iter().map(AsRef::as_ref).enumerate()).first_repeat();
+                if let Some(name) = repeat.and_then(|at| given.into_iter().nth(at)) {
+                    return Ok(QueryRead::Repeated(name));
                 }
                 Ok(QueryRead::Read {
                     client_id,
