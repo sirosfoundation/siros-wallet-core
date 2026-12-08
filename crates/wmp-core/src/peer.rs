@@ -714,7 +714,7 @@ impl Peer {
             METHOD_SESSION_CLOSE => {
                 let ps: SessionCloseParams = params_of!(SessionCloseParams);
                 self.run_session_close_hooks(ctx, &ps);
-                self.handler.session_close(ctx, &ps);
+                self.handler.session_close(ctx, &ps)?;
                 self.forget_version(&ps.wmp.session_id);
                 Ok(None)
             }

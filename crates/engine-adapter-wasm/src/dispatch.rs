@@ -129,7 +129,9 @@ impl Dispatcher {
             }
             "wmp.session.close" => {
                 let params: SessionCloseParams = Self::typed(params)?;
-                self.sessions.session_close(&ctx, &params);
+                self.sessions
+                    .session_close(&ctx, &params)
+                    .map_err(DispatchError::from)?;
                 Ok(serde_json::Value::Null)
             }
             "wmp.session.authenticate" => {

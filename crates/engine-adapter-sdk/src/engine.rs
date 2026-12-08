@@ -363,7 +363,11 @@ impl wmp_core::handler::Handler for SdkHandler {
         self.session.session_resume(ctx, params)
     }
 
-    fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
+    fn session_close(
+        &self,
+        ctx: &RequestContext,
+        params: &SessionCloseParams,
+    ) -> Result<(), HandlerError> {
         self.session.session_close(ctx, params)
     }
 

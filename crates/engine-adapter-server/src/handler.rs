@@ -239,12 +239,17 @@ impl Handler for EngineHandler {
         self.session.session_resume(ctx, params)
     }
 
-    fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
-        // The closing member's group memberships drop here (issue #77's
-        // join): a session that left the group receives none of its
-        // deliveries. The close itself is the session service's.
+    /// The session service closes the session, and only a closed session
+    /// leaves its groups (issue #77's join). A refused close leaves every
+    /// membership in place, so a foreign close evicts nobody.
+    fn session_close(
+        &self,
+        ctx: &RequestContext,
+        params: &SessionCloseParams,
+    ) -> Result<(), HandlerError> {
+        self.session.session_close(ctx, params)?;
         self.groups.leave(&params.wmp.session_id);
-        self.session.session_close(ctx, params)
+        Ok(())
     }
 
     fn session_authenticate(

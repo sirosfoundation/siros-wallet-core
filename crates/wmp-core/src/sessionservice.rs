@@ -393,24 +393,41 @@ impl SessionService {
     }
 
     /// Implements `wmp.session.close`: deletes the session when the caller
-    /// owns it. Anything else — no principal, an unknown session, not the
-    /// owner — is silently ignored, as a notification has no response.
-    pub fn session_close(&self, _now: i64, ctx: &RequestContext, p: &SessionCloseParams) {
-        let Some(principal) = ctx.principal.as_ref().filter(|p| p.is_authenticated()) else {
-            return;
-        };
+    /// owns it. `Ok` means the session is deleted. The refusals:
+    ///
+    /// - a request without an authenticated principal answers `-31002`;
+    /// - an unknown session and a foreign one both answer `-31000`
+    ///   (wmp-transport §4.3.1);
+    /// - a poisoned stripe lock or a failed delete answers `-32603`.
+    ///
+    /// The peer drops the refusal of a close that arrives as a notification.
+    pub fn session_close(
+        &self,
+        _now: i64,
+        ctx: &RequestContext,
+        p: &SessionCloseParams,
+    ) -> Result<(), HandlerError> {
+        let principal = ctx
+            .principal
+            .as_ref()
+            .filter(|p| p.is_authenticated())
+            .ok_or_else(|| RpcError::code(ERR_NOT_AUTHORIZED))?;
         // Serialise with the fallback token rotation so a concurrent resume
         // cannot write the session back after it was closed.
-        let Ok(_guard) = self.lock_for(&p.wmp.session_id) else {
-            return;
-        };
-        let Some(session) = self.cfg.store.get(&p.wmp.session_id) else {
-            return;
-        };
-        if !session.owned_by(&principal.key()) {
-            return;
-        }
-        let _ = self.cfg.store.delete(&session.id);
+        let _guard = self
+            .lock_for(&p.wmp.session_id)
+            .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
+        let session = self
+            .cfg
+            .store
+            .get(&p.wmp.session_id)
+            .filter(|session| session.owned_by(&principal.key()))
+            .ok_or_else(|| RpcError::code(ERR_SESSION_NOT_FOUND))?;
+        self.cfg
+            .store
+            .delete(&session.id)
+            .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
+        Ok(())
     }
 
     /// Removes expired sessions and returns how many were removed.
@@ -720,7 +737,12 @@ impl SessionHandler {
     }
 
     /// Delegates `wmp.session.close`.
-    pub fn close(&self, now: i64, ctx: &RequestContext, params: &SessionCloseParams) {
+    pub fn close(
+        &self,
+        now: i64,
+        ctx: &RequestContext,
+        params: &SessionCloseParams,
+    ) -> Result<(), HandlerError> {
         self.service.session_close(now, ctx, params)
     }
 }
@@ -742,7 +764,11 @@ impl crate::handler::Handler for SessionHandler {
         self.service.session_resume((self.clock)(), ctx, params)
     }
 
-    fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
+    fn session_close(
+        &self,
+        ctx: &RequestContext,
+        params: &SessionCloseParams,
+    ) -> Result<(), HandlerError> {
         self.service.session_close((self.clock)(), ctx, params)
     }
 

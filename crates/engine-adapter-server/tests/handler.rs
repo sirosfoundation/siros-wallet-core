@@ -174,3 +174,76 @@ async fn the_principal_tac_gates_the_flow_types() {
     assert!(start(&handler, &ctx, "oid4vp"));
     assert!(start(&handler, &ctx, "oid4vci"));
 }
+
+/// A close of another principal's session evicts nobody from a group: the
+/// group's next delivery still reaches the member.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_close_keeps_the_group_membership() {
+    use wmp_core::invitation::{Invitation, InvitationStore, MemoryInvitationStore};
+
+    let config = Config::default();
+    let server = EngineServer::new(config.clone());
+    let invitations = Arc::new(MemoryInvitationStore::new());
+    let handler = EngineHandler::new_with_invitations(
+        &config,
+        &server.store,
+        &server.outbox,
+        &FlowSessions::new(),
+        &server.runtime,
+        invitations.clone(),
+        None,
+    );
+    let create = |subject: &str, nonce: &str| {
+        let params = serde_json::from_value(serde_json::json!({
+            "wmp": { "version": "0.1" },
+            "invitation_nonce": nonce,
+        }))
+        .expect("the create params");
+        handler
+            .session_create(&context_of(Principal::new(subject, "acme")), &params)
+            .expect("the create answers")
+            .wmp
+            .session_id
+    };
+    let group = create("alice", "");
+    invitations
+        .put(
+            "nonce-join",
+            &Invitation {
+                nonce: "nonce-join".to_owned(),
+                purpose: wmp_core::invitation::INVITATION_PURPOSE_JOIN.to_owned(),
+                session_id: group.clone(),
+                expires_at: Some("2999-01-01T00:00:00Z".to_owned()),
+                ..Invitation::default()
+            },
+        )
+        .expect("the join invitation stores");
+    let member = create("bob", "nonce-join");
+
+    let close = serde_json::from_value(serde_json::json!({
+        "wmp": { "version": "0.1", "session_id": member },
+    }))
+    .expect("the close params");
+    match handler.session_close(&context_of(Principal::new("mallory", "acme")), &close) {
+        Err(HandlerError::Rpc(err)) if err.code == -31000 => {}
+        other => panic!("a foreign close answers -31000: {other:?}"),
+    }
+
+    let deliver = serde_json::from_value(serde_json::json!({
+        "wmp": { "version": "0.1", "session_id": group },
+        "to": [group],
+        "content_type": "text/plain",
+        "body": {},
+    }))
+    .expect("the deliver params");
+    handler.message_deliver(&context_of(Principal::new("alice", "acme")), &deliver);
+    assert_eq!(
+        server
+            .outbox
+            .replay(&member, 0)
+            .expect("the member's log")
+            .len(),
+        1,
+        "the member still receives the group's delivery"
+    );
+}
