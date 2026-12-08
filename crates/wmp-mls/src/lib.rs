@@ -137,17 +137,6 @@ impl OpenMlsProvider {
         }
     }
 
-    /// A group's WMP id (`grp-<serial>`), minted. Retained for the engine
-    /// handler's own group naming (the FFI surface keys by the MLS
-    /// GroupId — see `create_group`); unused here since the id moved.
-    #[allow(dead_code)]
-    fn mint_id(&self) -> String {
-        let mut next = self.next.lock().unwrap_or_else(|p| p.into_inner());
-        let id = format!("grp-{:04}", *next);
-        *next += 1;
-        id
-    }
-
     /// The epoch as the WMP results name it.
     fn epoch(group: &MlsGroup) -> i64 {
         let epoch: GroupEpoch = group.epoch();
@@ -223,6 +212,8 @@ impl MlsProvider for OpenMlsProvider {
     ) -> Result<(String, std::collections::BTreeMap<String, String>), HandlerError> {
         let suite = Self::suite(cipher_suite)?;
         let group = MlsGroup::builder()
+            // The suite the create names governs the group (spec §3.1).
+            .ciphersuite(suite)
             // The Welcome's GroupInfo carries the ratchet tree (the
             // extension), so the joiner needs nothing out of band - the
             // book's own async handshaking rule.
@@ -239,7 +230,6 @@ impl MlsProvider for OpenMlsProvider {
                 "participant packages in create (use add_member)",
             ));
         }
-        let _ = suite;
         let group_id = base64url(group.group_id().as_slice());
         self.groups
             .lock()
