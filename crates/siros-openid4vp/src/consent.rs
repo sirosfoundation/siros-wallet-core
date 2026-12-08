@@ -11,7 +11,8 @@ use crate::claims::ConcretePath;
 use crate::ids::FormatId;
 #[cfg(feature = "match")]
 pub use crate::matching::{
-    ConsentPlan, ConsentPlans, ConsentSlot, CredentialOption, HandoffError, PlanSelectionError,
+    ConsentPlan, ConsentPlans, ConsentSlot, CredentialOption, HandoffError, MAX_PLANS,
+    PlanSelectionError, TooManyPlans, Unplanned,
 };
 use crate::rows::{CardImage, Colour, DisplayItem, DisplayValue, RawValue, WalletText};
 

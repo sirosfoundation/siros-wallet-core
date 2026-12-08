@@ -19,7 +19,8 @@ pub use display::{
 };
 pub use offer::{OfferSet, Offered, each, fills, flatten, offer, ways};
 pub use plan::{
-    ConsentPlan, ConsentPlans, ConsentSlot, CredentialOption, HandoffError, PlanSelectionError,
+    ConsentPlan, ConsentPlans, ConsentSlot, CredentialOption, HandoffError, MAX_PLANS,
+    PlanSelectionError, TooManyPlans, Unplanned,
 };
 pub use record::{Record, RecordError, RecordId, ReturnedRecord, ShownDigest};
 pub use rules::{Accepted, CoreRule, Transaction};

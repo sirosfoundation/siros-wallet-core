@@ -43,7 +43,7 @@ pub fn option_items(
 }
 
 /// One consent entry: its pick, its record, and what it shows.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryView<'m> {
     /// The pick.
     pub pick: Pick,

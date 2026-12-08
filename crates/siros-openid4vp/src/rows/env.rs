@@ -287,6 +287,21 @@ pub enum Choice {
     LetChoose,
 }
 
+/// What a consent plan's `multiple` slot preselects. A `multiple` Credential Query takes one
+/// credential or more (OpenID4VP 1.0 §6.1), and the wallet's setting picks the default. An
+/// optional slot that the first alternative omits preselects nothing, whatever the setting (PaSO
+/// Core §7.4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Preselection {
+    /// No option in an optional slot. A required slot takes its first option, since the End-User
+    /// selects none only where ∅ is present (PaSO Core §7.4.1).
+    Nothing,
+    /// The slot's first option.
+    First,
+    /// Each credential's first option, in the slot's order.
+    All,
+}
+
 /// A wallet configuration that cannot exist.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
 pub enum EnvError {
@@ -297,8 +312,8 @@ pub enum EnvError {
 }
 
 /// The wallet's configuration the display reads: the End-User's language priority list, the
-/// icons resolved at issuance and the offer shape. The `siros_i18n::Context` the wallet passes
-/// holds the presentation's wording in its one locale.
+/// icons resolved at issuance, the offer shape and a `multiple` slot's preselection. The
+/// `siros_i18n::Context` the wallet passes holds the presentation's wording in its one locale.
 ///
 /// The priority list chooses, as given, among the entries a credential's or a transaction's
 /// metadata writes per language: SD-JWT VC §7 and §8.2's display entries, PaSO View §4's Lookup.
@@ -307,11 +322,13 @@ pub struct Env {
     priority: Vec<LocaleTag>,
     icons: Vec<(String, Icon)>,
     choice: Choice,
+    preselection: Preselection,
 }
 
 impl Env {
     /// The configuration: a non-empty priority list, the icons resolved at issuance by logo URI
-    /// and the offer shape.
+    /// and the offer shape. The preselection is [`Preselection::Nothing`], and
+    /// [`Self::with_preselection`] sets another policy.
     ///
     /// # Errors
     ///
@@ -328,7 +345,17 @@ impl Env {
             priority,
             icons,
             choice,
+            preselection: Preselection::Nothing,
         })
+    }
+
+    /// The configuration with what a `multiple` slot preselects.
+    #[must_use]
+    pub fn with_preselection(self, preselection: Preselection) -> Self {
+        Self {
+            preselection,
+            ..self
+        }
     }
 
     /// The End-User's priority list, as given.
@@ -357,5 +384,11 @@ impl Env {
     #[must_use]
     pub const fn choice(&self) -> Choice {
         self.choice
+    }
+
+    /// What a `multiple` slot preselects.
+    #[must_use]
+    pub const fn preselection(&self) -> Preselection {
+        self.preselection
     }
 }

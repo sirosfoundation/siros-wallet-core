@@ -15,7 +15,7 @@ use crate::json::Number;
 pub use colour::{Colour, NotColour};
 pub use env::{
     BooleanText, Choice, ClaimText, Env, EnvError, Icon, IconReference, ImageMedia, NotImageMedia,
-    ValueError, WalletText,
+    Preselection, ValueError, WalletText,
 };
 pub use https_url::{HttpsUrl, NotHttpsUrl};
 

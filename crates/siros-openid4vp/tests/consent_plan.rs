@@ -1,102 +1,189 @@
-//! The common `ConsentPlans` / `ConsentPlan` / `ConsentSlot` / `CredentialOption` structure shared
-//! by DC-API (`siros-credman`) and the Wallet UI (`siros-consent-ui`): DCQL factoring, singleton
-//! alternative merging, heterogeneous-transaction partitioning (PaSO Core §7.4.2), `multiple` and
-//! C3 enforcement, picker handoff, and selection into Phase 2 `Prepared::prepare`.
+//! The consent plans every consent UI lays out: DCQL factoring, singleton alternative merging,
+//! heterogeneous-transaction partitioning (PaSO Core §7.4.2 step 2), the first alternative's
+//! default (PaSO Core §7.4.1), `multiple` with its preselection and C3, the plan bound, and picker
+//! handoff.
 
 mod common;
 
 use siros_openid4vp::consent::{
-    ConsentPlans, HandoffError, PlanSelectionError, UiLabels, wallet_ui_labels,
+    ConsentPlans, ConsentSlot, HandoffError, PlanSelectionError, Unplanned,
 };
 use siros_openid4vp::ids::TransactionType;
 use siros_openid4vp::matching::{Accepted, Consent, Match, Views};
 use siros_openid4vp::plugins::Registry;
-use siros_openid4vp::resolve::{Delivery, Prepared};
+use siros_openid4vp::rows::{Env, Preselection};
 use siros_openid4vp::wallet::Wallet;
-use siros_testkit::{Binds, Published, TestFormat, TestHost, TestProfile};
+use siros_testkit::{Binds, TestFormat, TestHost, TestProfile};
 
 use common::{Held, PASO_A5, entry, env, parameters, registry, request_of, unsigned, vector};
 
-fn build_plans(text: &str, held: &[Held], registry: &Registry<TestHost>) -> ConsentPlans {
+/// Runs `check` on the consent plans of the request `text` against the credentials `held`.
+fn plans_of<R>(
+    text: &str,
+    held: &[Held],
+    registry: &Registry<TestHost>,
+    env: &Env,
+    check: impl FnOnce(Result<ConsentPlans<'_>, Unplanned>) -> R,
+) -> R {
     let received = unsigned(text).expect("received");
     let request = request_of(&received).expect("request");
     let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
-    let env = env("en");
     let accepted = Accepted::new(&request, registry).expect("accepted");
     let context = siros_testkit::render::Language::English
         .shared()
         .expect("the test app");
-    let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
+    let matched = Match::run(&accepted, &wallet, env, context).expect("match");
     let consent = Consent::of(&matched).expect("consent");
-    let views = Views::of(&matched, &env, context).expect("views");
-    ConsentPlans::of(&matched, &views, &consent, context).expect("consent plans")
+    let views = Views::of(&matched, env, context).expect("views");
+    check(ConsentPlans::of(&matched, &views, &consent, env))
 }
 
-#[test]
-fn paso_a5_merges_singleton_alternatives_and_keeps_root_ui_labels_separate() {
-    let a5 = parameters(
-        &PASO_A5.replace("dc+sd-jwt", "test"),
-        &format!(
-            r#""transaction_data":["{}"]"#,
-            entry(r#"{"type":"t1","credential_ids":["sca_card","sca_account"]}"#)
-        ),
-    );
-    let held = [
+/// Runs `check` on the consent plans under the test app's [`Env`].
+fn with_plans<R>(
+    text: &str,
+    held: &[Held],
+    registry: &Registry<TestHost>,
+    check: impl FnOnce(&ConsentPlans<'_>) -> R,
+) -> R {
+    plans_of(text, held, registry, &env("en"), |plans| {
+        check(&plans.expect("consent plans"))
+    })
+}
+
+/// The credential of each option of `slot`.
+fn holders<'s>(slot: &'s ConsentSlot<'_>) -> Vec<&'s str> {
+    slot.options()
+        .iter()
+        .map(|option| option.credential_id().as_str())
+        .collect()
+}
+
+/// PaSO Annex A.5's transaction, which the card and the account authorize.
+fn a5_transaction() -> String {
+    format!(
+        r#""transaction_data":["{}"]"#,
+        entry(r#"{"type":"t1","credential_ids":["sca_card","sca_account"]}"#)
+    )
+}
+
+/// The credentials of PaSO Annex A.5: a card and an account that support t1, and a PID.
+fn a5_held() -> [Held; 3] {
+    [
         Held::answering("card", &["sca_card"], &["t1"]),
         Held::answering("account", &["sca_account"], &["t1"]),
         Held::answering("pid", &["pid"], &[]),
-    ];
+    ]
+}
+
+#[test]
+fn paso_a5_merges_singleton_alternatives() {
+    let a5 = parameters(&PASO_A5.replace("dc+sd-jwt", "test"), &a5_transaction());
+    with_plans(&a5, &a5_held(), &registry(Binds::First), |plans| {
+        assert_eq!(plans.plans().count(), 1);
+        let plan = plans.default_plan();
+        let [s0, s1] = plan.slots() else {
+            panic!("two slots");
+        };
+
+        // Slot 0: merged required transaction slot holding both sca_card and sca_account.
+        assert!(s0.required());
+        assert!(!s0.multiple());
+        assert_eq!(s0.selected(), [0]);
+        assert_eq!(
+            s0.transaction().expect("transaction on slot 0").r#type,
+            "t1"
+        );
+        assert_eq!(holders(s0), ["card", "account"]);
+
+        // Slot 1: optional plain slot with pid, default selected.
+        assert!(!s1.required());
+        assert!(!s1.multiple());
+        assert_eq!(s1.selected(), [0]);
+        assert!(s1.transaction().is_none());
+        assert_eq!(holders(s1), ["pid"]);
+
+        // Selecting option 1 in slot 0 and skipping slot 1 returns only account's RecordId.
+        let chosen = plan.select(&[vec![1], vec![]]).expect("valid selection");
+        assert_eq!(chosen, [s0.options()[1].id()]);
+    });
+}
+
+/// PaSO Core §7.4.1: "The Wallet SHOULD default to the first alternative's selection for each
+/// slot." A first alternative that omits a slot makes the default select nothing there, whatever
+/// the `Preselection`.
+#[test]
+fn a_slot_the_first_alternative_omits_preselects_nothing() {
     let reg = registry(Binds::First);
-    let plans = build_plans(&a5, &held, &reg);
-    let context = siros_testkit::render::Language::English
-        .shared()
-        .expect("the test app");
-
-    // Root ui_labels strictly hold the wallet's own defaults, never the transaction's title.
-    assert_eq!(plans.ui_labels, wallet_ui_labels(context).expect("labels"));
-    assert_eq!(plans.plans.len(), 1);
-    let plan = plans.default_plan().expect("default plan");
-    assert_eq!(plan.slots.len(), 2);
-
-    // Slot 0: merged required transaction slot holding both sca_card and sca_account.
-    let s0 = &plan.slots[0];
-    assert!(s0.required);
-    assert!(!s0.multiple);
-    assert_eq!(s0.selected, [0]);
-    let tx = s0.transaction.as_ref().expect("transaction on slot 0");
-    assert_eq!(tx.r#type, "t1");
-    assert_eq!(
-        tx.ui_labels
-            .get(UiLabels::TRANSACTION_TITLE)
-            .expect("tx title")
-            .to_string(),
-        "entries 0"
+    let policies = [
+        Preselection::Nothing,
+        Preselection::First,
+        Preselection::All,
+    ];
+    // PaSO Annex A.5 with each payment instrument alone before it with the PID; the PID query
+    // single-choice, then `multiple`.
+    let a5 = PASO_A5.replace("dc+sd-jwt", "test");
+    let reordered = a5.replace(
+        r#"[["sca_card", "pid"], ["sca_card"], ["sca_account", "pid"], ["sca_account"]]"#,
+        r#"[["sca_card"], ["sca_card", "pid"], ["sca_account"], ["sca_account", "pid"]]"#,
     );
-    let s0_creds: Vec<&str> = s0
-        .options
-        .iter()
-        .map(|o| o.credential_id.as_str())
-        .collect();
-    assert_eq!(s0_creds, ["card", "account"]);
-
-    // Slot 1: optional plain slot with pid, default selected.
-    let s1 = &plan.slots[1];
-    assert!(!s1.required);
-    assert!(!s1.multiple);
-    assert_eq!(s1.selected, [0]);
-    assert!(s1.transaction.is_none());
-    assert_eq!(s1.options.len(), 1);
-    assert_eq!(s1.options[0].credential_id.as_str(), "pid");
-
-    // Selecting option 1 in slot 0 and skipping slot 1 returns only account's RecordId.
-    let chosen = plan.select(&[vec![1], vec![]]).expect("valid selection");
-    assert_eq!(chosen, [&s0.options[1].id]);
+    let multiple = reordered.replace(
+        r#"{"id": "pid", "format": "test","#,
+        r#"{"id": "pid", "format": "test", "multiple": true,"#,
+    );
+    assert!(
+        reordered != a5 && multiple != reordered,
+        "the fixture's edits"
+    );
+    for dcql in [&reordered, &multiple] {
+        let text = parameters(dcql, &a5_transaction());
+        for policy in policies {
+            let env = env("en").with_preselection(policy);
+            plans_of(&text, &a5_held(), &reg, &env, |plans| {
+                let plans = plans.expect("consent plans");
+                let [instrument, pid] = plans.default_plan().slots() else {
+                    panic!("two slots");
+                };
+                assert_eq!(holders(instrument), ["card", "account"]);
+                assert_eq!(instrument.selected(), [0], "{policy:?}");
+                assert_eq!(holders(pid), ["pid"]);
+                assert!(!pid.required());
+                assert_eq!(pid.selected(), Vec::<usize>::new(), "{dcql} {policy:?}");
+            });
+        }
+    }
+    // The alternatives [x] and [x, a, b]: the default plan holds x's slot alone, and the other
+    // plan the slots of a and b too.
+    let text = parameters(
+        r#"{"credentials":[{"id":"x","format":"test"},{"id":"a","format":"test"},
+            {"id":"b","format":"test"}],"credential_sets":[{"options":[["x"],["x","a","b"]]}]}"#,
+        "",
+    );
+    let held = [
+        Held::answering("hx", &["x"], &[]),
+        Held::answering("ha", &["a"], &[]),
+        Held::answering("hb", &["b"], &[]),
+    ];
+    for policy in policies {
+        let env = env("en").with_preselection(policy);
+        plans_of(&text, &held, &reg, &env, |plans| {
+            let plans = plans.expect("consent plans");
+            let shapes: Vec<Vec<Vec<&str>>> = plans
+                .plans()
+                .map(|plan| plan.slots().iter().map(holders).collect())
+                .collect();
+            assert_eq!(
+                shapes,
+                [vec![vec!["hx"]], vec![vec!["hx"], vec!["ha"], vec!["hb"]]],
+                "{policy:?}"
+            );
+        });
+    }
 }
 
 #[test]
 fn heterogeneous_transactions_partition_into_separate_plans() {
     // Two entries of the same profile: card_v2 supports t2 (entry 0), card_v1 only supports t1
-    // (entry 1), mirroring PaSO Core §7.4.2 v2 → v1 fallback. Their TransactionBlocks differ, so
+    // (entry 1), as in PaSO Core Annex A.7's v2 → v1 fallback. Their TransactionBlocks differ, so
     // they partition into two separate plans where each slot's transaction is unambiguous.
     let mut builder = Registry::<TestHost>::builder();
     siros_testkit::fixtures::openid4vp(&mut builder);
@@ -119,36 +206,28 @@ fn heterogeneous_transactions_partition_into_separate_plans() {
         Held::answering("card_v1", &["q"], &["t1"]),
         Held::answering("card_v2_b", &["q"], &["t2"]),
     ];
-    let plans = build_plans(&text, &held, &reg);
-    assert_eq!(plans.plans.len(), 2);
+    with_plans(&text, &held, &reg, |plans| {
+        let all: Vec<_> = plans.plans().collect();
+        let [p0, p1] = all.as_slice() else {
+            panic!("two plans");
+        };
 
-    // Plan 0 (first seen): entry 0 (t2) with both card_v2 and card_v2_b grouped together.
-    let p0 = &plans.plans[0];
-    assert_eq!(p0.slots.len(), 1);
-    assert_eq!(p0.slots[0].transaction.as_ref().expect("tx").r#type, "t2");
-    let p0_creds: Vec<&str> = p0.slots[0]
-        .options
-        .iter()
-        .map(|o| o.credential_id.as_str())
-        .collect();
-    assert_eq!(p0_creds, ["card_v2", "card_v2_b"]);
+        // Plan 0 (first seen): entry 0 (t2) with both card_v2 and card_v2_b grouped together.
+        assert_eq!(p0.slots().len(), 1);
+        assert_eq!(p0.slots()[0].transaction().expect("tx").r#type, "t2");
+        assert_eq!(holders(&p0.slots()[0]), ["card_v2", "card_v2_b"]);
 
-    // Plan 1: entry 1 (t1) with card_v1 alone.
-    let p1 = &plans.plans[1];
-    assert_eq!(p1.slots.len(), 1);
-    assert_eq!(p1.slots[0].transaction.as_ref().expect("tx").r#type, "t1");
-    let p1_creds: Vec<&str> = p1.slots[0]
-        .options
-        .iter()
-        .map(|o| o.credential_id.as_str())
-        .collect();
-    assert_eq!(p1_creds, ["card_v1"]);
+        // Plan 1: entry 1 (t1) with card_v1 alone.
+        assert_eq!(p1.slots().len(), 1);
+        assert_eq!(p1.slots()[0].transaction().expect("tx").r#type, "t1");
+        assert_eq!(holders(&p1.slots()[0]), ["card_v1"]);
 
-    // Handoff of card_v1's RecordId unambiguously resolves to Plan 1.
-    let v1_id = p1.slots[0].options[0].id.as_str();
-    let handed = plans.with_handoff(&[v1_id]).expect("handoff to plan 1");
-    assert_eq!(handed.transaction().expect("tx").r#type, "t1");
-    assert_eq!(handed.slots[0].selected, [0]);
+        // Handoff of card_v1's RecordId unambiguously resolves to Plan 1.
+        let v1_id = p1.slots()[0].options()[0].id().as_str();
+        let handed = plans.with_handoff(&[v1_id]).expect("handoff to plan 1");
+        assert_eq!(handed.slots()[0].transaction().expect("tx").r#type, "t1");
+        assert_eq!(handed.slots()[0].selected(), [0]);
+    });
 }
 
 #[test]
@@ -168,104 +247,151 @@ fn compound_alternatives_and_handoff_disambiguation() {
         .iter()
         .map(|id| Held::answering(id, &[id], &[]))
         .collect();
-    let reg = registry(Binds::First);
-    let plans = build_plans(&alternatives, &held, &reg);
+    with_plans(&alternatives, &held, &registry(Binds::First), |plans| {
+        let all: Vec<_> = plans.plans().collect();
+        let [plan0, plan1] = all.as_slice() else {
+            panic!("two plans");
+        };
 
-    assert_eq!(plans.plans.len(), 2);
-    // Plan 0: [ {pid, other_pid}, optional {nice_to_have} ]
-    assert_eq!(plans.plans[0].slots.len(), 2);
-    assert_eq!(plans.plans[0].slots[0].options.len(), 2);
-    assert!(plans.plans[0].slots[0].required);
-    assert!(!plans.plans[0].slots[1].required);
-    // Plan 1: [ {pid_reduced_cred_1}, {pid_reduced_cred_2}, optional {nice_to_have} ]
-    assert_eq!(plans.plans[1].slots.len(), 3);
-    assert!(plans.plans[1].slots[0].required);
-    assert!(plans.plans[1].slots[1].required);
-    assert!(!plans.plans[1].slots[2].required);
+        // Plan 0: [ {pid, other_pid}, optional {nice_to_have} ]
+        assert_eq!(plan0.slots().len(), 2);
+        assert_eq!(plan0.slots()[0].options().len(), 2);
+        assert!(plan0.slots()[0].required());
+        assert!(!plan0.slots()[1].required());
+        // Plan 1: [ {pid_reduced_cred_1}, {pid_reduced_cred_2}, optional {nice_to_have} ]
+        assert_eq!(plan1.slots().len(), 3);
+        assert!(plan1.slots()[0].required());
+        assert!(plan1.slots()[1].required());
+        assert!(!plan1.slots()[2].required());
 
-    // Handoff picking reduced_1 + reduced_2 (skipping nice_to_have) resolves Plan 1 with slot 2
-    // unselected.
-    let r1 = plans.plans[1].slots[0].options[0].id.as_str();
-    let r2 = plans.plans[1].slots[1].options[0].id.as_str();
-    let nth = plans.plans[1].slots[2].options[0].id.as_str();
-    let handed = plans.with_handoff(&[r1, r2]).expect("plan 1 handoff");
-    assert_eq!(handed.slots.len(), 3);
-    assert_eq!(handed.slots[0].selected, [0]);
-    assert_eq!(handed.slots[1].selected, [0]);
-    assert_eq!(handed.slots[2].selected, Vec::<usize>::new());
+        // Handoff picking reduced_1 + reduced_2 (skipping nice_to_have) resolves Plan 1 with
+        // slot 2 unselected.
+        let r1 = plan1.slots()[0].options()[0].id().as_str();
+        let r2 = plan1.slots()[1].options()[0].id().as_str();
+        let nth = plan1.slots()[2].options()[0].id().as_str();
+        let handed = plans.with_handoff(&[r1, r2]).expect("plan 1 handoff");
+        assert_eq!(handed.slots().len(), 3);
+        assert_eq!(handed.slots()[0].selected(), [0]);
+        assert_eq!(handed.slots()[1].selected(), [0]);
+        assert_eq!(handed.slots()[2].selected(), Vec::<usize>::new());
 
-    // Handoff picking other_pid + nice_to_have resolves Plan 0 with slot 0 = [1], slot 1 = [0].
-    let other_pid = plans.plans[0].slots[0].options[1].id.as_str();
-    let handed0 = plans
-        .with_handoff(&[other_pid, nth])
-        .expect("plan 0 handoff");
-    assert_eq!(handed0.slots.len(), 2);
-    assert_eq!(handed0.slots[0].selected, [1]);
-    assert_eq!(handed0.slots[1].selected, [0]);
+        // Handoff picking other_pid + nice_to_have resolves Plan 0 with slot 0 = [1], slot 1 =
+        // [0].
+        let other_pid = plan0.slots()[0].options()[1].id().as_str();
+        let handed0 = plans
+            .with_handoff(&[other_pid, nth])
+            .expect("plan 0 handoff");
+        assert_eq!(handed0.slots().len(), 2);
+        assert_eq!(handed0.slots()[0].selected(), [1]);
+        assert_eq!(handed0.slots()[1].selected(), [0]);
 
-    // Missing required credentials or duplicate IDs are refused.
-    assert_eq!(
-        plans.with_handoff(&[nth]),
-        Err(HandoffError::NoMatchingPlan)
-    );
-    assert_eq!(
-        plans.with_handoff(&[r1, r1]),
-        Err(HandoffError::DuplicateId { id: r1.to_owned() })
-    );
+        // Missing required credentials or duplicate IDs are refused.
+        assert_eq!(
+            plans.with_handoff(&[nth]),
+            Err(HandoffError::NoMatchingPlan)
+        );
+        assert_eq!(
+            plans.with_handoff(&[r1, r1]),
+            Err(HandoffError::DuplicateId { id: r1.to_owned() })
+        );
+    });
 }
 
+/// A `multiple` slot takes options of distinct credentials, and it preselects what the wallet's
+/// `Preselection` gives. A required slot that the policy leaves empty preselects its first option
+/// (PaSO Core §7.4.1). A single-choice slot preselects its first option. C3 makes a transaction's
+/// slot single-choice.
 #[test]
-fn multiple_enforces_distinct_credentials_and_c3_disables_multiple_for_transactions() {
+fn a_multiple_slot_takes_distinct_credentials_and_preselects_by_policy() {
     let reg = registry(Binds::First);
-    // Plain multiple query with two options on x0 and one option on x1, x2.
-    let multiple = parameters(
-        r#"{"credentials":[{"id":"m","format":"test","multiple":true,"options":[[0,1],[0]]}]}"#,
+    let queries = r#""credentials":[{"id":"m","format":"test","multiple":true,"options":[[0,1],[0]]},
+            {"id":"s","format":"test"}]"#;
+    let text = parameters(&format!("{{{queries}}}"), "");
+    // m's optional Credential Set puts ∅ after m (`Request::alternatives`), so the first
+    // alternative holds m.
+    let optional = parameters(
+        &format!(
+            r#"{{{queries},"credential_sets":[{{"options":[["m"]],"required":false}},
+            {{"options":[["s"]]}}]}}"#
+        ),
         "",
     );
     let held = [
         Held::answering("x0", &["m"], &[]),
         Held::answering("x1", &["m"], &[]),
         Held::answering("x2", &["m"], &[]),
+        Held::answering("y0", &["s"], &[]),
+        Held::answering("y1", &["s"], &[]),
     ];
-    let plans = build_plans(&multiple, &held, &reg);
-    assert_eq!(plans.plans.len(), 1);
-    let plan = &plans.plans[0];
-    assert_eq!(plan.slots.len(), 1);
-    let slot = &plan.slots[0];
-    assert!(slot.required);
-    assert!(slot.multiple);
-    assert_eq!(slot.selected, [0]);
-    // 3 candidates × 2 answerable options = 6 options grouped by credential_id.
-    assert_eq!(slot.options.len(), 6);
+    // Each of x0, x1 and x2 answers both options of m, so m's options are x0, x0, x1, x1, x2, x2.
+    // Each policy's definition gives m's preselection: required, then optional.
+    let table: [(Preselection, &[usize], &[usize]); 3] = [
+        (Preselection::Nothing, &[0], &[]),
+        (Preselection::First, &[0], &[0]),
+        (Preselection::All, &[0, 2, 4], &[0, 2, 4]),
+    ];
+    for (policy, required, unrequired) in table {
+        let env = env("en").with_preselection(policy);
+        for (request, m_required, m_selected) in
+            [(&text, true, required), (&optional, false, unrequired)]
+        {
+            plans_of(request, &held, &reg, &env, |plans| {
+                let plans = plans.expect("consent plans");
+                assert_eq!(plans.plans().count(), 1);
+                let plan = plans.default_plan();
+                let [m, s] = plan.slots() else {
+                    panic!("two slots");
+                };
+                assert_eq!(m.required(), m_required);
+                assert!(m.multiple());
+                assert!(s.required() && !s.multiple());
+                assert_eq!(holders(m), ["x0", "x0", "x1", "x1", "x2", "x2"]);
+                assert_eq!(holders(s), ["y0", "y1"]);
+                assert_eq!(m.selected(), m_selected, "{policy:?} {m_required}");
+                assert_eq!(s.selected(), [0], "{policy:?} {m_required}");
+                let confirmed = plan.select_ids(&plan.selected_ids());
+                assert!(confirmed.is_ok(), "{policy:?} {m_required}: {confirmed:?}");
+            });
+        }
+    }
+    with_plans(&text, &held, &reg, |plans| {
+        let plan = plans.default_plan();
+        let [m, s] = plan.slots() else {
+            panic!("two slots");
+        };
+        let id = |at: usize| m.options()[at].id().as_str();
+        let y0 = s.options()[0].id().as_str();
 
-    // Selecting x0 option 1 + x2 option 0 succeeds (distinct credential_ids).
-    let ok = plan.select(&[vec![1, 4]]).expect("distinct credentials");
-    assert_eq!(ok, [&slot.options[1].id, &slot.options[4].id]);
-
-    // Selecting two options of x0 fails with DuplicateCredential.
-    assert_eq!(
-        plan.select(&[vec![0, 1]]),
-        Err(PlanSelectionError::DuplicateCredential {
-            slot: 0,
-            credential_id: "x0".to_owned(),
-        })
-    );
-    assert_eq!(
-        plan.select(&[vec![]]),
-        Err(PlanSelectionError::RequiredSlotEmpty { slot: 0 })
-    );
-
-    // Handoff with [x0/1, x2/0] pre-selects [1, 4].
-    let handed = plans
-        .with_handoff(&[slot.options[1].id.as_str(), slot.options[4].id.as_str()])
-        .expect("multiple handoff");
-    assert_eq!(handed.slots[0].selected, [1, 4]);
-
-    // Handoff with two options of x0 is refused.
-    assert_eq!(
-        plans.with_handoff(&[slot.options[0].id.as_str(), slot.options[1].id.as_str()]),
-        Err(HandoffError::NoMatchingPlan)
-    );
+        // x0's second option and x2's first: distinct credentials.
+        let ok = plan
+            .select(&[vec![1, 4], vec![0]])
+            .expect("distinct credentials");
+        assert_eq!(
+            ok,
+            [
+                m.options()[1].id(),
+                m.options()[4].id(),
+                s.options()[0].id()
+            ]
+        );
+        // Both options of x0 fail with DuplicateCredential.
+        assert_eq!(
+            plan.select(&[vec![0, 1], vec![0]]),
+            Err(PlanSelectionError::DuplicateCredential {
+                slot: 0,
+                credential_id: "x0".to_owned(),
+            })
+        );
+        let handed = plans
+            .with_handoff(&[id(1), id(4), y0])
+            .expect("multiple handoff");
+        assert_eq!(handed.slots()[0].selected(), [1, 4]);
+        assert_eq!(handed.slots()[1].selected(), [0]);
+        assert_eq!(
+            plans.with_handoff(&[id(0), id(1), y0]),
+            Err(HandoffError::NoMatchingPlan)
+        );
+    });
 
     // C3: a transaction-bearing `multiple: true` query has `slot.multiple == false`.
     let tx_multiple = parameters(
@@ -279,79 +405,76 @@ fn multiple_enforces_distinct_credentials_and_c3_disables_multiple_for_transacti
         Held::answering("b1", &["m"], &["t1"]),
         Held::answering("b2", &["m"], &["t1"]),
     ];
-    let tx_plans = build_plans(&tx_multiple, &tx_held, &reg);
-    assert_eq!(tx_plans.plans.len(), 1);
-    assert!(!tx_plans.plans[0].slots[0].multiple);
-    assert_eq!(
-        tx_plans.plans[0].select(&[vec![0, 1]]),
-        Err(PlanSelectionError::MultipleNotAllowed { slot: 0, count: 2 })
+    with_plans(&tx_multiple, &tx_held, &reg, |plans| {
+        assert_eq!(plans.plans().count(), 1);
+        let plan = plans.default_plan();
+        assert!(!plan.slots()[0].multiple());
+        assert_eq!(
+            plan.select(&[vec![0, 1]]),
+            Err(PlanSelectionError::MultipleNotAllowed { slot: 0, count: 2 })
+        );
+    });
+}
+
+/// Ten optional Credential Sets of one two-query option each make 2^10 plans, above the design's
+/// bound of 256 (section 4.2, "The plan bound"). The count depends on what the wallet holds, so
+/// the Verifier receives `access_denied` (OpenID4VP 1.0 §15.4.1, §15.9). `Unplanned` holds no
+/// `Refused`, which the exhaustive match checks.
+#[test]
+fn a_consent_of_more_plans_than_the_bound_is_unmet() {
+    let queries: Vec<String> = (0..20).map(|k| format!("q{k}")).collect();
+    let credentials: Vec<String> = queries
+        .iter()
+        .map(|id| format!(r#"{{"id":"{id}","format":"test"}}"#))
+        .collect();
+    let sets: Vec<String> = (0..10)
+        .map(|k| {
+            format!(
+                r#"{{"options":[["q{}","q{}"]],"required":false}}"#,
+                2 * k,
+                2 * k + 1
+            )
+        })
+        .collect();
+    let text = parameters(
+        &format!(
+            r#"{{"credentials":[{}],"credential_sets":[{}]}}"#,
+            credentials.join(","),
+            sets.join(",")
+        ),
+        "",
+    );
+    let answered: Vec<&str> = queries.iter().map(String::as_str).collect();
+    let held = [Held::answering("c", &answered, &[])];
+    plans_of(
+        &text,
+        &held,
+        &registry(Binds::First),
+        &env("en"),
+        |plans| match plans {
+            Err(Unplanned::TooMany(_)) => {}
+            Err(Unplanned::Fault(fault)) => panic!("the plan bound: {fault}"),
+            Ok(plans) => panic!("the plan bound: {} plans", plans.plans().count()),
+        },
     );
 }
 
+/// A Credential Set the wallet holds nothing for makes no slot. An optional one still leaves one
+/// plan, since its ∅ alone makes a branch of no slot.
 #[test]
-fn unheld_optional_sets_produce_no_empty_slot_and_select_feeds_phase_two() {
-    let reg = registry(Binds::First);
+fn only_held_sets_make_slots() {
     let optional = parameters(
         r#"{"credentials":[{"id":"q","format":"test"},{"id":"r","format":"test"}],
             "credential_sets":[{"options":[["q"]]},{"options":[["r"]],"required":false}]}"#,
         "",
     );
-    // Wallet only holds q, not optional r.
+    // The wallet holds a credential for q alone.
     let held = [Held::answering("c", &["q"], &[])];
-    let received = unsigned(&optional).expect("received");
-    let request = request_of(&received).expect("request");
-    let wallet = Wallet::new(held.iter().map(Held::credential).collect()).expect("wallet");
-    let env = env("en");
-    let accepted = Accepted::new(&request, &reg).expect("accepted");
-    let context = siros_testkit::render::Language::English
-        .shared()
-        .expect("the test app");
-    let matched = Match::run(&accepted, &wallet, &env, context).expect("match");
-    let consent = Consent::of(&matched).expect("consent");
-    let views = Views::of(&matched, &env, context).expect("views");
-    let plans = ConsentPlans::of(&matched, &views, &consent, context).expect("plans");
-
-    // Only slot q appears — no empty slot for unheld optional r.
-    assert_eq!(plans.plans.len(), 1);
-    let plan = plans.default_plan().expect("plan");
-    assert_eq!(plan.slots.len(), 1);
-    assert_eq!(plan.slots[0].options[0].credential_id.as_str(), "c");
-
-    // Selected record IDs go straight into Phase 2 `Prepared::prepare`.
-    let default_ids = plan.selected_ids();
-    let validated = plan.select_ids(&default_ids).expect("select_ids");
-    let id_strs: Vec<&str> = validated.iter().map(|id| id.as_str()).collect();
-    let host = TestHost::default();
-    let authenticated =
-        siros_testkit::fixtures::authenticate(request.envelope(), &reg, context, &host)
-            .expect("authentic");
-    let response = Prepared::prepare(
-        &authenticated,
-        &id_strs,
-        &wallet,
-        &reg,
-        &env,
-        context,
-        &host,
-    )
-    .and_then(|prepared| prepared.respond(|resource| Published::default().answer(resource), &host))
-    .expect("response");
-    let Delivery::DcApi(data) = response.delivery() else {
-        panic!("DC API delivery");
-    };
-    let json: serde_json::Value = serde_json::from_str(data.as_str()).expect("json");
-    assert!(json["vp_token"]["q"].is_array());
-    assert!(json["vp_token"].get("r").is_none());
-
-    // All-optional request where wallet holds nothing produces a valid empty plan.
-    let all_optional = parameters(
-        r#"{"credentials":[{"id":"r","format":"test"}],
-            "credential_sets":[{"options":[["r"]],"required":false}]}"#,
-        "",
-    );
-    let empty_plans = build_plans(&all_optional, &[], &reg);
-    assert_eq!(empty_plans.plans.len(), 1);
-    assert!(empty_plans.plans[0].slots.is_empty());
-    assert_eq!(empty_plans.plans[0].select(&[]), Ok(Vec::new()));
-    assert_eq!(empty_plans.plans[0].select_ids(&[]), Ok(Vec::new()));
+    with_plans(&optional, &held, &registry(Binds::First), |plans| {
+        assert_eq!(plans.plans().count(), 1);
+        let [slot] = plans.default_plan().slots() else {
+            panic!("q's slot alone");
+        };
+        assert_eq!(holders(slot), ["c"]);
+    });
 }

@@ -2156,6 +2156,42 @@ the wallet's texts. A field's name starts at its label's first character other t
 item whose label holds no visible character makes no field (`NoName`). Static entries disclose
 nothing and stay out of the facts.
 
+**Consent plans.** `ConsentPlans::of(&Match, &'v Views<'v>, &Consent, &Env)` lays the consent out
+once for every consent UI. Each slot of the consent gives branches, and the plans are their
+product in request order. A plan holds independent `ConsentSlot`s. A slot's `CredentialOption`s
+share one transaction, and a slot with a transaction is single-choice (C3). The plans borrow every
+card, item and transaction from `Views`. Several plans arise from:
+
+- an option of several queries;
+- candidates that bind different transactions (PaSO Core §7.4.2 step 2, Annex A.7);
+- a `multiple` query among a slot's options, which opens its own branch;
+- ∅ beside an option of several queries, which adds a branch of no slot.
+
+The plans follow these rules:
+
+- **The default.** `default_plan` always exists, and it holds the first alternative's selection.
+  PaSO Core §7.4.1: "The Wallet SHOULD default to the first alternative's selection for each
+  slot." A single-choice slot preselects its first option. An optional slot whose first option is
+  ∅ preselects nothing, whatever the `Preselection`.
+- **A `multiple` slot** preselects what `Env`'s `Preselection` gives: nothing, the first option,
+  or each credential's first option. `Env::new` sets `Nothing`, and `Env::with_preselection` sets
+  another policy. A required slot that the policy leaves empty preselects its first option. PaSO
+  Core §7.4.1: "For each slot the user selects one of the available credentials, or none if ∅ is
+  present in that slot." So `select_ids` accepts the default plan's `selected_ids` under every
+  policy.
+- **Selection.** Only `of` and `with_handoff` make a plan, and its fields are private. `select`
+  and `select_ids` turn a selection into the record ids `Prepared::prepare` takes. They refuse a
+  selection that breaks a slot rule (`PlanSelectionError`). `with_handoff` returns the first plan
+  that accepts a picker's ids, with those ids preselected.
+- **The plan bound.** `of` multiplies the slots' branch counts before it builds a plan. Above 256
+  plans (`MAX_PLANS`), it returns `Unplanned::TooMany`. The bound is the wallet's own rule.
+  - The count depends on the credentials the wallet holds and on their `values` matches. The
+    wallet shows the state to the End-User. It then answers `access_denied` through
+    `Route::unmet` (OpenID4VP 1.0 §15.4.1, §15.9). `TooManyPlans::unmet` gives that code.
+  - Reading `of` is the gate for the count before the product. A request of enough plans to tell
+    the two orders apart stalls the request parse first, so no black-box test observes the
+    order.
+
 #### The core's vocabulary (`json`, `cbor`, `ids`, `plugins`, `wallet`, `claims::kit`)
 
 A JSON object the core writes holds each name once, and a repeat of known names fails the build:
@@ -5109,6 +5145,13 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `NotHeaderItem` | `consent` | A display item that shows an image or no value, or that holds items | Holds: a refusal struct, one rule |
 | `UiLabels` | `consent` | The labels a consent shows, by identifier (PaSO Proof Metadata §3.2) | Holds: private fields of the title, the confirm action, the denial and a key-sorted `Vec` of the other labels; only `of` makes one; `insert` adds or replaces a label, and no method removes one |
 | `ConsentEntry` | `consent` | A consent entry: the format, the drawn card and the transaction | Holds: private fields; only the core's display step makes one |
+| `ConsentPlans` | `consent` | A matched request's consent plans, the default first | Holds: the private default plan and the others, at most `MAX_PLANS` in all; only `of` makes them; borrows from `Views` |
+| `ConsentPlan` | `consent` | One way to answer the request: its independent slots, at most one with a transaction (C3) | Holds: private slots; only `ConsentPlans::of` and `with_handoff` make one; `select` and `select_ids` validate a selection |
+| `ConsentSlot` | `consent` | One independent choice: its options, their transaction, its preselection | Holds: private fields; at least one option; a slot with a transaction is single-choice; only `ConsentPlans::of` and `with_handoff` make one |
+| `CredentialOption` | `consent` | A candidate with one option it answers: its record id, credential, format and drawn card | Holds: a private reference to its `EntryView`; only `ConsentPlans::of` makes one |
+| `TooManyPlans` | `consent` | A consent of more than `MAX_PLANS` (256) plans, the wallet's bound | Holds: a unit struct; `unmet` gives `access_denied` |
+| `Unplanned` | `consent` | Why a matched request has no plans: too many plans, or a fault | Holds: an enum of `TooManyPlans` and `Fault` |
+| `Preselection` | `rows` | What a `multiple` slot preselects: nothing, the first option, each credential's first option; a required slot that the policy leaves empty takes its first option | Holds: an enum whose every variant is a policy; `Env::new` takes `Nothing` |
 | `Icon` | `consent` | An icon of at least one byte with its image media type; the core's `rows` | Holds: public fields of checked types: `ImageMedia`, `NonZeroU32` |
 | `ImageMedia` | `consent` | The essence of a media type of top-level type `image` (RFC 6838 §4.2.3); the core's `rows` | Holds: private text; only `of` and `parse` make one, and the consts `PNG`, `JPEG`, `SVG` |
 | `ImageMediaApi` | `consent` | Reads the image media type of a media type or a text | Holds: the inherent methods of `ImageMedia` |
