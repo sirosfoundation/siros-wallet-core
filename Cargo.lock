@@ -3490,6 +3490,7 @@ dependencies = [
  "serde_urlencoded",
  "sha2 0.11.1",
  "sha3 0.12.0",
+ "siros-credman",
  "siros-explain",
  "siros-i18n",
  "siros-syntax",

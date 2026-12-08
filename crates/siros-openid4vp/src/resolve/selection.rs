@@ -77,11 +77,7 @@ pub(super) fn check(accepted: &Accepted<'_>, records: &[&EntryView<'_>]) -> Resu
         return Err(Rejection::TwoTransactions);
     }
     let presented: QuerySet = records.iter().map(|view| view.pick.query).collect();
-    if !request
-        .alternatives()
-        .iter()
-        .any(|alternative| alternative.set() == presented)
-    {
+    if !request.allows(presented) {
         let mut names: Vec<String> = queries.iter().map(|(query, _)| query.to_string()).collect();
         names.sort();
         return Err(Rejection::NoAlternative(names));

@@ -10,6 +10,7 @@ mod metadata;
 mod rules;
 mod sets;
 
+use std::cmp::Reverse;
 use std::fmt;
 
 use rustc_hash::FxHashSet;
@@ -32,9 +33,16 @@ pub use metadata::{
 pub use rules::{DcqlRule, ParameterRule, StructureRule, UndecodedEntry};
 pub use sets::{Item, ItemSet, MAX_POSITIONS, Position, QueryIndex, QuerySet, Set, Slot};
 
-/// The most alternatives (§6.4.2) a request's Credential Sets allow, before a repeated one is
-/// dropped: 1024. OpenID4VP sets no bound; this is the wallet's. Each set's options, and an
-/// optional set's "none", multiply the count.
+/// The most alternatives (§6.4.2) a request's Credential Sets allow, counted per group: 1024.
+/// OpenID4VP sets no bound; this is the wallet's.
+///
+/// - Sets that share a query, directly or through other sets, form a group.
+/// - A group's count multiplies its sets' options, an optional set's "none" among them, before a
+///   repeated alternative is dropped.
+/// - The count sums the groups that allow two alternatives or more.
+///
+/// The sum stays within the product of the groups' counts. So every request whose product is
+/// 1024 at most stays within the bound.
 pub const MAX_ALTERNATIVES: usize = 1024;
 
 /// The most heap bytes a request's reading asks for per byte of its text, from the text to its
@@ -82,20 +90,29 @@ const _: () = assert!(
 ///
 /// - its queries, at most [`MAX_POSITIONS`], and their texts, four slots each;
 /// - the scratch of the two readings of `dcql_query`, each at most twice [`json::MAX_DEPTH`];
+/// - the groups, at most [`MAX_POSITIONS`], their queries while the sets join them, and each
+///   query's first appearance;
 /// - the options of the sets of more than one choice, at most [`MAX_ALTERNATIVES`], each with its
 ///   slot and its listing of at most [`MAX_POSITIONS`] queries;
-/// - the listing of the sets of one choice, and the buffer of each alternative's listing;
-/// - the alternatives, at most [`MAX_ALTERNATIVES`], each with its slot, its queries and its
-///   place in the table of those seen;
+/// - the sets of more than one choice in a group, at most the binary logarithm of
+///   [`MAX_ALTERNATIVES`];
+/// - the listing of a group's sets of one choice, and the buffer of each alternative's listing;
+/// - the alternatives: at most [`MAX_ALTERNATIVES`], and one more per group of one alternative.
+///   Each has its slot and its place in the table of those seen;
 /// - the envelope's shared state and its routing refusals.
 pub const HEAP_BASE: usize =
     4 * MAX_POSITIONS * (size_of::<Query<'static>>() + size_of::<&RawValue>())
         + 2 * 2 * json::MAX_DEPTH
+        + 4 * MAX_POSITIONS
+            * (size_of::<QuerySet>()
+                + size_of::<Group>()
+                + size_of::<Appearance>()
+                + size_of::<QueryIndex>())
         + MAX_ALTERNATIVES * (3 * size_of::<Vec<Listed>>() + LISTING)
+        + 4 * (1 + MAX_ALTERNATIVES.ilog2() as usize) * size_of::<Varying>()
         + LISTING
         + 4 * MAX_POSITIONS * (1 + MAX_ALTERNATIVES.ilog2() as usize) * size_of::<Listed>()
-        + MAX_ALTERNATIVES
-            * (4 * size_of::<Alternative>() + 2 * MAX_POSITIONS + 4 * (size_of::<QuerySet>() + 1))
+        + (MAX_ALTERNATIVES + MAX_POSITIONS) * 4 * (2 * size_of::<QuerySet>() + 1)
         + crate::envelope::HEAP_BASE;
 
 /// A listing of at most [`MAX_POSITIONS`] queries, grown by doubling.
@@ -121,31 +138,28 @@ impl fmt::Display for EntryIndex {
     }
 }
 
-/// One combination of Credential Queries the Credential Sets allow (§6.4.2).
+/// A group of Credential Sets that share queries, directly or through other sets, and the
+/// combinations of its queries that the group allows (§6.4.2). The groups hold disjoint queries.
+/// An alternative of the request takes one combination of each group and joins them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Alternative {
-    queries: Vec<QueryIndex>,
-    set: QuerySet,
+pub struct Group {
+    queries: QuerySet,
+    alternatives: Vec<QuerySet>,
 }
 
-impl Alternative {
-    fn of(queries: Vec<QueryIndex>) -> Self {
-        Self {
-            set: QuerySet::of(queries.iter().copied()),
-            queries,
-        }
+impl Group {
+    /// The queries the group's sets name.
+    #[must_use]
+    pub const fn queries(&self) -> QuerySet {
+        self.queries
     }
 
-    /// The queries in set order then option order, each once.
+    /// The combinations, each once. A required set takes one option and an optional set takes
+    /// one option or none. They come in the order of the sets' choices: sets in array order,
+    /// the last set fastest, options in array order, and an optional set's "none" last.
     #[must_use]
-    pub fn queries(&self) -> &[QueryIndex] {
-        &self.queries
-    }
-
-    /// The same queries as a set.
-    #[must_use]
-    pub const fn set(&self) -> QuerySet {
-        self.set
+    pub fn alternatives(&self) -> &[QuerySet] {
+        &self.alternatives
     }
 }
 
@@ -160,7 +174,7 @@ pub struct Request<'a> {
     queries: Vec<Query<'a>>,
     sets: Option<Vec<CredentialSet>>,
     entries: Vec<Entry<'a>>,
-    alternatives: Vec<Alternative>,
+    groups: Vec<Group>,
     query_order: Vec<QueryIndex>,
 }
 
@@ -173,7 +187,7 @@ impl<'a> Request<'a> {
     /// that is no string or holds a value naming no registered scope query; S4 `dcql_query` beside a `scope` naming one (§5.1);
     /// DCQL's structure, `dcql_query` or a `scope` naming a query required (§5.1), a `scope`'s
     /// queries read as their union; Credential Sets allowing more than [`MAX_ALTERNATIVES`]
-    /// alternatives; `nonce` absent, or N1 not URL-safe ASCII;
+    /// alternatives, counted per group; `nonce` absent, or N1 not URL-safe ASCII;
     /// `expected_origins` and `transaction_data` breaking their structure; C0, the first entry
     /// that does not decode; P7, a URI request with a query waiving holder binding and no `state`.
     ///
@@ -226,7 +240,7 @@ impl<'a> Request<'a> {
             },
         }
         .map_err(Refused::one)?;
-        let alternatives =
+        let (groups, query_order) =
             alternatives(&dcql.queries, dcql.sets.as_deref()).map_err(Refused::one)?;
         let nonce = match envelope.nonce() {
             Ok(nonce) => nonce.clone(),
@@ -276,12 +290,6 @@ impl<'a> Request<'a> {
         {
             return Err(Refused::one(Refusal::new(ParameterRule::StateRequired)));
         }
-        let mut query_order = Vec::new();
-        for query in alternatives.iter().flat_map(Alternative::queries) {
-            if !query_order.contains(query) {
-                query_order.push(*query);
-            }
-        }
         Ok(Self {
             envelope: envelope.clone(),
             nonce,
@@ -290,7 +298,7 @@ impl<'a> Request<'a> {
             queries: dcql.queries,
             sets: dcql.sets,
             entries,
-            alternatives,
+            groups,
             query_order,
         })
     }
@@ -405,21 +413,34 @@ impl<'a> Request<'a> {
             .collect()
     }
 
-    /// The alternatives (§6.4.2): every required set satisfied by one option, every optional set
-    /// by one option or none; ordered by sets in array order, options in array order, an
-    /// optional set's "none" last. Without Credential Sets, the one alternative of every query.
+    /// The groups of the Credential Sets, in the order of their first set. The request's
+    /// alternatives (§6.4.2) are the product of the groups' alternatives. Without Credential
+    /// Sets, one group allows the one alternative of every query.
     #[must_use]
-    pub fn alternatives(&self) -> &[Alternative] {
-        &self.alternatives
+    pub fn groups(&self) -> &[Group] {
+        &self.groups
     }
 
-    /// The alternatives as sets.
+    /// Whether `presented` is an alternative (§6.4.2): each group's share of it is one of the
+    /// group's alternatives, and every query of it belongs to a group.
     #[must_use]
-    pub fn alternative_sets(&self) -> Vec<QuerySet> {
-        self.alternatives.iter().map(Alternative::set).collect()
+    pub fn allows(&self, presented: QuerySet) -> bool {
+        let grouped = self
+            .groups
+            .iter()
+            .fold(QuerySet::empty(), |all, group| all.union(group.queries));
+        presented.difference(grouped).is_empty()
+            && self.groups.iter().all(|group| {
+                group
+                    .alternatives
+                    .contains(&presented.intersection(group.queries))
+            })
     }
 
-    /// The queries in the order they first appear across the alternatives.
+    /// The queries in the order they first appear across the alternatives. The alternatives
+    /// come in the order of the sets' choices: sets in array order, the last set fastest,
+    /// options in array order, and an optional set's "none" last. Each alternative lists its
+    /// queries in set order, then in option order.
     #[must_use]
     pub fn query_order(&self) -> &[QueryIndex] {
         &self.query_order
@@ -452,70 +473,89 @@ fn decode_entries<'a>(entries: &[json::Node<'a>]) -> Result<Vec<Entry<'a>>, Refu
         .collect()
 }
 
-/// The number of alternatives the sets allow before a repeated one is dropped: the product of
-/// each set's options, an optional set's "none" among them. `None` past `usize`.
-fn combinations(sets: &[CredentialSet]) -> Option<usize> {
-    sets.iter().try_fold(1_usize, |count, set| {
+/// A group's count of alternatives before a repeated one is dropped: the product of its sets'
+/// options, an optional set's "none" among them. `None` past `usize`.
+fn count<'s>(sets: impl IntoIterator<Item = &'s CredentialSet>) -> Option<usize> {
+    sets.into_iter().try_fold(1_usize, |count, set| {
         let none = usize::from(set.need() == SetNeed::Optional);
         count.checked_mul(set.options().len().checked_add(none)?)
     })
 }
 
-/// The alternatives (§6.4.2), counted before they are built. A set of one choice adds the same
-/// queries to every alternative, so the enumeration runs over the other sets alone. Each of them
-/// has at least two choices, so the sum of their choices stays within their product,
-/// [`MAX_ALTERNATIVES`]. One buffer holds each alternative's listing in turn.
+/// The queries the set's options name.
+fn named(set: &CredentialSet) -> QuerySet {
+    QuerySet::of(set.options().iter().flatten().copied())
+}
+
+/// The queries of each group of sets that share queries, in the order of each group's first
+/// set. Each set merges the groups its queries meet into the first of them.
+fn grouped(sets: &[CredentialSet]) -> Vec<QuerySet> {
+    let mut groups: Vec<QuerySet> = Vec::new();
+    for set in sets {
+        let queries = named(set);
+        let meets = |group: &QuerySet| !group.intersection(queries).is_empty();
+        let joined = groups
+            .iter()
+            .filter(|group| meets(group))
+            .fold(queries, |all, group| all.union(*group));
+        let mut placed = false;
+        for group in &mut groups {
+            if meets(group) {
+                *group = if placed { QuerySet::empty() } else { joined };
+                placed = true;
+            }
+        }
+        if placed {
+            groups.retain(|group| !group.is_empty());
+        } else {
+            groups.push(joined);
+        }
+    }
+    groups
+}
+
+/// The groups with their alternatives (§6.4.2), and the queries in the order they first appear
+/// across the request's alternatives. The groups are counted before one alternative is built:
+/// the sum of the counts of the groups of two alternatives or more stays within
+/// [`MAX_ALTERNATIVES`].
 fn alternatives(
     queries: &[Query<'_>],
     sets: Option<&[CredentialSet]>,
-) -> Result<Vec<Alternative>, Refusal> {
-    let all = || queries.iter().map(Query::index).collect::<Vec<_>>();
+) -> Result<(Vec<Group>, Vec<QueryIndex>), Refusal> {
     let Some(sets) = sets else {
-        return Ok(vec![Alternative::of(all())]);
+        let all: Vec<QueryIndex> = queries.iter().map(Query::index).collect();
+        let every = QuerySet::of(all.iter().copied());
+        let group = Group {
+            queries: every,
+            alternatives: vec![every],
+        };
+        return Ok((vec![group], all));
     };
-    if combinations(sets).is_none_or(|count| count > MAX_ALTERNATIVES) {
-        return Err(Refusal::new(DcqlRule::Alternatives));
-    }
-    let mut fixed = Firsts::new();
-    let mut varying: Vec<Vec<Vec<Listed>>> = Vec::new();
-    for (position, set) in sets.iter().enumerate() {
-        match (set.options(), set.need()) {
-            ([only], SetNeed::Required) => fixed.add(Listed::of(position, only)),
-            (options, need) => {
-                let mut choices: Vec<Vec<Listed>> = options
-                    .iter()
-                    .map(|option| {
-                        let mut firsts = Firsts::new();
-                        firsts.add(Listed::of(position, option));
-                        firsts.listed
-                    })
-                    .collect();
-                if need == SetNeed::Optional {
-                    choices.push(Vec::new());
-                }
-                varying.push(choices);
-            }
+    let groups = grouped(sets);
+    let of = |group: QuerySet| {
+        sets.iter()
+            .enumerate()
+            .filter(move |(_, set)| !named(set).intersection(group).is_empty())
+    };
+    let mut total = 0_usize;
+    for group in &groups {
+        total = match count(of(*group).map(|(_, set)| set)) {
+            Some(1) => Some(total),
+            Some(alternatives) => total.checked_add(alternatives),
+            None => None,
         }
+        .filter(|total| *total <= MAX_ALTERNATIVES)
+        .ok_or_else(|| Refusal::new(DcqlRule::Alternatives))?;
     }
-    let mut seen: FxHashSet<QuerySet> = FxHashSet::default();
-    let mut out: Vec<Alternative> = Vec::new();
-    let mut listed: Vec<Listed> = Vec::new();
-    each_combination(&varying, &mut Vec::new(), &mut |chosen| {
-        listed.clear();
-        listed.extend(
-            fixed
-                .listed
-                .iter()
-                .chain(chosen.iter().copied().flatten())
-                .copied(),
-        );
-        listed.sort_unstable();
-        let alternative = Alternative::of(Firsts::queries(&listed));
-        if seen.insert(alternative.set) {
-            out.push(alternative);
-        }
-    });
-    Ok(out)
+    let mut enumeration = Enumeration::new();
+    let mut out = Vec::with_capacity(groups.len());
+    for queries in groups {
+        out.push(Group {
+            queries,
+            alternatives: enumeration.run(of(queries)),
+        });
+    }
+    Ok((out, enumeration.order()))
 }
 
 /// A query where the Credential Sets first list it: the set's position, then the query's
@@ -562,38 +602,152 @@ impl Firsts {
         }
     }
 
-    /// The queries of a listing in its order, each at its first place.
-    fn queries(listed: &[Listed]) -> Vec<QueryIndex> {
-        let mut seen = QuerySet::empty();
-        listed
-            .iter()
-            .filter_map(|listed| {
-                let first = !seen.contains(listed.query);
-                seen = seen.with(listed.query);
-                first.then_some(listed.query)
-            })
-            .collect()
+    /// Lists no query, and keeps the buffer.
+    fn clear(&mut self) {
+        self.seen = QuerySet::empty();
+        self.listed.clear();
     }
 }
 
-/// Calls `visit` with one choice of each set in `varying`, in odometer order: the last set
-/// changes fastest. Each set holds two choices or more, so the recursion is as deep as the
-/// count's binary logarithm at most.
-fn each_combination<'c>(
-    varying: &'c [Vec<Vec<Listed>>],
-    chosen: &mut Vec<&'c [Listed]>,
-    visit: &mut impl FnMut(&[&'c [Listed]]),
-) {
-    match varying.split_first() {
-        None => visit(chosen),
-        Some((choices, rest)) => {
-            let depth = chosen.len();
-            for choice in choices {
-                chosen.truncate(depth);
-                chosen.push(choice);
-                each_combination(rest, chosen, visit);
-            }
-            chosen.truncate(depth);
+/// A set of two choices or more: its position, each choice's listing, and the choice that the
+/// current combination takes.
+struct Varying {
+    position: usize,
+    choices: Vec<Vec<Listed>>,
+    chosen: usize,
+}
+
+/// Where a query first appears across the request's alternatives. The request's alternatives
+/// run over the sets of two choices or more, the last set fastest. A query's first alternative
+/// takes the query's group at its first combination that names the query, and every other group
+/// at its first combination. The fields sort as that enumeration does:
+///
+/// - `lead`: the position of the first set whose choice is not its first one; `None` in the
+///   group's first combination. A later lead comes earlier in the enumeration.
+/// - `combination`: the combination's rank in its group. One lead belongs to one group.
+/// - `listed`: the query's place in the alternative.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Appearance {
+    lead: Option<Reverse<usize>>,
+    combination: usize,
+    listed: Listed,
+}
+
+/// The enumeration of each group's combinations, with buffers that every group reuses.
+struct Enumeration {
+    fixed: Firsts,
+    varying: Vec<Varying>,
+    listed: Vec<Listed>,
+    seen: FxHashSet<QuerySet>,
+    placed: QuerySet,
+    appearances: Vec<Appearance>,
+}
+
+impl Enumeration {
+    fn new() -> Self {
+        Self {
+            fixed: Firsts::new(),
+            varying: Vec::new(),
+            listed: Vec::new(),
+            seen: FxHashSet::default(),
+            placed: QuerySet::empty(),
+            appearances: Vec::new(),
         }
+    }
+
+    /// The group's alternatives, each once, from its sets with their positions. A set of one
+    /// choice adds the same queries to every combination, so the combinations run over the
+    /// other sets alone. Each of them has two choices or more, so the sum of their choices stays
+    /// within the group's count.
+    fn run<'s>(&mut self, sets: impl Iterator<Item = (usize, &'s CredentialSet)>) -> Vec<QuerySet> {
+        self.fixed.clear();
+        self.varying.clear();
+        self.seen.clear();
+        for (position, set) in sets {
+            match (set.options(), set.need()) {
+                ([only], SetNeed::Required) => self.fixed.add(Listed::of(position, only)),
+                (options, need) => {
+                    let mut choices: Vec<Vec<Listed>> = options
+                        .iter()
+                        .map(|option| {
+                            let mut firsts = Firsts::new();
+                            firsts.add(Listed::of(position, option));
+                            firsts.listed
+                        })
+                        .collect();
+                    if need == SetNeed::Optional {
+                        choices.push(Vec::new());
+                    }
+                    self.varying.push(Varying {
+                        position,
+                        choices,
+                        chosen: 0,
+                    });
+                }
+            }
+        }
+        let mut alternatives = Vec::new();
+        let mut combination = 0_usize;
+        loop {
+            alternatives.extend(self.visit(combination));
+            if !self.advance() {
+                return alternatives;
+            }
+            combination += 1;
+        }
+    }
+
+    /// The current combination's alternative when it is new. Records each query's first
+    /// appearance.
+    fn visit(&mut self, combination: usize) -> Option<QuerySet> {
+        self.listed.clear();
+        self.listed.extend(self.fixed.listed.iter().copied());
+        for set in &self.varying {
+            if let Some(choice) = set.choices.get(set.chosen) {
+                self.listed.extend(choice.iter().copied());
+            }
+        }
+        self.listed.sort_unstable();
+        let lead = self
+            .varying
+            .iter()
+            .find(|set| set.chosen != 0)
+            .map(|set| Reverse(set.position));
+        let mut alternative = QuerySet::empty();
+        for listed in &self.listed {
+            if !alternative.contains(listed.query) {
+                alternative = alternative.with(listed.query);
+                if !self.placed.contains(listed.query) {
+                    self.placed = self.placed.with(listed.query);
+                    self.appearances.push(Appearance {
+                        lead,
+                        combination,
+                        listed: *listed,
+                    });
+                }
+            }
+        }
+        self.seen.insert(alternative).then_some(alternative)
+    }
+
+    /// Moves to the next combination, the last set fastest. False after the last one.
+    fn advance(&mut self) -> bool {
+        for set in self.varying.iter_mut().rev() {
+            set.chosen += 1;
+            if set.chosen < set.choices.len() {
+                return true;
+            }
+            set.chosen = 0;
+        }
+        false
+    }
+
+    /// The queries in the order they first appear across the request's alternatives.
+    fn order(mut self) -> Vec<QueryIndex> {
+        self.appearances.sort_unstable();
+        self.appearances
+            .iter()
+            .map(|appearance| appearance.listed.query)
+            .collect()
     }
 }

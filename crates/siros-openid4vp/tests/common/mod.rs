@@ -10,6 +10,7 @@ use siros_openid4vp::claims::{Claim, ClaimPath, Step};
 use siros_openid4vp::ids::{CredentialId, CredentialType, FormatId, FormatName, LocaleTag};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::{Clause, Fault, Member};
+use siros_openid4vp::request::{QuerySet, Request};
 use siros_openid4vp::rows::{Choice, Env};
 use siros_openid4vp::wallet::{Credential, Facts, Holder};
 use siros_testkit::rules::TestRule;
@@ -22,6 +23,25 @@ pub const ORIGIN: &str = "https://verifier.example";
     reason = "a test binary that reads no request includes the module too"
 )]
 pub use siros_testkit::fixtures::{Held, request_of, test_registry, unsigned};
+
+/// The request's alternatives: one alternative of each group joined, in odometer order over the
+/// groups, the last group fastest.
+pub fn alternatives(request: &Request<'_>) -> Vec<QuerySet> {
+    request
+        .groups()
+        .iter()
+        .fold(vec![QuerySet::empty()], |prefixes, group| {
+            prefixes
+                .iter()
+                .flat_map(|prefix| {
+                    group
+                        .alternatives()
+                        .iter()
+                        .map(move |alternative| prefix.union(*alternative))
+                })
+                .collect()
+        })
+}
 
 /// Request parameters: `dc_api`, the model's nonce, the DCQL query, then `extra` members.
 pub fn parameters(dcql: &str, extra: &str) -> String {

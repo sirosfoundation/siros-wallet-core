@@ -1,6 +1,7 @@
 //! The factoring of a request's alternatives into independent choices, over seeded random
 //! requests: it reproduces the alternatives exactly (P1), and it is the meet of every
 //! factoring found by brute force over all partitions of the queries, the unique finest (P2).
+//! The factorings of the request's groups join into the same finest factoring.
 
 mod common;
 
@@ -10,7 +11,7 @@ use rand_chacha::ChaCha8Rng;
 use rustc_hash::FxHashSet;
 use siros_openid4vp::request::{QueryIndex, QuerySet, factor, project};
 
-use common::{parameters, request_of, unsigned};
+use common::{alternatives, parameters, request_of, unsigned};
 
 /// A request as check.py's random run draws one: up to `max` queries; usually Credential Sets of
 /// random options, sometimes listing the product of independent slots in any order.
@@ -151,7 +152,7 @@ fn the_factoring_is_the_unique_finest_product() {
         let text = parameters(&random_request(&mut rng, 6), "");
         let received = unsigned(&text).expect("received");
         let request = request_of(&received).expect("request");
-        let family = request.alternative_sets();
+        let family = alternatives(&request);
         let blocks = factor(&family, request.query_order());
         assert!(rebuilds(&family, &blocks), "P1 at request {k}: {text}");
         let universe: Vec<QueryIndex> = family
@@ -175,6 +176,22 @@ fn the_factoring_is_the_unique_finest_product() {
             "P2 at request {k}: {text}"
         );
         assert_eq!(blocks.len(), finest.len(), "each block once at request {k}");
+        // The consent factors each group alone: the groups' factorings join into the finest.
+        let grouped: Vec<QuerySet> = request
+            .groups()
+            .iter()
+            .flat_map(|group| factor(group.alternatives(), request.query_order()))
+            .collect();
+        assert_eq!(
+            grouped.iter().copied().collect::<FxHashSet<_>>(),
+            finest,
+            "the groups' factorings at request {k}: {text}"
+        );
+        assert_eq!(
+            grouped.len(),
+            finest.len(),
+            "each group's block once at request {k}"
+        );
         multi_block += usize::from(blocks.len() > 1);
     }
     assert!(

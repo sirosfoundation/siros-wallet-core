@@ -30,7 +30,7 @@ fn shape(request: &Request<'_>) -> Vec<(Vec<String>, Vec<Vec<String>>)> {
         ids.sort();
         ids
     };
-    let alternatives = request.alternative_sets();
+    let alternatives = common::alternatives(request);
     factor(&alternatives, request.query_order())
         .into_iter()
         .map(|block| {

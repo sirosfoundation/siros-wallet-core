@@ -159,9 +159,10 @@ pub enum DcqlRule {
         /// The id.
         id: String,
     },
-    /// The Credential Sets allow more than [`MAX_ALTERNATIVES`] alternatives.
+    /// The Credential Sets allow more than [`MAX_ALTERNATIVES`] alternatives, counted per group
+    /// of sets that share a query.
     #[error(
-        "dcql_query: the Credential Sets allow more than {} alternatives",
+        "dcql_query: the Credential Sets allow more than {} alternatives, counted per group of sets that share a query",
         MAX_ALTERNATIVES
     )]
     #[explain(id = "dcql.alternatives")]

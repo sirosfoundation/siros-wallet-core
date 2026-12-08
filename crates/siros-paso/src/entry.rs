@@ -11,7 +11,7 @@ use crate::adhoc::AdhocFailure;
 use crate::outcome::NotCompatible;
 use crate::rulebook::PasoType;
 use crate::rules::{EntryPosition, PasoRule};
-use siros_openid4vp::request::{Entry, EntryIndex, QuerySet, Request, factor, project};
+use siros_openid4vp::request::{Entry, EntryIndex, QueryIndex, QuerySet, Request, factor, project};
 
 /// The members a PaSO entry may hold: OpenID4VP's `type` and `credential_ids`, Core §7.1's
 /// `payload`, Proof Metadata §5.1's `metadata`.
@@ -167,19 +167,7 @@ pub(crate) fn refusals_of(
         })
         .map(|(index, _)| index)
         .collect();
-    let involving: Vec<QuerySet> = request
-        .alternative_sets()
-        .into_iter()
-        .filter(|alternative| !alternative.intersection(named).is_empty())
-        .collect();
-    let coupled = factor(&involving, request.query_order())
-        .into_iter()
-        .any(|block| {
-            project(&involving, block)
-                .iter()
-                .any(|option| option.len() > 1)
-        });
-    if coupled {
+    if coupled(request, named) {
         out.push(Refusal::new(PasoRule::Coupled));
     }
     let holding = request.sets().map_or(0, |sets| {
@@ -196,4 +184,62 @@ pub(crate) fn refusals_of(
         out.push(Refusal::new(PasoRule::Sets));
     }
     out
+}
+
+/// Whether some block of the family's finest factoring has an option of two queries or more.
+fn joins(family: &[QuerySet], order: &[QueryIndex]) -> bool {
+    factor(family, order)
+        .into_iter()
+        .any(|block| project(family, block).iter().any(|option| option.len() > 1))
+}
+
+/// Whether the alternatives involving the `named` queries are not transposable (Core §7.4.1):
+/// a block of their finest factoring has an option of two queries or more. An alternative joins
+/// one alternative of each group, and it involves a named query when one of those does.
+///
+/// - No group's alternative involves one: no alternative does.
+/// - One group's alternatives involve one: the alternatives are that group's involving ones
+///   times every other group's. The finest factoring of a product over disjoint queries joins
+///   the finest factorings of its terms.
+/// - Several groups' alternatives involve one, and every alternative of one of those groups
+///   does: every alternative involves one.
+/// - Otherwise two groups each hold an alternative that involves one and an alternative that
+///   involves none. Then some block has an option of two queries or more. Else the product of
+///   the blocks would join parts of two involving alternatives into one that involves none.
+fn coupled(request: &Request<'_>, named: QuerySet) -> bool {
+    let order = request.query_order();
+    let groups = request.groups();
+    let involved: Vec<(usize, Vec<QuerySet>)> = groups
+        .iter()
+        .map(|group| {
+            group
+                .alternatives()
+                .iter()
+                .copied()
+                .filter(|alternative| !alternative.intersection(named).is_empty())
+                .collect::<Vec<_>>()
+        })
+        .enumerate()
+        .filter(|(_, involving)| !involving.is_empty())
+        .collect();
+    let any_group = |except: Option<usize>| {
+        groups
+            .iter()
+            .enumerate()
+            .any(|(k, group)| Some(k) != except && joins(group.alternatives(), order))
+    };
+    match involved.as_slice() {
+        [] => false,
+        [(only, involving)] => joins(involving, order) || any_group(Some(*only)),
+        several
+            if several.iter().any(|(k, involving)| {
+                groups
+                    .get(*k)
+                    .is_some_and(|group| group.alternatives().len() == involving.len())
+            }) =>
+        {
+            any_group(None)
+        }
+        _ => true,
+    }
 }

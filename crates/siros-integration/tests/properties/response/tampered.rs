@@ -42,7 +42,6 @@ pub(super) fn tampered(
         "nope".clone_into(&mut nope.query);
         diverging.push((with(nope.id()), vec![ids.len()]));
     }
-    let alternatives: Vec<QuerySet> = case.request.alternative_sets();
     let index_of = |query: &str| {
         case.request
             .indexed_queries()
@@ -118,7 +117,7 @@ pub(super) fn tampered(
             .filter(|(j, _)| *j != k)
             .map(|(_, r)| index_of(&r.query))
             .collect();
-        if rest != all && !alternatives.contains(&rest) {
+        if rest != all && !case.request.allows(rest) {
             let mut without = ids.clone();
             drop(without.remove(k));
             rejected.push(without);

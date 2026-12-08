@@ -46,20 +46,36 @@ impl Consent {
     /// the first alternative's selection first (PaSO Core §7.4.1). An option naming a query
     /// without candidates is left out (OpenID4VP §6.4.2), so the first option listed is the
     /// default.
+    ///
+    /// The request's alternatives are the product of its groups' alternatives over disjoint
+    /// queries. So each group factors alone, and the slots are the groups' slots, ordered by
+    /// their first query in [`crate::request::Request::query_order`].
     #[must_use]
     pub fn of(matched: &Match<'_>) -> Option<Self> {
         let request = matched.accepted().request();
-        let alternatives = request.alternative_sets();
-        let slots: Vec<Slot> = factor(&alternatives, request.query_order())
-            .into_iter()
-            .map(|block| Slot {
-                block,
-                options: project(&alternatives, block)
+        let order = request.query_order();
+        let rank = |block: QuerySet| {
+            order
+                .iter()
+                .position(|query| block.contains(*query))
+                .unwrap_or(order.len())
+        };
+        let mut slots: Vec<Slot> = request
+            .groups()
+            .iter()
+            .flat_map(|group| {
+                factor(group.alternatives(), order)
                     .into_iter()
-                    .filter(|option| option.iter().all(|query| matched.held(query)))
-                    .collect(),
+                    .map(|block| Slot {
+                        block,
+                        options: project(group.alternatives(), block)
+                            .into_iter()
+                            .filter(|option| option.iter().all(|query| matched.held(query)))
+                            .collect(),
+                    })
             })
             .collect();
+        slots.sort_by_key(|slot| rank(slot.block));
         slots
             .iter()
             .all(|slot| !slot.options.is_empty())

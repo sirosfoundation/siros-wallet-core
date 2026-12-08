@@ -7,6 +7,7 @@ mod common;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use siros_credman::{Display, display};
 use siros_openid4vp::arrival::{Unreadable, UriError};
 use siros_openid4vp::cbor::cose::{CoseShape, read_sign1};
 use siros_openid4vp::cbor::{self, CborError};
@@ -14,14 +15,20 @@ use siros_openid4vp::claims::{Claims, ClaimsError, MAX_OPTIONS};
 use siros_openid4vp::jose::CompactJws;
 use siros_openid4vp::jose::{JsonJws, JwsError, MAX_PART, MAX_SIGNATURES};
 use siros_openid4vp::json::{JsonError, MAX_DEPTH, MAX_TEXT, Node};
+use siros_openid4vp::matching::{
+    Accepted, Consent, ConsentPlans, ConsentSlot, MAX_PLANS, Match, Unplanned, Views,
+};
 use siros_openid4vp::refusal::{ErrorCode, Refused};
 use siros_openid4vp::request::{
-    Alternative, DcqlRule, HEAP_BASE, HEAP_PER_BYTE, MAX_ALTERNATIVES, MetadataError, QueryIndex,
-    QuerySet, factor,
+    DcqlRule, HEAP_BASE, HEAP_PER_BYTE, MAX_ALTERNATIVES, MetadataError, QueryIndex, QuerySet,
+    factor,
 };
+use siros_openid4vp::rows::Choice;
 use siros_openid4vp::uri::{self, AuthorizationUri};
+use siros_openid4vp::wallet::Wallet;
+use siros_testkit::Binds;
 
-use common::{parameters, request_of, test_queries, unsigned};
+use common::{Held, env, parameters, request_of, test_queries, test_registry, unsigned};
 use siros_testkit::fixtures::{FixtureError, signed, signed_data, signed_parameters};
 
 /// The heap a thread asked for since its count began: the bytes of every allocation and
@@ -530,21 +537,30 @@ fn refused_by(refused: &Refused, rule: &DcqlRule) -> bool {
             && (refusal.rule() as &dyn std::error::Error).downcast_ref::<DcqlRule>() == Some(rule))
 }
 
-/// §6.4.2's alternatives multiply: n optional sets of k options allow (k+1)^n. The wallet counts
-/// them before it builds one, and refuses more than [`MAX_ALTERNATIVES`].
+/// §6.4.2's alternatives multiply within a group of sets that share a query: n optional sets of
+/// the option [q0, qk] allow 2^n. The wallet counts them before it builds one, and refuses more
+/// than [`MAX_ALTERNATIVES`].
 #[test]
 fn alternatives_past_the_bound_are_refused_before_they_are_built() {
-    // n optional sets of one query each allow 2^n alternatives, every subset of the n queries:
-    // the most sets within the bound, and one more past it.
+    // The sets share q0, so they form one group, and its alternatives are the subsets of the
+    // sets: the most sets within the bound, and one more past it.
     let within = MAX_ALTERNATIVES.ilog2() as usize;
-    let ids: Vec<String> = (0..=within).map(|k| format!("q{k}")).collect();
+    let ids: Vec<String> = (0..=within + 1).map(|k| format!("q{k}")).collect();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let sets =
-        |n: usize| -> Vec<String> { ids.iter().take(n).map(|id| optional(&[&[id]])).collect() };
+    let sets = |n: usize| -> Vec<String> {
+        ids.iter()
+            .skip(1)
+            .take(n)
+            .map(|id| optional(&[&["q0", id]]))
+            .collect()
+    };
     let at_bound = parameters(&with_sets(&ids, &sets(within)), "");
     let received = unsigned(&at_bound).expect("received");
     let request = request_of(&received).expect("the alternatives within the bound read");
-    assert_eq!(request.alternatives().len(), 1 << within);
+    let [group] = request.groups() else {
+        panic!("one group: {:?}", request.groups());
+    };
+    assert_eq!(group.alternatives().len(), 1 << within);
     let past = parameters(&with_sets(&ids, &sets(within + 1)), "");
     let received = unsigned(&past).expect("received");
     match request_of(&received) {
@@ -568,6 +584,122 @@ fn alternatives_past_the_bound_are_refused_before_they_are_built() {
     assert!(heap.bytes <= 64 * hostile.len(), "{heap:?}");
 }
 
+/// The queries of the honest request below: a PID in two formats and 10 attestations.
+const HONEST: [&str; 12] = [
+    "pid_sd_jwt",
+    "pid_mdoc",
+    "a0",
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5",
+    "a6",
+    "a7",
+    "a8",
+    "a9",
+];
+
+/// The consent plans of the request `text` against a wallet that holds one credential per query
+/// of `ids`, each answering its query alone, handed to `check` with the consent.
+fn planned<R>(
+    text: &str,
+    ids: &[&str],
+    check: impl FnOnce(&Consent, Result<ConsentPlans<'_>, Unplanned>, Heap) -> R,
+) -> R {
+    let received = unsigned(text).expect("received");
+    let request = request_of(&received).expect("request");
+    let held: Vec<Held> = ids
+        .iter()
+        .map(|id| Held::answering(id, &[*id], &[]))
+        .collect();
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|held| held.credential().expect("credential"))
+            .collect(),
+    )
+    .expect("wallet");
+    let registry = test_registry(Binds::First, &[]).expect("registry");
+    let accepted = Accepted::new(&request, &registry).expect("accepted");
+    let context = siros_testkit::render::Language::English
+        .shared()
+        .expect("the test app");
+    let env = env("en");
+    let matched = Match::run(&accepted, &wallet, &env, context).expect("matched");
+    let consent = Consent::of(&matched).expect("the wallet meets the request");
+    let views = Views::of(&matched, &env, context).expect("views");
+    let (plans, heap) = measured(|| ConsentPlans::of(&matched, &views, &consent, &env));
+    check(&consent, plans, heap)
+}
+
+/// A PID set of two options and 10 optional sets of one attestation each allow 2^11 = 2,048
+/// alternatives. The sets share no query, so each forms a group of two alternatives. The wallet
+/// reads the request, and its consent is one plan of 11 slots.
+#[test]
+fn an_honest_request_of_independent_sets_is_served() {
+    let mut sets = vec![r#"{"options":[["pid_sd_jwt"],["pid_mdoc"]]}"#.to_owned()];
+    sets.extend(HONEST.iter().skip(2).map(|id| optional(&[&[*id]])));
+    let text = parameters(&with_sets(&HONEST, &sets), "");
+    let received = unsigned(&text).expect("received");
+    let request = request_of(&received).expect("2,048 alternatives in 11 groups");
+    let counts: Vec<usize> = request
+        .groups()
+        .iter()
+        .map(|group| group.alternatives().len())
+        .collect();
+    assert_eq!(counts, [2; 11]);
+    planned(&text, &HONEST, |consent, plans, _| {
+        assert_eq!(consent.slots().len(), 11);
+        let plans = plans.expect("one plan");
+        assert_eq!(plans.plans().count(), 1);
+        assert_eq!(plans.default_plan().slots().len(), 11);
+        // Credential Manager shows the plan as one set of 11 slots in First's shape. LetChoose's
+        // shape would hold 2 × 2^10 = 2,048 sets, past `MAX_PLANS`, so it takes First's.
+        let first = display(&plans, Choice::First, &[]).expect("one set");
+        assert_eq!(first.sets().len(), 1);
+        assert_eq!(first.sets().first().map(Vec::len), Some(11));
+        let chosen = display(&plans, Choice::LetChoose, &[]).expect("First's shape");
+        assert_eq!(choice_ids(&chosen), choice_ids(&first));
+    });
+}
+
+/// The ids of each choice of each slot of each set of `shown`.
+fn choice_ids<'p>(shown: &Display<'p>) -> Vec<Vec<Vec<&'p str>>> {
+    shown
+        .sets()
+        .iter()
+        .map(|set| {
+            set.iter()
+                .map(|slot| slot.iter().map(|choice| choice.id().as_str()).collect())
+                .collect()
+        })
+        .collect()
+}
+
+/// 21 required sets of the options [ak, bk] and [ck] share no query. The request allows 2^21
+/// alternatives in 21 groups of two, and the wallet reads it. Each slot of its consent branches
+/// on the option of two queries, so the consent would hold 2^21 plans. The wallet refuses the
+/// consent before it builds one plan.
+#[test]
+fn a_consent_past_max_plans_is_refused_before_it_is_built() {
+    let ids: Vec<&'static str> = (0..21)
+        .flat_map(|k| ["a", "b", "c"].map(|kind| format!("{kind}{k}")))
+        .map(|id| &*Box::leak(id.into_boxed_str()))
+        .collect();
+    let sets: Vec<String> = (0..21)
+        .map(|k| format!(r#"{{"options":[["a{k}","b{k}"],["c{k}"]]}}"#))
+        .collect();
+    let text = parameters(&with_sets(&ids, &sets), "");
+    planned(&text, &ids, |consent, plans, heap| {
+        assert_eq!(consent.slots().len(), 21);
+        assert!(matches!(plans, Err(Unplanned::TooMany(_))), "{plans:?}");
+        // The refusal asks for less than the slots of [`MAX_PLANS`] plans, a consent within the
+        // bound.
+        let within = MAX_PLANS * consent.slots().len() * size_of::<ConsentSlot<'_>>();
+        assert!(heap.bytes <= within, "{heap:?}");
+    });
+}
+
 /// A set of one choice adds the same queries to every alternative. 100,000 required sets of one
 /// option allow one alternative, and the wallet reads them in time and heap linear in the request.
 #[test]
@@ -579,13 +711,15 @@ fn sets_of_one_choice_are_read_once() {
     let received = unsigned(&hostile).expect("received");
     let (read, heap) = measured(|| request_of(&received));
     let request = read.expect("one set of two options: two alternatives");
-    let alternatives: Vec<&[QueryIndex]> = request
-        .alternatives()
-        .iter()
-        .map(Alternative::queries)
-        .collect();
     let [q0, q1] = [0, 1].map(|at| QueryIndex::new(at).expect("a query"));
-    assert_eq!(alternatives, [&[q0][..], &[q0, q1][..]]);
+    let [group] = request.groups() else {
+        panic!("one group: {:?}", request.groups());
+    };
+    assert_eq!(
+        group.alternatives(),
+        [QuerySet::of([q0]), QuerySet::of([q0, q1])]
+    );
+    assert_eq!(request.query_order(), [q0, q1]);
     assert!(heap.bytes <= 64 * hostile.len(), "{heap:?}");
 }
 
@@ -607,8 +741,10 @@ fn the_factoring_of_a_wide_option_is_polynomial() {
     let text = parameters(&with_sets(&ids, &[set]), "");
     let received = unsigned(&text).expect("received");
     let request = request_of(&received).expect("two alternatives");
-    let family = request.alternative_sets();
-    let (blocks, heap) = measured(|| factor(&family, request.query_order()));
+    let [group] = request.groups() else {
+        panic!("one group: {:?}", request.groups());
+    };
+    let (blocks, heap) = measured(|| factor(group.alternatives(), request.query_order()));
     let query = |at: usize| QueryIndex::new(at).expect("a query");
     assert_eq!(
         blocks,

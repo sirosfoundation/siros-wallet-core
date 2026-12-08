@@ -272,13 +272,22 @@ impl<'q> Formatted<'q> {
 
 /// C3: one confirmation carries one transaction, so no alternative presents two queries
 /// transaction data names. It covers §5.1's "MUST use only one of the referenced Credentials".
+/// An alternative joins one alternative of each group over disjoint queries, so the most named
+/// queries an alternative presents is the sum of each group's most.
 fn one_transaction(request: &Request<'_>) -> Option<Refusal> {
     let named = request.entry_named();
-    request
-        .alternatives()
+    let most: usize = request
+        .groups()
         .iter()
-        .any(|alternative| alternative.set().intersection(named).len() > 1)
-        .then(|| Refusal::new(CoreRule::TwoTransactions))
+        .map(|group| {
+            group
+                .alternatives()
+                .iter()
+                .map(|alternative| alternative.intersection(named).len())
+                .fold(0, usize::max)
+        })
+        .sum();
+    (most > 1).then(|| Refusal::new(CoreRule::TwoTransactions))
 }
 
 /// Each query's transaction, and C4: the entries naming one query belong to one profile, so one

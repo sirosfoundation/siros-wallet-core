@@ -274,22 +274,24 @@ impl<'m> Match<'m> {
 
     /// The code of the request when the wallet does not meet it: `vp_formats_not_supported`
     /// when every alternative holds a query no credential answers and whose format excluded one
-    /// under the Verifier's `vp_formats_supported`; `access_denied` otherwise.
+    /// under the Verifier's `vp_formats_supported`; `access_denied` otherwise. An alternative
+    /// joins one alternative of each group, so every alternative holds such a query when every
+    /// alternative of one group does.
     #[must_use]
     pub fn unmet(&self) -> UnmetCode {
-        let unsupported = |query: &QueryIndex| {
-            !self.held(*query)
+        let unsupported = |query: QueryIndex| {
+            !self.held(query)
                 && self
                     .excluded
                     .iter()
-                    .any(|excluded| excluded.query == *query && excluded.by == ExcludedBy::Format)
+                    .any(|excluded| excluded.query == query && excluded.by == ExcludedBy::Format)
         };
-        let alternatives = self.accepted.request().alternatives();
-        if !alternatives.is_empty()
-            && alternatives
+        if self.accepted.request().groups().iter().any(|group| {
+            group
+                .alternatives()
                 .iter()
-                .all(|alternative| alternative.queries().iter().any(unsupported))
-        {
+                .all(|alternative| alternative.iter().any(unsupported))
+        }) {
             UnmetCode::VpFormatsNotSupported
         } else {
             UnmetCode::AccessDenied

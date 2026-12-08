@@ -276,8 +276,7 @@ impl<'v> ConsentPlans<'v> {
             .iter()
             .map(|slot| slot_branches(matched, views, slot.options(), env.preselection()))
             .collect::<Result<Vec<_>, Fault>>()?;
-        // The count precedes the product. Reading this code is the gate for that order (design
-        // doc, "The plan bound").
+        // The count precedes the product (design doc, "The plan bound"; tests/limits.rs).
         let within = per_slot.iter().try_fold(1_usize, |count, branches| {
             count
                 .checked_mul(branches.len())
