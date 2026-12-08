@@ -18,6 +18,7 @@ All notable changes to this workspace. The format follows
   - A deployment without anchors or without `ENGINE_PUBLIC_URL` refuses every DPoP proof.
 - **One session per request (wmp-transport §4.5)**: the `Wmp-Session-Id` header and the body must name the same session, else `-32602`.
 - **`params` and its `wmp` member are objects (wmp-core §3.1, §3.2)**: the peer answers `-32602` to either one by position.
+- **A bearer token that fails validation answers `401` (wmp-transport §4.3.1)**, with the RFC 6750 `invalid_token` challenge. So does an `Authorization` header with neither scheme. A create that carries an invitation nonce stays anonymous instead, because the nonce authenticates it (wmp-invitation §4.2 step 6).
 
 ### Added
 

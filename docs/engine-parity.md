@@ -203,7 +203,7 @@ seam — the token cut-off consulted at **every flow start**
 flow starts, and the engine session store erased by the cascade — is now
 **decided: the Rust adapter replicates it** (the scope moved —
 siros-wallet-core is the primary engine, so the guarantee cannot live in a
-Go middleware in front of it). Concretely: `bearer_principal` gains the
+Go middleware in front of it). Concretely: `request_principal` gains the
 token's `AuthInvalidBefore` (and the wallet-revocation tombstone), and
 `FlowRuntime::start_flow` refuses a flow start whose principal's token
 was cut off — the W2 auth wave, alongside the TAC principal (§6.1). Until
@@ -357,7 +357,7 @@ three refusals (unusable, required-without-proof-type, plain-secret).
    does not enforce); ✅ **the #319 seam, the flow-start half**
    (§6.10): the anonymous principal refuses engine flow starts with
    `-31002`, and the token cut-off gate — `Principal.iat`/`auth_invalid_before`
-   (stamped by `bearer_principal` from the token) + the `TokenGate`
+   (stamped by `request_principal` from the token) + the `TokenGate`
    trait (stateless claim check + the store-backed half, default
    `NoTokenGate` for the standalone deployment, the backend adapter
    implements it) — refuses a principal whose token was cut off.

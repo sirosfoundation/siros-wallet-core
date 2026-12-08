@@ -124,6 +124,13 @@ async fn post_wmp(
     let is_session_create = request
         .as_ref()
         .is_some_and(|request| request.method == wmp_core::methods::METHOD_SESSION_CREATE);
+    let invited = match request.as_ref().filter(|_| is_session_create) {
+        Some(request) => match carries_invitation_nonce(request) {
+            Ok(invited) => invited,
+            Err(refusal) => return rpc_refused(Some(request), refusal),
+        },
+        None => false,
+    };
     // A create runs without a session. wmp-transport §4.3.1 refuses a create
     // that names one, and wmp-invitation §5.3 lets a join create name its
     // group session. The transport ignores the name, and the proof of a
@@ -135,17 +142,16 @@ async fn post_wmp(
     };
 
     // The principal: a bearer token validated against the AS's JWKS (the
-    // config's `as_external_url`), or a DPoP proof bound to `proven`. A
-    // missing or invalid bearer token is anonymous.
-    let principal = match request_principal(
-        &server,
-        &headers,
-        ("POST", "/wmp"),
-        proven,
+    // config's `as_external_url`), or a DPoP proof bound to `proven`.
+    let route = crate::dpop::ProvenRequest {
+        method: "POST",
+        path: "/wmp",
+        session_id: proven,
         is_session_create,
-    ) {
+    };
+    let principal = match request_principal(&server, &headers, &route, invited) {
         Ok(principal) => principal,
-        Err(refusal) => return dpop_refused(refusal),
+        Err(refusal) => return refusal.response(),
     };
 
     let ctx = wmp_core::context::RequestContext {
@@ -201,15 +207,15 @@ async fn get_wmp_ws(
     let Ok(session) = named_session(&headers, None) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let principal = match request_principal(
-        &server,
-        &headers,
-        ("GET", "/wmp"),
-        session.as_deref(),
-        false,
-    ) {
+    let route = crate::dpop::ProvenRequest {
+        method: "GET",
+        path: "/wmp",
+        session_id: session.as_deref(),
+        is_session_create: false,
+    };
+    let principal = match request_principal(&server, &headers, &route, false) {
         Ok(principal) => principal,
-        Err(refusal) => return dpop_refused(refusal),
+        Err(refusal) => return refusal.response(),
     };
     let ctx = RequestContext {
         principal,
@@ -554,15 +560,15 @@ async fn post_invitation(
         Err(reason) => return error_response(wmp_core::error::ERR_INVALID_PARAMS as i64, reason),
     };
     // The principal: the bearer token the AS validated (the sender).
-    let principal = match request_principal(
-        &server,
-        &headers,
-        ("POST", "/wmp/invitation"),
-        session.as_deref(),
-        false,
-    ) {
+    let route = crate::dpop::ProvenRequest {
+        method: "POST",
+        path: "/wmp/invitation",
+        session_id: session.as_deref(),
+        is_session_create: false,
+    };
+    let principal = match request_principal(&server, &headers, &route, false) {
         Ok(principal) => principal,
-        Err(refusal) => return dpop_refused(refusal),
+        Err(refusal) => return refusal.response(),
     };
     let Some(principal) = principal.filter(|p| p.is_authenticated()) else {
         return error_response(
@@ -723,49 +729,77 @@ fn error_response(code: i64, message: &str) -> Response {
     (StatusCode::BAD_REQUEST, axum::Json(json)).into_response()
 }
 
-/// The principal from the `Authorization` header. A missing, malformed or
-/// invalid bearer token answers `Ok(None)` (anonymous): the engine's
-/// session methods refuse it with `-31002`, exactly as go-tokenauth's
-/// middleware refuses an unauthenticated request. A DPoP proof answers
-/// its principal, or the check it fails (wmp-core §4.4.8).
+/// Why a request's credentials refuse it with HTTP `401` (wmp-transport
+/// §4.3.1: "A request with no valid credentials MUST be answered with HTTP
+/// `401`").
+enum CredentialRefusal {
+    /// A DPoP proof failed this check of wmp-core §4.4.8.
+    Dpop(wmp_core::proof::ProofError),
+    /// The bearer token failed validation, or the `Authorization` header
+    /// carries neither a bearer token nor a DPoP proof.
+    Bearer,
+}
+
+impl CredentialRefusal {
+    /// The `401` answer with the challenge of the refused scheme.
+    fn response(self) -> Response {
+        match self {
+            Self::Dpop(refusal) => dpop_refused(refusal),
+            // RFC 6750 §3.1: `invalid_token` names an expired, revoked,
+            // malformed or otherwise invalid token.
+            Self::Bearer => (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer error=\"invalid_token\"")],
+            )
+                .into_response(),
+        }
+    }
+}
+
+/// The principal from the `Authorization` header.
+///
+/// - No header answers `Ok(None)`. The anonymous request meets the
+///   engine's session methods, which refuse it with `-31002`.
+/// - A DPoP proof answers its principal, or the check it fails (wmp-core
+///   §4.4.8). The proof binds `route`.
+/// - A bearer token answers its principal. A token that fails validation
+///   refuses the request, and so does a header with neither scheme.
+///
+/// `invited` marks a `wmp.session.create` that carries an
+/// `invitation_nonce`. The nonce authenticates that create (wmp-invitation
+/// §4.2 step 6), so a bearer token that fails validation leaves it
+/// anonymous.
 ///
 /// The principal is stamped with the deployment's ownership mode
 /// (engine-parity.md §8): `user` — the historic `tenant/subject` owner key —
 /// or `tenant` — W10's tenant-bound tokens, whose rotating pseudonym
 /// subject cannot key a session, so the tenant owns it.
-///
-/// `route` is the HTTP method and the path below the public URL. `session`
-/// is the session the request names, which a DPoP proof binds.
 fn request_principal(
     server: &EngineServer,
     headers: &HeaderMap,
-    route: (&'static str, &'static str),
-    session: Option<&str>,
-    is_session_create: bool,
-) -> Result<Option<wmp_core::principal::Principal>, wmp_core::proof::ProofError> {
-    let Some(auth_value) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-    else {
+    route: &crate::dpop::ProvenRequest<'_>,
+    invited: bool,
+) -> Result<Option<wmp_core::principal::Principal>, CredentialRefusal> {
+    let Some(auth_value) = headers.get(header::AUTHORIZATION) else {
         return Ok(None);
     };
-    if let Some(parsed) = wmp_core::proof::ParsedAuth::parse(auth_value) {
-        if matches!(parsed.scheme, wmp_core::proof::AuthScheme::Dpop) {
-            let (method, path) = route;
-            let request = crate::dpop::ProvenRequest {
-                method,
-                path,
-                session_id: session,
-                is_session_create,
-            };
-            return dpop_principal(server, parsed.credential, &request).map(Some);
+    let parsed = auth_value
+        .to_str()
+        .ok()
+        .and_then(wmp_core::proof::ParsedAuth::parse);
+    let token = match parsed {
+        Some(parsed) if matches!(parsed.scheme, wmp_core::proof::AuthScheme::Dpop) => {
+            return dpop_principal(server, parsed.credential, route)
+                .map(Some)
+                .map_err(CredentialRefusal::Dpop);
         }
-    }
-    let Some(raw_token) = auth_value.strip_prefix("Bearer ") else {
-        return Ok(None);
+        Some(parsed) if matches!(parsed.scheme, wmp_core::proof::AuthScheme::Bearer) => {
+            parsed.credential
+        }
+        Some(_) | None if invited => return Ok(None),
+        Some(_) | None => return Err(CredentialRefusal::Bearer),
     };
-
-    match server.validator.validate(raw_token) {
+    match server.validator.validate(token) {
         // The full token identity: the subject, the tenant, the token's
         // `jti` and `tac`, and its lifecycle claims (`iat`, the
         // `auth_invalid_before` stamp) — the #319 gate's stateless
@@ -782,7 +816,32 @@ fn request_principal(
             )
             .in_mode(server.config.principal_mode),
         )),
-        Err(_) => Ok(None),
+        Err(_) if invited => Ok(None),
+        Err(err) => {
+            eprintln!("engine-server: bearer token refused: {err}");
+            Err(CredentialRefusal::Bearer)
+        }
+    }
+}
+
+/// Whether the create `request` carries an `invitation_nonce`
+/// (wmp-invitation §5.2).
+///
+/// # Errors
+///
+/// `-32602` when the params are not JSON, or the nonce is not a string.
+fn carries_invitation_nonce(
+    request: &wmp_core::jsonrpc::Request,
+) -> Result<bool, wmp_core::error::RpcError> {
+    let Some(params) = request.params.as_ref() else {
+        return Ok(false);
+    };
+    let params: serde_json::Value =
+        serde_json::from_str(params.get()).map_err(|_| invalid_params("params is not JSON"))?;
+    match params.get("invitation_nonce") {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(serde_json::Value::String(nonce)) => Ok(!nonce.is_empty()),
+        Some(_) => Err(invalid_params("invitation_nonce is not a string")),
     }
 }
 

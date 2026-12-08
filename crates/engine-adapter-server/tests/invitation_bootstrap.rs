@@ -210,3 +210,93 @@ async fn invitation_bootstrap_foreign_token() {
         "the invitation bootstrap (foreign token) failed: {status} {answer}"
     );
 }
+
+/// With an AS configured, a bearer token that fails validation answers
+/// HTTP 401 (wmp-transport §4.3.1). On a create that carries an invitation
+/// nonce, the nonce authenticates the invitee (wmp-invitation §4.2 step 6).
+/// The failed token then leaves that create anonymous.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invited_create_outlives_a_foreign_bearer_token() {
+    let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+        listen_addr: "127.0.0.1:0".to_owned(),
+        allow_plaintext: true,
+        public_url: "https://relay.example.com".to_owned(),
+        as_external_url: "https://as.example.com".to_owned(),
+        ..Config::default()
+    }));
+    let key = server
+        .invitation_key
+        .as_ref()
+        .expect("a public URL gives the engine an invitation key");
+    let entropy: wmp_core::sessionservice::EntropyFn = Arc::new(|bytes: &mut [u8]| {
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = (index as u8) ^ 0x5a;
+        }
+        true
+    });
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is past the epoch")
+        .as_secs() as i64;
+    let mut invitation = wmp_core::invitation::new_invitation(
+        "https://relay.example.com",
+        "inviter",
+        300,
+        now,
+        &entropy,
+    )
+    .expect("the invitation mints");
+    key.sign(&mut invitation).expect("the invitation signs");
+    server
+        .invitations
+        .put(&invitation.nonce, &invitation)
+        .expect("the store holds the invitation");
+    let app = router(server.clone());
+    // The validator refuses the unsigned token's `none` algorithm before
+    // it asks the AS for keys.
+    let foreign = "Bearer eyJhbGciOiJub25lIn0.e30.";
+    let create = |params: serde_json::Value| {
+        Request::builder()
+            .method("POST")
+            .uri("/wmp")
+            .header("content-type", "application/json")
+            .header("authorization", foreign)
+            .body(Body::from(
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "wmp.session.create",
+                    "params": params
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+
+    let refused = app
+        .clone()
+        .oneshot(create(serde_json::json!({"wmp": {"version": "0.1"}})))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), axum::http::StatusCode::UNAUTHORIZED);
+
+    let invited = app
+        .clone()
+        .oneshot(create(serde_json::json!({
+            "wmp": {"version": "0.1"},
+            "invitation_nonce": invitation.nonce
+        })))
+        .await
+        .unwrap();
+    assert_eq!(
+        invited.status(),
+        axum::http::StatusCode::OK,
+        "the nonce authenticates the invited create"
+    );
+    let bytes = axum::body::to_bytes(invited.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        answer["result"]["wmp"]["session_id"].is_string(),
+        "the nonce creates the invitee's session: {answer}"
+    );
+}

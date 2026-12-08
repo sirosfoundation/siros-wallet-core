@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Request, StatusCode};
 use engine_adapter_server::config::Config;
 use engine_adapter_server::EngineServer;
 use tower::ServiceExt;
@@ -134,12 +134,12 @@ async fn tenant_server(
     (Arc::new(EngineServer::new(config)), base)
 }
 
-/// A JSON-RPC request with the bearer token, answering the JSON-RPC reply.
-async fn post_wmp(
+/// A JSON-RPC request with the bearer token, answering the HTTP response.
+async fn send_wmp(
     server: &Arc<EngineServer>,
     token: &str,
     body: serde_json::Value,
-) -> serde_json::Value {
+) -> axum::response::Response {
     let app = engine_adapter_server::transport::router(server.clone());
     let request = Request::builder()
         .method("POST")
@@ -148,7 +148,16 @@ async fn post_wmp(
         .header("authorization", format!("Bearer {token}"))
         .body(Body::from(body.to_string()))
         .expect("build request");
-    let response = app.oneshot(request).await.expect("serve");
+    app.oneshot(request).await.expect("serve")
+}
+
+/// A JSON-RPC request with the bearer token, answering the JSON-RPC reply.
+async fn post_wmp(
+    server: &Arc<EngineServer>,
+    token: &str,
+    body: serde_json::Value,
+) -> serde_json::Value {
+    let response = send_wmp(server, token, body).await;
     let body = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .expect("read body");
@@ -180,6 +189,21 @@ async fn create_session(server: &Arc<EngineServer>, token: &str) -> String {
         .to_owned()
 }
 
+/// The `wmp.flow.start` request in `session`.
+fn flow_start(session: &str, flow_type: &str) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "req-flow",
+        "method": "wmp.flow.start",
+        "params": {
+            "wmp": { "version": "0.1", "session_id": session },
+            "flow_id": "flow-gate-1",
+            "flow_type": flow_type,
+            "params": {},
+        }
+    })
+}
+
 /// `wmp.flow.start` in `session` with the bearer token, answering the
 /// JSON-RPC reply.
 async fn post_flow_start(
@@ -188,22 +212,7 @@ async fn post_flow_start(
     session: &str,
     flow_type: &str,
 ) -> serde_json::Value {
-    post_wmp(
-        server,
-        token,
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": "req-flow",
-            "method": "wmp.flow.start",
-            "params": {
-                "wmp": { "version": "0.1", "session_id": session },
-                "flow_id": "flow-gate-1",
-                "flow_type": flow_type,
-                "params": {},
-            }
-        }),
-    )
-    .await
+    post_wmp(server, token, flow_start(session, flow_type)).await
 }
 
 /// The error code a WMP refusal answers, `None` for a result.
@@ -323,8 +332,10 @@ async fn a_pseudonym_rotation_passes_the_flow_start_gate() {
 }
 
 /// A revoked `jti` refuses every later bearer (G2's per-token
-/// revocation): the blacklist is consulted on each bearer validation,
-/// so the token that passed a moment ago now answers as anonymous.
+/// revocation): the blacklist is consulted on each bearer validation.
+/// The token that passed a moment ago now answers HTTP 401, because a
+/// request with no valid credentials gets that answer (wmp-transport
+/// §4.3.1).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_jti_starts_no_flow() {
     let private = jose_rs::jwk::generate::generate_ec("P-256").expect("key");
@@ -353,11 +364,15 @@ async fn a_revoked_jti_starts_no_flow() {
     );
 
     server.revoke_jti("jti-revoked");
-    let after = post_flow_start(&server, &token, &session, "test.unregistered").await;
+    let after = send_wmp(&server, &token, flow_start(&session, "test.unregistered")).await;
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
-        error_code(&after),
-        Some(-31002),
-        "the revoked token answers as anonymous: {after}"
+        after
+            .headers()
+            .get("www-authenticate")
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer error=\"invalid_token\""),
+        "the refusal challenges the bearer token (RFC 6750 §3.1)"
     );
 }
 

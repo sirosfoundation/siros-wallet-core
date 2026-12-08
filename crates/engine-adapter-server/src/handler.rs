@@ -481,7 +481,7 @@ impl Handler for EngineHandler {
         // starts no new flows. The Go engine consults
         // `User.AuthInvalidBefore` at the WS handshake AND each flow
         // start; the transport covers the handshake half
-        // (`bearer_principal`), this covers the flow-start half. The
+        // (`request_principal`), this covers the flow-start half. The
         // anonymous principal (no token) is the engine's own decision:
         // the standalone deployment requires a token for engine flows,
         // so it refuses here rather than starting an unowned flow.

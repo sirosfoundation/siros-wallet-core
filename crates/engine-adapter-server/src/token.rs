@@ -359,7 +359,7 @@ fn base64url_decode(encoded: &str) -> Option<Vec<u8>> {
 /// `User.AuthInvalidBefore` at the WebSocket handshake **and at each flow
 /// start** (an instance revoked mid-token must not start new flows); the
 /// Rust adapter replicates the flow-start half here (the handshake half is
-/// the transport's `bearer_principal`, which refuses an invalid token
+/// the transport's `request_principal`, which refuses an invalid token
 /// outright).
 ///
 /// The two halves of the check:
