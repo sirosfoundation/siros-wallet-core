@@ -15,8 +15,8 @@ use crate::methods::{
     SessionCloseParams, SessionCreateParams, SessionCreateResult, SessionResumeParams,
     SessionResumeResult,
 };
-use crate::session::{Session, SessionStore, StoreError};
-use crate::token::{new_resumption_token, tokens_equal, RESUMPTION_TOKEN_BYTES};
+use crate::session::{Rotation, Session, SessionStore, StoreError};
+use crate::token::{new_resumption_token, RESUMPTION_TOKEN_BYTES};
 use crate::types::{Capabilities, Metadata, SecurityMode};
 use crate::version::{
     negotiate_version, offered_version, version_not_supported, Version, VersionError,
@@ -349,13 +349,14 @@ impl SessionService {
         let version = self.session_version(&session, offered, negotiated)?;
 
         let new_token = self.new_resumption_token()?;
-        let rotated = match self.rotate(
+        let rotated = match Rotation::new(
             now,
-            &p.session_id,
             &p.resumption_token,
             &new_token,
             self.token_expiry(now, session.expires_at),
-        ) {
+        )
+        .and_then(|rotation| self.rotate(&p.session_id, &rotation))
+        {
             Ok(rotated) => rotated,
             Err(StoreError::TokenExpired) => return Err(RpcError::code(ERR_SESSION_EXPIRED).into()),
             Err(StoreError::NoSuchSession) => {
@@ -559,39 +560,14 @@ impl SessionService {
     /// Swaps the resumption token atomically through the store's rotation;
     /// for a store without one, under a per-session stripe lock, which is
     /// not enough across replicas sharing the store.
-    fn rotate(
-        &self,
-        now: i64,
-        id: &str,
-        old_token: &str,
-        new_token: &str,
-        expires_at: Option<i64>,
-    ) -> Result<Session, StoreError> {
-        match self
-            .cfg
-            .store
-            .rotate_resumption_token(now, id, old_token, new_token, expires_at)
-        {
+    fn rotate(&self, id: &str, rotation: &Rotation<'_>) -> Result<Session, StoreError> {
+        match self.cfg.store.rotate_resumption_token(id, rotation) {
             Err(StoreError::Unsupported) => {}
             other => return other,
         }
         let _guard = self.lock_for(id)?;
         let session = self.cfg.store.get(id).ok_or(StoreError::NoSuchSession)?;
-        if session.is_expired(now) {
-            return Err(StoreError::NoSuchSession);
-        }
-        if old_token.is_empty() || !tokens_equal(&session.resumption_token, old_token) {
-            return Err(StoreError::TokenMismatch);
-        }
-        if session
-            .resumption_token_expires_at
-            .is_some_and(|expires| now > expires)
-        {
-            return Err(StoreError::TokenExpired);
-        }
-        let mut updated = session;
-        updated.resumption_token = new_token.to_owned();
-        updated.resumption_token_expires_at = expires_at;
+        let updated = rotation.apply(&session)?;
         self.cfg.store.update(updated.clone())?;
         Ok(updated)
     }

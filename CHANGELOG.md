@@ -730,6 +730,11 @@ All notable changes to this workspace. The format follows
 - `wmp_core::session::StoreError::Backend` reports a failed store: a poisoned lock, a failed file
   write or a failed Valkey command. `StoreError::Unsupported` reports only an operation that the
   store lacks, so `SessionService` and the peer run their in-process fallbacks only then.
+- `SessionStore::rotate_resumption_token` takes the session id and a `wmp_core::session::Rotation`.
+  `Rotation::new` refuses a replacement token that breaks single use. `Rotation::apply` checks the
+  session expiry, the old token in constant time and the token's own expiry (core §4.5.2).
+- `FileSessionStore` rotates under the same rule. It refuses an expired session or token, and it
+  answers `NoSuchSession` and `TokenMismatch` where the rule names them.
 - `Profile::on_session_close` runs after `wmp.session.close` closed the session. A refused close
   runs no hook.
 - A flow id is scoped to its session (wmp-core §6.2). The engine runtime keys its flows, its KV

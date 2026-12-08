@@ -1,7 +1,9 @@
-//! The session's owner binding and expiry, and the in-memory store's
-//! optional operations.
+//! The session's owner binding and expiry, and the stores' optional
+//! operations.
 
-use wmp_core::session::{MemorySessionStore, Session, SessionStore, StoreError};
+use wmp_core::session::{
+    FileSessionStore, MemorySessionStore, Rotation, Session, SessionStore, StoreError,
+};
 
 fn session(id: &str, expires: Option<i64>) -> Session {
     Session {
@@ -31,42 +33,107 @@ fn expiry_takes_the_now_argument() {
     assert!(!session("ses-2", None).is_expired(1_000_000_000));
 }
 
+fn rotate(
+    store: &dyn SessionStore,
+    now: i64,
+    id: &str,
+    old: &str,
+    new: &str,
+    expires_at: Option<i64>,
+) -> Result<Session, StoreError> {
+    store.rotate_resumption_token(id, &Rotation::new(now, old, new, expires_at)?)
+}
+
+/// Core §4.5.2: the token is single-use. Every store that rotates answers
+/// the same refusals.
 #[test]
-fn token_rotation_is_single_use_and_checked() {
-    let store = MemorySessionStore::new();
-    store.create(session("ses-1", None)).expect("create");
-    // Wrong old token, empty old token, and same-as-old new token.
-    assert_eq!(
-        store.rotate_resumption_token(0, "ses-1", "wrong", "tok-2", None),
-        Err(StoreError::TokenMismatch)
-    );
-    assert_eq!(
-        store.rotate_resumption_token(0, "ses-1", "", "tok-2", None),
-        Err(StoreError::TokenMismatch)
-    );
-    assert_eq!(
-        store.rotate_resumption_token(0, "ses-1", "tok-1", "tok-1", None),
-        Err(StoreError::InvalidNewToken)
-    );
-    // A good rotation consumes the old token.
-    let updated = store
-        .rotate_resumption_token(0, "ses-1", "tok-1", "tok-2", Some(500))
-        .expect("rotate");
-    assert_eq!(updated.resumption_token, "tok-2");
-    assert_eq!(updated.resumption_token_expires_at, Some(500));
-    assert_eq!(
-        store.rotate_resumption_token(0, "ses-1", "tok-1", "tok-3", None),
-        Err(StoreError::TokenMismatch)
-    );
-    // The rotated token expires on its own clock.
-    assert_eq!(
-        store.rotate_resumption_token(501, "ses-1", "tok-2", "tok-3", None),
-        Err(StoreError::TokenExpired)
-    );
-    let updated = store
-        .rotate_resumption_token(499, "ses-1", "tok-2", "tok-3", None)
-        .expect("rotate before the token's own expiry");
-    assert_eq!(updated.resumption_token, "tok-3");
+fn token_rotation_is_single_use_and_checked_by_every_store() {
+    let dir = std::env::temp_dir().join(format!("wmp-core-rotation-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the scratch directory");
+    let path = dir.join("sessions.json");
+    let file = FileSessionStore::open(path.to_str().expect("a UTF-8 path"));
+    let memory = MemorySessionStore::new();
+    for (name, store) in [("memory", &memory as &dyn SessionStore), ("file", &file)] {
+        store.create(session("ses-1", Some(1_000))).expect("create");
+        let refusals = [
+            (
+                "an unknown session",
+                0,
+                "ses-9",
+                "tok-1",
+                "tok-2",
+                StoreError::NoSuchSession,
+            ),
+            (
+                "a wrong old token",
+                0,
+                "ses-1",
+                "wrong",
+                "tok-2",
+                StoreError::TokenMismatch,
+            ),
+            (
+                "an empty old token",
+                0,
+                "ses-1",
+                "",
+                "tok-2",
+                StoreError::TokenMismatch,
+            ),
+            (
+                "the old token again",
+                0,
+                "ses-1",
+                "tok-1",
+                "tok-1",
+                StoreError::InvalidNewToken,
+            ),
+            (
+                "an empty new token",
+                0,
+                "ses-1",
+                "tok-1",
+                "",
+                StoreError::InvalidNewToken,
+            ),
+            (
+                "an expired session",
+                1_001,
+                "ses-1",
+                "tok-1",
+                "tok-2",
+                StoreError::NoSuchSession,
+            ),
+        ];
+        for (case, now, id, old, new, refusal) in refusals {
+            assert_eq!(
+                rotate(store, now, id, old, new, None),
+                Err(refusal),
+                "{name}: {case}"
+            );
+        }
+        let updated = rotate(store, 0, "ses-1", "tok-1", "tok-2", Some(500)).expect("rotate");
+        assert_eq!(updated.resumption_token, "tok-2", "{name}");
+        assert_eq!(updated.resumption_token_expires_at, Some(500), "{name}");
+        assert_eq!(
+            store.get("ses-1"),
+            Some(updated),
+            "{name}: the store holds the successor"
+        );
+        assert_eq!(
+            rotate(store, 0, "ses-1", "tok-1", "tok-3", None),
+            Err(StoreError::TokenMismatch),
+            "{name}: the consumed token"
+        );
+        assert_eq!(
+            rotate(store, 501, "ses-1", "tok-2", "tok-3", None),
+            Err(StoreError::TokenExpired),
+            "{name}: the token's own expiry"
+        );
+        let updated = rotate(store, 499, "ses-1", "tok-2", "tok-3", None).expect("rotate");
+        assert_eq!(updated.resumption_token, "tok-3", "{name}");
+    }
+    std::fs::remove_dir_all(&dir).expect("the scratch directory goes");
 }
 
 #[test]

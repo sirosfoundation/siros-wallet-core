@@ -11,7 +11,7 @@
 //! whose Valkey TTL has already expired (the skew-tolerance catch).
 
 use wmp_core::invitation::{Invitation, InvitationError, InvitationStore};
-use wmp_core::session::{Session, SessionStore, StoreError};
+use wmp_core::session::{Rotation, Session, SessionStore, StoreError};
 
 use fred::prelude::*;
 use std::sync::Arc;
@@ -197,20 +197,13 @@ impl SessionStore for ValkeySessionStore {
 
     fn rotate_resumption_token(
         &self,
-        _now: i64,
         id: &str,
-        old_token: &str,
-        new_token: &str,
-        expires_at: Option<i64>,
+        rotation: &Rotation<'_>,
     ) -> Result<Session, StoreError> {
-        let mut session = self.get(id).ok_or(StoreError::Unsupported)?;
-        if session.resumption_token != old_token {
-            return Err(StoreError::InvalidNewToken);
-        }
-        session.resumption_token = new_token.to_owned();
-        session.resumption_token_expires_at = expires_at;
-        self.update(session.clone())?;
-        Ok(session)
+        let session = self.get(id).ok_or(StoreError::NoSuchSession)?;
+        let updated = rotation.apply(&session)?;
+        self.update(updated.clone())?;
+        Ok(updated)
     }
 }
 

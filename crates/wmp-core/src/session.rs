@@ -113,6 +113,71 @@ impl Session {
     }
 }
 
+/// A resumption-token rotation whose replacement keeps the token single-use
+/// (core §4.5.2: the token "is rotated on each successful resume (one-time
+/// use)"). Every store applies it through [`Rotation::apply`].
+#[derive(Debug, Clone, Copy)]
+pub struct Rotation<'t> {
+    now: i64,
+    old_token: &'t str,
+    new_token: &'t str,
+    expires_at: Option<i64>,
+}
+
+impl<'t> Rotation<'t> {
+    /// The rotation at `now` (unix seconds) from `old_token` to `new_token`.
+    /// The new token expires at `expires_at`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::InvalidNewToken`] when `new_token` is empty or equals
+    /// `old_token`.
+    pub fn new(
+        now: i64,
+        old_token: &'t str,
+        new_token: &'t str,
+        expires_at: Option<i64>,
+    ) -> Result<Self, StoreError> {
+        if new_token.is_empty() || tokens_equal(new_token, old_token) {
+            return Err(StoreError::InvalidNewToken);
+        }
+        Ok(Self {
+            now,
+            old_token,
+            new_token,
+            expires_at,
+        })
+    }
+
+    /// The session after the rotation.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::NoSuchSession`] when the session has expired.
+    /// - [`StoreError::TokenMismatch`] when the old token is empty or is not
+    ///   the session's token. [`tokens_equal`] compares them in constant time.
+    /// - [`StoreError::TokenExpired`] when the old token has passed its own
+    ///   expiry.
+    pub fn apply(&self, session: &Session) -> Result<Session, StoreError> {
+        if session.is_expired(self.now) {
+            return Err(StoreError::NoSuchSession);
+        }
+        if self.old_token.is_empty() || !tokens_equal(&session.resumption_token, self.old_token) {
+            return Err(StoreError::TokenMismatch);
+        }
+        if session
+            .resumption_token_expires_at
+            .is_some_and(|expires| self.now > expires)
+        {
+            return Err(StoreError::TokenExpired);
+        }
+        let mut updated = session.clone();
+        updated.resumption_token = self.new_token.to_owned();
+        updated.resumption_token_expires_at = self.expires_at;
+        Ok(updated)
+    }
+}
+
 /// The store that persists sessions.
 ///
 /// go-wmp splits optional capabilities (token rotation, create-if-absent,
@@ -150,25 +215,19 @@ pub trait SessionStore: Send + Sync {
     /// many were removed.
     fn cleanup(&self, now: i64) -> Result<usize, StoreError>;
 
-    /// Rotates the resumption token atomically: succeeds for at most one of
-    /// any number of concurrent callers presenting the same old token.
+    /// Applies `rotation` to the session `id` atomically: at most one of any
+    /// number of concurrent callers that present the same old token
+    /// succeeds. Returns the stored session.
     ///
-    /// Returns the updated session, [`StoreError::NoSuchSession`] if the
-    /// session is absent or expired, [`StoreError::TokenMismatch`] if
-    /// `old_token` is empty or not the current token,
-    /// [`StoreError::TokenExpired`] if it is current but past its expiry, or
-    /// [`StoreError::InvalidNewToken`] if `new_token` is empty or equals
-    /// `old_token`. The comparison must be constant-time
-    /// ([`crate::token::tokens_equal`]).
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchSession`] when the session is absent, and the
+    /// refusals of [`Rotation::apply`].
     fn rotate_resumption_token(
         &self,
-        now: i64,
-        id: &str,
-        old_token: &str,
-        new_token: &str,
-        expires_at: Option<i64>,
+        _id: &str,
+        _rotation: &Rotation<'_>,
     ) -> Result<Session, StoreError> {
-        let _ = (now, id, old_token, new_token, expires_at);
         Err(StoreError::Unsupported)
     }
 
@@ -277,33 +336,13 @@ impl SessionStore for MemorySessionStore {
 
     fn rotate_resumption_token(
         &self,
-        now: i64,
         id: &str,
-        old_token: &str,
-        new_token: &str,
-        expires_at: Option<i64>,
+        rotation: &Rotation<'_>,
     ) -> Result<Session, StoreError> {
-        if new_token.is_empty() || tokens_equal(new_token, old_token) {
-            return Err(StoreError::InvalidNewToken);
-        }
         let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
-        let sess = sessions.get(id).ok_or(StoreError::NoSuchSession)?;
-        if sess.is_expired(now) {
-            return Err(StoreError::NoSuchSession);
-        }
-        if old_token.is_empty() || !tokens_equal(&sess.resumption_token, old_token) {
-            return Err(StoreError::TokenMismatch);
-        }
-        if sess
-            .resumption_token_expires_at
-            .is_some_and(|expires| now > expires)
-        {
-            return Err(StoreError::TokenExpired);
-        }
-        let mut updated = sess.clone();
-        updated.resumption_token = new_token.to_owned();
-        updated.resumption_token_expires_at = expires_at;
-        sessions.insert(id.to_owned(), updated.clone());
+        let session = sessions.get_mut(id).ok_or(StoreError::NoSuchSession)?;
+        let updated = rotation.apply(session)?;
+        *session = updated.clone();
         Ok(updated)
     }
 
@@ -458,28 +497,21 @@ impl SessionStore for FileSessionStore {
         Ok(count)
     }
 
+    /// Flushes under the write lock. A failed flush restores the previous
+    /// session, so the old token stays the one the file holds.
     fn rotate_resumption_token(
         &self,
-        _now: i64,
         id: &str,
-        old_token: &str,
-        new_token: &str,
-        expires_at: Option<i64>,
+        rotation: &Rotation<'_>,
     ) -> Result<Session, StoreError> {
-        if new_token.is_empty() || tokens_equal(new_token, old_token) {
-            return Err(StoreError::InvalidNewToken);
-        }
         let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
-        let session = sessions.get_mut(id).ok_or(StoreError::Unsupported)?;
-        if !tokens_equal(&session.resumption_token, old_token) {
-            return Err(StoreError::InvalidNewToken);
+        let session = sessions.get_mut(id).ok_or(StoreError::NoSuchSession)?;
+        let updated = rotation.apply(session)?;
+        let previous = std::mem::replace(session, updated.clone());
+        if let Err(err) = self.flush(&sessions) {
+            sessions.insert(id.to_owned(), previous);
+            return Err(err);
         }
-        session.resumption_token = new_token.to_owned();
-        session.resumption_token_expires_at = expires_at;
-        let snapshot = session.clone();
-        drop(sessions);
-        let guard = self.sessions.read().map_err(StoreError::poisoned)?;
-        self.flush(&guard)?;
-        Ok(snapshot)
+        Ok(updated)
     }
 }
