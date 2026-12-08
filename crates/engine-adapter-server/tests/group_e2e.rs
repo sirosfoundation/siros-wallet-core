@@ -148,7 +148,7 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
     assert!(!nonce.is_empty(), "the nonce");
 
     // ── The MCP endpoint consumes it — its session joins the group ────
-    let (status, session_m) = {
+    let session_m = {
         let (status, answer) = post_wmp(
             &app,
             serde_json::json!({
@@ -175,9 +175,8 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
             .unwrap_or_default()
             .to_owned();
         assert!(!session_id.is_empty(), "the member session id: {answer}");
-        (status, session_id)
+        session_id
     };
-    let _ = status;
 
     // The member's SSE stream, before the group's message.
     let sse_response = app

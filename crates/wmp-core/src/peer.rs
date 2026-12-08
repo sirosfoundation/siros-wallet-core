@@ -729,7 +729,7 @@ impl Peer {
                 if self.intercept_message(ctx, METHOD_MESSAGE_DELIVER)? {
                     return Ok(None);
                 }
-                self.handler.message_deliver(ctx, &ps);
+                self.handler.message_deliver(ctx, &ps)?;
                 Ok(None)
             }
             METHOD_MESSAGE_ACK => {

@@ -94,8 +94,15 @@ pub trait Handler: Send + Sync {
         Err(RpcError::code(ERR_METHOD_NOT_FOUND).into())
     }
 
-    /// `wmp.message.deliver` (notification; the error is for logging only).
-    fn message_deliver(&self, _ctx: &RequestContext, _params: &MessageDeliverParams) {}
+    /// `wmp.message.deliver`. The peer answers the error of a deliver sent
+    /// as a request.
+    fn message_deliver(
+        &self,
+        _ctx: &RequestContext,
+        _params: &MessageDeliverParams,
+    ) -> Result<(), HandlerError> {
+        Ok(())
+    }
 
     /// `wmp.message.ack` (notification; the error is for logging only).
     fn message_ack(&self, _ctx: &RequestContext, _params: &MessageAckParams) {}

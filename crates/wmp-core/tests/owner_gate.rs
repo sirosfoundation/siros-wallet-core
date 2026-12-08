@@ -54,8 +54,13 @@ impl Handler for Recording {
         self.session.session_create(ctx, params)
     }
 
-    fn message_deliver(&self, _ctx: &RequestContext, _params: &MessageDeliverParams) {
+    fn message_deliver(
+        &self,
+        _ctx: &RequestContext,
+        _params: &MessageDeliverParams,
+    ) -> Result<(), HandlerError> {
         self.reach("wmp.message.deliver");
+        Ok(())
     }
 
     fn message_ack(&self, _ctx: &RequestContext, _params: &MessageAckParams) {

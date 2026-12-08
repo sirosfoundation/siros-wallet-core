@@ -175,6 +175,66 @@ impl EngineHandler {
     }
 }
 
+impl EngineHandler {
+    /// The delivery behind [`Handler::message_deliver`].
+    fn deliver(&self, params: &MessageDeliverParams) -> Result<(), HandlerError> {
+        use wmp_core::methods::METHOD_MESSAGE_DELIVER;
+        let message_id = self.message_id()?;
+        // The body (or the ciphertext) rides the envelope verbatim. An
+        // absent body is legal, because the ciphertext member may carry it.
+        let envelope = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": METHOD_MESSAGE_DELIVER,
+            "params": params,
+            "wmp_message_id": message_id,
+        });
+        let message = serde_json::to_vec(&envelope).map_err(internal)?;
+        // The in-group fan-out (issue #77's join): a `to` naming a group
+        // session also delivers to every joined member's box. The targets
+        // are the group first, then each member in join order. The members
+        // receive the original params, with the `to` the sender named.
+        let mut to: Vec<String> = Vec::new();
+        for recipient in params.to.iter().filter(|recipient| !recipient.is_empty()) {
+            for target in std::iter::once(recipient.clone()).chain(self.groups.members(recipient)) {
+                if !to.contains(&target) {
+                    to.push(target);
+                }
+            }
+        }
+        let mut expanded = params.clone();
+        expanded.to = to;
+        // The outbox push per recipient: the SSE stream carries it live.
+        for session in self.mailbox.deliver(&expanded, &message_id, &message) {
+            let push = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": METHOD_MESSAGE_DELIVER,
+                "params": {
+                    "wmp": { "session_id": session, "version": params.wmp.version },
+                    "to": [session],
+                    "message_id": message_id,
+                    "wmp_message_id": message_id,
+                },
+            });
+            self.outbox
+                .write(&serde_json::to_vec(&push).map_err(internal)?);
+        }
+        Ok(())
+    }
+
+    /// A fresh message id: `msg-` and 128 random bits in hex. An entropy
+    /// failure answers `-32603`.
+    fn message_id(&self) -> Result<String, HandlerError> {
+        let mut bytes = [0u8; 16];
+        if !engine_ports::Rng::fill(&crate::ports::OsRng, &mut bytes) {
+            return Err(internal("the OS entropy source failed"));
+        }
+        Ok(bytes.iter().fold(String::from("msg-"), |mut id, byte| {
+            id.push_str(&format!("{byte:02x}"));
+            id
+        }))
+    }
+}
+
 impl Handler for EngineHandler {
     // ── Session methods: the SessionHandler ──────────────────────────────
 
@@ -263,89 +323,30 @@ impl Handler for EngineHandler {
     // ── Message passing (issue #77): deliver → the recipients' mailbox
     // + outbox; poll → the caller's mailbox; ack → the marks. ─────────
 
-    /// `wmp.message.deliver` (notification): the message lands in each
-    /// recipient session's mailbox AND on its outbox — the SSE stream
-    /// delivers it live, the replay serves the reconnect, the poll pulls.
+    /// `wmp.message.deliver`: the message lands in each recipient session's
+    /// mailbox and on its outbox. The SSE stream delivers it live, the
+    /// replay serves the reconnect, and the poll pulls it.
     ///
-    /// The message id: the params' own id when carried, else derived
-    /// (`msg-` + the delivery's timestamp). The recipients: `to`'s
-    /// session ids; empty is a refusal (`-32602`) — a delivery to nobody
-    /// is not a delivery.
-    fn message_deliver(&self, _ctx: &RequestContext, params: &MessageDeliverParams) {
-        use wmp_core::methods::METHOD_MESSAGE_DELIVER;
-        // The body (or the ciphertext) rides the envelope verbatim — an
-        // absent body is legal (the ciphertext member may carry it).
-        let message_id = format!(
-            "msg-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or_default()
-        );
-        let envelope = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": METHOD_MESSAGE_DELIVER,
-            "params": serde_json::to_value(params).unwrap_or(serde_json::Value::Null),
-            "wmp_message_id": message_id,
-        });
-        let message = serde_json::to_vec(&envelope).unwrap_or_default();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or_default();
-        let entries = {
-            // The in-group fan-out (issue #77's join): a `to` naming a group
-            // session delivers to every joined member's box as well — the
-            // group's own id kept first (the deliverer's own view), each
-            // member in join order. The envelope the members receive is the
-            // ORIGINAL params (the `to` the sender named), never the
-            // expansion — only the delivery targets grow.
-            let mut to: Vec<String> = Vec::new();
-            for recipient in &params.to {
-                if recipient.is_empty() {
-                    continue;
-                }
-                if !to.contains(recipient) {
-                    to.push(recipient.clone());
-                }
-                for member in self.groups.members(recipient) {
-                    if !to.contains(&member) {
-                        to.push(member);
-                    }
-                }
-            }
-            let mut expanded = params.clone();
-            expanded.to = to;
-            self.mailbox.deliver(&expanded, &message_id, &message, now)
-        };
-        // The outbox push per recipient: the SSE stream carries it live.
-        for (session, _entry) in &entries {
-            let push = serde_json::json!({
-                "jsonrpc": "2.0",
-                "method": METHOD_MESSAGE_DELIVER,
-                "params": {
-                    "wmp": { "session_id": session, "version": params.wmp.version },
-                    "to": [session],
-                    "message_id": message_id,
-                    "wmp_message_id": message_id,
-                },
-            });
-            let _ = self
-                .outbox
-                .write(serde_json::to_vec(&push).unwrap_or_default().as_slice());
-        }
+    /// Every delivery gets a fresh random id (`msg-` and 128 bits in hex),
+    /// so two deliveries never share one. The recipients are `to`'s session
+    /// ids.
+    ///
+    /// A failure answers `-32603` to a request and is logged, because the
+    /// peer drops the error of a notification.
+    fn message_deliver(
+        &self,
+        _ctx: &RequestContext,
+        params: &MessageDeliverParams,
+    ) -> Result<(), HandlerError> {
+        self.deliver(params).inspect_err(|err| {
+            eprintln!("engine-server: wmp.message.deliver failed: {err}");
+        })
     }
 
     /// `wmp.message.ack` (notification): mark the caller's entries.
-    fn message_ack(&self, ctx: &RequestContext, params: &MessageAckParams) {
-        let session = &params.wmp.session_id;
-        if session.is_empty() {
-            return;
-        }
-        let _ = self
-            .mailbox
-            .ack(session, &params.message_ids, &params.status);
-        let _ = ctx;
+    fn message_ack(&self, _ctx: &RequestContext, params: &MessageAckParams) {
+        self.mailbox
+            .ack(&params.wmp.session_id, &params.message_ids, &params.status);
     }
 
     /// `wmp.message.status` (notification): the status report — the
@@ -354,7 +355,8 @@ impl Handler for EngineHandler {
     fn message_status(&self, _ctx: &RequestContext, _params: &MessageStatusParams) {}
 
     /// `wmp.message.poll`: the caller's entries after `since`, up to
-    /// `limit`, oldest first.
+    /// `limit`, oldest first. A negative `limit` answers `-32602`, and an
+    /// entry whose envelope does not parse answers `-32603`.
     fn message_poll(
         &self,
         _ctx: &RequestContext,
@@ -364,16 +366,18 @@ impl Handler for EngineHandler {
         if session.is_empty() {
             return Err(RpcError::code(ERR_INVALID_PARAMS).into());
         }
-        let entries = self.mailbox.poll(session, &params.since, params.limit);
-        // The entries' envelopes are JSON the deliver serialized; one that
-        // does not parse back (never, by the writer's own serialization)
-        // is skipped, never a panic.
-        let messages = entries
+        let limit = params
+            .limit
+            .map(usize::try_from)
+            .transpose()
+            .map_err(|_| RpcError::code(ERR_INVALID_PARAMS))?;
+        let messages = self
+            .mailbox
+            .poll(session, &params.since, limit)
             .iter()
-            .filter_map(|entry| {
-                serde_json::from_slice::<Box<serde_json::value::RawValue>>(&entry.message).ok()
-            })
-            .collect();
+            .map(|entry| serde_json::from_slice::<Box<serde_json::value::RawValue>>(&entry.message))
+            .collect::<Result<_, _>>()
+            .map_err(internal)?;
         Ok(MessagePollResult {
             wmp: params.wmp.clone(),
             messages,
@@ -566,6 +570,11 @@ pub(crate) fn system_clock() -> Clock {
             .map(|d| d.as_secs() as i64)
             .unwrap_or_default()
     })
+}
+
+/// An unexpected failure as the handler's `-32603`.
+fn internal(err: impl std::fmt::Display) -> HandlerError {
+    HandlerError::Internal(err.to_string().into())
 }
 
 /// The OS entropy source.

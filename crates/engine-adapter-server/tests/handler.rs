@@ -236,7 +236,9 @@ async fn a_refused_close_keeps_the_group_membership() {
         "body": {},
     }))
     .expect("the deliver params");
-    handler.message_deliver(&context_of(Principal::new("alice", "acme")), &deliver);
+    handler
+        .message_deliver(&context_of(Principal::new("alice", "acme")), &deliver)
+        .expect("the group delivers");
     assert_eq!(
         server
             .outbox
