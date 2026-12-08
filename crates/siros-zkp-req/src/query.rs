@@ -341,7 +341,7 @@ fn read_item(item: &Value, index: ItemIndex) -> Result<ReqItem, RequestRule> {
         .get("return")
         .map(|value| {
             let text = value.as_str().ok_or(ReturnFault::NotString)?;
-            ReturnHandle::parse(text).map_err(ReturnFault::Syntax)
+            ReturnHandle::parse(text).map_err(|_| ReturnFault::Syntax)
         })
         .transpose()
         .map_err(|fault| RequestRule::ReturnInvalid { item: index, fault })?;

@@ -662,6 +662,9 @@ All notable changes to this workspace. The format follows
   service's facts and its stored mdocs through `siros-mdoc::stored`, and holds
   its calendar dates and ES256 signatures. Its session binds the key that
   `siros-openid4vp`'s key rule chooses for the response.
+- `siros-zkp-req`'s `ReturnHandle` holds the core's `ids::DcqlIdentifier`, which holds OpenID4VP
+  1.0 §6.1's identifier rule. `ReturnHandle::parse` gives the core's `InvalidId`.
+  `ReturnFault::Syntax` takes no payload, and `ReturnHandleError` leaves.
 - `siros-trust` takes the core's `Timestamp` and identifiers. Its chain
   reader is part of the crate, without a feature, on the workspace's
   `x509-cert`, `der`, `p256` and `p384`.

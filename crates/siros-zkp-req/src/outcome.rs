@@ -4,7 +4,7 @@ use std::fmt;
 
 use crate::member::{ArrayIndex, MemberFault};
 
-use crate::ids::{FnIdError, ItemIndex, ReqSetIndex, ReturnHandleError};
+use crate::ids::{FnIdError, ItemIndex, ReqSetIndex};
 
 /// The error code a Wallet sends for a Credential Query it cannot answer (Section 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,9 +70,10 @@ pub enum ReturnFault {
     /// The member is not a string.
     #[error("the member is not a string")]
     NotString,
-    /// The string breaks the handle's syntax.
+    /// The string breaks OpenID4VP 1.0, Section 6.1's identifier rule, which the core's
+    /// `DcqlIdentifier` holds.
     #[error("the string breaks the handle's syntax")]
-    Syntax(#[source] ReturnHandleError),
+    Syntax,
 }
 
 /// What breaks OpenID4VP 1.0, Section 6.1's `claims` and `claim_sets`.

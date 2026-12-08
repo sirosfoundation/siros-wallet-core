@@ -33,8 +33,7 @@ use siros_zkp_req::{ArrayIndex, CborFault, MemberFault, Unsupported as CborUnsup
 use siros_zkp_req::{
     EncodingError, IdentifierFault, InputName, ItemIndex, OptionFault, PairRefusal, ProofBackend,
     ProofContent, ProofEnvelope, ReqSetIndex, RequestRule, ResultKey, ReturnFault,
-    ReturnHandleError, StructureRejection, TypeValueFault, ZkProof, ZkpFormats, ZkpPresentation,
-    ZkpReqQuery,
+    StructureRejection, TypeValueFault, ZkProof, ZkpFormats, ZkpPresentation, ZkpReqQuery,
 };
 use support::*;
 use zeroize::Zeroizing;

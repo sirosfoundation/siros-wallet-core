@@ -1,5 +1,7 @@
 //! The identifiers and positions of a `zkp_req` query and presentation.
 
+use siros_openid4vp::ids::{DcqlIdentifier, InvalidId};
+
 crate::text_value!(
     /// A system identifier (Section 1.2): an entry of `system_id_values`, or a presentation's
     /// `system_id`.
@@ -83,47 +85,26 @@ impl FnId {
     }
 }
 
-/// A `return` handle (Section 2): a non-empty string of the identifier alphabet of OpenID4VP
-/// 1.0, Section 6.1.
+/// A `return` handle (Section 2): a string of the identifier rule of OpenID4VP 1.0, Section 6.1,
+/// which the core's [`DcqlIdentifier`] holds.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ReturnHandle(String);
-
-/// Why a text is no `return` handle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
-pub enum ReturnHandleError {
-    /// The text is empty.
-    #[error("the text is empty")]
-    Empty,
-    /// The text holds this character, which is not an ASCII letter, a digit, `_` or `-`.
-    #[error(
-        "the text holds the character {0:?}, which is not an ASCII letter, a digit, `_` or `-`"
-    )]
-    Character(char),
-}
+pub struct ReturnHandle(DcqlIdentifier<'static>);
 
 impl ReturnHandle {
     /// The handle `text`.
     ///
     /// # Errors
     ///
-    /// [`ReturnHandleError`]: an empty text, or one with another character.
-    pub fn parse(text: &str) -> Result<Self, ReturnHandleError> {
-        if text.is_empty() {
-            return Err(ReturnHandleError::Empty);
-        }
-        match text
-            .chars()
-            .find(|c| !(c.is_ascii_alphanumeric() || *c == '_' || *c == '-'))
-        {
-            Some(c) => Err(ReturnHandleError::Character(c)),
-            None => Ok(Self(text.to_owned())),
-        }
+    /// [`InvalidId`]: an empty text, or one with a character other than an ASCII letter, a digit,
+    /// `_` or `-`.
+    pub fn parse(text: &str) -> Result<Self, InvalidId> {
+        DcqlIdentifier::parse(text.to_owned()).map(Self)
     }
 
     /// The handle's text.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 }
 

@@ -5496,6 +5496,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `NamedResponseUri` | `ids` | The `response_uri` as a request wrote it | Holds: private text; authentication parses it (A13) |
 | `StaticEntryId` | `ids` | A static consent entry's id | Holds: private text; `parse` refuses an empty text |
 | `ClaimId` | `ids` | A claims query's id (§6.3's charset) | Holds: private text; `parse` refuses a text outside the charset |
+| `DcqlIdentifier` | `ids` | An identifier a DCQL extension defines under §6.1's charset: zkp_req's `return` handle | Holds: private text; `parse` refuses a text outside the charset |
 | `KeyId` | `ids` | A `kid` (RFC 7517 §4.5) | Holds: private text; `parse` holds any text |
 | `DnsName` | `ids` | A DNS name in preferred name syntax (RFC 1034 §3.5, RFC 1123 §2.1) | Holds: private text; `parse` refuses a text outside the syntax |
 | `CredentialType` | `ids` | A credential's type: a `vct` or a docType | Holds: private text; `parse` holds any text |

@@ -55,7 +55,7 @@ pub mod vp_token;
 pub use formats::ZkpFormats;
 pub use ids::{
     DocType, FnId, FnIdError, InputName, ItemIndex, PresentationIndex, ProofBackend, ReqSetIndex,
-    ResultKey, ReturnHandle, ReturnHandleError, SourceFormat, SystemId, Vct, W3cType,
+    ResultKey, ReturnHandle, SourceFormat, SystemId, Vct, W3cType,
 };
 pub use member::{ArrayIndex, MemberFault};
 pub use outcome::{

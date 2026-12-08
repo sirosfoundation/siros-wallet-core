@@ -104,6 +104,13 @@ text_id!(
     dcql_id
 );
 text_id!(
+    /// An identifier a DCQL extension defines under OpenID4VP §6.1's rule: non-empty, of ASCII
+    /// letters, digits, `_` and `-`. zkp_req's `return` handle is one (`zkp_req`, Section 2).
+    DcqlIdentifier,
+    "DCQL identifier",
+    dcql_id
+);
+text_id!(
     /// A Credential Format Identifier (OpenID4VP Appendix B), selecting the format plug-in.
     FormatId,
     "Credential Format Identifier",

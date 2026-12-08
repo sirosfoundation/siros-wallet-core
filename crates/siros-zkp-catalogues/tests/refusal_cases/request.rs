@@ -69,7 +69,7 @@ pub fn cases() -> Vec<Case> {
             match_query_edit(|q| item(q, 0, "return", json!("a b"))),
             protocol(RequestRule::ReturnInvalid {
                 item: ItemIndex::new(0),
-                fault: ReturnFault::Syntax(ReturnHandleError::Character(' ')),
+                fault: ReturnFault::Syntax,
             }),
         ),
         (
