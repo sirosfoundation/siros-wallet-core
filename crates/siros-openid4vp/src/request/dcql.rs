@@ -1,14 +1,14 @@
 //! DCQL (OpenID4VP 1.0 §6): the Credential Queries and Credential Sets of `dcql_query`. The
 //! protocol reads `id`, `format`, `multiple`, `require_cryptographic_holder_binding` and
 //! `trusted_authorities`; the whole query object goes to its format. Each is read where the
-//! request's tree holds it, and each query's text where the request's text holds it.
+//! request's tree holds it.
 
 use serde_json::value::RawValue;
 
 use super::rules::DcqlRule;
 use super::sets::{MAX_POSITIONS, QueryIndex};
 use crate::ids::{AuthorityType, AuthorityValue, FormatId, QueryId};
-use crate::json::{self, Node};
+use crate::json::{Node, Object};
 use crate::refusal::Refusal;
 
 /// How many credentials a query takes (§6.1 `multiple`).
@@ -47,7 +47,8 @@ pub enum SetNeed {
 }
 
 /// A Credential Query. [`Request::parse`](super::Request::parse) makes one, its object parsed as
-/// JSON with unique member names; [`Query::read_all`] makes those of a `dcql_query` alone.
+/// JSON with unique member names; [`Query::read_all`] makes those of a `dcql_query` alone. The
+/// query keeps a copy of its object from the tree it was read from.
 #[derive(Debug, Clone)]
 pub struct Query<'a> {
     index: QueryIndex,
@@ -56,7 +57,7 @@ pub struct Query<'a> {
     multiple: Multiplicity,
     holder_binding: HolderBinding,
     trusted_authorities: Vec<TrustedAuthority<'a>>,
-    object: &'a RawValue,
+    object: Object<'a>,
 }
 
 /// A Credential Set Query (§6.2): options of queries, one of which a selection presents.
@@ -77,9 +78,9 @@ fn refuse(rule: DcqlRule) -> Refusal {
 }
 
 impl<'a> Dcql<'a> {
-    /// The query of a `dcql_query`: its text, and its value in the request's tree. More queries
-    /// than [`MAX_POSITIONS`] are refused before a query is read.
-    pub(crate) fn parse(raw: &'a RawValue, tree: &Node<'a>) -> Result<Self, Refusal> {
+    /// The query of a `dcql_query`, its value in the request's tree. More queries than
+    /// [`MAX_POSITIONS`] are refused before a query is read.
+    pub(crate) fn parse(tree: &Node<'a>) -> Result<Self, Refusal> {
         let object = tree
             .as_object()
             .ok_or_else(|| refuse(DcqlRule::NotObject(tree.not_object())))?;
@@ -91,12 +92,6 @@ impl<'a> Dcql<'a> {
         if credentials.len() > MAX_POSITIONS {
             return Err(refuse(DcqlRule::TooMany));
         }
-        let texts = json::member(raw, "credentials")
-            .ok()
-            .flatten()
-            .and_then(|texts| json::items(texts).ok())
-            .filter(|texts| texts.len() == credentials.len())
-            .ok_or_else(|| refuse(DcqlRule::Credentials))?;
         let sets = object
             .get("credential_sets")
             .map(|sets| {
@@ -106,24 +101,23 @@ impl<'a> Dcql<'a> {
             })
             .transpose()?;
         Self::of(
-            texts.into_iter().zip(credentials).collect(),
+            credentials.iter().collect(),
             sets.map(|sets| sets.iter().collect()),
         )
     }
 
-    /// The query of its Credential Queries, each its text and its tree, and its Credential Sets:
-    /// one query of a `dcql_query`, or the union of the queries registered scope values stand
-    /// for.
+    /// The query of its Credential Queries and its Credential Sets: one query of a `dcql_query`,
+    /// or the union of the queries registered scope values stand for.
     pub(crate) fn of(
-        credentials: Vec<(&'a RawValue, &Node<'a>)>,
+        credentials: Vec<&Node<'a>>,
         sets: Option<Vec<&Node<'a>>>,
     ) -> Result<Self, Refusal> {
         let queries = credentials
             .into_iter()
             .enumerate()
-            .map(|(k, (raw, tree))| {
+            .map(|(k, tree)| {
                 let index = QueryIndex::new(k).ok_or_else(|| refuse(DcqlRule::TooMany))?;
-                Query::parse(index, raw, tree)
+                Query::parse(index, tree)
             })
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(twice) = queries
@@ -185,7 +179,13 @@ impl<'a> Query<'a> {
 
     /// The whole query object, for its format.
     #[must_use]
-    pub const fn object(&self) -> &'a RawValue {
+    pub const fn object(&self) -> &Object<'a> {
+        &self.object
+    }
+
+    /// The whole query object, which the query no longer holds.
+    #[cfg(feature = "uri")]
+    pub(crate) fn into_object(self) -> Object<'a> {
         self.object
     }
 
@@ -197,11 +197,11 @@ impl<'a> Query<'a> {
     /// The first [`DcqlRule`] the query breaks.
     pub fn read_all(dcql_query: &'a RawValue) -> Result<Vec<Self>, Refusal> {
         let tree = Node::from_raw(dcql_query).map_err(|e| refuse(DcqlRule::NotObject(e)))?;
-        Dcql::parse(dcql_query, &tree).map(|dcql| dcql.queries)
+        Dcql::parse(&tree).map(|dcql| dcql.queries)
     }
 
-    /// The query at `index`: its text, for its format, and its tree.
-    fn parse(index: QueryIndex, raw: &'a RawValue, tree: &Node<'a>) -> Result<Self, Refusal> {
+    /// The query at `index`, its tree.
+    fn parse(index: QueryIndex, tree: &Node<'a>) -> Result<Self, Refusal> {
         let object = tree
             .as_object()
             .ok_or_else(|| refuse(DcqlRule::QueryNotObject(tree.not_object())))?;
@@ -249,7 +249,7 @@ impl<'a> Query<'a> {
             multiple,
             holder_binding,
             trusted_authorities,
-            object: raw,
+            object: object.clone(),
         })
     }
 }
@@ -285,15 +285,17 @@ impl<'a> TrustedAuthority<'a> {
         items.iter().map(Self::parse).collect()
     }
 
+    /// The query its tree holds. Its values' list is allocated once, at the array's length.
     fn parse(tree: &Node<'a>) -> Option<Self> {
         let kind = AuthorityType::parse(tree.get("type")?.string()?).ok()?;
-        let values = tree
+        let items = tree
             .get("values")?
             .as_array()
-            .filter(|values| !values.is_empty())?
-            .iter()
-            .map(|value| AuthorityValue::parse(value.string()?).ok())
-            .collect::<Option<Vec<_>>>()?;
+            .filter(|values| !values.is_empty())?;
+        let mut values = Vec::with_capacity(items.len());
+        for value in items {
+            values.push(AuthorityValue::parse(value.string()?).ok()?);
+        }
         Some(Self { kind, values })
     }
 }

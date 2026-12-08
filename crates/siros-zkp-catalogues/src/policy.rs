@@ -2,7 +2,6 @@
 //! catalogue, "Binding" and "Response confidentiality"), over a verified request and over the
 //! request the credential picker reads.
 
-use serde_json::value::RawValue;
 use siros_openid4vp::arrival::{DcApiRequest, ReceivedForm};
 use siros_openid4vp::authenticate::{Authenticated, VerifierId as AuthenticatedId};
 use siros_openid4vp::envelope::Envelope;
@@ -136,8 +135,8 @@ pub trait PolicyRequest {
     /// the core refuses the request's mode (C5).
     fn response_mode(&self) -> Option<ModeName>;
 
-    /// `verifier_info` as received.
-    fn verifier_info(&self) -> Option<&RawValue>;
+    /// `verifier_info` as read.
+    fn verifier_info(&self) -> Option<&Node<'_>>;
 }
 
 /// The DC API protocol a request arrived under (OpenID4VP 1.0, A.1).
@@ -194,11 +193,11 @@ pub fn signed_and_encrypted<R: PolicyRequest>(
 
 /// The `format` of each attestation of `verifier_info` (OpenID4VP 1.0, Section 5.1): an array
 /// of objects, each with a string `format`.
-fn attestation_formats(verifier_info: Option<&RawValue>) -> Result<Vec<String>, PolicyRule> {
-    let Some(raw) = verifier_info else {
+fn attestation_formats(verifier_info: Option<&Node<'_>>) -> Result<Vec<String>, PolicyRule> {
+    let Some(verifier_info) = verifier_info else {
         return Ok(Vec::new());
     };
-    let Node::Array(entries) = Node::from_raw(raw).map_err(|_| PolicyRule::VerifierInfo)? else {
+    let Node::Array(entries) = verifier_info else {
         return Err(PolicyRule::VerifierInfo);
     };
     entries
@@ -269,7 +268,7 @@ impl PolicyRequest for Envelope<'_> {
         answered(self)
     }
 
-    fn verifier_info(&self) -> Option<&RawValue> {
+    fn verifier_info(&self) -> Option<&Node<'_>> {
         Envelope::verifier_info(self)
     }
 }
@@ -292,7 +291,7 @@ impl PolicyRequest for Authenticated<'_> {
         answered(self.envelope())
     }
 
-    fn verifier_info(&self) -> Option<&RawValue> {
+    fn verifier_info(&self) -> Option<&Node<'_>> {
         self.envelope().verifier_info()
     }
 }

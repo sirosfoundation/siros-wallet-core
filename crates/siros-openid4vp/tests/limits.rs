@@ -235,15 +235,15 @@ fn an_authorization_request_uri_past_max_text_is_refused_before_it_is_read() {
     assert_eq!(heap.bytes, 0);
 }
 
-/// A request of [`MAX_TEXT`] bytes whose items ask for the most heap per byte: a `response_mode`
-/// of arrays of zeros. Each array but the last holds one zero past a power of two, where its
-/// vector has asked for four slots per item. The last array fills the rest. Routing refuses the
-/// mode (C5) after the reading.
+/// A request of [`MAX_TEXT`] bytes whose items ask for the most heap per byte: a query's member
+/// of arrays of zeros, which the query's copy of its object holds once more. Each array but the
+/// last holds one zero past a power of two, where its vector has asked for four slots per item.
+/// The last array fills the rest.
 fn heaviest() -> String {
-    let request = |mode: &str| {
-        format!(
-            r#"{{"response_type":"vp_token","response_mode":[{mode}],"nonce":"n-0S6_WzA2Mj","dcql_query":{}}}"#,
-            test_queries(&["q"])
+    let request = |arrays: &str| {
+        parameters(
+            &format!(r#"{{"credentials":[{{"id":"q","format":"test","x":[{arrays}]}}]}}"#),
+            "",
         )
     };
     let zeros = |count: usize| format!("[{}]", vec!["0"; count].join(","));
@@ -792,7 +792,8 @@ fn claim_sets_past_max_options_are_refused() {
             r#"{{"claims":[{{"id":"a","path":["a"]}}],"claim_sets":[{}]}}"#,
             vec![r#"["a"]"#; options].join(",")
         );
-        Claims::parse(&Node::parse(&text).expect("JSON")).map(|_| ())
+        let node = Node::parse(&text).expect("JSON");
+        Claims::parse(node.as_object().expect("an object")).map(|_| ())
     };
     assert_eq!(read(MAX_OPTIONS), Ok(()));
     assert_eq!(read(MAX_OPTIONS + 1), Err(ClaimsError::Options));

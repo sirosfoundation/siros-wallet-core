@@ -8,7 +8,6 @@ use siros_i18n::ResolveError;
 
 use super::super::{ClaimsError, Foreign, PathError};
 use crate::ids::{FormatName, QueryId};
-use crate::json::JsonError;
 use crate::plugins::{Clause, Exclusion};
 use crate::refusal::{ErrorCode, ReprList, RequestRule};
 use crate::rows::{NotColour, ValueError};
@@ -62,10 +61,6 @@ impl<R: Explain> RequestRule for QueryRule<R> {
 /// A rule the kit applies to every claims query, or the format's rule it reports.
 #[derive(Debug, thiserror::Error, Explain)]
 pub enum KitRule {
-    /// The query is no JSON with unique member names.
-    #[error("{0}")]
-    #[explain(id = "claims_kit.json")]
-    Json(#[source] JsonError),
     /// The format's rule on `meta`.
     #[error("{0}")]
     #[explain(id = "claims_kit.meta")]

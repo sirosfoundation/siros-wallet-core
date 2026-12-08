@@ -1,7 +1,8 @@
 //! The member shapes the request rules share.
 
 use crate::member::{ArrayIndex, MemberFault};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use siros_openid4vp::json::{Node, Object};
 
 use crate::outcome::IdentifierFault;
 
@@ -48,4 +49,26 @@ pub(crate) fn identifier<T, E>(
         .as_str()
         .ok_or(IdentifierFault::NotString)?;
     parse(text).map_err(IdentifierFault::Syntax)
+}
+
+/// The object as serde_json reads its text; `None` when serde_json refuses a number, one past the
+/// double range.
+pub(crate) fn object(object: &Object<'_>) -> Option<Map<String, Value>> {
+    object
+        .members()
+        .iter()
+        .map(|member| Some((member.name.to_string(), value(&member.value)?)))
+        .collect()
+}
+
+/// The value as serde_json reads its text.
+fn value(node: &Node<'_>) -> Option<Value> {
+    Some(match node {
+        Node::Null => Value::Null,
+        Node::Bool(value) => Value::Bool(*value),
+        Node::Number(number) => Value::Number(number.text().parse().ok()?),
+        Node::String(text) => Value::String(text.to_string()),
+        Node::Array(items) => Value::Array(items.iter().map(value).collect::<Option<_>>()?),
+        Node::Object(members) => Value::Object(object(members)?),
+    })
 }

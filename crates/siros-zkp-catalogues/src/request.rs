@@ -75,7 +75,7 @@ impl<'r> NymAuthRequest<'r> {
 fn transcript(request: &Authenticated<'_>) -> Result<SessionTranscript, RequestRefusal> {
     let policy = RequestRefusal::Policy;
     let parameters = request.envelope().parameters();
-    let metadata = ClientMetadata::parse(parameters.raw("client_metadata"))
+    let metadata = ClientMetadata::parse(parameters.client_metadata())
         .map_err(|_| policy(PolicyRule::EncryptionKeyMissing))?;
     let mode = match request.envelope().received().form() {
         ReceivedForm::DcApi { .. } => DcApiJwt.name(),

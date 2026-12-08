@@ -305,9 +305,7 @@ impl<'q> TestQuery<'q> {
         if !algs_ok {
             return Err(refuse(FormatRule::Algs { query: id() }));
         }
-        let object = Node::from_raw(query.object())
-            .map_err(|cause| refuse(FormatRule::Json { query: id(), cause }))?;
-        let options = match object.get("options") {
+        let options = match query.object().get("options") {
             None => vec![OptionItems::new(Vec::new())],
             Some(options) => options
                 .as_array()

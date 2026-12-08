@@ -2,7 +2,6 @@
 
 use siros_explain::Explain;
 use siros_openid4vp::hash::HashesAlgRule;
-use siros_openid4vp::json::JsonError;
 use siros_openid4vp::plugins::{Clause, Exclusion};
 use siros_openid4vp::refusal::{ErrorCode, RequestRule};
 
@@ -15,16 +14,6 @@ pub enum FormatRule {
     Algs {
         /// The query's id.
         query: String,
-    },
-    /// The query is no JSON with unique member names.
-    #[error("test {query}: {cause}")]
-    #[explain(id = "format.json")]
-    Json {
-        /// The query's id.
-        query: String,
-        /// Why.
-        #[source]
-        cause: JsonError,
     },
     /// `options` is no array of item arrays.
     #[error("test {query}: options is not an array of item arrays")]

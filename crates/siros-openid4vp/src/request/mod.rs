@@ -21,6 +21,8 @@ use crate::ids::{ClientId, ExpectedOrigin, Nonce};
 use crate::json;
 use crate::refusal::{Refusal, Refused};
 
+#[cfg(feature = "uri")]
+pub(crate) use dcql::Dcql;
 pub use dcql::{CredentialSet, HolderBinding, Multiplicity, Query, SetNeed, TrustedAuthority};
 pub use digest::RequestDigest;
 pub use entry::{Entry, Malformed};
@@ -46,21 +48,27 @@ pub use sets::{Item, ItemSet, MAX_POSITIONS, Position, QueryIndex, QuerySet, Set
 pub const MAX_ALTERNATIVES: usize = 1024;
 
 /// The most heap bytes a request's reading asks for per byte of its text, from the text to its
-/// [`Request`], on an allocator that never frees: 99. [`HEAP_BASE`] bytes come on top. The text
+/// [`Request`], on an allocator that never frees: 96. [`HEAP_BASE`] bytes come on top. The text
 /// is an unsigned DC API request's parameters. A signed request's payload holds 3 parameter bytes
 /// per 4 bytes of text. A vector that grows by doubling from four slots asks for at most four
 /// slots per item.
 ///
 /// - The reading of the parameters keeps a byte per open level: 4, as for the reader.
 /// - An escaped string decodes at most twice, 5 bytes per byte each time. A query field, an
-///   authority value, an origin or an entry copies the decoded text once more: 11.
-/// - A parameter takes four slots of the parameters' `RawObject` and four of their tree's object.
-///   It takes a slot of each sorted name list. A member and its separator take 5 bytes: 84.
+///   authority value, an origin or an entry copies the decoded text once more. A query's copy of
+///   its object copies a string of the query again: 12.
+/// - An array item of a query takes four slots of its vector and a slot of the query's copy. An
+///   item and its separator take 2 bytes: 80.
 ///
 /// Every other value asks for less per byte:
 ///
-/// - An array item asks for 64 and a nested member for 48, as for the reader.
-/// - An authority value or an origin adds four slots of its list: 75 per byte of `"",`.
+/// - A parameter takes four slots of the parameters' object and a slot of the sorted names. A
+///   member and its separator take 5 bytes: 48.
+/// - An array item outside a query asks for 64, as for the reader. A nested member asks for 48,
+///   and for 60 in a query.
+/// - `client_metadata`'s value is delimited once more, and C6 reads it: 68 for an array item.
+/// - An authority value adds a slot of its list, which is allocated once: 62 per byte of `"",`.
+/// - An origin adds four slots of its list: 75 per byte of `"",`.
 /// - An option and its first id add four slots of the set's options and the first slot of its
 ///   id list: 60 per byte of `["q"],`.
 /// - An entry decodes 4 bytes to 3. A decoded byte asks for at most 87: its reading's 4 and 5, 75
@@ -68,28 +76,25 @@ pub const MAX_ALTERNATIVES: usize = 1024;
 ///   slots, an entry asks for at most 78 per byte.
 /// - A refusal quotes a refused routing value in Python's form and in JSON, in doubled buffers. A
 ///   2-byte item asks for its slot's 64 and its quoting's 6. A longer item asks for less per byte.
-pub const HEAP_PER_BYTE: usize = 4 + 11 + PARAMETER_PER_BYTE;
+pub const HEAP_PER_BYTE: usize = 4 + 12 + QUERY_ITEM_PER_BYTE;
 
-/// The heap a parameter asks for per byte: 84.
-const PARAMETER_PER_BYTE: usize = (4 * size_of::<(std::borrow::Cow<'static, str>, &RawValue)>()
-    + 4 * size_of::<json::Member<'static>>()
-    + 2 * size_of::<&str>())
-.div_ceil(5);
+/// The heap an array item of a query asks for per byte: 80.
+const QUERY_ITEM_PER_BYTE: usize = (5 * size_of::<json::Node<'static>>()).div_ceil(2);
 
-const _: () = assert!(4 * size_of::<json::Node<'static>>() <= 2 * PARAMETER_PER_BYTE);
+const _: () =
+    assert!(5 * size_of::<json::Member<'static>>() + size_of::<&str>() <= 5 * QUERY_ITEM_PER_BYTE);
 const _: () = assert!(
-    4 * (size_of::<json::Node<'static>>() + size_of::<crate::ids::AuthorityValue<'static>>())
-        <= 3 * PARAMETER_PER_BYTE
+    5 * size_of::<json::Node<'static>>() + size_of::<crate::ids::AuthorityValue<'static>>()
+        <= 3 * QUERY_ITEM_PER_BYTE
 );
 const _: () = assert!(
     4 * (size_of::<json::Node<'static>>() + size_of::<ExpectedOrigin<'static>>())
-        <= 3 * PARAMETER_PER_BYTE
+        <= 3 * QUERY_ITEM_PER_BYTE
 );
 
 /// The heap bytes a request's reading asks for once, whatever its length:
 ///
-/// - its queries, at most [`MAX_POSITIONS`], and their texts, four slots each;
-/// - the scratch of the two readings of `dcql_query`, each at most twice [`json::MAX_DEPTH`];
+/// - its queries, at most [`MAX_POSITIONS`], four slots each;
 /// - the groups, at most [`MAX_POSITIONS`], their queries while the sets join them, and each
 ///   query's first appearance;
 /// - the options of the sets of more than one choice, at most [`MAX_ALTERNATIVES`], each with its
@@ -100,20 +105,18 @@ const _: () = assert!(
 /// - the alternatives: at most [`MAX_ALTERNATIVES`], and one more per group of one alternative.
 ///   Each has its slot and its place in the table of those seen;
 /// - the envelope's shared state and its routing refusals.
-pub const HEAP_BASE: usize =
-    4 * MAX_POSITIONS * (size_of::<Query<'static>>() + size_of::<&RawValue>())
-        + 2 * 2 * json::MAX_DEPTH
-        + 4 * MAX_POSITIONS
-            * (size_of::<QuerySet>()
-                + size_of::<Group>()
-                + size_of::<Appearance>()
-                + size_of::<QueryIndex>())
-        + MAX_ALTERNATIVES * (3 * size_of::<Vec<Listed>>() + LISTING)
-        + 4 * (1 + MAX_ALTERNATIVES.ilog2() as usize) * size_of::<Varying>()
-        + LISTING
-        + 4 * MAX_POSITIONS * (1 + MAX_ALTERNATIVES.ilog2() as usize) * size_of::<Listed>()
-        + (MAX_ALTERNATIVES + MAX_POSITIONS) * 4 * (2 * size_of::<QuerySet>() + 1)
-        + crate::envelope::HEAP_BASE;
+pub const HEAP_BASE: usize = 4 * MAX_POSITIONS * size_of::<Query<'static>>()
+    + 4 * MAX_POSITIONS
+        * (size_of::<QuerySet>()
+            + size_of::<Group>()
+            + size_of::<Appearance>()
+            + size_of::<QueryIndex>())
+    + MAX_ALTERNATIVES * (3 * size_of::<Vec<Listed>>() + LISTING)
+    + 4 * (1 + MAX_ALTERNATIVES.ilog2() as usize) * size_of::<Varying>()
+    + LISTING
+    + 4 * MAX_POSITIONS * (1 + MAX_ALTERNATIVES.ilog2() as usize) * size_of::<Listed>()
+    + (MAX_ALTERNATIVES + MAX_POSITIONS) * 4 * (2 * size_of::<QuerySet>() + 1)
+    + crate::envelope::HEAP_BASE;
 
 /// A listing of at most [`MAX_POSITIONS`] queries, grown by doubling.
 const LISTING: usize = 2 * MAX_POSITIONS * size_of::<Listed>();
@@ -229,14 +232,14 @@ impl<'a> Request<'a> {
                 }
                 let credentials = entries
                     .iter()
-                    .flat_map(|entry| entry.credentials.iter().map(|(raw, tree)| (*raw, tree)))
+                    .flat_map(|entry| &entry.credentials)
                     .collect();
                 let sets: Vec<_> = entries.iter().flat_map(|entry| &entry.sets).collect();
                 dcql::Dcql::of(credentials, (!sets.is_empty()).then_some(sets))
             }
-            None => match (parameters.raw("dcql_query"), parameters.json("dcql_query")) {
-                (Some(raw), Some(tree)) => dcql::Dcql::parse(raw, tree),
-                _ => return Err(structure(StructureRule::DcqlAbsent)),
+            None => match parameters.json("dcql_query") {
+                Some(tree) => dcql::Dcql::parse(tree),
+                None => return Err(structure(StructureRule::DcqlAbsent)),
             },
         }
         .map_err(Refused::one)?;
@@ -293,7 +296,7 @@ impl<'a> Request<'a> {
         Ok(Self {
             envelope: envelope.clone(),
             nonce,
-            client_metadata: parameters.raw("client_metadata"),
+            client_metadata: parameters.client_metadata(),
             expected_origins,
             queries: dcql.queries,
             sets: dcql.sets,

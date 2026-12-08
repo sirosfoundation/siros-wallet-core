@@ -7,13 +7,9 @@
 
 use std::fmt;
 
-use serde_json::value::RawValue;
-
-#[cfg(feature = "uri")]
-use crate::json;
 use crate::json::Node;
 #[cfg(feature = "uri")]
-use crate::request::Query;
+use crate::request::Dcql;
 
 /// A scope value (RFC 6749 §3.3's `scope-token`): one or more of %x21, %x23-5B, %x5D-7E. A plug-in
 /// makes its own with `siros_syntax::checked!`.
@@ -67,12 +63,12 @@ pub trait ScopeQuery: Send + Sync {
     fn query(&self) -> &'static str;
 }
 
-/// A registered scope query as the registry read it: its value, its Credential Queries, each its
-/// text and its tree, and its Credential Sets.
+/// A registered scope query as the registry read it: its value, its Credential Queries and its
+/// Credential Sets.
 #[derive(Debug, Clone)]
 pub(crate) struct ScopeEntry {
     pub(crate) value: ScopeValue,
-    pub(crate) credentials: Vec<(&'static RawValue, Node<'static>)>,
+    pub(crate) credentials: Vec<Node<'static>>,
     pub(crate) sets: Vec<Node<'static>>,
     #[cfg_attr(
         not(feature = "uri"),
@@ -85,21 +81,15 @@ impl ScopeEntry {
     /// The entry of a scope query; `None` when the core's DCQL reader refuses its query.
     #[cfg(feature = "uri")]
     pub(crate) fn read(query: &dyn ScopeQuery) -> Option<Self> {
-        let raw = json::value(query.query()).ok()?;
-        let queries = Query::read_all(raw).ok()?;
-        let tree = Node::from_raw(raw).ok()?;
-        let nodes = tree.get("credentials")?.as_array()?;
-        let texts = json::items(json::member(raw, "credentials").ok()??).ok()?;
-        if texts.len() != nodes.len() {
-            return None;
-        }
-        let sets = match tree.get("credential_sets") {
-            None => Vec::new(),
-            Some(sets) => sets.as_array()?.to_vec(),
-        };
-        let mut ids: Vec<String> = queries.iter().map(|query| query.id().to_string()).collect();
-        for credential in nodes {
-            let claims = match credential.get("claims") {
+        let tree = Node::parse(query.query()).ok()?;
+        let dcql = Dcql::parse(&tree).ok()?;
+        let mut ids: Vec<String> = dcql
+            .queries
+            .iter()
+            .map(|query| query.id().to_string())
+            .collect();
+        for credential in &dcql.queries {
+            let claims = match credential.object().get("claims") {
                 None => &[][..],
                 Some(claims) => claims.as_array()?,
             };
@@ -109,7 +99,15 @@ impl ScopeEntry {
                 }
             }
         }
-        let credentials = texts.into_iter().zip(nodes.iter().cloned()).collect();
+        let credentials = dcql
+            .queries
+            .into_iter()
+            .map(|query| Node::Object(query.into_object()))
+            .collect();
+        let sets = match tree.get("credential_sets") {
+            None => Vec::new(),
+            Some(sets) => sets.as_array()?.to_vec(),
+        };
         Some(Self {
             value: query.scope(),
             credentials,

@@ -518,7 +518,8 @@ fn claim_metadata_labels_the_elements_its_path_selects() {
 fn claims_breaking_section_6_3_or_6_4_1_are_refused() {
     let with = |members: &str| {
         let query = format!("{{{members}}}");
-        Claims::parse(&Node::parse(&query).expect("JSON")).map(|_| ())
+        let node = Node::parse(&query).expect("JSON");
+        Claims::parse(node.as_object().expect("an object")).map(|_| ())
     };
     let table = [
         (

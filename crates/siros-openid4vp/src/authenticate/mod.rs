@@ -96,8 +96,8 @@ pub struct ClientClaim<'c> {
     signed: Signed<'c>,
     parameters: &'c Parameters<'c>,
     channel: ClaimChannel<'c>,
-    verifier_info: Option<&'c RawValue>,
-    query: Option<&'c RawValue>,
+    verifier_info: Option<&'c Node<'c>>,
+    query: Option<&'c Node<'c>>,
 }
 
 #[cfg(feature = "signed")]
@@ -134,23 +134,23 @@ impl<'c> ClientClaim<'c> {
         &self.channel
     }
 
-    /// `verifier_info` as received: the prefix puts it in its evaluation's context, and the trust
+    /// `verifier_info` as read: the prefix puts it in its evaluation's context, and the trust
     /// service owns every rule on it (reading 22).
     #[must_use]
-    pub const fn verifier_info(&self) -> Option<&'c RawValue> {
+    pub const fn verifier_info(&self) -> Option<&'c Node<'c>> {
         self.verifier_info
     }
 
-    /// `dcql_query` as received, in the same context, for the over-asking check (CS-13
+    /// `dcql_query` as read, in the same context, for the over-asking check (CS-13
     /// WU-INT-01).
     #[must_use]
-    pub const fn query(&self) -> Option<&'c RawValue> {
+    pub const fn query(&self) -> Option<&'c Node<'c>> {
         self.query
     }
 
     /// The context a prefix's evaluation carries: `channel` (`dc_api` or `uri`), the `origin`
     /// over the DC API, the `response_uri` and the `request_uri` by URI (§15.8.2), and
-    /// `verifier_info` and `dcql_query` as received (reading 22).
+    /// `verifier_info` and `dcql_query` as read (reading 22).
     #[must_use]
     pub fn context(&self) -> Object<'static> {
         let text = |value: &str| Node::String(Cow::Owned(value.to_owned()));
@@ -171,8 +171,11 @@ impl<'c> ClientClaim<'c> {
                 members.push(("request_uri", text(request_uri.as_str())));
             }
         }
-        for name in ["verifier_info", "dcql_query"] {
-            if let Some(value) = self.parameters.json(name) {
+        for (name, value) in [
+            ("verifier_info", self.verifier_info),
+            ("dcql_query", self.query),
+        ] {
+            if let Some(value) = value {
                 members.push((name, value.clone().into_owned()));
             }
         }

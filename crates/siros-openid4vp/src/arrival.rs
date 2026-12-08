@@ -21,7 +21,7 @@ use crate::ids::Origin;
 use crate::jose::{CompactJws, JsonJws, JweError, JwsError};
 use crate::json::JsonError;
 #[cfg(feature = "dc-api")]
-use crate::json::{self, RawObject};
+use crate::json::{self, Object};
 use crate::request::RequestDigest;
 use crate::uri::AuthorizationUri;
 
@@ -435,9 +435,10 @@ impl<'a> Received<'a> {
 /// `data.request` as A.3.2.1 places a JWS: `data` a JSON object with unique member names whose
 /// `request` is a string.
 fn wrapped(data: &str) -> Result<Cow<'_, str>, DataShape> {
-    let request = RawObject::parse(data)
-        .map_err(DataShape::Json)?
-        .get("request")
+    let (_, members) = Object::parse_keeping(data, |_| true).map_err(DataShape::Json)?;
+    let (_, request) = members
+        .into_iter()
+        .find(|(name, _)| name == "request")
         .ok_or(DataShape::Request)?;
     json::string(request).map_err(|_| DataShape::Request)
 }

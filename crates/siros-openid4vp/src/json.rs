@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use serde::Deserialize;
-use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde::de::{Deserializer, Visitor};
 use serde_json::value::RawValue;
 use siros_explain::Explain;
 
@@ -58,10 +58,11 @@ pub const MAX_TEXT: usize = 8 << 20;
 /// vector that grows by doubling from four slots has asked for at most four slots per item.
 ///
 /// - serde_json's validation keeps a byte per open array or object, and a level takes 2 bytes: 4.
+///   A kept value's delimiting does it once more. Its bytes take no other slot.
 /// - A string with an escape decodes into serde_json's scratch, then into its own text: 5.
 /// - An array's item takes four slots of its vector, and an item and its separator take 2 bytes.
-/// - An object's member takes four slots of its vector, the reader's or a `RawObject`'s. It takes
-///   one slot of the names sorted to find a repeat. A member and its separator take 5 bytes.
+/// - An object's member takes four slots of its vector, the read members' or the kept ones'. It
+///   takes one slot of the names sorted to find a repeat. A member and its separator take 5 bytes.
 const HEAP_PER_BYTE: usize = 4 + 5 + larger(ARRAY_PER_BYTE, OBJECT_PER_BYTE);
 
 const ARRAY_PER_BYTE: usize = 2 * size_of::<Node<'static>>();
@@ -124,6 +125,10 @@ impl PartialEq for Object<'_> {
                 .all(|member| other.get(&member.name) == Some(&member.value))
     }
 }
+
+/// An object as [`Object::parse_keeping`] reads it: the members it read, and the members it kept
+/// as received, in text order.
+pub(crate) type Kept<'a> = (Object<'a>, Vec<(Cow<'a, str>, &'a RawValue)>);
 
 /// One member of an [`Object`].
 #[derive(Debug, Clone, PartialEq)]
@@ -285,12 +290,28 @@ impl<'a> Object<'a> {
 
     /// The object of these members in their order; refused when a name repeats.
     pub fn new(members: Vec<Member<'a>>) -> Result<Self, JsonError> {
-        match first_repeated(&members) {
+        match first_repeated(members.iter().map(Named::name)) {
             Some(name) => Err(JsonError::DuplicateMember {
                 member: name.to_owned(),
             }),
             None => Ok(Object(members)),
         }
+    }
+
+    /// Parses a JSON object whose member names are unique at its level and at every level of
+    /// the values it reads. The values whose names `kept` picks stay as received, with their
+    /// names, in text order: their own levels are their reader's.
+    pub(crate) fn parse_keeping(
+        text: &'a str,
+        kept: impl Fn(&str) -> bool,
+    ) -> Result<Kept<'a>, JsonError> {
+        let raw: &'a RawValue = serde_json::from_str(bounded(text)?)?;
+        let mut reader = Reader::new(raw.get());
+        if reader.peek() != Some(b'{') {
+            return Err(reader.document(0)?.not_object());
+        }
+        let object = reader.object(1, &kept)?;
+        reader.end(object)
     }
 
     /// The member of that name takes `value`, in its place; a new name comes last.
@@ -364,8 +385,8 @@ impl Named for Member<'_> {
 }
 
 /// The first repeated name in code point order, which is the order of the UTF-8 bytes.
-fn first_repeated<T: Named>(values: &[T]) -> Option<&str> {
-    let mut names: Vec<&str> = values.iter().map(T::name).collect();
+fn first_repeated<'n>(names: impl Iterator<Item = &'n str>) -> Option<&'n str> {
+    let mut names: Vec<&str> = names.collect();
     names.sort_unstable();
     names.windows(2).find_map(|pair| match pair {
         [a, b] if a == b => Some(*a),
@@ -408,7 +429,7 @@ impl<T: Named> Distinct<T> {
     ///
     /// [`RepeatedName`]: the first repeated name in code point order.
     pub fn new(values: Vec<T>) -> Result<Self, RepeatedName> {
-        match first_repeated(&values) {
+        match first_repeated(values.iter().map(T::name)) {
             Some(name) => Err(RepeatedName {
                 name: name.to_owned(),
             }),
@@ -674,9 +695,14 @@ impl<'a> Reader<'a> {
     /// document.
     fn document(mut self, depth: usize) -> Result<Node<'a>, JsonError> {
         let value = self.value(depth)?;
+        self.end(value)
+    }
+
+    /// What the text read, when white space alone follows.
+    fn end<T>(mut self, read: T) -> Result<T, JsonError> {
         self.space();
         match self.peek() {
-            None => Ok(value),
+            None => Ok(read),
             Some(_) => Err(self.unexpected()),
         }
     }
@@ -685,7 +711,9 @@ impl<'a> Reader<'a> {
     fn value(&mut self, depth: usize) -> Result<Node<'a>, JsonError> {
         self.space();
         match self.peek() {
-            Some(b'{') => self.object(deeper(depth)?).map(Node::Object),
+            Some(b'{') => self
+                .object(deeper(depth)?, &|_| false)
+                .map(|(object, _)| Node::Object(object)),
             Some(b'[') => self.array(deeper(depth)?).map(Node::Array),
             Some(b'"') => self.string().map(Node::String),
             Some(b't') => self.literal("true", Node::Bool(true)),
@@ -695,10 +723,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The object at the position, its members `depth` levels inside the document.
-    fn object(&mut self, depth: usize) -> Result<Object<'a>, JsonError> {
+    /// The object at the position, its members `depth` levels inside the document. The values
+    /// whose names `kept` picks stay unread.
+    fn object(&mut self, depth: usize, kept: &dyn Fn(&str) -> bool) -> Result<Kept<'a>, JsonError> {
         self.expect(b'{')?;
         let mut members = Vec::new();
+        let mut unread = Vec::new();
         self.space();
         if !self.eat(b'}') {
             loop {
@@ -706,8 +736,12 @@ impl<'a> Reader<'a> {
                 let name = self.string()?;
                 self.space();
                 self.expect(b':')?;
-                let value = self.value(depth)?;
-                members.push(Member { name, value });
+                if kept(&name) {
+                    unread.push((name, self.raw()?));
+                } else {
+                    let value = self.value(depth)?;
+                    members.push(Member { name, value });
+                }
                 self.space();
                 if self.eat(b'}') {
                     break;
@@ -715,7 +749,23 @@ impl<'a> Reader<'a> {
                 self.expect(b',')?;
             }
         }
-        Object::new(members)
+        let names = members.iter().map(Named::name);
+        match first_repeated(names.chain(unread.iter().map(|(name, _)| name.as_ref()))) {
+            Some(name) => Err(JsonError::DuplicateMember {
+                member: name.to_owned(),
+            }),
+            None => Ok((Object(members), unread)),
+        }
+    }
+
+    /// The value at the position, left unread: serde_json delimits it.
+    fn raw(&mut self) -> Result<&'a RawValue, JsonError> {
+        self.space();
+        let rest = self.text.get(self.at..).ok_or_else(|| self.unexpected())?;
+        let mut values = serde_json::Deserializer::from_str(rest).into_iter::<&'a RawValue>();
+        let value = values.next().ok_or_else(|| self.unexpected())??;
+        self.at += values.byte_offset();
+        Ok(value)
     }
 
     /// The array at the position, its items `depth` levels inside the document.
@@ -840,127 +890,9 @@ const fn deeper(depth: usize) -> Result<usize, JsonError> {
     }
 }
 
-/// An object's members as written, values still unparsed.
-struct Members<'a>(Vec<(Cow<'a, str>, &'a RawValue)>);
-
-impl<'de: 'a, 'a> Deserialize<'de> for Members<'a> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(MembersVisitor)
-    }
-}
-
-struct MembersVisitor;
-
-impl<'de> Visitor<'de> for MembersVisitor {
-    type Value = Members<'de>;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a JSON object")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut members = Vec::new();
-        while let Some(Text(name)) = map.next_key()? {
-            members.push((name, map.next_value::<&'de RawValue>()?));
-        }
-        Ok(Members(members))
-    }
-}
-
-/// An object's members as written, each name once, values still unparsed.
-#[derive(Debug, Clone)]
-pub struct RawObject<'a>(Vec<(Cow<'a, str>, &'a RawValue)>);
-
-impl<'a> RawObject<'a> {
-    /// Parses an object, refusing a repeated member name at its own level.
-    pub fn parse(text: &'a str) -> Result<Self, JsonError> {
-        let Members(members) = serde_json::from_str(bounded(text)?)?;
-        let mut names: Vec<&str> = members.iter().map(|(name, _)| name.as_ref()).collect();
-        names.sort_unstable();
-        if let Some([name, _]) = names
-            .windows(2)
-            .find(|pair| matches!(pair, [a, b] if a == b))
-        {
-            return Err(JsonError::DuplicateMember {
-                member: (*name).to_owned(),
-            });
-        }
-        Ok(Self(members))
-    }
-
-    /// The raw value of the member of that name.
-    #[must_use]
-    pub fn get(&self, name: &str) -> Option<&'a RawValue> {
-        self.0
-            .iter()
-            .find(|(member, _)| member == name)
-            .map(|(_, value)| *value)
-    }
-
-    /// The members in text order, each name as the text holds it.
-    #[must_use]
-    pub fn members(&self) -> &[(Cow<'a, str>, &'a RawValue)] {
-        &self.0
-    }
-}
-
-/// The raw value of an object's member. The reading keeps no other member.
-pub(crate) fn member<'a>(raw: &'a RawValue, name: &str) -> Result<Option<&'a RawValue>, JsonError> {
-    let mut reader = serde_json::Deserializer::from_str(bounded(raw.get())?);
-    let found = Find(name).deserialize(&mut reader)?;
-    reader.end()?;
-    Ok(found)
-}
-
-/// The member a [`member`] reading looks for.
-struct Find<'n>(&'n str);
-
-impl<'de> DeserializeSeed<'de> for Find<'_> {
-    type Value = Option<&'de RawValue>;
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_map(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Find<'_> {
-    type Value = Option<&'de RawValue>;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a JSON object")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut found = None;
-        while let Some(Text(name)) = map.next_key()? {
-            if name == self.0 {
-                found = Some(map.next_value()?);
-            } else {
-                let IgnoredAny = map.next_value()?;
-            }
-        }
-        Ok(found)
-    }
-}
-
 /// Parses a JSON string value borrowing from its text when it holds no escape.
 pub fn string(raw: &RawValue) -> Result<Cow<'_, str>, JsonError> {
     serde_json::from_str::<Text<'_>>(bounded(raw.get())?)
         .map(|Text(text)| text)
         .map_err(JsonError::from)
-}
-
-/// Delimits a JSON text's value, left unparsed.
-pub fn value(text: &str) -> Result<&RawValue, JsonError> {
-    serde_json::from_str(bounded(text)?).map_err(JsonError::from)
-}
-
-/// Parses a JSON array into its items, each left unparsed.
-pub fn items(raw: &RawValue) -> Result<Vec<&RawValue>, JsonError> {
-    serde_json::from_str(bounded(raw.get())?).map_err(JsonError::from)
-}
-
-/// Parses a JSON `true` or `false`.
-pub fn boolean(raw: &RawValue) -> Result<bool, JsonError> {
-    serde_json::from_str(bounded(raw.get())?).map_err(JsonError::from)
 }

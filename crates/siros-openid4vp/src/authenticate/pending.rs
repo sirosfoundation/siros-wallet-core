@@ -315,7 +315,7 @@ impl<'e> Envelope<'e> {
             parameters: self.parameters(),
             channel,
             verifier_info: self.verifier_info(),
-            query: self.parameters().raw("dcql_query"),
+            query: self.parameters().json("dcql_query"),
         };
         let claim = prefix.claim(read, host).map_err(|rule| {
             Unauthenticated::Prefix(PrefixRefusal {
@@ -463,7 +463,7 @@ impl<'e, H: CoreHost> Pending<'e, H> {
                 name: stated.name,
                 facts: stated.facts,
                 host: stated.host,
-                metadata: envelope.parameters().raw("client_metadata"),
+                metadata: envelope.parameters().client_metadata(),
                 endpoint,
             },
             metadata: envelope.client_metadata().map(VerifierMetadata::of),

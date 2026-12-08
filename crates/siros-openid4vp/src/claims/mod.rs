@@ -19,7 +19,7 @@ use std::fmt;
 use siros_explain::Explain;
 
 use crate::ids::ClaimId;
-use crate::json::{Node, Number};
+use crate::json::{Node, Number, Object};
 use crate::names::NameIndex;
 use crate::plugins::{OptionIndex, OptionItems, Options};
 use crate::request::Item;
@@ -385,7 +385,7 @@ pub const MAX_OPTIONS: usize = 1024;
 impl<'a> Claims<'a> {
     /// Parses the members of a query object: without `claim_sets`, one option holding every
     /// claim (§6.4.1).
-    pub fn parse(query: &Node<'a>) -> Result<Self, ClaimsError> {
+    pub fn parse(query: &Object<'a>) -> Result<Self, ClaimsError> {
         let claims = match query.get("claims") {
             None => Vec::new(),
             Some(claims) => claims

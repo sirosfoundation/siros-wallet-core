@@ -595,8 +595,9 @@ JWK; the verifying module holds the curve arithmetic.
 pub enum Channel<'r> { DcApi(&'r Origin<'r>), Uri }
 
 /// DC API `data` or the Request Object's payload: a JSON object with unique member names at
-/// every level, which `Parameters::parse` refuses otherwise (U3).
-pub struct Parameters<'r>(RawObject<'r>);
+/// every level, which `Parameters::parse` refuses otherwise (U3). The reader leaves
+/// `client_metadata` unread, as received: its own levels are C6's.
+pub struct Parameters<'r> { read: Object<'r>, client_metadata: Option<&'r RawValue> }
 
 /// Each the JWS the request arrived in, whose parse holds one signature or more. `One` carries
 /// its payload's `client_id`, refused when absent by A3 over the DC API and by U14 by URI.
@@ -637,8 +638,8 @@ impl<'r> Envelope<'r> {
     /// `Signatures::One`'s `client_id`; `None` for an unsigned DC API request (ignored, A.2) and
     /// a multisigned one (each protected header names its own, A.3.2.2).
     pub fn client_id(&self) -> Option<&ClientId<'r>>;
-    /// `verifier_info` as received, for the trust service (reading 22).
-    pub fn verifier_info(&self) -> Option<&'r RawValue>;
+    /// `verifier_info` as read, for the trust service (reading 22).
+    pub fn verifier_info(&self) -> Option<&Node<'r>>;
 }
 ```
 
@@ -871,11 +872,11 @@ pub trait HostedPrefix<H>: PrefixHost<H> {}
 
 /// What a prefix reads, through accessors; only `Envelope::questions` makes one. `original()` is
 /// the part of `client_id` after the prefix and its `:`. `verifier_info` and `dcql_query` as
-/// received: the prefix puts both in its evaluation's context, for the trust service's rules on
-/// them (reading 22).
+/// read: the prefix puts both in its evaluation's context, for the trust service's rules on them
+/// (reading 22).
 pub struct ClientClaim<'c> { client_id: &'c ClientId<'c>, signed: Signed<'c>,
                              parameters: &'c Parameters<'c>, channel: ClaimChannel<'c>,
-                             verifier_info: Option<&'c RawValue>, query: Option<&'c RawValue> }
+                             verifier_info: Option<&'c Node<'c>>, query: Option<&'c Node<'c>> }
 /// By URI, the `request_uri`, and the request's `response_uri` parsed (A13); `None` is A12.
 pub enum ClaimChannel<'c> { DcApi(&'c Origin<'c>),
                             Uri { request_uri: &'c RequestUri,
@@ -4978,7 +4979,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `MediaTypeApi` | `media` | Parses a media type and reads its essence | Holds: the inherent methods of `MediaType` |
 | `NotMediaType` | `media` | The RFC 9110 rule a text breaks, at its byte offset | Holds: a refusal enum, one variant per rule |
 | `Channel` | `envelope` | The DC API with its Origin, or a URI | Holds: an enum; `DcApi` holds a checked `Origin` |
-| `Parameters` | `envelope` | A JSON object with unique member names at every level (U3) | Holds: private `RawObject`; `parse -> Result<_, JsonError>` |
+| `Parameters` | `envelope` | A JSON object with unique member names at every level (U3) | Holds: private: the members read as an `Object`, and `client_metadata` as received; `parse -> Result<_, JsonError>` |
 | `ParametersApi` | `envelope` | Parses the parameters and reads one | Holds: the inherent methods of `Parameters` |
 | `Signatures` | `envelope` | No signature, one JWS with its payload's `client_id`, or a JWS JSON Serialization (A.3.2.2) | Holds: an enum of parsed JWSs; only `Envelope::parse` builds the one an `Envelope` holds |
 | `Envelope` | `envelope` | The received request's parameters, signatures and routing, its `client_metadata` as read or C6's refusal, its `nonce` as N1 accepts it or `NonceError`, and the hashes and scope queries of the registry it was read with (U3, U10, U12 to U14, U16, U17) | Fixed (values of two registries): private fields; only `Envelope::parse` makes one; phase 2 reads the routed mode's registration by `ModeHandle`, the name checked, a mismatch a `Fault`; `client_metadata` and the `nonce` are read once, so the rules and the route read one value |

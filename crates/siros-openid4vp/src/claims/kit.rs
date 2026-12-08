@@ -232,14 +232,13 @@ impl<'q> ClaimsQuery<'q> {
                 rule,
             })
         };
-        let object =
-            Node::from_raw(query.object()).map_err(|e| AllOf::one(refuse(KitRule::Json(e))))?;
+        let object = query.object();
         let meta = format
             .read_meta(object.get("meta"))
             .cloned()
             .map_err(|rule| refuse(KitRule::Meta(rule)));
         let algorithms = vp_formats_refusal(format, query.id(), supported.as_ref());
-        let claims = Claims::parse(&object)
+        let claims = Claims::parse(object)
             .map_err(|why| AllOf::one(refuse(KitRule::Claims(why))))
             .and_then(|claims| {
                 let pointers: Vec<Refusal> = claims

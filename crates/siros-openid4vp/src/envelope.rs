@@ -12,7 +12,7 @@ use crate::arrival::{DcApiRequest, Received, ReceivedForm, Unreadable};
 use crate::hash::Hashes;
 use crate::ids::{ClientId, Nonce, Origin};
 use crate::jose::{CompactJws, JsonJws, ProtectedHeader, Signed};
-use crate::json::{JsonError, Member, Node, Object, RawObject};
+use crate::json::{JsonError, Node, Object};
 use crate::plugins::registry::Routes;
 use crate::plugins::{Build, Registry};
 use crate::request::{ClientMetadata, MetadataError};
@@ -24,8 +24,8 @@ use crate::scope::Scopes;
 /// C6's.
 #[derive(Debug, Clone)]
 pub struct Parameters<'r> {
-    raw: RawObject<'r>,
     read: Object<'r>,
+    client_metadata: Option<&'r RawValue>,
 }
 
 impl<'r> Parameters<'r> {
@@ -36,28 +36,17 @@ impl<'r> Parameters<'r> {
     /// The text is no JSON object with unique member names at every level outside
     /// `client_metadata` (U3).
     pub fn parse(text: &'r str) -> Result<Self, JsonError> {
-        let raw = RawObject::parse(text)?;
-        let read = raw
-            .members()
-            .iter()
-            .filter(|(name, _)| name != "client_metadata")
-            .map(|(name, value)| {
-                Node::from_member(value).map(|value| Member {
-                    name: name.clone(),
-                    value,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let (read, kept) = Object::parse_keeping(text, |name| name == "client_metadata")?;
         Ok(Self {
-            raw,
-            read: Object::new(read)?,
+            read,
+            client_metadata: kept.into_iter().next().map(|(_, value)| value),
         })
     }
 
-    /// A parameter's JSON value as received.
+    /// `client_metadata` as received.
     #[must_use]
-    pub fn raw(&self, name: &str) -> Option<&'r RawValue> {
-        self.raw.get(name)
+    pub const fn client_metadata(&self) -> Option<&'r RawValue> {
+        self.client_metadata
     }
 
     /// A parameter's JSON value; `None` for an absent one and for `client_metadata`.
@@ -85,7 +74,10 @@ impl<'r> Parameters<'r> {
     /// Whether the parameters name the member.
     #[must_use]
     pub fn holds(&self, name: &str) -> bool {
-        self.raw.get(name).is_some()
+        match name {
+            "client_metadata" => self.client_metadata.is_some(),
+            _ => self.read.get(name).is_some(),
+        }
     }
 }
 
@@ -326,7 +318,7 @@ impl<'r> Envelope<'r> {
         };
         let given = parameters.get();
         let routing = Routing::read(given, &channel(received), routes);
-        let client_metadata = ClientMetadata::parse(given.raw("client_metadata"));
+        let client_metadata = ClientMetadata::parse(given.client_metadata());
         let nonce = match given.text("nonce") {
             Some(Some(nonce)) if !nonce.is_empty() => {
                 Nonce::parse(nonce).map_err(|_| NonceError::Unsafe)
@@ -418,10 +410,10 @@ impl<'r> Envelope<'r> {
         }
     }
 
-    /// `verifier_info` as received, for the trust service (reading 22).
+    /// `verifier_info` as read, for the trust service (reading 22).
     #[must_use]
-    pub fn verifier_info(&self) -> Option<&'r RawValue> {
-        self.0.parameters.get().raw("verifier_info")
+    pub fn verifier_info(&self) -> Option<&Node<'r>> {
+        self.parameters().json("verifier_info")
     }
 }
 

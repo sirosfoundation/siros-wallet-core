@@ -3,11 +3,10 @@
 use serde_json::{Map, Value};
 use siros_openid4vp::claims::{Claims, ClaimsError};
 use siros_openid4vp::ids::QueryId;
-use siros_openid4vp::json::Node;
 use siros_openid4vp::request::{HolderBinding, Multiplicity, Query, TrustedAuthority};
 
 use crate::ids::{DocType, FnId, ItemIndex, ReqSetIndex, ReturnHandle, SourceFormat, Vct, W3cType};
-use crate::json::{identifier, non_empty_array, non_empty_strings};
+use crate::json::{self, identifier, non_empty_array, non_empty_strings};
 use crate::member::{ArrayIndex, MemberFault};
 use crate::outcome::{ClaimsFault, OptionFault, RequestRule, ReturnFault, TypeValueFault};
 
@@ -139,10 +138,8 @@ impl ZkpReqQuery {
     /// [`RequestRule`]: the first rule the query breaks: OpenID4VP 1.0, Section 6.1's `claims`
     /// and `meta`, which the core's reader leaves to the format, then Sections 1.1, 2 and 2.1.
     pub fn parse(query: &Query<'_>) -> Result<Self, RequestRule> {
-        // The core's reader bounds the query's depth and length before serde_json reads it.
         let claims = claims(query)?;
-        let object: Map<String, Value> =
-            serde_json::from_str(query.object().get()).map_err(|_| RequestRule::QueryNotObject)?;
+        let object = json::object(query.object()).ok_or(RequestRule::QueryNotObject)?;
         let meta = match object.get("meta") {
             None => return Err(RequestRule::MetaInvalid(MemberFault::Absent)),
             Some(Value::Object(meta)) => meta,
@@ -280,11 +277,10 @@ impl CredentialType {
 /// Whether the query has claims: `claims` and `claim_sets` as the core's reader of OpenID4VP 1.0,
 /// Section 6.1 reads them.
 fn claims(query: &Query<'_>) -> Result<bool, RequestRule> {
-    let node = Node::from_raw(query.object())
-        .map_err(|_| RequestRule::ClaimsInvalid(ClaimsFault::Claims))?;
-    match Claims::parse(&node) {
+    let object = query.object();
+    match Claims::parse(object) {
         Ok(claims) => Ok(!claims.claims().is_empty()),
-        Err(ClaimsError::ClaimSets) if node.get("claims").is_none() => Err(
+        Err(ClaimsError::ClaimSets) if object.get("claims").is_none() => Err(
             RequestRule::ClaimsInvalid(ClaimsFault::ClaimSetsWithoutClaims),
         ),
         Err(_) => Err(RequestRule::ClaimsInvalid(ClaimsFault::Claims)),
