@@ -1344,6 +1344,77 @@ async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
 
 /// The relative-path shape: no `public_url`, the endpoints name the
 /// engine's own routes (a local dial answers them on the listen address).
+/// The mint route's refusals. A request without credentials answers 401
+/// (wmp-transport §4.3.1). A body that is not JSON answers `-32700`. A
+/// member of the wrong type, or a lifetime that is not positive, answers
+/// `-32602`. No refusal mints a default invitation.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_invitation_mint_refuses_what_it_cannot_read() {
+    let server = Arc::new(EngineServer::new(Config {
+        listen_addr: "127.0.0.1:0".to_owned(),
+        public_url: "https://wallet.example.com".to_owned(),
+        ..Config::default()
+    }));
+    let cases: [(Option<&str>, &str, StatusCode, Option<i64>); 6] = [
+        (None, "{}", StatusCode::UNAUTHORIZED, None),
+        (
+            Some("Bearer mint"),
+            "{",
+            StatusCode::BAD_REQUEST,
+            Some(-32700),
+        ),
+        (
+            Some("Bearer mint"),
+            "[]",
+            StatusCode::BAD_REQUEST,
+            Some(-32602),
+        ),
+        (
+            Some("Bearer mint"),
+            r#"{"ttl_secs":"60"}"#,
+            StatusCode::BAD_REQUEST,
+            Some(-32602),
+        ),
+        (
+            Some("Bearer mint"),
+            r#"{"ttl_secs":0}"#,
+            StatusCode::BAD_REQUEST,
+            Some(-32602),
+        ),
+        (
+            Some("Bearer mint"),
+            r#"{"purpose":5}"#,
+            StatusCode::BAD_REQUEST,
+            Some(-32602),
+        ),
+    ];
+    for (authorization, body, status, code) in cases {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/wmp/invitation")
+            .header("content-type", "application/json");
+        if let Some(authorization) = authorization {
+            request = request.header("authorization", authorization);
+        }
+        let response = engine_adapter_server::transport::router(server.clone())
+            .oneshot(request.body(Body::from(body)).expect("build request"))
+            .await
+            .expect("serve");
+        assert_eq!(response.status(), status, "{body}");
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("read body");
+        let answer: Option<serde_json::Value> = serde_json::from_slice(&bytes).ok();
+        assert_eq!(
+            answer
+                .as_ref()
+                .and_then(|answer| answer["error"]["code"].as_i64()),
+            code,
+            "{body}: {answer:?}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_well_known_configuration_without_a_public_url_names_relative_paths() {
     let server = test_server();

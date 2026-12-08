@@ -564,20 +564,12 @@ async fn post_invitation(
 ) -> Response {
     use wmp_core::invitation::new_invitation;
 
-    let body_value =
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
-    // The session the request names: the header, and the join target.
-    let in_body = match body_value.get("session_id") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(id)) if id.is_empty() => None,
-        Some(serde_json::Value::String(id)) => Some(id.clone()),
-        Some(_) => {
-            return error_response(
-                wmp_core::error::ERR_INVALID_PARAMS as i64,
-                "session_id is not a string",
-            )
-        }
+    let request = match MintRequest::parse(&body) {
+        Ok(request) => request,
+        Err((code, reason)) => return error_response(code as i64, &reason),
     };
+    // The session the request names: the header, and the join target.
+    let in_body = request.session_id.clone().filter(|id| !id.is_empty());
     let session = match named_session(&headers, in_body) {
         Ok(session) => session,
         Err(reason) => return error_response(wmp_core::error::ERR_INVALID_PARAMS as i64, reason),
@@ -593,11 +585,15 @@ async fn post_invitation(
         Ok(principal) => principal,
         Err(refusal) => return refusal.response(),
     };
+    // wmp-transport §4.3.1: a request without valid credentials answers
+    // 401. RFC 6750 §3.1 omits the error code when the request carries
+    // none.
     let Some(principal) = principal.filter(|p| p.is_authenticated()) else {
-        return error_response(
-            wmp_core::error::ERR_NOT_AUTHORIZED as i64,
-            "authentication required",
-        );
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer, DPoP algs=\"ES256\"")],
+        )
+            .into_response();
     };
     // The provider: the deployment's public URL. Unset: the endpoint opts
     // out (the invitation names a provider the counterparty resolves).
@@ -616,12 +612,16 @@ async fn post_invitation(
 
     // The caller's ttl, else the default, capped.
     let default_ttl = server.config.invitation_ttl_secs;
-    let ttl_secs = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| value.get("ttl_secs").and_then(serde_json::Value::as_i64))
-        .filter(|ttl| *ttl > 0)
-        .map(|ttl| ttl.min(default_ttl))
-        .unwrap_or(default_ttl);
+    let ttl_secs = match request.ttl_secs {
+        None => default_ttl,
+        Some(ttl) if ttl > 0 => ttl.min(default_ttl),
+        Some(_) => {
+            return error_response(
+                wmp_core::error::ERR_INVALID_PARAMS as i64,
+                "ttl_secs is not a positive integer",
+            )
+        }
+    };
 
     // Mint, sign, store.
     let now = match wmp_core::sessionservice::system_now() {
@@ -665,11 +665,10 @@ async fn post_invitation(
     // purpose defaults to `session` (the 1:1 shape); anything else the
     // core names is refused (`-32602`) — an unknown purpose is a client
     // error, never a silent session invitation.
-    let purpose = body_value
-        .get("purpose")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(wmp_core::invitation::INVITATION_PURPOSE_SESSION)
-        .to_owned();
+    let purpose = request
+        .purpose
+        .clone()
+        .unwrap_or_else(|| wmp_core::invitation::INVITATION_PURPOSE_SESSION.to_owned());
     match purpose.as_str() {
         wmp_core::invitation::INVITATION_PURPOSE_SESSION
         | wmp_core::invitation::INVITATION_PURPOSE_JOIN => {}
@@ -712,16 +711,11 @@ async fn post_invitation(
         // trusting an unsigned field. Optional: an absent or empty name
         // leaves the label unset and the consumer falls back to the
         // group's session id.
-        let group_name = body_value
-            .get("group_name")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .chars()
-            .take(40)
-            .collect::<String>();
-        if !group_name.is_empty() {
-            invitation.label = group_name;
+        if let Some(group_name) = &request.group_name {
+            let group_name = group_name.trim().chars().take(40).collect::<String>();
+            if !group_name.is_empty() {
+                invitation.label = group_name;
+            }
         }
     }
     invitation.purpose = purpose;
@@ -738,7 +732,12 @@ async fn post_invitation(
         }
     };
 
-    let invitation_json = serde_json::to_value(&invitation).unwrap_or(serde_json::Value::Null);
+    let invitation_json = match serde_json::to_value(&invitation) {
+        Ok(json) => json,
+        Err(err) => {
+            return error_response(wmp_core::error::ERR_INTERNAL_ERROR as i64, &err.to_string())
+        }
+    };
     let json = serde_json::json!({
         "invitation": invitation_json,
         "uri": uri,
@@ -746,14 +745,60 @@ async fn post_invitation(
     (StatusCode::OK, axum::Json(json)).into_response()
 }
 
+/// The body of `POST /wmp/invitation`. Every member is optional. The route
+/// ignores a member it does not name.
+#[derive(Debug, Default, serde::Deserialize)]
+struct MintRequest {
+    /// The group session that a `join` invitation names. The empty string
+    /// names none.
+    session_id: Option<String>,
+    /// The invitation's lifetime in seconds, capped at the configured
+    /// `invitation_ttl_secs`.
+    ttl_secs: Option<i64>,
+    /// `session` (the default) or `join`.
+    purpose: Option<String>,
+    /// The display name of a `join` invitation's group.
+    group_name: Option<String>,
+}
+
+impl MintRequest {
+    /// Reads the body. The empty body is the request without members.
+    ///
+    /// # Errors
+    ///
+    /// The JSON-RPC code and the reason:
+    /// - `-32700` for a body that is not JSON;
+    /// - `-32602` for a JSON value that is not such an object, or a member
+    ///   of the wrong type.
+    fn parse(body: &[u8]) -> Result<Self, (i32, String)> {
+        if body.is_empty() {
+            return Ok(Self::default());
+        }
+        serde_json::from_slice(body).map_err(|err| {
+            let code = if err.is_data() {
+                wmp_core::error::ERR_INVALID_PARAMS
+            } else {
+                wmp_core::error::ERR_PARSE_ERROR
+            };
+            (code, format!("the request body: {err}"))
+        })
+    }
+}
+
 /// A JSON-RPC error body as an HTTP response (the endpoint's form — the
 /// invitation route is plain HTTP, not a JSON-RPC call, so the codes ride
-/// a simple error object).
+/// a simple error object). `-32603` answers `500`, and every other code
+/// answers `400`.
 fn error_response(code: i64, message: &str) -> Response {
+    let status = if code == i64::from(wmp_core::error::ERR_INTERNAL_ERROR) {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::BAD_REQUEST
+    };
     let json = serde_json::json!({
         "error": { "code": code, "message": message },
     });
-    (StatusCode::BAD_REQUEST, axum::Json(json)).into_response()
+    (status, axum::Json(json)).into_response()
 }
 
 /// Why a request's credentials refuse it with HTTP `401` (wmp-transport

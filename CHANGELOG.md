@@ -929,6 +929,14 @@ All notable changes to this workspace. The format follows
 - wmp-mls writes each certificate length of the X.509 credential as RFC 9420 §2.1.2's
   variable-size integer: one byte to 63, two to 16383, four beyond. A length from 64 to 127 took
   one byte, and a length beyond 16383 was clamped. The provider refuses an empty chain.
+- `POST /wmp/invitation` reads its body once, as an object of optional members. It refuses what
+  it cannot read, where it minted a default invitation:
+  - a body that is not JSON answers `-32700`;
+  - a member of the wrong type answers `-32602`;
+  - a `ttl_secs` that is not positive answers `-32602`.
+
+  A request without valid credentials answers `401` (wmp-transport §4.3.1). A server failure
+  answers `500`.
 - `FileSessionStore` and `FileInvitationStore` survive a power loss. Each write syncs the temporary
   file, renames it over the store file and, on unix, syncs the directory. The store answers only
   after that. A write that fails leaves the memory as the file holds it: the old records, or the
