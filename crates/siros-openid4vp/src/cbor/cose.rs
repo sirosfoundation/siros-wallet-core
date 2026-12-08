@@ -7,7 +7,7 @@ pub use coset;
 use coset::{AsCborValue, CoseEncrypt, CoseSign1};
 use siros_explain::Explain;
 
-use super::{CborError, Value, decode, key_form};
+use super::{CborError, Value, compare, decode};
 
 /// Why a value is no COSE structure the wallet reads.
 #[derive(Debug, thiserror::Error, Explain)]
@@ -16,11 +16,8 @@ pub enum CoseShape {
     #[error("the protected header")]
     #[explain(id = "cose.protected")]
     Protected(#[source] CborError),
-    /// A header label has no key form.
-    #[error("a header label")]
-    #[explain(id = "cose.label")]
-    Label(#[source] CborError),
-    /// The value is no `[bstr, map, ...]`, or the protected header no map.
+    /// The value is no `[bstr, map, ...]`, the protected header no map, or a header key no label
+    /// (RFC 9052 §1.5).
     #[error("no COSE structure: {rule}")]
     #[explain(id = "cose.layout")]
     Layout {
@@ -37,8 +34,10 @@ pub enum CoseShape {
     Cose(#[source] coset::CoseError),
 }
 
-/// RFC 9052 §3: no label in both the protected and the unprotected bucket, labels compared by key
-/// form (RFC 8949 §5.6.1). The protected bucket's bytes are read with distinct keys.
+/// RFC 9052 §3: no label in both the protected and the unprotected bucket. The protected bucket's
+/// bytes are read with distinct keys. A key of either bucket that is no label is refused before any
+/// two labels are compared. Labels compare by value (RFC 8949 §5.6.1): the protected ones are
+/// sorted once, and each unprotected one is searched among them.
 fn disjoint_buckets(structure: &Value) -> Result<(), CoseShape> {
     let Value::Array(items) = structure else {
         return Err(CoseShape::Layout { rule: "no array" });
@@ -59,21 +58,32 @@ fn disjoint_buckets(structure: &Value) -> Result<(), CoseShape> {
             }
         },
     };
-    let mut forms = protected
+    let mut labels = protected
         .iter()
-        .map(|(label, _)| key_form(label))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(CoseShape::Label)?;
-    forms.sort();
-    for (label, _) in unprotected {
-        if forms
-            .binary_search(&key_form(label).map_err(CoseShape::Label)?)
-            .is_ok()
-        {
-            return Err(CoseShape::BothBuckets(label.clone()));
-        }
+        .map(|(key, _)| label(key))
+        .collect::<Result<Vec<_>, _>>()?;
+    unprotected
+        .iter()
+        .try_for_each(|(key, _)| label(key).map(drop))?;
+    labels.sort_unstable_by(|a, b| compare(a, b));
+    match unprotected
+        .iter()
+        .find(|(key, _)| labels.binary_search_by(|label| compare(label, key)).is_ok())
+    {
+        Some((key, _)) => Err(CoseShape::BothBuckets(key.clone())),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// A header key that is a label. RFC 9052 §1.5: "the presence a label that is neither a text
+/// string nor an integer is an error".
+fn label(key: &Value) -> Result<&Value, CoseShape> {
+    match key {
+        Value::Integer(_) | Value::Text(_) => Ok(key),
+        _ => Err(CoseShape::Layout {
+            rule: "a header key that is no int and no tstr",
+        }),
+    }
 }
 
 /// An untagged COSE_Sign1 (RFC 9052 §4.2), the form ISO/IEC 18013-5's `IssuerAuth` takes, read

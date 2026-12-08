@@ -8,6 +8,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use siros_openid4vp::arrival::Unreadable;
+use siros_openid4vp::cbor::cose::{CoseShape, read_sign1};
 use siros_openid4vp::cbor::{self, CborError};
 use siros_openid4vp::claims::{Claims, ClaimsError, MAX_OPTIONS};
 use siros_openid4vp::jose::CompactJws;
@@ -337,20 +338,27 @@ fn cbor_past_max_input_is_refused_before_it_is_read() {
     assert_eq!(heap.bytes, 0);
 }
 
-/// Appends the shortest head of a CBOR array of `count` items.
-fn array_head(count: usize, out: &mut Vec<u8>) {
-    match (u8::try_from(count), u16::try_from(count)) {
-        (Ok(small), _) if small < 24 => out.push(0x80 | small),
-        (Ok(byte), _) => out.extend([0x98, byte]),
+/// Appends the shortest CBOR head of the major type `major` and the argument `argument`.
+fn head(major: u8, argument: usize, out: &mut Vec<u8>) {
+    let major = major << 5;
+    match (u8::try_from(argument), u16::try_from(argument)) {
+        (Ok(small), _) if small < 24 => out.push(major | small),
+        (Ok(byte), _) => out.extend([major | 24, byte]),
         (_, Ok(short)) => {
-            out.push(0x99);
+            out.push(major | 25);
             out.extend(short.to_be_bytes());
         }
         _ => {
-            out.push(0x9a);
-            out.extend(u32::try_from(count).expect("a 32-bit count").to_be_bytes());
+            out.push(major | 26);
+            let word = u32::try_from(argument).expect("a 32-bit argument");
+            out.extend(word.to_be_bytes());
         }
     }
+}
+
+/// Appends the shortest head of a CBOR array of `count` items.
+fn array_head(count: usize, out: &mut Vec<u8>) {
+    head(4, count, out);
 }
 
 /// Arrays of zeros, each one item past a power of two, `length` bytes in all. A vector of that
@@ -405,9 +413,31 @@ fn key_chains(length: usize) -> Vec<u8> {
     input
 }
 
+/// An untagged COSE_Sign1 whose protected bucket holds `labels` keys. Key `i` is a map nested
+/// `depth` levels through its keys, `{..{i: 0}..: 0}`, and its value is 0.
+fn sign1_of_map_labels(labels: usize, depth: usize) -> Vec<u8> {
+    let mut bucket = Vec::new();
+    head(5, labels, &mut bucket);
+    for i in 0..labels {
+        bucket.extend(std::iter::repeat_n(0xa1, depth));
+        head(0, i, &mut bucket);
+        // The values of the key's maps, then the label's own.
+        bucket.extend(std::iter::repeat_n(0x00, depth + 1));
+    }
+    let mut sign1 = vec![0x84];
+    head(2, bucket.len(), &mut sign1);
+    sign1.extend(bucket);
+    sign1.extend([0xa0, 0xf6, 0x40]);
+    sign1
+}
+
 /// The heaviest CBOR input at [`cbor::MAX_INPUT`] is refused for its repeated key within
 /// [`cbor::HEAP_PER_BYTE`] bytes per byte. Keys nested 31 levels read within that budget too. A
 /// check that writes each key's encoding asks for 291 bytes per byte of them.
+///
+/// RFC 9052 §1.5 makes a COSE label an `int` or a `tstr`. A COSE_Sign1 whose protected bucket holds
+/// 4,097 labels, each a map nested 29 levels, is refused within the same budget, its decoding
+/// included. A check that writes each label's encoding asks for 410 bytes per byte of it.
 #[test]
 fn the_heaviest_cbor_at_max_input_is_refused_within_its_budget() {
     let input = heaviest_cbor();
@@ -426,6 +456,17 @@ fn the_heaviest_cbor_at_max_input_is_refused_within_its_budget() {
         heap.bytes <= cbor::HEAP_PER_BYTE * chains.len(),
         "{heap:?} for {} bytes of key chains",
         chains.len()
+    );
+    let sign1 = sign1_of_map_labels(4097, 29);
+    let (read, heap) = measured(|| cbor::decode(&sign1).map(read_sign1));
+    assert!(
+        matches!(read, Ok(Err(CoseShape::Layout { .. }))),
+        "{read:?}"
+    );
+    assert!(
+        heap.bytes <= cbor::HEAP_PER_BYTE * sign1.len(),
+        "{heap:?} for {} bytes of map labels",
+        sign1.len()
     );
 }
 

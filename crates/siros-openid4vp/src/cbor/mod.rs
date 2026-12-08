@@ -348,7 +348,7 @@ struct Keyed<'v> {
 impl<'v> Keyed<'v> {
     fn of(key: &'v Value) -> Result<Self, CborError> {
         Ok(Self {
-            form: key_form(key)?,
+            form: form(key)?,
             key,
         })
     }
@@ -366,16 +366,10 @@ fn once<'a, 'v: 'a>(sorted: impl Iterator<Item = &'a Keyed<'v>>) -> Result<(), C
     Ok(())
 }
 
-/// A key's form under RFC 8949 §5.6.1: the encoding of the key with -0.0 as 0.0, a NaN without
-/// its sign, and each map's pairs in the order of their keys' forms. Equal forms make one key.
-///
-/// # Errors
-///
-/// A map inside the key holds a key twice, or ciborium cannot write a scalar.
-pub fn key_form(key: &Value) -> Result<Vec<u8>, CborError> {
-    form(key)
-}
-
+/// A key's form under RFC 8949 §5.6.1, which [`encode_deterministic`] writes for each map key: the
+/// encoding of the key with -0.0 as 0.0, a NaN without its sign, and each map's pairs in the order
+/// of their keys' forms. Equal forms make one key. Refused when a map inside the key holds a key
+/// twice, or when ciborium cannot write a scalar.
 fn form(value: &Value) -> Result<Vec<u8>, CborError> {
     let mut out = Vec::new();
     write(value, Floats::Normal, &mut out)?;

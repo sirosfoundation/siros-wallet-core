@@ -3027,14 +3027,18 @@ enables:
     of them on every target.
 - `encode_deterministic`, RFC 8949 §4.2.1's core deterministic encoding, lands with its first
   caller (decision 9).
-- `encode` and `key_form`. `of_json(&Node)` follows RFC 8949 §6.2 and reads an integer as
+- `encode`. `of_json(&Node)` follows RFC 8949 §6.2 and reads an integer as
   Python's `json` does, through the core's `Number::is_integer`. `to_json(&Value) -> Node`
   follows RFC 8949 §6.1: a byte string in base64url, tags 21 to 23 by their hints, bignums as
   text, a non-finite double as null. Own code: the conversions run between ciborium's `Value`
   and the core's order-keeping `Node`, and serde's derive writes a byte string as an array.
 - `cose::read_sign1(Value)` reads an untagged COSE_Sign1. It first applies RFC 9052 §3's rule
-  that a label sits in one bucket alone, a check private to it: the protected bytes are decoded
-  with distinct keys, and labels compare by key form. coset then refuses a label twice in one bucket. The module
+  that a label sits in one bucket alone, a check private to it.
+  - The protected bytes are decoded with distinct keys.
+  - A header key that is no `int` and no `tstr` is refused before any comparison (RFC 9052 §1.5).
+  - Labels compare in place by value, the protected ones sorted once.
+
+  coset then refuses a label twice in one bucket. The module
   re-exports `coset` and ciborium's `Value` for plug-ins' phase-2 code, which follows the core's
   `resolve`.
 
@@ -6035,8 +6039,8 @@ code) and the member its text names, so a crash or another rule fails it.
 | siros-ts12, writer | `MetadataError::{Affirmative, ClaimsForm, CatalogueForm, Labels, NoClaimPath, ClaimPath, Level, ClaimLabels, UiLabels}`; `ComposeError::{Types, Both, UriForm, Unfetched}`; no document without SCA's `category` or a configured type | 15 |
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
-| Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 10 |
-| **Total** | | **163** |
+| Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `CoseShape::Layout` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 11 |
+| **Total** | | **164** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing
