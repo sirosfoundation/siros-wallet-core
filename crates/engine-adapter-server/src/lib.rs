@@ -104,7 +104,7 @@ impl EngineServer {
     /// Cleverbase interop: the key signed but nothing published it).
     pub fn invitation_jwks(&self) -> Option<serde_json::Value> {
         let key = self.invitation_key.as_ref()?;
-        let mut jwk: serde_json::Value = serde_json::from_str(&key.public_jwk_json()).ok()?;
+        let mut jwk: serde_json::Value = serde_json::from_str(key.public_jwk_json()).ok()?;
         // The kid: the thumbprint — the value the invitation JWS's `kid`
         // carries, the match key for a verifier walking this JWKS.
         if let serde_json::Value::Object(map) = &mut jwk {

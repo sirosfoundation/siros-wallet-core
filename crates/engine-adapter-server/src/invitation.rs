@@ -10,15 +10,49 @@
 //! the JWKS the counterparty fetches (the discovery path); the private
 //! half signs.
 //!
-//! The `signature` field's shape: a **full JWS compact serialization**
-//! (`header.payload.signature`) over the invitation's signing payload —
-//! every field except the signature itself, JSON-serialized. The
-//! counterparty verifies with the provider's JWKS entry.
+//! The `signature` field is the detached JWS of wmp-invitation §2.3: the
+//! compact serialization `protected..signature` (RFC 7515 Appendix F) with
+//! `b64: false` and `crit: ["b64"]` (RFC 7797). The payload is
+//! [`Invitation::signing_payload`], the RFC 8785 form of every field except
+//! `signature`. The `kid` is `<sender>#<thumbprint>`: the fragment is the
+//! `kid` of the key's entry in the provider's JWKS.
 
 use std::sync::Arc;
 
 use wmp_core::handler::HandlerError;
 use wmp_core::invitation::{Invitation, InvitationError};
+
+/// The sender schemes whose invitation header must carry `x5c`
+/// (wmp-invitation §2.3). The engine's generated key has no certificate.
+const X5C_SCHEMES: [&str; 2] = ["x509:san:dns:", "x509:san:uri:"];
+
+/// Why an invitation's signature does not verify.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum SignatureRefusal {
+    /// The signature is no detached compact JWS `protected..signature`.
+    #[error("the signature is no detached compact JWS")]
+    Form,
+    /// The protected header does not decode as a JSON object.
+    #[error("the protected header does not decode: {0}")]
+    Header(String),
+    /// The protected header lacks `b64: false` or `crit: ["b64"]`.
+    #[error("the protected header lacks b64: false and crit: [\"b64\"] (wmp-invitation §2.3)")]
+    Unencoded,
+    /// The `kid` names another sender or another key.
+    #[error("the kid {found:?} is not {expected:?}")]
+    Kid {
+        /// The kid of this key for the invitation's sender.
+        expected: String,
+        /// The kid of the header.
+        found: Option<String>,
+    },
+    /// The invitation's payload does not encode.
+    #[error("the signing payload: {0}")]
+    Payload(String),
+    /// The signature does not verify over the payload.
+    #[error("the signature does not verify: {0}")]
+    Signature(String),
+}
 
 /// The engine's invitation key pair: ES256, generated at startup, never
 /// persisted (a restart invalidates outstanding unsigned invitations —
@@ -28,6 +62,10 @@ pub struct InvitationKey {
     private: jose_rs::jwk::Jwk,
     /// The public JWK (verification / the JWKS entry).
     public: jose_rs::jwk::Jwk,
+    /// The public JWK as JSON.
+    public_json: String,
+    /// The RFC 7638 thumbprint of the public key: the JWKS entry's `kid`.
+    thumbprint: String,
 }
 
 impl InvitationKey {
@@ -42,41 +80,121 @@ impl InvitationKey {
             .map_err(|err| format!("the invitation public JWK failed: {err}"))?;
         let public: jose_rs::jwk::Jwk = serde_json::from_str(&public_json)
             .map_err(|err| format!("the invitation public JWK parse failed: {err}"))?;
-        Ok(Self { private, public })
+        let thumbprint = jose_rs::jwk::thumbprint::thumbprint_sha256(&public)
+            .map_err(|err| format!("the invitation key thumbprint failed: {err}"))?;
+        Ok(Self {
+            private,
+            public,
+            public_json,
+            thumbprint,
+        })
     }
 
-    /// Signs an invitation, setting its `signature` to the full JWS
-    /// compact serialization over the signing payload.
+    /// The header `kid` for an invitation from `sender`.
+    fn kid_for(&self, sender: &str) -> String {
+        format!("{sender}#{}", self.thumbprint)
+    }
+
+    /// Signs an invitation (wmp-invitation §2.3), setting its `signature`
+    /// to the detached compact JWS over [`Invitation::signing_payload`].
+    ///
+    /// # Errors
+    ///
+    /// [`InvitationError::Sign`] for an `x509:san:dns` or `x509:san:uri`
+    /// sender, whose header §2.3 requires to carry `x5c`, and for a failed
+    /// signature.
     pub fn sign(&self, invitation: &mut Invitation) -> Result<(), InvitationError> {
+        if X5C_SCHEMES
+            .iter()
+            .any(|scheme| invitation.sender.starts_with(scheme))
+        {
+            return Err(InvitationError::Sign(format!(
+                "the sender {:?} needs x5c (wmp-invitation §2.3), and the engine's invitation key has no certificate",
+                invitation.sender
+            )));
+        }
         let payload = invitation.signing_payload()?;
         let mut header = jose_rs::header::JoseHeader::new("ES256");
-        header.kid = Some(self.kid());
-        let signature = jose_rs::jws::compact::sign_with_jwk(&self.private, &payload, &header)
-            .map_err(|err| InvitationError::Unmarshal(err.to_string()))?;
-        invitation.signature = signature;
+        header.kid = Some(self.kid_for(&invitation.sender));
+        header.crit = Some(vec!["b64".to_owned()]);
+        header
+            .extra
+            .insert("b64".to_owned(), serde_json::Value::Bool(false));
+        let jws = jose_rs::jws::json::sign_flattened_detached_with_jwk_opts(
+            &self.private,
+            &payload,
+            &header,
+            None,
+            &jose_rs::jws::compact::SignOptions::new().with_b64(false),
+        )
+        .map_err(|err| InvitationError::Sign(err.to_string()))?;
+        invitation.signature = format!("{}..{}", jws.protected, jws.signature);
         Ok(())
     }
 
-    /// Verifies an invitation's `signature` against this key.
-    pub fn verify(&self, invitation: &Invitation) -> Result<(), InvitationError> {
-        if invitation.signature.is_empty() {
-            return Err(InvitationError::Signature);
+    /// Verifies an invitation's `signature` against this key
+    /// (wmp-invitation §2.3).
+    ///
+    /// # Errors
+    ///
+    /// Each [`SignatureRefusal`].
+    pub fn verify(&self, invitation: &Invitation) -> Result<(), SignatureRefusal> {
+        let (protected, signature) = invitation
+            .signature
+            .split_once("..")
+            .filter(|(protected, signature)| {
+                !protected.is_empty()
+                    && !signature.is_empty()
+                    && !protected.contains('.')
+                    && !signature.contains('.')
+            })
+            .ok_or(SignatureRefusal::Form)?;
+        let header_bytes = wmp_core::invitation::decode_base64url(protected)
+            .map_err(|err| SignatureRefusal::Header(err.to_string()))?;
+        let header: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(&header_bytes)
+                .map_err(|err| SignatureRefusal::Header(err.to_string()))?;
+        if header.get("b64") != Some(&serde_json::Value::Bool(false))
+            || header.get("crit") != Some(&serde_json::json!(["b64"]))
+        {
+            return Err(SignatureRefusal::Unencoded);
         }
-        jose_rs::jws::compact::verify_with_jwk(&self.public, &invitation.signature)
-            .map(|_| ())
-            .map_err(|_| InvitationError::Signature)
+        let expected = self.kid_for(&invitation.sender);
+        let found = header
+            .get("kid")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        if found.as_deref() != Some(expected.as_str()) {
+            return Err(SignatureRefusal::Kid { expected, found });
+        }
+        let payload = invitation
+            .signing_payload()
+            .map_err(|err| SignatureRefusal::Payload(err.to_string()))?;
+        let jws = jose_rs::jws::json::FlattenedJws {
+            payload: None,
+            protected: protected.to_owned(),
+            header: None,
+            signature: signature.to_owned(),
+        };
+        jose_rs::jws::json::verify_flattened_with_jwk_opts(
+            &self.public,
+            &jws,
+            Some(&payload),
+            &jose_rs::jws::compact::VerifyOptions::new(),
+        )
+        .map(|_payload| ())
+        .map_err(|err| SignatureRefusal::Signature(err.to_string()))
     }
 
-    /// The kid: the public JWK's thumbprint (the discovery path resolves
-    /// by it).
-    pub fn kid(&self) -> String {
-        jose_rs::jwk::thumbprint::thumbprint_sha256(&self.public)
-            .unwrap_or_else(|_| "invitation-key".to_owned())
+    /// The `kid` of the key's JWKS entry: the public JWK's RFC 7638
+    /// thumbprint. An invitation's header `kid` names it as its fragment.
+    pub fn kid(&self) -> &str {
+        &self.thumbprint
     }
 
     /// The public JWK as JSON (the JWKS entry).
-    pub fn public_jwk_json(&self) -> String {
-        self.public.to_json().unwrap_or_default()
+    pub fn public_jwk_json(&self) -> &str {
+        &self.public_json
     }
 }
 
@@ -96,7 +214,8 @@ impl EngineInvitationVerifier {
 
 impl wmp_core::invitation::InvitationVerifier for EngineInvitationVerifier {
     fn verify_invitation(&self, inv: &Invitation) -> Result<(), HandlerError> {
-        self.key.verify(inv).map_err(|_| {
+        self.key.verify(inv).map_err(|refusal| {
+            eprintln!("engine-server: invitation {:?}: {refusal}", inv.nonce);
             wmp_core::error::RpcError::new(
                 wmp_core::error::ERR_NOT_AUTHORIZED,
                 Some(serde_json::json!({

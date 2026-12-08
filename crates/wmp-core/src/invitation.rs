@@ -95,6 +95,9 @@ pub enum InvitationError {
     /// The entropy source is missing.
     #[error("wmp: no entropy source for the invitation nonce")]
     NoEntropy,
+    /// The signer refused to sign the invitation.
+    #[error("wmp: sign the invitation: {0}")]
+    Sign(String),
 }
 
 impl Invitation {
@@ -112,13 +115,18 @@ impl Invitation {
         }
     }
 
-    /// The JCS-ready JSON object for signing: every field except the
-    /// signature. The caller is responsible for JCS canonicalization and
-    /// JWS construction — this only produces the JSON to be signed.
+    /// The payload octets `M` of the invitation signature (wmp-invitation
+    /// §2.3): the RFC 8785 form of every field except `signature`, UTF-8.
+    ///
+    /// # Errors
+    ///
+    /// [`InvitationError::Unmarshal`] on a refusal of
+    /// [`crate::jcs::canonical_bytes`].
     pub fn signing_payload(&self) -> Result<Vec<u8>, InvitationError> {
         let mut copy = self.clone();
         copy.signature = String::new();
-        serde_json::to_vec(&copy).map_err(|err| InvitationError::Unmarshal(err.to_string()))
+        crate::jcs::canonical_bytes(&copy)
+            .map_err(|err| InvitationError::Unmarshal(err.to_string()))
     }
 
     /// The invitation as a `wmp://invite?data=<base64url>` URI.

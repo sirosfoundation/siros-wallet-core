@@ -1319,7 +1319,8 @@ async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
     let minted: serde_json::Value = serde_json::from_slice(&bytes).expect("the mint answer");
 
     // The JWS's protected header (the first segment of the signature)
-    // carries the kid — and it names the JWKS's kid.
+    // carries the kid `<sender>#<fragment>` (wmp-invitation §2.3), whose
+    // fragment is the JWKS's kid.
     let signature = minted["invitation"]["signature"]
         .as_str()
         .expect("the signature");
@@ -1328,10 +1329,11 @@ async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
         wmp_core::invitation::decode_base64url(header_b64).expect("the header decodes");
     let header: serde_json::Value =
         serde_json::from_slice(&header_json).expect("the header is JSON");
+    let sender = minted["invitation"]["sender"].as_str().expect("the sender");
     assert_eq!(
         header["kid"].as_str(),
-        Some(kid.as_str()),
-        "the minted invitation's JWS kid matches the served JWKS kid"
+        Some(format!("{sender}#{kid}").as_str()),
+        "the minted invitation's JWS kid names the served JWKS kid"
     );
     assert_eq!(header["alg"], "ES256");
 }

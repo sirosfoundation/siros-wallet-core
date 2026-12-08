@@ -119,7 +119,7 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
             .unwrap_or_default()
             .len()
             > 40,
-        "the signature is a full JWS compact: {created}"
+        "the signature is the detached JWS of wmp-invitation §2.3: {created}"
     );
 
     // The nonce, for the consume.

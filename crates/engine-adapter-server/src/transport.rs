@@ -550,9 +550,9 @@ async fn get_invitation_jwks(State(server): State<Arc<EngineServer>>) -> Respons
 /// The TTL: the caller's `ttl_secs` when carried (capped at the config's
 /// `invitation_ttl_secs`), else the config's default. The nonce:
 /// `generate_nonce` (128 entropy bits). The signature: the engine's
-/// `InvitationKey` signs the signing payload (the ES256 JWS compact,
-/// the `signature` field). The store: `put` (the consume path's
-/// single-use source).
+/// `InvitationKey` signs the RFC 8785 signing payload as the detached
+/// ES256 JWS of wmp-invitation §2.3, the `signature` field. The store:
+/// `put` (the consume path's single-use source).
 ///
 /// The answer: `{ invitation, uri }` — the `wmp://invite?data=` form
 /// (the QR/deep-link), the invitation itself for the caller's records.
