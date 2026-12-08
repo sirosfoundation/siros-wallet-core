@@ -665,6 +665,12 @@ All notable changes to this workspace. The format follows
 - `siros-zkp-req`'s `ReturnHandle` holds the core's `ids::DcqlIdentifier`, which holds OpenID4VP
   1.0 §6.1's identifier rule. `ReturnHandle::parse` gives the core's `InvalidId`.
   `ReturnFault::Syntax` takes no payload, and `ReturnHandleError` leaves.
+- `ZkpReqQuery::parse` reads the query as the core's DCQL reader holds it, a `json::Node` tree.
+  That reader refuses a repeated member name at any depth (`DcqlRule::NotObject`). `ReqItem::params`
+  and `CredentialType::Profiled`'s `meta` are the core's `json::Object`. The query keeps a number
+  beyond f64's range, such as `1e400`, as the core's token: a member that no rule converts accepts
+  it. An `_req_sets` entry that is an unsigned integer beyond `u64` is `OptionFault::OutOfRange`.
+  A `ver` that is an integer other than 1, of any size, is `ParamFault::Value`.
 - `siros-trust` takes the core's `Timestamp` and identifiers. Its chain
   reader is part of the crate, without a feature, on the workspace's
   `x509-cert`, `der`, `p256` and `p384`.

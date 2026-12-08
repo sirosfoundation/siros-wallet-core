@@ -3,7 +3,7 @@
 //! catalogue").
 
 use crate::date::Date;
-use serde_json::{Map, Value};
+use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::request::HolderBinding;
 use siros_zkp_req::DocType;
 use siros_zkp_req::{
@@ -368,7 +368,7 @@ fn form_of(credential_type: &CredentialType) -> Result<Option<Form>, CatalogueRu
             source_format,
             meta,
         } if source_format.as_str() == "bbs_cd" => match meta.get("schema_id_value") {
-            Some(Value::String(schema)) => Ok((schema == BBS_SCHEMA_ID).then_some(Form::BbsCd)),
+            Some(Node::String(schema)) => Ok((schema == BBS_SCHEMA_ID).then_some(Form::BbsCd)),
             None => Err(CatalogueRule::SchemaIdInvalid(ParamFault::Absent)),
             Some(_) => Err(CatalogueRule::SchemaIdInvalid(ParamFault::WrongType)),
         },
@@ -418,19 +418,15 @@ fn read_item(index: ItemIndex, item: &ReqItem, form: Form) -> Result<Item, Catal
     }
 }
 
-fn only_params(
-    index: ItemIndex,
-    params: &Map<String, Value>,
-    known: &[&str],
-) -> Result<(), CatalogueRule> {
-    if params.keys().any(|k| !known.contains(&k.as_str())) {
+fn only_params(index: ItemIndex, params: &Object<'_>, known: &[&str]) -> Result<(), CatalogueRule> {
+    if params.names().any(|k| !known.contains(&k)) {
         return Err(CatalogueRule::ParamUnknown { item: index });
     }
     Ok(())
 }
 
 /// The string parameter `name`.
-fn text_param<'p>(params: &'p Map<String, Value>, name: &str) -> Result<&'p str, ParamFault> {
+fn text_param<'p>(params: &'p Object<'_>, name: &str) -> Result<&'p str, ParamFault> {
     params
         .get(name)
         .ok_or(ParamFault::Absent)?
@@ -440,7 +436,7 @@ fn text_param<'p>(params: &'p Map<String, Value>, name: &str) -> Result<&'p str,
 
 fn read_pseudonym(
     index: ItemIndex,
-    params: &Map<String, Value>,
+    params: &Object<'_>,
     form: Form,
 ) -> Result<Pseudonym, CatalogueRule> {
     only_params(index, params, &["config", "ver", "prf", "verifier_context"])?;
@@ -453,10 +449,14 @@ fn read_pseudonym(
                 CatalogueRule::VerifierContextInvalid { item: index, fault }
             }
         })?;
-    match params.get("ver").map(Value::as_u64) {
-        Some(Some(1)) => {}
-        Some(Some(_)) => return Err(ver_invalid(index, ParamFault::Value)),
-        Some(None) => return Err(ver_invalid(index, ParamFault::WrongType)),
+    // nym_auth catalogue, "Parameters": `ver` is an integer, and any integer other than 1,
+    // whatever its size, makes the query invalid.
+    match params.get("ver") {
+        Some(Node::Number(ver)) if ver.as_u64() == Some(1) => {}
+        Some(Node::Number(ver)) if ver.is_integer() => {
+            return Err(ver_invalid(index, ParamFault::Value))
+        }
+        Some(_) => return Err(ver_invalid(index, ParamFault::WrongType)),
         None => return Err(ver_invalid(index, ParamFault::Absent)),
     }
     let prf_invalid = |fault| CatalogueRule::PrfInvalid { item: index, fault };
@@ -485,7 +485,7 @@ enum ConfigFault {
 
 /// The configuration named `name`. `verifier_context` is required for account recovery and
 /// forbidden elsewhere.
-fn read_config(name: &str, context: Option<&Value>) -> Result<Config, ConfigFault> {
+fn read_config(name: &str, context: Option<&Node<'_>>) -> Result<Config, ConfigFault> {
     let config = match name {
         "known-offender-matching-ssc" => Config::KnownOffenderMatchingSsc,
         "known-offender-matching-psc" => Config::KnownOffenderMatchingPsc,
@@ -506,10 +506,7 @@ fn read_config(name: &str, context: Option<&Value>) -> Result<Config, ConfigFaul
     }
 }
 
-fn read_age_check(
-    index: ItemIndex,
-    params: &Map<String, Value>,
-) -> Result<AgeCheck, CatalogueRule> {
+fn read_age_check(index: ItemIndex, params: &Object<'_>) -> Result<AgeCheck, CatalogueRule> {
     only_params(index, params, &["range"])?;
     let syntax = |fault| CatalogueRule::RangeSyntax { item: index, fault };
     let range =

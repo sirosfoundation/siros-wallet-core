@@ -10,9 +10,11 @@
 mod refusal_cases;
 mod support;
 
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use siros_openid4vp::cbor::Value as Cbor;
 use siros_openid4vp::ids::{ClientId, Origin};
+use siros_openid4vp::request::Query;
 use siros_trust::Certificate;
 use siros_zkp_catalogues::attestation::{SecretSeed, Unusable};
 use siros_zkp_catalogues::catalogue::{CatalogueRule, ContextFault, NymAuthQuery, ParamFault, Prf};
@@ -106,6 +108,23 @@ fn answered(query: &Value, metadata: &Value, data: &str, seed: [u8; 16]) -> Got 
     match Answer::new(pair, usable, &SecretSeed::new(Zeroizing::new(seed))) {
         Ok(_) => Got::Accepted,
         Err(unanswerable) => Got::Unanswerable(unanswerable),
+    }
+}
+
+/// The `zkp_req` reading of the nym_auth Credential Query whose `zkp_req` members are `members`,
+/// written as text, after the core's DCQL reader.
+fn read_zkp_text(members: &str) -> Got {
+    let dcql = format!(
+        r#"{{"credentials": [{{"id": "nym", "format": "zkp_req", "meta": {{"source_format": "mso_mdoc", "doctype_value": "{DOCTYPE}"}}, {members}}}]}}"#
+    );
+    let dcql = RawValue::from_string(dcql).unwrap();
+    let queries = match Query::read_all(&dcql) {
+        Ok(queries) => queries,
+        Err(refusal) => return Got::Dcql(refusal.rule().id()),
+    };
+    match ZkpReqQuery::parse(&queries[0]) {
+        Ok(_) => Got::Accepted,
+        Err(rule) => protocol(rule),
     }
 }
 
@@ -282,6 +301,10 @@ fn every_refusal_rule() {
     let cases = refusal_cases::all();
     // The honest inputs each fixture edits are accepted: each fixture breaks only its rule.
     assert_eq!(match_query_edit(|_| {}), Got::Accepted);
+    assert_eq!(
+        read_zkp_text(r#""_req": [{"fn_id": "pseudonym", "return": "nym"}], "_req_sets": [[0]]"#),
+        Got::Accepted
+    );
     assert_eq!(prove(Spec::default().device, None), Got::Accepted);
     assert_eq!(verify_edit(|_| {}), Got::Accepted);
     assert_eq!(

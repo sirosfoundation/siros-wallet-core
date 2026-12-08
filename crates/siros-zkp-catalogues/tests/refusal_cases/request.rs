@@ -7,6 +7,15 @@ pub fn cases() -> Vec<Case> {
     let item = |q: &mut Value, i: usize, k: &str, v: Value| q["_req"][i][k] = v;
     let param = |q: &mut Value, i: usize, k: &str, v: Value| q["_req"][i]["params"][k] = v;
     vec![
+        // The core's JSON rule over the whole query: a `_req` item names `fn_id` twice. The core's
+        // DCQL reader refuses it before `ZkpReqQuery::parse` reads the query.
+        (
+            "query_member_repeated",
+            read_zkp_text(
+                r#""_req": [{"fn_id": "pseudonym", "fn_id": "age_check", "return": "nym"}]"#,
+            ),
+            Got::Dcql("err.openid4vp.dcql.not_object"),
+        ),
         // zkp_req, Sections 1.1, 1.2, 2 and 2.1: invalid_request.
         (
             "format_not_zkp_req",
@@ -90,6 +99,18 @@ pub fn cases() -> Vec<Case> {
             protocol(RequestRule::OptionInvalid {
                 option: ReqSetIndex::new(1),
                 fault: OptionFault::Repeated(ItemIndex::new(0)),
+            }),
+        ),
+        // zkp_req, Section 2.1: 2^64 is an unsigned integer (RFC 8259, Section 6), and it indexes
+        // no `_req` item.
+        (
+            "option_index_beyond_u64",
+            read_zkp_text(
+                r#""_req": [{"fn_id": "pseudonym", "return": "nym"}], "_req_sets": [[18446744073709551616]]"#,
+            ),
+            protocol(RequestRule::OptionInvalid {
+                option: ReqSetIndex::new(0),
+                fault: OptionFault::OutOfRange(ArrayIndex::new(0)),
             }),
         ),
         (

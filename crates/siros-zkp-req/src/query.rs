@@ -1,12 +1,12 @@
 //! A `zkp_req` Credential Query (`zkp_req`, Sections 1.1, 2 and 2.1).
 
-use serde_json::{Map, Value};
 use siros_openid4vp::claims::{Claims, ClaimsError};
 use siros_openid4vp::ids::QueryId;
+use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::request::{HolderBinding, Multiplicity, Query, TrustedAuthority};
 
 use crate::ids::{DocType, FnId, ItemIndex, ReqSetIndex, ReturnHandle, SourceFormat, Vct, W3cType};
-use crate::json::{self, identifier, non_empty_array, non_empty_strings};
+use crate::json::{identifier, non_empty_array, non_empty_strings};
 use crate::member::{ArrayIndex, MemberFault};
 use crate::outcome::{ClaimsFault, OptionFault, RequestRule, ReturnFault, TypeValueFault};
 
@@ -18,7 +18,7 @@ pub const FORMAT: &str = "zkp_req";
 pub struct ReqItem {
     fn_id: FnId,
     ret: Option<ReturnHandle>,
-    params: Map<String, Value>,
+    params: Object<'static>,
 }
 
 impl ReqItem {
@@ -36,7 +36,7 @@ impl ReqItem {
 
     /// `params`, as sent. Empty when absent: each parameter then takes its default.
     #[must_use]
-    pub fn params(&self) -> &Map<String, Value> {
+    pub fn params(&self) -> &Object<'static> {
         &self.params
     }
 }
@@ -89,7 +89,7 @@ pub enum CredentialType {
         /// The source format.
         source_format: SourceFormat,
         /// `meta`, as sent.
-        meta: Map<String, Value>,
+        meta: Object<'static>,
     },
 }
 
@@ -131,18 +131,20 @@ pub struct ZkpReqQuery {
 
 impl ZkpReqQuery {
     /// The `zkp_req` reading of the Credential Query `query`, which the core's DCQL reader
-    /// parsed: its `claims`, `meta`, `format`, `_req` and `_req_sets`.
+    /// parsed: its `claims`, `meta`, `format`, `_req` and `_req_sets`, read through the core's
+    /// [`Node`].
     ///
     /// # Errors
     ///
-    /// [`RequestRule`]: the first rule the query breaks: OpenID4VP 1.0, Section 6.1's `claims`
-    /// and `meta`, which the core's reader leaves to the format, then Sections 1.1, 2 and 2.1.
+    /// [`RequestRule`]: the first rule the query breaks: the core's JSON rule, then OpenID4VP
+    /// 1.0, Section 6.1's `claims` and `meta`, which the core's reader leaves to the format, then
+    /// Sections 1.1, 2 and 2.1.
     pub fn parse(query: &Query<'_>) -> Result<Self, RequestRule> {
         let claims = claims(query)?;
-        let object = json::object(query.object()).ok_or(RequestRule::QueryNotObject)?;
+        let object = query.object();
         let meta = match object.get("meta") {
             None => return Err(RequestRule::MetaInvalid(MemberFault::Absent)),
-            Some(Value::Object(meta)) => meta,
+            Some(Node::Object(meta)) => meta,
             Some(_) => return Err(RequestRule::MetaInvalid(MemberFault::WrongType)),
         };
         if query.format().as_str() != FORMAT {
@@ -240,18 +242,18 @@ impl CredentialType {
     /// # Errors
     ///
     /// [`RequestRule::SourceFormatInvalid`] and [`RequestRule::TypeValueInvalid`].
-    pub fn of_meta(meta: &Map<String, Value>) -> Result<Self, RequestRule> {
+    pub fn of_meta(meta: &Object<'_>) -> Result<Self, RequestRule> {
         let source_format = match meta.get("source_format") {
             None => Err(MemberFault::Absent),
-            Some(Value::String(text)) if text.is_empty() => Err(MemberFault::Empty),
-            Some(Value::String(text)) => Ok(text.as_str()),
+            Some(Node::String(text)) if text.is_empty() => Err(MemberFault::Empty),
+            Some(Node::String(text)) => Ok(text.as_ref()),
             Some(_) => Err(MemberFault::WrongType),
         }
         .map_err(RequestRule::SourceFormatInvalid)?;
         let credential_type = match source_format {
             "mso_mdoc" => match meta.get("doctype_value") {
                 None => Err(TypeValueFault::Member(MemberFault::Absent)),
-                Some(Value::String(doctype)) => Ok(CredentialType::MsoMdoc {
+                Some(Node::String(doctype)) => Ok(CredentialType::MsoMdoc {
                     doctype: DocType::new(doctype),
                 }),
                 Some(_) => Err(TypeValueFault::Member(MemberFault::WrongType)),
@@ -267,7 +269,7 @@ impl CredentialType {
             }
             _ => Ok(CredentialType::Profiled {
                 source_format: SourceFormat::new(source_format),
-                meta: meta.clone(),
+                meta: meta.clone().into_owned(),
             }),
         };
         credential_type.map_err(RequestRule::TypeValueInvalid)
@@ -288,7 +290,7 @@ fn claims(query: &Query<'_>) -> Result<bool, RequestRule> {
 }
 
 /// `type_values`: a non-empty array of non-empty arrays of strings.
-fn type_values(value: Option<&Value>) -> Result<Vec<Vec<W3cType>>, TypeValueFault> {
+fn type_values(value: Option<&Node<'_>>) -> Result<Vec<Vec<W3cType>>, TypeValueFault> {
     let mut lists = Vec::new();
     for (index, entry) in non_empty_array(value)
         .map_err(TypeValueFault::Member)?
@@ -302,7 +304,7 @@ fn type_values(value: Option<&Value>) -> Result<Vec<Vec<W3cType>>, TypeValueFaul
     Ok(lists)
 }
 
-fn read_items(req: Option<&Value>) -> Result<Vec<ReqItem>, RequestRule> {
+fn read_items(req: Option<&Node<'_>>) -> Result<Vec<ReqItem>, RequestRule> {
     let items = non_empty_array(req).map_err(RequestRule::ReqInvalid)?;
     let mut out: Vec<ReqItem> = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
@@ -320,21 +322,21 @@ fn read_items(req: Option<&Value>) -> Result<Vec<ReqItem>, RequestRule> {
     Ok(out)
 }
 
-fn read_item(item: &Value, index: ItemIndex) -> Result<ReqItem, RequestRule> {
+fn read_item(item: &Node<'_>, index: ItemIndex) -> Result<ReqItem, RequestRule> {
     let item = item
         .as_object()
         .ok_or(RequestRule::ItemNotObject { item: index })?;
     if item
-        .keys()
-        .any(|k| !matches!(k.as_str(), "fn_id" | "params" | "return"))
+        .names()
+        .any(|k| !matches!(k, "fn_id" | "params" | "return"))
     {
         return Err(RequestRule::ItemMemberUnknown { item: index });
     }
     let fn_id = identifier(item.get("fn_id"), FnId::parse)
         .map_err(|fault| RequestRule::FnIdInvalid { item: index, fault })?;
     let params = match item.get("params") {
-        None => Map::new(),
-        Some(Value::Object(params)) => params.clone(),
+        None => Object::default(),
+        Some(Node::Object(params)) => params.clone().into_owned(),
         Some(_) => return Err(RequestRule::ParamsNotObject { item: index }),
     };
     let ret = item
@@ -349,7 +351,7 @@ fn read_item(item: &Value, index: ItemIndex) -> Result<ReqItem, RequestRule> {
 }
 
 fn read_options(
-    sets: Option<&Value>,
+    sets: Option<&Node<'_>>,
     items: usize,
 ) -> Result<(Vec<QueryOption>, ReqSets), RequestRule> {
     if sets.is_none() {
@@ -377,19 +379,26 @@ fn read_options(
 }
 
 /// The `_req` indexes of an option of `_req_sets`, for a `_req` of `items` items.
-fn read_option(set: &Value, items: usize) -> Result<Vec<ItemIndex>, OptionFault> {
+fn read_option(set: &Node<'_>, items: usize) -> Result<Vec<ItemIndex>, OptionFault> {
     let set = match set {
-        Value::Array(set) if set.is_empty() => return Err(OptionFault::Empty),
-        Value::Array(set) => set,
+        Node::Array(set) if set.is_empty() => return Err(OptionFault::Empty),
+        Node::Array(set) => set,
         _ => return Err(OptionFault::NotArray),
     };
     let mut out: Vec<ItemIndex> = Vec::with_capacity(set.len());
     for (position, entry) in set.iter().enumerate() {
         let position = ArrayIndex::new(position);
-        let index = entry.as_u64().ok_or(OptionFault::NotInteger(position))?;
-        let item = match usize::try_from(index) {
-            Ok(index) if index < items => ItemIndex::new(index),
-            Ok(_) | Err(_) => return Err(OptionFault::OutOfRange(position)),
+        let Node::Number(number) = entry else {
+            return Err(OptionFault::NotInteger(position));
+        };
+        // An integer token without a minus sign (RFC 8259, Section 6) is unsigned, whatever its
+        // size: one beyond `u64` indexes no `_req` item.
+        let unsigned = number.is_integer() && !number.text().starts_with('-');
+        let item = match number.as_u64().map(usize::try_from) {
+            Some(Ok(index)) if index < items => ItemIndex::new(index),
+            Some(_) => return Err(OptionFault::OutOfRange(position)),
+            None if unsigned => return Err(OptionFault::OutOfRange(position)),
+            None => return Err(OptionFault::NotInteger(position)),
         };
         if out.contains(&item) {
             return Err(OptionFault::Repeated(item));
