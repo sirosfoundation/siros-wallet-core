@@ -81,6 +81,7 @@ pub mod json;
 pub mod media;
 pub mod modes;
 pub mod plugins;
+#[cfg(feature = "match")]
 pub mod product;
 pub mod refusal;
 pub mod request;

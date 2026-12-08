@@ -11,7 +11,9 @@ use siros_openid4vp::arrival::Unreadable;
 use siros_openid4vp::cbor::{self, CborError};
 use siros_openid4vp::json::{JsonError, MAX_DEPTH, MAX_TEXT, Node};
 use siros_openid4vp::refusal::{ErrorCode, Refused};
-use siros_openid4vp::request::{DcqlRule, MAX_ALTERNATIVES, MetadataError};
+use siros_openid4vp::request::{
+    Alternative, DcqlRule, MAX_ALTERNATIVES, MetadataError, QueryIndex,
+};
 
 use common::{parameters, request_of, test_queries, unsigned};
 use siros_testkit::fixtures::FixtureError;
@@ -297,5 +299,26 @@ fn alternatives_past_the_bound_are_refused_before_they_are_built() {
         other => panic!("4^1000 alternatives: {other:?}"),
     }
     // The reading is linear in the request's bytes; the product holds 4^1000 alternatives.
+    assert!(heap.bytes <= 64 * hostile.len(), "{heap:?}");
+}
+
+/// A set of one choice adds the same queries to every alternative. 100,000 required sets of one
+/// option allow one alternative, and the wallet reads them in time and heap linear in the request.
+#[test]
+fn sets_of_one_choice_are_read_once() {
+    let required = r#"{"options":[["q0"],["q1"]]}"#;
+    let mut sets = vec![r#"{"options":[["q0"]]}"#.to_owned(); 100_000];
+    sets.push(required.to_owned());
+    let hostile = parameters(&with_sets(&["q0", "q1"], &sets), "");
+    let received = unsigned(&hostile).expect("received");
+    let (read, heap) = measured(|| request_of(&received));
+    let request = read.expect("one set of two options: two alternatives");
+    let alternatives: Vec<&[QueryIndex]> = request
+        .alternatives()
+        .iter()
+        .map(Alternative::queries)
+        .collect();
+    let [q0, q1] = [0, 1].map(|at| QueryIndex::new(at).expect("a query"));
+    assert_eq!(alternatives, [&[q0][..], &[q0, q1][..]]);
     assert!(heap.bytes <= 64 * hostile.len(), "{heap:?}");
 }

@@ -13,6 +13,7 @@ mod sets;
 use std::borrow::Cow;
 use std::fmt;
 
+use rustc_hash::FxHashSet;
 use serde_json::value::RawValue;
 
 use crate::envelope::{Channel, Envelope, NonceError, Signatures};
@@ -389,7 +390,8 @@ fn combinations(sets: &[CredentialSet]) -> Option<usize> {
     })
 }
 
-/// The alternatives (§6.4.2), counted before they are built.
+/// The alternatives (§6.4.2), counted before they are built. A set of one choice adds the same
+/// queries to every alternative, so the enumeration runs over the other sets alone.
 fn alternatives(
     queries: &[Query<'_>],
     sets: Option<&[CredentialSet]>,
@@ -401,28 +403,108 @@ fn alternatives(
     if combinations(sets).is_none_or(|count| count > MAX_ALTERNATIVES) {
         return Err(Refusal::new(DcqlRule::Alternatives));
     }
-    let choices: Vec<Vec<Option<&Vec<QueryIndex>>>> = sets
-        .iter()
-        .map(|set| {
-            set.options()
-                .iter()
-                .map(Some)
-                .chain((set.need() == SetNeed::Optional).then_some(None))
-                .collect()
-        })
-        .collect();
-    let mut out: Vec<Alternative> = Vec::new();
-    for combination in crate::product::product(&choices) {
-        let mut ordered: Vec<QueryIndex> = Vec::new();
-        for query in combination.into_iter().flatten().flatten() {
-            if !ordered.contains(query) {
-                ordered.push(*query);
-            }
+    let mut fixed = Firsts::new();
+    let mut varying: Vec<Vec<Vec<Listed>>> = Vec::new();
+    for (position, set) in sets.iter().enumerate() {
+        let mut choices: Vec<Vec<Listed>> = set
+            .options()
+            .iter()
+            .map(|option| Firsts::new().of(position, option))
+            .collect();
+        if set.need() == SetNeed::Optional {
+            choices.push(Vec::new());
         }
-        let alternative = Alternative::of(ordered);
-        if !out.iter().any(|other| other.set == alternative.set) {
-            out.push(alternative);
+        match <[Vec<Listed>; 1]>::try_from(choices) {
+            Ok([only]) => fixed.add(only),
+            Err(choices) => varying.push(choices),
         }
     }
+    let mut seen: FxHashSet<QuerySet> = FxHashSet::default();
+    let mut out: Vec<Alternative> = Vec::new();
+    each_combination(&varying, &mut Vec::new(), &mut |chosen| {
+        let mut listed: Vec<Listed> = fixed
+            .listed
+            .iter()
+            .chain(chosen.iter().copied().flatten())
+            .copied()
+            .collect();
+        listed.sort_unstable();
+        let alternative = Alternative::of(Firsts::new().of_listed(listed));
+        if seen.insert(alternative.set) {
+            out.push(alternative);
+        }
+    });
     Ok(out)
+}
+
+/// A query where the Credential Sets first list it: the set's position, then the query's
+/// position in the option. An alternative lists its queries in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Listed {
+    set: usize,
+    offset: usize,
+    query: QueryIndex,
+}
+
+/// Queries each listed once, at the first place they came.
+struct Firsts {
+    seen: QuerySet,
+    listed: Vec<Listed>,
+}
+
+impl Firsts {
+    const fn new() -> Self {
+        Self {
+            seen: QuerySet::empty(),
+            listed: Vec::new(),
+        }
+    }
+
+    /// Lists each query not listed yet.
+    fn add(&mut self, listed: impl IntoIterator<Item = Listed>) {
+        for listed in listed {
+            if !self.seen.contains(listed.query) {
+                self.seen = self.seen.with(listed.query);
+                self.listed.push(listed);
+            }
+        }
+    }
+
+    /// The queries of the option of the set at `position`, each at its first offset.
+    fn of(mut self, position: usize, option: &[QueryIndex]) -> Vec<Listed> {
+        self.add(option.iter().enumerate().map(|(offset, query)| Listed {
+            set: position,
+            offset,
+            query: *query,
+        }));
+        self.listed
+    }
+
+    /// The queries of `listed`, sorted, each once.
+    fn of_listed(mut self, listed: Vec<Listed>) -> Vec<QueryIndex> {
+        self.add(listed);
+        self.listed.iter().map(|listed| listed.query).collect()
+    }
+}
+
+/// Calls `visit` with one choice of each set in `varying`, in odometer order: the last set
+/// changes fastest. Each set holds two choices or more, so the recursion is as deep as the
+/// count's binary logarithm at most.
+fn each_combination<'c>(
+    varying: &'c [Vec<Vec<Listed>>],
+    chosen: &mut Vec<&'c [Listed]>,
+    visit: &mut impl FnMut(&[&'c [Listed]]),
+) {
+    match varying.split_first() {
+        None => visit(chosen),
+        Some((choices, rest)) => {
+            let depth = chosen.len();
+            for choice in choices {
+                chosen.truncate(depth);
+                chosen.push(choice);
+                each_combination(rest, chosen, visit);
+            }
+            chosen.truncate(depth);
+        }
+    }
 }
