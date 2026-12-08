@@ -34,7 +34,7 @@ struct Heap {
 /// The most bytes and allocations a measured reading asks for. A request past either fails, and
 /// the failed allocation aborts the test binary: a reading whose bound is reverted ends there.
 const LIMIT: Heap = Heap {
-    bytes: 1 << 30,
+    bytes: 3 << 29,
     largest: usize::MAX,
     calls: 1 << 24,
 };
@@ -335,6 +335,98 @@ fn cbor_past_max_input_is_refused_before_it_is_read() {
     let (read, heap) = measured(|| cbor::decode(&hostile).map(drop));
     assert!(matches!(read, Err(CborError::TooLong)));
     assert_eq!(heap.bytes, 0);
+}
+
+/// Appends the shortest head of a CBOR array of `count` items.
+fn array_head(count: usize, out: &mut Vec<u8>) {
+    match (u8::try_from(count), u16::try_from(count)) {
+        (Ok(small), _) if small < 24 => out.push(0x80 | small),
+        (Ok(byte), _) => out.extend([0x98, byte]),
+        (_, Ok(short)) => {
+            out.push(0x99);
+            out.extend(short.to_be_bytes());
+        }
+        _ => {
+            out.push(0x9a);
+            out.extend(u32::try_from(count).expect("a 32-bit count").to_be_bytes());
+        }
+    }
+}
+
+/// Arrays of zeros, each one item past a power of two, `length` bytes in all. A vector of that
+/// many items has asked for four slots per item. An outer array holds them, and its last array
+/// fills the rest.
+fn zero_arrays(length: usize) -> Vec<u8> {
+    let mut arrays = Vec::new();
+    let mut room = length - 2;
+    for power in (2..=22).rev() {
+        let count = (1_usize << power) + 1;
+        let mut head = Vec::new();
+        array_head(count, &mut head);
+        if head.len() + count <= room {
+            room -= head.len() + count;
+            arrays.push(count);
+        }
+    }
+    assert!(room < 24, "{room} zeros left");
+    arrays.push(room);
+    let mut out = Vec::new();
+    array_head(arrays.len(), &mut out);
+    for count in arrays {
+        array_head(count, &mut out);
+        out.resize(out.len() + count, 0);
+    }
+    out
+}
+
+/// A CBOR input of [`cbor::MAX_INPUT`] bytes that asks for the most heap per byte: a map whose
+/// two keys are the same arrays of zeros. The reading asks for four slots per zero, and the
+/// refusal copies one key.
+fn heaviest_cbor() -> Vec<u8> {
+    let key = zero_arrays((cbor::MAX_INPUT - 4) / 2);
+    let mut input = vec![0xa2];
+    input.extend(&key);
+    input.push(0x00);
+    input.extend(&key);
+    input.extend([0x18, 0x00]);
+    input
+}
+
+/// An array of maps nested 31 levels through their keys, `{{..{0: 0}..: 0}: 0}`, 63 bytes each,
+/// in `length` bytes at most.
+fn key_chains(length: usize) -> Vec<u8> {
+    let chains = (length - 5) / 63;
+    let mut input = Vec::new();
+    array_head(chains, &mut input);
+    for _ in 0..chains {
+        input.extend([0xa1; 31]);
+        input.extend([0x00; 32]);
+    }
+    input
+}
+
+/// The heaviest CBOR input at [`cbor::MAX_INPUT`] is refused for its repeated key within
+/// [`cbor::HEAP_PER_BYTE`] bytes per byte. Keys nested 31 levels read within that budget too. A
+/// check that writes each key's encoding asks for 291 bytes per byte of them.
+#[test]
+fn the_heaviest_cbor_at_max_input_is_refused_within_its_budget() {
+    let input = heaviest_cbor();
+    assert_eq!(input.len(), cbor::MAX_INPUT);
+    let (read, heap) = measured(|| cbor::decode(&input).map(drop));
+    assert!(matches!(read, Err(CborError::RepeatedKey(_))), "{read:?}");
+    assert!(
+        heap.bytes <= cbor::HEAP_PER_BYTE * input.len(),
+        "{heap:?} for {} bytes",
+        input.len()
+    );
+    let chains = key_chains(1 << 20);
+    let (read, heap) = measured(|| cbor::decode(&chains).map(drop));
+    assert!(read.is_ok(), "{read:?}");
+    assert!(
+        heap.bytes <= cbor::HEAP_PER_BYTE * chains.len(),
+        "{heap:?} for {} bytes of key chains",
+        chains.len()
+    );
 }
 
 /// A DCQL query of the `test` queries `ids` and the Credential Sets `sets`.

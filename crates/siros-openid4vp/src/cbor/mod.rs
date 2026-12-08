@@ -7,6 +7,7 @@ pub mod cose;
 mod read;
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::io;
 
 use base64::Engine;
@@ -19,18 +20,36 @@ use crate::json::{Distinct, JsonError, Node, Number};
 pub use crate::plugins::members::Item;
 use read::{Lengths, Reader};
 
-/// The deepest nesting of arrays, maps and tags [`decode`] reads. RFC 8949 §10 lets a decoder
-/// limit nesting; this is the wallet's bound.
+/// The deepest nesting of arrays, maps and tags [`decode`] reads: the wallet's bound. RFC 8949 §10
+/// asks a decoder to guard its stack against deep nesting.
 ///
 /// - ISO/IEC 18013-5 Annex D's DeviceResponse nests 7 levels. Each item it embeds nests 4 at most.
 /// - siros-zkp-req's presentation reader reads 32 levels.
-/// - Each level takes a frame of the reader, of the key check and of the key forms. A key's form
-///   copies the forms of the maps inside it, so that work grows with the size times the depth.
+/// - Each level takes a frame of the reader and a frame of the key check.
 pub const MAX_DEPTH: usize = 32;
 
-/// The longest input [`decode`] and [`decode_definite`] read: 8 MiB. RFC 8949 §10 lets a decoder
-/// limit the memory an item takes; this is the wallet's bound.
+/// The longest input [`decode`] and [`decode_definite`] read: 8 MiB, the wallet's bound. RFC 8949
+/// §10 asks a decoder to guard its memory against large items. A credential the store holds reads
+/// under the bound of a JSON text, `json::MAX_TEXT`, in either encoding. A reading of an input this
+/// long asks for at most `MAX_INPUT * HEAP_PER_BYTE` heap bytes, which `isize::MAX` holds on every
+/// target ([`HEAP_PER_BYTE`]).
 pub const MAX_INPUT: usize = 8 << 20;
+
+/// The most heap bytes a reading asks for per byte of input, on an allocator that never frees. A
+/// vector that grows by doubling from four slots has asked for at most four slots per item.
+///
+/// - An item takes four slots of its array, and a pair four slots of its map, 2 values each. An
+///   item takes a byte, and a pair 2 bytes.
+/// - A tag's item takes a box, and a tag takes a byte. A string's bytes take 2 bytes per byte in
+///   chunks, and one in one piece.
+/// - A map outside keys sorts a reference to each key. A map inside a key sorts its pairs in
+///   place.
+/// - A repeated key is copied into its refusal: a value per item, and its bytes. The input holds
+///   the key twice, so the copy takes half of that per byte of input.
+pub const HEAP_PER_BYTE: usize =
+    4 * size_of::<Value>() + size_of::<&Value>() / 2 + (size_of::<Value>() + 1).div_ceil(2);
+
+const _: () = assert!(MAX_INPUT <= isize::MAX as usize / HEAP_PER_BYTE);
 
 /// Why bytes are no CBOR data item the wallet reads, or a value does not convert.
 #[derive(Debug, thiserror::Error, Explain)]
@@ -125,7 +144,8 @@ pub enum CborError {
 }
 
 /// One data item: well-formed, nothing after it, no map holding a key twice at any depth. Each
-/// tag stays as written, a bignum among them.
+/// tag stays as written, a bignum among them. A map inside a key holds its pairs in the order the
+/// key check sorts them; RFC 8949 §5.6 gives a map's order no meaning.
 ///
 /// # Errors
 ///
@@ -151,13 +171,13 @@ fn read(bytes: &[u8], depth: usize, lengths: Lengths) -> Result<Value, CborError
         return Err(CborError::TooLong);
     }
     let mut reader = Reader::new(bytes, depth, lengths);
-    let value = reader.item(0)?;
+    let mut value = reader.item(0)?;
     if !reader.rest().is_empty() {
         return Err(CborError::Trailing {
             bytes: reader.rest().len(),
         });
     }
-    distinct_keys(&value)?;
+    distinct_keys(&mut value)?;
     Ok(value)
 }
 
@@ -209,24 +229,113 @@ pub fn embedded(bytes: Vec<u8>) -> Value {
     Value::Tag(24, Box::new(Value::Bytes(bytes)))
 }
 
-/// Every map in the value, at any depth, holds each key once. A key's own maps are checked as
-/// its form is written.
-fn distinct_keys(value: &Value) -> Result<(), CborError> {
+/// Every map in the value, at any depth, holds each key once (RFC 8949 §5.6.1). Each map inside
+/// a key takes its pairs in the order of [`compare`], in place, so that two keys compare item by
+/// item. A map outside keys keeps its order and sorts references to its keys.
+fn distinct_keys(value: &mut Value) -> Result<(), CborError> {
     match value {
-        Value::Array(items) => items.iter().try_for_each(distinct_keys),
+        Value::Array(items) => items.iter_mut().try_for_each(distinct_keys),
         Value::Tag(_, inner) => distinct_keys(inner),
         Value::Map(pairs) => {
-            let mut keys = pairs
-                .iter()
-                .map(|(key, item)| {
-                    distinct_keys(item)?;
-                    Keyed::of(key)
-                })
-                .collect::<Result<Vec<_>, CborError>>()?;
-            keys.sort_by(|a, b| a.form.cmp(&b.form));
-            once(keys.iter())
+            for (key, item) in pairs.iter_mut() {
+                in_order(key)?;
+                distinct_keys(item)?;
+            }
+            let mut keys: Vec<&Value> = pairs.iter().map(|(key, _)| key).collect();
+            keys.sort_unstable_by(|a, b| compare(a, b));
+            each_once(&keys)
         }
         _ => Ok(()),
+    }
+}
+
+/// Puts the pairs of each map inside a key in the order of [`compare`], innermost first. A map
+/// that holds a key twice is refused, and so is a kind ciborium adds after 0.2.2.
+fn in_order(key: &mut Value) -> Result<(), CborError> {
+    match key {
+        Value::Integer(_)
+        | Value::Bytes(_)
+        | Value::Text(_)
+        | Value::Float(_)
+        | Value::Bool(_)
+        | Value::Null => Ok(()),
+        Value::Tag(_, inner) => in_order(inner),
+        Value::Array(items) => items.iter_mut().try_for_each(in_order),
+        Value::Map(pairs) => {
+            for (key, item) in pairs.iter_mut() {
+                in_order(key)?;
+                in_order(item)?;
+            }
+            pairs.sort_unstable_by(|(a, _), (b, _)| compare(a, b));
+            match pairs.windows(2).find_map(|pair| match pair {
+                [(first, _), (again, _)] if compare(first, again).is_eq() => Some(again),
+                _ => None,
+            }) {
+                Some(again) => Err(CborError::RepeatedKey(again.clone())),
+                None => Ok(()),
+            }
+        }
+        other => Err(CborError::Unknown(other.clone())),
+    }
+}
+
+/// Keys sorted by [`compare`], each once.
+fn each_once(sorted: &[&Value]) -> Result<(), CborError> {
+    match sorted.windows(2).find_map(|pair| match pair {
+        [first, again] if compare(first, again).is_eq() => Some(again),
+        _ => None,
+    }) {
+        Some(again) => Err(CborError::RepeatedKey((*again).clone())),
+        None => Ok(()),
+    }
+}
+
+/// A total order on keys whose maps [`in_order`] ordered: two keys are equal exactly when their
+/// forms are (RFC 8949 §5.6.1). A float compares by the bits of [`normal`]'s float: ciborium
+/// writes a float in the shortest width that keeps its bits, so equal bits make one form. A map
+/// compares pair by pair, its keys distinct and in this order.
+fn compare(a: &Value, b: &Value) -> Ordering {
+    match (a, b) {
+        (Value::Integer(a), Value::Integer(b)) => i128::from(*a).cmp(&i128::from(*b)),
+        (Value::Bytes(a), Value::Bytes(b)) => a.cmp(b),
+        (Value::Text(a), Value::Text(b)) => a.cmp(b),
+        (Value::Float(a), Value::Float(b)) => normal(*a).to_bits().cmp(&normal(*b).to_bits()),
+        (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+        (Value::Tag(tag, a), Value::Tag(other, b)) => tag.cmp(other).then_with(|| compare(a, b)),
+        (Value::Array(a), Value::Array(b)) => a.len().cmp(&b.len()).then_with(|| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| compare(a, b))
+                .find(|order| order.is_ne())
+                .unwrap_or(Ordering::Equal)
+        }),
+        (Value::Map(a), Value::Map(b)) => a.len().cmp(&b.len()).then_with(|| {
+            a.iter()
+                .zip(b)
+                .map(|((key, item), (other, value))| {
+                    compare(key, other).then_with(|| compare(item, value))
+                })
+                .find(|order| order.is_ne())
+                .unwrap_or(Ordering::Equal)
+        }),
+        _ => kind(a).cmp(&kind(b)),
+    }
+}
+
+/// The rank of a value's kind in [`compare`]'s order. [`in_order`] refuses a kind ciborium adds
+/// after 0.2.2 before a comparison reads it.
+const fn kind(value: &Value) -> u8 {
+    match value {
+        Value::Integer(_) => 0,
+        Value::Bytes(_) => 1,
+        Value::Text(_) => 2,
+        Value::Array(_) => 3,
+        Value::Map(_) => 4,
+        Value::Tag(..) => 5,
+        Value::Float(_) => 6,
+        Value::Bool(_) => 7,
+        Value::Null => 8,
+        _ => 9,
     }
 }
 

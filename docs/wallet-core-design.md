@@ -3007,16 +3007,24 @@ enables:
 
 - `decode(&[u8]) -> Result<Value, CborError>` reads one data item, with nothing after it and
   each map's keys distinct at every depth; its check stays private to it and to
-  `DeviceNameSpacesBytes::of`, which refuses the map it writes when a key repeats. Keys compare as RFC 8949 §5.6.1 equates them. A key's
-  form is its encoding with -0.0 as 0.0, a NaN without its sign, and each map's pairs in key-form
-  order; equal forms make one key. Own code: ciborium's `Value` keeps both entries of a repeated
+  `DeviceNameSpacesBytes::of`, which refuses the map it writes when a key repeats. Keys compare as
+  RFC 8949 §5.6.1 equates them: two keys are equal when their encodings are, with -0.0 as 0.0, a
+  NaN without its sign, and each map's pairs in key order. The check compares keys item by item
+  and stores no encoding. It sorts the pairs of a map inside a key in place, and RFC 8949 §5.6
+  gives a map's order no meaning. Own code: ciborium's `Value` keeps both entries of a repeated
   key, and ciborium leaves bytes after the item unread. The reader is own code too (`cbor/read.rs`):
   it reads RFC 8949 §3's heads into ciborium's `Value`, because ciborium's own reader takes a bignum
   `2(h'01')` for the integer 1 and `undefined` for null (section 4.7). It refuses `undefined` and
-  the unassigned simple values, which `Value` cannot hold (`CborError::Simple`), and nesting
-  deeper than `cbor::MAX_DEPTH`, 32 levels. It refuses an input longer than `cbor::MAX_INPUT`,
-  8 MiB (`CborError::TooLong`), before it reads a byte; its syntax errors are `Truncated`, `Malformed(offset)`, `Utf8(offset)`,
-  `Depth` and `Simple(n)`.
+  the unassigned simple values, which `Value` cannot hold (`CborError::Simple`). Its syntax errors
+  are `Truncated`, `Malformed(offset)`, `Utf8(offset)`, `Depth` and `Simple(n)`. RFC 8949 §10 asks
+  a decoder to guard its stack and its memory, and two bounds of the wallet do:
+  - It refuses nesting deeper than `cbor::MAX_DEPTH`, 32 levels (`CborError::Depth`). ISO/IEC
+    18013-5 Annex D's DeviceResponse nests 7 levels, and each item it embeds 4 at most.
+    siros-zkp-req's presentation reader reads 32 levels.
+  - It refuses an input longer than `cbor::MAX_INPUT`, 8 MiB (`CborError::TooLong`), before it
+    reads a byte. A credential then reads under the JSON bound in either encoding. A reading asks
+    for at most `cbor::HEAP_PER_BYTE` heap bytes per byte of input, and `isize::MAX` holds 8 MiB
+    of them on every target.
 - `encode_deterministic`, RFC 8949 §4.2.1's core deterministic encoding, lands with its first
   caller (decision 9).
 - `encode` and `key_form`. `of_json(&Node)` follows RFC 8949 §6.2 and reads an integer as
