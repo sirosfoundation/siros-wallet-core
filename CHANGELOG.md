@@ -91,6 +91,10 @@ All notable changes to this workspace. The format follows
 - The wasm `seedCommits` judges a decoy-digest credential: the seed must open `bsc` (nym_auth
   0.7, "Issuance of the seeds").
 - siros-mdoc's `SigStructure::digest_for` gives SHA-384 for ES384.
+- `siros-direct-post` answers in plain `direct_post` (OpenID4VP 1.0 §8.2), as `main`'s engine
+  does. A build registers its `DirectPost` with `mode` and `error_mode`, in place of the core's
+  type, which carries errors alone. The mode POSTs the form of `vp_token`, `state` and each
+  registered response parameter to the authenticated `response_uri`.
 - `siros-openid4vp::cbor::Written` reads a data item by `decode`'s rules and keeps each part's
   encoding as written (`Written::encoding`, `Content`). `distinct_map` takes its pairs too.
 - `siros-openid4vp::cbor::Composed` writes a data item around held `Item`s, each in its

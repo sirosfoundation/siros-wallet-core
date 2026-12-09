@@ -356,6 +356,83 @@
       }
     },
     {
+      "name": "SD-JWT by URI with siros-x509 and plain direct_post",
+      "crates": [
+        {
+          "name": "siros-openid4vp",
+          "features": [
+            "uri"
+          ]
+        },
+        {
+          "name": "siros-sdjwt",
+          "features": [
+            "resolve"
+          ]
+        },
+        {
+          "name": "siros-x509",
+          "features": []
+        },
+        {
+          "name": "siros-direct-post",
+          "features": []
+        },
+        {
+          "name": "siros-i18n",
+          "features": [
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-i18n-formats",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "ciborium",
+        "ciborium-io",
+        "ciborium-ll",
+        "half",
+        "coset",
+        "p256",
+        "elliptic-curve",
+        "primeorder",
+        "crypto-bigint",
+        "ff",
+        "group",
+        "sha3",
+        "keccak",
+        "blake2",
+        "k12",
+        "uuid",
+        "zerocopy",
+        "zerocopy-derive",
+        "sponge-cursor",
+        "inventory"
+      ],
+      "exact": [
+        {
+          "name": "siros-i18n",
+          "features": [
+            "derive",
+            "styled"
+          ]
+        },
+        {
+          "name": "siros-openid4vp",
+          "features": [
+            "claims",
+            "match",
+            "resolve",
+            "signed",
+            "uri"
+          ]
+        }
+      ],
+      "differs_from": "SD-JWT by URI with siros-x509"
+    },
+    {
       "name": "siros-paso with SD-JWT",
       "crates": [
         {
@@ -1024,6 +1101,18 @@
     },
     {
       "name": "siros-webuild",
+      "names": [
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
+    },
+    {
+      "name": "siros-direct-post",
       "names": [
         "siros-openid4vp",
         "siros-i18n",

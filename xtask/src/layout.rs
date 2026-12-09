@@ -32,7 +32,7 @@ use self::names::{Names, module_of};
 use crate::Failure;
 
 /// The presentation core's crates whose texts reach the End-User (design section 4.11).
-const SHIPPED: [&str; 16] = [
+const SHIPPED: [&str; 17] = [
     "siros-openid4vp",
     "siros-x509",
     "siros-did",
@@ -45,6 +45,7 @@ const SHIPPED: [&str; 16] = [
     "siros-credman",
     "siros-consent-ui",
     "siros-webuild",
+    "siros-direct-post",
     "siros-ts12",
     "siros-i18n",
     "siros-explain",

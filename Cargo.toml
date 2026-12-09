@@ -12,6 +12,7 @@ members = [
     "crates/siros-credman",
     "crates/siros-consent-ui",
     "crates/siros-webuild",
+    "crates/siros-direct-post",
     "crates/siros-ts12",
     "crates/siros-testkit",
     "crates/siros-explain",
@@ -115,6 +116,7 @@ siros-federation = { path = "crates/siros-federation" }
 siros-credman = { path = "crates/siros-credman" }
 siros-consent-ui = { path = "crates/siros-consent-ui" }
 siros-webuild = { path = "crates/siros-webuild" }
+siros-direct-post = { path = "crates/siros-direct-post" }
 siros-ts12 = { path = "crates/siros-ts12" }
 siros-i18n = { path = "crates/siros-i18n", default-features = false }
 siros-i18n-derive = { path = "crates/siros-i18n-derive" }

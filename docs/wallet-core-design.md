@@ -107,6 +107,7 @@ presentation flows, and keeps it pure and offline.
   route, seals every encrypted answer itself, and writes OpenID4VP A.4's DC API error form on every
   DC API route. The core ships OpenID4VP's `dc_api` and `dc_api.jwt` (feature `dc-api`), and
   `direct_post.jwt` with plain `direct_post`, which carries errors alone (§8.3.1; feature `uri`).
+  The plug-in siros-direct-post answers in plain `direct_post` (§8.2).
 - **Established crates.** x509-cert parses certificates, fluent-uri parses URIs, serde_urlencoded
   reads the URI's query and writes form bodies; base64 and sha2 stay. JSON stays in the core's
   `json` module, which refuses a repeated member name at every level. Each of the 15 JOSE crates
@@ -3117,7 +3118,9 @@ URI the wallet answers in `direct_post.jwt` (HAIP §5.1) and in the URI modes a 
 The HAIP and WE BUILD builds register `direct_post` with `error_mode` alone, so it carries errors
 alone (`Carries::Errors`): a request naming it is C5, and its authenticated `response_uri`
 receives that error in §8.2's plain form, which `direct_post` writes. A build that answers plain
-`direct_post` registers it with `mode` as well.
+`direct_post` registers siros-direct-post's `DirectPost` with `mode` and `error_mode`, in place of
+the core's. That mode POSTs §8.2's form of the Authorization Response: `vp_token` as its JSON text,
+`state`, and each registered response parameter.
 
 **25. HAIP's encryption narrows `dc_api.jwt`.** HAIP §5 applies §8.3 with ECDH-ES on P-256 and
 A128GCM or A256GCM to every encrypted response, and §5.2 requires `dc_api.jwt`. The key rule is
@@ -4112,6 +4115,7 @@ siros-openid4vp     the core: a request in, a response built               match
 ├── siros-credman   Credential Manager's sets and entries; the entry emission; the registration; register: its writer   match
 ├── siros-consent-ui the wallet app's consent screen and its JSON           resolve; default styled
 ├── siros-webuild   WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer     signed, uri
+├── siros-direct-post plain direct_post's answers and errors (§8.2)          uri
 └── siros-zkp-req   zkp_req's protocol layer                                resolve, cbor
     └── siros-zkp-catalogues  nym_auth; plugin: the zkp_req format, modules NymProver, NymSecrets   resolve, cbor, dc-api, uri; plugin: register
 siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats; catalogs   derive | check | load | write | schemas | styled
@@ -4132,6 +4136,7 @@ siros-matcher       siros-dc-matcher: the core and the plug-ins without resolve,
 | siros-federation | the core; siros-syntax; `signed`: siros-explain, siros-i18n | `ClientPrefix` and `MetadataSource` in every build; under `signed`, as siros-x509, and `ClientMetadata` for the resolved metadata |
 | siros-qes | the core; siros-explain; siros-syntax; siros-i18n with `derive` | the traits it implements; its errors' contract, `checked!` and `AllOf`; its statements `QesTitle` and `QesText` |
 | siros-webuild | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract and `checked!` |
+| siros-direct-post | the core; siros-explain; siros-syntax | the mode traits it implements; its fault's contract and `checked!` |
 | siros-zkp-req | the core; siros-mdoc | the DCQL reader, `json`, `cbor` and the identifiers it reads a query with; it implements no plug-in trait; siros-mdoc's `DocType` for `meta.doctype_value` |
 | siros-zkp-catalogues | the core; siros-zkp-req; siros-mdoc; siros-trust; `plugin`: siros-explain, siros-syntax, siros-i18n with `derive` | the `Format` it implements under `plugin`, its errors' contract, `checked!` and `AllOf`; its statements `CardText` |
 | siros-mdoc | the core; siros-explain; siros-syntax | the traits it implements; its errors' contract, `checked!` and `AllOf` |

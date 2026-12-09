@@ -12,6 +12,7 @@ use siros_attestation as _;
 use siros_consent_ui as _;
 use siros_credman as _;
 use siros_did as _;
+use siros_direct_post as _;
 use siros_explain as _;
 use siros_federation as _;
 use siros_mdoc as _;
@@ -27,7 +28,7 @@ use siros_x509 as _;
 use siros_zkp_catalogues as _;
 
 /// The workspace crates this binary links: the integration's dependencies.
-const LINKED: [&str; 19] = [
+const LINKED: [&str; 20] = [
     "siros-openid4vp",
     "siros-sdjwt",
     "siros-mdoc",
@@ -36,6 +37,7 @@ const LINKED: [&str; 19] = [
     "siros-credman",
     "siros-consent-ui",
     "siros-webuild",
+    "siros-direct-post",
     "siros-ts12",
     "siros-x509",
     "siros-did",
