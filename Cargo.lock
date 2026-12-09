@@ -1717,6 +1717,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-trust-map"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "engine-ports",
+ "serde_json",
+ "siros-openid4vp",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -7535,7 +7535,7 @@ names):
 | `types::ClientIdScheme` (`types.rs:9`, from engine-ports), `ResponseMode` (`:13`), `AuthorizationRequest` (`:48`), `RequestError` (`:92`), `TransactionData` (`:145`), `TransactionDataError` (`:159`), `KNOWN_TRANSACTION_DATA_TYPES` (`:188`), `ResponseError` (`:194`); `dcql::DcqlError` (`dcql.rs:13`), `jarm::JarmError` (`jarm.rs:43`), `trust::TrustError` (`trust.rs:66`) | The request's model, its default mode, its allow-listed transaction data types, its errors | `PrefixName` and the registered prefixes, `ModeName`, `Envelope` and `Request`, `request::Entry`, `Unreadable`, `Refused`, `Outcome` | |
 | `trust::resolve_client_metadata` (`trust.rs:150`), `fetch_client_metadata` (`:113`; `client_metadata_uri`, 1 MiB, `MAX_CLIENT_METADATA_BYTES` `:15`), `ClientMetadata` (`:20`) | Metadata by reference | The envelope reads `client_metadata` (C6), which OpenID4VP 1.0 carries by value (§5.1) | |
 | `trust::build_verifier_info` (`trust.rs:169`), `extract_domain` (`:247`) | The Verifier's name and domain per scheme | `Authenticated::verifier()`: its name, facts and metadata; the consent entry | The WMP `VerifierInfo` its host shows, filled from `Verifier` |
-| `trust::evaluate_verifier_trust` (`trust.rs:202`) | The PDP's verdict, failing closed | `Envelope::questions`, then `Pending::authenticate`, which checks A7 to A13 under the bound key through `Haip::verify` | Each evaluation through `Pdp::evaluate`, failing closed |
+| `trust::evaluate_verifier_trust` (`trust.rs:202`) | The PDP's verdict, failing closed | `Envelope::questions`, then `Pending::authenticate`, which checks A7 to A13 under the bound key through `Haip::verify` | Each evaluation through `engine-trust-map` and the `Pdp` port, failing closed |
 | `trust::validate_client_id_match` (`trust.rs:285`) | The outer and inner `client_id` equal (RFC 9101 §5.2) | U14 in `Envelope::parse` | |
 | `trust::validate_response_uri_origin` (`trust.rs:313`), `scheme_and_host` (`:369`) | `x509_san_dns`'s `response_uri` host | siros-x509's `x509_san_dns` host rule (A12) | |
 | `jarm::build_jarm_claims` (`jarm.rs:95`), `SELF_ISSUED_ISS` (`:36`) | The JWE's plaintext: `vp_token` and `state` | The `direct_post.jwt` mode's body: the Authorization Response as the JWE's plaintext (§8.3) | |
@@ -7636,6 +7636,42 @@ by default:
 - engine-conformance gives `setup.wallet`. The `host_ask` kinds `core_consent`, `authentication`
   and `act` script the other asks.
 - engine-adapter-server registers `main`'s flow (decision O1).
+
+**The trust questions over the PDP port.** The engine keeps the `Pdp` port and the wire the
+backend's trust proxy binds. `engine-trust-map` puts each core `Evaluation` to the port. It reads
+each answer as the core's `Decision`. It is the engine's side of the trust service (reading 22),
+and no `siros-*` crate depends on it. `TrustMap::answer` maps one question:
+
+| The question | The port's request |
+| :-- | :-- |
+| `Decide` | `Pdp::evaluate`. `subject`: the subject's id. `resource_type`: the action's name. `key_material`: the resource's key, as JSON: an `x5c` resource's chain, a `jwk` resource's JWK, a `kid` resource's id. Another resource gives none. |
+| `Decide`'s context | `context`: each member, `dcql_query` under `query`; `client_id_scheme`, a `client_id` subject's prefix; `subject_type` and `resource_type`, the entities' types; `verifier_info`'s registration certificate as `wrprc` and its intended use as `intended_use_id`; `attestation_jwt`'s `iss` as `attestation_issuer`. These are `main`'s keys. |
+| `Resolve` | `Pdp::resolve`. `uri`: the subject's id. `resource_type`: none. The port's request holds no context. |
+
+The answers:
+
+- A trusted evaluation gives `Permit`, with the PDP's context. A non-empty `display_name` in it
+  becomes `name`.
+- A resolution gives `Permit`, with the resolved document as `trust_metadata`.
+- An untrusted answer gives `Deny`. So does every port error, and every question or answer the map
+  cannot read.
+- A `verifier_info` that `main`'s engine refuses gives `Deny` before the port is asked.
+
+The deployment's registration policy (issue #194, `RegistrationPolicyMode`) applies to the
+Verifier's own evaluation, whose action is `credential-verifier`. A tenant's `registration_policy`
+in the PDP's context only tightens the mode.
+
+- `off` compares nothing.
+- `notify` writes the finding as `facts.registration`, and the decision stays `Permit`.
+- `enforce` turns a finding into `Deny`.
+
+The findings are `main`'s:
+
+- `unregistered`: no registration certificate;
+- `not_evaluated`: no `trust_metadata.wrprc` in the PDP's context;
+- `intended_use_mismatch` and `over_request`: the PDP's reports.
+
+`Answered::reason` holds the port's answer and the finding, which the engine reports to its host.
 
 **Where each phase runs.** Phase 1 and phase 2 run where the credentials and the keys are. The
 in-process engines run them: engine-adapter-sdk in the native SDKs, engine-adapter-wasm in the

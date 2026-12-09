@@ -1229,6 +1229,19 @@
     {
       "name": "siros-wallet-state",
       "names": []
+    },
+    {
+      "name": "engine-trust-map",
+      "names": [
+        "engine-ports",
+        "siros-openid4vp",
+        "siros-i18n",
+        "siros-explain",
+        "siros-explain-derive",
+        "siros-syntax",
+        "siros-i18n-derive",
+        "siros-derive-internals"
+      ]
     }
   ]
 }

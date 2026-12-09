@@ -34,6 +34,7 @@ members = [
     "crates/wmp-core",
     "crates/wmp-mls",
     "crates/engine-ports",
+    "crates/engine-trust-map",
     "crates/engine-core",
     # main's OpenID4VP flow of the engine, as main has it.
     "crates/engine-oid4vp-legacy",

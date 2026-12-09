@@ -91,6 +91,10 @@ All notable changes to this workspace. The format follows
 - The wasm `seedCommits` judges a decoy-digest credential: the seed must open `bsc` (nym_auth
   0.7, "Issuance of the seeds").
 - siros-mdoc's `SigStructure::digest_for` gives SHA-384 for ES384.
+- `engine-trust-map` puts the core's trust questions to the engine's `Pdp` port in `main`'s
+  request shape, and reads each answer as the core's `Decision`. Only a trusted answer gives
+  `Permit`, and every error gives `Deny`. It applies `main`'s registration policy (issue #194) to
+  the Verifier's evaluation: `off`, `notify` and `enforce`.
 - `siros-direct-post` answers in plain `direct_post` (OpenID4VP 1.0 §8.2), as `main`'s engine
   does. A build registers its `DirectPost` with `mode` and `error_mode`, in place of the core's
   type, which carries errors alone. The mode POSTs the form of `vp_token`, `state` and each
