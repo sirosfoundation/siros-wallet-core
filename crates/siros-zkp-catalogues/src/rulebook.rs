@@ -15,7 +15,7 @@
 use serde_json::Value;
 use siros_codec::date::Date;
 #[cfg(feature = "request")]
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::Signature;
 use siros_mdoc::DigestAlgorithm;
 use siros_zkp_req::{CredentialType, InputName, ProofBackend, SystemId};
 #[cfg(feature = "request")]
@@ -193,6 +193,7 @@ impl Rulebook for NymAuthRulebook {
         match fault {
             FormFault::Algorithm(algorithm) => FormError::Algorithm(algorithm),
             FormFault::Signature(fault) => FormError::Signature(fault),
+            FormFault::DeviceKey(algorithm) => FormError::DeviceKey(algorithm),
             FormFault::DigestAlgorithm(algorithm) => FormError::DigestAlgorithm(algorithm),
             FormFault::NameSpace => FormError::NameSpace,
             FormFault::Element(identifier) => FormError::Element(identifier),
@@ -204,8 +205,8 @@ impl Rulebook for NymAuthRulebook {
             (Some(birth_date), Some(ssc)) => Ok(NymAuthMdoc::from_parts(
                 parts.issuer_signed.clone(),
                 parts.sig_structure.clone(),
-                parts.issuer_signature,
-                parts.device_key,
+                parts.issuer_signature.clone(),
+                parts.device_key.clone(),
                 parts.valid_from,
                 parts.valid_until,
                 (birth_date.value, birth_date.bytes.clone()),
@@ -349,7 +350,7 @@ impl Rulebook for NymAuthRulebook {
         attestation: &NymAuthMdoc,
         seed: &[u8; 16],
         statement: Statement<NymAuthSystem>,
-        device_signature: Es256Signature,
+        device_signature: Signature,
     ) -> ProofJob<NymAuthRulebook> {
         ProofJob::new(
             statement,

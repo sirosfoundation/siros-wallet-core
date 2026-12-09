@@ -10,8 +10,8 @@ authors.workspace = true
 rust-version.workspace = true
 
 [features]
-# ES256 verification.
-crypto = ["dep:p256"]
+# ES256 and ES384 verification.
+crypto = ["dep:p256", "dep:p384"]
 
 [dependencies]
 siros-codec = { workspace = true }
@@ -19,6 +19,7 @@ siros-dcql = { workspace = true }
 rustc-hash = { workspace = true }
 sha2 = "0.10.9"
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "alloc"], optional = true }
+p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "alloc"], optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

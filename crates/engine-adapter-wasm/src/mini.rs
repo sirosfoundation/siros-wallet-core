@@ -67,6 +67,10 @@ fn pid_claims() -> Vec<(&'static str, serde_json::Value)> {
 /// The vct the suites' DCQL queries name.
 const PID_VCT: &str = "urn:eudi:pid:1";
 
+/// The algorithm of the mini host's device key, a P-256 key: the KB-JWT names it.
+const MINI_KEY_ALGORITHM: siros_codec::signature::SignatureAlgorithm =
+    siros_codec::signature::SignatureAlgorithm::Es256;
+
 /// Issues the mini host's held PID: a compact SD-JWT VC (RFC 9901)
 /// holder-bound to the device key, with the salted-hash disclosures of
 /// the fixture claims. The trailing `~` marks the key-binding form
@@ -637,8 +641,9 @@ impl MiniHost {
         let signing_input = disclosure.signing_input(&session);
         let signature = kryptering::Signer::sign(&self.signer, signing_input.as_bytes())
             .map_err(|err| HostError::Cannot(format!("the mDL device signing failed: {err}")))?;
-        let signature = siros_codec::signature::Es256Signature::parse(&signature)
-            .map_err(|err| HostError::Cannot(format!("the mDL device signature: {err}")))?;
+        let signature =
+            siros_codec::signature::Signature::parse(disclosure.algorithm(), &signature)
+                .map_err(|err| HostError::Cannot(format!("the mDL device signature: {err}")))?;
         let response = disclosure.device_response(&signature);
         let encoded = siros_codec::base64url::encode(&response);
         Ok(encoded.as_str().to_owned())
@@ -891,13 +896,14 @@ impl Host for MiniHost {
                 .select(&pointers)
                 .map_err(|err| HostError::Cannot(format!("the disclosure selection: {err}")))?;
             let key_binding = presentation
-                .key_binding(iat, &audience, &nonce, &[])
+                .key_binding(MINI_KEY_ALGORITHM, iat, &audience, &nonce, &[])
                 .map_err(|err| HostError::Cannot(format!("the key binding: {err}")))?;
             // The KB-JWT's signature: the device key — the holder.
             let signature = kryptering::Signer::sign(&self.signer, key_binding.signing_input())
                 .map_err(|err| HostError::Cannot(format!("the KB-JWT signing failed: {err}")))?;
-            let signature = siros_codec::signature::Es256Signature::parse(&signature)
-                .map_err(|err| HostError::Cannot(format!("the KB-JWT signature: {err}")))?;
+            let signature =
+                siros_codec::signature::Signature::parse(MINI_KEY_ALGORITHM, &signature)
+                    .map_err(|err| HostError::Cannot(format!("the KB-JWT signature: {err}")))?;
             tokens.push(key_binding.assemble(&signature));
         }
         Ok(VpResult {

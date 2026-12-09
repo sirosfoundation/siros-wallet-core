@@ -254,8 +254,11 @@ impl Host for HeadlessHost {
             now().ok_or_else(|| HostError::Cannot("the clock is unreadable".to_owned()))?,
         )
         .map_err(|_| HostError::Cannot("the clock is before the epoch".to_owned()))?;
+        // The headless WSCD's keys are ES256 keys (`Wscd::generate_key`).
+        let algorithm = siros_codec::signature::SignatureAlgorithm::Es256;
         let binding = presentation
             .key_binding(
+                algorithm,
                 iat,
                 &Audience::new(&params.audience),
                 &KbNonce::new(&params.nonce),
@@ -267,10 +270,9 @@ impl Host for HeadlessHost {
             .sign(&record.binding_kid, binding.signing_input())
             .await
             .map_err(|e| HostError::Cannot(e.to_string()))?;
-        let bytes: [u8; 64] = signature
-            .try_into()
-            .map_err(|_| HostError::Cannot("the KB signature is not 64 bytes".to_owned()))?;
-        let sd_jwt_kb = binding.assemble(&siros_codec::signature::Es256Signature::new(bytes));
+        let signature = siros_codec::signature::Signature::parse(algorithm, &signature)
+            .map_err(|e| HostError::Cannot(format!("the KB signature: {e}")))?;
+        let sd_jwt_kb = binding.assemble(&signature);
         Ok(VpResult {
             vp_token: sd_jwt_kb,
             refusal: None,

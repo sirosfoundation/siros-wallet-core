@@ -20,7 +20,7 @@
 use wasm_bindgen_test::wasm_bindgen_test;
 
 use siros_codec::date::DateTime;
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::Signature;
 use siros_zkp_catalogues::attestation::SecretSeed;
 use siros_zkp_catalogues::pattern::answer::Answer as ConfigAnswer;
 use siros_zkp_catalogues::pattern::grammar::Query as ConfigQuery;
@@ -110,7 +110,7 @@ pub fn the_presenter_chain_the_js_surface_wraps() {
 
     // dataToSign → the host's ES256 → job: the steps the JS host drives.
     let to_sign = prepared.data_to_sign().as_bytes();
-    let signature: Es256Signature = device_signature(Spec::default().device, to_sign);
+    let signature: Signature = device_signature(Spec::default().device, to_sign);
     let job = prepared.job(&signature).unwrap();
 
     // The statement's verifier input carries the session's verifier_id:
@@ -160,7 +160,7 @@ pub fn the_bound_form_age_check_runs_the_same_chain() {
         &expected_pseudonym(&SEED, CLIENT_ID)
     );
     let to_sign = prepared.data_to_sign().as_bytes();
-    let signature: Es256Signature = device_signature(Spec::default().device, to_sign);
+    let signature: Signature = device_signature(Spec::default().device, to_sign);
     let job = prepared.job(&signature).unwrap();
     assert_eq!(
         job.statement().verifier_input.as_bytes().len(),

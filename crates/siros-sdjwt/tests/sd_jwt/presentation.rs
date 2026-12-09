@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 use siros_codec::base64url;
 use siros_codec::date::DateTime;
+use siros_codec::signature::SignatureAlgorithm;
 use siros_dcql::ClaimPath;
 use siros_sdjwt::{Audience, ClaimValue, Element, KbNonce, KeyBindingError, NumericDate, SdJwt};
 
@@ -141,7 +142,8 @@ fn key_binding_claims() {
     let nonce = KbNonce::new("n-0S6_WzA2Mj");
     for (extra, expected) in rows {
         let presentation = a3.select(&[]).unwrap();
-        let binding = presentation.key_binding(iat, &aud, &nonce, &extra);
+        let binding =
+            presentation.key_binding(SignatureAlgorithm::Es256, iat, &aud, &nonce, &extra);
         let binding = match (binding, expected) {
             (Ok(binding), Ok(())) => binding,
             (Err(e), Err(cause)) => {
@@ -154,6 +156,18 @@ fn key_binding_claims() {
         };
         let input = std::str::from_utf8(binding.signing_input()).unwrap();
         let (_, payload) = input.split_once('.').unwrap();
+        // The header names the holder key's algorithm (RFC 9901, Section 4.3; RFC 7518,
+        // Section 3.4): ES384 for a P-384 key.
+        let es384 = a3
+            .select(&[])
+            .unwrap()
+            .key_binding(SignatureAlgorithm::Es384, iat, &aud, &nonce, &extra)
+            .unwrap();
+        let es384 = std::str::from_utf8(es384.signing_input()).unwrap();
+        let (header, es384_payload) = es384.split_once('.').unwrap();
+        let header: Value = serde_json::from_slice(&base64url::decode(header).unwrap()).unwrap();
+        assert_eq!(header, json!({"typ": "kb+jwt", "alg": "ES384"}));
+        assert_eq!(es384_payload, payload);
         let mut payload: Value =
             serde_json::from_slice(&base64url::decode(payload).unwrap()).unwrap();
         assert!(payload.as_object_mut().unwrap().remove("sd_hash").is_some());

@@ -4,13 +4,10 @@ use rustc_hash::FxHashSet;
 use serde_json::Value;
 use siros_codec::base64url;
 use siros_codec::date::DateTime;
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::{Signature, SignatureAlgorithm};
 
 use crate::alg::HashAlg;
 use crate::error::KeyBindingError;
-
-/// The KB-JWT header. The host signs with ES256.
-const HEADER: &str = r#"{"typ":"kb+jwt","alg":"ES256"}"#;
 
 /// The payload claims Section 4.3 requires.
 const REQUIRED: [&str; 4] = ["iat", "aud", "nonce", "sd_hash"];
@@ -98,7 +95,8 @@ impl Presentation {
         &self.text
     }
 
-    /// The presentation with the signing input of its KB-JWT.
+    /// The presentation with the signing input of its KB-JWT, which the holder key signs by
+    /// `algorithm`: the header is `{"typ":"kb+jwt","alg":<algorithm>}` (Section 4.3).
     ///
     /// The payload holds `iat`, `aud`, `nonce`, and `sd_hash` over [`as_str`](Self::as_str)
     /// with the credential's `_sd_alg` (Section 4.3.1), then the `extra` claims in their order.
@@ -108,6 +106,7 @@ impl Presentation {
     /// [`KeyBindingError`]: an extra claim repeats one of the four or another extra claim.
     pub fn key_binding(
         self,
+        algorithm: SignatureAlgorithm,
         iat: NumericDate,
         aud: &Audience,
         nonce: &KbNonce,
@@ -137,9 +136,13 @@ impl Presentation {
             payload.push_str(&value.to_string());
         }
         payload.push('}');
+        let header = format!(
+            r#"{{"typ":"kb+jwt","alg":{}}}"#,
+            json_string(algorithm.jose_name())
+        );
         let signing_input = format!(
             "{}.{}",
-            base64url::encode(HEADER.as_bytes()),
+            base64url::encode(header.as_bytes()),
             base64url::encode(payload.as_bytes()),
         );
         Ok(KeyBinding {
@@ -168,10 +171,11 @@ impl KeyBinding {
         self.signing_input.as_bytes()
     }
 
-    /// The SD-JWT+KB: the presentation, then the KB-JWT that `signature`, the ES256 signature
-    /// over the signing input, completes (RFC 7518, Section 3.4).
+    /// The SD-JWT+KB: the presentation, then the KB-JWT that `signature`, the holder key's
+    /// signature over the signing input by the header's algorithm, completes (RFC 7518,
+    /// Section 3.4).
     #[must_use]
-    pub fn assemble(self, signature: &Es256Signature) -> String {
+    pub fn assemble(self, signature: &Signature) -> String {
         let mut sd_jwt_kb = self.presentation;
         sd_jwt_kb.push_str(&self.signing_input);
         sd_jwt_kb.push('.');

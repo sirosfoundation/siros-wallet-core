@@ -178,11 +178,13 @@ pub enum DeviceKeyFault {
     /// `kty` (label 1) is not 2, EC2.
     #[error("`kty` (label 1) is not 2, EC2")]
     KeyType,
-    /// `crv` (label -1) is not 1, P-256.
-    #[error("`crv` (label -1) is not 1, P-256")]
+    /// `crv` (label -1) is not 1, P-256, or 2, P-384.
+    #[error("`crv` (label -1) is not 1, P-256, or 2, P-384")]
     Curve,
-    /// `x` (label -2) or `y` (label -3) is not a 32-byte string.
-    #[error("`x` (label -2) or `y` (label -3) is not a 32-byte string")]
+    /// `x` (label -2) or `y` (label -3) is not a byte string of the curve's coordinate size.
+    #[error(
+        "`x` (label -2) or `y` (label -3) is not a byte string of the curve's coordinate size"
+    )]
     Coordinate,
 }
 

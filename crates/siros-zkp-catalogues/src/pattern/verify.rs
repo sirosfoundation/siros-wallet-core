@@ -12,6 +12,7 @@
 use serde_json::Value;
 use siros_codec::cbor::Value as Cbor;
 use siros_codec::date::DateTime;
+use siros_codec::signature::SignatureAlgorithm;
 use siros_dcql::CredentialQuery;
 use siros_mdoc::{device_signing_input, DeviceNameSpaces, SessionTranscript};
 use siros_trust::IssuerChain;
@@ -149,6 +150,7 @@ pub fn verify<R: Rulebook + ?Sized>(
         &session_transcript,
         &siros_dcql::DocType::new(R::DOCTYPE),
         &DeviceNameSpaces::empty(),
+        SignatureAlgorithm::Es256,
     )
     .digest();
     let statement = Statement {

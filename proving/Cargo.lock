@@ -1349,6 +1349,7 @@ name = "siros-mdoc"
 version = "0.11.0"
 dependencies = [
  "p256",
+ "p384",
  "rustc-hash",
  "sha2",
  "siros-codec",

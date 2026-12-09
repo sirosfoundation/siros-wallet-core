@@ -4,11 +4,13 @@
 use rustc_hash::FxHashSet;
 use siros_codec::cbor::Value;
 
-use crate::device::{device_signing_input, DeviceNameSpaces, DeviceSignedElement, PROTECTED_ES256};
+use siros_codec::signature::{Signature, SignatureAlgorithm};
+
+use crate::device::{
+    device_signing_input, protected_header, DeviceNameSpaces, DeviceSignedElement,
+};
 use crate::error::DisclosureError;
 use crate::mdoc::{IssuerNameSpace, IssuerSignedItem, Mdoc};
-use siros_codec::signature::Es256Signature;
-
 use crate::signature::{SessionTranscript, SigStructure};
 
 /// A data element to look up: its namespace and its identifier.
@@ -80,25 +82,34 @@ impl Mdoc {
 }
 
 impl Disclosure<'_> {
-    /// The data the device key signs with ES256 in the session of `session_transcript`.
+    /// The algorithm the MSO's device key signs with: ES256 for a P-256 key, ES384 for a
+    /// P-384 key.
+    #[must_use]
+    pub fn algorithm(&self) -> SignatureAlgorithm {
+        self.mdoc.mso().device_key().algorithm()
+    }
+
+    /// The data the device key signs, by its [`algorithm`](Self::algorithm), in the session of
+    /// `session_transcript`.
     #[must_use]
     pub fn signing_input(&self, session_transcript: &SessionTranscript) -> SigStructure {
         device_signing_input(
             session_transcript,
             self.mdoc.doc_type(),
             &self.device_name_spaces,
+            self.algorithm(),
         )
     }
 
-    /// The encoded `DeviceResponse` of this document, with `signature`, the device key's ES256
-    /// signature `r ‖ s` of the signing input.
+    /// The encoded `DeviceResponse` of this document, with `signature`, the device key's
+    /// signature of the signing input.
     ///
     /// `issuerSigned` holds the selected items as issued, in the issuer's order, and
     /// `issuerAuth` as issued. `deviceSigned` holds the `DeviceSigned` elements and
-    /// `deviceSignature`, a `COSE_Sign1` with the protected header `{1: -7}` and a detached
-    /// payload.
+    /// `deviceSignature`, a `COSE_Sign1` with a detached payload whose protected header names
+    /// the signature's algorithm: `{1: -7}` for ES256, `{1: -35}` for ES384.
     #[must_use]
-    pub fn device_response(&self, signature: &Es256Signature) -> Vec<u8> {
+    pub fn device_response(&self, signature: &Signature) -> Vec<u8> {
         let text = Value::text;
         let mut issuer_signed = vec![(
             text("issuerAuth"),
@@ -119,7 +130,7 @@ impl Disclosure<'_> {
             issuer_signed.push((text("nameSpaces"), Value::Map(name_spaces)));
         }
         let device_signature = Value::Array(vec![
-            Value::Bytes(PROTECTED_ES256.to_vec()),
+            Value::Bytes(protected_header(signature.algorithm())),
             Value::Map(Vec::new()),
             Value::Null,
             Value::Bytes(signature.as_bytes().to_vec()),

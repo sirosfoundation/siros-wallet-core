@@ -3,6 +3,7 @@
 
 use rustc_hash::FxHashMap;
 use siros_codec::cbor::Value;
+use siros_codec::signature::SignatureAlgorithm;
 use siros_dcql::DocType;
 
 use crate::error::DisclosureError;
@@ -10,8 +11,16 @@ use crate::key_authorizations::KeyAuthorizations;
 use crate::names::{ElementIdentifier, NameSpace};
 use crate::signature::{SessionTranscript, SigStructure};
 
-/// The protected header of an ES256 `COSE_Sign1`: `{1: -7}`.
-pub(crate) const PROTECTED_ES256: [u8; 3] = [0xa1, 0x01, 0x26];
+/// The protected header of a `COSE_Sign1` by `algorithm`: `{1: alg}` (RFC 9052, Section 3.1),
+/// `{1: -7}` for ES256 and `{1: -35}` for ES384.
+pub(crate) fn protected_header(algorithm: SignatureAlgorithm) -> Vec<u8> {
+    let alg = algorithm.cose_value();
+    let alg = match u64::try_from(alg) {
+        Ok(unsigned) => Value::Unsigned(unsigned),
+        Err(_) => Value::Negative(alg.unsigned_abs() - 1),
+    };
+    Value::Map(vec![(Value::Unsigned(1), alg)]).encode()
+}
 
 /// A data element the device key signs in `DeviceSigned`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,19 +84,22 @@ impl DeviceNameSpaces {
     }
 }
 
-/// The COSE `Sig_structure` the device key signs with ES256 for `deviceSignature`, whose payload
-/// is detached (ISO/IEC 18013-5, 9.1.3.4 and 9.1.3.6):
+/// The COSE `Sig_structure` the device key signs by `algorithm` for `deviceSignature`, whose
+/// payload is detached (ISO/IEC 18013-5, 9.1.3.4 and 9.1.3.6):
 ///
 /// ```text
 /// DeviceAuthenticationBytes = #6.24(bstr .cbor ["DeviceAuthentication", SessionTranscript,
 ///                                               DocType, DeviceNameSpacesBytes])
-/// Sig_structure = ["Signature1", h'A10126', h'', DeviceAuthenticationBytes]
+/// Sig_structure = ["Signature1", protected, h'', DeviceAuthenticationBytes]
 /// ```
+///
+/// with `protected` the header `{1: alg}`: `h'A10126'` for ES256, `h'A1013822'` for ES384.
 #[must_use]
 pub fn device_signing_input(
     session_transcript: &SessionTranscript,
     doc_type: &DocType,
     name_spaces: &DeviceNameSpaces,
+    algorithm: SignatureAlgorithm,
 ) -> SigStructure {
     let authentication = Value::Array(vec![
         Value::text("DeviceAuthentication"),
@@ -99,7 +111,7 @@ pub fn device_signing_input(
     SigStructure::new(
         Value::Array(vec![
             Value::text("Signature1"),
-            Value::Bytes(PROTECTED_ES256.to_vec()),
+            Value::Bytes(protected_header(algorithm)),
             Value::Bytes(Vec::new()),
             Value::Bytes(bytes.encode()),
         ])

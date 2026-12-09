@@ -40,7 +40,7 @@ pub mod witness;
 
 use serde_json::Value;
 #[cfg(feature = "request")]
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::Signature;
 use siros_mdoc::DigestAlgorithm;
 use siros_zkp_req::{CredentialType, InputName};
 use std::fmt::Debug;
@@ -219,6 +219,6 @@ pub trait Rulebook {
         attestation: &Self::Attestation,
         seed: &[u8; 16],
         statement: Statement<Self::System>,
-        device_signature: Es256Signature,
+        device_signature: Signature,
     ) -> ProofJob<Self>;
 }

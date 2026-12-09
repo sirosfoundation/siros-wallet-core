@@ -6,7 +6,7 @@ use p256::ecdsa::Signature;
 use serde_json::json;
 use siros_codec::base64url;
 use siros_codec::cbor::Value as Cbor;
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::{Signature as HostSignature, SignatureAlgorithm};
 use siros_presentation::{
     AdditionIndex, DigestError, Fulfilment, OfferIndex, PlanDigest, PresentationError, Selection,
     Sign, SignId, SignatureError,
@@ -123,9 +123,9 @@ fn selections_and_signatures_parse_against_the_plan() {
 
     // A5: (case, the signatures from the honest ones, refusal); the first effect is 0, the
     // second 1.
-    type Edit = fn(&[Sign], &mut Vec<(SignId, Es256Signature)>);
+    type Edit = fn(&[Sign], &mut Vec<(SignId, HostSignature)>);
     let first = SignId::new(0);
-    let signatures: [(&str, Edit, Option<SignatureError>); 5] = [
+    let signatures: [(&str, Edit, Option<SignatureError>); 6] = [
         ("every signature once", |_, _| {}, None),
         (
             "the second missing",
@@ -134,19 +134,29 @@ fn selections_and_signatures_parse_against_the_plan() {
         ),
         (
             "the first twice",
-            |_, s| s.push(s[0]),
+            |_, s| s.push(s[0].clone()),
             Some(SignatureError::Repeated(first)),
         ),
         (
             "one of no effect",
-            |_, s| s.push((SignId::new(2), s[0].1)),
+            |_, s| s.push((SignId::new(2), s[0].1.clone())),
             Some(SignatureError::Unknown(SignId::new(2))),
         ),
         (
             "the first under another key",
             |signs, s| {
                 let other: Signature = testing::key(0x55).sign(signs[0].input());
-                s[0].1 = Es256Signature::new(other.to_bytes().into());
+                s[0].1 =
+                    HostSignature::parse(SignatureAlgorithm::Es256, &other.to_bytes()).unwrap();
+            },
+            Some(SignatureError::Invalid(first)),
+        ),
+        (
+            // RFC 7518, Section 3.4: a P-256 holder key verifies ES256 only.
+            "the first by another algorithm than its key's",
+            |signs, s| {
+                assert_eq!(signs[0].algorithm(), SignatureAlgorithm::Es256);
+                s[0].1 = HostSignature::parse(SignatureAlgorithm::Es384, &[0x11; 96]).unwrap();
             },
             Some(SignatureError::Invalid(first)),
         ),

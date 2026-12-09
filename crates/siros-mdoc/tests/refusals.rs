@@ -263,9 +263,16 @@ fn each_rule_refuses_its_fixture() {
             ))),
         ),
         (
+            // RFC 9053, Section 7.1: crv 3 is P-521, which the wallet does not take.
             "device_key",
-            edited(|p| p.device_key[1].1 = Value::Unsigned(2)),
+            edited(|p| p.device_key[1].1 = Value::Unsigned(3)),
             Got::Mdoc(MdocError::DeviceKey(DeviceKeyFault::Curve)),
+        ),
+        (
+            // crv 2 is P-384, whose coordinates have 48 bytes, not 32.
+            "device_key of P-384 with coordinates of 32 bytes",
+            edited(|p| p.device_key[1].1 = Value::Unsigned(2)),
+            Got::Mdoc(MdocError::DeviceKey(DeviceKeyFault::Coordinate)),
         ),
         (
             "key_authorizations",

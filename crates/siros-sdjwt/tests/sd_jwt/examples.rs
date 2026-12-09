@@ -12,6 +12,7 @@
 use serde_json::Value;
 use siros_codec::base64url;
 use siros_codec::date::DateTime;
+use siros_codec::signature::SignatureAlgorithm;
 use siros_dcql::ClaimPath;
 use siros_sdjwt::{Audience, KbNonce, NumericDate, SdJwt};
 
@@ -74,8 +75,13 @@ fn rfc9901_examples() {
         let mut segments = kb_jwt.split('.');
         let header = decoded(segments.next().unwrap());
         let payload = decoded(segments.next().unwrap());
+        let algorithm = header["alg"]
+            .as_str()
+            .and_then(SignatureAlgorithm::from_jose_name)
+            .unwrap();
         let binding = presentation
             .key_binding(
+                algorithm,
                 NumericDate::of(DateTime::from_unix(payload["iat"].as_i64().unwrap()).unwrap())
                     .unwrap(),
                 &Audience::new(payload["aud"].as_str().unwrap()),

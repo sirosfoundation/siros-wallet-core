@@ -12,7 +12,7 @@
 //! `DeviceResponse`. [`device_signing_input`] gives the same data from a session transcript, a
 //! document type and the `DeviceSigned` namespaces alone.
 //!
-//! The feature `crypto` adds ES256 verification ([`es256_verifies`]).
+//! The feature `crypto` adds ES256 and ES384 verification ([`signature_verifies`]).
 
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
@@ -45,10 +45,9 @@ mod names;
 mod signature;
 
 #[cfg(feature = "crypto")]
-mod es256;
+mod verify;
 
 pub use device::{device_signing_input, DeviceNameSpaces, DeviceSignedElement};
-pub use device_key::{P256Key, PointError};
 pub use disclosure::{Disclosure, ElementId};
 pub use error::{
     AlgorithmFault, DeviceKeyFault, DisclosureError, DocTypeFault, EnvelopeFault, IssuerAuthFault,
@@ -63,4 +62,4 @@ pub use names::{DigestId, ElementIdentifier, NameSpace};
 pub use signature::{CoseAlgorithm, MessageDigest, SessionTranscript, SigStructure};
 
 #[cfg(feature = "crypto")]
-pub use es256::es256_verifies;
+pub use verify::signature_verifies;

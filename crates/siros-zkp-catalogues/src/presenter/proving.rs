@@ -4,9 +4,10 @@
 use std::fmt;
 
 use siros_codec::cbor::Value as Cbor;
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::Signature;
+use siros_codec::signature::SignatureAlgorithm;
 use siros_mdoc::{
-    device_signing_input, es256_verifies, DeviceNameSpaces, SessionTranscript, SigStructure,
+    device_signing_input, signature_verifies, DeviceNameSpaces, SessionTranscript, SigStructure,
 };
 use siros_zkp_req::{
     PairRefusal, ProofEnvelope, QueryOption, ReqSetIndex, ResultKey, ZkpPresentation,
@@ -131,6 +132,7 @@ fn build(answer: Answer<'_>, session: &Session) -> Result<Prepared, ProveError> 
         &session_transcript,
         &nym_auth_doc_type(),
         &DeviceNameSpaces::empty(),
+        SignatureAlgorithm::Es256,
     );
     let (earliest, cutoff) = pair.bounds().dates().map_err(|Unencodable| {
         ProveError::NotUsable(PairRefusal::Unsupported(Unsupported::AgeBounds))
@@ -210,10 +212,10 @@ impl Prepared {
     /// `device_binding` for a signature that does not verify.
     pub fn job(
         &self,
-        device_signature: &Es256Signature,
+        device_signature: &Signature,
     ) -> Result<ProofJob<NymAuthRulebook>, ProveError> {
         let device_key = self.attestation.credential().mdoc().device_key();
-        if !es256_verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
+        if !signature_verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
             return Err(ProveError::Rejected(vec![ZkpError::Credential(
                 CredentialCode::DeviceBinding,
             )]));
@@ -222,7 +224,7 @@ impl Prepared {
             self.statement.clone(),
             self.attestation.credential().mdoc().clone(),
             self.seed.clone(),
-            *device_signature,
+            device_signature.clone(),
         ))
     }
 
@@ -276,7 +278,7 @@ impl Prepared {
     /// [`ProveError`]: the device signature, the prover's failure, or its output.
     pub fn prove(
         &self,
-        device_signature: &Es256Signature,
+        device_signature: &Signature,
         prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<ZkpPresentation, ProveError> {
         let job = self.job(device_signature)?;

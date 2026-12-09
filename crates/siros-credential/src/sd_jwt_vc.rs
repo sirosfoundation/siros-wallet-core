@@ -2,8 +2,8 @@
 
 use siros_codec::base64url;
 use siros_codec::date::DateTime;
+use siros_codec::key::{EcCurve, EcKey, PublicKey};
 use siros_dcql::{CryptographicBinding, Vct};
-use siros_mdoc::P256Key;
 use siros_sdjwt::{Claim, ClaimValue, Element, Object, SdJwt};
 
 use crate::error::{
@@ -15,7 +15,7 @@ use crate::usable::Validity;
 pub(crate) struct SdJwtVc {
     sd_jwt: SdJwt,
     vct: Vct,
-    holder_key: Option<P256Key>,
+    holder_key: Option<PublicKey>,
     validity: Validity,
 }
 
@@ -38,7 +38,7 @@ impl SdJwtVc {
         let holder_key = match claims.get("cnf").map(Claim::value) {
             None => None,
             Some(ClaimValue::Object(cnf)) => {
-                Some(p256_jwk(cnf).map_err(CredentialError::HolderKey)?)
+                Some(cnf_jwk(cnf).map_err(CredentialError::HolderKey)?)
             }
             Some(_) => return Err(CredentialError::Cnf),
         };
@@ -75,15 +75,15 @@ impl SdJwtVc {
         self.validity
     }
 
-    /// The P-256 key of `cnf.jwk` (RFC 7800, Section 3.2); `None` without `cnf`.
-    pub(crate) fn holder_key(&self) -> Option<P256Key> {
-        self.holder_key
+    /// The key of `cnf.jwk` (RFC 7800, Section 3.2); `None` without `cnf`.
+    pub(crate) fn holder_key(&self) -> Option<&PublicKey> {
+        self.holder_key.as_ref()
     }
 }
 
-/// The P-256 key of `cnf`'s `jwk`: `kty` `EC`, `crv` `P-256`, and `x` and `y` of 32 bytes of
-/// base64url (RFC 7518, Section 6.2.1).
-fn p256_jwk(cnf: &Object) -> Result<P256Key, HolderKeyError> {
+/// The key of `cnf`'s `jwk`: `kty` `EC`, `crv` `P-256` or `P-384`, and `x` and `y` of the
+/// curve's coordinate size in base64url (RFC 7518, Section 6.2.1).
+fn cnf_jwk(cnf: &Object) -> Result<PublicKey, HolderKeyError> {
     let jwk = match cnf.get("jwk").map(Claim::value) {
         Some(ClaimValue::Object(jwk)) => jwk,
         _ => return Err(HolderKeyError::Jwk),
@@ -95,20 +95,26 @@ fn p256_jwk(cnf: &Object) -> Result<P256Key, HolderKeyError> {
     if text("kty") != Some("EC") {
         return Err(HolderKeyError::KeyType);
     }
-    if text("crv") != Some("P-256") {
-        return Err(HolderKeyError::Curve);
-    }
-    let coordinate = |which: Coordinate, name: &str| -> Result<[u8; 32], HolderKeyError> {
+    let curve = text("crv")
+        .and_then(EcCurve::from_jwk_crv)
+        .ok_or(HolderKeyError::Curve)?;
+    let coordinate = |which: Coordinate, name: &str| -> Result<Vec<u8>, HolderKeyError> {
         let fault = |fault| HolderKeyError::Coordinate(which, fault);
         let bytes = base64url::decode(text(name).ok_or(fault(CoordinateFault::NotString))?)
             .map_err(|e| fault(CoordinateFault::Base64(e)))?;
-        <[u8; 32]>::try_from(bytes.as_slice())
-            .map_err(|_| fault(CoordinateFault::Length(bytes.len())))
+        if bytes.len() == curve.coordinate_length() {
+            Ok(bytes)
+        } else {
+            Err(fault(CoordinateFault::Length(bytes.len())))
+        }
     };
-    Ok(P256Key::new(
+    let (x, y) = (
         coordinate(Coordinate::X, "x")?,
         coordinate(Coordinate::Y, "y")?,
-    ))
+    );
+    EcKey::new(curve, &x, &y)
+        .map(PublicKey::Ec2)
+        .map_err(|_| HolderKeyError::Coordinate(Coordinate::X, CoordinateFault::Length(x.len())))
 }
 
 /// Whether a disclosure reveals `claim` or one of its sub-claims.

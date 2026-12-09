@@ -4,10 +4,11 @@ use rustc_hash::FxHashMap;
 use sha2::{Digest as _, Sha256, Sha384, Sha512};
 use siros_codec::cbor::{self, Item, Kind};
 use siros_codec::date::DateTime;
+use siros_codec::key::PublicKey;
 use siros_codec::member::MemberFault;
 use siros_dcql::DocType;
 
-use crate::device_key::P256Key;
+use crate::device_key;
 use crate::error::{
     DeviceKeyFault, DocTypeFault, MdocError, NameFault, PayloadFault, ValidityFault, ValidityTime,
     ValueDigestsFault,
@@ -21,7 +22,7 @@ pub struct Mso {
     doc_type: DocType,
     digest_algorithm: DigestAlgorithm,
     value_digests: FxHashMap<NameSpace, FxHashMap<DigestId, ItemDigest>>,
-    device_key: P256Key,
+    device_key: PublicKey,
     key_authorizations: KeyAuthorizations,
     validity: Validity,
 }
@@ -50,7 +51,7 @@ impl Mso {
             digest_algorithm,
             value_digests: read_value_digests(mso.get("valueDigests"), digest_algorithm)
                 .map_err(MdocError::ValueDigests)?,
-            device_key: P256Key::read(device_key_info.get("deviceKey"))
+            device_key: device_key::read(device_key_info.get("deviceKey"))
                 .map_err(MdocError::DeviceKey)?,
             key_authorizations: KeyAuthorizations::read(device_key_info.get("keyAuthorizations"))
                 .map_err(MdocError::KeyAuthorizations)?,
@@ -80,7 +81,7 @@ impl Mso {
 
     /// `deviceKeyInfo.deviceKey`.
     #[must_use]
-    pub fn device_key(&self) -> &P256Key {
+    pub fn device_key(&self) -> &PublicKey {
         &self.device_key
     }
 

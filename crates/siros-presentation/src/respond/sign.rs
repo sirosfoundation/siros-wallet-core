@@ -1,8 +1,9 @@
 //! The `Sign` effects of a chosen offer, and the host's signatures parsed against them (A5).
 
-use siros_codec::signature::Es256Signature;
+use siros_codec::key::PublicKey;
+use siros_codec::signature::{Signature, SignatureAlgorithm};
 use siros_credential::Credential;
-use siros_mdoc::{es256_verifies, P256Key};
+use siros_mdoc::signature_verifies;
 use siros_wallet_state::KeyId;
 
 use crate::error::PresentationError;
@@ -23,23 +24,24 @@ impl SigningInput {
     }
 }
 
-/// An ES256 signature the host makes (H3): of exactly [`Sign::input`], with the key pair
-/// [`Sign::key`], returned as `r ‖ s`. It verifies under the credential's holder key.
+/// A signature the host makes (H3): of exactly [`Sign::input`], with the key pair
+/// [`Sign::key`], by [`Sign::algorithm`], the holder key's: ES256 for a P-256 key, ES384 for a
+/// P-384 key. It verifies under the credential's holder key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sign {
     id: SignId,
     key: KeyId,
     input: SigningInput,
-    holder: P256Key,
+    holder: PublicKey,
 }
 
 /// A signature that verifies under the holder key of its `Sign` effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct VerifiedSignature(Es256Signature);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedSignature(Signature);
 
 impl VerifiedSignature {
     /// The signature.
-    pub(crate) fn signature(&self) -> &Es256Signature {
+    pub(crate) fn signature(&self) -> &Signature {
         &self.0
     }
 }
@@ -54,7 +56,8 @@ pub enum SignatureError {
     Repeated(SignId),
     /// A signature names this identifier, which no effect has.
     Unknown(SignId),
-    /// The signature of this effect does not verify under its holder key.
+    /// The signature of this effect does not verify under its holder key, or is by another
+    /// algorithm than the key's.
     Invalid(SignId),
 }
 
@@ -89,6 +92,7 @@ impl Sign {
             input,
             holder: credential
                 .holder_key()
+                .cloned()
                 .ok_or(PresentationError::HolderKeyMissing)?,
         })
     }
@@ -108,9 +112,15 @@ impl Sign {
         &self.input.0
     }
 
-    /// The signature `signature` when it verifies under the holder key (A5).
-    fn verified(&self, signature: Es256Signature) -> Result<VerifiedSignature, SignatureError> {
-        if es256_verifies(&self.holder, &self.input.0, &signature) {
+    /// The algorithm the key pair signs with: its holder key's.
+    pub fn algorithm(&self) -> SignatureAlgorithm {
+        self.holder.algorithm()
+    }
+
+    /// The signature `signature` when it is by the holder key's algorithm and verifies under
+    /// the holder key (A5).
+    fn verified(&self, signature: Signature) -> Result<VerifiedSignature, SignatureError> {
+        if signature_verifies(&self.holder, &self.input.0, &signature) {
             Ok(VerifiedSignature(signature))
         } else {
             Err(SignatureError::Invalid(self.id))
@@ -139,7 +149,7 @@ pub(crate) fn key_id(credential: &Credential) -> Result<KeyId, PresentationError
 /// or an effect without one.
 pub(crate) fn verified(
     signs: &[Sign],
-    signatures: Vec<(SignId, Es256Signature)>,
+    signatures: Vec<(SignId, Signature)>,
 ) -> Result<Vec<VerifiedSignature>, SignatureError> {
     let mut by_id: Vec<Option<VerifiedSignature>> = vec![None; signs.len()];
     for (id, signature) in signatures {

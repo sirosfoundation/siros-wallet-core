@@ -3,7 +3,7 @@
 
 use itertools::Itertools;
 use rand_core::CryptoRngCore;
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::Signature;
 use siros_dcql::QueryId;
 use siros_oid4vp::{Presentation, Submission};
 use siros_wallet_state::{CredentialId, PresentationId, PresentationRecord, TransactionId};
@@ -59,7 +59,7 @@ impl Prepared<'_, '_> {
     /// `vp_token` or submission that could not be built.
     pub fn finish(
         self,
-        signatures: Vec<(SignId, Es256Signature)>,
+        signatures: Vec<(SignId, Signature)>,
         prover: &dyn Prover<NymAuthRulebook>,
         rng: &mut impl CryptoRngCore,
     ) -> Result<Response, PresentationError> {

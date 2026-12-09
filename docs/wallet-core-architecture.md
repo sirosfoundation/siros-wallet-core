@@ -110,7 +110,7 @@ A component MUST NOT depend on a component of its own or a higher layer, except 
 - strict CBOR (definite lengths, no duplicate keys, no trailing bytes, depth limit);
 - strict JSON (a repeated member name is an error);
 - base64url;
-- hash and JOSE algorithm identifiers, and the ES256 signature value;
+- hash and JOSE algorithm identifiers; the signature value and the public key, each carrying its algorithm;
 - the internals several L1 components share: the member fault of a decoded structure, the macros that define value newtypes, and the DER certificate chain that mdoc `x5chain` and SD-JWT `x5c` carry.
 
 **Contract:**
@@ -460,7 +460,7 @@ A component MUST NOT depend on a component of its own or a higher layer, except 
 | `siros-dc-matcher-core` `profile.rs` `mso_mdoc_zk` rule, `MetaTrigger`, `zk_system` capability; FFI `add_zk_system`; picker metadata `capabilities` | removed | the mdoc ZK path is retired |
 | `siros-dc-matcher-core` `zkp_req.rs`, `zkp_req_response.rs`, `proof_time.rs` (main) | removed | superseded by `zkp_req` and nym_auth |
 | nym_auth `session.rs` (handover, transcript, device message, thumbprint) | OpenID4VP and mdoc | the thumbprint may be null |
-| nym_auth `mdoc.rs`, `x509.rs`, `es256_verifies` (generic parts) | mdoc | |
+| nym_auth `mdoc.rs`, `x509.rs`, `signature_verifies` (generic parts) | mdoc | |
 | nym_auth `policy.rs` (generic parts) | OpenID4VP | the nym_auth part becomes `NymAuthRequest` (N2) |
 | nym_auth `catalogue::validate`, `checks::check`, `checks::opens_ssc` | nym_auth | constructors of witnesses (N1, N3, N4) |
 | nym_auth `presenter::match_query` selection | presentation | one selection (A2) |

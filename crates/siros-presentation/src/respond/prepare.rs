@@ -184,7 +184,7 @@ impl<'p, 'a> Chosen<'p, 'a> {
         id: SignId,
     ) -> Result<Form<'p>, PresentationError> {
         match credential.parsed() {
-            Parsed::SdJwtVc(sd_jwt) => self.sd_jwt(sd_jwt, claims, extra, id),
+            Parsed::SdJwtVc(sd_jwt) => self.sd_jwt(credential, sd_jwt, claims, extra, id),
             Parsed::Mdoc(mdoc) => self.mdoc(mdoc, claims, id),
         }
     }
@@ -193,6 +193,7 @@ impl<'p, 'a> Chosen<'p, 'a> {
     /// binding.
     fn sd_jwt(
         &self,
+        credential: &Credential,
         sd_jwt: &SdJwt,
         claims: &Claims,
         extra: &[(String, Value)],
@@ -206,7 +207,13 @@ impl<'p, 'a> Chosen<'p, 'a> {
         }
         let input = self.planned.input;
         let iat = NumericDate::of(input.now).map_err(|BeforeEpoch| PresentationError::Time)?;
+        // The KB-JWT's `alg` is the holder key's (RFC 9901, Section 4.3).
+        let algorithm = credential
+            .holder_key()
+            .ok_or(PresentationError::HolderKeyMissing)?
+            .algorithm();
         let binding = presentation.key_binding(
+            algorithm,
             iat,
             &audience(input.request)?,
             &KbNonce::new(input.request.nonce().as_str()),

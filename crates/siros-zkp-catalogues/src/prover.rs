@@ -13,7 +13,7 @@
 //! configuration and from the prover-supplied values of the presentation.
 
 use siros_codec::date::{Date, DateTime};
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::Signature;
 use siros_mdoc::{MessageDigest, SessionTranscript};
 use siros_zkp_req::{InputName, ProofBackend, ZkProof};
 
@@ -61,7 +61,7 @@ pub struct ProofJob<R: Rulebook + ?Sized> {
     statement: Statement<R::System>,
     attestation: R::Attestation,
     seed: OpenedSeed,
-    device_signature: Es256Signature,
+    device_signature: Signature,
 }
 
 impl<R: Rulebook + ?Sized> ProofJob<R> {
@@ -71,7 +71,7 @@ impl<R: Rulebook + ?Sized> ProofJob<R> {
         statement: Statement<R::System>,
         attestation: R::Attestation,
         seed: OpenedSeed,
-        device_signature: Es256Signature,
+        device_signature: Signature,
     ) -> Self {
         Self {
             statement,
@@ -102,7 +102,7 @@ impl<R: Rulebook + ?Sized> ProofJob<R> {
 
     /// The device key's ES256 signature on the data to sign.
     #[must_use]
-    pub fn device_signature(&self) -> &Es256Signature {
+    pub fn device_signature(&self) -> &Signature {
         &self.device_signature
     }
 }
