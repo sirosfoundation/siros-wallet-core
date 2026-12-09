@@ -46,7 +46,7 @@
 //! the §5 codes.
 
 use siros_codec::date::DateTime;
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::{Signature, SignatureAlgorithm};
 use siros_dcql::CredentialQuery;
 use siros_oid4vp::Handover;
 use siros_trust::{AdmittedIssuer, IssuerChain, QueryAuthorities, TrustStore};
@@ -207,7 +207,8 @@ impl ZkpPresenter {
     /// refuses.
     #[wasm_bindgen(js_name = job)]
     pub fn job(&self, device_signature: Vec<u8>) -> Result<JsProofJob, JsValue> {
-        let signature = Es256Signature::parse(&device_signature)
+        // The circuits take a P-256 device key: the signature is ES256.
+        let signature = Signature::parse(SignatureAlgorithm::Es256, &device_signature)
             .map_err(|_| host("device_signature_invalid"))?;
         let job = self.prepared.job(&signature).map_err(|e| host(e.code()))?;
         Ok(JsProofJob(job))

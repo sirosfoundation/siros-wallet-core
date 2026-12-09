@@ -11,6 +11,7 @@
 use serde_json::Value;
 use siros_codec::cbor::Value as Cbor;
 use siros_codec::date::DateTime;
+use siros_codec::signature::SignatureAlgorithm;
 use siros_dcql::{CredentialQuery, QueryError};
 use siros_mdoc::{device_signing_input, DeviceNameSpaces, SessionTranscript};
 use siros_trust::{Certificate, IssuerChain, PathRefusal};
@@ -291,6 +292,7 @@ pub fn verify(
         &session_transcript,
         &nym_auth_doc_type(),
         &DeviceNameSpaces::empty(),
+        SignatureAlgorithm::Es256,
     )
     .digest();
     let statement = Statement {

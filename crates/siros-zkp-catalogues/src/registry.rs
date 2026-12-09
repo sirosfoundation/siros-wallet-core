@@ -293,7 +293,7 @@ impl Prepared {
     /// [`ProveError`]: the signature does not verify (`device_binding`).
     pub fn job(
         &self,
-        device_signature: &siros_codec::signature::Es256Signature,
+        device_signature: &siros_codec::signature::Signature,
     ) -> Result<ProofJob<NymAuthRulebook>, ProveError> {
         match self {
             Self::Config(prepared) => prepared.job(device_signature),
@@ -324,7 +324,7 @@ impl Prepared {
     /// [`ProveError`]: the device signature, the prover's failure, or its output.
     pub fn prove(
         &self,
-        device_signature: &siros_codec::signature::Es256Signature,
+        device_signature: &siros_codec::signature::Signature,
         prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<siros_zkp_req::ZkpPresentation, ProveError> {
         match self {

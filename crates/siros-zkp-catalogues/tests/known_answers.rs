@@ -9,6 +9,7 @@
 
 use serde_json::Value;
 use siros_codec::date::Date;
+use siros_codec::signature::SignatureAlgorithm;
 use siros_dcql::DocType;
 use siros_mdoc::{device_signing_input, DeviceNameSpaces, SessionTranscript};
 use siros_oid4vp::ClientId;
@@ -45,6 +46,7 @@ fn challenge_digest(session_transcript: &[u8], doc_type: &str) -> Vec<u8> {
         &SessionTranscript::new(session_transcript.to_vec()),
         &DocType::new(doc_type),
         &DeviceNameSpaces::empty(),
+        SignatureAlgorithm::Es256,
     )
     .digest()
     .as_bytes()

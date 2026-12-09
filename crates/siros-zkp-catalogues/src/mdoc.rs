@@ -5,10 +5,10 @@ use std::fmt;
 
 use siros_codec::cbor::Value;
 use siros_codec::date::{Date, DateTime};
-use siros_codec::signature::{Es256Signature, SignatureLength};
+use siros_codec::key::PublicKey;
+use siros_codec::signature::{Signature, SignatureAlgorithm, SignatureLength};
 use siros_mdoc::{
-    CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, Mdoc, P256Key,
-    SigStructure,
+    CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, Mdoc, SigStructure,
 };
 
 use crate::catalogue::MDOC_DOCTYPE;
@@ -58,6 +58,8 @@ pub enum FormError {
     Algorithm(CoseAlgorithm),
     /// The issuer's signature is no ES256 signature.
     Signature(#[source] SignatureLength),
+    /// The device key signs with this algorithm, where the circuits take ES256 (P-256).
+    DeviceKey(SignatureAlgorithm),
     /// `digestAlgorithm` is this algorithm, where the form takes `SHA-256`.
     DigestAlgorithm(DigestAlgorithm),
     /// The nym_auth namespace is missing.
@@ -79,6 +81,7 @@ impl FormError {
         match self {
             Self::Algorithm(_) => "issuer_algorithm",
             Self::Signature(_) => "issuer_signature_length",
+            Self::DeviceKey(_) => "device_key_algorithm",
             Self::DigestAlgorithm(_) => "nym_auth_digest_algorithm",
             Self::NameSpace => "nym_auth_name_space",
             Self::Element(_) | Self::Psc(_) => "nym_auth_element",
@@ -126,8 +129,8 @@ impl<T> SignedElement<T> {
 pub struct NymAuthMdoc {
     issuer_signed: Vec<u8>,
     sig_structure: SigStructure,
-    issuer_signature: Es256Signature,
-    device_key: P256Key,
+    issuer_signature: Signature,
+    device_key: PublicKey,
     valid_from: DateTime,
     valid_until: DateTime,
     birth_date: SignedElement<Date>,
@@ -143,8 +146,8 @@ impl NymAuthMdoc {
     pub(crate) fn from_parts(
         issuer_signed: Vec<u8>,
         sig_structure: SigStructure,
-        issuer_signature: Es256Signature,
-        device_key: P256Key,
+        issuer_signature: Signature,
+        device_key: PublicKey,
         valid_from: DateTime,
         valid_until: DateTime,
         birth_date: (Date, Vec<u8>),
@@ -187,13 +190,13 @@ impl NymAuthMdoc {
 
     /// The issuer's ES256 signature.
     #[must_use]
-    pub fn issuer_signature(&self) -> &Es256Signature {
+    pub fn issuer_signature(&self) -> &Signature {
         &self.issuer_signature
     }
 
     /// `deviceKeyInfo.deviceKey`.
     #[must_use]
-    pub fn device_key(&self) -> &P256Key {
+    pub fn device_key(&self) -> &PublicKey {
         &self.device_key
     }
 
@@ -275,8 +278,13 @@ pub fn read_mdoc(mdoc: &Mdoc) -> Result<Reading, FormError> {
     if auth.algorithm() != CoseAlgorithm::ES256 {
         return Err(FormError::Algorithm(auth.algorithm()));
     }
-    let issuer_signature = Es256Signature::parse(auth.signature()).map_err(FormError::Signature)?;
+    let issuer_signature = Signature::parse(SignatureAlgorithm::Es256, auth.signature())
+        .map_err(FormError::Signature)?;
     let mso = mdoc.mso();
+    // The circuits verify an ES256 device signature: a P-256 device key.
+    if mso.device_key().algorithm() != SignatureAlgorithm::Es256 {
+        return Err(FormError::DeviceKey(mso.device_key().algorithm()));
+    }
     if mso.digest_algorithm() != DigestAlgorithm::Sha256 {
         return Err(FormError::DigestAlgorithm(mso.digest_algorithm()));
     }
@@ -290,7 +298,7 @@ pub fn read_mdoc(mdoc: &Mdoc) -> Result<Reading, FormError> {
         issuer_signed: mdoc.issuer_signed().to_vec(),
         sig_structure: auth.sig_structure().clone(),
         issuer_signature,
-        device_key: *mso.device_key(),
+        device_key: mso.device_key().clone(),
         valid_from: mso.validity().valid_from(),
         valid_until: mso.validity().valid_until(),
         birth_date: elements

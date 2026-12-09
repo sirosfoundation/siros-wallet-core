@@ -1,5 +1,6 @@
-//! `issuerAuth` signed with ES384 (RFC 9053, Section 2.1): the algorithm read from its protected
-//! header, and the message hash its signature is checked over.
+//! ES384 (RFC 9053, Section 2.1) in an mdoc: `issuerAuth` signed with it, the algorithm read
+//! from its protected header and the message hash its signature is checked over; and a P-384
+//! `deviceKey`, whose `deviceSignature` is ES384 (ISO/IEC 18013-5, 9.1.3.6).
 //!
 //! The key and the protected header are those of the COSE WG example ECDSA-sig-02 ("ECDSA -
 //! P-384 - sign1", <https://github.com/cose-wg/Examples>, `ecdsa-examples/ecdsa-sig-02.json`);
@@ -10,8 +11,11 @@ use p384::ecdsa::signature::Signer;
 use p384::ecdsa::{Signature, SigningKey};
 use sha2::{Digest, Sha256};
 use siros_codec::base64url;
+use siros_codec::cbor::decode;
 use siros_codec::cbor::Value;
-use siros_mdoc::{CoseAlgorithm, Mdoc};
+use siros_codec::key::EcCurve;
+use siros_codec::signature::{Signature as HostSignature, SignatureAlgorithm};
+use siros_mdoc::{signature_verifies, CoseAlgorithm, ElementId, Mdoc, SessionTranscript};
 
 /// `d` of the example's P-384 key.
 const EXAMPLE_D: &str = "ok3Nq97AXlpEusO7jIy1FZATlBP9PNReMU7DWbkLQ5dU90snHuuHVDjEPmtV0fTo";
@@ -37,6 +41,16 @@ fn item_bytes(item: Value) -> Value {
 /// An mdoc of one item whose `issuerAuth` the example key signs under the example's protected
 /// header, and the `Sig_structure` it signed (RFC 9052, Section 4.4).
 fn es384_mdoc() -> (Mdoc, Vec<u8>, Signature) {
+    es384_mdoc_with(Value::Map(vec![
+        (Value::Unsigned(1), Value::Unsigned(2)),
+        (Value::Negative(0), Value::Unsigned(1)),
+        (Value::Negative(1), Value::Bytes(vec![0x01; 32])),
+        (Value::Negative(2), Value::Bytes(vec![0x02; 32])),
+    ]))
+}
+
+/// [`es384_mdoc`] with the `deviceKey` `device_key`.
+fn es384_mdoc_with(device_key: Value) -> (Mdoc, Vec<u8>, Signature) {
     let item = item_bytes(map(vec![
         ("digestID", Value::Unsigned(0)),
         ("random", Value::Bytes(vec![0x11; 16])),
@@ -56,18 +70,7 @@ fn es384_mdoc() -> (Mdoc, Vec<u8>, Signature) {
                 )]),
             )]),
         ),
-        (
-            "deviceKeyInfo",
-            map(vec![(
-                "deviceKey",
-                Value::Map(vec![
-                    (Value::Unsigned(1), Value::Unsigned(2)),
-                    (Value::Negative(0), Value::Unsigned(1)),
-                    (Value::Negative(1), Value::Bytes(vec![0x01; 32])),
-                    (Value::Negative(2), Value::Bytes(vec![0x02; 32])),
-                ]),
-            )]),
-        ),
+        ("deviceKeyInfo", map(vec![("deviceKey", device_key)])),
         ("docType", text("org.example.doc.1")),
         (
             "validityInfo",
@@ -156,4 +159,70 @@ fn an_unknown_algorithm_has_no_digest() {
         .sig_structure()
         .digest_for(CoseAlgorithm::new(-36))
         .is_none());
+}
+
+/// The example key's public point as a COSE_Key of P-384 (RFC 9053, Section 7.1.1: `kty` 2,
+/// `crv` 2, `x` and `y` of 48 bytes).
+fn example_device_key() -> Value {
+    let key = SigningKey::from_slice(&base64url::decode(EXAMPLE_D).unwrap()).unwrap();
+    let point = key.verifying_key().to_encoded_point(false);
+    Value::Map(vec![
+        (Value::Unsigned(1), Value::Unsigned(2)),
+        (Value::Negative(0), Value::Unsigned(2)),
+        (
+            Value::Negative(1),
+            Value::Bytes(point.x().unwrap().to_vec()),
+        ),
+        (
+            Value::Negative(2),
+            Value::Bytes(point.y().unwrap().to_vec()),
+        ),
+    ])
+}
+
+/// A P-384 `deviceKey` signs `deviceSignature` with ES384: the signing input and the
+/// `COSE_Sign1` carry the protected header `{1: -35}`, the example's `h'A1013822'`, and the
+/// 96-byte `r ‖ s` verifies under the key only as ES384.
+#[test]
+fn a_p384_device_key_signs_es384() {
+    let (mdoc, _, _) = es384_mdoc_with(example_device_key());
+    let device_key = mdoc.mso().device_key();
+    assert_eq!(device_key.as_ec().unwrap().curve(), EcCurve::P384);
+    assert_eq!(device_key.algorithm(), SignatureAlgorithm::Es384);
+
+    let selection = [ElementId {
+        name_space: "org.example.1",
+        identifier: "given_name",
+    }];
+    let disclosure = mdoc.disclose(&selection, Vec::new()).unwrap();
+    assert_eq!(disclosure.algorithm(), SignatureAlgorithm::Es384);
+    let session = SessionTranscript::new(Value::Array(vec![Value::Null; 3]).encode());
+    let input = disclosure.signing_input(&session);
+    let structure = decode(input.as_bytes()).unwrap();
+    let structure = structure.as_array().unwrap();
+    assert_eq!(structure[0].as_text(), Some("Signature1"));
+    assert_eq!(structure[1].as_bytes(), Some(EXAMPLE_PROTECTED.as_slice()));
+
+    let key = SigningKey::from_slice(&base64url::decode(EXAMPLE_D).unwrap()).unwrap();
+    let signed: Signature = key.sign(input.as_bytes());
+    let signature = HostSignature::parse(SignatureAlgorithm::Es384, &signed.to_bytes()).unwrap();
+    assert!(signature_verifies(device_key, input.as_bytes(), &signature));
+    // A signature of another algorithm than the key's verifies nothing.
+    let es256 = HostSignature::parse(SignatureAlgorithm::Es256, &signed.to_bytes()[..64]).unwrap();
+    assert!(!signature_verifies(device_key, input.as_bytes(), &es256));
+
+    let response = disclosure.device_response(&signature);
+    let response = decode(&response).unwrap();
+    let document = &response.get("documents").unwrap().as_array().unwrap()[0];
+    let device_signature = document
+        .get("deviceSigned")
+        .and_then(|d| d.get("deviceAuth"))
+        .and_then(|d| d.get("deviceSignature"))
+        .and_then(|d| d.as_array())
+        .unwrap();
+    assert_eq!(
+        device_signature[0].as_bytes(),
+        Some(EXAMPLE_PROTECTED.as_slice())
+    );
+    assert_eq!(device_signature[3].as_bytes().unwrap().len(), 96);
 }

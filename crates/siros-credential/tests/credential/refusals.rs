@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 use siros_codec::cbor::Value as Cbor;
+use siros_codec::signature::SignatureAlgorithm;
 use siros_credential::Credential;
 use siros_wallet_state::WalletState;
 
@@ -62,6 +63,29 @@ fn presentation() -> Value {
     })
 }
 
+/// Makes `payload`'s `cnf.jwk` a P-384 key: coordinates of 48 bytes.
+fn p384_cnf(payload: &mut Value) {
+    let coordinate = |byte: u8| {
+        siros_codec::base64url::encode(&[byte; 48])
+            .as_str()
+            .to_owned()
+    };
+    payload["cnf"]["jwk"] =
+        json!({"kty": "EC", "crv": "P-384", "x": coordinate(1), "y": coordinate(2)});
+}
+
+#[test]
+fn a_p384_cnf_is_a_p384_holder_key() {
+    let (given_name, given_name_digest) = disclosure(&json!(["s0", "given_name", "Ada"]));
+    let mut payload = honest_payload(&given_name_digest);
+    p384_cnf(&mut payload);
+    let state = WalletState::parse(&vc_state(&payload, &[&given_name])).unwrap();
+    let credential = Credential::parse(&state.credentials()[0]).unwrap();
+    let key = credential.holder_key().unwrap();
+    assert_eq!(key.algorithm(), SignatureAlgorithm::Es384);
+    assert_eq!(key.as_ec().unwrap().x(), [1; 48]);
+}
+
 #[test]
 fn each_rule_refuses_its_input() {
     let (given_name, given_name_digest) = disclosure(&json!(["s0", "given_name", "Ada"]));
@@ -94,6 +118,8 @@ fn each_rule_refuses_its_input() {
     let accepted = [
         edited_state(|_| {}),
         entry_state(&data, |_| {}),
+        // RFC 7518, Section 6.2.1: a P-384 key has coordinates of 48 bytes.
+        vc_state(&with(&p384_cnf), &[&given_name]),
         mdoc_state(vec![
             ("given_name", Cbor::text("Ada")),
             ("issue_date", full_date("2024-02-29")),
@@ -275,6 +301,14 @@ fn each_rule_refuses_its_input() {
         (
             "cnf.jwk of another curve",
             "holder_key_type",
+            vc_state(
+                &with(&|p| p["cnf"]["jwk"]["crv"] = json!("P-521")),
+                &[&given_name],
+            ),
+        ),
+        (
+            "cnf.jwk of P-384 with coordinates of 32 bytes",
+            "holder_key_coordinate",
             vc_state(
                 &with(&|p| p["cnf"]["jwk"]["crv"] = json!("P-384")),
                 &[&given_name],

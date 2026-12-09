@@ -1,7 +1,8 @@
 //! A credential of the wallet state, read through its format component (C1).
 
+use siros_codec::key::PublicKey;
 use siros_dcql::{CredentialFormat, CredentialRef, DocType, Vct};
-use siros_mdoc::{Mdoc, P256Key};
+use siros_mdoc::Mdoc;
 use siros_sdjwt::SdJwt;
 #[cfg(feature = "chain")]
 use siros_trust::{ChainError, IssuerChain};
@@ -244,13 +245,13 @@ impl Credential {
         self.validity
     }
 
-    /// The public key a presentation of the credential proves possession of: the P-256 key of
+    /// The public key a presentation of the credential proves possession of, P-256 or P-384:
     /// an SD-JWT VC's `cnf.jwk`, or an mdoc's `deviceKey`. `None` for an SD-JWT VC without
     /// `cnf`, which is bound to no key.
-    pub fn holder_key(&self) -> Option<P256Key> {
+    pub fn holder_key(&self) -> Option<&PublicKey> {
         match &self.body {
             Body::SdJwtVc(vc) => vc.holder_key(),
-            Body::Mdoc(mdoc) => Some(*mdoc.mso().device_key()),
+            Body::Mdoc(mdoc) => Some(mdoc.mso().device_key()),
         }
     }
 

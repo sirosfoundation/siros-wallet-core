@@ -12,7 +12,8 @@
 use std::fmt;
 
 use siros_codec::date::DateTime;
-use siros_mdoc::{es256_verifies, Mdoc, P256Key, PointError};
+use siros_codec::key::{EcCurve, EcKey, PointError, PublicKey};
+use siros_mdoc::{signature_verifies, Mdoc};
 use siros_trust::{AdmittedIssuer, Certificate, CertificateError};
 use zeroize::Zeroizing;
 
@@ -26,7 +27,7 @@ use crate::verifier_id::sha256;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentSigner {
     certificate: Certificate,
-    key: P256Key,
+    key: EcKey,
 }
 
 /// Why a certificate's key is no P-256 key in the systems' form.
@@ -74,8 +75,8 @@ impl DocumentSigner {
         let point = certificate
             .p256_key()
             .ok_or(DocumentSignerError::Key(KeyError::NotP256))?;
-        let key =
-            P256Key::from_sec1(point).map_err(|e| DocumentSignerError::Key(KeyError::Point(e)))?;
+        let key = EcKey::from_sec1(EcCurve::P256, point)
+            .map_err(|e| DocumentSignerError::Key(KeyError::Point(e)))?;
         Ok(Self { certificate, key })
     }
 
@@ -85,8 +86,13 @@ impl DocumentSigner {
     }
 
     /// The issuer key Q.
-    pub fn key(&self) -> &P256Key {
+    pub fn key(&self) -> &EcKey {
         &self.key
+    }
+
+    /// The issuer key Q, as a key that verifies the issuer's signature.
+    pub(crate) fn public_key(&self) -> PublicKey {
+        PublicKey::Ec2(self.key.clone())
     }
 }
 
@@ -215,8 +221,8 @@ impl TestedAttestation {
         };
         let signer = DocumentSigner::parse(document_signer)
             .map_err(|e| Unusable::Unreadable(Unreadable::Signer(e)))?;
-        let signed = es256_verifies(
-            signer.key(),
+        let signed = signature_verifies(
+            &signer.public_key(),
             mdoc.sig_structure().as_bytes(),
             mdoc.issuer_signature(),
         );

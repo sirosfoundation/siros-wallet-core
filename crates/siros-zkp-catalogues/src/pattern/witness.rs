@@ -11,7 +11,7 @@
 use std::fmt;
 
 use siros_codec::date::DateTime;
-use siros_mdoc::{es256_verifies, Mdoc};
+use siros_mdoc::{signature_verifies, Mdoc};
 use siros_trust::AdmittedIssuer;
 use zeroize::Zeroizing;
 
@@ -129,8 +129,8 @@ impl<R: Rulebook + ?Sized> Tested<R> {
         };
         let signer = DocumentSigner::parse(document_signer)
             .map_err(|e| Unusable::Unreadable(Unreadable::Signer(e)))?;
-        let signed = es256_verifies(
-            signer.key(),
+        let signed = signature_verifies(
+            &signer.public_key(),
             read.parts().sig_structure.as_bytes(),
             &read.parts().issuer_signature,
         );

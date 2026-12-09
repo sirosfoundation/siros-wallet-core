@@ -10,10 +10,10 @@
 
 use siros_codec::cbor::Value;
 use siros_codec::date::{Date, DateTime};
-use siros_codec::signature::{Es256Signature, SignatureLength};
+use siros_codec::key::PublicKey;
+use siros_codec::signature::{Signature, SignatureAlgorithm, SignatureLength};
 use siros_mdoc::{
-    CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, Mdoc, P256Key,
-    SigStructure,
+    CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, Mdoc, SigStructure,
 };
 
 use crate::mdoc::{CommitmentFault, ElementFault, FullDateFault};
@@ -30,9 +30,9 @@ pub struct MdocParts {
     /// The COSE `Sig_structure` the issuer signed.
     pub sig_structure: SigStructure,
     /// The issuer's ES256 signature.
-    pub issuer_signature: Es256Signature,
+    pub issuer_signature: Signature,
     /// `deviceKeyInfo.deviceKey`.
-    pub device_key: P256Key,
+    pub device_key: PublicKey,
     /// `validityInfo.validFrom`.
     pub valid_from: DateTime,
     /// `validityInfo.validUntil`.
@@ -146,6 +146,8 @@ pub enum FormFault {
     Algorithm(CoseAlgorithm),
     /// The issuer's signature is no ES256 signature.
     Signature(SignatureLength),
+    /// The device key signs with another algorithm than the circuits take.
+    DeviceKey(SignatureAlgorithm),
     /// The MSO's digest algorithm is another than the form takes.
     DigestAlgorithm(DigestAlgorithm),
     /// The form's namespace is missing.
@@ -224,9 +226,13 @@ pub fn read_mdoc<R: Rulebook + ?Sized>(mdoc: &Mdoc) -> Result<Reading<R>, R::For
     if auth.algorithm() != R::ISSUER_ALGORITHM {
         return Err(fault(FormFault::Algorithm(auth.algorithm())));
     }
-    let issuer_signature =
-        Es256Signature::parse(auth.signature()).map_err(|e| fault(FormFault::Signature(e)))?;
+    let issuer_signature = Signature::parse(SignatureAlgorithm::Es256, auth.signature())
+        .map_err(|e| fault(FormFault::Signature(e)))?;
     let mso = mdoc.mso();
+    // The circuits verify an ES256 device signature: a P-256 device key.
+    if mso.device_key().algorithm() != SignatureAlgorithm::Es256 {
+        return Err(fault(FormFault::DeviceKey(mso.device_key().algorithm())));
+    }
     if mso.digest_algorithm() != R::DIGEST_ALGORITHM {
         return Err(fault(FormFault::DigestAlgorithm(mso.digest_algorithm())));
     }
@@ -240,7 +246,7 @@ pub fn read_mdoc<R: Rulebook + ?Sized>(mdoc: &Mdoc) -> Result<Reading<R>, R::For
         issuer_signed: mdoc.issuer_signed().to_vec(),
         sig_structure: auth.sig_structure().clone(),
         issuer_signature,
-        device_key: *mso.device_key(),
+        device_key: mso.device_key().clone(),
         valid_from: mso.validity().valid_from(),
         valid_until: mso.validity().valid_until(),
     };

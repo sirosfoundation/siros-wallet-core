@@ -3,7 +3,7 @@
 
 use siros_codec::base64url;
 use siros_codec::cbor::Value;
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::{Signature, SignatureAlgorithm};
 use siros_mdoc::{ElementId, Mdoc};
 
 const DEVICE_RESPONSE: &str = include_str!("vectors/annex_d_device_response.hex");
@@ -52,7 +52,9 @@ fn disclosed_pairs_read_back_as_issued() {
                 identifier: item.identifier().as_str(),
             });
             let disclosure = mdoc.disclose(&selection, Vec::new()).unwrap();
-            let response = disclosure.device_response(&Es256Signature::new([0x5a; 64]));
+            let response = disclosure.device_response(
+                &Signature::parse(SignatureAlgorithm::Es256, &[0x5a; 64]).unwrap(),
+            );
             let read = Mdoc::parse(&base64url::encode(&response).into_string()).unwrap();
             let disclosed: Vec<(&str, &[u8])> = read
                 .name_spaces()

@@ -12,9 +12,10 @@
 use std::fmt;
 
 use siros_codec::cbor::Value as Cbor;
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::Signature;
+use siros_codec::signature::SignatureAlgorithm;
 use siros_dcql::DocType;
-use siros_mdoc::{device_signing_input, es256_verifies, DeviceNameSpaces, SessionTranscript};
+use siros_mdoc::{device_signing_input, signature_verifies, DeviceNameSpaces, SessionTranscript};
 use siros_zkp_req::{
     PairRefusal, ProofEnvelope, QueryOption, ReqSetIndex, ResultKey, ZkpPresentation,
 };
@@ -71,6 +72,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
             &session_transcript,
             &DocType::new(R::DOCTYPE),
             &DeviceNameSpaces::empty(),
+            SignatureAlgorithm::Es256,
         );
         let (earliest, cutoff) = pair.bounds().dates().map_err(|Unencodable| {
             ProveError::NotUsable(PairRefusal::Unsupported(Unsupported::AgeBounds))
@@ -131,9 +133,9 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
     /// # Errors
     ///
     /// `device_binding` for a signature that does not verify.
-    pub fn job(&self, device_signature: &Es256Signature) -> Result<ProofJob<R>, ProveError> {
-        let device_key = self.attestation.tested().parts().device_key;
-        if !es256_verifies(&device_key, self.data_to_sign.as_bytes(), device_signature) {
+    pub fn job(&self, device_signature: &Signature) -> Result<ProofJob<R>, ProveError> {
+        let device_key = &self.attestation.tested().parts().device_key;
+        if !signature_verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
             return Err(ProveError::Rejected(vec![ZkpError::Credential(
                 CredentialCode::DeviceBinding,
             )]));
@@ -142,7 +144,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
             self.attestation.tested().attestation(),
             self.seed.secret_seed(),
             self.statement.clone(),
-            *device_signature,
+            device_signature.clone(),
         ))
     }
 
@@ -194,7 +196,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
     /// [`ProveError`]: the device signature, the prover's failure, or its output.
     pub fn prove(
         &self,
-        device_signature: &Es256Signature,
+        device_signature: &Signature,
         prover: &dyn Prover<R>,
     ) -> Result<ZkpPresentation, ProveError> {
         let job = self.job(device_signature)?;

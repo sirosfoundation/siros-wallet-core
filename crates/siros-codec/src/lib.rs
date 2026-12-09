@@ -37,6 +37,7 @@ pub mod cbor;
 pub mod chain;
 pub mod date;
 pub mod json;
+pub mod key;
 pub mod member;
 mod sextets;
 pub mod signature;

@@ -180,7 +180,7 @@ pub enum Coordinate {
     Y,
 }
 
-/// Why a coordinate of the `jwk` is no 32 bytes of base64url.
+/// Why a coordinate of the `jwk` is no base64url of the curve's coordinate size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum CoordinateFault {
     /// It is absent or not a string.
@@ -189,12 +189,12 @@ pub enum CoordinateFault {
     /// The string is not base64url.
     #[error("the string is not base64url")]
     Base64(#[source] Base64Error),
-    /// The bytes number this many, where a P-256 coordinate has 32.
-    #[error("the bytes number {0}, where a P-256 coordinate has 32")]
+    /// The bytes number this many, where the curve's coordinate has 32 (P-256) or 48 (P-384).
+    #[error("the bytes number {0}, not the size of the curve's coordinate")]
     Length(usize),
 }
 
-/// Why an SD-JWT VC's `cnf` gives no P-256 holder key.
+/// Why an SD-JWT VC's `cnf` gives no P-256 or P-384 holder key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("{}", self.code())]
 pub enum HolderKeyError {
@@ -202,9 +202,9 @@ pub enum HolderKeyError {
     Jwk,
     /// The `jwk`'s `kty` is not `EC` (RFC 7518, Section 6.2.1).
     KeyType,
-    /// The `jwk`'s `crv` is not `P-256` (RFC 7518, Section 6.2.1).
+    /// The `jwk`'s `crv` is neither `P-256` nor `P-384` (RFC 7518, Section 6.2.1).
     Curve,
-    /// The `jwk`'s `x` or `y` is not 32 bytes of base64url.
+    /// The `jwk`'s `x` or `y` is not base64url of the curve's coordinate size.
     Coordinate(Coordinate, #[source] CoordinateFault),
 }
 

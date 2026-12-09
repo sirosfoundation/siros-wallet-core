@@ -42,7 +42,7 @@ use sha2::{Digest, Sha256};
 use siros_codec::base64url;
 use siros_codec::cbor::Value as Cbor;
 use siros_codec::date::DateTime;
-use siros_codec::signature::Es256Signature;
+use siros_codec::signature::{Signature as HostSignature, SignatureAlgorithm};
 use siros_oid4vp::ec_jwk_thumbprint;
 use siros_zkp_req::ZkProof;
 use x509_cert::builder::{Builder, CertificateBuilder, Profile};
@@ -330,9 +330,9 @@ pub fn session(query: &Value, nonce: &str) -> Session {
 }
 
 /// The ES256 signature of `data` by the device key of scalar `device`.
-pub fn device_signature(device: u8, data: &[u8]) -> Es256Signature {
+pub fn device_signature(device: u8, data: &[u8]) -> HostSignature {
     let signature: Signature = key(device).sign(data);
-    Es256Signature::new(signature.to_bytes().into())
+    HostSignature::parse(SignatureAlgorithm::Es256, &signature.to_bytes()).unwrap()
 }
 
 /// The pseudonym of `SHA256(DST ‖ seed ‖ 0^32 ‖ SHA256(verifier_id))`, written out.
