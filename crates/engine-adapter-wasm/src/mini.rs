@@ -28,6 +28,9 @@ use wasm_bindgen::prelude::*;
 /// The ES256 P-256 software signer shape both keys use.
 type Signer = kryptering::SoftwareSigner;
 
+/// The JWS algorithm of the mini host's keys, P-256 keys (RFC 7518 §3.4).
+const MINI_KEY_ALGORITHM: &str = "ES256";
+
 fn p256_signer(jwk: &jose_rs::jwk::Jwk) -> Result<Signer, String> {
     let software = jose_rs::jwk::jwk_to_software_key(jwk)
         .map_err(|err| format!("the key does not convert: {err}"))?;
@@ -869,6 +872,14 @@ impl Host for MiniHost {
         &self,
         params: engine_ports::SigningKeyParams,
     ) -> Result<engine_ports::SigningKeyResult, HostError> {
+        // The mini host's keys are P-256 keys: it answers ES256 asks only, and refuses
+        // another algorithm rather than answer a key of the wrong curve (RFC 7518 §3.4).
+        if params.algorithm != MINI_KEY_ALGORITHM {
+            return Err(HostError::Cannot(format!(
+                "the mini host holds no {} key",
+                params.algorithm
+            )));
+        }
         let use_client =
             params
                 .key_id
