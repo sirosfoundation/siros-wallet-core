@@ -710,6 +710,13 @@ fn parse_request_value(
         }
     }
 
+    // The flow reads a bare http(s) client_id as the redirect_uri prefix.
+    // OpenID4VP 1.0 §5.9.3: "Requests using the redirect_uri Client
+    // Identifier Prefix cannot be signed".
+    if from_signed_object && matches!(inferred_scheme, ClientIdScheme::RedirectUri) {
+        return Err(RequestError::SignedRedirectUri);
+    }
+
     // The nonce: required (the P0.6-verified behaviour).
     let nonce = obj
         .get("nonce")
@@ -744,6 +751,22 @@ fn parse_request_value(
     // the response returns through the browser instead.
     if response_uri.is_empty() && redirect_uri.is_empty() && !response_mode.is_dc_api() {
         return Err(RequestError::NotRecognized);
+    }
+
+    // A request that declares the redirect_uri prefix is answered at its
+    // client_id. OpenID4VP 1.0 §5.9.3: the Client Identifier "is the
+    // Verifier's Redirect URI (or Response URI when Response Mode
+    // direct_post is used)".
+    let endpoint = if response_uri.is_empty() {
+        &redirect_uri
+    } else {
+        &response_uri
+    };
+    if claimed_scheme == "redirect_uri" && !endpoint.is_empty() && *endpoint != client_id {
+        return Err(RequestError::RedirectUriEndpoint {
+            client_id,
+            endpoint: endpoint.clone(),
+        });
     }
 
     // The dc_api channel forbids both URIs (OpenID4VP 1.0 §8.4: the

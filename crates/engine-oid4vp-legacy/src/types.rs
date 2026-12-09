@@ -335,6 +335,23 @@ pub enum RequestError {
     /// registration certificate.
     #[error("oid4vp: verifier_info: {0}")]
     VerifierInfo(String),
+    /// A signed request under the `redirect_uri` prefix, which the flow
+    /// reads a bare `http(s)` client_id as. OpenID4VP 1.0 §5.9.3:
+    /// "Requests using the redirect_uri Client Identifier Prefix cannot be
+    /// signed".
+    #[error("oid4vp: a request of the redirect_uri prefix cannot be signed")]
+    SignedRedirectUri,
+    /// A request that declares the `redirect_uri` prefix names a response
+    /// endpoint other than its client_id. OpenID4VP 1.0 §5.9.3: the
+    /// Client Identifier "is the Verifier's Redirect URI (or Response URI
+    /// when Response Mode direct_post is used)".
+    #[error("oid4vp: the redirect_uri client_id {client_id:?} is not its endpoint {endpoint:?}")]
+    RedirectUriEndpoint {
+        /// The client_id the request named.
+        client_id: String,
+        /// The response endpoint the request named.
+        endpoint: String,
+    },
 }
 
 // ─── Transaction Data (OpenID4VP §5.1) ────────────────────────────────────
