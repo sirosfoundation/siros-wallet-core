@@ -3,7 +3,7 @@
 //! request the credential picker reads.
 
 use siros_openid4vp::arrival::{DcApiRequest, ReceivedForm};
-use siros_openid4vp::authenticate::{Authenticated, VerifierId as AuthenticatedId};
+use siros_openid4vp::authenticate::{Authenticated, Verifier, VerifierId as AuthenticatedId};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::ids::ClientId;
 use siros_openid4vp::json::{Node, Object};
@@ -22,15 +22,28 @@ const RESPONSE_MODES: [(ChannelKind, &str); 3] = [
     (ChannelKind::DcApi, "dc_api.jwt"),
 ];
 
+/// Whether the answers of a Response Mode on a channel go sealed (OpenID4VP 1.0, Section 8.3).
+pub trait Seals {
+    /// Whether the answers of the mode `name` on `channel` go sealed.
+    fn seals(&self, channel: ChannelKind, name: &str) -> bool;
+}
+
+/// The registry seals the answers of each `jwe_mode` registration ([`Registry::seals`]).
+impl<H: Build> Seals for Registry<H> {
+    fn seals(&self, channel: ChannelKind, name: &str) -> bool {
+        Registry::seals(self, channel, name)
+    }
+}
+
 /// Whether the Response Mode `name` of a request on `channel` meets nym_auth's rule. The
 /// rulebook names the mode on the channel (nym_auth catalogue, "Response confidentiality"):
 /// `direct_post.cwt` (`zkp_req`, Section 6.2) or `direct_post.jwt` over redirects, `dc_api.jwt`
-/// over the Digital Credentials API. `registry` seals its answers ([`Registry::seals`];
-/// OpenID4VP 1.0, Section 8.3). The core seals `direct_post.jwt` and `dc_api.jwt`.
-/// `direct_post.cwt` passes once a registration seals it (design doc, decision 14).
+/// over the Digital Credentials API. `seals` states that its answers go sealed (OpenID4VP 1.0,
+/// Section 8.3). The core seals `direct_post.jwt` and `dc_api.jwt`. `direct_post.cwt` passes
+/// once a registration seals it (design doc, decision 14).
 #[must_use]
-pub fn encrypted_mode<H: Build>(registry: &Registry<H>, channel: ChannelKind, name: &str) -> bool {
-    RESPONSE_MODES.contains(&(channel, name)) && registry.seals(channel, name)
+pub fn encrypted_mode<S: Seals + ?Sized>(seals: &S, channel: ChannelKind, name: &str) -> bool {
+    RESPONSE_MODES.contains(&(channel, name)) && seals.seals(channel, name)
 }
 
 /// The `format` of a registration certificate in `verifier_info` (ETSI TS 119 472-2 V1.2.1,
@@ -173,25 +186,25 @@ pub enum DcApiProtocol {
 
 /// The Client Identifier of `request` when it meets the policy: signed under a prefix other
 /// than `redirect_uri`, over the Digital Credentials API as `openid4vp-v1-signed`, and answered
-/// in the Response Mode the core routes, which meets [`encrypted_mode`] over `registry`. Its
+/// in the Response Mode the core routes, which meets [`encrypted_mode`] over `seals`. Its
 /// `verifier_info` meets OpenID4VP 1.0, Section 5.1. The core authenticated a request before
 /// the wallet reads it: its Verifier is trusted.
 ///
 /// # Errors
 ///
 /// [`RequestRefusal`]: the first rule `request` breaks.
-pub fn signed_and_encrypted<'r, R: PolicyRequest, H: Build>(
+pub fn signed_and_encrypted<'r, R: PolicyRequest, S: Seals + ?Sized>(
     request: &'r R,
-    registry: &Registry<H>,
+    seals: &S,
 ) -> Result<&'r ClientId<'r>, RequestRefusal> {
-    checked(request, registry).map(|(client, _)| client)
+    checked(request, seals).map(|(client, _)| client)
 }
 
 /// The Client Identifier of [`signed_and_encrypted`], and whether `verifier_info` carries a
 /// registration certificate.
-fn checked<'r, R: PolicyRequest, H: Build>(
+fn checked<'r, R: PolicyRequest, S: Seals + ?Sized>(
     request: &'r R,
-    registry: &Registry<H>,
+    seals: &S,
 ) -> Result<(&'r ClientId<'r>, bool), RequestRefusal> {
     let policy = RequestRefusal::Policy;
     let client = request
@@ -207,7 +220,7 @@ fn checked<'r, R: PolicyRequest, H: Build>(
     };
     if !request
         .response_mode()
-        .is_some_and(|mode| encrypted_mode(registry, channel, mode.as_str()))
+        .is_some_and(|mode| encrypted_mode(seals, channel, mode.as_str()))
     {
         return Err(policy(PolicyRule::ResponseMode));
     }
@@ -258,12 +271,12 @@ fn carries_registration(verifier_info: Option<&Node<'_>>) -> Result<bool, Policy
 /// # Errors
 ///
 /// [`RequestRefusal`]: the first rule `request` breaks.
-pub fn admitted<R: PolicyRequest, H: Build>(
+pub fn admitted<R: PolicyRequest, S: Seals + ?Sized>(
     request: &R,
     form: VerifierIdForm,
-    registry: &Registry<H>,
+    seals: &S,
 ) -> Result<VerifierId, RequestRefusal> {
-    let (client, carried) = checked(request, registry)?;
+    let (client, carried) = checked(request, seals)?;
     let stated = Stated::of(request.facts(), carried).map_err(RequestRefusal::VerifierId)?;
     match form {
         VerifierIdForm::X509SanDns => VerifierId::x509_san_dns(client, stated.intermediary()),
@@ -318,14 +331,19 @@ impl PolicyRequest for Envelope<'_> {
     }
 }
 
+/// The Client Identifier the core authenticated the Verifier by; `None` for an Origin.
+fn authenticated_client<'v>(verifier: &'v Verifier<'_>) -> Option<&'v ClientId<'v>> {
+    match verifier.id() {
+        AuthenticatedId::Client { client_id, .. } => Some(client_id),
+        AuthenticatedId::Origin(_) => None,
+    }
+}
+
 /// The request the core authenticated: its Verifier's Client Identifier, its channel, its
 /// Response Mode, its `verifier_info` and the trust decision's facts.
 impl PolicyRequest for Authenticated<'_> {
     fn client(&self) -> Option<&ClientId<'_>> {
-        match self.verifier().id() {
-            AuthenticatedId::Client { client_id, .. } => Some(client_id),
-            AuthenticatedId::Origin(_) => None,
-        }
+        authenticated_client(self.verifier())
     }
 
     fn dc_api_request(&self) -> Option<DcApiProtocol> {
@@ -342,5 +360,39 @@ impl PolicyRequest for Authenticated<'_> {
 
     fn facts(&self) -> Option<&Object<'static>> {
         self.verifier().facts()
+    }
+}
+
+/// A request in phase 2 of the core's flows: the envelope the core read and the Verifier it
+/// authenticated, which a format's phase 2 reads (`AnsweredContext::verifier`).
+#[derive(Debug, Clone, Copy)]
+pub struct Verified<'a> {
+    /// The envelope.
+    pub envelope: &'a Envelope<'a>,
+    /// The authenticated Verifier.
+    pub verifier: &'a Verifier<'a>,
+}
+
+/// The Verifier's Client Identifier, the request's channel, Response Mode and `verifier_info`, and
+/// the trust decision's facts, as for [`Authenticated`].
+impl PolicyRequest for Verified<'_> {
+    fn client(&self) -> Option<&ClientId<'_>> {
+        authenticated_client(self.verifier)
+    }
+
+    fn dc_api_request(&self) -> Option<DcApiProtocol> {
+        protocol(self.envelope)
+    }
+
+    fn response_mode(&self) -> Option<ModeName> {
+        answered(self.envelope)
+    }
+
+    fn verifier_info(&self) -> Option<&Node<'_>> {
+        self.envelope.verifier_info()
+    }
+
+    fn facts(&self) -> Option<&Object<'static>> {
+        self.verifier.facts()
     }
 }
