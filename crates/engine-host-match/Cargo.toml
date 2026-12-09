@@ -2,25 +2,25 @@
 name = "engine-host-match"
 version = "0.1.0"
 edition = "2021"
-description = "The engine Host port's match half, shared by the adapter hosts (the headless holder, the CLI wallet): MatchParams in, the presentation core's Matching over the wallet state, MatchResult out — the Sign effects never cross (they stay behind the WSCD/Host port)"
+description = "A host's stored credentials as the presentation core's wallet: the registrations, issuer facts and usability of the engine's request_wallet answer, from a credential store or the private data container's wallet state"
 license = "BSD-2-Clause"
 rust-version.workspace = true
 
 [dependencies]
 engine-ports = { path = "../engine-ports" }
-siros-codec = { package = "legacy-siros-codec", path = "../legacy/siros-codec" }
-siros-credential = { package = "legacy-siros-credential", path = "../legacy/siros-credential", features = ["chain"] }
-siros-dcql = { package = "legacy-siros-dcql", path = "../legacy/siros-dcql" }
-siros-oid4vp = { package = "legacy-siros-oid4vp", path = "../legacy/siros-oid4vp" }
-siros-presentation = { package = "legacy-siros-presentation", path = "../legacy/siros-presentation", features = ["wallet"] }
-siros-transaction-data = { package = "legacy-siros-transaction-data", path = "../legacy/siros-transaction-data" }
-siros-trust = { package = "legacy-siros-trust", path = "../legacy/siros-trust" }
-siros-wallet-state = { package = "legacy-siros-wallet-state", path = "../legacy/siros-wallet-state" }
-siros-zkp-catalogues = { package = "legacy-siros-zkp-catalogues", path = "../legacy/siros-zkp-catalogues" }
-serde_json = "1"
+# The registration of each format the core reads: SD-JWT VC, mdoc, and nym_auth under zkp_req.
+siros-openid4vp = { workspace = true, features = ["resolve"] }
+siros-sdjwt = { workspace = true }
+siros-mdoc = { workspace = true }
+siros-zkp-catalogues = { workspace = true, features = ["plugin"] }
+# The issuer facts at registration (TR3) and the least-used instance of a batch (C5).
+siros-trust = { workspace = true }
+siros-wallet-state = { workspace = true }
+base64 = { workspace = true }
 thiserror = "2"
 
 [dev-dependencies]
-siros-presentation = { package = "legacy-siros-presentation", path = "../legacy/siros-presentation", features = ["test-fixtures"] }
-siros-wallet-state = { package = "legacy-siros-wallet-state", path = "../legacy/siros-wallet-state" }
 serde_json = "1"
+siros-testkit = { workspace = true }
+siros-openid4vp = { workspace = true, features = ["resolve", "dc-api", "claims"] }
+siros-mdoc = { workspace = true, features = ["test-util"] }

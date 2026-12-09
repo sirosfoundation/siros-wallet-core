@@ -45,12 +45,11 @@ members = [
     "crates/engine-adapter-wasm",
     "crates/wmp-member",
     "crates/engine-conformance",
-    # main's adapters over its own presentation crates: the headless holder and the hosts' match.
+    # main's adapters: the headless holder, and a host's stored credentials as the core's wallet.
     "crates/engine-adapter-headless",
     "crates/engine-host-match",
-    # main's presentation crates, as main has them, for the two adapters above. Each package is
-    # `legacy-<name>`; its library keeps the name its code uses. No crate of the presentation core
-    # depends on one.
+    # main's presentation crates, as main has them. Each package is `legacy-<name>`; its library
+    # keeps the name its code uses. No crate depends on one.
     "crates/legacy/siros-codec",
     "crates/legacy/siros-credential",
     "crates/legacy/siros-dcql",

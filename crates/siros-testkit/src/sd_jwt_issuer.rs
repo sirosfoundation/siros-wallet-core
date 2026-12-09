@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use siros_openid4vp::json::Node;
 
@@ -189,6 +189,20 @@ impl Issuing {
 /// The view lacks `type`, `alg` or an object `values`, or a claim name of `values` is reserved or
 /// permanent.
 pub fn issue(view: &Node<'_>) -> Result<String, IssueError> {
+    issued(view, &[])
+}
+
+/// [`issue`] whose header holds `x5c` (RFC 7515 §4.1.6): the DER certificates `chain`, the
+/// signer's first, each in base64.
+///
+/// # Errors
+///
+/// As [`issue`].
+pub fn issue_chained(view: &Node<'_>, chain: &[Vec<u8>]) -> Result<String, IssueError> {
+    issued(view, chain)
+}
+
+fn issued(view: &Node<'_>, chain: &[Vec<u8>]) -> Result<String, IssueError> {
     let values = view
         .get("values")
         .filter(|values| values.as_object().is_some())
@@ -209,10 +223,15 @@ pub fn issue(view: &Node<'_>) -> Result<String, IssueError> {
     }
     payload.push(("_sd_alg".into(), text("sha-256")));
     payload.push(("_sd".into(), digests));
-    let header = Node::object([
+    let mut header: Members = vec![
         (Cow::Borrowed("alg"), text(member(view, "alg")?)),
         (Cow::Borrowed("typ"), text(DOCUMENT)),
-    ])?;
+    ];
+    if !chain.is_empty() {
+        let certificates = chain.iter().map(|der| text(&STANDARD.encode(der)));
+        header.push((Cow::Borrowed("x5c"), Node::Array(certificates.collect())));
+    }
+    let header = Node::object(header)?;
     let input = format!(
         "{}.{}",
         encoded_json(&header),

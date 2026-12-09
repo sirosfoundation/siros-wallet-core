@@ -21,6 +21,8 @@ const SECP256R1: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01,
 const ECDSA_SHA256: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
 const COMMON_NAME: &[u8] = &[0x06, 0x03, 0x55, 0x04, 0x03];
 const SUBJECT_ALT_NAME: &[u8] = &[0x06, 0x03, 0x55, 0x1d, 0x11];
+/// basicConstraints (RFC 5280 §4.2.1.9).
+const BASIC_CONSTRAINTS: &[u8] = &[0x06, 0x03, 0x55, 0x1d, 0x13];
 
 /// A DER TLV: the tag, the definite length in its shortest form, the content.
 fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
@@ -84,6 +86,30 @@ pub struct Leaf<'a> {
 ///
 /// The test root's secret is no P-256 scalar, a bug of the kit.
 pub fn certificate(leaf: &Leaf<'_>) -> Result<Vec<u8>, p256::elliptic_curve::Error> {
+    issued(leaf, &[])
+}
+
+/// The test root's self-issued certificate with basicConstraints `cA` (RFC 5280 §4.2.1.9): the
+/// anchor of a path to a certificate [`certificate`] issued.
+///
+/// # Errors
+///
+/// The test root's secret is no P-256 scalar, a bug of the kit.
+pub fn ca_root() -> Result<Vec<u8>, p256::elliptic_curve::Error> {
+    let ca = sequence(&[&tlv(0x01, &[0xff])]);
+    let basic_constraints = sequence(&[BASIC_CONSTRAINTS, &tlv(0x01, &[0xff]), &tlv(0x04, &ca)]);
+    let leaf = Leaf {
+        subject: "SIROS test root",
+        point: point(&ROOT)?,
+        dns: &[],
+        uris: &[],
+    };
+    issued(&leaf, &[basic_constraints])
+}
+
+/// The DER certificate of the leaf, with its subjectAltName and `extensions`, issued by the test
+/// root and signed with its key.
+fn issued(leaf: &Leaf<'_>, extensions: &[Vec<u8>]) -> Result<Vec<u8>, p256::elliptic_curve::Error> {
     let algorithm = sequence(&[ECDSA_SHA256]);
     let key_algorithm = sequence(&[EC_PUBLIC_KEY, SECP256R1]);
     let spki = sequence(&[
@@ -100,6 +126,7 @@ pub fn certificate(leaf: &Leaf<'_>) -> Result<Vec<u8>, p256::elliptic_curve::Err
         name(leaf.subject),
         spki,
     ];
+    let mut all: Vec<Vec<u8>> = extensions.to_vec();
     if !leaf.dns.is_empty() || !leaf.uris.is_empty() {
         let names: Vec<u8> = leaf
             .dns
@@ -107,8 +134,13 @@ pub fn certificate(leaf: &Leaf<'_>) -> Result<Vec<u8>, p256::elliptic_curve::Err
             .flat_map(|dns| tlv(0x82, dns.as_bytes()))
             .chain(leaf.uris.iter().flat_map(|uri| tlv(0x86, uri.as_bytes())))
             .collect();
-        let extension = sequence(&[SUBJECT_ALT_NAME, &tlv(0x04, &tlv(0x30, &names))]);
-        tbs.push(tlv(0xa3, &sequence(&[&extension])));
+        all.push(sequence(&[
+            SUBJECT_ALT_NAME,
+            &tlv(0x04, &tlv(0x30, &names)),
+        ]));
+    }
+    if !all.is_empty() {
+        tbs.push(tlv(0xa3, &tlv(0x30, &all.concat())));
     }
     let tbs = tlv(0x30, &tbs.concat());
     let signed: DerSignature = SigningKey::from(p256::SecretKey::from_slice(&ROOT)?).sign(&tbs);

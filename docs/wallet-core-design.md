@@ -7141,7 +7141,7 @@ engine-adapter-server, engine-adapter-wasm, engine-conformance     the colleague
 engine-oid4vp         the engine's OpenID4VP flow over the core, and its dispatcher
 └── engine-oid4vp-legacy   the colleague's: the engine's own OpenID4VP flow (section 10.4)
 engine-adapter-headless, engine-host-match    the colleague's: the headless holder and the hosts' match
-crates/legacy/        the colleague's presentation crates, for engine-host-match
+crates/legacy/        the colleague's presentation crates, which no crate depends on
 proving/              the colleague's: the proof backends and the browser presenter
 ```
 
@@ -7190,7 +7190,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
 | engine-adapter-server | its own | the engine crates; siros-trust and siros-openid4vp, for the RFC 5280 path of a DPoP proof's `x5c` chain (wmp-core §4.4.8) |
 | engine-adapter-headless | its own | the engine crates; siros-openid4vp (`claims`, `transaction-data`), siros-sdjwt and siros-ts12, for the legacy port's presenter |
-| engine-host-match | its own | the engine crates; the legacy crates |
+| engine-host-match | its own | engine-ports; siros-openid4vp (`resolve`), siros-sdjwt, siros-mdoc, siros-zkp-catalogues (`plugin`), siros-trust and siros-wallet-state, for the registration of a host's stored credentials |
 | `proving/`: siros-zkp-backend-longfellow, siros-zkp-backend-vega, siros-zkp-req-wasm, e2e | their own | siros-openid4vp, siros-zkp-req, siros-zkp-catalogues, siros-trust, siros-mdoc |
 
 The plan's crate table names siros-zkp-req as "zkp_req's existing format, until the zkp_req
@@ -7203,8 +7203,7 @@ traits is siros-zkp-catalogues' `plugin` (milestone 9's O5).
 siros-presentation, siros-transaction-data, and the base's siros-mdoc and siros-sdjwt, whose names
 pass to the plan's crates. siros-matcher stays in siros-dc-matcher.
 
-**Legacy.** `crates/legacy/` holds `main`'s presentation crates at 87c08842, for
-engine-host-match:
+**Legacy.** `crates/legacy/` holds `main`'s presentation crates at 87c08842:
 - the seven crates above, and `main`'s siros-mdoc, siros-sdjwt, siros-trust, siros-wallet-state,
   siros-zkp-req and siros-zkp-catalogues;
 - each as the package `legacy-<name>`, whose library keeps the name its code uses;
@@ -7515,6 +7514,8 @@ SIROS crate.
 
 The app composes a registration from these pieces, as section 4.3's credential registration row
 assigns it. Each rule a registration applies has one implementation, in the crate named above.
+engine-host-match composes them for a host that keeps its credentials in a store or in the wallet
+state, and gives the engine's `request_wallet` answer.
 
 ### 10.4 The engine and the core
 

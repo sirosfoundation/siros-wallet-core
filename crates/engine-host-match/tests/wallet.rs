@@ -1,0 +1,677 @@
+// Copyright 2026 SIROS Foundation. BSD 2-Clause License.
+//! The store's credentials as the core reads them: the seven OpenID4VP 1.0 DCQL examples
+//! (`siros-openid4vp/tests/data/spec_vectors`) answered as §6.1 to §6.4 and §7 state, issuer
+//! admission by the trust store (§6.1.1), and the least-used instance of a batch (C5).
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use engine_host_match::{state_wallet, store_wallet, Provisioned, StoreCredential};
+use engine_ports::RegisteredCredential;
+use serde_json::{json, Value};
+use siros_mdoc::{DeviceMac, TestDeviceMac};
+use siros_openid4vp::claims::{Claims, Step};
+use siros_openid4vp::host::Timestamp;
+use siros_openid4vp::host::{Haip, Platform, RequestDecryption};
+use siros_openid4vp::ids::{AuthorityType, AuthorityValue, CredentialId, DocumentKey, FormatId};
+use siros_openid4vp::json::Node;
+use siros_openid4vp::matching::{Accepted, Match};
+use siros_openid4vp::plugins::Registry;
+use siros_openid4vp::wallet::{Credential, Document, Facts, HeldAuthority, Holder, Wallet};
+use siros_testkit::fixtures::{env, openid4vp, parameters, request_of, spec_vector, unsigned};
+use siros_testkit::x509::{ca_root, certificate, point, Leaf};
+use siros_testkit::{render, TestHaip, TestPlatform, TestRequestDecryption};
+use siros_trust::TrustStore;
+use siros_wallet_state::WalletState;
+
+/// A credential the wallet holds: its label, its format, its type and its claims.
+struct Held {
+    label: &'static str,
+    mdoc: bool,
+    kind: &'static str,
+    values: &'static str,
+}
+
+/// One example: its file, the wallet, and what each credential answers.
+struct Row {
+    vector: &'static str,
+    wallet: &'static [Held],
+    answers: &'static [(
+        &'static str,
+        &'static str,
+        &'static [&'static [&'static str]],
+    )],
+}
+
+const IDC: &str = "https://credentials.example.com/identity_credential";
+const MVRC: &str = "org.iso.7367.1.mVRC";
+const MDL: &str = "org.iso.18013.5.1.mDL";
+
+const TABLE: [Row; 7] = [
+    // §6.4.1: without claim_sets, the one option holds every claim.
+    Row {
+        vector: "simple",
+        wallet: &[
+            Held {
+                label: "answers",
+                mdoc: false,
+                kind: IDC,
+                values: r#"{"family_name": "Doe", "given_name": "Jane", "address": {"street_address": "Main St 1", "locality": "Berlin"}}"#,
+            },
+            Held {
+                label: "other-type",
+                mdoc: false,
+                kind: "https://other.example/credential",
+                values: r#"{"family_name": "Doe", "given_name": "Jane", "address": {"street_address": "Main St 1"}}"#,
+            },
+            Held {
+                label: "lacks-claim",
+                mdoc: false,
+                kind: IDC,
+                values: r#"{"family_name": "Doe", "given_name": "Jane", "address": {"locality": "Berlin"}}"#,
+            },
+        ],
+        answers: &[(
+            "answers",
+            "my_credential",
+            &[&[
+                r#"["family_name"]"#,
+                r#"["given_name"]"#,
+                r#"["address","street_address"]"#,
+            ]],
+        )],
+    },
+    // §7.2: an mdoc path is a name space and an element identifier.
+    Row {
+        vector: "simple_mdoc",
+        wallet: &[
+            Held {
+                label: "answers",
+                mdoc: true,
+                kind: MVRC,
+                values: r#"{"org.iso.7367.1": {"vehicle_holder": "Jane Doe"}, "org.iso.18013.5.1": {"given_name": "Jane"}}"#,
+            },
+            Held {
+                label: "other-type",
+                mdoc: true,
+                kind: MDL,
+                values: r#"{"org.iso.7367.1": {"vehicle_holder": "Jane Doe"}, "org.iso.18013.5.1": {"given_name": "Jane"}}"#,
+            },
+            Held {
+                label: "lacks-claim",
+                mdoc: true,
+                kind: MVRC,
+                values: r#"{"org.iso.7367.1": {"vehicle_holder": "Jane Doe"}, "org.iso.18013.5.1": {"family_name": "Doe"}}"#,
+            },
+        ],
+        answers: &[(
+            "answers",
+            "my_credential",
+            &[&[
+                r#"["org.iso.7367.1","vehicle_holder"]"#,
+                r#"["org.iso.18013.5.1","given_name"]"#,
+            ]],
+        )],
+    },
+    // §6.1: each query matches by its own format and meta.
+    Row {
+        vector: "multi_credentials",
+        wallet: &[
+            Held {
+                label: "answers-pid",
+                mdoc: false,
+                kind: IDC,
+                values: r#"{"given_name": "Jane", "family_name": "Doe", "address": {"street_address": "Main St 1"}}"#,
+            },
+            Held {
+                label: "answers-mdl",
+                mdoc: true,
+                kind: MVRC,
+                values: r#"{"org.iso.7367.1": {"vehicle_holder": "Jane Doe"}, "org.iso.18013.5.1": {"given_name": "Jane"}}"#,
+            },
+            Held {
+                label: "other-type",
+                mdoc: true,
+                kind: MDL,
+                values: r#"{"org.iso.7367.1": {"vehicle_holder": "Jane Doe"}, "org.iso.18013.5.1": {"given_name": "Jane"}}"#,
+            },
+            Held {
+                label: "lacks-claim",
+                mdoc: false,
+                kind: IDC,
+                values: r#"{"given_name": "Jane", "family_name": "Doe"}"#,
+            },
+        ],
+        answers: &[
+            (
+                "answers-pid",
+                "pid",
+                &[&[
+                    r#"["given_name"]"#,
+                    r#"["family_name"]"#,
+                    r#"["address","street_address"]"#,
+                ]],
+            ),
+            (
+                "answers-mdl",
+                "mdl",
+                &[&[
+                    r#"["org.iso.7367.1","vehicle_holder"]"#,
+                    r#"["org.iso.18013.5.1","given_name"]"#,
+                ]],
+            ),
+        ],
+    },
+    // §6.2: credential_sets choose among queries; each query still matches by §6.1 and §6.4.
+    Row {
+        vector: "credentials_alternatives",
+        wallet: &[
+            Held {
+                label: "answers",
+                mdoc: false,
+                kind: IDC,
+                values: r#"{"given_name": "Jane", "family_name": "Doe", "address": {"street_address": "Main St 1"}}"#,
+            },
+            Held {
+                label: "other-type",
+                mdoc: false,
+                kind: "https://unknown.example/pid",
+                values: r#"{"given_name": "Jane", "family_name": "Doe", "address": {"street_address": "Main St 1"}}"#,
+            },
+            Held {
+                label: "lacks-claim",
+                mdoc: false,
+                kind: IDC,
+                values: r#"{"given_name": "Jane", "address": {"street_address": "Main St 1"}}"#,
+            },
+        ],
+        answers: &[(
+            "answers",
+            "pid",
+            &[&[
+                r#"["given_name"]"#,
+                r#"["family_name"]"#,
+                r#"["address","street_address"]"#,
+            ]],
+        )],
+    },
+    // §6.4.1: claim_sets are the options, in the Verifier's order; a credential answers each option
+    // whose claims it holds.
+    Row {
+        vector: "claims_alternatives",
+        wallet: &[
+            Held {
+                label: "answers",
+                mdoc: false,
+                kind: IDC,
+                values: r#"{"family_name": "Doe", "postal_code": "90210", "locality": "Berlin", "region": "BE", "date_of_birth": "1990-01-01"}"#,
+            },
+            Held {
+                label: "other-type",
+                mdoc: false,
+                kind: "https://other.example/credential",
+                values: r#"{"family_name": "Doe", "postal_code": "90210", "locality": "Berlin", "region": "BE", "date_of_birth": "1990-01-01"}"#,
+            },
+            Held {
+                label: "lacks-claim",
+                mdoc: false,
+                kind: IDC,
+                values: r#"{"family_name": "Doe", "postal_code": "90210", "region": "BE", "date_of_birth": "1990-01-01"}"#,
+            },
+        ],
+        answers: &[
+            (
+                "answers",
+                "pid",
+                &[
+                    &[
+                        r#"["family_name"]"#,
+                        r#"["locality"]"#,
+                        r#"["region"]"#,
+                        r#"["date_of_birth"]"#,
+                    ],
+                    &[
+                        r#"["family_name"]"#,
+                        r#"["postal_code"]"#,
+                        r#"["date_of_birth"]"#,
+                    ],
+                ],
+            ),
+            (
+                "lacks-claim",
+                "pid",
+                &[&[
+                    r#"["family_name"]"#,
+                    r#"["postal_code"]"#,
+                    r#"["date_of_birth"]"#,
+                ]],
+            ),
+        ],
+    },
+    // §6.3: a claim with values matches when a selected value equals one of them.
+    Row {
+        vector: "value_matching_simple",
+        wallet: &[
+            Held {
+                label: "answers",
+                mdoc: false,
+                kind: IDC,
+                values: r#"{"family_name": "Doe", "given_name": "Jane", "address": {"street_address": "Main St 1"}, "postal_code": "90211"}"#,
+            },
+            Held {
+                label: "other-type",
+                mdoc: false,
+                kind: "https://other.example/credential",
+                values: r#"{"family_name": "Doe", "given_name": "Jane", "address": {"street_address": "Main St 1"}, "postal_code": "90210"}"#,
+            },
+            Held {
+                label: "lacks-claim",
+                mdoc: false,
+                kind: IDC,
+                values: r#"{"family_name": "Doe", "given_name": "Jane", "address": {"street_address": "Main St 1"}}"#,
+            },
+            Held {
+                label: "other-value",
+                mdoc: false,
+                kind: IDC,
+                values: r#"{"family_name": "Smith", "given_name": "Jane", "address": {"street_address": "Main St 1"}, "postal_code": "90210"}"#,
+            },
+        ],
+        answers: &[(
+            "answers",
+            "my_credential",
+            &[&[
+                r#"["family_name"]"#,
+                r#"["given_name"]"#,
+                r#"["address","street_address"]"#,
+                r#"["postal_code"]"#,
+            ]],
+        )],
+    },
+    // §6.1 and §6.2: each query matches on its own; the optional set adds what the wallet holds.
+    Row {
+        vector: "complex_mdoc",
+        wallet: &[
+            Held {
+                label: "answers",
+                mdoc: true,
+                kind: MDL,
+                values: r#"{"org.iso.18013.5.1": {"given_name": "Jane", "family_name": "Doe", "portrait": "AAEC", "resident_address": "Main St 1", "resident_country": "DE"}}"#,
+            },
+            Held {
+                label: "other-type",
+                mdoc: true,
+                kind: MVRC,
+                values: r#"{"org.iso.18013.5.1": {"given_name": "Jane", "family_name": "Doe", "portrait": "AAEC", "resident_address": "Main St 1", "resident_country": "DE"}}"#,
+            },
+            Held {
+                label: "lacks-claim",
+                mdoc: true,
+                kind: MDL,
+                values: r#"{"org.iso.18013.5.1": {"given_name": "Jane", "family_name": "Doe", "resident_address": "Main St 1", "resident_country": "DE"}}"#,
+            },
+        ],
+        answers: &[
+            (
+                "answers",
+                "mdl-id",
+                &[&[
+                    r#"["org.iso.18013.5.1","given_name"]"#,
+                    r#"["org.iso.18013.5.1","family_name"]"#,
+                    r#"["org.iso.18013.5.1","portrait"]"#,
+                ]],
+            ),
+            (
+                "answers",
+                "mdl-address",
+                &[&[
+                    r#"["org.iso.18013.5.1","resident_address"]"#,
+                    r#"["org.iso.18013.5.1","resident_country"]"#,
+                ]],
+            ),
+            (
+                "lacks-claim",
+                "mdl-address",
+                &[&[
+                    r#"["org.iso.18013.5.1","resident_address"]"#,
+                    r#"["org.iso.18013.5.1","resident_country"]"#,
+                ]],
+            ),
+        ],
+    },
+];
+
+/// 2026-12-10T00:00:00Z, inside the test certificates' and credentials' validity.
+const NOW: Timestamp = Timestamp(1_796_860_800);
+
+/// The test issuer's chain: its certificate, which the test root issued, then the root.
+fn chain() -> Vec<Vec<u8>> {
+    let leaf = Leaf {
+        subject: "SIROS test issuer",
+        point: point(&[7; 32]).expect("a P-256 scalar"),
+        dns: &[],
+        uris: &[],
+    };
+    vec![
+        certificate(&leaf).expect("the leaf"),
+        ca_root().expect("the root"),
+    ]
+}
+
+/// The credential `held` as the test issuer issues it, with its chain, in its stored form.
+fn stored(held: &Held, chained: bool) -> StoreCredential {
+    let keyed = if held.mdoc {
+        r#""issuer_alg": -7, "device_alg": -7, "device_curve": "P-256""#
+    } else {
+        r#""alg": "ES256", "key_alg": "ES256""#
+    };
+    let view = Node::parse(&format!(
+        r#"{{"type": "{}", "metadata": {{}}, "values": {}, {keyed}}}"#,
+        held.kind, held.values
+    ))
+    .expect("a view")
+    .into_owned();
+    let chain = if chained { chain() } else { Vec::new() };
+    let (format, data) = if held.mdoc {
+        let issued = siros_testkit::issuer::issue_chained(&view, &chain).expect("an mdoc");
+        ("mso_mdoc", URL_SAFE_NO_PAD.encode(issued))
+    } else if chained {
+        let issued = siros_testkit::sd_jwt_issuer::issue_chained(&view, &chain);
+        ("dc+sd-jwt", issued.expect("an SD-JWT"))
+    } else {
+        let issued = siros_testkit::sd_jwt_issuer::issue(&view);
+        ("dc+sd-jwt", issued.expect("an SD-JWT"))
+    };
+    StoreCredential {
+        store_id: held.label.to_owned(),
+        format: format.to_owned(),
+        data,
+        binding_kid: Some(format!("key-{}", held.label)),
+    }
+}
+
+/// The documents of a registration, decoded as the engine decodes them.
+fn documents(registered: &RegisteredCredential) -> Vec<(String, Vec<u8>)> {
+    registered
+        .documents
+        .iter()
+        .map(|document| {
+            let bytes = URL_SAFE_NO_PAD
+                .decode(&document.content)
+                .expect("base64url");
+            (document.key.clone(), bytes)
+        })
+        .collect()
+}
+
+/// The core's credential of a registration the projection wrote, over its decoded `documents`:
+/// what the engine reads from the `request_wallet` answer.
+fn credential<'a>(
+    registered: &'a RegisteredCredential,
+    documents: &'a [(String, Vec<u8>)],
+) -> Credential<'a> {
+    let authorities = registered
+        .authorities
+        .iter()
+        .map(|held| HeldAuthority {
+            kind: AuthorityType::parse(held.kind.as_str()).expect("a type"),
+            values: held
+                .values
+                .iter()
+                .map(|value| AuthorityValue::parse(value.as_str()).expect("a value"))
+                .collect(),
+        })
+        .collect();
+    let holder = if registered.bound {
+        Holder::Bound
+    } else {
+        Holder::Unbound
+    };
+    Credential::new(
+        CredentialId::parse(registered.id.as_str()).expect("an id"),
+        FormatId::parse(registered.format.as_str()).expect("a format"),
+        registered.view.as_bytes(),
+        documents
+            .iter()
+            .map(|(key, content)| Document {
+                key: DocumentKey::parse(key.as_str()).expect("a key"),
+                content,
+            })
+            .collect(),
+        Facts::new(holder, authorities).expect("facts"),
+    )
+    .expect("a credential")
+}
+
+siros_testkit::test_host! {
+    /// The host of the core path's formats: each module a test double.
+    #[derive(Debug, Clone, Default)]
+    struct FormatsHost {
+        handles { platform: TestPlatform => Platform }
+        zero_sized { TestHaip => Haip, TestRequestDecryption => RequestDecryption }
+        optional { TestDeviceMac => DeviceMac }
+        lacks {}
+    }
+}
+
+/// The registry of the core path's formats, SD-JWT VC and mdoc, over the test host.
+fn registry() -> Registry<FormatsHost> {
+    let mut builder = Registry::<FormatsHost>::builder();
+    openid4vp(&mut builder);
+    builder.format(siros_sdjwt::SdJwtVc::new().expect("SD-JWT VC"));
+    builder.format(siros_mdoc::Mdoc::new().expect("mdoc"));
+    builder.build().expect("the registry")
+}
+
+/// A claims path pointer as JSON text.
+fn path_text(steps: &[Step<'_>]) -> String {
+    let steps: Vec<Value> = steps
+        .iter()
+        .map(|step| match step {
+            Step::Key(name) => json!(name),
+            Step::Index(at) => json!(at.position()),
+            Step::All => Value::Null,
+            Step::Beyond(number) => json!(number.text()),
+        })
+        .collect();
+    Value::Array(steps).to_string()
+}
+
+/// For the DCQL query `dcql` over the registrations: each credential's answered queries with the
+/// claims paths of each option it answers, sorted within an option.
+fn answered(
+    dcql: &str,
+    registered: &[RegisteredCredential],
+) -> Vec<(String, String, Vec<Vec<String>>)> {
+    let text = parameters(dcql, "");
+    let received = unsigned(&text).expect("received");
+    let request = request_of(&received).expect("the request");
+    let registry = registry();
+    let accepted = Accepted::new(&request, &registry).expect("accepted");
+    let decoded: Vec<Vec<(String, Vec<u8>)>> = registered.iter().map(documents).collect();
+    let held: Vec<Credential<'_>> = registered
+        .iter()
+        .zip(&decoded)
+        .map(|(registered, documents)| credential(registered, documents))
+        .collect();
+    let wallet = Wallet::new(held).expect("the wallet");
+    let env = env(&["en"], Vec::new()).expect("env");
+    let context = render::Language::English.shared().expect("the test app");
+    let matched = Match::run(&accepted, &wallet, &env, context).expect("the match");
+    let mut out = Vec::new();
+    for (index, query) in request.indexed_queries() {
+        let claims = Claims::parse(query.object()).expect("claims");
+        for candidate in matched.candidates(index) {
+            let options = candidate
+                .options
+                .iter()
+                .map(|option| {
+                    let mut paths: Vec<String> = claims
+                        .items(*option)
+                        .expect("the option's items")
+                        .iter()
+                        .map(|item| path_text(claims.claim(*item).expect("a claim").path().steps()))
+                        .collect();
+                    paths.sort();
+                    paths
+                })
+                .collect();
+            out.push((
+                candidate.credential.id.to_string(),
+                query.id().to_string(),
+                options,
+            ));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The table's answers in [`answered`]'s form.
+fn expected(row: &Row) -> Vec<(String, String, Vec<Vec<String>>)> {
+    let mut out: Vec<_> = row
+        .answers
+        .iter()
+        .map(|(label, query, options)| {
+            let options = options
+                .iter()
+                .map(|paths| {
+                    let mut paths: Vec<String> = paths
+                        .iter()
+                        .map(|path| {
+                            serde_json::from_str::<Value>(path)
+                                .expect("a path")
+                                .to_string()
+                        })
+                        .collect();
+                    paths.sort();
+                    paths
+                })
+                .collect();
+            ((*label).to_owned(), (*query).to_owned(), options)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// D-2: over the store's credentials, the core answers each DCQL example as the hand table
+/// states.
+#[test]
+fn the_store_answers_the_dcql_examples_as_the_specification_states() {
+    let trust = TrustStore::parse("[]").expect("the empty store");
+    let provisioned = Provisioned {
+        trust: &trust,
+        now: NOW,
+    };
+    for row in &TABLE {
+        let store: Vec<StoreCredential> =
+            row.wallet.iter().map(|held| stored(held, true)).collect();
+        let registered = store_wallet(&store, provisioned).expect("every credential registers");
+        let dcql = spec_vector(row.vector).expect("a published vector");
+        assert_eq!(
+            answered(&dcql, &registered),
+            expected(row),
+            "{}",
+            row.vector
+        );
+    }
+}
+
+/// TR3: a query's `trusted_authorities` admits the credential whose issuer chain has a path to
+/// the trust store's entry of that authority, and no other (OpenID4VP 1.0 §6.1.1).
+#[test]
+fn the_trust_store_admits_the_issuer_a_query_names() {
+    let holder = Held {
+        label: "chained",
+        mdoc: false,
+        kind: IDC,
+        values: r#"{"given_name": "Jane"}"#,
+    };
+    let unchained = Held {
+        label: "unchained",
+        ..holder
+    };
+    let store = [stored(&holder, true), stored(&unchained, false)];
+    let record = json!([{
+        "type": "etsi_tl",
+        "value": "https://tl.example",
+        "certificates": [base64::engine::general_purpose::STANDARD.encode(ca_root().expect("root"))],
+    }])
+    .to_string();
+    let dcql = json!({"credentials": [{
+        "id": "pid", "format": "dc+sd-jwt", "meta": {"vct_values": [IDC]},
+        "trusted_authorities": [{"type": "etsi_tl", "values": ["https://tl.example"]}],
+        "claims": [{"path": ["given_name"]}],
+    }]})
+    .to_string();
+    let admitting = TrustStore::parse(&record).expect("the store");
+    let registered = store_wallet(
+        &store,
+        Provisioned {
+            trust: &admitting,
+            now: NOW,
+        },
+    )
+    .expect("both register");
+    let admitted: Vec<String> = answered(&dcql, &registered)
+        .into_iter()
+        .map(|(id, ..)| id)
+        .collect();
+    assert_eq!(admitted, ["chained"]);
+    let empty = TrustStore::parse("[]").expect("the empty store");
+    let registered = store_wallet(
+        &store,
+        Provisioned {
+            trust: &empty,
+            now: NOW,
+        },
+    )
+    .expect("both register");
+    assert!(
+        answered(&dcql, &registered).is_empty(),
+        "an empty store admits no issuer"
+    );
+}
+
+/// C5: the wallet state registers one instance per batch, the one the fewest presentation
+/// records name.
+#[test]
+fn the_wallet_state_registers_the_least_used_instance_of_each_batch() {
+    let held = Held {
+        label: "pid",
+        mdoc: false,
+        kind: IDC,
+        values: r#"{"given_name": "Jane"}"#,
+    };
+    let data = stored(&held, false).data;
+    let entry = |id: u64, batch: u64, instance: u64| {
+        json!({"credentialId": id, "format": "dc+sd-jwt", "data": data, "kid": "key",
+            "instanceId": instance, "batchId": batch, "credentialIssuerIdentifier": "",
+            "credentialConfigurationId": ""})
+    };
+    let record = |used: &[u64]| {
+        json!({"presentationId": 1, "transactionId": 1, "data": "", "usedCredentialIds": used,
+            "presentationTimestampSeconds": 1_750_000_000, "audience": "https://verifier.example"})
+    };
+    let state = WalletState::parse(
+        &json!({
+            "schemaVersion": 4,
+            "credentials": [entry(11, 7, 0), entry(12, 7, 1), entry(21, 8, 0)],
+            "keypairs": [],
+            "presentations": [record(&[11]), record(&[11, 21])],
+        })
+        .to_string(),
+    )
+    .unwrap_or_else(|_| panic!("the wallet state parses"));
+    let trust = TrustStore::parse("[]").expect("the empty store");
+    let registered = state_wallet(
+        &state,
+        Provisioned {
+            trust: &trust,
+            now: NOW,
+        },
+    )
+    .expect("each registers");
+    let ids: Vec<&str> = registered.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["12", "21"]);
+}

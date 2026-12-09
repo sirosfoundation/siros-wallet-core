@@ -1628,17 +1628,16 @@ dependencies = [
 name = "engine-host-match"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "engine-ports",
- "legacy-siros-codec",
- "legacy-siros-credential",
- "legacy-siros-dcql",
- "legacy-siros-oid4vp",
- "legacy-siros-presentation",
- "legacy-siros-transaction-data",
- "legacy-siros-trust",
- "legacy-siros-wallet-state",
- "legacy-siros-zkp-catalogues",
  "serde_json",
+ "siros-mdoc",
+ "siros-openid4vp",
+ "siros-sdjwt",
+ "siros-testkit",
+ "siros-trust",
+ "siros-wallet-state",
+ "siros-zkp-catalogues",
  "thiserror 2.0.21",
 ]
 

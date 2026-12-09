@@ -36,6 +36,11 @@ All notable changes to this workspace. The format follows
 
 ### Added
 
+- engine-host-match registers a host's stored credentials as the core path's wallet, the
+  credentials of its `request_wallet` answer. `store_wallet` reads a credential store and
+  `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).
+  Each credential carries siros-trust's Trusted Authorities values from its issuer chain, and
+  whether the host holds its key and it is valid now. A nym_auth mdoc registers under `zkp_req`.
 - engine-oid4vp runs the engine's OpenID4VP flow over siros-openid4vp (design §10.4):
   - `Oid4vpFlow` dispatches each flow to the core path or to the engine's own flow, which
     engine-oid4vp-legacy holds. A request outside the core's width restarts on the own flow
@@ -981,6 +986,10 @@ All notable changes to this workspace. The format follows
 
 ### Removed
 
+- engine-host-match's matching on the legacy port, by the repository owner's decision:
+  `EngineMatchRequest`, `match_request`, `match_store`, `parse_entries`, `Match`, `MatchConfig`,
+  `MatchError`, `PickError`, `NoTransactions`, `now`, and the re-exports of `main`'s presentation
+  types. A host matches on the core path through the engine.
 - `siros-trust`'s `QueryAuthorities`, `Admission`, `Issuer`, `Ground`, `Refusal`,
   `FactRefusal`, `Authority`, `AkiError`, `AuthorityError`, `EntryError::Id` and
   the generic parameter of `Unadmitted`: the core's `Facts::admits` and `Query`

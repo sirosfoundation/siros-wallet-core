@@ -199,6 +199,28 @@ pub fn issue_as(
     view: &Node<'_>,
     value_of: impl Fn(&str, &Node<'_>) -> Result<Value, IssueError>,
 ) -> Result<Vec<u8>, IssueError> {
+    issued(view, value_of, Value::Bytes(b"issuer-certificate".to_vec()))
+}
+
+/// [`issue`] whose IssuerAuth's `x5chain` holds the DER certificates `chain`, the signer's first:
+/// one certificate as a byte string, more as an array of them (RFC 9360 §2).
+///
+/// # Errors
+///
+/// [`issue`]'s.
+pub fn issue_chained(view: &Node<'_>, chain: &[Vec<u8>]) -> Result<Vec<u8>, IssueError> {
+    let x5chain = match chain {
+        [one] => Value::Bytes(one.clone()),
+        more => Value::Array(more.iter().cloned().map(Value::Bytes).collect()),
+    };
+    issued(view, |_, value| Ok(cbor::of_json(value)?), x5chain)
+}
+
+fn issued(
+    view: &Node<'_>,
+    value_of: impl Fn(&str, &Node<'_>) -> Result<Value, IssueError>,
+    x5chain: Value,
+) -> Result<Vec<u8>, IssueError> {
     let doctype = view
         .get("type")
         .and_then(Node::as_str)
@@ -294,10 +316,7 @@ pub fn issue_as(
     ]);
     let payload = cbor::encode(&embedded(cbor::encode(&mso)?))?;
     let unprotected = HeaderBuilder::new()
-        .value(
-            iana::HeaderParameter::X5Chain.to_i64(),
-            Value::Bytes(b"issuer-certificate".to_vec()),
-        )
+        .value(iana::HeaderParameter::X5Chain.to_i64(), x5chain)
         .build();
     let issuer_auth = CoseSign1Builder::new()
         .protected(HeaderBuilder::new().algorithm(alg).build())
