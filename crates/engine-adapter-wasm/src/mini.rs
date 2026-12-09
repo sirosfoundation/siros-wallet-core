@@ -18,9 +18,11 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use ciborium::Value as Cbor;
 use engine_ports::{
-    AttestationParams, AttestationResult, ConsentParams, ConsentResult, DpopProofParams,
-    DpopProofResult, Host, HostError, MatchParams, MatchResult, SignParams, SignResult, VpParams,
-    VpResult,
+    Act, ActParams, ActResult, AttestationParams, AttestationResult, AuthenticationFactor,
+    AuthenticationParams, AuthenticationResult, ConsentParams, ConsentResult, CoreConsentParams,
+    CoreConsentResult, DpopProofParams, DpopProofResult, Host, HostError, KeyHolder, MatchParams,
+    MatchResult, RegisteredCredential, RegisteredDocument, SignParams, SignResult, VpParams,
+    VpResult, WalletParams, WalletResult, Wording,
 };
 
 use wasm_bindgen::prelude::*;
@@ -320,6 +322,21 @@ struct MiniMdl {
     issuer_auth: Cbor,
     /// The [`MDL_NAMESPACE`] items, in the issuer's order.
     items: Vec<IssuedItem>,
+}
+
+impl MiniMdl {
+    /// The stored mdoc: the base64url of its `IssuerSigned` (ISO/IEC 18013-5, 8.3.2.1.2.2).
+    fn stored(&self) -> Result<String, String> {
+        let items = self.items.iter().map(|item| item.bytes.clone()).collect();
+        let issuer_signed = cbor_map(vec![
+            (
+                text("nameSpaces"),
+                cbor_map(vec![(text(MDL_NAMESPACE), Cbor::Array(items))])?,
+            ),
+            (text("issuerAuth"), self.issuer_auth.clone()),
+        ])?;
+        Ok(URL_SAFE_NO_PAD.encode(cbor(&issuer_signed)?))
+    }
 }
 
 /// An item of the held mDL.
@@ -741,6 +758,9 @@ pub struct MiniHost {
     /// Host port hands out `&self`, so the map sits in a RefCell —
     /// the wasm page is single-threaded.
     fresh_signers: std::sync::Mutex<rustc_hash::FxHashMap<String, Signer>>,
+    /// The page's wording for the presentation core's screens. Without it the mini host gives no
+    /// wallet, and every presentation runs on `main`'s path.
+    wording: Option<Wording>,
 }
 
 impl MiniHost {
@@ -806,7 +826,44 @@ impl MiniHost {
             tx_code,
             open_authorization,
             fresh_signers: std::sync::Mutex::new(rustc_hash::FxHashMap::default()),
+            wording: None,
         })
+    }
+
+    /// The host with `wording` for the presentation core's screens: it then gives its wallet.
+    #[must_use]
+    pub fn with_wording(self, wording: Wording) -> Self {
+        Self {
+            wording: Some(wording),
+            ..self
+        }
+    }
+
+    /// The held credentials as siros-sdjwt and siros-mdoc register them: the PID as `mini-pid`,
+    /// and the mDL as `mini-mdl` when the host holds one. Both bind the device key.
+    fn registered(&self) -> Result<Vec<RegisteredCredential>, String> {
+        let pid = siros_sdjwt::Registered::of(&self.pid, &siros_sdjwt::Resolved::default())
+            .map_err(|err| format!("the PID does not register: {err}"))?;
+        let mut credentials = vec![registered(
+            "mini-pid",
+            siros_sdjwt::DOCUMENT,
+            pid.view().as_bytes(),
+            pid.document().as_bytes(),
+        )?];
+        if let Some(mdl) = &self.mdl {
+            let mdl = siros_mdoc::registration::Registered::of(
+                &mdl.stored()?,
+                &siros_mdoc::registration::Resolved::default(),
+            )
+            .map_err(|err| format!("the mDL does not register: {err}"))?;
+            credentials.push(registered(
+                "mini-mdl",
+                siros_mdoc::issuer_signed::DOCUMENT,
+                mdl.view().as_bytes(),
+                mdl.document().as_bytes(),
+            )?);
+        }
+        Ok(credentials)
     }
 
     /// The device key's public JWK — for the plan's key registration, if
@@ -1120,9 +1177,107 @@ impl Host for MiniHost {
         ))
     }
 
+    /// The wallet: the held credentials as the profiles register them, and the page's wording.
+    /// A page that gave no wording gets `Unsupported`, and the presentation runs on `main`'s path.
+    async fn request_wallet(&self, _params: WalletParams) -> Result<WalletResult, HostError> {
+        let Some(wording) = &self.wording else {
+            return Err(HostError::Unsupported);
+        };
+        Ok(WalletResult {
+            credentials: self.registered().map_err(HostError::Cannot)?,
+            wording: wording.clone(),
+            paso: None,
+            issuer_trust_store: None,
+        })
+    }
+
+    /// The core consent: automatic, as the legacy consent is. The End-User takes the default
+    /// plan's preselected options (`plans[0]`, each slot's `selected` indices into its
+    /// `options`).
+    async fn request_core_consent(
+        &self,
+        params: CoreConsentParams,
+    ) -> Result<CoreConsentResult, HostError> {
+        let refused = || HostError::Cannot("the consent screens hold no default plan".to_owned());
+        let slots = params
+            .consents
+            .get("plans")
+            .and_then(|plans| plans.get(0))
+            .and_then(|plan| plan.get("slots"))
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(refused)?;
+        let mut ids = Vec::new();
+        for slot in slots {
+            let selected = slot
+                .get("selected")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(refused)?;
+            for index in selected {
+                let id = index
+                    .as_u64()
+                    .and_then(|index| usize::try_from(index).ok())
+                    .and_then(|index| slot.get("options")?.get(index))
+                    .and_then(|option| option.get("id"))
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(refused)?;
+                ids.push(id.to_owned());
+            }
+        }
+        Ok(CoreConsentResult { ids })
+    }
+
+    /// The End-User's authentication: the page holds the device key in software, and nothing
+    /// else authenticates the End-User. A presentation that needs a strong authentication is
+    /// refused by the core.
+    async fn request_authentication(
+        &self,
+        _params: AuthenticationParams,
+    ) -> Result<AuthenticationResult, HostError> {
+        let now = js_sys::Date::now() / 1000.0;
+        if !now.is_finite() || now < 0.0 {
+            return Err(HostError::Cannot(
+                "the page's clock is unreadable".to_owned(),
+            ));
+        }
+        Ok(AuthenticationResult {
+            completed_at: now as u64,
+            factors: vec![AuthenticationFactor::Possession {
+                holder: KeyHolder::Software,
+            }],
+        })
+    }
+
+    /// The act on a held error: the End-User returns to the Verifier, as the automatic consent
+    /// shares.
+    async fn request_act(&self, _params: ActParams) -> Result<ActResult, HostError> {
+        Ok(ActResult { act: Act::Return })
+    }
+
     /// Progress: swallowed. The page observes the flow through the
     /// resolved request promises; the suites see only the wire.
     fn progress(&self, _flow_id: &str, _step: &str, _detail: Option<String>) {}
+}
+
+/// A held credential as the wallet ask registers it, bound to the device key.
+fn registered(
+    id: &str,
+    format: &str,
+    view: &[u8],
+    document: &[u8],
+) -> Result<RegisteredCredential, String> {
+    Ok(RegisteredCredential {
+        id: id.to_owned(),
+        format: format.to_owned(),
+        view: String::from_utf8(view.to_vec())
+            .map_err(|err| format!("the {id} view is no UTF-8: {err}"))?,
+        documents: vec![RegisteredDocument {
+            key: format.to_owned(),
+            content: URL_SAFE_NO_PAD.encode(document),
+        }],
+        bound: true,
+        authorities: Vec::new(),
+        usable: true,
+    })
 }
 
 /// The Arc helper the dispatcher's ports need.

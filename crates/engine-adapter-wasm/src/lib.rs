@@ -66,6 +66,9 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 /// - `kv` (optional): `{get, put, del}` — the flow stash; without it
 ///   the stash is in-memory and the authorization-code resume does
 ///   not survive a page reload.
+/// - `wording` (optional, with the mini host): `{locales, sources}`, the
+///   wording of the presentation core's screens. The mini host gives its
+///   wallet to the core path only with it.
 /// - `now` (optional): `() -> unix seconds` — for a fixed clock in
 ///   tests. A call that throws or answers no finite number fails the
 ///   request with `-32603`.
@@ -112,6 +115,20 @@ impl WasmEngine {
                     open_authorization,
                 )
                 .map_err(|reason| JsValue::from_str(reason.as_str()))?;
+                // The wording of the presentation core's screens, when the page gives it:
+                // `{locales, sources}`. Without it the mini host runs `main`'s path.
+                let wording = member(&config, "wording")?;
+                let mini = if wording.is_undefined() || wording.is_null() {
+                    mini
+                } else {
+                    let wording: engine_ports::Wording = serde_wasm_bindgen::from_value(wording)
+                        .map_err(|err| {
+                            JsValue::from_str(&format!(
+                                "the wording is no {{locales, sources}}: {err}"
+                            ))
+                        })?;
+                    mini.with_wording(wording)
+                };
                 mini_public_jwk = Some(mini.public_jwk());
                 mini::arc(mini)
             }

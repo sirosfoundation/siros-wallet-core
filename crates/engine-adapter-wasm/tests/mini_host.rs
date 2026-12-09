@@ -285,3 +285,52 @@ async fn the_key_binding_covers_the_presented_disclosures() {
         assert!(refused.is_err(), "{claim}");
     }
 }
+
+/// The core path's wallet: the PID and the mDL register through siros-sdjwt and siros-mdoc, and
+/// their views hold the claims the fixture issuer issued (the PID's family name Smith, the mDL's
+/// given name Alice). Without the page's wording the host gives no wallet, so the presentation runs
+/// on `main`'s path.
+#[wasm_bindgen_test]
+async fn the_wallet_registers_the_held_pid_and_mdl() {
+    let issuer = r#"{"kty": "EC", "crv": "P-256", "x": "vbralm3AYpmqPjRNS-r91bxdJMoBIwGMfX9wBFs_j5g", "y": "GxYJ_Mi0seMhvJ7bpavbL_lJKN0SCwHKcWUbZh78AcA", "d": "ms8Mq5Zd4EfJvAnvrFhJgikMWvsti4YYUiAF--d12EI", "kid": "mini-pid-signing-1", "use": "sig", "alg": "ES256", "x5c": ["MIIDLjCCAhagAwIBAgIUaq8n9cw4pH90JI8n0X0CFJNCmlIwDQYJKoZIhvcNAQELBQAwgYQxCzAJBgNVBAYTAlNFMQ0wCwYDVQQIDARUZXN0MRUwEwYDVQQHDAxNaW5pIFRlc3RpbmcxGTAXBgNVBAoMEE1pbmkgV2FsbGV0IFRlc3QxETAPBgNVBAsMCFRlc3QgUEtJMSEwHwYDVQQDDBhNaW5pIFdhbGxldCBUZXN0IFJvb3QgQ0EwHhcNMjYxMTA1MDk0MjA5WhcNMjgxMTA0MDk0MjA5WjCBhTELMAkGA1UEBhMCU0UxDTALBgNVBAgMBFRlc3QxFTATBgNVBAcMDE1pbmkgVGVzdGluZzEZMBcGA1UECgwQTWluaSBXYWxsZXQgVGVzdDEbMBkGA1UECwwSQ3JlZGVudGlhbCBTaWduaW5nMRgwFgYDVQQDDA9taW5pLXBpZC1pc3N1ZXIwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAS9utqWbcBimao+NE1L6v3VvF0kygEjAYx9f3AEWz+PmBsWCfzItLHjIbye26Wr2y/5SSjdEgsBynFlG2Ye/AHAo2AwXjAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAdBgNVHQ4EFgQUnpSlTdowQyMshALAnWJ83QaYyi0wHwYDVR0jBBgwFoAUDVgyA7wrtOk4hCwqQXGM/goAkl8wDQYJKoZIhvcNAQELBQADggEBAF8LQN+4cY+MvQJcXyF1W7QB9j+DgOk8OD+f3TOBQPexk3tKYLznDmgei4dZKdcX7Kd1hXh1SQN/HCwKJEho5fuv4JO33Dyksazuz6nAKmnKcFGiXGLPmC5rMLqY1/TotsTEbtXLIddsBz7c0r13wZggac5Mq6GahNc+tF2X0jDuAdGW1DKKo5mCB5GhDVuBBMQ+dG8wT3lEwyEs2rUhVjswv64gr1o+O7lPbFBF7k9FxOaCIGMM2X8Mp/wdSOXWY6ozSMD9kLjULBTyGrvfhmtxilCMPI4j3K2O1p+Ve1LYC08A9a5I+n9ivVxMIt2o1d+yJg9pWtf67pnR8a8HIAg="]}"#;
+    let host = MiniHost::new("123456".to_owned(), None, Some(issuer.to_owned()), None)
+        .expect("the mini host builds");
+    let params = engine_ports::WalletParams {
+        flow_id: "flow-vp-1".to_owned(),
+    };
+    assert!(matches!(
+        host.request_wallet(params.clone()).await,
+        Err(engine_ports::HostError::Unsupported)
+    ));
+
+    let host = host.with_wording(engine_ports::Wording {
+        locales: vec!["en".to_owned()],
+        sources: Vec::new(),
+    });
+    let wallet = host.request_wallet(params).await.expect("the wallet");
+    let views: Vec<(String, String, serde_json::Value)> = wallet
+        .credentials
+        .iter()
+        .map(|credential| {
+            (
+                credential.id.clone(),
+                credential.format.clone(),
+                serde_json::from_str(&credential.view).expect("a JSON view"),
+            )
+        })
+        .collect();
+    let [(pid_id, pid_format, pid), (mdl_id, mdl_format, mdl)] = &views[..] else {
+        panic!("the PID and the mDL: {views:?}");
+    };
+    assert_eq!(
+        (pid_id.as_str(), pid_format.as_str()),
+        ("mini-pid", "dc+sd-jwt")
+    );
+    assert_eq!(pid["values"]["family_name"], "Smith");
+    assert_eq!(
+        (mdl_id.as_str(), mdl_format.as_str()),
+        ("mini-mdl", "mso_mdoc")
+    );
+    assert_eq!(mdl["values"]["org.iso.18013.5.1"]["given_name"], "Alice");
+    assert!(wallet.credentials.iter().all(|credential| credential.bound));
+}

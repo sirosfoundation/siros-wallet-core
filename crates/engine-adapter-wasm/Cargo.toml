@@ -44,6 +44,9 @@ kryptering = { version = "0.7", default-features = false, features = ["rustcrypt
 # base64.
 base64 = { workspace = true }
 ciborium = { workspace = true }
+# The presentation core's wallet: the mini host registers its PID and mDL as the profiles do.
+siros-sdjwt = { workspace = true }
+siros-mdoc = { workspace = true }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
