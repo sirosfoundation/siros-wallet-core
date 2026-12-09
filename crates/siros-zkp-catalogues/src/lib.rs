@@ -36,6 +36,10 @@
     feature = "request",
     doc = "| [`request`] | The verified request that meets the policy (N2) | Binding, Response confidentiality, Verifier identity |"
 )]
+#![cfg_attr(
+    feature = "plugin",
+    doc = "| [`plugin`] | The `zkp_req` format plug-in of the core's flows, its host modules and its registration | `zkp_req`, Sections 1 to 6 |"
+)]
 //!
 #![cfg_attr(
     feature = "credential",
@@ -69,6 +73,8 @@ the rulebook (G4, #198); nym_auth's instantiation is `Prover<rulebook::NymAuthRu
     clippy::disallowed_methods
 )]
 
+siros_explain::scope!("zkp");
+
 pub mod age;
 pub mod artifact;
 pub mod catalogue;
@@ -91,6 +97,8 @@ pub mod layout;
 pub mod mdoc;
 #[cfg(feature = "credential")]
 pub mod pattern;
+#[cfg(feature = "plugin")]
+pub mod plugin;
 #[cfg(feature = "credential")]
 pub mod presenter;
 #[cfg(feature = "credential")]

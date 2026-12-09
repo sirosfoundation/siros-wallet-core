@@ -5315,6 +5315,7 @@ dependencies = [
  "siros-wallet-state",
  "siros-webuild",
  "siros-x509",
+ "siros-zkp-catalogues",
 ]
 
 [[package]]
@@ -5574,6 +5575,7 @@ dependencies = [
  "siros-i18n",
  "siros-mdoc",
  "siros-openid4vp",
+ "siros-syntax",
  "siros-testkit",
  "siros-trust",
  "siros-x509",

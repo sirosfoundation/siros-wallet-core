@@ -23,6 +23,15 @@ credential = [
 ]
 # The nym_auth request of a verified request (N2), and the presentation of a usable answer.
 request = ["credential"]
+# The `zkp_req` format plug-in of the core's flows: its phase 1, its phase 2 over the host's
+# prover and seed store, its card's statements and its registration.
+plugin = [
+    "request",
+    "dep:siros-i18n",
+    "dep:siros-syntax",
+    "siros-i18n?/derive",
+    "siros-openid4vp/register",
+]
 # A test issuer, signed requests and host, for this crate's tests and those of the bindings.
 test-fixtures = [
     "request",
@@ -44,6 +53,9 @@ test-fixtures = [
 siros-openid4vp = { workspace = true, features = ["resolve", "cbor", "dc-api", "uri"] }
 siros-zkp-req = { workspace = true }
 siros-explain = { workspace = true }
+# The plug-in's statements (`Message`) and its refusals (`AllOf`).
+siros-i18n = { workspace = true, optional = true }
+siros-syntax = { workspace = true, optional = true }
 base64 = { workspace = true }
 # The signed requests of `test-fixtures`, authenticated through the core's x509_san_dns.
 siros-x509 = { workspace = true, optional = true }
@@ -65,7 +77,7 @@ rand_core = { version = "0.6.4", optional = true }
 # This crate, on itself, to switch on `test-fixtures` for its own tests; ciborium reads
 # presentations independently of this workspace's CBOR code.
 [dev-dependencies]
-siros-zkp-catalogues = { path = ".", features = ["test-fixtures"] }
+siros-zkp-catalogues = { path = ".", features = ["test-fixtures", "plugin"] }
 # An openid_federation Verifier, whose metadata the trust decision states.
 siros-federation = { workspace = true }
 siros-i18n = { workspace = true }

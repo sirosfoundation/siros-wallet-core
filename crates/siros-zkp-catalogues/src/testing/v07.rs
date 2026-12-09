@@ -145,6 +145,12 @@ impl Vector {
         self.hex("/expected/pseudonyms_aes128/known-offender-matching-ssc")
     }
 
+    /// `keys.device.d`, the device key's scalar.
+    pub fn device_key(&self) -> p256::ecdsa::SigningKey {
+        let scalar: [u8; 32] = self.hex("/keys/device/d").try_into().unwrap();
+        p256::ecdsa::SigningKey::from_bytes(&scalar.into()).unwrap()
+    }
+
     /// The IACA certificate, the Verifier's trust anchor.
     pub fn trust_anchor(&self) -> Certificate {
         Certificate::parse(&self.hex("/keys/iaca/cert_der")).unwrap()

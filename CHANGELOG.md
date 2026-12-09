@@ -33,6 +33,12 @@ All notable changes to this workspace. The format follows
   - the item layout's wallet side records its private positions, behind its unpublished pin.
 - `siros-openid4vp::host::AnsweredContext::verifier` gives a format's phase 2 the Verifier the core
   authenticated: its id and the trust decision's facts.
+- siros-zkp-catalogues' feature `plugin` is the `zkp_req` format plug-in of the core's flows:
+  - phase 1 reads the query by zkp_req's, the catalogue's and nym_auth's rules, selects the system
+    by the credential's layout, and draws the card;
+  - phase 2 derives nym_auth's `verifier_id` from the authenticated Verifier, revalidates at the
+    platform's clock, and presents a `ZkpPresentation` through the host's `Prover`;
+  - `NymSecrets` gives the seeds; `plugin::Registered` holds a nym_auth credential under `zkp_req`.
 - siros-zkp-catalogues carries `main`'s zkp_req work on the core's crates:
   - the rulebook registry, the standard pattern and the nym_auth rulebook as config (#198);
   - the rulebook-declared features (G1), the generic `Prover<R>` and `ProofVerifier<S>` (G4),

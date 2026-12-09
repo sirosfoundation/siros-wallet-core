@@ -25,6 +25,10 @@ pub const GERMAN_PASO: &str = include_str!("../locales/de/paso.mf2");
 pub const ENGLISH_QES: &str = include_str!("../locales/en/qes.mf2");
 /// The test app's German wording of siros-qes.
 pub const GERMAN_QES: &str = include_str!("../locales/de/qes.mf2");
+/// The test app's English wording of siros-zkp-catalogues.
+pub const ENGLISH_ZKP: &str = include_str!("../locales/en/zkp.mf2");
+/// The test app's German wording of siros-zkp-catalogues.
+pub const GERMAN_ZKP: &str = include_str!("../locales/de/zkp.mf2");
 /// The test app's English wording of the test doubles.
 pub const ENGLISH_TESTKIT: &str = include_str!("../locales/en/testkit.mf2");
 /// The test app's German wording of the test doubles.
@@ -131,13 +135,14 @@ impl Language {
     /// The test app's sources in the language, in load order: siros-cldr's options of its
     /// formats, then its wording of each crate.
     #[must_use]
-    pub const fn sources(self) -> [&'static str; 5] {
+    pub const fn sources(self) -> [&'static str; 6] {
         match self {
             Self::English => [
                 CLDR_EN,
                 ENGLISH_OPENID4VP,
                 ENGLISH_PASO,
                 ENGLISH_QES,
+                ENGLISH_ZKP,
                 ENGLISH_TESTKIT,
             ],
             Self::German => [
@@ -145,6 +150,7 @@ impl Language {
                 GERMAN_OPENID4VP,
                 GERMAN_PASO,
                 GERMAN_QES,
+                GERMAN_ZKP,
                 GERMAN_TESTKIT,
             ],
         }

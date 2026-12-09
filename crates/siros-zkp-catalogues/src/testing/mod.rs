@@ -23,12 +23,13 @@ pub mod v07;
 
 pub use presenting::{
     nym_query, prepared, present, read_query, registry, registry_with, signed_object,
-    signed_request, usable, Presenting, SignedRequest,
+    signed_object_by, signed_request, usable, Presenting, SignedRequest,
 };
 
 use std::str::FromStr;
 use std::time::Duration;
 
+use crate::catalogue::Prf;
 use crate::date::DateTime;
 use crate::presenter::Session;
 use crate::prover::{
@@ -48,6 +49,7 @@ use p256::ecdsa::{DerSignature, Signature, SigningKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use siros_openid4vp::cbor::Value as Cbor;
+use siros_openid4vp::host::Haip;
 use siros_zkp_req::ZkProof;
 use x509_cert::builder::{Builder, CertificateBuilder, Profile};
 use x509_cert::name::Name;
@@ -146,6 +148,11 @@ pub struct Spec {
     /// The COSE algorithm the protected header names (RFC 9053); the issuer signs ES256
     /// whatever it names.
     pub issuer_algorithm: i64,
+    /// The namespace of both items.
+    pub namespace: &'static str,
+    /// The identifier of the item that commits to the seed: `ssc` of the v1 items, `bsc` of
+    /// nym_auth 0.7's item layout under its namespace.
+    pub seed_element: &'static str,
 }
 
 impl Default for Spec {
@@ -160,6 +167,8 @@ impl Default for Spec {
             wrong_ssc_digest: false,
             wrong_signature: false,
             issuer_algorithm: -7,
+            namespace: DOCTYPE,
+            seed_element: "ssc",
         }
     }
 }
@@ -211,7 +220,12 @@ pub fn issue(issuer: &Issuer, spec: &Spec) -> String {
         "birth_date",
         Cbor::Tag(1004, Box::new(text(spec.birth_date))),
     );
-    let ssc = item(1, 0xb2, "ssc", Cbor::Bytes(sha256(&spec.seed).to_vec()));
+    let ssc = item(
+        1,
+        0xb2,
+        spec.seed_element,
+        Cbor::Bytes(sha256(&spec.seed).to_vec()),
+    );
     let ssc_digest = if spec.wrong_ssc_digest {
         sha256(b"another item")
     } else {
@@ -223,7 +237,7 @@ pub fn issue(issuer: &Issuer, spec: &Spec) -> String {
         (
             text("valueDigests"),
             Cbor::Map(vec![(
-                text(DOCTYPE),
+                text(spec.namespace),
                 Cbor::Map(vec![
                     (uint(0), Cbor::Bytes(sha256(&birth).to_vec())),
                     (uint(1), Cbor::Bytes(ssc_digest.to_vec())),
@@ -282,7 +296,7 @@ pub fn issue(issuer: &Issuer, spec: &Spec) -> String {
         (
             text("nameSpaces"),
             Cbor::Map(vec![(
-                text(DOCTYPE),
+                text(spec.namespace),
                 Cbor::Array(vec![encoded(birth), encoded(ssc)]),
             )]),
         ),
@@ -405,10 +419,30 @@ fn proof_len(system: NymAuthSystem) -> usize {
     system.zk_proof_len().unwrap_or(1024)
 }
 
-/// A test prover: its `zk_proof` repeats `binding` to the system's length.
+/// A test prover: its `zk_proof` repeats `binding` to the system's length. Its pseudonym is the
+/// `known-offender-matching-ssc` one, by the PRF of the job's system.
 pub struct TestProver {
     /// What the prover answers instead of a proof.
     pub fail: Option<ProverFailure>,
+}
+
+/// The `aes-128` pseudonym of `known-offender-matching-ssc`, written out (nym_auth 0.7, "PRF
+/// `aes-128`"): `H = SHA-256("nym_auth/v1/aes-128/" ‖ config ‖ 0^32 ‖ verifier_input)`, then
+/// `AES-128-Enc(seed, H[0..16]) ‖ AES-128-Enc(seed, H[16..32])`.
+fn aes_pseudonym(seed: &[u8; 16], verifier_input: &[u8; 32]) -> [u8; 32] {
+    use aes::cipher::{BlockEncrypt, KeyInit};
+    let mut message = b"nym_auth/v1/aes-128/known-offender-matching-ssc".to_vec();
+    message.extend_from_slice(&[0; 32]);
+    message.extend_from_slice(verifier_input);
+    let h = sha256(&message);
+    let cipher = aes::Aes128::new(seed.into());
+    let mut pseudonym = [0; 32];
+    for (half, block) in pseudonym.chunks_mut(16).zip(h.chunks(16)) {
+        let mut block = aes::Block::clone_from_slice(block);
+        cipher.encrypt_block(&mut block);
+        half.copy_from_slice(&block);
+    }
+    pseudonym
 }
 
 impl Prover<NymAuthRulebook> for TestProver {
@@ -416,13 +450,18 @@ impl Prover<NymAuthRulebook> for TestProver {
         if let Some(failure) = self.fail {
             return Err(failure);
         }
-        let pseudonym = {
-            let mut message = b"nym_auth/v1/known-offender-matching-ssc".to_vec();
-            message.extend_from_slice(job.secret_seed());
-            message.extend_from_slice(&[0; 32]);
-            message.extend_from_slice(job.statement().verifier_input.as_bytes());
-            PseudonymValue::new(sha256(&message))
-        };
+        let verifier_input = job.statement().verifier_input.as_bytes();
+        let pseudonym = PseudonymValue::new(match job.statement().system.prf() {
+            Prf::Sha256 => {
+                let mut message = b"nym_auth/v1/known-offender-matching-ssc".to_vec();
+                message.extend_from_slice(job.secret_seed());
+                message.extend_from_slice(&[0; 32]);
+                message.extend_from_slice(verifier_input);
+                sha256(&message)
+            }
+            Prf::Aes128 => aes_pseudonym(job.secret_seed(), verifier_input),
+            Prf::HashdhBls12381G1 => return Err(ProverFailure::Unavailable),
+        });
         let digest = binding(job.statement(), &pseudonym);
         let zk_proof = digest
             .iter()
@@ -463,5 +502,83 @@ impl ProofVerifier<NymAuthSystem> for TestVerifier {
         } else {
             Err(ProofFailure::Invalid)
         }
+    }
+}
+
+/// The seed store's double: the `secret_seed` delivered with each credential, by its id. It
+/// panics for a credential it holds no seed of, a broken fixture.
+#[cfg(feature = "plugin")]
+#[derive(Debug, Clone, Default)]
+pub struct TestSecrets {
+    /// Each credential's id and seed.
+    pub seeds: Vec<(String, [u8; 16])>,
+}
+
+#[cfg(feature = "plugin")]
+impl crate::plugin::NymSecrets for TestSecrets {
+    fn secret_seed(
+        &self,
+        credential: &siros_openid4vp::ids::CredentialId<'_>,
+    ) -> Result<crate::attestation::SecretSeed, siros_openid4vp::plugins::Fault> {
+        let (_, seed) = self
+            .seeds
+            .iter()
+            .find(|(id, _)| id == credential.as_str())
+            .unwrap_or_else(|| panic!("no seed for {credential}"));
+        Ok(crate::attestation::SecretSeed::new(
+            zeroize::Zeroizing::new(*seed),
+        ))
+    }
+}
+
+/// HAIP's keystore double for nym_auth credentials: an ES256 signature, `r ‖ s`, with each
+/// credential's device key, by its id. Its other methods are siros-testkit's `TestHaip`'s, whose
+/// JWEs keep their plaintext readable. It panics for a credential it holds no key of.
+#[derive(Clone)]
+pub struct DeviceHaip {
+    /// Each credential's id and device key.
+    pub keys: Vec<(String, SigningKey)>,
+}
+
+impl Haip for DeviceHaip {
+    fn verifies(&self) -> siros_openid4vp::jose::JwsAlgorithms {
+        siros_testkit::TestHaip.verifies()
+    }
+
+    fn verify(
+        &self,
+        key: &siros_openid4vp::jose::VerificationKey,
+        signed: &siros_openid4vp::jose::Signed<'_>,
+    ) -> Result<(), siros_openid4vp::host::SignatureInvalid> {
+        siros_testkit::TestHaip.verify(key, signed)
+    }
+
+    fn sign(
+        &self,
+        credential: &siros_openid4vp::ids::CredentialId<'_>,
+        data: &[u8],
+    ) -> Result<siros_openid4vp::host::Signature, siros_openid4vp::host::SignFailed> {
+        let (_, key) = self
+            .keys
+            .iter()
+            .find(|(id, _)| id == credential.as_str())
+            .unwrap_or_else(|| panic!("no device key for {credential}"));
+        let signature: Signature = key.sign(data);
+        Ok(siros_openid4vp::host::Signature::new(
+            signature.to_bytes().to_vec(),
+        ))
+    }
+
+    fn agreements(&self) -> siros_openid4vp::request::Agreements {
+        siros_testkit::TestHaip.agreements()
+    }
+
+    fn encrypt_jwe(
+        &self,
+        key: &siros_openid4vp::request::AgreeableKey<'_>,
+        enc: siros_openid4vp::request::ContentEncryption<'_>,
+        plaintext: &[u8],
+    ) -> Result<siros_openid4vp::host::SealedJwe, siros_openid4vp::plugins::Fault> {
+        siros_testkit::TestHaip.encrypt_jwe(key, enc, plaintext)
     }
 }

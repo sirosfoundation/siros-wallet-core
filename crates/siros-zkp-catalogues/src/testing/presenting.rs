@@ -17,10 +17,10 @@ use serde_json::{json, Value};
 use siros_mdoc::stored::{MdocError, StoredMdoc};
 use siros_openid4vp::authenticate::{Authenticated, OriginPolicy, TrustConfig};
 use siros_openid4vp::envelope::Envelope;
-use siros_openid4vp::host::{Seconds, Timestamp};
+use siros_openid4vp::host::{CoreHost, Seconds, Timestamp};
 use siros_openid4vp::jose::Skew;
 use siros_openid4vp::json::Object;
-use siros_openid4vp::plugins::{Registry, RegistryBuilder};
+use siros_openid4vp::plugins::{Build, Registry, RegistryBuilder};
 use siros_openid4vp::refusal::Refusal;
 use siros_openid4vp::request::Query;
 use siros_openid4vp::uri::{Fetch, FetchAnswer};
@@ -39,7 +39,7 @@ use x509_cert::spki::SubjectPublicKeyInfoOwned;
 use x509_cert::time::{Time, Validity};
 use zeroize::Zeroizing;
 
-use super::{client_metadata, device_signature, key, request_object, CLIENT_ID, NOW};
+use super::{client_metadata, device_signature, key, request_object, NOW};
 use crate::attestation::{OtherIssuer, SecretSeed, TestedAttestation, Unusable, UsableAttestation};
 use crate::catalogue::NymAuthQuery;
 use crate::policy::RequestRefusal;
@@ -71,9 +71,8 @@ pub enum Presenting {
     Prove(ProveError),
 }
 
-/// The Verifier's signing key and its self-signed access certificate, with the dNSName SAN of
-/// [`CLIENT_ID`].
-fn verifier() -> (SigningKey, Vec<u8>) {
+/// The Verifier's signing key and its self-signed access certificate, with the dNSName SAN `dns`.
+fn verifier(dns: &str) -> (SigningKey, Vec<u8>) {
     let key = key(0x05);
     let at =
         |unix: u64| Time::UtcTime(UtcTime::from_unix_duration(Duration::from_secs(unix)).unwrap());
@@ -93,7 +92,7 @@ fn verifier() -> (SigningKey, Vec<u8>) {
     .unwrap();
     builder
         .add_extension(&SubjectAltName(vec![GeneralName::DnsName(
-            Ia5String::new("verifier.example").unwrap(),
+            Ia5String::new(dns).unwrap(),
         )]))
         .unwrap();
     let der = builder.build::<DerSignature>().unwrap().to_der().unwrap();
@@ -114,7 +113,13 @@ pub fn signed_request(query: &Value, nonce: &str) -> SignedRequest {
 
 /// The Request Object `object`, signed by the Verifier.
 pub fn signed_object(object: &Value) -> SignedRequest {
-    let (key, der) = verifier();
+    signed_object_by(object, "verifier.example")
+}
+
+/// The Request Object `object`, signed by the Verifier whose access certificate names `dns`, and
+/// served at `https://<dns>/request`. Its `client_id` is `x509_san_dns:<dns>`.
+pub fn signed_object_by(object: &Value, dns: &str) -> SignedRequest {
+    let (key, der) = verifier(dns);
     let header =
         json!({"alg": "ES256", "typ": "oauth-authz-req+jwt", "x5c": [STANDARD.encode(&der)]});
     let input = format!(
@@ -125,8 +130,7 @@ pub fn signed_object(object: &Value) -> SignedRequest {
     let signature: Signature = key.sign(input.as_bytes());
     SignedRequest {
         uri: format!(
-            "openid4vp://?client_id={}&request_uri=https%3A%2F%2Fverifier.example%2Frequest",
-            CLIENT_ID.replace(':', "%3A")
+            "openid4vp://?client_id=x509_san_dns%3A{dns}&request_uri=https%3A%2F%2F{dns}%2Frequest"
         ),
         object: format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes())),
     }
@@ -163,32 +167,42 @@ impl SignedRequest {
         facts: Option<Object<'static>>,
         with: impl FnOnce(&Authenticated<'_>) -> R,
     ) -> R {
-        let registry = registry();
-        let host = TestHost::default();
+        self.authenticated_in(&registry(), &TestHost::default(), facts, with)
+    }
+
+    /// `with` of the request as the core authenticates it over `registry` and `host`, under a
+    /// trust decision that states `facts` about the Verifier.
+    pub fn authenticated_in<H: CoreHost + Build, R>(
+        &self,
+        registry: &Registry<H>,
+        host: &H,
+        facts: Option<Object<'static>>,
+        with: impl FnOnce(&Authenticated<'_>) -> R,
+    ) -> R {
         let config = TrustConfig {
             skew: Skew::new(Seconds(60)).unwrap(),
             origins: OriginPolicy::Accept,
         };
-        let fetch = Fetch::of(&self.uri, &registry, &host).unwrap();
+        let fetch = Fetch::of(&self.uri, registry, host).unwrap();
         let received = fetch
-            .resume(FetchAnswer::Body(&self.object), &registry, &host)
+            .resume(FetchAnswer::Body(&self.object), registry, host)
             .unwrap();
-        let envelope = Envelope::parse(&received, &registry).unwrap();
+        let envelope = Envelope::parse(&received, registry).unwrap();
         let trust = TestTrust {
             facts,
             ..TestTrust::default()
         };
         let context = Language::English.shared().unwrap();
         let authenticated = envelope
-            .questions(&registry, &config, &host)
-            .unwrap()
+            .questions(registry, &config, host)
+            .unwrap_or_else(|rejected| panic!("questions: {:?}", rejected.failure()))
             .authenticate(
                 |evaluation| trust.decide(evaluation),
                 &config,
                 context,
-                &host,
+                host,
             )
-            .unwrap();
+            .unwrap_or_else(|rejected| panic!("authenticated: {:?}", rejected.failure()));
         with(&authenticated)
     }
 }

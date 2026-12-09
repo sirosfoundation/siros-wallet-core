@@ -5,6 +5,7 @@
 use siros_openid4vp::arrival::{DcApiRequest, ReceivedForm};
 use siros_openid4vp::authenticate::{Authenticated, Verifier, VerifierId as AuthenticatedId};
 use siros_openid4vp::envelope::Envelope;
+use siros_openid4vp::host::AnsweredContext;
 use siros_openid4vp::ids::ClientId;
 use siros_openid4vp::json::{Node, Object};
 use siros_openid4vp::plugins::{Build, Registry};
@@ -364,13 +365,22 @@ impl PolicyRequest for Authenticated<'_> {
 }
 
 /// A request in phase 2 of the core's flows: the envelope the core read and the Verifier it
-/// authenticated, which a format's phase 2 reads (`AnsweredContext::verifier`).
+/// authenticated, both of one query's `AnsweredContext`.
 #[derive(Debug, Clone, Copy)]
 pub struct Verified<'a> {
-    /// The envelope.
-    pub envelope: &'a Envelope<'a>,
-    /// The authenticated Verifier.
-    pub verifier: &'a Verifier<'a>,
+    envelope: &'a Envelope<'a>,
+    verifier: &'a Verifier<'a>,
+}
+
+impl<'a> Verified<'a> {
+    /// The request a format's phase 2 reads `context` in.
+    #[must_use]
+    pub fn of(context: &AnsweredContext<'a>) -> Self {
+        Self {
+            envelope: context.context().request().envelope(),
+            verifier: context.verifier(),
+        }
+    }
 }
 
 /// The Verifier's Client Identifier, the request's channel, Response Mode and `verifier_info`, and
