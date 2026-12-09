@@ -28,6 +28,11 @@ pub struct VectorFile {
     /// A recorded disagreement between the engines.
     #[serde(default)]
     pub known_divergence: Option<String>,
+    /// The capabilities the vector needs from the runner, such as
+    /// `alg:ES384` or `crv:P-384`. A runner that lacks one skips the
+    /// vector and reports it; a vector without `requires` always runs.
+    #[serde(default)]
+    pub requires: Vec<Capability>,
     /// The engine configuration the scenario runs under.
     #[serde(default)]
     pub config: Option<serde_json::Value>,
@@ -206,4 +211,23 @@ pub struct WmpOutExpect {
     /// engine-generated values.
     #[serde(default)]
     pub params: Option<serde_json::Value>,
+}
+
+/// A capability a vector requires from the runner: `<namespace>:<name>`
+/// in the open vocabulary of the runner contract (`alg:ES384`,
+/// `crv:P-384`). The schema checks the form; the runner only compares.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(transparent)]
+pub struct Capability(String);
+
+impl Capability {
+    /// A capability with the given name.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    /// The capability's name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
