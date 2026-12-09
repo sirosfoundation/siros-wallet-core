@@ -90,3 +90,55 @@ fn invitations_survive_a_restart() {
         "the consume was single-use"
     );
 }
+
+/// A consume whose persistence fails neither burns nor resurrects the
+/// nonce (wmp-invitation §2.4: the nonce is consumed after a *successful*
+/// session creation — a create refused over a failed flush was no
+/// success). The failed consume answers the store error, keeps memory and
+/// file holding the same truth, and the retry succeeds once the disk
+/// answers again (#231).
+#[test]
+fn a_consume_whose_flush_fails_neither_burns_nor_resurrects_the_nonce() {
+    let path = temp_path("invitations-flush");
+
+    // Put: the nonce persists.
+    let store = FileInvitationStore::open(&path);
+    let inv = Invitation {
+        provider: "https://relay.example.com".to_owned(),
+        sender: "x509:san:dns:alice.example.com".to_owned(),
+        nonce: "nonce-flush-1".to_owned(),
+        ..Default::default()
+    };
+    store.put("nonce-flush-1", &inv).expect("the healthy flush");
+
+    // The disk stops answering: the flush target is a directory now.
+    let blocked = std::path::PathBuf::from(&path).with_extension("tmp");
+    std::fs::create_dir_all(&blocked).expect("block the flush target");
+
+    // The consume reports the failure — it does not answer the invitation
+    // (the create would run on an unpersisted consume) and it does not
+    // silently drop the nonce either.
+    let refusal = store
+        .consume(999_999_999_999, "nonce-flush-1")
+        .expect_err("the failed flush refuses the consume");
+    assert!(
+        matches!(refusal, wmp_core::invitation::InvitationError::Store(_)),
+        "the store's own failure, not a nonce refusal"
+    );
+
+    // The disk answers again: the same nonce consumes — the failed attempt
+    // burnt nothing.
+    std::fs::remove_dir_all(&blocked).expect("unblock the flush target");
+    let consumed = store
+        .consume(999_999_999_999, "nonce-flush-1")
+        .expect("the retrying flush")
+        .expect("the nonce was never consumed");
+    assert_eq!(consumed.nonce, "nonce-flush-1");
+    assert!(
+        store
+            .consume(999_999_999_999, "nonce-flush-1")
+            .expect("the store answers")
+            .is_none(),
+        "the consume was single-use"
+    );
+}

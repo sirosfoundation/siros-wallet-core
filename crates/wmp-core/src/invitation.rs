@@ -513,14 +513,17 @@ impl FileInvitationStore {
         }
     }
 
-    /// Atomically writes the nonces (tmp + rename).
+    /// Atomically writes the nonces (tmp + rename). A write that cannot
+    /// reach the disk is the store's own failure, never a nonce failure
+    /// (wmp-invitation §2.4's answers are about the nonce; the disk's are
+    /// not).
     fn flush(&self, nonces: &FxHashMap<String, Invitation>) -> Result<(), InvitationError> {
         let bytes = serde_json::to_vec(nonces)
-            .map_err(|_| InvitationError::Nonce("serialize".to_owned()))?;
+            .map_err(|_| InvitationError::Store("serialize".to_owned()))?;
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, bytes)
             .and_then(|_| std::fs::rename(&tmp, &self.path))
-            .map_err(|e| InvitationError::Nonce(format!("write: {e}")))
+            .map_err(|e| InvitationError::Store(format!("write: {e}")))
     }
 }
 
@@ -546,9 +549,23 @@ impl InvitationStore for FileInvitationStore {
             .nonces
             .lock()
             .map_err(|_| InvitationError::Store("the store's lock is poisoned".to_owned()))?;
-        let inv = nonces.remove(nonce);
-        let _ = self.flush(&nonces);
-        Ok(inv.filter(|inv| !inv.is_expired(now)))
+        let Some(inv) = nonces.remove(nonce) else {
+            return Ok(None);
+        };
+        // The consume persists or it never happened (wmp-invitation §2.4:
+        // a nonce MUST be consumed after a *successful* session creation):
+        // a failed flush puts the nonce back — memory and file keep the
+        // same truth, and the invitation is neither burnt (the client may
+        // retry once the disk recovers) nor resurrected after a restart
+        // (#231).
+        if let Err(err) = self.flush(&nonces) {
+            nonces.insert(nonce.to_owned(), inv);
+            return Err(err);
+        }
+        if inv.is_expired(now) {
+            return Ok(None);
+        }
+        Ok(Some(inv))
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError> {
