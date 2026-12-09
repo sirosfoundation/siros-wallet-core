@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "The headless holder: the engine with policy and a WSCD in place of a screen — the organization's credential custodian for the business wallet (the headless design v0.2's first milestone: engine-core embed + sealed store + softkey custody + policy consent + the WMP peer)"
 license = "BSD-2-Clause"
+# The floor of this crate: siros-wscd-manager builds uniffi 0.32, whose cargo-platform 0.3
+# declares 1.91. Checked by the msrv CI job.
+rust-version = "1.91"
 
 [dependencies]
 engine-core = { path = "../engine-core" }

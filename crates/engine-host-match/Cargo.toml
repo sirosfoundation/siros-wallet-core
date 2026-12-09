@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "The engine Host port's match half, shared by the adapter hosts (the headless holder, the CLI wallet): MatchParams in, the presentation core's Matching over the wallet state, MatchResult out — the Sign effects never cross (they stay behind the WSCD/Host port)"
 license = "BSD-2-Clause"
+rust-version.workspace = true
 
 [dependencies]
 engine-ports = { path = "../engine-ports" }
