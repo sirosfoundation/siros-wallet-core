@@ -251,14 +251,31 @@ impl Handler for EngineHandler {
                     )
                     .into());
                 }
-                if self.session_store.get(&group).is_none() {
-                    return Err(RpcError::new(
-                        wmp_core::error::ERR_NOT_AUTHORIZED,
-                        Some(serde_json::json!({
-                            "reason": "the join invitation names an unknown session",
-                        })),
-                    )
-                    .into());
+                // The group session the invitation names must genuinely
+                // exist. A store that cannot answer is not "unknown
+                // session" (`-31002`) — the join would fail over a
+                // backend outage on a false answer (#228) — it is the
+                // engine's own internal error.
+                match self.session_store.get(&group) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        return Err(RpcError::new(
+                            wmp_core::error::ERR_NOT_AUTHORIZED,
+                            Some(serde_json::json!({
+                                "reason": "the join invitation names an unknown session",
+                            })),
+                        )
+                        .into());
+                    }
+                    Err(_) => {
+                        return Err(RpcError::new(
+                            wmp_core::error::ERR_INTERNAL_ERROR,
+                            Some(serde_json::json!({
+                                "reason": "the session store cannot answer",
+                            })),
+                        )
+                        .into());
+                    }
                 }
                 joined_group = Some(group);
             }
@@ -291,7 +308,13 @@ impl Handler for EngineHandler {
     /// deliveries (issue #77).
     fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
         self.session.session_close(ctx, params);
-        if self.session_store.get(&params.wmp.session_id).is_none() {
+        // The close's success report is read from the store the service
+        // shares (the peer's `forget_version` discipline): the group is
+        // left only when the record is GONE. A store failure keeps the
+        // membership — the record's state is unknown, and leaving on a
+        // read failure would drop a live group (fail-closed; the next
+        // read answers loudly).
+        if let Ok(None) = self.session_store.get(&params.wmp.session_id) {
             self.groups.leave(&params.wmp.session_id);
         }
     }

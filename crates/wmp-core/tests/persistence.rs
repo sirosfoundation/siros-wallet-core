@@ -39,9 +39,18 @@ fn sessions_survive_a_restart() {
 
     // Reopen: the state survived.
     let reopened = FileSessionStore::open(&path);
-    assert!(reopened.get("ses-persist-1").is_some(), "the live session");
     assert!(
-        reopened.get("ses-persist-2").is_none(),
+        reopened
+            .get("ses-persist-1")
+            .expect("the store answers")
+            .is_some(),
+        "the live session"
+    );
+    assert!(
+        reopened
+            .get("ses-persist-2")
+            .expect("the store answers")
+            .is_none(),
         "the deleted session"
     );
 }
@@ -70,11 +79,13 @@ fn invitations_survive_a_restart() {
     let reopened = FileInvitationStore::open(&path);
     let inv = reopened
         .consume(999_999_999_999, "nonce-persist-1")
+        .expect("the store answers")
         .expect("the invitation survived the restart");
     assert_eq!(inv.nonce, "nonce-persist-1");
     assert!(
         reopened
             .consume(999_999_999_999, "nonce-persist-1")
+            .expect("the store answers")
             .is_none(),
         "the consume was single-use"
     );

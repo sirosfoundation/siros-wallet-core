@@ -359,9 +359,20 @@ async fn get_events(
         return (StatusCode::BAD_REQUEST, "session_id is required").into_response();
     };
     // The session must exist: a stream for a session nobody created has
-    // nothing to stream and nothing to resume into.
-    if wmp_core::session::SessionStore::get(&*server.store, &session).is_none() {
-        return (StatusCode::NOT_FOUND, "no such session").into_response();
+    // nothing to stream and nothing to resume into. A store that cannot
+    // answer is not "no such session" — the client would discard a live
+    // session id over a backend outage (#228); the stream answers the
+    // store's own failure and the client retries.
+    match wmp_core::session::SessionStore::get(&*server.store, &session) {
+        Ok(Some(_)) => {}
+        Ok(None) => return (StatusCode::NOT_FOUND, "no such session").into_response(),
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the session store cannot answer",
+            )
+                .into_response()
+        }
     }
 
     // The client's last received event id: the `Last-Event-ID` header
@@ -693,11 +704,23 @@ async fn post_invitation(
                 "the join invitation names no session",
             );
         }
-        if server.store.get(&session_id).is_none() {
-            return error_response(
-                wmp_core::error::ERR_INVALID_PARAMS as i64,
-                "the join invitation names an unknown session",
-            );
+        // A store that cannot answer is not an unknown session: the
+        // invitation is refused with the store's own failure (#228),
+        // never burnt on a false answer.
+        match wmp_core::session::SessionStore::get(&*server.store, &session_id) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return error_response(
+                    wmp_core::error::ERR_INVALID_PARAMS as i64,
+                    "the join invitation names an unknown session",
+                )
+            }
+            Err(_) => {
+                return error_response(
+                    wmp_core::error::ERR_INTERNAL_ERROR as i64,
+                    "the session store cannot answer",
+                )
+            }
         }
         invitation.session_id = session_id;
         // The group's display name (the front's `group_name`, wmp-mcp's

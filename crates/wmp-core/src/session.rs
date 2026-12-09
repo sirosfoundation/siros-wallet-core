@@ -30,9 +30,27 @@ pub enum StoreError {
     /// The presented token is current but its own expiry has passed.
     #[error("wmp: resumption token expired")]
     TokenExpired,
-    /// The store does not implement this optional operation.
+    /// The store does not implement this optional operation — the only
+    /// meaning `Unsupported` carries; the service's fallback paths key on
+    /// it, so a failure must never wear it.
     #[error("wmp: store does not support this operation")]
     Unsupported,
+    /// The store backend failed, so the record's existence is not known:
+    /// a poisoned lock, file IO, a Valkey connection. Never read as
+    /// [`StoreError::NoSuchSession`] (`-31000`, which tells a client its
+    /// session does not exist and sends it to §4.5's recreation path) —
+    /// the JSON-RPC surface answers `-32603` Internal error instead
+    /// (wmp-core §3.8).
+    #[error("wmp: the session store failed: {0}")]
+    Backend(String),
+}
+
+/// A poisoned store lock, as every store's failure mapping reads it: the
+/// store cannot answer, which is a backend failure
+/// ([`StoreError::Backend`]) and never "operation unsupported" — the
+/// fallback paths key on `Unsupported` and must not run on one.
+fn poisoned<T>(_poison: std::sync::PoisonError<T>) -> StoreError {
+    StoreError::Backend("the store's lock is poisoned".to_owned())
 }
 
 /// The state of an active WMP session.
@@ -110,10 +128,14 @@ pub trait SessionStore: Send + Sync {
     /// Stores `session`, overwriting any session with the same identifier.
     fn create(&self, session: Session) -> Result<(), StoreError>;
 
-    /// Returns a copy of the session with this identifier, if stored.
-    /// Expiry is not checked here; the caller decides with
+    /// Returns a copy of the session with this identifier: `Ok(None)` when
+    /// the store holds no such record, [`StoreError::Backend`] when the
+    /// store cannot answer. A backend failure is never a not-found — the
+    /// caller answers `-32603` (wmp-core §3.8), never `-31000`, or a
+    /// client following §4.5.4 drops its live session state over a store
+    /// outage (#228). Expiry is not checked here; the caller decides with
     /// [`Session::is_expired`].
-    fn get(&self, id: &str) -> Option<Session>;
+    fn get(&self, id: &str) -> Result<Option<Session>, StoreError>;
 
     /// Replaces the stored session with `session`.
     fn update(&self, session: Session) -> Result<(), StoreError>;
@@ -194,28 +216,26 @@ impl SessionStore for MemorySessionStore {
     fn create(&self, session: Session) -> Result<(), StoreError> {
         self.sessions
             .write()
-            .map_err(|_| StoreError::Unsupported)?
+            .map_err(poisoned)?
             .insert(session.id.clone(), session);
         Ok(())
     }
 
-    fn get(&self, id: &str) -> Option<Session> {
-        self.sessions.read().ok()?.get(id).cloned()
+    fn get(&self, id: &str) -> Result<Option<Session>, StoreError> {
+        let sessions = self.sessions.read().map_err(poisoned)?;
+        Ok(sessions.get(id).cloned())
     }
 
     fn update(&self, session: Session) -> Result<(), StoreError> {
         self.sessions
             .write()
-            .map_err(|_| StoreError::Unsupported)?
+            .map_err(poisoned)?
             .insert(session.id.clone(), session);
         Ok(())
     }
 
     fn delete(&self, id: &str) -> Result<(), StoreError> {
-        self.sessions
-            .write()
-            .map_err(|_| StoreError::Unsupported)?
-            .remove(id);
+        self.sessions.write().map_err(poisoned)?.remove(id);
         Ok(())
     }
 
@@ -225,7 +245,7 @@ impl SessionStore for MemorySessionStore {
         key: &str,
         value: &str,
     ) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let sessions = self.sessions.read().map_err(poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| {
@@ -236,7 +256,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn list(&self, now: i64) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let sessions = self.sessions.read().map_err(poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| !sess.is_expired(now))
@@ -245,7 +265,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, StoreError> {
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
         let expired: Vec<String> = sessions
             .iter()
             .filter(|(_, sess)| sess.is_expired(now))
@@ -269,7 +289,7 @@ impl SessionStore for MemorySessionStore {
         if new_token.is_empty() || tokens_equal(new_token, old_token) {
             return Err(StoreError::InvalidNewToken);
         }
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
         let sess = sessions.get(id).ok_or(StoreError::NoSuchSession)?;
         if sess.is_expired(now) {
             return Err(StoreError::NoSuchSession);
@@ -291,7 +311,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn create_if_absent(&self, session: Session) -> Result<(), StoreError> {
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
         if sessions.contains_key(&session.id) {
             return Err(StoreError::SessionExists);
         }
@@ -300,7 +320,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn update_if_present(&self, session: Session) -> Result<(), StoreError> {
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
         if !sessions.contains_key(&session.id) {
             return Err(StoreError::NoSuchSession);
         }
@@ -309,7 +329,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn list_expired(&self, now: i64) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let sessions = self.sessions.read().map_err(poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| sess.is_expired(now))
@@ -357,16 +377,17 @@ impl FileSessionStore {
 
     /// Atomically writes the sessions (tmp + rename).
     fn flush(&self, sessions: &FxHashMap<String, Session>) -> Result<(), StoreError> {
-        let bytes = serde_json::to_vec(sessions).map_err(|_| StoreError::Unsupported)?;
+        let bytes = serde_json::to_vec(sessions)
+            .map_err(|err| StoreError::Backend(format!("serialize the sessions: {err}")))?;
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, bytes)
             .and_then(|_| std::fs::rename(&tmp, &self.path))
-            .map_err(|_| StoreError::Unsupported)
+            .map_err(|err| StoreError::Backend(format!("write the sessions: {err}")))
     }
 
     /// Runs `body` with the write lock, then flushes.
     fn mutate(&self, body: impl FnOnce(&mut FxHashMap<String, Session>)) -> Result<(), StoreError> {
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
         body(&mut sessions);
         self.flush(&sessions)
     }
@@ -379,8 +400,9 @@ impl SessionStore for FileSessionStore {
         })
     }
 
-    fn get(&self, id: &str) -> Option<Session> {
-        self.sessions.read().ok()?.get(id).cloned()
+    fn get(&self, id: &str) -> Result<Option<Session>, StoreError> {
+        let sessions = self.sessions.read().map_err(poisoned)?;
+        Ok(sessions.get(id).cloned())
     }
 
     fn update(&self, session: Session) -> Result<(), StoreError> {
@@ -401,7 +423,7 @@ impl SessionStore for FileSessionStore {
         key: &str,
         value: &str,
     ) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let sessions = self.sessions.read().map_err(poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| {
@@ -412,7 +434,7 @@ impl SessionStore for FileSessionStore {
     }
 
     fn list(&self, now: i64) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let sessions = self.sessions.read().map_err(poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| !sess.is_expired(now))
@@ -422,7 +444,7 @@ impl SessionStore for FileSessionStore {
 
     fn cleanup(&self, now: i64) -> Result<usize, StoreError> {
         let expired: Vec<String> = {
-            let sessions = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+            let sessions = self.sessions.read().map_err(poisoned)?;
             sessions
                 .iter()
                 .filter(|(_, sess)| sess.is_expired(now))
@@ -442,7 +464,7 @@ impl SessionStore for FileSessionStore {
 
     fn rotate_resumption_token(
         &self,
-        _now: i64,
+        now: i64,
         id: &str,
         old_token: &str,
         new_token: &str,
@@ -451,16 +473,28 @@ impl SessionStore for FileSessionStore {
         if new_token.is_empty() || tokens_equal(new_token, old_token) {
             return Err(StoreError::InvalidNewToken);
         }
-        let mut sessions = self.sessions.write().map_err(|_| StoreError::Unsupported)?;
-        let session = sessions.get_mut(id).ok_or(StoreError::Unsupported)?;
-        if !tokens_equal(&session.resumption_token, old_token) {
-            return Err(StoreError::InvalidNewToken);
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
+        // An absent session answers the session's own not-found — never
+        // `Unsupported`, which the service reads as "run the fallback
+        // path": a not-found must be answered directly (#228).
+        let session = sessions.get_mut(id).ok_or(StoreError::NoSuchSession)?;
+        if session.is_expired(now) {
+            return Err(StoreError::NoSuchSession);
+        }
+        if old_token.is_empty() || !tokens_equal(&session.resumption_token, old_token) {
+            return Err(StoreError::TokenMismatch);
+        }
+        if session
+            .resumption_token_expires_at
+            .is_some_and(|expires| now > expires)
+        {
+            return Err(StoreError::TokenExpired);
         }
         session.resumption_token = new_token.to_owned();
         session.resumption_token_expires_at = expires_at;
         let snapshot = session.clone();
         drop(sessions);
-        let guard = self.sessions.read().map_err(|_| StoreError::Unsupported)?;
+        let guard = self.sessions.read().map_err(poisoned)?;
         self.flush(&guard)?;
         Ok(snapshot)
     }

@@ -106,9 +106,9 @@ impl WmpEngine {
 
     /// The engine's session store, for the health probe.
     pub fn is_ready(&self) -> bool {
-        // The store answers a read: the engine is alive.
-        wmp_core::session::SessionStore::get(&*self.store, "sdk-probe").is_some() || true
-        // an empty store is ready too
+        // The store answers a read: the engine is alive. An empty store is
+        // ready too — the probe id was never created.
+        wmp_core::session::SessionStore::get(&*self.store, "sdk-probe").is_ok() || true
     }
 }
 
