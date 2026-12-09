@@ -86,6 +86,9 @@ pub struct TokenExchangeContext<'a> {
     /// assertion's `kid`. The app knows the kid it registered; the
     /// engine asks the host to sign with it.
     pub client_key_kid: Option<&'a str>,
+    /// The JWS algorithm of the registered client key (`client_key_alg` at the flow start;
+    /// ES256 when absent): the assertion's `alg` follows the key.
+    pub client_key_alg: super::key_algorithm::KeyAlgorithm,
     /// The wallet's client_id (the form member; the attestation PoP's
     /// `iss`).
     pub client_id: &'a str,
@@ -378,8 +381,9 @@ pub(super) async fn build_client_assertion(
     for b in entropy {
         jti.push_str(&format!("{b:02x}"));
     }
+    let algorithm = exchange.client_key_alg.jose_name();
     let header = serde_json::json!({
-        "alg": "ES256",
+        "alg": algorithm,
         "typ": "JWT",
         "kid": exchange.client_key_kid.unwrap_or(CLIENT_AUTH_KEY_ID),
     });
@@ -405,7 +409,7 @@ pub(super) async fn build_client_assertion(
             flow_id: exchange.flow_id.to_owned(),
             to_sign: tbs.as_bytes().to_vec(),
             key_id: Some(kid),
-            algorithm: "ES256".to_owned(),
+            algorithm: algorithm.to_owned(),
         })
         .await
     else {

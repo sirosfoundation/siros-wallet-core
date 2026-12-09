@@ -870,6 +870,9 @@ pub struct SigningKeyParams {
     /// rule: each credential in a batch binds to its own key —
     /// SDJWT-10.1). Default false.
     pub fresh: bool,
+    /// The JWS algorithm the key signs with: `ES256` (P-256) or `ES384` (P-384). A host
+    /// without a key of this algorithm refuses; it never answers a key of another.
+    pub algorithm: String,
 }
 
 impl From<SigningKeyParams> for engine_ports::SigningKeyParams {
@@ -879,6 +882,7 @@ impl From<SigningKeyParams> for engine_ports::SigningKeyParams {
             credential_configuration_id: p.credential_configuration_id,
             key_id: p.key_id,
             fresh: p.fresh,
+            algorithm: p.algorithm,
         }
     }
 }

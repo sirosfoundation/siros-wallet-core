@@ -812,7 +812,9 @@ mod renewal_flow_tests {
     #[tokio::test]
     async fn the_renewal_reuses_the_dpop_key_and_the_reissuance_kid() {
         // The key the original issuance bound the refresh token to.
-        let dpop_key = dpop::DpopKey::generate().expect("keygen");
+        let dpop_key =
+            dpop::DpopKey::generate(engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256)
+                .expect("keygen");
         let relay = dpop_key.private_jwk_json().expect("relay");
 
         let http = Arc::new(RenewalHttp {

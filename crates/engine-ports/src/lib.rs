@@ -242,6 +242,11 @@ pub struct SigningKeyParams {
     /// implement freshness keeps answering its named key.
     #[serde(default)]
     pub fresh: bool,
+    /// The JWS algorithm the key signs with (RFC 7518, Section 3.1): `ES256` for a P-256 key,
+    /// `ES384` for a P-384 key. The engine chose it from what the issuer accepts; a host that
+    /// holds or can generate no key of this algorithm refuses the ask, and never answers a key
+    /// of another.
+    pub algorithm: String,
 }
 
 /// The public JWK answer. Keys always live in the app; the engine

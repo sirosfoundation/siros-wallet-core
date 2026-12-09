@@ -13,6 +13,7 @@ pub mod dpop;
 pub mod encryption;
 pub mod entitlement;
 pub mod issuer;
+pub mod key_algorithm;
 pub mod nonce;
 pub mod notification;
 pub mod offer;
@@ -383,13 +384,24 @@ impl FlowHandler for Oid4vciFlow {
             .and_then(|v| v.as_str())
             .filter(|id| !id.is_empty())
             .map(str::to_owned);
+        // The wallet's key algorithms, most preferred first (#272), and the
+        // registered client key's: an unsupported name is refused, never
+        // replaced.
+        let key_preference = key_algorithm::KeyPreference::of_params(&offer_params)
+            .map_err(|err| flow_error(err.to_string()))?;
+        let client_key_alg = key_algorithm::KeyAlgorithm::of_client_key(&offer_params)
+            .map_err(|err| flow_error(err.to_string()))?;
         let dpop_key = if renewal_token.is_some() {
             offer_params
                 .get("dpop_jwk")
                 .and_then(|v| v.as_str())
                 .and_then(|jwk| dpop::DpopKey::from_private_jwk_json(jwk).ok())
         } else {
-            dpop::DpopKey::generate().ok()
+            // RFC 9449, Section 5.1: the AS's dpop_signing_alg_values_supported.
+            let algorithm = key_preference
+                .dpop_algorithm(&as_metadata)
+                .map_err(|err| flow_error(err.to_string()))?;
+            dpop::DpopKey::generate(algorithm).ok()
         };
 
         // The reissuance kid: a renewal's proof is signed with the
@@ -438,6 +450,7 @@ impl FlowHandler for Oid4vciFlow {
                     client_id: &client_id,
                     dpop_key_id: dpop_key_id.as_deref(),
                     client_key_kid: client_key_kid.as_deref(),
+                    client_key_alg,
                     dpop: dpop_key.as_ref(),
                     rng: ctx.rng().as_ref(),
                     now_unix: ctx.clock().now_unix(),
@@ -467,6 +480,7 @@ impl FlowHandler for Oid4vciFlow {
                 dpop_key.as_ref(),
                 dpop_key_id.as_deref(),
                 reissuance_kid.as_deref(),
+                &key_preference,
             )
             .await?;
 
@@ -497,6 +511,7 @@ impl FlowHandler for Oid4vciFlow {
                     client_id: &client_id,
                     dpop_key_id: dpop_key_id.as_deref(),
                     client_key_kid: client_key_kid.as_deref(),
+                    client_key_alg,
                     dpop: dpop_key.as_ref(),
                     rng: ctx.rng().as_ref(),
                     now_unix: ctx.clock().now_unix(),
@@ -526,6 +541,7 @@ impl FlowHandler for Oid4vciFlow {
                 dpop_key.as_ref(),
                 dpop_key_id.as_deref(),
                 reissuance_kid.as_deref(),
+                &key_preference,
             )
             .await?;
 
@@ -843,6 +859,8 @@ async fn start_authorization_code(
         .and_then(|v| v.as_str())
         .filter(|kid| !kid.is_empty())
         .map(str::to_owned);
+    let client_key_alg = key_algorithm::KeyAlgorithm::of_client_key(offer_params)
+        .map_err(|err| flow_error(err.to_string()))?;
     let mut request_uri = None;
     if !as_metadata.par_endpoint.is_empty() {
         match auth_code::push_authorization_request_with_attestation(
@@ -853,6 +871,7 @@ async fn start_authorization_code(
                 flow_id,
                 client_id: &client_id,
                 client_key_kid: client_key_kid.as_deref(),
+                client_key_alg,
                 rng: ctx.rng().as_ref(),
                 now_unix: ctx.clock().now_unix(),
             },
@@ -1114,7 +1133,16 @@ async fn resume_authorization_code(
     // The flow's DPoP key (the engine-held legacy mode): the token
     // exchange and the credential request sign with the same key, which
     // is what makes the DPoP binding hold.
-    let dpop_key = dpop::DpopKey::generate().ok();
+    let key_preference = key_algorithm::KeyPreference::of_params(&stash.offer_params)
+        .map_err(|err| flow_error(err.to_string()))?;
+    let client_key_alg = key_algorithm::KeyAlgorithm::of_client_key(&stash.offer_params)
+        .map_err(|err| flow_error(err.to_string()))?;
+    let dpop_key = dpop::DpopKey::generate(
+        key_preference
+            .dpop_algorithm(&as_metadata)
+            .map_err(|err| flow_error(err.to_string()))?,
+    )
+    .ok();
 
     // The wallet's registered client key's kid, as the flow start
     // received it: the stash carried the offer params across the
@@ -1146,6 +1174,7 @@ async fn resume_authorization_code(
             flow_id: &params.flow_id,
             dpop_key_id: stash.dpop_key_id.as_deref(),
             client_key_kid: client_key_kid.as_deref(),
+            client_key_alg,
             client_id: &stash.client_id,
             code: &code,
             redirect_uri: &stash.redirect_uri,
@@ -1212,6 +1241,7 @@ async fn resume_authorization_code(
         dpop_key.as_ref(),
         stash.dpop_key_id.as_deref(),
         None,
+        &key_preference,
     )
     .await?;
 
@@ -1297,6 +1327,9 @@ struct DeliverParams<'a> {
     /// The reissuance kid: a renewal's proof signs with the existing
     /// keypair the issuer knows.
     reissuance_kid: Option<&'a str>,
+    /// The wallet's key algorithms, most preferred first: the proof's algorithm is the first
+    /// the configuration accepts.
+    key_preference: &'a key_algorithm::KeyPreference,
     /// The credential configuration's secret delivery (Credential
     /// Auxiliary Data v0.1), when it advertised one: the to_issuer
     /// entries ride the proof, the to_wallet entries ride the
@@ -1353,6 +1386,7 @@ async fn issue_the_set(
     dpop_key: Option<&dpop::DpopKey>,
     dpop_key_id: Option<&str>,
     reissuance_kid: Option<&str>,
+    key_preference: &key_algorithm::KeyPreference,
 ) -> Result<(Vec<IssuedCredential>, Vec<IssuanceFailure>), HandlerError> {
     let mut issued: Vec<IssuedCredential> = Vec::new();
     let mut failures: Vec<IssuanceFailure> = Vec::new();
@@ -1487,6 +1521,7 @@ async fn issue_the_set(
                 dpop_key,
                 dpop_key_id,
                 reissuance_kid: (position == 0).then_some(reissuance_kid).flatten(),
+                key_preference,
             },
         )
         .await;
@@ -1774,6 +1809,7 @@ async fn request_and_deliver(
             dpop_nonce: token.dpop_nonce.as_deref(),
         }),
         reissuance_kid: deliver.reissuance_kid,
+        key_preference: Some(deliver.key_preference),
         now_unix: ctx.clock().now_unix(),
     };
     let credential = credential::request_credential_with_retry(

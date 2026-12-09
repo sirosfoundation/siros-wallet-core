@@ -91,6 +91,15 @@ impl Host for HeadlessHost {
         &self,
         params: SigningKeyParams,
     ) -> Result<SigningKeyResult, HostError> {
+        // The headless WSCD generates ES256 keys only: siros-wscd-manager has no ES384 yet
+        // (siros-wscd-manager#169). Another algorithm is refused, never answered with a P-256
+        // key.
+        if params.algorithm != "ES256" {
+            return Err(HostError::Cannot(format!(
+                "the headless WSCD holds no {} key",
+                params.algorithm
+            )));
+        }
         let jwk = self
             .wscd
             .public_jwk(params.key_id.as_deref().unwrap_or_default())
