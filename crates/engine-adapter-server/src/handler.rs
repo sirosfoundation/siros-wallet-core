@@ -278,12 +278,22 @@ impl Handler for EngineHandler {
         self.session.session_resume(ctx, params)
     }
 
+    /// `wmp.session.close` (core §4.3): the close runs first, the group
+    /// eviction only on its success (issue #278). A notification has no
+    /// response, so the session service's refusal — no principal, an
+    /// unknown session, a caller that does not own the session — surfaces
+    /// only as the session left standing in the store; the deletion is
+    /// the close's one success report. The handler reads that report from
+    /// the store it shares with the service (the peer's `forget_version`
+    /// discipline): a refused close keeps every group membership
+    /// (wmp-invitation §5.3's join is consumed once, never re-learned),
+    /// and only a close that happened stops the closing member's
+    /// deliveries (issue #77).
     fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
-        // The closing member's group memberships drop here (issue #77's
-        // join): a session that left the group receives none of its
-        // deliveries. The close itself is the session service's.
-        self.groups.leave(&params.wmp.session_id);
-        self.session.session_close(ctx, params)
+        self.session.session_close(ctx, params);
+        if self.session_store.get(&params.wmp.session_id).is_none() {
+            self.groups.leave(&params.wmp.session_id);
+        }
     }
 
     fn session_authenticate(
