@@ -263,6 +263,7 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session_m}"))
+                .header("authorization", "Bearer e2e-test")
                 .body(Body::empty())
                 .expect("build"),
         )

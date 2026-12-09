@@ -192,6 +192,7 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session_b_id}"))
+                .header("authorization", "Bearer e2e-test")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -319,6 +320,7 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session_a_id}"))
+                .header("authorization", "Bearer e2e-test")
                 .body(Body::empty())
                 .expect("build"),
         )

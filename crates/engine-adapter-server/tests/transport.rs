@@ -280,6 +280,33 @@ fn log_event(server: &Arc<EngineServer>, session: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_events_stream_without_a_credential_answers_401() {
+    // wmp-transport §4.3.1 (#280): "Every POST and every GET of this
+    // binding MUST be authenticated … A request with no valid
+    // credentials MUST be answered with HTTP 401."
+    let server = test_server();
+    let app = engine_adapter_server::transport::router(server.clone());
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/wmp/events?session_id=never-created")
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        response
+            .headers()
+            .get("www-authenticate")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|challenge| challenge.contains("DPoP")),
+        "the 401 challenges with the schemes the engine serves"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_events_stream_without_a_session_answers_400() {
     let server = test_server();
     let app = engine_adapter_server::transport::router(server.clone());
@@ -287,6 +314,7 @@ async fn an_events_stream_without_a_session_answers_400() {
         .oneshot(
             Request::builder()
                 .uri("/wmp/events")
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -303,6 +331,7 @@ async fn an_events_stream_for_an_unknown_session_answers_404() {
         .oneshot(
             Request::builder()
                 .uri("/wmp/events?session_id=never-created")
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -326,6 +355,7 @@ async fn a_reconnect_behind_the_retention_window_answers_410_gone() {
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
                 .header("last-event-id", "1")
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -347,6 +377,7 @@ async fn the_peer_s_notifications_reach_the_event_stream() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -425,6 +456,7 @@ async fn a_reconnect_replays_the_events_it_missed() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
                 .header("last-event-id", "1")
                 .body(Body::empty())
                 .expect("build"),
@@ -704,6 +736,7 @@ async fn an_ask_rides_a_child_flow_and_its_completion_answers_it() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -791,6 +824,7 @@ async fn an_ask_that_times_out_cancels_the_child() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -961,6 +995,7 @@ async fn a_fresh_stream_replays_the_whole_retained_window() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )

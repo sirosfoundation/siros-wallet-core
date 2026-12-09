@@ -466,13 +466,68 @@ async fn get_events(
     headers: HeaderMap,
     query: axum::extract::Query<rustc_hash::FxHashMap<String, String>>,
 ) -> Response {
-    // The session the stream belongs to: the `session_id` query parameter.
-    let Some(session) = query.get("session_id").cloned() else {
+    // The session the stream belongs to: the `session_id` query
+    // parameter, agreeing with the `Wmp-Session-Id` header when both
+    // are carried (wmp-transport §4.5: the values MUST be equal,
+    // otherwise -32602).
+    let query_session = query.get("session_id").cloned();
+    let header_session = header_session_id(&headers);
+    if let (Some(query_id), Some(header_id)) = (&query_session, &header_session) {
+        if query_id != header_id {
+            return rpc_error_response(
+                &serde_json::Value::Null,
+                wmp_core::error::ERR_INVALID_PARAMS as i64,
+                "the Wmp-Session-Id header and the session_id parameter name different sessions",
+                StatusCode::BAD_REQUEST,
+            );
+        }
+    }
+    let session = query_session.or(header_session);
+
+    // wmp-transport §4.3.1: "Every POST and every GET of this binding
+    // MUST be authenticated" — the credential is demanded BEFORE the
+    // session question, so no credential (or one that fails its own
+    // verification) answers 401 and learns nothing (#280).
+    let principal = match authenticate(
+        &server,
+        &headers,
+        "GET",
+        "/wmp/events",
+        session.as_deref(),
+        false,
+    ) {
+        Credential::Authenticated(principal) => principal,
+        _ => {
+            // The no-credential challenge carries no error code
+            // (RFC 9449 §7.2's rule for unauthenticated requests):
+            // both schemes the engine serves are named.
+            return unauthorized_response(
+                None,
+                serde_json::json!({
+                    "error": {
+                        "code": wmp_core::error::ERR_NOT_AUTHORIZED as i64,
+                        "message": "authentication required",
+                    }
+                }),
+            );
+        }
+    };
+
+    // A malformed request first: a GET with no session id has nothing
+    // to stream and nothing to authenticate against.
+    let Some(session) = session else {
         return (StatusCode::BAD_REQUEST, "session_id is required").into_response();
     };
-    // The session must exist: a stream for a session nobody created has
-    // nothing to stream and nothing to resume into.
-    if wmp_core::session::SessionStore::get(&*server.store, &session).is_none() {
+    // The session-ownership gate, with #88's indistinguishability
+    // (wmp-transport §4.3.1): "A request that names a session that
+    // does not exist and a request that names a session owned by a
+    // different principal MUST be indistinguishable to the caller:
+    // same HTTP status (404 for a GET of the event stream), same
+    // body". The store answers both arms of that disjunction with the
+    // same words.
+    let owned = wmp_core::session::SessionStore::get(&*server.store, &session)
+        .filter(|session| session.owned_by(&principal.key()));
+    if owned.is_none() {
         return (StatusCode::NOT_FOUND, "no such session").into_response();
     }
 

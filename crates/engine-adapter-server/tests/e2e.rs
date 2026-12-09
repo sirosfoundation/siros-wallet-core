@@ -346,6 +346,7 @@ async fn the_engine_serves_an_issuance_and_its_notification_end_to_end() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer e2e-test")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -888,6 +889,7 @@ async fn the_engine_serves_a_client_held_encrypted_issuance_end_to_end() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer e2e-test")
                 .body(Body::empty())
                 .expect("build"),
         )
