@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use wmp_core::context::RequestContext;
-use wmp_core::error::{RpcError, ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND};
+use wmp_core::error::{RpcError, ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND};
 use wmp_core::handler::Handler;
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::*;
@@ -259,7 +259,10 @@ impl Handler for EngineHandler {
         // every failure is -31002).
         let mut joined_group = None;
         if !params.invitation_nonce.is_empty() {
-            let now = system_clock()();
+            // The clock read is fallible (issue #237): unix time 0 would
+            // validate every expired invitation, so a failed read refuses
+            // the create with an internal error instead.
+            let now = unix_now().map_err(|err| HandlerError::Internal(Box::new(err)))?;
             let invitation = wmp_core::invitation::validate_invitation_nonce(
                 &*self.invitations,
                 now,
@@ -296,7 +299,20 @@ impl Handler for EngineHandler {
         }
         let result = self.session.session_create(ctx, params)?;
         if let Some(group) = joined_group {
-            self.retention.groups().join(&group, &result.wmp.session_id);
+            // The group registration after the create: a poison here does
+            // not refuse the create (the session exists — a client retry
+            // would mint a second one), so the dropped membership is
+            // named in the log (issue #237) and the operator re-joins.
+            if let Err(crate::PoisonedLock) =
+                self.retention.groups().join(&group, &result.wmp.session_id)
+            {
+                eprintln!(
+                    "engine-server: the group registry is poisoned; session {} was not \
+                     registered into group {} — its group deliveries are lost until the \
+                     registry recovers",
+                    result.wmp.session_id, group
+                );
+            }
         }
         Ok(result)
     }
@@ -325,6 +341,11 @@ impl Handler for EngineHandler {
     fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
         self.session.session_close(ctx, params);
         if self.session_store.get(&params.wmp.session_id).is_none() {
+            // The session ended: its whole per-session state is released
+            // (#282) — the box, the log, the memberships, the group entry.
+            // A poison in any piece names the leftover in the log (issue
+            // #237): the close itself is done, and a notification carries
+            // no refusal.
             self.retention.release_session(&params.wmp.session_id);
         }
     }
@@ -360,17 +381,52 @@ impl Handler for EngineHandler {
         } else {
             params.message_id.clone()
         };
-        let envelope = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": METHOD_MESSAGE_DELIVER,
-            "params": serde_json::to_value(params).unwrap_or(serde_json::Value::Null),
-            "wmp_message_id": message_id,
-        });
-        let message = serde_json::to_vec(&envelope).unwrap_or_default();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or_default();
+        // The envelope the recipients receive, verbatim around the
+        // params (issue #237): a serialisation failure refuses the
+        // delivery — a notification has no response to carry the
+        // refusal, so the log names what was dropped. `params: null` or
+        // an empty body would deliver a malformed message to every
+        // recipient's mailbox and SSE stream.
+        let envelope = match serde_json::to_value(params) {
+            Ok(params) => serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": METHOD_MESSAGE_DELIVER,
+                "params": params,
+                "wmp_message_id": message_id,
+            }),
+            Err(err) => {
+                eprintln!(
+                    "engine-server: the params of message {message_id} do not serialize ({err}); \
+                     the delivery was refused"
+                );
+                return;
+            }
+        };
+        let message = match serde_json::to_vec(&envelope) {
+            Ok(message) => message,
+            Err(err) => {
+                eprintln!(
+                    "engine-server: the envelope of message {message_id} does not serialize ({err}); \
+                     the delivery was refused"
+                );
+                return;
+            }
+        };
+        // The clock read is fallible (issue #237): an undated entry
+        // (unix time 0) would live in the recipients' boxes as if it
+        // were ordered. A notification has no response to carry the
+        // refusal — the log names what was dropped, nothing is
+        // delivered.
+        let now = match unix_now() {
+            Ok(now) => now,
+            Err(err) => {
+                eprintln!(
+                    "engine-server: the system clock reads before the epoch ({err}); \
+                     the delivery of message {message_id} was refused"
+                );
+                return;
+            }
+        };
         let entries = {
             // The in-group fan-out (issue #77's join): a `to` naming a group
             // session delivers to every joined member's box as well — the
@@ -378,6 +434,11 @@ impl Handler for EngineHandler {
             // member in join order. The envelope the members receive is the
             // ORIGINAL params (the `to` the sender named), never the
             // expansion — only the delivery targets grow.
+            //
+            // A group whose membership cannot be read (a poisoned
+            // registry, issue #237) keeps its named recipients: the
+            // unreadable expansion is named in the log, never silently
+            // read as "nobody joined".
             let mut to: Vec<String> = Vec::new();
             for recipient in &params.to {
                 if recipient.is_empty() {
@@ -386,7 +447,17 @@ impl Handler for EngineHandler {
                 if !to.contains(recipient) {
                     to.push(recipient.clone());
                 }
-                for member in self.retention.groups().members(recipient) {
+                let members = match self.retention.groups().members(recipient) {
+                    Ok(members) => members,
+                    Err(crate::PoisonedLock) => {
+                        eprintln!(
+                            "engine-server: the group registry is poisoned; the fan-out of \
+                             message {message_id} to the members of {recipient} was skipped"
+                        );
+                        Vec::new()
+                    }
+                };
+                for member in members {
                     if !to.contains(&member) {
                         to.push(member);
                     }
@@ -394,11 +465,30 @@ impl Handler for EngineHandler {
             }
             let mut expanded = params.clone();
             expanded.to = to;
-            self.retention
+            match self
+                .retention
                 .mailbox()
                 .deliver(&expanded, &message_id, &message, now)
+            {
+                Ok(entries) => entries,
+                Err(crate::PoisonedLock) => {
+                    // Nothing was written (the lock refused before the
+                    // first box): the whole delivery is off, and the
+                    // notification path can only name it (issue #237).
+                    eprintln!(
+                        "engine-server: the mailbox is poisoned; the delivery of message \
+                         {message_id} to {} recipient(s) was refused",
+                        expanded.to.len()
+                    );
+                    return;
+                }
+            }
         };
         // The outbox push per recipient: the SSE stream carries it live.
+        // The push serialisation and the log write are both honest now
+        // (issue #237): a failed serialisation skips the push (an empty
+        // event never rides the stream) and a poisoned log names the
+        // drop — a notification cannot answer, the log can.
         for (session, _entry) in &entries {
             let push = serde_json::json!({
                 "jsonrpc": "2.0",
@@ -410,9 +500,20 @@ impl Handler for EngineHandler {
                     "wmp_message_id": message_id,
                 },
             });
-            let _ = self
-                .outbox
-                .write(serde_json::to_vec(&push).unwrap_or_default().as_slice());
+            match serde_json::to_vec(&push) {
+                Ok(bytes) => {
+                    if let Err(crate::PoisonedLock) = self.outbox.write(&bytes) {
+                        eprintln!(
+                            "engine-server: the event log is poisoned; the live push of \
+                             message {message_id} to session {session} was dropped"
+                        );
+                    }
+                }
+                Err(err) => eprintln!(
+                    "engine-server: the live push of message {message_id} to session \
+                     {session} does not serialize ({err}); the push was dropped"
+                ),
+            }
         }
     }
 
@@ -426,10 +527,21 @@ impl Handler for EngineHandler {
             return;
         }
         let now = system_clock()();
-        let _ = self
-            .retention
-            .mailbox()
-            .ack(now, session, &params.message_ids, &params.status);
+        // A poisoned mailbox refuses the marks (issue #237): the drop is
+        // named — a mark that silently did not happen leaves the
+        // sender's message reading undelivered forever.
+        if let Err(crate::PoisonedLock) =
+            self.retention
+                .mailbox()
+                .ack(now, session, &params.message_ids, &params.status)
+        {
+            eprintln!(
+                "engine-server: the mailbox is poisoned; the '{}' ack of {} message id(s) \
+                 for session {session} was dropped",
+                params.status,
+                params.message_ids.len()
+            );
+        }
         let _ = ctx;
     }
 
@@ -449,17 +561,32 @@ impl Handler for EngineHandler {
         if session.is_empty() {
             return Err(RpcError::code(ERR_INVALID_PARAMS).into());
         }
+        // A poisoned mailbox answers -32603 (issue #237: as the session
+        // service answers a poisoned store) — the half-written box is
+        // never served as a consistent, even empty, one.
         let entries = self
             .retention
             .mailbox()
-            .poll(session, &params.since, params.limit);
-        // The entries' envelopes are JSON the deliver serialized; one that
-        // does not parse back (never, by the writer's own serialization)
-        // is skipped, never a panic.
+            .poll(session, &params.since, params.limit)
+            .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?;
+        // The entries' envelopes are JSON the deliver serialized — and
+        // the deliver now refuses an unserializable envelope, so one
+        // that does not parse back signals a corrupt box. It is skipped
+        // (never a panic, never a partial parse) and named in the log
+        // (issue #237): the poll answers the messages that are whole.
         let messages = entries
             .iter()
             .filter_map(|entry| {
-                serde_json::from_slice::<Box<serde_json::value::RawValue>>(&entry.message).ok()
+                serde_json::from_slice::<Box<serde_json::value::RawValue>>(&entry.message)
+                    .map_err(|err| {
+                        eprintln!(
+                            "engine-server: mailbox entry {} of session {session} does not \
+                             parse back ({err}); the entry is skipped",
+                            entry.id
+                        );
+                        err
+                    })
+                    .ok()
             })
             .collect();
         Ok(MessagePollResult {
@@ -588,8 +715,13 @@ impl Handler for EngineHandler {
 
         // The flow's session: the host bridge starts this flow's asks
         // under it (the child flows' wmp envelopes name the same
-        // session, so the client's answers route back).
-        self.flows.note(&params.flow_id, &params.wmp.session_id);
+        // session, so the client's answers route back). A poisoned note
+        // map refuses the start BEFORE the runtime runs (issues #237
+        // and #295): a flow whose asks cannot route never starts, and
+        // the client learns it, not the first ask.
+        self.flows
+            .note(&params.flow_id, &params.wmp.session_id)
+            .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?;
         // The runtime's start_flow is async; the peer's dispatch is sync.
         // Bridge through the current runtime: block_in_place tells the
         // multi-threaded runtime this thread is going to block, so it can
@@ -629,8 +761,18 @@ impl Handler for EngineHandler {
         ctx: &RequestContext,
         params: &FlowCancelParams,
     ) -> Result<FlowCancelResult, HandlerError> {
-        // The flow is off: its session note goes with it.
-        self.flows.forget(&params.flow_id);
+        // The flow is off: its session note goes with it — a poison
+        // names the leftover note (issues #237 and #295: a leak, not a
+        // broken flow) and the cancel still runs: the runtime's cancel
+        // is the operation the client asked for, and refusing here
+        // would leave the flow running over a missed note.
+        if let Err(crate::PoisonedLock) = self.flows.forget(&params.flow_id) {
+            eprintln!(
+                "engine-server: the flow session notes are poisoned; flow {}'s note was \
+                 not forgotten",
+                params.flow_id
+            );
+        }
         tokio::task::block_in_place(|| {
             let runtime = self.runtime.clone();
             let ctx = ctx.clone();
@@ -647,13 +789,36 @@ impl Handler for EngineHandler {
 
 /// The system clock, unix seconds — `pub(crate)` for the peer builder's
 /// session-expiry check (#48).
+///
+/// The [`Clock`] type the session service takes is infallible, so a
+/// failed read cannot refuse through it: the failure is named in the
+/// log here (issue #237's rule — never a silent unix time 0, where
+/// nothing expires) and the answer stays 0 for the service's own
+/// expiry checks. Callers that CAN refuse a request use [`unix_now`]
+/// instead.
 pub(crate) fn system_clock() -> Clock {
     Arc::new(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
-            .unwrap_or_default()
+            .unwrap_or_else(|err| {
+                eprintln!(
+                    "engine-server: the system clock reads before the epoch ({err}); \
+                     the session service sees unix time 0 and nothing expires"
+                );
+                0
+            })
     })
+}
+
+/// The system clock as unix seconds, or the read's failure — the
+/// fallible form every caller that can refuse uses (issue #237: a
+/// failed clock read never silently reads as unix time 0, where
+/// invitations stay unexpired and mail is undated).
+pub(crate) fn unix_now() -> Result<i64, std::time::SystemTimeError> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs() as i64)
 }
 
 /// The OS entropy source.
@@ -674,9 +839,20 @@ fn os_entropy() -> wmp_core::sessionservice::EntropyFn {
 /// the millisecond clock did.
 fn uuid_v4() -> String {
     let mut bytes = [0u8; 16];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+    // The entropy read is named when it fails (issue #237's `let _ =`
+    // family): the id would mint from zero bytes — constant, so every
+    // failed read after the first collides. The caller still gets its
+    // id (the message id is not a security boundary); the operator
+    // sees the broken entropy source.
+    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| {
         use std::io::Read;
-        let _ = f.read_exact(&mut bytes);
+        f.read_exact(&mut bytes)
+    });
+    if let Err(err) = read {
+        eprintln!(
+            "engine-server: /dev/urandom does not answer ({err}); the minted message id \
+             rides zero bytes"
+        );
     }
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;

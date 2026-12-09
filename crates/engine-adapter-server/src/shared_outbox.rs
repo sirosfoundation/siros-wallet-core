@@ -35,7 +35,22 @@ use std::sync::Arc;
 
 /// One logged outbound event — the outbox's own type (one type, one truth:
 /// the in-memory and shared implementations log the same events).
-pub use crate::outbox::{LoggedEvent, ReplayGap};
+pub use crate::outbox::{LoggedEvent, ReplayError};
+
+/// Why an outbound event could not be logged or a log could not be read
+/// through the shared seam (issue #65's failure model, issue #237's rule:
+/// a failure is never a fabricated event id).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LogError {
+    /// The memory log's lock is poisoned: a holder died mid-mutation
+    /// (issue #237) — the event was not logged, the log was not read.
+    #[error("the event log's lock is poisoned")]
+    Poisoned,
+    /// The shared store refused the operation (the Valkey backend's
+    /// store error).
+    #[error("the shared event store refused the operation: {0}")]
+    Store(String),
+}
 
 /// The engine's outbound event log: every session's events, written by the
 /// transport, read by the SSE route's replay and the resume result's
@@ -48,38 +63,57 @@ pub use crate::outbox::{LoggedEvent, ReplayGap};
 pub trait SharedOutbox: Send + Sync {
     /// Logs one outbound message under its session (`wmp.session_id` its
     /// params carry, the empty key when none does), broadcasting it to the
-    /// live subscribers. The message arrives **already redacted**.
-    fn write(&self, session: &str, data: &[u8]) -> LoggedEvent;
+    /// live subscribers. The message arrives **already redacted**. A
+    /// backend that cannot log the event answers the failure — never a
+    /// fabricated event id the replay does not hold (issue #237).
+    fn write(&self, session: &str, data: &[u8]) -> Result<LoggedEvent, LogError>;
 
     /// The events after `last_id` the session still retains, oldest first.
     /// A client at 0 — a fresh connect, no `Last-Event-ID` — **replays the
     /// whole retained window** (issue #72): a stream that never delivered a
     /// byte carries no `lastEventId` to name what it missed. A client past
     /// 0 replays its gap; a `last_id` below the retained window answers
-    /// [`ReplayGap`].
-    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayGap>;
+    /// [`ReplayError::Gap`]; a backend that cannot read answers
+    /// [`ReplayError::Poisoned`] (issue #237).
+    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError>;
 
     /// How many events the session sent after `last_id` — the
     /// `wmp.session.resume` result's `missed_messages`. A gap counts as
-    /// missed (the answer tells the client it is behind, never caught up).
+    /// missed (the answer tells the client it is behind, never caught
+    /// up); so does an unreadable log — the safe direction, named in
+    /// the log (issue #237).
     fn missed_since(&self, session: &str, last_id: &str) -> i64 {
         let Ok(last) = last_id.parse::<u64>() else {
             return 0;
         };
         match self.replay(session, last) {
             Ok(events) => i64::try_from(events.len()).unwrap_or(i64::MAX),
-            Err(ReplayGap) => i64::MAX,
+            Err(ReplayError::Gap) => i64::MAX,
+            Err(ReplayError::Poisoned) => {
+                eprintln!(
+                    "engine-server: the event log of session {session} cannot be read; \
+                     the missed-message count answers 'behind' (i64::MAX)"
+                );
+                i64::MAX
+            }
         }
     }
 
     /// Subscribes to the session's live events. A session with no log yet
-    /// subscribes to the log created on its first write.
-    fn subscribe(&self, session: &str) -> tokio::sync::broadcast::Receiver<LoggedEvent>;
+    /// subscribes to the log created on its first write. A backend that
+    /// cannot subscribe answers the failure (issue #237): the caller
+    /// answers or names the undelivered stream.
+    fn subscribe(
+        &self,
+        session: &str,
+    ) -> Result<tokio::sync::broadcast::Receiver<LoggedEvent>, LogError>;
 
     /// How many live subscribers the session's log has (issue #72): the
     /// ask's delivery anchor — an ask streamed while this is 0 has no
-    /// reader, and its timeout must not burn in the delivery-less window.
-    fn subscriber_count(&self, session: &str) -> usize;
+    /// reader, and its timeout must not burn in the delivery-less
+    /// window. A backend that cannot read answers the failure (issue
+    /// #237).
+    fn subscriber_count(&self, session: &str) -> Result<usize, LogError>;
 }
 
 /// The shared outbox as a factory-configured instance: the deployment's

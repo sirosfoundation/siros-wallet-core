@@ -136,8 +136,32 @@ impl Retention {
         }
         let entries = self.mailbox().release_session(session);
         let logs = usize::from(self.outbox.release_session(session));
-        let memberships = self.groups.leave(session);
-        let groups = self.groups.drop_group(session);
+        // A poison in either registry piece names the leftover in the
+        // log (issue #237): the release is a notification-class path —
+        // the rest of the session's state still goes, and the operator
+        // clears the named leftover when the registry recovers.
+        let memberships = match self.groups.leave(session) {
+            Ok(left) => left,
+            Err(crate::PoisonedLock) => {
+                eprintln!(
+                    "engine-server: the group registry is poisoned; session {session}'s \
+                     memberships were not dropped — its group deliveries continue until \
+                     the registry recovers"
+                );
+                0
+            }
+        };
+        let groups = match self.groups.drop_group(session) {
+            Ok(dropped) => dropped,
+            Err(crate::PoisonedLock) => {
+                eprintln!(
+                    "engine-server: the group registry is poisoned; session {session}'s \
+                     group entry was not dropped — its fan-out list continues until the \
+                     registry recovers"
+                );
+                0
+            }
+        };
         Release {
             entries,
             logs,
@@ -170,7 +194,20 @@ impl Retention {
         let mut candidates: FxHashSet<String> = FxHashSet::default();
         candidates.extend(self.mailbox().session_ids());
         candidates.extend(self.outbox.session_ids());
-        candidates.extend(self.groups.session_ids());
+        // A poisoned registry read names its unreadable candidate set
+        // (issue #237): the sweep proceeds with the mailbox and outbox
+        // candidates — complete for their own state, and a release of a
+        // shared id still tries the registry paths, which name their own
+        // poisons. The group-held candidates wait for a recovered tick.
+        match self.groups.session_ids() {
+            Ok(ids) => candidates.extend(ids),
+            Err(crate::PoisonedLock) => {
+                eprintln!(
+                    "engine-server: the group registry is poisoned; the sweep's group \
+                     candidates were not read — group-held state outlives this pass"
+                );
+            }
+        }
         // The empty key is the no-session log; it is never released.
         candidates.remove("");
 

@@ -124,7 +124,12 @@ fn resume_params(session: &str, token: &str) -> SessionResumeParams {
 
 /// The entries of `session`'s mailbox box.
 fn polled(handler: &EngineHandler, session: &str) -> usize {
-    handler.retention().mailbox().poll(session, "", None).len()
+    handler
+        .retention()
+        .mailbox()
+        .poll(session, "", None)
+        .unwrap()
+        .len()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -145,7 +150,7 @@ async fn the_expire_hook_releases_the_ended_sessions_state() {
     outbox.write(&outbox_message(&session));
     handler.retention().groups().join("ses-group", &session);
     assert_eq!(polled(&handler, &session), 1);
-    assert_eq!(outbox.backlog().session_logs, 1);
+    assert_eq!(outbox.backlog().unwrap().session_logs, 1);
 
     // The no-session log (a message outside any session): never
     // released — no session's end can name it.
@@ -174,11 +179,16 @@ async fn the_expire_hook_releases_the_ended_sessions_state() {
         "the ended session's mailbox box released"
     );
     assert!(
-        handler.retention().groups().members("ses-group").is_empty(),
+        handler
+            .retention()
+            .groups()
+            .members("ses-group")
+            .unwrap()
+            .is_empty(),
         "the ended session's membership released"
     );
     assert_eq!(
-        outbox.backlog().session_logs,
+        outbox.backlog().unwrap().session_logs,
         1,
         "the ended session's log released; only the no-session log remains"
     );
@@ -222,12 +232,17 @@ async fn a_close_releases_only_the_owners_session_state() {
         "a refused close keeps the box"
     );
     assert_eq!(
-        outbox.backlog().session_logs,
+        outbox.backlog().unwrap().session_logs,
         1,
         "a refused close keeps the log"
     );
     assert_eq!(
-        handler.retention().groups().members("ses-group").len(),
+        handler
+            .retention()
+            .groups()
+            .members("ses-group")
+            .unwrap()
+            .len(),
         1,
         "a refused close keeps the membership"
     );
@@ -236,11 +251,16 @@ async fn a_close_releases_only_the_owners_session_state() {
     close(&owner);
     assert_eq!(polled(&handler, &session), 0, "the close released the box");
     assert!(
-        handler.retention().groups().members("ses-group").is_empty(),
+        handler
+            .retention()
+            .groups()
+            .members("ses-group")
+            .unwrap()
+            .is_empty(),
         "the close released the membership"
     );
     assert_eq!(
-        outbox.backlog().session_logs,
+        outbox.backlog().unwrap().session_logs,
         0,
         "the close released the log"
     );
@@ -254,23 +274,23 @@ async fn the_acknowledged_release_drops_entries_at_their_ack_time() {
     deliver(&handler, session, "msg-2");
     deliver(&handler, session, "msg-3");
     let mailbox = handler.retention().mailbox();
-    mailbox.ack(
+    let _ = mailbox.ack(
         100,
         session,
         &["msg-1".to_owned(), "msg-2".to_owned()],
         ACK_RECEIVED,
     );
-    assert_eq!(mailbox.poll(session, "", None).len(), 3);
+    assert_eq!(mailbox.poll(session, "", None).unwrap().len(), 3);
 
     // #269: an acknowledged entry releases at its own ack time — the
     // retention clock starts at the first ack, and `before` bounds it.
     // Before the ack: nothing releases.
     assert_eq!(handler.retention().release_acknowledged(session, 99), 0);
-    assert_eq!(mailbox.poll(session, "", None).len(), 3);
+    assert_eq!(mailbox.poll(session, "", None).unwrap().len(), 3);
     // At the ack: the two acknowledged entries release; the
     // unacknowledged third stays.
     assert_eq!(handler.retention().release_acknowledged(session, 100), 2);
-    let left = mailbox.poll(session, "", None);
+    let left = mailbox.poll(session, "", None).unwrap();
     assert_eq!(
         left.len(),
         1,
@@ -292,7 +312,7 @@ async fn a_swapped_mailbox_is_the_one_the_release_empties() {
         .expect("the session creates");
     let session = created.wmp.session_id.clone();
     deliver(&handler, &session, "msg-1");
-    assert_eq!(swapped.poll(&session, "", None).len(), 1);
+    assert_eq!(swapped.poll(&session, "", None).unwrap().len(), 1);
 
     // The expire: the hook must release the SWAPPED box — a retention
     // still pointing at the constructor's default would re-grow the
@@ -303,7 +323,7 @@ async fn a_swapped_mailbox_is_the_one_the_release_empties() {
         &resume_params(&session, &created.resumption_token),
     );
     assert_eq!(
-        swapped.poll(&session, "", None).len(),
+        swapped.poll(&session, "", None).unwrap().len(),
         0,
         "the release emptied the swapped box"
     );

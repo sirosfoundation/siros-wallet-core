@@ -195,7 +195,7 @@ async fn the_sweep_expires_sessions_cleans_nonces_and_releases_state() {
     server.retention.groups().join(&session_a, &session_b);
     assert_eq!(box_entries(&app, &session_a).await, 1);
     assert_eq!(box_entries(&app, &session_b).await, 1);
-    assert_eq!(server.outbox.backlog().session_logs, 2);
+    assert_eq!(server.outbox.backlog().unwrap().session_logs, 2);
 
     // Two nonces: one expired an hour ago, one live past the sweep's
     // `now` (the same window B's session outlives). The put-oracle: a
@@ -236,12 +236,17 @@ async fn the_sweep_expires_sessions_cleans_nonces_and_releases_state() {
         "B's box keeps its entry"
     );
     assert_eq!(
-        server.outbox.backlog().session_logs,
+        server.outbox.backlog().unwrap().session_logs,
         1,
         "only B's log remains"
     );
     assert!(
-        server.retention.groups().members(&session_a).is_empty(),
+        server
+            .retention
+            .groups()
+            .members(&session_a)
+            .unwrap()
+            .is_empty(),
         "the group entry keyed on the ended session released"
     );
 
@@ -270,7 +275,7 @@ async fn the_sweep_releases_an_orphaned_deliverys_state() {
     // whatever still slips through or predates the gate).
     deliver_anonymous(&app, "ses-never-was").await;
     assert_eq!(box_entries(&app, "ses-never-was").await, 1);
-    assert_eq!(server.outbox.backlog().session_logs, 1);
+    assert_eq!(server.outbox.backlog().unwrap().session_logs, 1);
 
     // A message outside any session: the outbox's no-session log.
     let no_session = serde_json::json!({
@@ -279,7 +284,7 @@ async fn the_sweep_releases_an_orphaned_deliverys_state() {
         "params": { "wmp": { "version": "0.1" } }
     });
     server.outbox.write(no_session.to_string().as_bytes());
-    assert_eq!(server.outbox.backlog().session_logs, 2);
+    assert_eq!(server.outbox.backlog().unwrap().session_logs, 2);
 
     let report = engine_adapter_server::run_lifecycle_sweeps(unix_now(), &server);
     assert_eq!(report.expired_sessions, Some(0), "no session ever existed");
@@ -291,7 +296,7 @@ async fn the_sweep_releases_an_orphaned_deliverys_state() {
         "the orphaned box released"
     );
     assert_eq!(
-        server.outbox.backlog().session_logs,
+        server.outbox.backlog().unwrap().session_logs,
         1,
         "the orphaned log released; the no-session log stays"
     );
