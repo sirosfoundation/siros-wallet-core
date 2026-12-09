@@ -1,0 +1,114 @@
+//! The width list (design §10.4): the core's refusals of a request that `main`'s flow serves.
+//! The dispatcher restarts a flow on `main`'s path for these alone. Every other refusal is
+//! final, and its reply waits for the End-User. The list is closed: adding a rule is the
+//! owner's decision.
+
+use std::error::Error;
+
+use siros_openid4vp::arrival::Unreadable;
+use siros_openid4vp::authenticate::Unauthenticated;
+use siros_openid4vp::jose::JwsError;
+use siros_openid4vp::json::Node;
+use siros_openid4vp::modes::KeyRule;
+use siros_openid4vp::refusal::Refused;
+use siros_openid4vp::routing::RoutingRule;
+
+/// A rule of the width list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WidthRule {
+    /// U18: an Authorization Request URI that holds its parameters and no `request_uri` (HAIP
+    /// §5.1).
+    ParametersInUri,
+    /// U19: `request` by value (RFC 9101 §7).
+    RequestByValue,
+    /// U10, unsigned: a Request Object whose `alg` is `none` (RFC 8725 §3.2), or a body that is
+    /// a JSON object; the core reads signed Request Objects alone (HAIP §5.1).
+    Unsigned,
+    /// A2: a Client Identifier Prefix the core path registers no plug-in for, or none (§5.9.2,
+    /// §5.9.3). The core path registers `x509_hash`, `x509_san_dns`, `x509_san_uri` and
+    /// `decentralized_identifier`. `verifier_attestation` and `openid_federation` stay here: the
+    /// PDP proxy's rules refuse the `verifier-attestation` action, a federation's key ids and
+    /// its resolutions do not fit the PDP port's mapping, and `Pdp::resolve` carries no request
+    /// context. `redirect_uri`, a pre-registered client, `did:mls` and the drafts' `did` stay here
+    /// too, the last two WMP's.
+    Prefix,
+    /// A12: a request by URI without `response_uri` (§8.2).
+    NoEndpoint,
+    /// C5: a `response_mode` the core path registers no mode for, such as `direct_post` for an
+    /// answer, `fragment` or `query` (§5.2, HAIP §5.1).
+    Mode,
+    /// C7: no key of `client_metadata.jwks` the JWE mode's key rule accepts (§8.3, HAIP §5).
+    Key,
+}
+
+impl WidthRule {
+    /// The rule's name, as the flow's progress reports it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ParametersInUri => "U18",
+            Self::RequestByValue => "U19",
+            Self::Unsigned => "U10",
+            Self::Prefix => "A2",
+            Self::NoEndpoint => "A12",
+            Self::Mode => "C5",
+            Self::Key => "C7",
+        }
+    }
+}
+
+/// The width rule of an arrival's refusal; `body` is the Request Object's text when the core
+/// read one.
+pub(crate) fn of_arrival(cause: &Unreadable, body: Option<&str>) -> Option<WidthRule> {
+    match cause {
+        Unreadable::ParametersInUri => Some(WidthRule::ParametersInUri),
+        Unreadable::RequestByValue => Some(WidthRule::RequestByValue),
+        Unreadable::Jws(JwsError::Algorithm { alg: Some(alg) }) if alg == "none" => {
+            Some(WidthRule::Unsigned)
+        }
+        Unreadable::Jws(_) if body.is_some_and(json_object) => Some(WidthRule::Unsigned),
+        _ => None,
+    }
+}
+
+/// Whether a text is a JSON object: an unsigned Request Object (RFC 9101 §5.2.3's
+/// `application/json` form, which `main` reads).
+pub(crate) fn json_object(text: &str) -> bool {
+    matches!(Node::parse(text), Ok(Node::Object(_)))
+}
+
+/// The width rule of an authentication's refusal: A2, a multisigned request each of whose
+/// signatures A2 refuses (A11), or A12 without a `response_uri`.
+pub(crate) fn of_authentication(cause: &Unauthenticated) -> Option<WidthRule> {
+    match cause {
+        Unauthenticated::UnknownPrefix { .. } => Some(WidthRule::Prefix),
+        Unauthenticated::NoSignature(each)
+            if each
+                .items()
+                .iter()
+                .all(|reason| matches!(reason, Unauthenticated::UnknownPrefix { .. })) =>
+        {
+            Some(WidthRule::Prefix)
+        }
+        Unauthenticated::Endpoint { response_uri: None } => Some(WidthRule::NoEndpoint),
+        _ => None,
+    }
+}
+
+/// The width rule of phase 1's refusals, when each is C5 or C7; `None` when one is another rule,
+/// which is final.
+pub(crate) fn of_refused(refused: &Refused) -> Option<WidthRule> {
+    let mut rules = refused.refusals().iter().map(|refusal| {
+        let rule: &dyn Error = refusal.rule();
+        if let Some(routing) = rule.downcast_ref::<RoutingRule>() {
+            matches!(routing, RoutingRule::DcApi { .. } | RoutingRule::Uri { .. })
+                .then_some(WidthRule::Mode)
+        } else if rule.downcast_ref::<KeyRule>().is_some() {
+            Some(WidthRule::Key)
+        } else {
+            None
+        }
+    });
+    let first = rules.next()??;
+    rules.all(|rule| rule.is_some()).then_some(first)
+}

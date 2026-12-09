@@ -1,0 +1,113 @@
+//! T5: design §5.4's F5 through the engine over scripted ports, its expected values the
+//! specification's: one POST of `response=<JWE>` to the bound Response URI (§8.3.1), the JWE sealed
+//! to the Verifier's key (§8.3; HAIP §5), its plaintext `vp_token` and `state` (§8.3.1, §5.2), the
+//! Key Binding JWT's `aud` the full Client Identifier and its `nonce` the request's (B.3.6), and the
+//! `response_code` of the Response URI's answer (§13.3).
+
+mod common;
+
+use std::sync::Arc;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use common::{
+    context, flow, link, ok, payload, pid, pid_query, signed_object, start, verifier_key, wallet,
+    Acts, Http, Legacy, Log, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN, STATE,
+};
+use engine_core::runtime::FlowHandler;
+use serde_json::{json, Value};
+use siros_openid4vp::host::RequestDecryption;
+use siros_openid4vp::jose::CompactJwe;
+use siros_testkit::TestRequestDecryption;
+
+#[tokio::test]
+async fn f5_a_request_by_uri_posts_its_sealed_answer_to_the_bound_response_uri() {
+    let log = Arc::new(Log::default());
+    let object = signed_object(&payload(
+        SAN,
+        "direct_post.jwt",
+        &verifier_key(),
+        &pid_query(),
+        "",
+    ));
+    let http = Arc::new(Http::new(
+        Arc::clone(&log),
+        vec![
+            (
+                REQUEST_URI.to_owned(),
+                ok("application/oauth-authz-req+jwt", object),
+            ),
+            (
+                RESPONSE_URI.to_owned(),
+                ok(
+                    "application/json",
+                    r#"{"redirect_uri":"https://client.example.org/cb#response_code=091535f699ea575c7937fa5f0f454aee"}"#,
+                ),
+            ),
+        ],
+    ));
+    let host = Arc::new(WalletHost::new(
+        Arc::clone(&log),
+        Some(wallet(&[pid("1990-01-01")])),
+        Acts::Return,
+    ));
+    let legacy = Arc::new(Legacy::default());
+    let sink = Arc::new(Sink::default());
+    let ctx = context(Arc::clone(&host), Arc::clone(&http), Arc::clone(&sink));
+    flow(
+        Arc::new(Trust::permitting(Arc::clone(&log))),
+        Arc::clone(&legacy),
+    )
+    .start_flow(&ctx, &start(json!(link(SAN))))
+    .await
+    .expect("the flow completes");
+    assert_eq!(*legacy.starts.lock().expect("starts"), 0, "the core path");
+
+    let posted = http.posted();
+    let [form] = posted.as_slice() else {
+        panic!("§8.3.1: one POST to the Response URI, got {posted:?}")
+    };
+    let [(name, jwe)] = form.as_slice() else {
+        panic!("§8.3.1: response alone, got {form:?}")
+    };
+    assert_eq!(name, "response");
+    let jwe = CompactJwe::parse(jwe.as_str(), &TestRequestDecryption.decrypts()).expect("a JWE");
+    let key = TestRequestDecryption
+        .ephemeral_key()
+        .expect("the Verifier's key");
+    let plaintext = TestRequestDecryption
+        .decrypt(key, &jwe)
+        .expect("sealed to the Verifier's key");
+    let response: Value = serde_json::from_slice(&plaintext).expect("JSON");
+    assert_eq!(response["state"], json!(STATE), "§5.2: state as received");
+    let presentation = response["vp_token"]["pid"][0]
+        .as_str()
+        .expect("§8.1: the PID query's presentation");
+    let kb_jwt = presentation
+        .rsplit('~')
+        .next()
+        .expect("RFC 9901 §4: the Key Binding JWT last");
+    let claims = kb_jwt.split('.').nth(1).expect("the payload part");
+    let claims: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).expect("base64url")).expect("JSON");
+    assert_eq!(
+        claims["aud"],
+        json!(SAN),
+        "B.3.6: the full Client Identifier"
+    );
+    assert_eq!(claims["nonce"], json!(NONCE), "B.3.6: the request's nonce");
+
+    let completion = sink.completion().expect("the completion");
+    assert_eq!(completion["presented"], json!(true));
+    assert_eq!(completion["credential_ids"], json!(["pid"]));
+    assert_eq!(
+        completion["response_code"],
+        json!("091535f699ea575c7937fa5f0f454aee"),
+        "§13.3: the code of the answer's redirect_uri"
+    );
+    assert_eq!(
+        host.opened.lock().expect("opened").as_slice(),
+        ["https://client.example.org/cb#response_code=091535f699ea575c7937fa5f0f454aee"],
+        "§8.2: the host opens the answer's redirect_uri"
+    );
+}

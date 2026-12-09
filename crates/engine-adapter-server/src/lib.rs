@@ -221,6 +221,8 @@ impl EngineServer {
                 eprintln!("engine-server: register the oid4vci family: {err}");
                 std::process::exit(1);
             }
+            // The server runs main's OpenID4VP flow until WMP defines the replay of the core's
+            // arrival and authentication on the wallet client (design §10.4, decision O1).
             if let Err(err) = runtime.register(Arc::new(engine_oid4vp_legacy::Oid4vpFlow)) {
                 eprintln!("engine-server: register the oid4vp family: {err}");
                 std::process::exit(1);
@@ -311,6 +313,8 @@ impl EngineServer {
                 eprintln!("engine-server: register the oid4vci family: {err}");
                 std::process::exit(1);
             }
+            // The server runs main's OpenID4VP flow until WMP defines the replay of the core's
+            // arrival and authentication on the wallet client (design §10.4, decision O1).
             if let Err(err) = runtime.register(Arc::new(engine_oid4vp_legacy::Oid4vpFlow)) {
                 eprintln!("engine-server: register the oid4vp family: {err}");
                 std::process::exit(1);

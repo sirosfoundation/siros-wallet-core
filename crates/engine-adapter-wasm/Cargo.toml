@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 engine-ports = { path = "../engine-ports" }
 engine-core = { path = "../engine-core" }
-engine-oid4vp-legacy = { path = "../engine-oid4vp-legacy" }
+engine-oid4vp = { path = "../engine-oid4vp" }
 wmp-core = { path = "../wmp-core" }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }

@@ -1,0 +1,617 @@
+//! What the flow tests share: scripted ports that record every call in one ordered log, a wallet
+//! host that answers the core path's asks, a trust service over siros-testkit's, a counting
+//! stand-in for `main`'s path, and the test Verifier's requests.
+
+#![allow(dead_code, reason = "each test binary uses a part")]
+
+use std::sync::{Arc, Mutex};
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use engine_core::runtime::{FlowContext, FlowHandler};
+use engine_core::Ports;
+use engine_oid4vp::{Oid4vpFlow, TrustAnswer, TrustService};
+use engine_ports::{
+    Act, ActParams, ActResult, AuthenticationFactor, AuthenticationParams, AuthenticationResult,
+    ConsentParams, ConsentResult, CoreConsentParams, CoreConsentResult, EvaluationRequest,
+    EvaluationResponse, Host, HostError, HttpClient, HttpError, HttpRequest, HttpResponse,
+    KeyHolder, KnowledgeMethod, MatchParams, MatchResult, Pdp, PdpError, RegisteredCredential,
+    RegisteredDocument, ResolveRequest, ResolveResponse, Rng, SignParams, SignResult, WalletParams,
+    WalletResult, Wording,
+};
+use serde_json::{json, Value};
+use siros_openid4vp::effects::{Decision, Evaluation};
+use siros_testkit::fixtures::Held;
+use siros_testkit::jose::{compact_jws, VERIFIER_SECRET};
+use siros_testkit::render::Language;
+use siros_testkit::x509::{certificate, header, point, x5c, Leaf};
+use siros_testkit::TestTrust;
+use wmp_core::handler::HandlerError;
+use wmp_core::methods::{
+    FlowActionParams, FlowActionResult, FlowCancelParams, FlowCompleteParams, FlowErrorParams,
+    FlowProgressParams, FlowStartParams, FlowStartResult,
+};
+use wmp_core::transport::{Transport, TransportError};
+
+/// The test Verifier's DNS name, its Client Identifier (B.3.6), its endpoints and `state`.
+pub const DNS: &str = "client.example.org";
+pub const SAN: &str = "x509_san_dns:client.example.org";
+pub const REQUEST_URI: &str = "https://client.example.org/request/1";
+pub const RESPONSE_URI: &str = "https://client.example.org/post";
+pub const STATE: &str = "eyJhb-6-sVA";
+pub const NONCE: &str = "n-0S6_WzA2Mj";
+/// The clock: seconds since the Unix epoch.
+pub const NOW: i64 = 1_785_000_000;
+
+/// One ordered log of every port call: what the Verifier, the trust service and the End-User
+/// see of the flow.
+#[derive(Default)]
+pub struct Log(Mutex<Vec<String>>);
+
+impl Log {
+    pub fn push(&self, line: String) {
+        self.0.lock().expect("the log").push(line);
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        self.0.lock().expect("the log").clone()
+    }
+
+    /// The POSTs to the Response URI so far: the Verifier-bound replies.
+    pub fn posts(&self) -> usize {
+        self.lines()
+            .iter()
+            .filter(|line| line.starts_with(&format!("http POST {RESPONSE_URI}")))
+            .count()
+    }
+}
+
+/// HTTP answered by URL; each request logged, with its body.
+pub struct Http {
+    pub log: Arc<Log>,
+    answers: Mutex<Vec<(String, HttpResponse)>>,
+    pub requests: Mutex<Vec<HttpRequest>>,
+}
+
+impl Http {
+    pub fn new(log: Arc<Log>, answers: Vec<(String, HttpResponse)>) -> Self {
+        Self {
+            log,
+            answers: Mutex::new(answers),
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The POSTs' bodies, as forms.
+    pub fn posted(&self) -> Vec<Vec<(String, String)>> {
+        self.requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .filter(|request| request.method == "POST" && request.url == RESPONSE_URI)
+            .map(|request| serde_urlencoded::from_bytes(&request.body).expect("a form"))
+            .collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpClient for Http {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        self.log
+            .push(format!("http {} {}", request.method, request.url));
+        self.requests
+            .lock()
+            .expect("requests")
+            .push(request.clone());
+        let answers = self.answers.lock().expect("answers");
+        Ok(answers
+            .iter()
+            .find(|(url, _)| *url == request.url)
+            .map(|(_, response)| response.clone())
+            .unwrap_or(HttpResponse {
+                status: 404,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }))
+    }
+}
+
+/// A 200 with a media type.
+pub fn ok(media: &str, body: impl Into<Vec<u8>>) -> HttpResponse {
+    HttpResponse {
+        status: 200,
+        headers: vec![("Content-Type".to_owned(), media.to_owned())],
+        body: body.into(),
+    }
+}
+
+/// How the host's End-User acts on a held reply.
+#[derive(Clone, Copy, Debug)]
+pub enum Acts {
+    Return,
+    Dismiss,
+    Unsupported,
+}
+
+/// The wallet host: its wallet, its End-User's answers, each ask logged with the Verifier-bound
+/// POSTs counted when the ask arrives.
+pub struct WalletHost {
+    pub log: Arc<Log>,
+    pub wallet: Option<WalletResult>,
+    pub acts: Acts,
+    /// The POSTs to the Response URI when each End-User ask arrived.
+    pub posts_at_ask: Mutex<Vec<(String, usize)>>,
+    pub opened: Mutex<Vec<String>>,
+}
+
+impl WalletHost {
+    pub fn new(log: Arc<Log>, wallet: Option<WalletResult>, acts: Acts) -> Self {
+        Self {
+            log,
+            wallet,
+            acts,
+            posts_at_ask: Mutex::new(Vec::new()),
+            opened: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn ask(&self, kind: &str) {
+        let posts = self.log.posts();
+        self.log.push(format!("ask {kind}"));
+        self.posts_at_ask
+            .lock()
+            .expect("asks")
+            .push((kind.to_owned(), posts));
+    }
+}
+
+#[async_trait::async_trait]
+impl Host for WalletHost {
+    async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
+        self.log.push(format!(
+            "ask sign {} {}",
+            params.key_id.unwrap_or_default(),
+            params.algorithm
+        ));
+        Ok(SignResult {
+            signature: vec![0x5a; 64],
+        })
+    }
+
+    async fn request_match(&self, _params: MatchParams) -> Result<MatchResult, HostError> {
+        Err(HostError::Cannot("the core path asks no match".to_owned()))
+    }
+
+    async fn request_consent(&self, _params: ConsentParams) -> Result<ConsentResult, HostError> {
+        Err(HostError::Cannot(
+            "the core path asks no legacy consent".to_owned(),
+        ))
+    }
+
+    async fn request_tx_code(&self, _flow_id: &str) -> Result<String, HostError> {
+        Err(HostError::Cannot("no tx code".to_owned()))
+    }
+
+    async fn open_authorization(&self, _flow_id: &str, url: &str) -> Result<(), HostError> {
+        self.log.push(format!("open {url}"));
+        self.opened.lock().expect("opened").push(url.to_owned());
+        Ok(())
+    }
+
+    async fn request_wallet(&self, _params: WalletParams) -> Result<WalletResult, HostError> {
+        self.log.push("ask wallet".to_owned());
+        self.wallet.clone().ok_or(HostError::Unsupported)
+    }
+
+    /// The default plan's preselected ids (each slot's `selected` options).
+    async fn request_core_consent(
+        &self,
+        params: CoreConsentParams,
+    ) -> Result<CoreConsentResult, HostError> {
+        self.ask("consent");
+        let plan = &params.consents["plans"][0];
+        let ids = plan["slots"]
+            .as_array()
+            .expect("slots")
+            .iter()
+            .flat_map(|slot| {
+                slot["selected"]
+                    .as_array()
+                    .expect("selected")
+                    .iter()
+                    .map(|index| {
+                        let index =
+                            usize::try_from(index.as_u64().expect("an index")).expect("an index");
+                        slot["options"][index]["id"]
+                            .as_str()
+                            .expect("an id")
+                            .to_owned()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        Ok(CoreConsentResult { ids })
+    }
+
+    /// A PIN and a key in the device's WSCD, five seconds ago.
+    async fn request_authentication(
+        &self,
+        params: AuthenticationParams,
+    ) -> Result<AuthenticationResult, HostError> {
+        self.ask(&format!("authentication {:?}", params.need));
+        Ok(AuthenticationResult {
+            completed_at: u64::try_from(NOW - 5).expect("seconds"),
+            factors: vec![
+                AuthenticationFactor::Knowledge {
+                    method: KnowledgeMethod::Pin,
+                    length: Some(6),
+                },
+                AuthenticationFactor::Possession {
+                    holder: KeyHolder::LocalNativeWscd,
+                },
+            ],
+        })
+    }
+
+    async fn request_act(&self, params: ActParams) -> Result<ActResult, HostError> {
+        self.ask(&format!("act {}", params.error));
+        match self.acts {
+            Acts::Return => Ok(ActResult { act: Act::Return }),
+            Acts::Dismiss => Ok(ActResult { act: Act::Dismiss }),
+            Acts::Unsupported => Err(HostError::Unsupported),
+        }
+    }
+
+    fn progress(&self, _flow_id: &str, _step: &str, _detail: Option<String>) {}
+}
+
+/// A trust service over siros-testkit's: each decision as `decide` gives it, each question
+/// logged by its kind and subject.
+pub struct Trust {
+    pub log: Arc<Log>,
+    pub decide: Box<dyn Fn(&Evaluation) -> TrustAnswer + Send + Sync>,
+}
+
+impl Trust {
+    /// Every question permitted as siros-testkit's default trust service decides.
+    pub fn permitting(log: Arc<Log>) -> Self {
+        Self {
+            log,
+            decide: Box::new(|evaluation| TrustAnswer {
+                decision: TestTrust::default().decide(evaluation),
+                refused: false,
+            }),
+        }
+    }
+
+    /// Every question decided by `decide`.
+    pub fn deciding(
+        log: Arc<Log>,
+        decide: impl Fn(&Evaluation) -> Decision + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            log,
+            decide: Box::new(move |evaluation| TrustAnswer {
+                decision: decide(evaluation),
+                refused: false,
+            }),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TrustService for Trust {
+    async fn decide(&self, _ports: &Ports, evaluation: &Evaluation) -> TrustAnswer {
+        let kind = match evaluation {
+            Evaluation::Resolve { .. } => "resolve",
+            Evaluation::Decide { .. } => "decide",
+        };
+        self.log
+            .push(format!("trust {kind} {}", evaluation.subject().id.as_str()));
+        (self.decide)(evaluation)
+    }
+}
+
+/// `main`'s path, counted: each start answered and logged.
+#[derive(Default)]
+pub struct Legacy {
+    pub starts: Mutex<usize>,
+}
+
+#[async_trait::async_trait]
+impl FlowHandler for Legacy {
+    fn flow_types(&self) -> Vec<String> {
+        vec!["oid4vp".to_owned()]
+    }
+
+    async fn start_flow(
+        &self,
+        _ctx: &FlowContext,
+        params: &FlowStartParams,
+    ) -> Result<FlowStartResult, HandlerError> {
+        *self.starts.lock().expect("starts") += 1;
+        Ok(FlowStartResult {
+            wmp: wmp_core::types::Metadata::default(),
+            flow_id: params.flow_id.clone(),
+            flow_type: params.flow_type.clone(),
+        })
+    }
+
+    async fn handle_action(
+        &self,
+        _ctx: &FlowContext,
+        _params: &FlowActionParams,
+    ) -> Result<FlowActionResult, HandlerError> {
+        Err(wmp_core::error::RpcError::code(wmp_core::error::ERR_METHOD_NOT_FOUND).into())
+    }
+
+    async fn handle_progress(&self, _ctx: &FlowContext, _params: &FlowProgressParams) {}
+    async fn handle_complete(&self, _ctx: &FlowContext, _params: &FlowCompleteParams) {}
+    async fn handle_error(&self, _ctx: &FlowContext, _params: &FlowErrorParams) {}
+
+    async fn handle_cancel(
+        &self,
+        _ctx: &FlowContext,
+        _params: &FlowCancelParams,
+    ) -> Result<bool, HandlerError> {
+        Ok(true)
+    }
+}
+
+/// The peer's transport: every message it writes, kept.
+#[derive(Default)]
+pub struct Sink(Mutex<Vec<Value>>);
+
+impl Transport for Sink {
+    fn read_message(&self) -> Result<Vec<u8>, TransportError> {
+        Err(TransportError::Closed)
+    }
+
+    fn write_message(&self, data: &[u8]) -> Result<(), TransportError> {
+        let message =
+            serde_json::from_slice(data).map_err(|e| TransportError::Other(e.to_string()))?;
+        self.0.lock().expect("messages").push(message);
+        Ok(())
+    }
+
+    fn close(&self) -> Result<(), TransportError> {
+        Ok(())
+    }
+}
+
+impl Sink {
+    /// The flow's completion: the result of its `wmp.flow.complete`.
+    pub fn completion(&self) -> Option<Value> {
+        self.0
+            .lock()
+            .expect("messages")
+            .iter()
+            .rev()
+            .find(|message| message["method"] == "wmp.flow.complete")
+            .map(|message| message["params"]["result"].clone())
+    }
+}
+
+struct Clock;
+
+#[async_trait::async_trait]
+impl engine_ports::Clock for Clock {
+    fn now_unix(&self) -> i64 {
+        NOW
+    }
+    async fn sleep(&self, _duration_ms: u64) {}
+}
+
+struct Counter;
+
+impl Rng for Counter {
+    fn fill(&self, buf: &mut [u8]) -> bool {
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = u8::try_from(i % 256).expect("a byte");
+        }
+        true
+    }
+}
+
+struct NoPdp;
+
+#[async_trait::async_trait]
+impl Pdp for NoPdp {
+    async fn evaluate(&self, _request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
+        Err(PdpError::NotImplemented)
+    }
+    async fn resolve(&self, _request: ResolveRequest) -> Result<ResolveResponse, PdpError> {
+        Err(PdpError::NotImplemented)
+    }
+}
+
+struct NoKv;
+
+#[async_trait::async_trait]
+impl engine_ports::KeyValue for NoKv {
+    async fn get(&self, _key: &str) -> Option<engine_ports::KeyValueEntry> {
+        None
+    }
+    async fn put(&self, _key: &str, _entry: engine_ports::KeyValueEntry) {}
+    async fn delete(&self, _key: &str) {}
+}
+
+struct NoTelemetry;
+
+impl engine_ports::Telemetry for NoTelemetry {
+    fn event(&self, _event: engine_ports::TelemetryEvent) {}
+}
+
+/// The flow's context over the ports, its peer writing to `sink`.
+pub fn context(host: Arc<WalletHost>, http: Arc<Http>, sink: Arc<Sink>) -> FlowContext {
+    let store = Arc::new(wmp_core::session::MemorySessionStore::new());
+    let handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
+        Arc::new(
+            wmp_core::sessionservice::SessionService::new(
+                wmp_core::sessionservice::SessionServiceConfig {
+                    store: Some(store.clone()),
+                    entropy: Some(Arc::new(|bytes: &mut [u8]| {
+                        bytes.fill(7);
+                        true
+                    })),
+                    ..wmp_core::sessionservice::SessionServiceConfig::default()
+                },
+            )
+            .expect("the session service"),
+        ),
+        Arc::new(|| Ok(0)),
+    ));
+    let peer = wmp_core::peer::PeerBuilder::new(handler)
+        .session_store(store)
+        .transport(sink)
+        .build();
+    FlowContext {
+        flow_id: "flow-vp-1".to_owned(),
+        flow_type: "oid4vp".to_owned(),
+        session: None,
+        ports: Arc::new(Ports {
+            http,
+            clock: Arc::new(Clock),
+            rng: Arc::new(Counter),
+            host,
+            pdp: Arc::new(NoPdp),
+            kv: Arc::new(NoKv),
+            telemetry: Arc::new(NoTelemetry),
+            consent_check: engine_ports::ConsentCheckMode::Warn,
+            registration_policy: engine_ports::RegistrationPolicyMode::Notify,
+            require_authorization_response_issuer: false,
+            notifications: Arc::new(
+                engine_core::oid4vci::notification::NotificationContexts::default(),
+            ),
+        }),
+        peer,
+        request_context: wmp_core::context::RequestContext::default(),
+    }
+}
+
+/// A flow's start over `params`.
+pub fn start(params: Value) -> FlowStartParams {
+    FlowStartParams {
+        wmp: wmp_core::types::Metadata::default(),
+        flow_id: "flow-vp-1".to_owned(),
+        flow_type: "oid4vp".to_owned(),
+        params: serde_json::value::RawValue::from_string(params.to_string()).ok(),
+        timeout: None,
+    }
+}
+
+/// The wallet's PID, an SD-JWT VC bound to an ES256 key, its `birthdate` `birthdate`.
+pub fn pid(birthdate: &str) -> Held {
+    Held::new(
+        "pid",
+        "dc+sd-jwt",
+        format!(
+            r#"{{"type": "urn:eudi:pid:1", "metadata": {{}}, "values": {{"given_name": "Erika", "birthdate": "{birthdate}"}}, "alg": "ES256", "curve": "P-256", "key_alg": "ES256", "key_curve": "P-256"}}"#
+        ),
+    )
+    .with_issued()
+    .expect("the issued SD-JWT")
+}
+
+/// The host's wallet: the credentials as registered, the test app's English wording.
+pub fn wallet(held: &[Held]) -> WalletResult {
+    WalletResult {
+        credentials: held
+            .iter()
+            .map(|held| RegisteredCredential {
+                id: held.id.clone(),
+                format: held.format.clone(),
+                view: held.view.clone(),
+                documents: held
+                    .documents
+                    .iter()
+                    .map(|(key, content)| RegisteredDocument {
+                        key: key.clone(),
+                        content: URL_SAFE_NO_PAD.encode(content),
+                    })
+                    .collect(),
+                bound: true,
+                authorities: Vec::new(),
+                usable: true,
+            })
+            .collect(),
+        wording: Wording {
+            locales: vec!["en".to_owned()],
+            sources: Language::English
+                .sources()
+                .iter()
+                .map(|source| (*source).to_owned())
+                .collect(),
+        },
+        paso: None,
+        issuer_trust_store: None,
+    }
+}
+
+/// The test Verifier's leaf, naming its DNS name.
+pub fn leaf() -> Vec<u8> {
+    certificate(&Leaf {
+        subject: DNS,
+        point: point(VERIFIER_SECRET.octets()).expect("a point"),
+        dns: &[DNS],
+        uris: &[],
+    })
+    .expect("the root signs")
+}
+
+/// A Request Object payload by URI: `client_metadata.jwks` holding `key`, the DCQL query, then
+/// `extra` members.
+pub fn payload(client_id: &str, mode: &str, key: &Value, dcql: &Value, extra: &str) -> String {
+    format!(
+        r#"{{"client_id":"{client_id}","response_type":"vp_token","response_mode":"{mode}","nonce":"{NONCE}","response_uri":"{RESPONSE_URI}","state":"{STATE}","client_metadata":{{"jwks":{{"keys":[{key}]}}}},"dcql_query":{dcql}{extra}}}"#
+    )
+}
+
+/// The Verifier's answer key: one siros-testkit's decryption double drew, with `kid` and `alg`
+/// (§8.3), which the double decrypts under.
+pub fn verifier_key() -> Value {
+    use siros_openid4vp::host::RequestDecryption;
+    let drawn = siros_testkit::TestRequestDecryption
+        .ephemeral_key()
+        .expect("a key");
+    let mut key: Value = serde_json::from_str(
+        &siros_openid4vp::json::Node::Object(drawn.public().object().clone())
+            .json_compact()
+            .to_string(),
+    )
+    .expect("JSON");
+    key["kid"] = json!("1");
+    key["alg"] = json!("ECDH-ES");
+    key["use"] = json!("enc");
+    key
+}
+
+/// One SD-JWT VC query of the PID's given name.
+pub fn pid_query() -> Value {
+    json!({"credentials": [{"id": "pid", "format": "dc+sd-jwt",
+        "meta": {"vct_values": ["urn:eudi:pid:1"]}, "claims": [{"path": ["given_name"]}]}]})
+}
+
+/// The Request Object of the payload, signed by the test Verifier with its leaf in `x5c`.
+pub fn signed_object(payload: &str) -> String {
+    compact_jws(
+        &VERIFIER_SECRET,
+        &header(&x5c(&leaf()).expect("the chain")),
+        payload,
+    )
+    .expect("signs")
+}
+
+/// The link to the test Verifier's request by URI.
+pub fn link(client_id: &str) -> String {
+    format!(
+        "openid4vp://?client_id={}&request_uri={}",
+        client_id.replace(':', "%3A"),
+        REQUEST_URI.replace(':', "%3A").replace('/', "%2F")
+    )
+}
+
+/// The flow over the ports, `main`'s path the counting stand-in.
+pub fn flow(trust: Arc<dyn TrustService>, legacy: Arc<Legacy>) -> Oid4vpFlow {
+    Oid4vpFlow::new(Some(trust)).with_legacy(legacy)
+}

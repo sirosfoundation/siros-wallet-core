@@ -251,7 +251,7 @@ pub fn create_engine(
     // registered answers -31005, core §10.3). The three own disjoint
     // flow types; the registration cannot collide.
     let _ = runtime.register(Arc::new(engine_core::oid4vci::Oid4vciFlow));
-    let _ = runtime.register(Arc::new(engine_oid4vp_legacy::Oid4vpFlow));
+    let _ = runtime.register(Arc::new(engine_oid4vp::Oid4vpFlow::new(None)));
     let _ = runtime.register(Arc::new(
         engine_core::oid4vci::notification::CredentialNotificationFlow,
     ));

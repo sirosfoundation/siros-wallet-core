@@ -1,0 +1,209 @@
+//! T3, no downgrade: each rule of the width list restarts the flow on `main`'s path, a counting
+//! stand-in here, before the core path sent the Verifier anything or asked the End-User. One
+//! request per class of final rule never reaches `main`'s path. The oracle is the width list
+//! (design §10.4) and the rules' specification sentences.
+
+mod common;
+
+use std::sync::Arc;
+
+use common::{
+    context, flow, leaf, link, ok, payload, pid, pid_query, signed_object, start, wallet, Acts,
+    Http, Legacy, Log, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN, STATE,
+};
+use engine_core::runtime::FlowHandler;
+use engine_ports::HttpResponse;
+use serde_json::{json, Value};
+use siros_testkit::jose::{compact_jws, P256Scalar, VERIFIER_SECRET};
+use siros_testkit::x509::{header, x5c};
+
+/// An answer key the JWE modes' key rule accepts (HAIP §5).
+fn p256_key() -> Value {
+    common::verifier_key()
+}
+
+/// What a row's flow left: `main`'s starts, the log, the completion.
+struct Ran {
+    legacy: usize,
+    log: Vec<String>,
+    completion: Value,
+}
+
+/// The flow of the link `uri`, its `request_uri` answered by `object`.
+async fn run(uri: &str, object: Option<HttpResponse>) -> Ran {
+    let log = Arc::new(Log::default());
+    let mut answers = vec![(RESPONSE_URI.to_owned(), ok("application/json", "{}"))];
+    if let Some(object) = object {
+        answers.push((REQUEST_URI.to_owned(), object));
+    }
+    let http = Arc::new(Http::new(Arc::clone(&log), answers));
+    let host = Arc::new(WalletHost::new(
+        Arc::clone(&log),
+        Some(wallet(&[pid("1990-01-01")])),
+        Acts::Dismiss,
+    ));
+    let legacy = Arc::new(Legacy::default());
+    let sink = Arc::new(Sink::default());
+    let ctx = context(host, http, Arc::clone(&sink));
+    flow(
+        Arc::new(Trust::permitting(Arc::clone(&log))),
+        Arc::clone(&legacy),
+    )
+    .start_flow(&ctx, &start(json!(uri)))
+    .await
+    .expect("the flow ends");
+    let legacy = *legacy.starts.lock().expect("starts");
+    Ran {
+        legacy,
+        log: log.lines(),
+        completion: sink.completion().unwrap_or(Value::Null),
+    }
+}
+
+/// A signed Request Object by URI.
+fn jwt(object: String) -> Option<HttpResponse> {
+    Some(ok("application/oauth-authz-req+jwt", object))
+}
+
+/// The signed request's payload in `mode` with `key` and `extra` members.
+fn signed(mode: &str, key: &Value, extra: &str) -> Option<HttpResponse> {
+    jwt(signed_object(&payload(SAN, mode, key, &pid_query(), extra)))
+}
+
+#[tokio::test]
+async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() {
+    let parameters = format!(
+        "openid4vp://?client_id={}&response_type=vp_token&nonce={NONCE}&response_uri={}&response_mode=direct_post.jwt&dcql_query=%7B%7D",
+        SAN.replace(':', "%3A"),
+        RESPONSE_URI.replace(':', "%3A").replace('/', "%2F")
+    );
+    let by_value = format!(
+        "openid4vp://?client_id={}&request={}",
+        SAN.replace(':', "%3A"),
+        signed_object(&payload(
+            SAN,
+            "direct_post.jwt",
+            &p256_key(),
+            &pid_query(),
+            ""
+        ))
+    );
+    let unsigned_payload = payload(SAN, "direct_post.jwt", &p256_key(), &pid_query(), "");
+    let alg_none = format!(
+        "eyJhbGciOiJub25lIiwidHlwIjoib2F1dGgtYXV0aHotcmVxK2p3dCJ9.{}.",
+        base64_url(&unsigned_payload)
+    );
+    let federation = "openid_federation:https://client.example.org";
+    let without_endpoint = format!(
+        r#"{{"client_id":"{SAN}","response_type":"vp_token","response_mode":"direct_post.jwt","nonce":"{NONCE}","state":"{STATE}","client_metadata":{{"jwks":{{"keys":[{}]}}}},"dcql_query":{}}}"#,
+        p256_key(),
+        pid_query()
+    );
+    let rsa = json!({"kty": "RSA", "kid": "1", "alg": "RSA-OAEP-256", "use": "enc",
+        "n": "sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1WlUzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDprecbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBIY2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw",
+        "e": "AQAB"});
+    let rows: [(&str, String, Option<HttpResponse>); 9] = [
+        ("U18: parameters by value", parameters, None),
+        ("U19: request by value", by_value, None),
+        (
+            "U10: an unsigned Request Object",
+            link(SAN),
+            Some(ok("application/json", unsigned_payload.clone())),
+        ),
+        ("U10: alg none", link(SAN), jwt(alg_none)),
+        (
+            "A2: an unregistered prefix",
+            link(federation),
+            jwt(compact_jws(
+                &VERIFIER_SECRET,
+                r#"{"alg":"ES256","typ":"oauth-authz-req+jwt","kid":"k"}"#,
+                &payload(federation, "direct_post.jwt", &p256_key(), &pid_query(), ""),
+            )
+            .expect("signs")),
+        ),
+        (
+            "A12: no response_uri",
+            link(SAN),
+            jwt(signed_object(&without_endpoint)),
+        ),
+        (
+            "C5: direct_post for an answer",
+            link(SAN),
+            signed("direct_post", &p256_key(), ""),
+        ),
+        (
+            "C5: fragment",
+            link(SAN),
+            signed("fragment", &p256_key(), ""),
+        ),
+        (
+            "C7: no key the key rule accepts",
+            link(SAN),
+            signed("direct_post.jwt", &rsa, ""),
+        ),
+    ];
+    for (row, uri, object) in rows {
+        let ran = run(&uri, object).await;
+        assert_eq!(ran.legacy, 1, "{row}: {:?} {:?}", ran.log, ran.completion);
+        let acted = ran.log.iter().any(|line| {
+            line.starts_with("http POST") || (line.starts_with("ask") && line != "ask wallet")
+        });
+        assert!(!acted, "{row}: {:?}", ran.log);
+    }
+}
+
+#[tokio::test]
+async fn no_final_rule_reaches_mains_path() {
+    let other = P256Scalar::new([7; 32]).expect("a scalar");
+    let base = payload(SAN, "direct_post.jwt", &p256_key(), &pid_query(), "");
+    let typ_jwt = compact_jws(
+        &VERIFIER_SECRET,
+        &header(&x5c(&leaf()).expect("the chain")).replace("oauth-authz-req+jwt", "JWT"),
+        &base,
+    )
+    .expect("signs");
+    let mismatch = payload(
+        "x509_san_dns:other.example.org",
+        "direct_post.jwt",
+        &p256_key(),
+        &pid_query(),
+        "",
+    );
+    let forged =
+        compact_jws(&other, &header(&x5c(&leaf()).expect("the chain")), &base).expect("signs");
+    let no_nonce = base.replace(&format!(r#""nonce":"{NONCE}","#), "");
+    let unknown_type = format!(
+        r#","transaction_data":["{}"]"#,
+        base64_url(r#"{"type":"urn:example:unknown:1","credential_ids":["pid"]}"#)
+    );
+    let rows: [(&str, Option<HttpResponse>); 6] = [
+        ("U12: typ JWT", jwt(typ_jwt)),
+        ("U14: client_id mismatch", jwt(signed_object(&mismatch))),
+        ("A8: another key", jwt(forged)),
+        (
+            "A9: expired",
+            signed("direct_post.jwt", &p256_key(), r#","exp":1000"#),
+        ),
+        ("N1: no nonce", jwt(signed_object(&no_nonce))),
+        (
+            "C1: a transaction type no profile answers",
+            signed("direct_post.jwt", &p256_key(), &unknown_type),
+        ),
+    ];
+    for (row, object) in rows {
+        let ran = run(&link(SAN), object).await;
+        assert_eq!(ran.legacy, 0, "{row}: {:?}", ran.log);
+        assert_eq!(
+            ran.completion["refused"],
+            json!(true),
+            "{row}: {:?}",
+            ran.completion
+        );
+    }
+}
+
+/// base64url without padding (RFC 4648 §5).
+fn base64_url(text: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text)
+}
