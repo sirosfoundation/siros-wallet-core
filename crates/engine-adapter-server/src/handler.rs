@@ -184,6 +184,53 @@ impl EngineHandler {
         handler.gate = gate;
         self
     }
+
+    // ── The session-ownership gate (#275, #276, #277) ────────────────────
+    //
+    // One gate, answered by every session-scoped method: the request's
+    // authenticated principal must own the session the request names
+    // (wmp-core §8.7.1 — "a credential for a different principal is
+    // refused as for an unknown session"). The two arms never differ in
+    // what they reveal: unknown and foreign answer the same refusal, so
+    // no method doubles as a session-id enumeration oracle
+    // (wmp-transport §4.3.1: "A server MUST NOT reveal that a session ID
+    // exists to a principal that does not own it").
+
+    /// The session `session_id` names when the request's authenticated
+    /// principal owns it, `None` for everything else — an anonymous
+    /// request, an unknown session, a session owned by another
+    /// principal. A notification maps the `None` to the silent drop; a
+    /// request method maps it through [`Self::ownership_refusal`].
+    fn callers_session(
+        &self,
+        ctx: &RequestContext,
+        session_id: &str,
+    ) -> Option<wmp_core::session::Session> {
+        let principal = ctx
+            .principal
+            .as_ref()
+            .filter(|principal| principal.is_authenticated())?;
+        wmp_core::session::owned_session(&*self.session_store, principal, session_id)
+    }
+
+    /// The request-method refusal for a session the caller does not own
+    /// (or is not authenticated to own): `-31002` for the anonymous
+    /// caller — the no-credential answer of every session method, given
+    /// before the store is touched, so it reveals nothing — and the same
+    /// `-31000` (Session not found) for the unknown and the foreign
+    /// session alike, byte for byte.
+    fn ownership_refusal(&self, ctx: &RequestContext) -> HandlerError {
+        let authenticated = ctx
+            .principal
+            .as_ref()
+            .is_some_and(|principal| principal.is_authenticated());
+        let code = if authenticated {
+            wmp_core::error::ERR_SESSION_NOT_FOUND
+        } else {
+            wmp_core::error::ERR_NOT_AUTHORIZED
+        };
+        RpcError::code(code).into()
+    }
 }
 
 impl Handler for EngineHandler {
@@ -311,6 +358,19 @@ impl Handler for EngineHandler {
     /// recipient session's mailbox AND on its outbox — the SSE stream
     /// delivers it live, the replay serves the reconnect, the poll pulls.
     ///
+    /// **The ownership gate (#275, wmp-core §8.7.1):** the deliver rides
+    /// the session its envelope names, and a message on session `S` "is
+    /// accepted only if it arrives on a transport connection
+    /// authenticated as the sender identity recorded for that session" —
+    /// for the HTTPS binding that principal is the session's owner, so a
+    /// deliver naming a session the caller does not own (and one naming
+    /// no session at all, which owns nothing) is dropped. It is a
+    /// notification: the refusal is the drop, answered to nobody. The
+    /// `to` recipients are the delivery targets by design (W2W: a
+    /// deliver to another participant's session is the feature); who may
+    /// be NAMED there awaits the spec's Q7 answer and is not decided
+    /// here.
+    ///
     /// The message id: the params' own `message_id` when carried, else
     /// derived — `msg-` + a UUID v4 (issue #232: the id was the
     /// millisecond clock, and two delivers in the same millisecond
@@ -318,8 +378,16 @@ impl Handler for EngineHandler {
     /// §4.4's 122 random bits cannot). The recipients: `to`'s session
     /// ids; empty is a refusal (`-32602`) — a delivery to nobody is
     /// not a delivery.
-    fn message_deliver(&self, _ctx: &RequestContext, params: &MessageDeliverParams) {
+    fn message_deliver(&self, ctx: &RequestContext, params: &MessageDeliverParams) {
         use wmp_core::methods::METHOD_MESSAGE_DELIVER;
+        // The ownership gate: the session the envelope names must be the
+        // caller's own. A notification can never deliver a JSON-RPC error
+        // back (the peer discards the dispatch error once
+        // [`RequestContext::is_notification`] is true), so the refusal is
+        // the return: nothing is stored, nothing is pushed.
+        if self.callers_session(ctx, &params.wmp.session_id).is_none() {
+            return;
+        }
         // The body (or the ciphertext) rides the envelope verbatim — an
         // absent body is legal (the ciphertext member may carry it).
         let message_id = if params.message_id.is_empty() {
@@ -382,15 +450,21 @@ impl Handler for EngineHandler {
     }
 
     /// `wmp.message.ack` (notification): mark the caller's entries.
+    ///
+    /// The ownership gate (#275, wmp-core §8.7.1): the box the ack marks
+    /// belongs to the session the envelope names, and only its owner may
+    /// mark it. Anything else — no principal, an unknown session, a
+    /// session owned by another principal — is silently ignored, as a
+    /// notification has no response (the same refusal shape
+    /// `wmp.session.close` answers with).
     fn message_ack(&self, ctx: &RequestContext, params: &MessageAckParams) {
         let session = &params.wmp.session_id;
-        if session.is_empty() {
+        if self.callers_session(ctx, session).is_none() {
             return;
         }
         let _ = self
             .mailbox
             .ack(session, &params.message_ids, &params.status);
-        let _ = ctx;
     }
 
     /// `wmp.message.status` (notification): the status report — the
@@ -400,16 +474,28 @@ impl Handler for EngineHandler {
 
     /// `wmp.message.poll`: the caller's entries after `since`, up to
     /// `limit`, oldest first.
+    ///
+    /// The ownership gate (#275, wmp-core §8.7.1): the box is the session
+    /// the envelope names, and only its owner may read it. An
+    /// unauthenticated caller answers `-31002` (the no-credential answer
+    /// of every session method); an unknown session and one owned by
+    /// another principal answer the same `-31000` (Session not found) —
+    /// indistinguishable by design (wmp-transport §4.3.1: "A server MUST
+    /// NOT reveal that a session ID exists to a principal that does not
+    /// own it"), so the poll is not an enumeration oracle.
     fn message_poll(
         &self,
-        _ctx: &RequestContext,
+        ctx: &RequestContext,
         params: &MessagePollParams,
     ) -> Result<MessagePollResult, HandlerError> {
         let session = &params.wmp.session_id;
         if session.is_empty() {
             return Err(RpcError::code(ERR_INVALID_PARAMS).into());
         }
-        let entries = self.mailbox.poll(session, &params.since, params.limit);
+        let Some(session) = self.callers_session(ctx, session) else {
+            return Err(self.ownership_refusal(ctx));
+        };
+        let entries = self.mailbox.poll(&session.id, &params.since, params.limit);
         // The entries' envelopes are JSON the deliver serialized; one that
         // does not parse back (never, by the writer's own serialization)
         // is skipped, never a panic.
