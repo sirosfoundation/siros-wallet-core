@@ -3,14 +3,15 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use siros_zkp_backend_longfellow::v07::{self, V07Prover, V07Verifier};
 use siros_zkp_backend_longfellow::{self as longfellow, LongfellowProver, LongfellowVerifier};
 use siros_zkp_backend_vega::{self as vega, VegaNymAuth};
-use siros_zkp_catalogues::artifact::{Pinned, Unobtained};
+use siros_zkp_catalogues::artifact::{ArtifactPin, Pinned, Unobtained};
 use siros_zkp_catalogues::system::NymAuthSystem;
 
 #[test]
 fn an_unpinned_artifact_is_refused() {
-    for system in [NymAuthSystem::LongfellowV1, NymAuthSystem::VegaV1] {
+    for system in NymAuthSystem::ALL {
         let pin = &system.circuit_artifact().compressed;
         assert_eq!(
             Pinned::check(pin, vec![0u8; pin.len]),
@@ -26,7 +27,7 @@ fn an_unpinned_artifact_is_refused() {
 }
 
 /// The real files, fetched by `proving/scripts/fetch-artifacts.sh`, pass their pins. Each
-/// loader refuses the other system's file.
+/// loader refuses the other systems' files.
 #[test]
 fn a_loader_takes_its_own_pinned_file() {
     let read = |path: &str| {
@@ -39,19 +40,80 @@ fn a_loader_takes_its_own_pinned_file() {
     };
     let lf_pin = &NymAuthSystem::LongfellowV1.circuit_artifact().compressed;
     let vg_pin = &NymAuthSystem::VegaV1.circuit_artifact().compressed;
+    let v07_pin = &NymAuthSystem::LongfellowV07.circuit_artifact().compressed;
     let lf = Pinned::check(lf_pin, read("longfellow/circuits.zst")).unwrap();
     let vg = Pinned::check(vg_pin, read("vega/shapes.zst")).unwrap();
-    assert!(matches!(
-        LongfellowProver::load(&vg),
-        Err(longfellow::ArtifactError::Pin(pin)) if pin == *lf_pin
-    ));
-    assert!(matches!(
-        LongfellowVerifier::load(&vg),
-        Err(longfellow::ArtifactError::Pin(pin)) if pin == *lf_pin
-    ));
-    assert!(matches!(
-        VegaNymAuth::load(&lf),
-        Err(vega::ArtifactError::Pin(pin)) if pin == *vg_pin
-    ));
+    let v07 = Pinned::check(v07_pin, read("longfellow-v07/nym_auth_mdoc_v07.lfa2.zst")).unwrap();
+
+    let longfellow_pin = |e| match e {
+        longfellow::ArtifactError::Pin(pin) => Some(pin),
+        _ => None,
+    };
+    let vega_pin = |e| match e {
+        vega::ArtifactError::Pin(pin) => Some(pin),
+        _ => None,
+    };
+    let v07_refusal = |e| match e {
+        v07::ArtifactError::Pin(pin) => Some(pin),
+        _ => None,
+    };
+    let refusals: [(&str, Option<ArtifactPin>, &ArtifactPin); 10] = [
+        (
+            "Longfellow prover, Vega's file",
+            LongfellowProver::load(&vg).err().and_then(longfellow_pin),
+            lf_pin,
+        ),
+        (
+            "Longfellow prover, 0.7's file",
+            LongfellowProver::load(&v07).err().and_then(longfellow_pin),
+            lf_pin,
+        ),
+        (
+            "Longfellow verifier, Vega's file",
+            LongfellowVerifier::load(&vg).err().and_then(longfellow_pin),
+            lf_pin,
+        ),
+        (
+            "Longfellow verifier, 0.7's file",
+            LongfellowVerifier::load(&v07)
+                .err()
+                .and_then(longfellow_pin),
+            lf_pin,
+        ),
+        (
+            "Vega, Longfellow's file",
+            VegaNymAuth::load(&lf).err().and_then(vega_pin),
+            vg_pin,
+        ),
+        (
+            "Vega, 0.7's file",
+            VegaNymAuth::load(&v07).err().and_then(vega_pin),
+            vg_pin,
+        ),
+        (
+            "0.7 prover, Longfellow's file",
+            V07Prover::load(&lf).err().and_then(v07_refusal),
+            v07_pin,
+        ),
+        (
+            "0.7 prover, Vega's file",
+            V07Prover::load(&vg).err().and_then(v07_refusal),
+            v07_pin,
+        ),
+        (
+            "0.7 verifier, Longfellow's file",
+            V07Verifier::load(&lf).err().and_then(v07_refusal),
+            v07_pin,
+        ),
+        (
+            "0.7 verifier, Vega's file",
+            V07Verifier::load(&vg).err().and_then(v07_refusal),
+            v07_pin,
+        ),
+    ];
+    for (name, refused, own) in refusals {
+        assert_eq!(refused, Some(*own), "{name}");
+    }
     assert!(LongfellowVerifier::load(&lf).is_ok());
+    assert!(V07Verifier::load(&v07).is_ok());
 }
