@@ -12,7 +12,7 @@ use wmp_mls::OpenMlsProvider;
 #[test]
 fn the_group_info_exports_and_parses() {
     let provider = OpenMlsProvider::for_identity("wallet-a").expect("the provider");
-    let (group_id, _welcomes) = provider.create_group(0x0001, &[]).expect("the group");
+    let (group_id, _welcomes) = provider.create_group(0x0001, "", &[]).expect("the group");
     let info = provider.export_group_info(&group_id).expect("the export");
 
     // The wire: base64url of an MlsMessageOut wrapping the GroupInfo —
@@ -30,11 +30,13 @@ fn the_group_info_exports_and_parses() {
     assert_eq!(bytes[2], 0x00, "the discriminant's high byte");
     assert_eq!(bytes[3], 0x04, "wire_type 4: GroupInfo");
 
-    // An unknown group refuses like every other group-keyed call.
+    // An unknown group refuses like every other group-keyed call: -31022
+    // (wmp-core §3.8's Group not found — spec PR #57 minted the code for
+    // exactly this case; the generic -31004 was "the only fit" before).
     let refused = provider
         .export_group_info("no-such-group")
         .expect_err("an unknown group refuses");
-    assert_eq!(refused.to_rpc().code, wmp_core::error::ERR_MLS_ERROR);
+    assert_eq!(refused.to_rpc().code, wmp_core::error::ERR_GROUP_NOT_FOUND);
 }
 
 /// base64url decode — the test-side twin of the provider's own codec.
