@@ -42,12 +42,12 @@ The Go engine (`oid4vp.go:56-72, 507-851, 1832-1859`) vs the Rust
 
 | Scheme | Go engine | Rust engine | Verdict |
 |---|---|---|---|
-| `redirect_uri` | default; no signature requirement; best-effort key material from `client_metadata` (x5c > jwks > jwks_uri), else unverified JWT header extraction | recognized; JWS verified under `x5c` when present; the best-effort key material (x5c > the metadata's jwks > the request JWT header's jwk) | **aligned (W8)** — the key-material enrichment landed |
-| `did:` | `did:` and `decentralized_identifier:` both infer; server-side DID resolution (`TrustSvc.ResolveDID`); JWT must verify against ≥1 resolved key | both prefixes infer (W1); the resolution behind the Pdp `resolve` port (`did_document`), the request JWT verified engine-side against the resolved `publicKeyJwk`s, the **matched key** the PDP evaluates; a PDP without DID resolution = best-effort, a failed one fails closed | **landed (W8)** — gap A2 closed per the recorded architecture |
+| `redirect_uri` | default; no signature requirement; best-effort key material from `client_metadata` (x5c > jwks > jwks_uri), else unverified JWT header extraction | recognized; a signed request refused (OpenID4VP 1.0 §5.9.3; #333); a request that declares `client_id_scheme=redirect_uri` answered at its client_id; an unsigned request's key material the metadata's jwks | **Rust stricter (#332, #333)** |
+| `did:` | `did:` and `decentralized_identifier:` both infer; server-side DID resolution (`TrustSvc.ResolveDID`); JWT must verify against ≥1 resolved key | both prefixes infer (W1); the resolution behind the Pdp `resolve` port (`did_document`); the request JWT verified engine-side under the key its `kid` names, which `authentication` or `assertionMethod` references (#335); that key the PDP evaluates; a PDP without DID resolution refuses (#332), a failed one fails closed | **landed (W8)**; Rust stricter (#332, #335) |
 | `x509_san_dns:` | JWT-required; JWS verified pre-cache (`:1986-1994`); key material must be `x5c`; SAN↔DNS binding delegated to the PDP | signed+x5c enforced (W1); the `x5c` chain is the key material the PDP evaluates (W8) | **landed (W8)** |
 | `x509_san_uri:` | falls into the default best-effort path (no dedicated handling) | same (recognized, no dedicated path) | **aligned** (both best-effort) |
 | `x509_hash:` | JWT-required; JWS verified; the hash↔leaf binding **left to the PDP** | JWS verified; **hash↔leaf binding checked in-engine** (constant time; unsigned/chainless refused) | **aligned** (Rust stricter; the PDP check is redundant but compatible) |
-| `verifier_attestation:` | attestation extracted from the request JWT's `jwt` header param (`pkg/trust/jwtutil.go:93-168`): `iss`/`sub`/`cnf.jwk` required, request JWT signature verified against `cnf.jwk`, `sub` must equal `client_id` minus the prefix; attestation key material → PDP | the extraction + checks (W1); the `cnf.jwk` is the key material and the whole attestation JWT rides the eval context (W8) — the PDP verifies it | **landed (W8)** |
+| `verifier_attestation:` | attestation extracted from the request JWT's `jwt` header param (`pkg/trust/jwtutil.go:93-168`): `iss`/`sub`/`cnf.jwk` required, request JWT signature verified against `cnf.jwk`, `sub` must equal `client_id` minus the prefix; attestation key material → PDP | the extraction + checks (W1); `typ`, `exp`, `iat`, `nbf` and `redirect_uris` checked; the attestation verified under its `x5c` leaf, else under the `jwk` a Permit states for its issuer; the issuer's trust its own PDP question (#334); the `cnf.jwk` is the key material and the whole attestation JWT rides the eval context (W8) | **Rust stricter (#334)** |
 
 **A2 (DID resolution) — landed (W8), as the decision recorded.** The DID
 document resolution moves behind the Pdp port (`resolve` with a
@@ -55,11 +55,10 @@ document resolution moves behind the Pdp port (`resolve` with a
 preferred form), and the engine verifying the request JWT against the
 resolved `publicKeyJwk`s itself — the matched key is the key material the
 PDP evaluates, exactly the Go engine's split between resolution
-(`TrustSvc.ResolveDID`) and trust (`evaluate`). The transition state, as
-recorded: a PDP that does not implement `did_document` resolutions answers
-the did-schemed verifier **best-effort** (the metadata's jwks, the request
-JWT unverified); a configured resolution that fails **fails closed**, as
-the evaluate step does.
+(`TrustSvc.ResolveDID`) and trust (`evaluate`). A PDP that does not
+implement `did_document` resolutions refuses the did-schemed request
+(#332). A configured resolution that fails **fails closed**, as the
+evaluate step does.
 
 ## 2. Flow progress steps
 
