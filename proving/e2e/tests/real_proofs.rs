@@ -20,6 +20,7 @@ use siros_openid4vp::cbor::Value as Cbor;
 use siros_trust::Certificate;
 use siros_zkp_backend_longfellow::{LongfellowProver, LongfellowVerifier};
 use siros_zkp_backend_vega::VegaNymAuth;
+use siros_zkp_catalogues::artifact::Pinned;
 use siros_zkp_catalogues::date::DateTime;
 use siros_zkp_catalogues::prover::{ProofFailure, ProofVerifier, Prover, Statement};
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
@@ -36,16 +37,18 @@ fn tolerance() -> Tolerance {
     Tolerance::seconds(60, 600)
 }
 
-fn artifact(path: &str) -> Vec<u8> {
+/// The fetched artifact at `path`, checked against `system`'s pin.
+fn pinned(system: NymAuthSystem, path: &str) -> Pinned {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../artifacts")
         .join(path);
-    std::fs::read(&file).unwrap_or_else(|e| {
+    let bytes = std::fs::read(&file).unwrap_or_else(|e| {
         panic!(
             "{}: {e}; run proving/scripts/fetch-artifacts.sh",
             file.display()
         )
-    })
+    });
+    Pinned::check(&system.circuit_artifact().compressed, bytes).unwrap()
 }
 
 /// What one system needs, and what the Verifier must answer when it checks the proof against
@@ -151,7 +154,7 @@ fn run(backend: &Backend<'_>) {
 #[test]
 #[ignore = "real proofs: run with --release after proving/scripts/fetch-artifacts.sh"]
 fn longfellow() {
-    let circuits = artifact("longfellow/circuits.zst");
+    let circuits = pinned(NymAuthSystem::LongfellowV1, "longfellow/circuits.zst");
     let prover = LongfellowProver::load(&circuits).unwrap();
     let verifier = LongfellowVerifier::load(&circuits).unwrap();
     run(&Backend {
@@ -167,7 +170,7 @@ fn longfellow() {
 #[test]
 #[ignore = "real proofs: run with --release after proving/scripts/fetch-artifacts.sh"]
 fn vega() {
-    let keys = VegaNymAuth::load(&artifact("vega/shapes.zst")).unwrap();
+    let keys = VegaNymAuth::load(&pinned(NymAuthSystem::VegaV1, "vega/shapes.zst")).unwrap();
     run(&Backend {
         system: NymAuthSystem::VegaV1,
         prover: &keys,

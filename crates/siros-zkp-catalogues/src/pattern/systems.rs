@@ -10,8 +10,9 @@ use crate::date::Date;
 use siros_zkp_req::{CredentialType, PairRefusal, ProofBackend, System, SystemId, ZkProof};
 
 use crate::age::Bounds;
+use crate::artifact::CircuitArtifact;
 use crate::curve::CircuitCurves;
-use crate::system::{CircuitArtifact, Unsupported, MAX_ZK_PROOF};
+use crate::system::{Unsupported, MAX_ZK_PROOF};
 
 use super::grammar::Pseudonym;
 use super::Rulebook;

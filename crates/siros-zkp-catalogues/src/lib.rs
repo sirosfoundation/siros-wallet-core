@@ -9,6 +9,7 @@
 //! | [`catalogue`] | `pseudonym`, `age_check`, the nym_auth query | Function catalogue |
 //! | [`age`] | `range`, E and C | `age_check` |
 //! | [`verifier_id`] | `verifier_id`, `verifier_input`, the `sha-256` pseudonym | `pseudonym` |
+//! | [`artifact`] | The pinned circuit artifacts and the sources a host obtains them from | `zkp_req`, Section 4.3; system rulebooks, Section 8 |
 //! | [`system`] | The systems and the options each supports | System rulebooks, Sections 1 to 3 |
 //! | [`curve`] | The issuer and device curves of a circuit, as the circuit catalog records them | go-zk-circuits `catalog/manifest.json` |
 //! | [`policy`] | The rules of signed requests and encrypted responses | Binding, Response confidentiality |
@@ -64,6 +65,7 @@ the rulebook (G4, #198); nym_auth's instantiation is `Prover<rulebook::NymAuthRu
 )]
 
 pub mod age;
+pub mod artifact;
 pub mod catalogue;
 pub mod curve;
 pub mod date;

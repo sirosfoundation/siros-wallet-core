@@ -22,12 +22,13 @@
     )
 )]
 
+use siros_zkp_catalogues::artifact::{ArtifactPin, Pinned, Unobtained};
 use siros_zkp_catalogues::date::Date;
 use siros_zkp_catalogues::prover::{
     ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,
 };
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
-use siros_zkp_catalogues::system::{ArtifactPin, NymAuthSystem};
+use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::verifier_id::PseudonymValue;
 use siros_zkp_req::ZkProof;
 use zk_cred_vega::nymauth_vega::engine::statement::{
@@ -39,12 +40,15 @@ const SYSTEM: NymAuthSystem = NymAuthSystem::VegaV1;
 /// Why `shapes.zst` was not loaded.
 #[derive(Debug, thiserror::Error)]
 pub enum ArtifactError {
-    /// The bytes are not the pinned file.
+    /// The bytes match another pin than this system's file.
     #[error("not the pinned {} ({} bytes)", .0.name, .0.len)]
     Pin(ArtifactPin),
     /// The pinned file does not decompress within its content's length.
     #[error("the shapes do not decompress")]
     Decompress(#[source] std::io::Error),
+    /// The decompressed shapes are not the pinned content.
+    #[error("the decompressed shapes are not the pinned content")]
+    Content(#[source] Unobtained),
     /// zk-cred-vega refused the shapes.
     #[error("zk-cred-vega refused the shapes")]
     Shapes(#[source] Error),
@@ -54,18 +58,22 @@ pub enum ArtifactError {
 pub struct VegaNymAuth(Keys);
 
 impl VegaNymAuth {
-    /// Loads the keys from `shapes.zst`.
+    /// Loads the keys from the pinned `shapes.zst`.
     ///
     /// # Errors
     ///
-    /// [`ArtifactError`]: the bytes are not the pinned artifact.
-    pub fn load(shapes_zst: &[u8]) -> Result<Self, ArtifactError> {
+    /// [`ArtifactError`]: the file is another pin's, or its content is not the pinned one.
+    pub fn load(shapes_zst: &Pinned) -> Result<Self, ArtifactError> {
         let artifact = SYSTEM.circuit_artifact();
-        if !artifact.compressed.matches(shapes_zst) {
+        if *shapes_zst.pin() != artifact.compressed {
             return Err(ArtifactError::Pin(artifact.compressed));
         }
-        let shapes = zstd::bulk::decompress(shapes_zst, artifact.content.len)
+        let shapes = zstd::bulk::decompress(shapes_zst.bytes(), artifact.content.len)
             .map_err(ArtifactError::Decompress)?;
+        artifact
+            .content
+            .check(&shapes)
+            .map_err(ArtifactError::Content)?;
         Keys::from_shapes(&shapes)
             .map(Self)
             .map_err(ArtifactError::Shapes)

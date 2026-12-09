@@ -30,6 +30,7 @@ use serde_bytes::ByteBuf;
 use siros_openid4vp::ids::QueryId;
 use siros_zkp_backend_longfellow::{self as longfellow, LongfellowProver};
 use siros_zkp_backend_vega::{self as vega, VegaNymAuth};
+use siros_zkp_catalogues::artifact::Pinned;
 use siros_zkp_catalogues::prover::{ProofJob, ProofOutput, Prover, ProverFailure};
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
@@ -89,6 +90,11 @@ fn from_js<T: for<'de> Deserialize<'de>>(value: JsValue, what: &str) -> Result<T
     serde_wasm_bindgen::from_value(value).map_err(|_| host(what))
 }
 
+/// The bytes the page gave for `system`'s artifact, once they match its pin.
+fn pinned(system: NymAuthSystem, bytes: &[u8]) -> Result<Pinned, JsValue> {
+    Pinned::check(&system.circuit_artifact().compressed, bytes.to_vec()).map_err(|e| host(e.code()))
+}
+
 /// The provers of the systems whose artifacts the host loaded.
 #[wasm_bindgen]
 #[derive(Default)]
@@ -109,14 +115,16 @@ impl ZkpProvers {
     ///
     /// # Errors
     ///
-    /// Throws `{kind: "host"}` with `artifact_pin` for bytes that are not the pinned artifact,
-    /// `artifact_decompress`, or `artifact_refused`.
+    /// Throws `{kind: "host"}` with `artifact_size` or `artifact_pin` for bytes that are not the
+    /// pinned artifact, `artifact_decompress`, `artifact_content`, or `artifact_refused`.
     #[wasm_bindgen(js_name = loadLongfellow)]
     pub fn load_longfellow(&mut self, circuits_zst: &[u8]) -> Result<(), JsValue> {
-        let prover = LongfellowProver::load(circuits_zst).map_err(|e| {
+        let pinned = pinned(NymAuthSystem::LongfellowV1, circuits_zst)?;
+        let prover = LongfellowProver::load(&pinned).map_err(|e| {
             host(match e {
                 longfellow::ArtifactError::Pin(_) => "artifact_pin",
                 longfellow::ArtifactError::Decompress(_) => "artifact_decompress",
+                longfellow::ArtifactError::Content(_) => "artifact_content",
                 longfellow::ArtifactError::Circuits(_) => "artifact_refused",
             })
         })?;
@@ -128,14 +136,16 @@ impl ZkpProvers {
     ///
     /// # Errors
     ///
-    /// Throws `{kind: "host"}` with `artifact_pin` for bytes that are not the pinned artifact,
-    /// `artifact_decompress`, or `artifact_refused`.
+    /// Throws `{kind: "host"}` with `artifact_size` or `artifact_pin` for bytes that are not the
+    /// pinned artifact, `artifact_decompress`, `artifact_content`, or `artifact_refused`.
     #[wasm_bindgen(js_name = loadVega)]
     pub fn load_vega(&mut self, shapes_zst: &[u8]) -> Result<(), JsValue> {
-        let keys = VegaNymAuth::load(shapes_zst).map_err(|e| {
+        let pinned = pinned(NymAuthSystem::VegaV1, shapes_zst)?;
+        let keys = VegaNymAuth::load(&pinned).map_err(|e| {
             host(match e {
                 vega::ArtifactError::Pin(_) => "artifact_pin",
                 vega::ArtifactError::Decompress(_) => "artifact_decompress",
+                vega::ArtifactError::Content(_) => "artifact_content",
                 vega::ArtifactError::Shapes(_) => "artifact_refused",
             })
         })?;

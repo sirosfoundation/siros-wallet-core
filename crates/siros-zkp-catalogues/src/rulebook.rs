@@ -21,6 +21,7 @@ use siros_zkp_req::{CredentialType, InputName, ProofBackend, SystemId};
 #[cfg(feature = "request")]
 use zeroize::Zeroizing;
 
+use crate::artifact::{ArtifactPin, CircuitArtifact};
 #[cfg(feature = "request")]
 use crate::attestation::OpenedSeed;
 use crate::catalogue::{
@@ -37,7 +38,7 @@ use crate::pattern::Rulebook;
 #[cfg(feature = "request")]
 use crate::prover::{ProofJob, Statement};
 use crate::prover::{ISSUER_KEY_SET, PROOF_TIME};
-use crate::system::{ArtifactPin, CircuitArtifact, NymAuthSystem, Unsupported};
+use crate::system::{NymAuthSystem, Unsupported};
 use crate::verifier_id::{
     pseudonym_sha256, verifier_input, ProverInput, PseudonymValue, VerifierId, VerifierInput,
 };

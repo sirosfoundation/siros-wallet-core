@@ -7,9 +7,9 @@ use crate::date::Date;
 use siros_zkp_req::{CredentialType, PairRefusal, ProofBackend, SystemId, ZkProof};
 
 use crate::age::Bounds;
+use crate::artifact::{ArtifactPin, CircuitArtifact};
 use crate::catalogue::{Config, Form, Item, Prf, MDOC_DOCTYPE};
 use crate::curve::{CircuitCurves, Curve};
-use crate::verifier_id::sha256;
 
 /// The largest `zk_proof` the proof backends read (`longfellow-libzk-v1`, `vega-v1`).
 pub const MAX_ZK_PROOF: usize = 1 << 20;
@@ -64,35 +64,7 @@ pub fn pair_code(refusal: &PairRefusal<Unsupported>) -> &'static str {
     }
 }
 
-/// A file a system rulebook pins in its Section 8.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ArtifactPin {
-    /// The file name the rulebook gives.
-    pub name: &'static str,
-    /// Its length in bytes.
-    pub len: usize,
-    /// Its SHA-256.
-    pub sha256: [u8; 32],
-}
-
-impl ArtifactPin {
-    /// Whether `bytes` are this file.
-    pub fn matches(&self, bytes: &[u8]) -> bool {
-        bytes.len() == self.len && sha256(bytes) == self.sha256
-    }
-}
-
-/// The circuit artifact of a system (Section 8): the file as distributed, one zstd frame, and
-/// its decompressed content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CircuitArtifact {
-    /// `circuits.zst` or `shapes.zst`.
-    pub compressed: ArtifactPin,
-    /// The decompressed content.
-    pub content: ArtifactPin,
-}
-
-const LONGFELLOW_ARTIFACT: CircuitArtifact = CircuitArtifact {
+static LONGFELLOW_ARTIFACT: CircuitArtifact = CircuitArtifact {
     compressed: ArtifactPin {
         name: "circuits.zst",
         len: 395_608,
@@ -113,7 +85,7 @@ const LONGFELLOW_ARTIFACT: CircuitArtifact = CircuitArtifact {
     },
 };
 
-const VEGA_ARTIFACT: CircuitArtifact = CircuitArtifact {
+static VEGA_ARTIFACT: CircuitArtifact = CircuitArtifact {
     compressed: ArtifactPin {
         name: "shapes.zst",
         len: 361_395,
@@ -215,10 +187,10 @@ impl NymAuthSystem {
     }
 
     /// The circuit artifact the system rulebook pins (Section 8).
-    pub fn circuit_artifact(self) -> CircuitArtifact {
+    pub fn circuit_artifact(self) -> &'static CircuitArtifact {
         match self {
-            Self::LongfellowV1 => LONGFELLOW_ARTIFACT,
-            Self::VegaV1 => VEGA_ARTIFACT,
+            Self::LongfellowV1 => &LONGFELLOW_ARTIFACT,
+            Self::VegaV1 => &VEGA_ARTIFACT,
         }
     }
 
