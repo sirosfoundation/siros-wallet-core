@@ -335,6 +335,10 @@ pub enum RequestError {
     /// registration certificate.
     #[error("oid4vp: verifier_info: {0}")]
     VerifierInfo(String),
+    /// The Verifier Attestation breaks a rule of OpenID4VP 1.0 §12 or
+    /// §5.9.3 that its claims as received show.
+    #[error("{0}")]
+    Attestation(#[from] super::attestation::AttestationRefusal),
     /// A signed request under the `redirect_uri` prefix, which the flow
     /// reads a bare `http(s)` client_id as. OpenID4VP 1.0 §5.9.3:
     /// "Requests using the redirect_uri Client Identifier Prefix cannot be

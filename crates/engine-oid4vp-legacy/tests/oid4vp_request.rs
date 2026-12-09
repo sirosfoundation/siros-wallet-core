@@ -370,8 +370,9 @@ fn signed_jwt(header: &serde_json::Value, payload: &serde_json::Value) -> String
 }
 
 /// The verifier attestation JWT (OpenID4VP 1.0 §5.9.3.4): `iss`,
-/// `sub`, `cnf.jwk` — the public form of the test verifier key —
-/// and the `redirect_uris` the attestation names.
+/// `sub`, `exp`, `cnf.jwk` — the public form of the test verifier key —
+/// and the `redirect_uris` the attestation names, under the `typ` §12
+/// requires.
 fn attestation_jwt(subject: &str) -> String {
     let public: serde_json::Value = {
         let mut jwk = verifier_jwk();
@@ -380,10 +381,11 @@ fn attestation_jwt(subject: &str) -> String {
             .remove("d");
         jwk
     };
-    let header = serde_json::json!({ "alg": "ES256", "typ": "jwt" });
+    let header = serde_json::json!({ "alg": "ES256", "typ": "verifier-attestation+jwt" });
     let payload = serde_json::json!({
         "iss": "https://attester.example",
         "sub": subject,
+        "exp": 2_000_000_000,
         "cnf": { "jwk": public },
         "redirect_uris": ["https://verifier.example/response"],
     });

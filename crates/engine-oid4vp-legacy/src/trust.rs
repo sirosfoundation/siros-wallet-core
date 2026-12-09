@@ -8,6 +8,7 @@ use engine_ports::{
     ResolveRequest,
 };
 
+use super::attestation::{Attestation, AttestationRefusal};
 use super::types::{AuthorizationRequest, ClientIdScheme};
 
 /// The maximum size of a client metadata document: 1 MiB. The Go engine
@@ -119,6 +120,10 @@ pub enum TrustError {
         /// The client_id the request named.
         client_id: String,
     },
+    /// The Verifier Attestation breaks a rule of OpenID4VP 1.0 §12 or
+    /// §5.9.3: its validity, its issuer's trust, or its signature.
+    #[error("{0}")]
+    Attestation(#[from] AttestationRefusal),
     /// The PDP answered untrusted; the flow refuses.
     #[error("oid4vp: untrusted verifier {verifier}: {reason}")]
     Untrusted {
@@ -234,7 +239,10 @@ pub fn build_verifier_info(
 /// The key material is the scheme's (the Go engine's
 /// `extractVerifierKeyMaterial`): the DID-schemed request's matched
 /// resolved key (gap A2), the x.509 schemes' `x5c` chain as the JAR
-/// header carried it, the attestation's `cnf.jwk` (§5.9.3.4). A signed
+/// header carried it, the attestation's `cnf.jwk` (§5.9.3.4). The
+/// attestation's `cnf.jwk` counts once the attestation is valid at
+/// `now_unix`, the PDP trusts its issuer, and it verifies under the
+/// issuer's key (§5.9.3, §12). A signed
 /// request of another scheme gives its verified `x5c` chain. An unsigned
 /// one gives the client metadata's `jwks`, and the PDP decides what an
 /// empty key material means (some trust frameworks evaluate on the
@@ -253,12 +261,26 @@ pub async fn evaluate_verifier_trust(
     auth_req: &AuthorizationRequest,
     client_metadata: Option<&ClientMetadata>,
     verifier: &mut VerifierInfo,
+    now_unix: i64,
 ) -> Result<(), TrustError> {
     let key_material = match auth_req.client_id_scheme {
         // Gap A2: the engine resolves the DID document behind the port
         // and verifies the request JWT against the resolved keys; the
         // matched key is what the PDP evaluates.
         ClientIdScheme::DecentralizedIdentifier => did_key_material(pdp, auth_req).await?,
+        // The parser verified the request under the attestation's cnf
+        // key. The issuer's trust is its own question (§5.9.3: "If the
+        // Wallet cannot establish trust, it MUST refuse the request").
+        ClientIdScheme::VerifierAttestation => {
+            let jwt = auth_req
+                .attestation_jwt
+                .as_deref()
+                .ok_or(AttestationRefusal::Absent)?;
+            let attestation = Attestation::read(jwt)?;
+            attestation.valid_at(now_unix)?;
+            let decision = pdp.evaluate(attestation.question()).await?;
+            attestation.bind(&decision)?.to_string().into_bytes()
+        }
         // The other schemes: the parser has verified the signatures;
         // the key material is the scheme's own.
         _ => scheme_key_material(auth_req, client_metadata)?,
@@ -463,9 +485,9 @@ fn verify_request_against_did(jwt: &str, document: &[u8]) -> Result<serde_json::
     ))
 }
 
-/// The non-DID schemes' key material, and did:mls's: the x.509 schemes'
-/// `x5c` chain (as the JAR header carried it — the PDP evaluates the
-/// chain), the attestation's `cnf.jwk` (§5.9.3.4). Another scheme's
+/// The key material of the x.509 schemes, did:mls and the schemes without
+/// a key of their own. The x.509 schemes give the `x5c` chain as the JAR
+/// header carried it: the PDP evaluates the chain. Another scheme's
 /// signed request gives its `x5c` chain, whose leaf the parser verified
 /// the signature under. Its unsigned request gives the client metadata's
 /// `jwks`, empty when there is none: the PDP decides what an empty key
@@ -484,15 +506,6 @@ fn scheme_key_material(
         ClientIdScheme::X509SanDns | ClientIdScheme::X509SanUri | ClientIdScheme::X509Hash => {
             if let Some(chain) = &auth_req.x5c {
                 return Ok(serde_json::to_vec(chain).unwrap_or_default());
-            }
-            Ok(Vec::new())
-        }
-        // The attestation's confirmation key (RFC 7800): the parser
-        // verified the request signature under it; the PDP evaluates
-        // the attestation it asserts.
-        ClientIdScheme::VerifierAttestation => {
-            if let Some(jwk) = attestation_cnf_jwk(auth_req) {
-                return Ok(jwk.to_string().into_bytes());
             }
             Ok(Vec::new())
         }
@@ -517,15 +530,6 @@ fn metadata_jwks(client_metadata: Option<&ClientMetadata>) -> Vec<u8> {
         .and_then(|metadata| metadata.jwks.as_ref())
         .map(|jwks| jwks.to_string().into_bytes())
         .unwrap_or_default()
-}
-
-/// The verifier attestation's `cnf.jwk` (RFC 7800): the confirmation
-/// key the attestation asserts, which the request JWT's signature
-/// verified under (the parser's §5.9.3.4 check).
-fn attestation_cnf_jwk(auth_req: &AuthorizationRequest) -> Option<serde_json::Value> {
-    let attestation = auth_req.attestation_jwt.as_deref()?;
-    let payload = jwt_payload(attestation)?;
-    payload.get("cnf")?.get("jwk").cloned()
 }
 
 /// The decoded JOSE header of a JWT.

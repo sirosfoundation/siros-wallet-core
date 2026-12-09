@@ -4,6 +4,7 @@
 
 use engine_ports::{FetchPurpose, HttpClient, HttpRequest, RedirectPolicy};
 
+use super::attestation::Attestation;
 use super::types::{
     AuthorizationRequest, ClientIdScheme, RequestError, ResponseMode, VerifierInfoAttestation,
 };
@@ -607,7 +608,10 @@ fn validate_scheme_requirements(
 
 /// The verifier attestation (OpenID4VP 1.0 §5.9.3.4): `iss`, `sub` and
 /// `cnf.jwk` required (RFC 7800), the request JWT's signature verified
-/// under the `cnf.jwk`, and the `sub` bound to the client_id.
+/// under the `cnf.jwk`, and the `sub` bound to the client_id. Its `typ`,
+/// `exp`, `iat` and `nbf` follow §12, and its `redirect_uris` list the
+/// request's endpoint (§5.9.3). The trust evaluation verifies its
+/// signature, its issuer's trust and its validity.
 fn validate_verifier_attestation(
     request: &AuthorizationRequest,
     attestation_jwt: &str,
@@ -660,6 +664,19 @@ fn validate_verifier_attestation(
             subject: subject.to_owned(),
             client_id: request.client_id.clone(),
         });
+    }
+
+    // §12's type and time claims, and §5.9.3's redirect_uris against the
+    // endpoint the request names. A request that names none (the DC API)
+    // has no redirect_uri to match.
+    let attestation = Attestation::read(attestation_jwt)?;
+    let endpoint = if request.response_uri.is_empty() {
+        &request.redirect_uri
+    } else {
+        &request.response_uri
+    };
+    if !endpoint.is_empty() {
+        attestation.admits(endpoint)?;
     }
     Ok(())
 }

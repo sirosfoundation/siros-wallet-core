@@ -10,6 +10,10 @@ use engine_oid4vp_legacy::types::{AuthorizationRequest, ClientIdScheme, Response
 use engine_ports::{EvaluationRequest, FetchPurpose, HttpClient, HttpRequest, Pdp, PdpError};
 use serde_json::json;
 
+/// The time the trust evaluation checks validity at: seconds since the
+/// epoch (RFC 7519 §2).
+const NOW: i64 = 1_700_000_000;
+
 /// The metadata fetch limit of docs/engine-spec.md §Ports.
 const METADATA_LIMIT: usize = 1024 * 1024;
 
@@ -123,7 +127,7 @@ async fn a_trusted_verifier_passes_the_pdp() {
     };
     let auth_req = test_request("x509_san_dns:verifier.example");
     let mut verifier = build_verifier_info(&auth_req, None);
-    evaluate_verifier_trust(&pdp, &auth_req, None, &mut verifier)
+    evaluate_verifier_trust(&pdp, &auth_req, None, &mut verifier, NOW)
         .await
         .expect("trusted");
     assert!(verifier.trusted);
@@ -144,7 +148,7 @@ async fn an_untrusted_verifier_refuses_with_the_reason() {
     };
     let auth_req = test_request("x509_san_dns:verifier.example");
     let mut verifier = build_verifier_info(&auth_req, None);
-    let err = evaluate_verifier_trust(&pdp, &auth_req, None, &mut verifier)
+    let err = evaluate_verifier_trust(&pdp, &auth_req, None, &mut verifier, NOW)
         .await
         .expect_err("untrusted");
     assert!(matches!(err, TrustError::Untrusted { .. }));
@@ -161,7 +165,7 @@ async fn a_pdp_error_fails_closed() {
     let auth_req = test_request("x509_san_dns:verifier.example");
     let mut verifier = build_verifier_info(&auth_req, None);
     assert!(matches!(
-        evaluate_verifier_trust(&pdp, &auth_req, None, &mut verifier).await,
+        evaluate_verifier_trust(&pdp, &auth_req, None, &mut verifier, NOW).await,
         Err(TrustError::PdpUnreachable)
     ));
 }
@@ -313,7 +317,7 @@ async fn the_did_mls_group_subject_is_the_verifiers_x509_hash() {
             subjects: std::sync::Mutex::new(Vec::new()),
         };
         let mut verifier = build_verifier_info(&request, None);
-        evaluate_verifier_trust(&pdp, &request, None, &mut verifier)
+        evaluate_verifier_trust(&pdp, &request, None, &mut verifier, NOW)
             .await
             .expect("the did:mls verifier passes with the derived subject");
 
@@ -350,7 +354,7 @@ async fn a_did_mls_request_without_x5c_refuses() {
         subjects: std::sync::Mutex::new(Vec::new()),
     };
     let mut verifier = build_verifier_info(&request, None);
-    let refusal = evaluate_verifier_trust(&pdp, &request, None, &mut verifier)
+    let refusal = evaluate_verifier_trust(&pdp, &request, None, &mut verifier, NOW)
         .await
         .expect_err("no key verifies the request");
     assert!(

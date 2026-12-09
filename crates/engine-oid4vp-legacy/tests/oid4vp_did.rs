@@ -11,6 +11,8 @@
 
 use std::sync::Mutex;
 
+use base64::Engine as _;
+
 use engine_oid4vp_legacy::trust::{evaluate_verifier_trust, TrustError};
 use engine_oid4vp_legacy::types::{AuthorizationRequest, ClientIdScheme, ResponseMode};
 use engine_ports::{
@@ -18,6 +20,10 @@ use engine_ports::{
     ResolveResponse, VerifierInfo,
 };
 use serde_json::json;
+
+/// The time the trust evaluation checks validity at: seconds since the
+/// epoch (RFC 7519 §2).
+const NOW: i64 = 1_700_000_000;
 
 /// The PDP that records what it was asked, resolves a scripted DID
 /// document, and evaluates trusted.
@@ -34,6 +40,7 @@ struct RecordingPdp {
 impl Pdp for RecordingPdp {
     async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
         self.evaluations.lock().expect("lock").push(request);
+
         Ok(EvaluationResponse {
             trusted: true,
             decision: Some("in the registry".to_owned()),
@@ -142,7 +149,7 @@ async fn run(pdp: &RecordingPdp, request: &AuthorizationRequest) -> Result<bool,
         trust_context: None,
         registration: None,
     };
-    evaluate_verifier_trust(pdp, request, None, &mut verifier).await?;
+    evaluate_verifier_trust(pdp, request, None, &mut verifier, NOW).await?;
     Ok(verifier.trusted)
 }
 
@@ -326,10 +333,12 @@ async fn the_evaluation_carries_its_context() {
         resolutions: Mutex::new(Vec::new()),
     };
     // A request whose JAR header carries a trust chain (§5.9.3.6) and
-    // whose scheme is the attestation's.
-    let (attestation, _) = sign_request_object(&json!({
+    // whose scheme is the attestation's. The attestation verifies under
+    // its x5c leaf and is valid at NOW (§12).
+    let attestation = certified_attestation(&json!({
         "iss": "https://attest.example",
         "sub": "https://verifier.example",
+        "exp": NOW + 3_600,
         "cnf": {"jwk": {"kty": "EC", "crv": "P-256", "x": "bJM", "y": "L0Z"}},
     }));
     let mut request = did_request("x509_san_dns:verifier.example", None);
@@ -354,7 +363,9 @@ async fn the_evaluation_carries_its_context() {
 
     assert!(run(&pdp, &request).await.expect("the attestation passes"));
     let evaluations = pdp.evaluations.lock().expect("lock");
-    let context = &evaluations[0].context;
+    // The issuer's question comes first; the verifier's is the last.
+    let verifier = evaluations.last().expect("the verifier's evaluation");
+    let context = &verifier.context;
     assert_eq!(context["client_id_scheme"], "verifier_attestation");
     assert_eq!(context["response_uri"], "https://verifier.example/response");
     assert_eq!(context["redirect_uri"], "https://verifier.example/cb");
@@ -370,8 +381,30 @@ async fn the_evaluation_carries_its_context() {
     assert_eq!(context["attestation_jwt"], attestation);
     // The key material: the attestation's cnf.jwk.
     let key_material: serde_json::Value =
-        serde_json::from_slice(&evaluations[0].key_material).expect("the cnf.jwk");
+        serde_json::from_slice(&verifier.key_material).expect("the cnf.jwk");
     assert_eq!(key_material["kty"], "EC");
+}
+
+/// A Verifier Attestation JWT of `claims` (§12), signed by a self-signed
+/// certificate's key, with the certificate in its `x5c` header.
+fn certified_attestation(claims: &serde_json::Value) -> String {
+    let pair = rcgen::KeyPair::generate().expect("a P-256 key");
+    let certificate = rcgen::CertificateParams::new(Vec::<String>::new())
+        .expect("the parameters")
+        .self_signed(&pair)
+        .expect("the certificate");
+    let mut jwk = jose_rs::jwk::pem::jwk_from_pem(&pair.serialize_pem()).expect("the key imports");
+    jwk.alg = Some("ES256".to_owned());
+    let mut header = jose_rs::header::JoseHeader::new("ES256");
+    header.typ = Some("verifier-attestation+jwt".to_owned());
+    header.x5c = Some(vec![
+        base64::engine::general_purpose::STANDARD.encode(certificate.der())
+    ]);
+    let mut options = jose_rs::jws::compact::SignOptions::default();
+    options.allow_key_reference_headers = true;
+    let body = serde_json::to_vec(claims).expect("the claims serialize");
+    jose_rs::jws::compact::sign_with_jwk_options(&jwk, &body, &header, &options)
+        .expect("the attestation signs")
 }
 
 // ─── The per-scheme key material ─────────────────────────────────────────
@@ -480,7 +513,7 @@ async fn an_unsigned_did_mls_request_refuses() {
         trust_context: None,
         registration: None,
     };
-    let err = evaluate_verifier_trust(&pdp, &request, None, &mut verifier).await;
+    let err = evaluate_verifier_trust(&pdp, &request, None, &mut verifier, NOW).await;
     assert!(
         err.is_err(),
         "an unsigned did:mls request refuses — the chain carried no signature"
@@ -517,7 +550,7 @@ async fn a_non_mls_did_method_still_resolves() {
         trust_context: None,
         registration: None,
     };
-    let _ = evaluate_verifier_trust(&pdp, &request, None, &mut verifier).await;
+    let _ = evaluate_verifier_trust(&pdp, &request, None, &mut verifier, NOW).await;
     let _ = jwk;
 
     assert_eq!(

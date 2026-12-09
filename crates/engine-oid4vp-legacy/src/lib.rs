@@ -20,6 +20,7 @@
     )
 )]
 
+pub mod attestation;
 pub mod consent;
 pub mod dcql;
 pub mod jarm;
@@ -144,6 +145,7 @@ impl FlowHandler for Oid4vpFlow {
             &auth_req,
             client_metadata.as_ref(),
             &mut verifier,
+            ctx.clock().now_unix(),
         )
         .await
         .map_err(|err| match &err {

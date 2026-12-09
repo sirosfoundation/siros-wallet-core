@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 
 use base64::Engine as _;
+use engine_oid4vp_legacy::attestation::AttestationRefusal;
 use engine_oid4vp_legacy::request::parse_request;
 use engine_oid4vp_legacy::trust::{build_verifier_info, evaluate_verifier_trust, TrustError};
 use engine_oid4vp_legacy::types::RequestError;
@@ -14,7 +15,11 @@ use engine_ports::{
     EvaluationRequest, EvaluationResponse, HttpClient, HttpError, HttpRequest, HttpResponse, Pdp,
     PdpError, ResolveRequest, ResolveResponse,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+
+/// The time the trust evaluation checks validity at: seconds since the
+/// epoch (RFC 7519 §2).
+const NOW: i64 = 1_700_000_000;
 
 /// A row's check: `Ok` when the flow answers as the oracle demands, else
 /// what it answered.
@@ -57,12 +62,76 @@ fn rows() -> Vec<Row> {
                      used)\"",
             check: || Box::pin(redirect_uri_elsewhere()),
         },
+        Row {
+            rule: "L4 (#334): an attestation whose typ is not verifier-attestation+jwt",
+            oracle: "OpenID4VP 1.0 §12: \"A Verifier Attestation JWT MUST set the typ JOSE \
+                     header to verifier-attestation+jwt.\"",
+            check: || Box::pin(attestation_typ()),
+        },
+        Row {
+            rule: "L4 (#334): an attestation without exp",
+            oracle: "OpenID4VP 1.0 §12: \"exp: REQUIRED.\"",
+            check: || Box::pin(attestation_without_exp()),
+        },
+        Row {
+            rule: "L4 (#334): an attestation whose iat is no number",
+            oracle: "OpenID4VP 1.0 §12: \"iat: OPTIONAL. A number representing the time at \
+                     which the Verifier Attestation JWT was issued\"",
+            check: || Box::pin(attestation_iat_not_a_number()),
+        },
+        Row {
+            rule: "L4 (#334): an attestation whose redirect_uris omit the request's endpoint",
+            oracle: "OpenID4VP 1.0 §5.9.3, verifier_attestation: \"the Wallet MUST ensure the \
+                     redirect_uri request parameter value exactly matches one of the \
+                     redirect_uris claim entries.\"",
+            check: || Box::pin(attestation_endpoint_unlisted()),
+        },
+        Row {
+            rule: "L4 (#334): an expired attestation",
+            oracle: "OpenID4VP 1.0 §12: \"The Wallet MUST reject any Verifier Attestation JWT \
+                     with an expiration time that has passed\"",
+            check: || Box::pin(attestation_expired()),
+        },
+        Row {
+            rule: "L4 (#334): an attestation before its nbf",
+            oracle: "OpenID4VP 1.0 §12: \"nbf: OPTIONAL. A number representing the time \
+                     before which the token MUST NOT be accepted for processing.\"",
+            check: || Box::pin(attestation_not_yet_valid()),
+        },
+        Row {
+            rule: "L4 (#334): an attestation whose issuer the PDP denies",
+            oracle: "OpenID4VP 1.0 §5.9.3, verifier_attestation: \"The iss claim value of the \
+                     Verifier Attestation JWT MUST identify a party the Wallet trusts for \
+                     issuing Verifier Attestation JWTs. If the Wallet cannot establish trust, it \
+                     MUST refuse the request.\"",
+            check: || Box::pin(attestation_issuer_denied()),
+        },
+        Row {
+            rule: "L4 (#334): an attestation that does not verify under its x5c leaf",
+            oracle: "OpenID4VP 1.0 §5.9.3, verifier_attestation: \"The Wallet MUST validate the \
+                     signature on the Verifier attestation JWT.\"",
+            check: || Box::pin(attestation_not_under_leaf()),
+        },
+        Row {
+            rule: "L4 (#334): an attestation that does not verify under the issuer key a \
+                   Permit states",
+            oracle: "OpenID4VP 1.0 §5.9.3, verifier_attestation: \"The Wallet MUST validate the \
+                     signature on the Verifier attestation JWT.\"",
+            check: || Box::pin(attestation_not_under_permit_key()),
+        },
+        Row {
+            rule: "L4 (#334): an attestation without x5c whose issuer's Permit states no key",
+            oracle: "OpenID4VP 1.0 §5.9.3, verifier_attestation: \"The Wallet MUST validate the \
+                     signature on the Verifier attestation JWT.\"",
+            check: || Box::pin(attestation_issuer_key_absent()),
+        },
     ]
 }
 
 #[tokio::test]
 async fn each_fix_answers_as_its_specification_demands() {
     let mut failures = Vec::new();
+
     for row in rows() {
         if let Err(answer) = (row.check)().await {
             failures.push(format!(
@@ -167,6 +236,231 @@ async fn redirect_uri_elsewhere() -> Result<(), String> {
     })
 }
 
+// ─── L4 ──────────────────────────────────────────────────────────────────
+
+/// The claims of an attestation that every rule of §12 admits, for the
+/// request [`attested`] signs under `holder`.
+fn attestation_claims(holder: &Key) -> Map<String, Value> {
+    let claims = json!({
+        "iss": "https://attester.example",
+        "sub": "verifier.example",
+        "iat": NOW - 60,
+        "exp": NOW + 3_600,
+        "cnf": { "jwk": holder.public() },
+        "redirect_uris": ["https://verifier.example/response"],
+    });
+    match claims {
+        Value::Object(claims) => claims,
+        _ => Map::new(),
+    }
+}
+
+/// The header of an attestation that verifies under the leaf of `x5c`.
+fn chained(certificate: &str) -> Value {
+    json!({ "typ": "verifier-attestation+jwt", "alg": "ES256", "x5c": [certificate] })
+}
+
+/// The params of a request of the verifier_attestation prefix (§5.9.3):
+/// the attestation of `claims` under `header`, which `issuer` signs, in
+/// the request's `jwt` header; the request signed by `holder`, the
+/// attestation's `cnf` key.
+fn attested(issuer: &Key, header: &Value, claims: Map<String, Value>, holder: &Key) -> Value {
+    let attestation = issuer.sign(header, &Value::Object(claims));
+    let request = holder.sign(
+        &json!({ "typ": "oauth-authz-req+jwt", "alg": "ES256", "jwt": attestation }),
+        &json!({
+            "client_id": "verifier_attestation:verifier.example",
+            "nonce": "nonce-1",
+            "response_uri": "https://verifier.example/response",
+            "response_mode": "direct_post",
+        }),
+    );
+    json!({ "request": request })
+}
+
+/// `Ok` when the request of `params` is refused under `rule` with no
+/// evaluation of the verifier.
+async fn refused(
+    params: Value,
+    pdp: ScriptedPdp,
+    rule: fn(&Refusal) -> bool,
+) -> Result<(), String> {
+    let outcome = authenticate(&pdp, params).await;
+    refused_unevaluated(outcome, &pdp, rule)
+}
+
+async fn attestation_typ() -> Result<(), String> {
+    let (issuer, certificate) = Key::certified();
+    let holder = Key::generate();
+    let header = json!({ "typ": "jwt", "alg": "ES256", "x5c": [certificate] });
+    let params = attested(&issuer, &header, attestation_claims(&holder), &holder);
+    refused(params, ScriptedPdp::default(), |refusal| {
+        matches!(
+            refusal,
+            Refusal::Request(RequestError::Attestation(AttestationRefusal::Typ { .. }))
+        )
+    })
+    .await
+}
+
+async fn attestation_without_exp() -> Result<(), String> {
+    let (issuer, certificate) = Key::certified();
+    let holder = Key::generate();
+    let mut claims = attestation_claims(&holder);
+    claims.remove("exp");
+    let params = attested(&issuer, &chained(&certificate), claims, &holder);
+    refused(params, ScriptedPdp::default(), |refusal| {
+        matches!(
+            refusal,
+            Refusal::Request(RequestError::Attestation(AttestationRefusal::Exp))
+        )
+    })
+    .await
+}
+
+async fn attestation_iat_not_a_number() -> Result<(), String> {
+    let (issuer, certificate) = Key::certified();
+    let holder = Key::generate();
+    let mut claims = attestation_claims(&holder);
+    claims.insert("iat".to_owned(), json!("yesterday"));
+    let params = attested(&issuer, &chained(&certificate), claims, &holder);
+    refused(params, ScriptedPdp::default(), |refusal| {
+        matches!(
+            refusal,
+            Refusal::Request(RequestError::Attestation(
+                AttestationRefusal::NotNumericDate { claim: "iat" }
+            ))
+        )
+    })
+    .await
+}
+
+async fn attestation_endpoint_unlisted() -> Result<(), String> {
+    let (issuer, certificate) = Key::certified();
+    let holder = Key::generate();
+    let mut claims = attestation_claims(&holder);
+    claims.insert(
+        "redirect_uris".to_owned(),
+        json!(["https://verifier.example/elsewhere"]),
+    );
+    let params = attested(&issuer, &chained(&certificate), claims, &holder);
+    refused(params, ScriptedPdp::default(), |refusal| {
+        matches!(
+            refusal,
+            Refusal::Request(RequestError::Attestation(
+                AttestationRefusal::Endpoint { .. }
+            ))
+        )
+    })
+    .await
+}
+
+async fn attestation_expired() -> Result<(), String> {
+    let (issuer, certificate) = Key::certified();
+    let holder = Key::generate();
+    let mut claims = attestation_claims(&holder);
+    claims.insert("iat".to_owned(), json!(NOW - 7_200));
+    claims.insert("exp".to_owned(), json!(NOW - 3_600));
+    let params = attested(&issuer, &chained(&certificate), claims, &holder);
+    refused(params, ScriptedPdp::default(), |refusal| {
+        matches!(
+            refusal,
+            Refusal::Trust(TrustError::Attestation(AttestationRefusal::Expired))
+        )
+    })
+    .await
+}
+
+async fn attestation_not_yet_valid() -> Result<(), String> {
+    let (issuer, certificate) = Key::certified();
+    let holder = Key::generate();
+    let mut claims = attestation_claims(&holder);
+    claims.insert("nbf".to_owned(), json!(NOW + 3_600));
+    let params = attested(&issuer, &chained(&certificate), claims, &holder);
+    refused(params, ScriptedPdp::default(), |refusal| {
+        matches!(
+            refusal,
+            Refusal::Trust(TrustError::Attestation(AttestationRefusal::NotYetValid))
+        )
+    })
+    .await
+}
+
+async fn attestation_issuer_denied() -> Result<(), String> {
+    let (issuer, certificate) = Key::certified();
+    let holder = Key::generate();
+    let params = attested(
+        &issuer,
+        &chained(&certificate),
+        attestation_claims(&holder),
+        &holder,
+    );
+    let pdp = ScriptedPdp::default().with_issuer(Issuer::Denied);
+    refused(params, pdp, |refusal| {
+        matches!(
+            refusal,
+            Refusal::Trust(TrustError::Attestation(
+                AttestationRefusal::IssuerUntrusted { .. }
+            ))
+        )
+    })
+    .await
+}
+
+async fn attestation_not_under_leaf() -> Result<(), String> {
+    // The chain names one certificate; another key signs.
+    let (_, certificate) = Key::certified();
+    let forger = Key::generate();
+    let holder = Key::generate();
+    let params = attested(
+        &forger,
+        &chained(&certificate),
+        attestation_claims(&holder),
+        &holder,
+    );
+    refused(params, ScriptedPdp::default(), |refusal| {
+        matches!(
+            refusal,
+            Refusal::Trust(TrustError::Attestation(AttestationRefusal::Signature))
+        )
+    })
+    .await
+}
+
+async fn attestation_not_under_permit_key() -> Result<(), String> {
+    // The Permit states the issuer's key; another key signs.
+    let issuer = Key::generate();
+    let forger = Key::generate();
+    let holder = Key::generate();
+    let header = json!({ "typ": "verifier-attestation+jwt", "alg": "ES256", "kid": "attester-1" });
+    let params = attested(&forger, &header, attestation_claims(&holder), &holder);
+    let pdp = ScriptedPdp::default().with_issuer(Issuer::Trusted(Some(issuer.public())));
+    refused(params, pdp, |refusal| {
+        matches!(
+            refusal,
+            Refusal::Trust(TrustError::Attestation(AttestationRefusal::Signature))
+        )
+    })
+    .await
+}
+
+async fn attestation_issuer_key_absent() -> Result<(), String> {
+    let issuer = Key::generate();
+    let holder = Key::generate();
+    let header = json!({ "typ": "verifier-attestation+jwt", "alg": "ES256", "kid": "attester-1" });
+    let params = attested(&issuer, &header, attestation_claims(&holder), &holder);
+    let pdp = ScriptedPdp::default().with_issuer(Issuer::Trusted(None));
+    refused(params, pdp, |refusal| {
+        matches!(
+            refusal,
+            Refusal::Trust(TrustError::Attestation(
+                AttestationRefusal::IssuerKeyAbsent { .. }
+            ))
+        )
+    })
+    .await
+}
+
 // ─── The doubles ─────────────────────────────────────────────────────────
 
 /// Why the flow refused before the End-User was asked.
@@ -176,18 +470,18 @@ enum Refusal {
 }
 
 /// `Ok` when the authentication refused under `rule` and the PDP evaluated
-/// nothing; else what it answered.
+/// no verifier; else what it answered.
 fn refused_unevaluated(
     outcome: Result<(), Refusal>,
     pdp: &ScriptedPdp,
     rule: fn(&Refusal) -> bool,
 ) -> Result<(), String> {
     match &outcome {
-        Err(refusal) if rule(refusal) && pdp.evaluated() == 0 => Ok(()),
+        Err(refusal) if rule(refusal) && pdp.verifiers_evaluated() == 0 => Ok(()),
         _ => Err(format!(
-            "{}; {} evaluations",
+            "{}; {} verifier evaluations",
             answered(&outcome),
-            pdp.evaluated()
+            pdp.verifiers_evaluated()
         )),
     }
 }
@@ -208,7 +502,7 @@ async fn authenticate(pdp: &ScriptedPdp, params: Value) -> Result<(), Refusal> {
         .await
         .map_err(Refusal::Request)?;
     let mut verifier = build_verifier_info(&request, None);
-    evaluate_verifier_trust(pdp, &request, None, &mut verifier)
+    evaluate_verifier_trust(pdp, &request, None, &mut verifier, NOW)
         .await
         .map_err(Refusal::Trust)
 }
@@ -227,38 +521,80 @@ impl HttpClient for NoHttp {
 }
 
 /// What the PDP answers to a DID resolution.
+#[derive(Default)]
 enum Resolution {
+    #[default]
     NotImplemented,
 }
 
-/// The PDP that answers every evaluation trusted, resolves as scripted,
-/// and records each evaluation.
+/// What the PDP answers to the trust question on an attestation's issuer.
+enum Issuer {
+    /// A Permit, with the issuer's `jwk` in its context when it states one.
+    Trusted(Option<Value>),
+    /// A Deny.
+    Denied,
+}
+
+/// The PDP that trusts every verifier, answers the attestation issuer's
+/// question and the DID resolution as scripted, and records each
+/// evaluation.
 struct ScriptedPdp {
     resolution: Resolution,
+    issuer: Issuer,
     evaluations: Mutex<Vec<EvaluationRequest>>,
+}
+
+impl Default for ScriptedPdp {
+    fn default() -> Self {
+        Self::new(Resolution::default())
+    }
 }
 
 impl ScriptedPdp {
     fn new(resolution: Resolution) -> Self {
         Self {
             resolution,
+            issuer: Issuer::Trusted(None),
             evaluations: Mutex::new(Vec::new()),
         }
     }
 
-    fn evaluated(&self) -> usize {
-        self.evaluations.lock().expect("lock").len()
+    fn with_issuer(self, issuer: Issuer) -> Self {
+        Self { issuer, ..self }
+    }
+
+    /// The evaluations of the verifier: the action `credential-verifier`.
+    fn verifiers_evaluated(&self) -> usize {
+        self.evaluations
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|request| request.resource_type.as_deref() == Some("credential-verifier"))
+            .count()
     }
 }
 
 #[async_trait::async_trait]
 impl Pdp for ScriptedPdp {
     async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
+        let issuer = request.resource_type.as_deref() == Some("verifier-attestation");
         self.evaluations.lock().expect("lock").push(request);
-        Ok(EvaluationResponse {
-            trusted: true,
-            decision: Some("in the registry".to_owned()),
-            context: None,
+        Ok(match (&self.issuer, issuer) {
+            (Issuer::Denied, true) => EvaluationResponse {
+                trusted: false,
+                decision: Some("not an attester".to_owned()),
+                context: None,
+            },
+            (Issuer::Trusted(jwk), true) => EvaluationResponse {
+                trusted: true,
+                decision: Some("an attester".to_owned()),
+                context: jwk.as_ref().map(|jwk| json!({ "jwk": jwk })),
+            },
+            (_, false) => EvaluationResponse {
+                trusted: true,
+                decision: Some("in the registry".to_owned()),
+                context: None,
+            },
         })
     }
 
@@ -293,6 +629,16 @@ impl Key {
             jose_rs::jwk::pem::jwk_from_pem(&pair.serialize_pem()).expect("the key imports");
         let der = base64::engine::general_purpose::STANDARD.encode(certificate.der());
         (Self { private }, der)
+    }
+
+    /// The public JWK (RFC 7517).
+    fn public(&self) -> Value {
+        let text = self
+            .private
+            .to_public_jwk()
+            .to_json()
+            .expect("the public JWK serializes");
+        serde_json::from_str(&text).expect("the public JWK is JSON")
     }
 
     /// The compact JWS of `payload` under `header` (RFC 7515 §7.1), ES256.
