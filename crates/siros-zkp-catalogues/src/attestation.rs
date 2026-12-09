@@ -517,21 +517,22 @@ impl OpenedSeed {
 /// Whether `secret_seed` opens the commitment of `mdoc`'s nym_auth attestation: the
 /// receipt-time check of a delivered seed.
 ///
-/// - The decoy-digest layout opens `bsc` by [`OpenedSeed::open`]'s rule (nym_auth 0.7,
+/// - The decoy-digest and item layouts open `bsc` by [`OpenedSeed::open`]'s rule (nym_auth 0.7,
 ///   "Issuance of the seeds").
 /// - The v1 items read `ssc` through the rulebook's seed path
 ///   ([`receipt::seed_commits`]).
 ///
-/// `None` when the check cannot judge the mdoc: another `docType`, a form its reader refuses, or
-/// the item layout, which no system reads.
+/// `None` when the check cannot judge the mdoc: another `docType`, or a form its reader refuses.
 #[must_use]
 pub fn seed_opens(mdoc: &StoredMdoc, secret_seed: &SecretSeed) -> Option<bool> {
     match Layout::of(mdoc)? {
         Layout::DecoyDigest => DecoyMdoc::read(mdoc)
             .ok()
             .map(|decoy| open_bsc(&secret_seed.0, decoy.bsc()).is_ok()),
+        Layout::Item => ItemMdoc::read(mdoc)
+            .ok()
+            .map(|item| open_bsc(&secret_seed.0, item.bsc()).is_ok()),
         Layout::V1Items => receipt::seed_commits::<NymAuthRulebook>(mdoc, &secret_seed.0),
-        Layout::Item => None,
     }
 }
 

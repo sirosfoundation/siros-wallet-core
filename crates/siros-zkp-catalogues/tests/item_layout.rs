@@ -13,7 +13,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use serde_json::Value;
 use siros_mdoc::stored::StoredMdoc;
-use siros_zkp_catalogues::attestation::{OpenedSeed, Opening, SecretSeed, TestedAttestation};
+use siros_zkp_catalogues::attestation::{
+    seed_opens, OpenedSeed, Opening, SecretSeed, TestedAttestation,
+};
 use siros_zkp_catalogues::catalogue::Config;
 use siros_zkp_catalogues::date::DateTime;
 use siros_zkp_catalogues::layout::{Attested, Layout};
@@ -101,6 +103,14 @@ fn the_honest_credentials_give_the_reference_statement() {
         let (opened, birth_date) =
             OpenedSeed::open(tested.credential(), &SecretSeed::new(Zeroizing::new(seed))).unwrap();
         assert!(matches!(opened.opening(), Opening::Bsc(_)), "{name}");
+        // The receipt-time check judges the delivered seed the same way.
+        let mut flipped = seed;
+        flipped[0] ^= 0x01;
+        assert_eq!(
+            [seed, flipped].map(|s| seed_opens(&mdoc, &SecretSeed::new(Zeroizing::new(s)))),
+            [Some(true), Some(false)],
+            "{name}"
+        );
         assert_eq!(
             birth_date.to_string(),
             text(witness, "/birth_date"),
