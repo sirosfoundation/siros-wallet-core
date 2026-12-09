@@ -712,6 +712,12 @@ All notable changes to this workspace. The format follows
   (`AnswerError::Unlisted`).
 - `siros-zkp-catalogues`: nym_auth's transcript reads the authenticated Verifier's metadata.
   `check_request` takes the route's encryption keys as an argument.
+- A flow id is scoped to its session (wmp-core §6.2). The engine runtime keys its flows, its KV
+  registry, the authorization-code stash and the notification contexts by the session and the flow
+  id. `engine_ports::Host::for_session` answers the host that asks the client of one session, and
+  `RemoteHost` implements it. `host_bridge::FlowSessions` goes. `EngineHandler::new`,
+  `EngineHandler::new_with_invitations` and `RemoteHost::new` take no `FlowSessions`.
+  `NotificationContexts::endpoint_for` takes the session.
 - `siros-wallet-state` refuses a repeated member name in every object it reads, a `presentations` entry included. `CredentialEntry::format` is optional: the empty string reads as unknown. `PresentationRecord::new` takes `PresentationData` and `Audience`.
 - `siros-trust`: `Certificate::p256_key` and `p384_key` return `P256Point` and `P384Point`.
 - `siros-zkp-catalogues` refuses a device key off P-256 for the nym_auth form

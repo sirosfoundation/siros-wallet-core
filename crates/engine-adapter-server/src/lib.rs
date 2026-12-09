@@ -95,9 +95,6 @@ impl EngineServer {
             token::TokenValidator::from_config(&config).with_revocation(revocation.clone()),
         );
         let outbox = Arc::new(Outbox::new());
-        // The flow→session notes: each flow's start records its session,
-        // and the host bridge starts the flow's asks under it.
-        let flows = crate::host_bridge::FlowSessions::new();
 
         // The ports the engine core runs on. The server adapter supplies:
         // the HTTP client (the flow families' fetches; reqwest with rustls
@@ -105,7 +102,7 @@ impl EngineServer {
         // RNG, the remote wallet (the WMP client) as the Host — its asks
         // ride child flows through the host bridge — the PDP client, the
         // in-memory KV store, and a no-op telemetry.
-        let remote_host = Arc::new(crate::ports::RemoteHost::new(flows.clone()));
+        let remote_host = Arc::new(crate::ports::RemoteHost::new());
         let ports = Arc::new(engine_core::Ports {
             http: Arc::new(crate::ports::ServerHttpClient::new(&config)),
             clock: Arc::new(crate::ports::SystemClock),
@@ -151,7 +148,6 @@ impl EngineServer {
             &peer_store,
             ports.clone(),
             peer_outbox,
-            flows,
             invitations.clone(),
             invitation_key.as_ref(),
         );
@@ -209,7 +205,6 @@ fn build_peer(
     store: &Arc<MemorySessionStore>,
     ports: Arc<engine_core::Ports>,
     outbox: Arc<Outbox>,
-    flows: Arc<crate::host_bridge::FlowSessions>,
     invitations: Arc<wmp_core::invitation::MemoryInvitationStore>,
     invitation_key: Option<&Arc<crate::invitation::InvitationKey>>,
 ) -> (Arc<Peer>, Arc<engine_core::runtime::FlowRuntime>) {
@@ -231,7 +226,6 @@ fn build_peer(
         config,
         store,
         &outbox,
-        &flows,
         &runtime,
         invitations,
         invitation_key,

@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use engine_adapter_server::config::Config;
 use engine_adapter_server::handler::EngineHandler;
-use engine_adapter_server::host_bridge::FlowSessions;
 use engine_adapter_server::EngineServer;
 use engine_core::runtime::{FlowContext, FlowHandler, FlowRuntime};
 use wmp_core::context::RequestContext;
@@ -76,13 +75,7 @@ fn echo_handler() -> Arc<EngineHandler> {
     runtime
         .register(Arc::new(EchoFlow))
         .expect("the echo family registers");
-    EngineHandler::new(
-        &config,
-        &server.store,
-        runtime,
-        server.outbox.clone(),
-        FlowSessions::new(),
-    )
+    EngineHandler::new(&config, &server.store, runtime, server.outbox.clone())
 }
 
 fn context_of(principal: Principal) -> RequestContext {
@@ -188,7 +181,6 @@ async fn a_refused_close_keeps_the_group_membership() {
         &config,
         &server.store,
         &server.outbox,
-        &FlowSessions::new(),
         &server.runtime,
         invitations.clone(),
         None,

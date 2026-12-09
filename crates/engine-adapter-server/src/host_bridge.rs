@@ -83,40 +83,6 @@ enum Outcome {
     Cancelled,
 }
 
-/// The flow→session notes: which session each engine flow runs in, so the
-/// host bridge starts a flow's asks under the flow's own session. Recorded
-/// by the handler at the flow start (the start's `wmp.session_id`); the
-/// completion-side forget arrives with the OpenID4x translation (which
-/// owns the flow lifecycle events) — until then a cancelled flow's entry
-/// goes at its cancel.
-#[derive(Default)]
-pub struct FlowSessions(std::sync::Mutex<rustc_hash::FxHashMap<String, String>>);
-
-impl FlowSessions {
-    /// An empty note.
-    pub fn new() -> std::sync::Arc<Self> {
-        std::sync::Arc::new(Self::default())
-    }
-
-    /// Records a flow's session.
-    pub fn note(&self, flow_id: &str, session_id: &str) {
-        let mut sessions = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        sessions.insert(flow_id.to_owned(), session_id.to_owned());
-    }
-
-    /// Forgets a flow (its cancel).
-    pub fn forget(&self, flow_id: &str) {
-        let mut sessions = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        sessions.remove(flow_id);
-    }
-
-    /// The flow's session, when it was noted.
-    pub fn session_of(&self, flow_id: &str) -> Option<String> {
-        let sessions = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        sessions.get(flow_id).cloned()
-    }
-}
-
 /// The pending ask: the channel that resolves when the client answers.
 struct Pending {
     sender: tokio::sync::oneshot::Sender<Outcome>,

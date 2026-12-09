@@ -95,6 +95,13 @@ pub struct FlowContext {
 }
 
 impl FlowContext {
+    /// The id of the flow's session, empty when there is none.
+    pub fn session_id(&self) -> &str {
+        self.session
+            .as_ref()
+            .map_or("", |session| session.id.as_str())
+    }
+
     /// Sends a `wmp.flow.progress` notification through the peer.
     pub async fn progress(
         &self,
@@ -203,9 +210,46 @@ impl FlowContext {
 /// An in-flight flow: the family that owns it, and its type.
 type InFlight = (Arc<dyn FlowHandler>, String);
 
+/// A flow's identity: its session and its id. wmp-core §6.2 scopes a
+/// `flow_id` to its session, so two sessions may run flows of one id.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct FlowKey {
+    /// The session's id, empty for a request that names no session.
+    session: String,
+    /// The `flow_id`.
+    flow: String,
+}
+
+impl FlowKey {
+    /// The flow `flow_id` of the session `session`.
+    pub(crate) fn new(session: &str, flow_id: &str) -> Self {
+        Self {
+            session: session.to_owned(),
+            flow: flow_id.to_owned(),
+        }
+    }
+
+    /// The flow `flow_id` of the request's session.
+    fn of(ctx: &RequestContext, flow_id: &str) -> Self {
+        Self::new(
+            ctx.session
+                .as_ref()
+                .map_or("", |session| session.id.as_str()),
+            flow_id,
+        )
+    }
+}
+
+/// The KeyValue key of a record that one flow of one session owns:
+/// `<prefix>:<length of the session id>:<session id>:<flow id>`. The
+/// length keeps two pairs from joining into one key.
+pub(crate) fn flow_scoped_key(prefix: &str, session: &str, flow_id: &str) -> String {
+    format!("{prefix}:{}:{session}:{flow_id}", session.len())
+}
+
 /// The KV key a flow's registry record lives under.
-fn flow_registry_key(flow_id: &str) -> String {
-    format!("runtime:flow:{flow_id}")
+fn flow_registry_key(key: &FlowKey) -> String {
+    flow_scoped_key("runtime:flow", &key.session, &key.flow)
 }
 
 /// Reads the flow's registry record from the KV port. The callers are
@@ -213,9 +257,9 @@ fn flow_registry_key(flow_id: &str) -> String {
 /// native — no bridging, no runtime dependency.
 async fn registry_entry(
     kv: &Arc<dyn engine_ports::KeyValue>,
-    flow_id: &str,
+    key: &FlowKey,
 ) -> Option<engine_ports::KeyValueEntry> {
-    kv.get(&flow_registry_key(flow_id)).await
+    kv.get(&flow_registry_key(key)).await
 }
 
 /// The flow runtime: the registry that dispatches flow starts to the
@@ -223,11 +267,11 @@ async fn registry_entry(
 /// type whose capability was not negotiated (core §10.3).
 pub struct FlowRuntime {
     handlers: parking_lot::RwLock<FxHashMap<String, Arc<dyn FlowHandler>>>,
-    /// The in-flight flows: the flow id to the family that owns it and
-    /// the flow's type. A start registers; a completion, an error or a
-    /// cancel unregisters. The authorization-code grant spans two WMP
-    /// calls on the strength of this map.
-    flows: parking_lot::RwLock<FxHashMap<String, InFlight>>,
+    /// The in-flight flows: each flow's session and id to the family that
+    /// owns it and the flow's type. A start registers; a completion, an
+    /// error or a cancel unregisters. The authorization-code grant spans
+    /// two WMP calls on the strength of this map.
+    flows: parking_lot::RwLock<FxHashMap<FlowKey, InFlight>>,
     ports: Arc<Ports>,
     /// The peer the flows send through. Swappable: the peer's handler
     /// dispatches to this runtime and the runtime sends through the
@@ -321,26 +365,20 @@ impl FlowRuntime {
             }
         }
 
-        let flow_ctx = FlowContext {
-            flow_id: params.flow_id.clone(),
-            flow_type: params.flow_type.clone(),
-            session: ctx.session.clone(),
-            ports: self.ports.clone(),
-            peer: self.peer(),
-            request_context: ctx.clone(),
-        };
+        let key = FlowKey::of(ctx, &params.flow_id);
+        let flow_ctx = self.context(ctx, &key, params.flow_type.clone());
         let result = handler.start_flow(&flow_ctx, params).await?;
 
         // The flow is in flight: the action, progress, complete and
-        // cancel calls resolve the family through this map. A flow the
-        // family completed inside the start (the pre-authorized grant)
-        // is unregistered by the complete handler below — a start that
-        // returns without completing (the authorization-code handoff)
-        // stays registered for the redirect's action.
-        self.flows.write().insert(
-            params.flow_id.clone(),
-            (handler.clone(), params.flow_type.clone()),
-        );
+        // cancel calls of its session resolve the family through this
+        // map. A flow the family completed inside the start (the
+        // pre-authorized grant) is unregistered by the complete handler
+        // below — a start that returns without completing (the
+        // authorization-code handoff) stays registered for the
+        // redirect's action.
+        self.flows
+            .write()
+            .insert(key.clone(), (handler.clone(), params.flow_type.clone()));
 
         // And in the KV registry, so a later action on a fresh runtime
         // — the page reloaded between the handoff and the redirect —
@@ -352,7 +390,7 @@ impl FlowRuntime {
             self.ports
                 .kv
                 .put(
-                    &flow_registry_key(&params.flow_id),
+                    &flow_registry_key(&key),
                     engine_ports::KeyValueEntry {
                         value: entry,
                         ttl_secs: Some(600),
@@ -377,8 +415,9 @@ impl FlowRuntime {
         // correlates it to the owner; route the action there first.
         let routed = self.route_to_authorization_owner(ctx, params).await;
         let params = routed.as_ref();
-        let flow_ctx = self.context_of(ctx, &params.flow_id);
-        let handler = self.handler_of_flow(ctx, &params.flow_id).await.ok_or_else(|| {
+        let key = FlowKey::of(ctx, &params.flow_id);
+        let flow_ctx = self.context_of(ctx, &key);
+        let handler = self.handler_of_flow(&key).await.ok_or_else(|| {
             HandlerError::Rpc(RpcError::new(
                 wmp_core::error::ERR_FLOW_ERROR,
                 Some(
@@ -391,39 +430,36 @@ impl FlowRuntime {
 
     /// Handles a `wmp.flow.progress`.
     pub async fn handle_progress(&self, ctx: &RequestContext, params: &FlowProgressParams) {
-        if let Some(handler) = self.handler_of_flow(ctx, &params.flow_id).await {
-            let flow_ctx = self.context_of(ctx, &params.flow_id);
+        let key = FlowKey::of(ctx, &params.flow_id);
+        if let Some(handler) = self.handler_of_flow(&key).await {
+            let flow_ctx = self.context_of(ctx, &key);
             handler.handle_progress(&flow_ctx, params).await;
         }
     }
 
     /// Handles a `wmp.flow.complete`.
     pub async fn handle_complete(&self, ctx: &RequestContext, params: &FlowCompleteParams) {
-        if let Some(handler) = self.handler_of_flow(ctx, &params.flow_id).await {
-            let flow_ctx = self.context_of(ctx, &params.flow_id);
+        let key = FlowKey::of(ctx, &params.flow_id);
+        if let Some(handler) = self.handler_of_flow(&key).await {
+            let flow_ctx = self.context_of(ctx, &key);
             handler.handle_complete(&flow_ctx, params).await;
             // The flow is done: unregister it — in memory and in the KV
             // registry, or a later action would resurrect it.
-            self.flows.write().remove(&params.flow_id);
-            self.ports
-                .kv
-                .delete(&flow_registry_key(&params.flow_id))
-                .await;
+            self.flows.write().remove(&key);
+            self.ports.kv.delete(&flow_registry_key(&key)).await;
         }
     }
 
     /// Handles a `wmp.flow.error`.
     pub async fn handle_error(&self, ctx: &RequestContext, params: &FlowErrorParams) {
-        if let Some(handler) = self.handler_of_flow(ctx, &params.flow_id).await {
-            let flow_ctx = self.context_of(ctx, &params.flow_id);
+        let key = FlowKey::of(ctx, &params.flow_id);
+        if let Some(handler) = self.handler_of_flow(&key).await {
+            let flow_ctx = self.context_of(ctx, &key);
             handler.handle_error(&flow_ctx, params).await;
             // The flow is dead: unregister it — in memory and in the KV
             // registry.
-            self.flows.write().remove(&params.flow_id);
-            self.ports
-                .kv
-                .delete(&flow_registry_key(&params.flow_id))
-                .await;
+            self.flows.write().remove(&key);
+            self.ports.kv.delete(&flow_registry_key(&key)).await;
         }
     }
 
@@ -433,7 +469,8 @@ impl FlowRuntime {
         ctx: &RequestContext,
         params: &FlowCancelParams,
     ) -> Result<FlowCancelResult, HandlerError> {
-        let Some(handler) = self.handler_of_flow(ctx, &params.flow_id).await else {
+        let key = FlowKey::of(ctx, &params.flow_id);
+        let Some(handler) = self.handler_of_flow(&key).await else {
             return Err(HandlerError::Rpc(RpcError::new(
                 wmp_core::error::ERR_FLOW_ERROR,
                 Some(
@@ -441,16 +478,13 @@ impl FlowRuntime {
                 ),
             )));
         };
-        let flow_ctx = self.context_of(ctx, &params.flow_id);
+        let flow_ctx = self.context_of(ctx, &key);
         let stopped = handler.handle_cancel(&flow_ctx, params).await?;
         if stopped {
             // The flow is cancelled: unregister it — in memory and in
             // the KV registry.
-            self.flows.write().remove(&params.flow_id);
-            self.ports
-                .kv
-                .delete(&flow_registry_key(&params.flow_id))
-                .await;
+            self.flows.write().remove(&key);
+            self.ports.kv.delete(&flow_registry_key(&key)).await;
         }
         Ok(FlowCancelResult {
             wmp: wmp_core::types::Metadata::default(),
@@ -469,11 +503,6 @@ impl FlowRuntime {
         self.handlers.read().get(flow_type).cloned()
     }
 
-    /// The handler of a flow the context names, resolving the flow's type
-    /// from the session's or the request's flow registry. For now, the
-    /// handler is found by the flow type the request carries; a
-    /// flow-instance-to-handler map (what wmp-core's registry does) arrives
-    /// with the flow families.
     /// #105: the authorization answer's state names the flow that
     /// stashed the grant — route the action to that owner when the
     /// answer arrives on another flow (the openid4vp login the consent
@@ -517,10 +546,15 @@ impl FlowRuntime {
         if owner.is_empty() || owner == params.flow_id {
             return Cow::Borrowed(params);
         }
-        // The owner must resolve — an index outliving its flow (the
-        // grant completed, errored or was cancelled elsewhere) is not a
+        // The owner must resolve in the action's session — an index
+        // outliving its flow (the grant completed, errored or was
+        // cancelled elsewhere) or naming another session's flow is not a
         // route; the action keeps its own target and its own answer.
-        if self.handler_of_flow(ctx, &owner).await.is_none() {
+        if self
+            .handler_of_flow(&FlowKey::of(ctx, &owner))
+            .await
+            .is_none()
+        {
             return Cow::Borrowed(params);
         }
         let mut routed = params.clone();
@@ -528,35 +562,47 @@ impl FlowRuntime {
         Cow::Owned(routed)
     }
 
-    async fn handler_of_flow(
-        &self,
-        _ctx: &RequestContext,
-        flow_id: &str,
-    ) -> Option<Arc<dyn FlowHandler>> {
-        if let Some((handler, _)) = self.flows.read().get(flow_id) {
+    /// The family of the flow `key` names, in this runtime's memory or in
+    /// the KV registry.
+    async fn handler_of_flow(&self, key: &FlowKey) -> Option<Arc<dyn FlowHandler>> {
+        if let Some((handler, _)) = self.flows.read().get(key) {
             return Some(handler.clone());
         }
         // Not in this runtime's memory: the stateless resume — the flow
         // started on another instance (the page reloaded) and left its
         // type in the KV registry. Resolve the family from it.
-        let entry = registry_entry(&self.ports.kv, flow_id).await?;
+        let entry = registry_entry(&self.ports.kv, key).await?;
         let record: serde_json::Value = serde_json::from_slice(&entry.value).ok()?;
         let flow_type = record.get("flow_type")?.as_str()?.to_owned();
         self.lookup(&flow_type)
     }
 
-    fn context_of(&self, ctx: &RequestContext, flow_id: &str) -> FlowContext {
+    /// The context of the in-flight flow `key` names.
+    fn context_of(&self, ctx: &RequestContext, key: &FlowKey) -> FlowContext {
         let flow_type = self
             .flows
             .read()
-            .get(flow_id)
+            .get(key)
             .map(|(_, flow_type)| flow_type.clone())
             .unwrap_or_default();
+        self.context(ctx, key, flow_type)
+    }
+
+    /// The context a flow of `flow_type` runs in. Its host asks the client
+    /// of the flow's session.
+    fn context(&self, ctx: &RequestContext, key: &FlowKey, flow_type: String) -> FlowContext {
+        let ports = match self.ports.host.for_session(&key.session) {
+            Some(host) => Arc::new(Ports {
+                host,
+                ..(*self.ports).clone()
+            }),
+            None => self.ports.clone(),
+        };
         FlowContext {
-            flow_id: flow_id.to_owned(),
+            flow_id: key.flow.clone(),
             flow_type,
             session: ctx.session.clone(),
-            ports: self.ports.clone(),
+            ports,
             peer: self.peer(),
             request_context: ctx.clone(),
         }

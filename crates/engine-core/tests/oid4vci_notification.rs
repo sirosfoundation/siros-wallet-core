@@ -515,20 +515,25 @@ fn the_claim_is_single_use_bound_and_ttl_limited() {
         "the context is gone past its TTL"
     );
     assert_eq!(
-        store.endpoint_for("issu-3", 1_000 + notification::CONTEXT_TTL_SECS + 1),
+        store.endpoint_for("", "issu-3", 1_000 + notification::CONTEXT_TTL_SECS + 1),
         "",
         "the completion's endpoint is gone with it"
     );
 }
 
 /// The session binding: a context retained for a session is not
-/// claimable from another one (the Go principal binding).
+/// claimable from another one (the Go principal binding). Another
+/// session's issuance of the same flow id keeps its own context, since
+/// wmp-core §6.2 scopes a flow id to its session.
 #[test]
 fn the_context_is_bound_to_its_session() {
     let store = NotificationContexts::default();
     let mut context = context("nid-1", "Bearer");
     context.session_id = "ses-issuance".to_owned();
     store.put("issu-1", context, 1_000);
+    let mut other = self::context("nid-other", "Bearer");
+    other.session_id = "ses-other".to_owned();
+    store.put("issu-1", other, 1_000);
 
     assert!(
         store.claim("issu-1", "ses-other", "nid-1", 1_000).is_none(),
@@ -539,6 +544,12 @@ fn the_context_is_bound_to_its_session() {
             .claim("issu-1", "ses-issuance", "nid-1", 1_000)
             .is_some(),
         "its own session can"
+    );
+    assert!(
+        store
+            .claim("issu-1", "ses-other", "nid-other", 1_000)
+            .is_some(),
+        "the other session's issuance of the flow id keeps its context"
     );
 }
 

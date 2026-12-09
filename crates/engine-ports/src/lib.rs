@@ -932,6 +932,15 @@ pub trait Host: Send + Sync {
 
     /// Reports progress on a flow (a notification, not a request).
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>);
+
+    /// The host that asks the client of the named session, whose empty
+    /// name names no session. wmp-core §6.2 scopes a flow id to its
+    /// session, so a flow's asks reach the client of the flow's session.
+    /// A host that reaches one client answers `None`, and the flows ask
+    /// it directly.
+    fn for_session(&self, _session: &str) -> Option<std::sync::Arc<dyn Host>> {
+        None
+    }
 }
 
 // ─── Pdp ────────────────────────────────────────────────────────────────

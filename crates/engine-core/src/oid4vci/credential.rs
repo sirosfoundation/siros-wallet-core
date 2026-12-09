@@ -198,11 +198,10 @@ pub async fn request_credential(
     aux: Option<&CredentialRequestAux<'_>>,
     nonce: Option<&str>,
 ) -> Result<CredentialResponse, CredentialError> {
-    // `flow_id` is the RUNNING flow's id (the server's FlowSessions notes
-    // it at the flow's start): the host asks below route their child
-    // flows by it. A constant here (as the engine once had) sends the
-    // child start with no session to deliver it under — the ask times
-    // out, stalling the flow its own 30 seconds.
+    // `flow_id` is the RUNNING flow's id: the host asks below name it as
+    // their child flows' parent, and `host` asks the client of the flow's
+    // session. A constant here would name a flow the client never
+    // started.
     let encryption = aux.and_then(|aux| aux.encryption);
     let dpop = aux.and_then(|aux| aux.dpop.as_ref());
     // Build the proof's to-be-signed input: a JWT with the `nonce` and

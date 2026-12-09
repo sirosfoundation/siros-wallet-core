@@ -152,20 +152,23 @@ impl Rng for OsRng {
 /// runtime, the runtime the ports), so the host starts empty and is
 /// wired once the peer exists. Before the wiring, every ask refuses —
 /// the engine's flows see a host that cannot answer, never a panic.
+///
+/// Each host asks the client of one session. The runtime gives each flow
+/// the host of the flow's session ([`Host::for_session`]), since wmp-core
+/// §6.2 scopes a flow id to its session. The host of the empty session
+/// asks for the flows that run in no session.
+#[derive(Default)]
 pub struct RemoteHost {
-    bridge: std::sync::OnceLock<Arc<crate::host_bridge::WmpHostBridge>>,
-    /// The flow→session notes the handler keeps (the flow start's
-    /// `wmp.session_id`): the asks start under their flow's session.
-    sessions: Arc<crate::host_bridge::FlowSessions>,
+    /// The bridge, which the host of every session shares.
+    bridge: Arc<std::sync::OnceLock<Arc<crate::host_bridge::WmpHostBridge>>>,
+    /// The session whose client this host asks, empty for none.
+    session: String,
 }
 
 impl RemoteHost {
     /// An unwired host: every ask refuses until the bridge is set.
-    pub fn new(sessions: Arc<crate::host_bridge::FlowSessions>) -> Self {
-        Self {
-            bridge: std::sync::OnceLock::new(),
-            sessions,
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Wires the bridge. Idempotent; the first wiring wins.
@@ -179,13 +182,6 @@ impl RemoteHost {
             HostError::Cannot("the remote host is not wired to the transport".to_owned())
         })
     }
-
-    /// The session a flow's asks start under: the flow's own, else the
-    /// empty key (the asks still route — the child ids are unique, and
-    /// the session names the envelope).
-    fn session(&self, flow_id: &str) -> String {
-        self.sessions.session_of(flow_id).unwrap_or_default()
-    }
 }
 
 #[async_trait::async_trait]
@@ -193,12 +189,11 @@ impl Host for RemoteHost {
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &session,
+                &self.session,
                 "sign",
                 &params,
                 crate::host_bridge::ask::SIGN,
@@ -215,12 +210,11 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::SigningKeyResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &session,
+                &self.session,
                 "signing_key",
                 &params,
                 crate::host_bridge::ask::MATCH,
@@ -237,7 +231,6 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::ResponseEncryptionKeyResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
         // Issue #59: the host's key generation is fast (a local pair);
         // the MATCH bound (30 s) is the Go ask-family's short one.
         // Issue #72's diagnostics: the ask's round-trip (start + outcome)
@@ -246,7 +239,7 @@ impl Host for RemoteHost {
             .request(
                 &ctx,
                 &params.flow_id,
-                &session,
+                &self.session,
                 "response_encryption_key",
                 &params,
                 // Issue #72: the DELIVERY bound (the transport blackout
@@ -276,7 +269,6 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::DecryptCredentialResponseResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
         // Issue #59: the decrypt is local to the host (its own key, one
         // JWE); the MATCH bound (30 s) covers it.
         // Issue #72's diagnostics: the ask's round-trip (start + outcome).
@@ -284,7 +276,7 @@ impl Host for RemoteHost {
             .request(
                 &ctx,
                 &params.flow_id,
-                &session,
+                &self.session,
                 "decrypt_credential_response",
                 &params,
                 // Issue #72: the DELIVERY bound (the transport blackout
@@ -314,12 +306,11 @@ impl Host for RemoteHost {
     ) -> Result<MatchResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &session,
+                &self.session,
                 "match",
                 &params,
                 crate::host_bridge::ask::MATCH,
@@ -333,12 +324,11 @@ impl Host for RemoteHost {
     async fn request_consent(&self, params: ConsentParams) -> Result<ConsentResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &session,
+                &self.session,
                 "consent",
                 &params,
                 crate::host_bridge::ask::CONSENT,
@@ -352,12 +342,11 @@ impl Host for RemoteHost {
     async fn request_tx_code(&self, flow_id: &str) -> Result<String, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(flow_id);
         let answer = bridge
             .request(
                 &ctx,
                 flow_id,
-                &session,
+                &self.session,
                 "tx_code",
                 &serde_json::json!({ "flow_id": flow_id }),
                 crate::host_bridge::ask::TX_CODE,
@@ -383,7 +372,6 @@ impl Host for RemoteHost {
     async fn open_authorization(&self, flow_id: &str, url: &str) -> Result<(), HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(flow_id);
         // The authorization ask: the client navigates, and the redirect's
         // answer comes back through its own flow action — the ask itself
         // completes when the client took the URL (the redirect is the
@@ -392,7 +380,7 @@ impl Host for RemoteHost {
             .request(
                 &ctx,
                 flow_id,
-                &session,
+                &self.session,
                 "authorization",
                 &serde_json::json!({ "flow_id": flow_id, "url": url }),
                 crate::host_bridge::ask::AUTHORIZATION,
@@ -408,12 +396,11 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::VpResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &session,
+                &self.session,
                 "presentation",
                 &params,
                 crate::host_bridge::ask::PRESENTATION,
@@ -430,12 +417,11 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::DpopProofResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &session,
+                &self.session,
                 "dpop_proof",
                 &params,
                 crate::host_bridge::ask::DPOP_PROOF,
@@ -452,12 +438,11 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::AttestationResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &session,
+                &self.session,
                 "attestation",
                 &params,
                 crate::host_bridge::ask::ATTESTATION,
@@ -466,6 +451,13 @@ impl Host for RemoteHost {
             .map_err(|err| err.into_host_error())?;
         serde_json::from_str(answer.get())
             .map_err(|_| HostError::Cannot("the attestation answer does not parse".to_owned()))
+    }
+
+    fn for_session(&self, session: &str) -> Option<Arc<dyn Host>> {
+        Some(Arc::new(Self {
+            bridge: self.bridge.clone(),
+            session: session.to_owned(),
+        }))
     }
 
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>) {
@@ -477,8 +469,7 @@ impl Host for RemoteHost {
             return;
         };
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(flow_id);
-        let _ = bridge.progress(&ctx, flow_id, &session, step, detail);
+        let _ = bridge.progress(&ctx, flow_id, &self.session, step, detail);
     }
 }
 

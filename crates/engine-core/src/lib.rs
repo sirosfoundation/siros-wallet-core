@@ -66,7 +66,9 @@ impl Default for EngineConfig {
 
 /// The ports the engine core runs on: everything environmental, in one
 /// struct, supplied by the adapter at construction. The core holds this
-/// and reaches through it; it never constructs one itself.
+/// and reaches through it. It copies it only to give a flow the host of
+/// the flow's session.
+#[derive(Clone)]
 pub struct Ports {
     /// The HTTP client the engine's fetches go through.
     pub http: std::sync::Arc<dyn engine_ports::HttpClient>,

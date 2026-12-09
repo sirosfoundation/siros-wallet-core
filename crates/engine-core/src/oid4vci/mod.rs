@@ -689,9 +689,10 @@ struct AuthorizationStash {
     as_iss_supported: Option<bool>,
 }
 
-/// The KeyValue key the authorization-code flow stashes under.
-fn stash_key(flow_id: &str) -> String {
-    format!("oid4vci:auth-code:{flow_id}")
+/// The KeyValue key the authorization-code flow `flow_id` of `session`
+/// stashes under. wmp-core §6.2 scopes a flow id to its session.
+fn stash_key(session: &str, flow_id: &str) -> String {
+    crate::runtime::flow_scoped_key("oid4vci:auth-code", session, flow_id)
 }
 
 /// The state→flow index of a stashed authorization-code grant (#105):
@@ -909,7 +910,7 @@ async fn start_authorization_code(
     };
     ctx.kv()
         .put(
-            &stash_key(flow_id),
+            &stash_key(ctx.session_id(), flow_id),
             engine_ports::KeyValueEntry {
                 value: serde_json::to_vec(&stash).unwrap_or_default(),
                 ttl_secs: Some(600),
@@ -964,7 +965,7 @@ async fn resume_authorization_code(
     // Load the stash.
     let entry = ctx
         .kv()
-        .get(&stash_key(&params.flow_id))
+        .get(&stash_key(ctx.session_id(), &params.flow_id))
         .await
         .ok_or_else(|| flow_error("no authorization in progress for this flow".to_owned()))?;
     let stash: AuthorizationStash = serde_json::from_slice(&entry.value)
