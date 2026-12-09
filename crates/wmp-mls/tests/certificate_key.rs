@@ -457,3 +457,29 @@ fn a_chain_prefixes_each_certificate_in_order() {
     .concat();
     assert_eq!(content, expected);
 }
+
+/// The chain arrives WITH its leaf's private key or not at all (#291,
+/// RFC 9420 §5.3: the end-entity certificate's subjectPublicKeyInfo
+/// MUST be the credential's signature key): a chain without the key
+/// refuses — never a fresh Ed25519 pair minted beside the chain,
+/// signing with a key the certificate never certified.
+#[test]
+fn a_chain_without_its_key_refuses() {
+    let refused = OpenMlsProvider::for_identity_with_certificate(
+        "wallet-a",
+        Some(vec![P256_CERT_DER.to_vec()]),
+    )
+    .map(|provider| provider.identity().to_owned())
+    .expect_err("the chain without its key refuses");
+    assert_eq!(refused.to_rpc().code, wmp_core::error::ERR_MLS_ERROR);
+    let data = refused.to_rpc().data.expect("the refusal names the key");
+    let data: serde_json::Value = serde_json::from_str(data.get()).expect("JSON data");
+    assert!(
+        data.to_string().contains("private key"),
+        "the refusal says the key is missing: {data}",
+    );
+    // The no-chain form still mints (the basic credential's own fresh
+    // key — coherent without a certificate to bind).
+    OpenMlsProvider::for_identity_with_certificate("wallet-a", None)
+        .expect("the no-chain form still mints");
+}

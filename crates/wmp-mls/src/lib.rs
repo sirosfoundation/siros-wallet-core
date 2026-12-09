@@ -130,15 +130,32 @@ impl OpenMlsProvider {
     /// interop: Echo's MLS refused to decrypt our messages because our
     /// member carried a BasicCredential while the scheme called for X.509).
     ///
-    /// The member signs with a fresh Ed25519 key here — blind to the
-    /// chain's key algorithm; [`Self::for_identity_with_certificate_and_key`]
-    /// is the form that carries the leaf's own private key.
+    /// A chain arrives WITH its leaf's private key or not at all (#291):
+    /// RFC 9420 §5.3 — "the public key encoded in the
+    /// subjectPublicKeyInfo of the end-entity certificate MUST be
+    /// identical to the signature_key" — so a fresh Ed25519 pair minted
+    /// beside the chain would sign with a key the certificate never
+    /// certified, and the group's peers refuse the member ("the leaf
+    /// node signature is not valid"). The chain+key form is
+    /// [`Self::for_identity_with_certificate_and_key`].
     pub fn for_identity_with_certificate(
         identity: &str,
         certificate_chain_der: Option<Vec<Vec<u8>>>,
     ) -> Result<Self, HandlerError> {
+        if certificate_chain_der
+            .as_ref()
+            .is_some_and(|chain| !chain.is_empty())
+        {
+            return Err(mls_error(
+                "the certificate chain arrives without the leaf's private key — the MLS \
+                 credential's key must be the certificate's (RFC 9420 §5.3); pass the \
+                 leaf's PKCS#8 key",
+            ));
+        }
         Self::for_identity_with_certificate_and_key(identity, certificate_chain_der, None)
     }
+
+
 
     /// The signer-accepting form of [`Self::for_identity_with_certificate`]:
     /// the certificate's own private key signs the member's group
@@ -150,8 +167,10 @@ impl OpenMlsProvider {
     /// `private_key_der` is the leaf's private key, PKCS#8 (RFC 5958) —
     /// the one DER form that names its own algorithm (the OID), so the
     /// signer type derives from the key itself: Ed25519 (RFC 8410 §7)
-    /// or P-256 (RFC 5915). Without a key the member signs with a fresh
-    /// Ed25519 pair (the current behaviour).
+    /// or P-256 (RFC 5915). Without a certificate chain the member
+    /// signs with a fresh Ed25519 pair (the basic credential's own
+    /// key); a chain never arrives without its key (#291, RFC 9420
+    /// §5.3).
     pub fn for_identity_with_certificate_and_key(
         identity: &str,
         certificate_chain_der: Option<Vec<Vec<u8>>>,
