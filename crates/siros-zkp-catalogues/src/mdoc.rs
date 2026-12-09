@@ -4,14 +4,17 @@
 use std::fmt;
 
 use crate::date::{Date, DateTime};
-use crate::signature::{Es256Signature, SignatureLength};
+use crate::key::{EcCurve, EcKey, PublicKey};
+use crate::signature::{Signature, SignatureAlgorithm, SignatureLength};
 use siros_mdoc::stored::{
-    CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, P256Key, SigStructure,
-    StoredMdoc, UnixTime,
+    CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, SigStructure, StoredMdoc,
+    UnixTime,
 };
 use siros_openid4vp::cbor::Value;
 
 use crate::catalogue::MDOC_DOCTYPE;
+use crate::curve::{CircuitCurves, Curve};
+use crate::system::NymAuthSystem;
 
 /// Why an element of the nym_auth namespace is refused: `F` is why its value has another form
 /// than the catalogue gives it.
@@ -54,10 +57,14 @@ pub enum CommitmentFault {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("nym_auth mdoc: {}", self.code())]
 pub enum FormError {
-    /// The issuer signs with this algorithm, where the form takes ES256 (`{1: -7}`).
+    /// The issuer signs with this algorithm, and no system has a circuit for its curve with
+    /// the device key's.
     Algorithm(CoseAlgorithm),
     /// The issuer's signature is no ES256 signature.
     Signature(#[source] SignatureLength),
+    /// The device key signs with this algorithm, or with none, where the circuits take ES256
+    /// (P-256).
+    DeviceAlgorithm(Option<siros_mdoc::stored::SignatureAlgorithm>),
     /// `digestAlgorithm` is this algorithm, where the form takes `SHA-256`.
     DigestAlgorithm(DigestAlgorithm),
     /// The device key is not on P-256.
@@ -83,6 +90,7 @@ impl FormError {
         match self {
             Self::Algorithm(_) => "issuer_algorithm",
             Self::Signature(_) => "issuer_signature_length",
+            Self::DeviceAlgorithm(_) => "device_key_algorithm",
             Self::DigestAlgorithm(_) => "nym_auth_digest_algorithm",
             Self::DeviceKey => "device_key_curve",
             Self::NameSpace => "nym_auth_name_space",
@@ -132,8 +140,8 @@ impl<T> SignedElement<T> {
 pub struct NymAuthMdoc {
     issuer_signed: Vec<u8>,
     sig_structure: SigStructure,
-    issuer_signature: Es256Signature,
-    device_key: P256Key,
+    issuer_signature: Signature,
+    device_key: PublicKey,
     valid_from: DateTime,
     valid_until: DateTime,
     birth_date: SignedElement<Date>,
@@ -142,6 +150,43 @@ pub struct NymAuthMdoc {
 }
 
 impl NymAuthMdoc {
+    /// The additive instance seam of the standard pattern (#198): the rulebook config's
+    /// assembly closure builds the typed attestation from the pattern's read parts. Pure
+    /// field assembly — the pattern's reading ran every check this type's own reader runs.
+    #[allow(clippy::too_many_arguments)] // the attestation's own member set; the assembly seam takes what the type holds
+    pub(crate) fn from_parts(
+        issuer_signed: Vec<u8>,
+        sig_structure: SigStructure,
+        issuer_signature: Signature,
+        device_key: PublicKey,
+        valid_from: DateTime,
+        valid_until: DateTime,
+        birth_date: (Date, Vec<u8>),
+        ssc: ([u8; 32], Vec<u8>),
+        psc: Option<([u8; 32], Vec<u8>)>,
+    ) -> Self {
+        Self {
+            issuer_signed,
+            sig_structure,
+            issuer_signature,
+            device_key,
+            valid_from,
+            valid_until,
+            birth_date: SignedElement {
+                value: birth_date.0,
+                bytes: birth_date.1,
+            },
+            ssc: SignedElement {
+                value: Commitment(ssc.0),
+                bytes: ssc.1,
+            },
+            psc: psc.map(|(value, bytes)| SignedElement {
+                value: Commitment(value),
+                bytes,
+            }),
+        }
+    }
+
     /// The `IssuerSigned` structure, as issued.
     #[must_use]
     pub fn issuer_signed(&self) -> &[u8] {
@@ -156,13 +201,13 @@ impl NymAuthMdoc {
 
     /// The issuer's ES256 signature.
     #[must_use]
-    pub fn issuer_signature(&self) -> &Es256Signature {
+    pub fn issuer_signature(&self) -> &Signature {
         &self.issuer_signature
     }
 
     /// `deviceKeyInfo.deviceKey`.
     #[must_use]
-    pub fn device_key(&self) -> &P256Key {
+    pub fn device_key(&self) -> &PublicKey {
         &self.device_key
     }
 
@@ -241,12 +286,22 @@ pub fn read_mdoc(mdoc: &StoredMdoc) -> Result<Reading, FormError> {
         return Ok(Reading::OtherDocType);
     }
     let auth = mdoc.issuer_auth();
-    if auth.algorithm() != CoseAlgorithm::ES256 {
+    // The MSO holds a P-256 device key: siros-mdoc reads no other.
+    let curves = Curve::of_cose_algorithm(auth.algorithm().value()).map(|issuer| CircuitCurves {
+        issuer,
+        device: Curve::P256,
+    });
+    if !curves.is_some_and(NymAuthSystem::any_has_circuit) {
         return Err(FormError::Algorithm(auth.algorithm()));
     }
-    let issuer_signature =
-        Es256Signature::parse(auth.signature().as_bytes()).map_err(FormError::Signature)?;
+    let issuer_signature = Signature::parse(SignatureAlgorithm::Es256, auth.signature().as_bytes())
+        .map_err(FormError::Signature)?;
     let mso = mdoc.mso();
+    // The circuits verify an ES256 device signature: a P-256 device key.
+    match mso.device_key().algorithm() {
+        Some(siros_mdoc::stored::SignatureAlgorithm::Es256) => {}
+        other => return Err(FormError::DeviceAlgorithm(other)),
+    }
     if mso.digest_algorithm() != DigestAlgorithm::Sha256 {
         return Err(FormError::DigestAlgorithm(mso.digest_algorithm()));
     }
@@ -260,7 +315,13 @@ pub fn read_mdoc(mdoc: &StoredMdoc) -> Result<Reading, FormError> {
         issuer_signed: mdoc.issuer_signed().to_vec(),
         sig_structure: auth.sig_structure().clone(),
         issuer_signature,
-        device_key: *mso.device_key().p256().ok_or(FormError::DeviceKey)?,
+        device_key: PublicKey::from(
+            EcKey::from_sec1(
+                EcCurve::P256,
+                &mso.device_key().p256().ok_or(FormError::DeviceKey)?.sec1(),
+            )
+            .map_err(|_| FormError::DeviceKey)?,
+        ),
         valid_from: instant(mso.validity().valid_from())?,
         valid_until: instant(mso.validity().valid_until())?,
         birth_date: elements

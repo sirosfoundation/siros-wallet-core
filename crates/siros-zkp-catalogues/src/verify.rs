@@ -2,6 +2,11 @@
 //! builds the statement from its own request, session, clock and trust configuration, takes
 //! only `req_set`, `results` and the prover-supplied values from the presentation, and hands
 //! the proof to a system's verifier.
+//!
+//! One half of the **native plugin** of the rulebook [`registry`](crate::registry) — the
+//! `native nym_auth` entry's verify path; [`crate::pattern::verify`] is the config-driven
+//! chain's (#198). The registry does not dispatch the verifier side: a verifier names its
+//! chain, as the verifier builds and the e2e differential drives both.
 
 use crate::date::DateTime;
 use serde_json::value::RawValue;
@@ -22,7 +27,7 @@ use crate::attestation::{DocumentSigner, DocumentSignerError};
 use crate::catalogue::{has_result, nym_auth_doc_type, NymAuthQuery, PseudonymItem};
 use crate::outcome::InvalidRequest;
 use crate::presenter::Session;
-use crate::prover::{NymAuthProofVerifier, ProofFailure, Statement, ISSUER_KEY_SET, PROOF_TIME};
+use crate::prover::{ProofFailure, ProofVerifier, Statement, ISSUER_KEY_SET, PROOF_TIME};
 use crate::system::{NymAuthSystem, Unsupported};
 use crate::verifier_id::{verifier_input, LengthError, PseudonymValue};
 
@@ -52,11 +57,13 @@ pub struct VerifyInput<'a> {
     pub trust_anchors: &'a [Certificate],
 }
 
-/// What an accepted presentation establishes.
+/// What an accepted presentation establishes, over the rulebook's system tag — the
+/// reference chain's verdict is `Verified<NymAuthSystem>`; the standard pattern's
+/// (`crate::pattern`) is `Verified<R::System>` for the rulebook `R` it verified for.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Verified {
+pub struct Verified<S> {
     /// The system.
-    pub system: NymAuthSystem,
+    pub system: S,
     /// The proof backend.
     pub proof_backend: ProofBackend,
     /// The answered option's index in `_req_sets`.
@@ -269,8 +276,8 @@ pub fn check_presentation(
 /// [`Rejection`]: the first check that fails.
 pub fn verify(
     input: &VerifyInput<'_>,
-    verifier: &dyn NymAuthProofVerifier,
-) -> Result<Verified, Rejection> {
+    verifier: &dyn ProofVerifier<NymAuthSystem>,
+) -> Result<Verified<NymAuthSystem>, Rejection> {
     let checked = check_presentation(input.query, input.client_metadata, input.presentation)?;
     if !input.tolerance.admits(input.now, checked.proof_time) {
         return Err(Rejection::ProofTime(ProofTimeError::Tolerance));

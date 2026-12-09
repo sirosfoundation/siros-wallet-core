@@ -41,8 +41,8 @@ fn hex(text: &str) -> Vec<u8> {
 }
 
 /// e2: the digest of the data the device key signs, with no `DeviceSigned` element.
-fn challenge_digest(session_transcript: &[u8], doc_type: &str) -> [u8; 32] {
-    *device_signing_input(
+fn challenge_digest(session_transcript: &[u8], doc_type: &str) -> Vec<u8> {
+    device_signing_input(
         &SessionTranscript::decode(session_transcript.to_vec()).unwrap(),
         &DocType::new(doc_type),
         &DeviceNameSpaces::empty(),
@@ -50,6 +50,7 @@ fn challenge_digest(session_transcript: &[u8], doc_type: &str) -> [u8; 32] {
     .unwrap()
     .digest()
     .as_bytes()
+    .to_vec()
 }
 
 fn vectors(name: &str) -> Value {
@@ -242,7 +243,7 @@ fn session_vectors() {
             s("name")
         );
         assert_eq!(
-            challenge_digest(&transcript, s("doc_type")).to_vec(),
+            challenge_digest(&transcript, s("doc_type")),
             hex(s("challenge_digest_hex")),
             "{}",
             s("name")
@@ -252,7 +253,7 @@ fn session_vectors() {
         let s = |k: &str| e[k].as_str().unwrap();
         let transcript = hex(s("session_transcript_hex"));
         assert_eq!(
-            challenge_digest(&transcript, s("doc_type")).to_vec(),
+            challenge_digest(&transcript, s("doc_type")),
             hex(s("challenge_digest_hex")),
             "{}",
             s("name")
@@ -272,11 +273,6 @@ fn session_vectors() {
     for e in v["transcript_only"].as_array().unwrap() {
         let s = |k: &str| e[k].as_str().unwrap();
         let digest = challenge_digest(&hex(s("session_transcript_hex")), s("doc_type"));
-        assert_eq!(
-            digest.to_vec(),
-            hex(s("challenge_digest_hex")),
-            "{}",
-            s("name")
-        );
+        assert_eq!(digest, hex(s("challenge_digest_hex")), "{}", s("name"));
     }
 }

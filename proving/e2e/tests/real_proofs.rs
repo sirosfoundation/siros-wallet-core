@@ -21,7 +21,8 @@ use siros_trust::Certificate;
 use siros_zkp_backend_longfellow::{LongfellowProver, LongfellowVerifier};
 use siros_zkp_backend_vega::VegaNymAuth;
 use siros_zkp_catalogues::date::DateTime;
-use siros_zkp_catalogues::prover::{NymAuthProofVerifier, NymAuthProver, ProofFailure, Statement};
+use siros_zkp_catalogues::prover::{ProofFailure, ProofVerifier, Prover, Statement};
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::testing::{
     client_metadata, device_signature, expected_pseudonym, issue, prepared, query, session,
@@ -51,8 +52,8 @@ fn artifact(path: &str) -> Vec<u8> {
 /// another session's statement.
 struct Backend<'a> {
     system: NymAuthSystem,
-    prover: &'a dyn NymAuthProver,
-    verifier: &'a dyn NymAuthProofVerifier,
+    prover: &'a dyn Prover<NymAuthRulebook>,
+    verifier: &'a dyn ProofVerifier<NymAuthSystem>,
     other_session: ProofFailure,
 }
 
@@ -60,7 +61,7 @@ struct Backend<'a> {
 struct Proved {
     query: Value,
     trust_anchors: [Certificate; 1],
-    statement: Statement,
+    statement: Statement<NymAuthSystem>,
     zk_proof: ZkProof,
     presentation: Vec<u8>,
 }
@@ -91,7 +92,11 @@ fn prove(backend: &Backend<'_>, range: &str) -> Proved {
 }
 
 /// The Verifier's judgement in the session of `nonce`.
-fn verify_in(backend: &Backend<'_>, proved: &Proved, nonce: &str) -> Result<Verified, Rejection> {
+fn verify_in(
+    backend: &Backend<'_>,
+    proved: &Proved,
+    nonce: &str,
+) -> Result<Verified<NymAuthSystem>, Rejection> {
     verify(
         &VerifyInput {
             query: &proved.query,

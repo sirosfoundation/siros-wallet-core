@@ -31,11 +31,11 @@ use std::time::Duration;
 use crate::date::DateTime;
 use crate::presenter::Session;
 use crate::prover::{
-    NymAuthProofVerifier, NymAuthProver, ProofFailure, ProofJob, ProofOutput, ProverFailure,
-    Statement,
+    ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,
 };
 use crate::request_object::{check_request, ec_jwk_thumbprint, Channel, Signing};
-use crate::signature::Es256Signature;
+use crate::rulebook::NymAuthRulebook;
+use crate::signature::{Signature as HostSignature, SignatureAlgorithm};
 use crate::system::NymAuthSystem;
 use crate::verifier_id::{Intermediary, PseudonymValue, VerifierId};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -142,6 +142,9 @@ pub struct Spec {
     pub wrong_ssc_digest: bool,
     /// The signature is of another message.
     pub wrong_signature: bool,
+    /// The COSE algorithm the protected header names (RFC 9053); the issuer signs ES256
+    /// whatever it names.
+    pub issuer_algorithm: i64,
 }
 
 impl Default for Spec {
@@ -155,6 +158,7 @@ impl Default for Spec {
             device: 0x33,
             wrong_ssc_digest: false,
             wrong_signature: false,
+            issuer_algorithm: -7,
         }
     }
 }
@@ -257,7 +261,10 @@ pub fn issue(issuer: &Issuer, spec: &Spec) -> String {
         ),
     ]);
     let payload = encode(&Cbor::Tag(24, Box::new(Cbor::Bytes(encode(&mso)))));
-    let protected = encode(&Cbor::Map(vec![(uint(1), neg(6))]));
+    let protected = encode(&Cbor::Map(vec![(
+        uint(1),
+        Cbor::Integer(spec.issuer_algorithm.into()),
+    )]));
     let sig_structure = encode(&Cbor::Array(vec![
         text("Signature1"),
         Cbor::Bytes(protected.clone()),
@@ -353,9 +360,9 @@ pub fn session(query: &Value, nonce: &str) -> Session {
 }
 
 /// The ES256 signature of `data` by the device key of scalar `device`.
-pub fn device_signature(device: u8, data: &[u8]) -> Es256Signature {
+pub fn device_signature(device: u8, data: &[u8]) -> HostSignature {
     let signature: Signature = key(device).sign(data);
-    Es256Signature::new(signature.to_bytes().into())
+    HostSignature::parse(SignatureAlgorithm::Es256, &signature.to_bytes()).unwrap()
 }
 
 /// The pseudonym of `SHA256(DST ‖ seed ‖ 0^32 ‖ SHA256(verifier_id))`, written out.
@@ -369,7 +376,7 @@ pub fn expected_pseudonym(seed: &[u8; 16], verifier_id: &str) -> [u8; 32] {
 
 /// A digest of every public value and the pseudonym: a test proof binds them as a real proof
 /// does, so a verifier with any other value refuses it.
-fn binding(statement: &Statement, pseudonym: &PseudonymValue) -> [u8; 32] {
+fn binding(statement: &Statement<NymAuthSystem>, pseudonym: &PseudonymValue) -> [u8; 32] {
     let date = |d: Option<crate::date::Date>| d.map_or("-".to_owned(), |d| d.to_string());
     let mut h = Sha256::new();
     for part in [
@@ -403,8 +410,8 @@ pub struct TestProver {
     pub fail: Option<ProverFailure>,
 }
 
-impl NymAuthProver for TestProver {
-    fn prove(&self, job: &ProofJob) -> Result<ProofOutput, ProverFailure> {
+impl Prover<NymAuthRulebook> for TestProver {
+    fn prove(&self, job: &ProofJob<NymAuthRulebook>) -> Result<ProofOutput, ProverFailure> {
         if let Some(failure) = self.fail {
             return Err(failure);
         }
@@ -432,10 +439,10 @@ impl NymAuthProver for TestProver {
 /// The verifier of [`TestProver`]'s proofs.
 pub struct TestVerifier;
 
-impl NymAuthProofVerifier for TestVerifier {
+impl ProofVerifier<NymAuthSystem> for TestVerifier {
     fn verify(
         &self,
-        statement: &Statement,
+        statement: &Statement<NymAuthSystem>,
         pseudonym: &PseudonymValue,
         zk_proof: &ZkProof,
     ) -> Result<(), ProofFailure> {

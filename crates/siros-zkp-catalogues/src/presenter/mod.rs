@@ -4,6 +4,12 @@
 //!
 //! It does no input or output. The host signs the data the presenter gives it with the device
 //! key and runs a system's prover on the [`ProofJob`](crate::prover::ProofJob).
+//!
+//! With [`crate::attestation`] and [`crate::verify`], this is the **native plugin** of the
+//! rulebook [`registry`](crate::registry) — the `native nym_auth` entry: a rulebook
+//! implemented in Rust, calling the primitives by hand (#198). The registry selects it per
+//! call; the config-driven chain ([`crate::pattern`] over [`crate::rulebook`]) is the
+//! default.
 
 #[cfg(feature = "request")]
 mod answer;

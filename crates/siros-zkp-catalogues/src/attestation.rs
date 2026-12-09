@@ -2,34 +2,45 @@
 //! Section 9 (N3). [`TestedAttestation`] is the credential that passes them at a proof time;
 //! [`UsableAttestation`] adds the admission of its Document Signer for one query; [`OpenedSeed`]
 //! is a delivered `secret_seed` that opens its `ssc` (privatedata, Section 5A.2).
+//!
+//! These modules — with [`crate::presenter`] and [`crate::verify`] — are the **native
+//! plugin** of the rulebook [`registry`](crate::registry): the `native nym_auth` entry, a
+//! rulebook implemented in Rust over the primitives (#198, the operator's design
+//! directive). The registry's native arm composes them; the standard pattern
+//! ([`crate::pattern`], the default entry) composes the same flow from the config.
 
 use std::fmt;
 
 use crate::date::DateTime;
-use crate::signature::es256_verifies;
-use siros_mdoc::stored::{P256Key, PointError, StoredMdoc};
+use crate::key::{EcCurve, EcKey, PointError, PublicKey};
+use crate::signature::verifies;
+use siros_mdoc::stored::StoredMdoc;
 use siros_trust::{AdmittedIssuer, Certificate, CertificateError};
 use zeroize::Zeroizing;
 
 use crate::catalogue::NymAuthQuery;
+use crate::curve::Curve;
 use crate::mdoc::{self, FormError, NymAuthMdoc, Reading};
 use crate::outcome::CredentialCode;
+use crate::system::NymAuthSystem;
 use crate::verifier_id::sha256;
 
-/// A Document Signer certificate with the P-256 key the issuer signs with: the first of an
-/// mdoc's `x5chain`, or the `issuer_key_set` of a presentation.
+/// A Document Signer certificate with the key the issuer signs with, on an issuer curve a
+/// circuit of the catalog is built for: the first of an mdoc's `x5chain`, or the
+/// `issuer_key_set` of a presentation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentSigner {
     certificate: Certificate,
-    key: P256Key,
+    key: EcKey,
 }
 
-/// Why a certificate's key is no P-256 key in the systems' form.
+/// Why a certificate's key is no issuer key in the systems' form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum KeyError {
-    /// The key is not `id-ecPublicKey` on `prime256v1`.
-    #[error("the key is not `id-ecPublicKey` on `prime256v1`")]
-    NotP256,
+    /// The key is on no curve a system has a circuit for as the issuer's: it is not
+    /// `id-ecPublicKey`, or its curve is no issuer curve of the catalog.
+    #[error("the key is on no issuer curve a system has a circuit for")]
+    NoCircuit,
     /// The key is not an uncompressed point.
     #[error("the key is not an uncompressed point")]
     Point(#[source] PointError),
@@ -51,25 +62,40 @@ impl DocumentSignerError {
     pub fn code(self) -> &'static str {
         match self {
             Self::Certificate(e) => e.code(),
-            Self::Key(KeyError::NotP256) => "certificate_key_algorithm",
+            Self::Key(KeyError::NoCircuit) => "certificate_key_algorithm",
             Self::Key(KeyError::Point(_)) => "certificate_key_point",
         }
     }
 }
 
 impl DocumentSigner {
-    /// The Document Signer of the DER certificate `der`, whose key is an uncompressed P-256
-    /// point.
+    /// The Document Signer of the DER certificate `der`, whose key is an uncompressed point on
+    /// an issuer curve of the catalog's circuits.
     ///
     /// # Errors
     ///
     /// [`DocumentSignerError`]: the certificate or its key.
     pub fn parse(der: &[u8]) -> Result<Self, DocumentSignerError> {
         let certificate = Certificate::parse(der).map_err(DocumentSignerError::Certificate)?;
-        let point = certificate
-            .p256_key()
-            .ok_or(DocumentSignerError::Key(KeyError::NotP256))?;
-        let key = P256Key::from_sec1(point.as_bytes())
+        let no_circuit = DocumentSignerError::Key(KeyError::NoCircuit);
+        let (curve, point) = match (certificate.p256_key(), certificate.p384_key()) {
+            (Some(point), _) => (Curve::P256, point.as_bytes()),
+            (None, Some(point)) => (Curve::P384, point.as_bytes()),
+            (None, None) => return Err(no_circuit),
+        };
+        if !NymAuthSystem::ALL
+            .into_iter()
+            .any(|system| system.curves().issuer == curve)
+        {
+            return Err(no_circuit);
+        }
+        // The issuer key Q, in the generic key type of sirosfoundation/siros-wallet-core#272:
+        // a circuit for a P-384 issuer takes the P-384 form of it.
+        let ec_curve = match curve {
+            Curve::P256 => EcCurve::P256,
+            Curve::P384 => EcCurve::P384,
+        };
+        let key = EcKey::from_sec1(ec_curve, point)
             .map_err(|e| DocumentSignerError::Key(KeyError::Point(e)))?;
         Ok(Self { certificate, key })
     }
@@ -80,8 +106,13 @@ impl DocumentSigner {
     }
 
     /// The issuer key Q.
-    pub fn key(&self) -> &P256Key {
+    pub fn key(&self) -> &EcKey {
         &self.key
+    }
+
+    /// The issuer key Q, as a key that verifies the issuer's signature.
+    pub(crate) fn public_key(&self) -> PublicKey {
+        PublicKey::Ec2(self.key.clone())
     }
 }
 
@@ -210,8 +241,8 @@ impl TestedAttestation {
         };
         let signer = DocumentSigner::parse(document_signer.as_bytes())
             .map_err(|e| Unusable::Unreadable(Unreadable::Signer(e)))?;
-        let signed = es256_verifies(
-            signer.key(),
+        let signed = verifies(
+            &signer.public_key(),
             mdoc.sig_structure().as_bytes(),
             mdoc.issuer_signature(),
         );
@@ -336,6 +367,12 @@ impl SecretSeed {
     pub fn new(seed: Zeroizing<[u8; 16]>) -> Self {
         Self(seed)
     }
+
+    /// The additive instance seam of the standard pattern (#198): the pattern's flows read
+    /// the delivered seed's bytes without owning the type.
+    pub(crate) fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
 }
 
 /// Shows nothing: the seed is a delivered secret.
@@ -351,6 +388,14 @@ impl fmt::Debug for SecretSeed {
 pub struct OpenedSeed(Zeroizing<[u8; 16]>);
 
 impl OpenedSeed {
+    /// The additive instance seam of the standard pattern (#198): the rulebook config's job
+    /// closure assembles the opened seed from the pattern's opened bytes. Pure field
+    /// assembly — the pattern's flow checked the opening.
+    #[cfg(feature = "request")]
+    pub(crate) fn opened(seed: Zeroizing<[u8; 16]>) -> Self {
+        Self(seed)
+    }
+
     /// Opens the `ssc` of `credential` with `secret_seed`.
     ///
     /// # Errors

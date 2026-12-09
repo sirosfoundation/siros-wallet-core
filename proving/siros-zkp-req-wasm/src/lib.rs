@@ -2,7 +2,8 @@
 //! with `wasm-pack build --target web` and run in a Web Worker. It proves on one thread.
 //!
 //! `ZkpProvers` loads the circuit artifacts the host fetched and names the loaded systems; Rust
-//! code proves through it as a `NymAuthProver`. `vpTokenJson` writes the `vp_token`. A refusal
+//! code proves through it as a `Prover<NymAuthRulebook>` — the generic prover interface (G4)
+//! instantiated at the default nym_auth rulebook. `vpTokenJson` writes the `vp_token`. A refusal
 //! throws an object `{error_code, kind, code}`: `error_code` is what the wallet sends the
 //! verifier (`zkp_req`, Section 5).
 
@@ -29,9 +30,40 @@ use serde_bytes::ByteBuf;
 use siros_openid4vp::ids::QueryId;
 use siros_zkp_backend_longfellow::{self as longfellow, LongfellowProver};
 use siros_zkp_backend_vega::{self as vega, VegaNymAuth};
-use siros_zkp_catalogues::prover::{NymAuthProver, ProofJob, ProofOutput, ProverFailure};
+use siros_zkp_catalogues::prover::{ProofJob, ProofOutput, Prover, ProverFailure};
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_req::{ErrorCode, ZkpPresentation};
+
+pub mod presenter;
+
+pub use presenter::ZkpPresenter;
+
+/// The proof job [`ZkpPresenter::job`] returns: opaque to JavaScript, the
+/// value [`ZkpProvers::prove`] takes.
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub struct JsProofJob(pub(crate) ProofJob<NymAuthRulebook>);
+
+/// The proof output [`ZkpProvers::prove_job`] returns: the pseudonym and
+/// the ZK proof, the value [`ZkpPresenter::assemble`] consumes. Opaque to
+/// JavaScript beyond the accessors.
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub struct JsProofOutput(pub(crate) ProofOutput);
+
+#[wasm_bindgen::prelude::wasm_bindgen]
+impl JsProofOutput {
+    /// The `pseudonym` as raw bytes (32).
+    #[wasm_bindgen(js_name = "pseudonym")]
+    pub fn pseudonym(&self) -> Vec<u8> {
+        self.0.pseudonym.as_bytes().to_vec()
+    }
+
+    /// The proof as raw bytes (the `zk_proof` bstr).
+    #[wasm_bindgen(js_name = "zkProof")]
+    pub fn zk_proof(&self) -> Vec<u8> {
+        self.0.zk_proof.as_bytes().to_vec()
+    }
+}
 use wasm_bindgen::prelude::*;
 
 /// A refusal, as thrown to JavaScript.
@@ -122,10 +154,36 @@ impl ZkpProvers {
         .map(|(system, _)| system.id().as_str().to_owned())
         .collect()
     }
+
+    /// Proves `job` (from [`ZkpPresenter::job`]) with the loaded system:
+    /// the JS-facing half of the presenter chain, the same proof the
+    /// `NymAuthProver` impl serves to Rust hosts.
+    ///
+    /// # Errors
+    ///
+    /// Throws `{kind: "prover"}` with the `ProverFailure`'s code for a job
+    /// the loaded artifacts cannot prove.
+    #[wasm_bindgen(js_name = prove)]
+    pub fn prove_job(&self, job: &JsProofJob) -> Result<JsProofOutput, JsValue> {
+        let output = Prover::prove(self, &job.0).map_err(thrown_prover)?;
+        Ok(JsProofOutput(output))
+    }
 }
 
-impl NymAuthProver for ZkpProvers {
-    fn prove(&self, job: &ProofJob) -> Result<ProofOutput, ProverFailure> {
+/// A prover refusal, as thrown to JavaScript.
+fn thrown_prover(e: ProverFailure) -> JsValue {
+    let thrown = Thrown {
+        error_code: ErrorCode::AccessDenied.as_str(),
+        kind: "prover",
+        code: e.code().to_owned(),
+    };
+    thrown
+        .serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+        .unwrap_or_else(|e| JsValue::from_str(&e.to_string()))
+}
+
+impl Prover<NymAuthRulebook> for ZkpProvers {
+    fn prove(&self, job: &ProofJob<NymAuthRulebook>) -> Result<ProofOutput, ProverFailure> {
         match job.statement().system {
             NymAuthSystem::LongfellowV1 => self.longfellow.as_ref().map(|p| p.prove(job)),
             NymAuthSystem::VegaV1 => self.vega.as_ref().map(|p| p.prove(job)),

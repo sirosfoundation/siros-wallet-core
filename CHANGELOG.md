@@ -22,6 +22,16 @@ All notable changes to this workspace. The format follows
 
 ### Added
 
+- siros-zkp-catalogues carries `main`'s zkp_req work on the core's crates:
+  - the rulebook registry, the standard pattern and the nym_auth rulebook as config (#198);
+  - the rulebook-declared features (G1), the generic `Prover<R>` and `ProofVerifier<S>` (G4),
+    and the seed-path binding of the receipt check (G8);
+  - each system's issuer and device curves from the circuit catalog, and signatures and keys
+    that carry their algorithm;
+  - `age_check`'s bound form (`ge`, `le`) and `proof_system_values` beside `proof_backend_values`.
+- siros-zkp-req-wasm exposes the presenter chain to JS (`ZkpPresenter`, #45), with the prover's
+  pin-retry contract.
+- siros-mdoc's `SigStructure::digest_for` gives SHA-384 for ES384.
 - `siros-openid4vp::cbor::Written` reads a data item by `decode`'s rules and keeps each part's
   encoding as written (`Written::encoding`, `Content`). `distinct_map` takes its pairs too.
 - `siros-openid4vp::cbor::Composed` writes a data item around held `Item`s, each in its

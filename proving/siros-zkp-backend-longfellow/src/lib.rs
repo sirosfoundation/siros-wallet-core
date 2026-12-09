@@ -24,14 +24,14 @@
 
 use siros_zkp_catalogues::date::Date;
 use siros_zkp_catalogues::prover::{
-    NymAuthProofVerifier, NymAuthProver, ProofFailure, ProofJob, ProofOutput, ProverFailure,
-    Statement,
+    ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,
 };
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::{ArtifactPin, NymAuthSystem};
 use siros_zkp_catalogues::verifier_id::PseudonymValue;
 use siros_zkp_req::ZkProof;
 use zk_cred_longfellow::nymauth::{
-    NymAuthCircuitParams, NymAuthError, NymAuthProver as Prover, NymAuthRequest,
+    NymAuthCircuitParams, NymAuthError, NymAuthProver as ZkProver, NymAuthRequest,
     NymAuthVerifier as Verifier, NymAuthWitnessInput,
 };
 
@@ -71,7 +71,7 @@ fn circuits(circuits_zst: &[u8]) -> Result<Vec<u8>, ArtifactError> {
 }
 
 /// The prover of the system.
-pub struct LongfellowProver(Prover);
+pub struct LongfellowProver(ZkProver);
 
 impl LongfellowProver {
     /// Loads the prover from `circuits.zst`.
@@ -81,7 +81,7 @@ impl LongfellowProver {
     /// [`ArtifactError`]: the bytes are not the pinned artifact.
     pub fn load(circuits_zst: &[u8]) -> Result<Self, ArtifactError> {
         let circuits = circuits(circuits_zst)?;
-        Prover::new(&circuits, &params())
+        ZkProver::new(&circuits, &params())
             .map(Self)
             .map_err(ArtifactError::Circuits)
     }
@@ -105,7 +105,7 @@ impl LongfellowVerifier {
 }
 
 /// Whether the statement is one of this system on this backend.
-fn serves(statement: &Statement) -> bool {
+fn serves(statement: &Statement<NymAuthSystem>) -> bool {
     statement.system == SYSTEM && SYSTEM.runs_on(&statement.proof_backend)
 }
 
@@ -119,7 +119,7 @@ struct Dates {
 
 impl Dates {
     /// `None` for a date past the 10 characters of `YYYY-MM-DD`.
-    fn of(statement: &Statement) -> Option<Self> {
+    fn of(statement: &Statement<NymAuthSystem>) -> Option<Self> {
         let bound = |date: Option<Date>, none: &str| match date {
             Some(d) => Date::to_full_date(d),
             None => Some(none.to_owned()),
@@ -131,7 +131,7 @@ impl Dates {
         })
     }
 
-    fn request<'a>(&'a self, statement: &'a Statement) -> NymAuthRequest<'a> {
+    fn request<'a>(&'a self, statement: &'a Statement<NymAuthSystem>) -> NymAuthRequest<'a> {
         NymAuthRequest {
             issuer_key_x: statement.issuer.key().x(),
             issuer_key_y: statement.issuer.key().y(),
@@ -145,8 +145,10 @@ impl Dates {
     }
 }
 
-impl NymAuthProver for LongfellowProver {
-    fn prove(&self, job: &ProofJob) -> Result<ProofOutput, ProverFailure> {
+/// The prover of the system at the nym_auth rulebook: the generic prover interface (G4, #198)
+/// instantiated at `NymAuthRulebook` — zk-cred-longfellow proves nym_auth circuits.
+impl Prover<NymAuthRulebook> for LongfellowProver {
+    fn prove(&self, job: &ProofJob<NymAuthRulebook>) -> Result<ProofOutput, ProverFailure> {
         let statement = job.statement();
         if !serves(statement) {
             return Err(ProverFailure::Unavailable);
@@ -177,10 +179,10 @@ impl NymAuthProver for LongfellowProver {
     }
 }
 
-impl NymAuthProofVerifier for LongfellowVerifier {
+impl ProofVerifier<NymAuthSystem> for LongfellowVerifier {
     fn verify(
         &self,
-        statement: &Statement,
+        statement: &Statement<NymAuthSystem>,
         pseudonym: &PseudonymValue,
         zk_proof: &ZkProof,
     ) -> Result<(), ProofFailure> {

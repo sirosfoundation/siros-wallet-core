@@ -53,7 +53,7 @@ assemble(ProofOutput)                            ←─────────�
   → ZkpPresentation, vp_token
 
 Verifier: verify(query, client_metadata, session, presentation, now, tolerance,
-                 trust_anchors, NymAuthProofVerifier) → system, results
+                 trust_anchors, ProofVerifier<NymAuthSystem>) → system, results
 ```
 
 `Answer::new` refuses an attestation usable for another query and panics on one tested at
@@ -63,27 +63,34 @@ length.
 
 ## The prover interface
 
-`siros_zkp_catalogues::prover` defines a system's prover and verifier. The two backend crates
-implement it; a host with its own zk-cred binding, such as the Kotlin SDK, implements it through
+`siros_zkp_catalogues::prover` defines a rulebook's prover and verifier — **generic over the
+rulebook** (G4, the algorithm-agility core of #198): the traits and their types carry the
+rulebook's `System` tag and its typed `Attestation` (the `Rulebook` trait,
+`crate::pattern`), never nym_auth's. A new circuit family reaches the seam as a new
+rulebook's host library; the core does not move. nym_auth is the instantiation —
+`Prover<NymAuthRulebook>` / `ProofVerifier<NymAuthSystem>` — which the two backend crates
+implement; a host with its own zk-cred binding, such as the Kotlin SDK, implements it through
 the FFI.
 
 ```rust
-pub trait NymAuthProver {
-    fn prove(&self, job: &ProofJob) -> Result<ProofOutput, ProverFailure>;
+pub trait Prover<R: Rulebook + ?Sized> {
+    fn prove(&self, job: &ProofJob<R>) -> Result<ProofOutput, ProverFailure>;
 }
-pub trait NymAuthProofVerifier {
-    fn verify(&self, statement: &Statement, pseudonym: &[u8; 32], zk_proof: &[u8])
+pub trait ProofVerifier<S> {
+    fn verify(&self, statement: &Statement<S>, pseudonym: &[u8; 32], zk_proof: &[u8])
         -> Result<(), ProofFailure>;
 }
 ```
 
-**Input: `ProofJob`.** The presenter builds it from a `UsableAttestation`, the `OpenedSeed` of
-its `ssc` and a device signature that verifies under the MSO's device key. It gives `statement`
-(below), `issuer_signed` (the credential's `IssuerSigned` as issued), `secret_seed` (16 bytes,
-zeroed on drop) and `device_signature` (`r ‖ s`).
+**Input: `ProofJob<R>`.** The rulebook's `job` closure assembles it from its witness
+instances: the typed attestation, the `OpenedSeed` of its seed commitment and a device
+signature that verifies under the MSO's device key. It gives `statement` (below),
+`issuer_signed` (the credential's `IssuerSigned` as issued — the rulebook's
+`issuer_signed` of the attestation), `secret_seed` (16 bytes, zeroed on drop) and
+`device_signature` (`r ‖ s`).
 
-**`Statement`**, the public values of system rulebooks Section 4. The Wallet and the Verifier
-build it independently; equal statements are the binding.
+**`Statement<S>`**, the public values of system rulebooks Section 4, over the rulebook's system
+tag. The Wallet and the Verifier build it independently; equal statements are the binding.
 
 | Field | Value | Longfellow (Section 4) | Vega (Section 4) |
 | :-- | :-- | :-- | :-- |
@@ -170,8 +177,10 @@ artifacts from their reference copies.
 * `LongfellowProver::load(circuits_zst)`, `LongfellowVerifier::load(circuits_zst)` and
   `VegaNymAuth::load(shapes_zst)` are the backends.
 * `siros_zkp_req::vp_token_json` and `vp_token_cbor` build the `vp_token`.
-* `verify::verify(&VerifyInput, &dyn NymAuthProofVerifier)` gives `Verified` or a `Rejection`
-  with its Section 9 code. Its `trust_anchors` are the Verifier's own certificates: the
+* `verify::verify(&VerifyInput, &dyn ProofVerifier<NymAuthSystem>)` gives `Verified<NymAuthSystem>`
+  or a `Rejection` with its Section 9 code. (The verdict is generic over the system tag — the
+  standard pattern's `crate::pattern` `verify::<R>` returns `Verified<R::System>` for any
+  rulebook.) Its `trust_anchors` are the Verifier's own certificates: the
   Document Signer is one, or one of them signs it under TR3's path rules
   (`IssuerChain::validate_path`): both certificates valid at the Verifier's clock, the anchor a
   CA whose keyUsage, when present, allows keyCertSign, no critical extension TR3 does not
@@ -184,15 +193,17 @@ artifacts from their reference copies.
 `zkp_req_vp_token_cbor`, and `zkp_req_verify` with a host-implemented `FfiProofVerifier` and the
 verifier's DER `trust_anchors`. `ZkpReqError` carries the request's `error_code`
 (`invalid_request`, `access_denied`) and a stable `code`. Indexes are `u64`. Proofs come from
-the Holder's side (`presenter::Prepared`), which proves in-process through a `NymAuthProver`.
+the Holder's side (`presenter::Prepared`), which proves in-process through a
+`Prover<NymAuthRulebook>`.
 
 ### Browser
 
 `wasm-pack build proving/siros-zkp-req-wasm --target web`, for a desktop browser. JavaScript
 receives `ZkpProvers` (its constructor, `loadLongfellow(circuits_zst)`, `loadVega(shapes_zst)` and
 `systems()`) and `vpTokenJson`. Bytes are `Uint8Array`. A refusal throws `{error_code, kind,
-code}`. Rust code proves through `ZkpProvers` as a `NymAuthProver`, on one thread, with no Web
-Worker pool and no cross-origin isolation.
+code}`. Rust code proves through `ZkpProvers` as a `Prover<NymAuthRulebook>`, on one thread, with no Web
+Worker pool and no cross-origin isolation. The wasm surface itself is unchanged by G4: the
+generic machinery sits beneath it, instantiated at the nym_auth rulebook.
 
 Built with wasm-pack 0.15.0 and wasm-opt 116, the module is about 2.6 MB (0.68 MB with brotli at
 quality 11) and its JavaScript glue 23 KB (5 KB); the exact sizes vary with the source paths the
@@ -246,7 +257,7 @@ exports the provers and `vpTokenJson`.
   Vega, and a `zk_proof` one byte short is `proof_encoding` with both.
 * **G6, build.** `matcher.wasm` within its budget, Kotlin and Swift bindings generated,
   `cargo clippy --workspace --all-targets --all-features -- -D warnings` and
-  `cargo fmt --all -- --check` clean in both workspaces, the picker crates on Rust 1.82, and the
+  `cargo fmt --all -- --check` clean in both workspaces, the picker crates on Rust 1.89, and the
   browser module importing only wasm-bindgen's modules.
 
 ## Licence

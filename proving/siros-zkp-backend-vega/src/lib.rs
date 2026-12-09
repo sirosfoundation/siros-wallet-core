@@ -24,9 +24,9 @@
 
 use siros_zkp_catalogues::date::Date;
 use siros_zkp_catalogues::prover::{
-    NymAuthProofVerifier, NymAuthProver, ProofFailure, ProofJob, ProofOutput, ProverFailure,
-    Statement,
+    ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,
 };
+use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::{ArtifactPin, NymAuthSystem};
 use siros_zkp_catalogues::verifier_id::PseudonymValue;
 use siros_zkp_req::ZkProof;
@@ -73,7 +73,7 @@ impl VegaNymAuth {
 }
 
 /// Whether the statement is one of this system on this backend.
-fn serves(statement: &Statement) -> bool {
+fn serves(statement: &Statement<NymAuthSystem>) -> bool {
     statement.system == SYSTEM && SYSTEM.runs_on(&statement.proof_backend)
 }
 
@@ -86,7 +86,7 @@ struct Dates {
 
 impl Dates {
     /// `None` for a date past the 10 characters of `YYYY-MM-DD`.
-    fn of(statement: &Statement) -> Option<Self> {
+    fn of(statement: &Statement<NymAuthSystem>) -> Option<Self> {
         let bound = |date: Option<Date>, none: &str| match date {
             Some(d) => Date::to_full_date(d),
             None => Some(none.to_owned()),
@@ -98,7 +98,7 @@ impl Dates {
         })
     }
 
-    fn statement<'a>(&'a self, statement: &'a Statement) -> VegaStatement<'a> {
+    fn statement<'a>(&'a self, statement: &'a Statement<NymAuthSystem>) -> VegaStatement<'a> {
         VegaStatement {
             issuer_key_x: statement.issuer.key().x(),
             issuer_key_y: statement.issuer.key().y(),
@@ -111,8 +111,10 @@ impl Dates {
     }
 }
 
-impl NymAuthProver for VegaNymAuth {
-    fn prove(&self, job: &ProofJob) -> Result<ProofOutput, ProverFailure> {
+/// The prover of the system at the nym_auth rulebook: the generic prover interface (G4, #198)
+/// instantiated at `NymAuthRulebook` — zk-cred-vega proves nym_auth circuits.
+impl Prover<NymAuthRulebook> for VegaNymAuth {
+    fn prove(&self, job: &ProofJob<NymAuthRulebook>) -> Result<ProofOutput, ProverFailure> {
         let statement = job.statement();
         if !serves(statement) {
             return Err(ProverFailure::Unavailable);
@@ -144,12 +146,12 @@ impl NymAuthProver for VegaNymAuth {
     }
 }
 
-impl NymAuthProofVerifier for VegaNymAuth {
+impl ProofVerifier<NymAuthSystem> for VegaNymAuth {
     /// Tests 1 to 3 of Section 4. The pseudonym is a public value of the core: one that differs
     /// from `results` fails test 3.
     fn verify(
         &self,
-        statement: &Statement,
+        statement: &Statement<NymAuthSystem>,
         pseudonym: &PseudonymValue,
         zk_proof: &ZkProof,
     ) -> Result<(), ProofFailure> {

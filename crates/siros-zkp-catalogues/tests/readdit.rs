@@ -16,10 +16,11 @@ mod support;
 
 use ciborium::value::Value as Ciborium;
 use serde_json::{json, Value};
-use siros_mdoc::stored::{P256Key, StoredMdoc};
+use siros_mdoc::stored::StoredMdoc;
 use siros_zkp_catalogues::attestation::TestedAttestation;
 use siros_zkp_catalogues::catalogue::MDOC_DOCTYPE;
 use siros_zkp_catalogues::date::DateTime;
+use siros_zkp_catalogues::key::EcKey;
 use siros_zkp_catalogues::presenter::Prepared;
 use siros_zkp_catalogues::prover::ProofOutput;
 use siros_zkp_catalogues::request_object::ec_jwk_thumbprint;
@@ -44,7 +45,7 @@ fn hex(bytes: &[u8]) -> Value {
     Value::String(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn key(k: &P256Key) -> Value {
+fn key(k: &EcKey) -> Value {
     json!([hex(k.x()), hex(k.y())])
 }
 
@@ -81,7 +82,7 @@ fn our_credential(facts: &Value) -> Value {
         "ssc_item": hex(mdoc.ssc().bytes()),
         "document_signer": hex(credential.signer().certificate().der()),
         "doc_type": MDOC_DOCTYPE,
-        "device_key": key(mdoc.device_key()),
+        "device_key": key(mdoc.device_key().as_ec().unwrap()),
         "valid_from": mdoc.valid_from().to_string(),
         "valid_until": mdoc.valid_until().to_string(),
         "birth_date": mdoc.birth_date().value().to_string(),

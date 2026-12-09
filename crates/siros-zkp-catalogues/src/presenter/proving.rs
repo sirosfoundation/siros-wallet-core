@@ -3,8 +3,7 @@
 
 use std::fmt;
 
-use crate::signature::es256_verifies;
-use crate::signature::Es256Signature;
+use crate::signature::{verifies, Signature};
 use siros_mdoc::stored::{device_signing_input, DeviceNameSpaces, SigStructure};
 use siros_openid4vp::cbor::Value as Cbor;
 use siros_zkp_req::{
@@ -18,10 +17,11 @@ use crate::attestation::{OpenedSeed, UsableAttestation};
 use crate::catalogue::{nym_auth_doc_type, Item, NymAuthQuery};
 use crate::outcome::{CredentialCode, ZkpError};
 use crate::prover::{
-    NymAuthProver, ProofJob, ProofOutput, ProverFailure, Statement, ISSUER_KEY_SET, PROOF_TIME,
+    ProofJob, ProofOutput, Prover, ProverFailure, Statement, ISSUER_KEY_SET, PROOF_TIME,
 };
 use crate::request::NymAuthRequest;
-use crate::system::{pair_code, Unsupported};
+use crate::rulebook::NymAuthRulebook;
+use crate::system::{pair_code, NymAuthSystem, Unsupported};
 use crate::verifier_id::{pseudonym_sha256, verifier_input, ProverInput, PseudonymValue};
 
 /// Why no presentation was made.
@@ -82,7 +82,7 @@ impl From<Unanswerable> for ProveError {
 
 /// A presentation ready for the device signature, then for the prover.
 pub struct Prepared {
-    statement: Statement,
+    statement: Statement<NymAuthSystem>,
     attestation: UsableAttestation,
     seed: OpenedSeed,
     data_to_sign: SigStructure,
@@ -108,6 +108,18 @@ impl Prepared {
     /// [`ProveError::NotUsable`] for an `age_check` bound the system does not encode.
     pub fn new(answer: Answer<'_>, request: &NymAuthRequest<'_>) -> Result<Self, ProveError> {
         build(answer, request.session())
+    }
+
+    /// The statement of `answer` in `session`: the `Prepared` of a host that holds the
+    /// session's verified facts (its SessionTranscript and `verifier_id`) in place of the
+    /// authenticated request, such as the wasm presenter (#45). The host's request validation
+    /// stays the authority; this constructor validates nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ProveError::NotUsable`] for an `age_check` bound the system does not encode.
+    pub fn in_session(answer: Answer<'_>, session: &Session) -> Result<Self, ProveError> {
+        build(answer, session)
     }
 }
 
@@ -183,8 +195,14 @@ impl Prepared {
 
     /// The statement the proof establishes.
     #[must_use]
-    pub fn statement(&self) -> &Statement {
+    pub fn statement(&self) -> &Statement<NymAuthSystem> {
         &self.statement
+    }
+
+    /// The pseudonym the catalogue's derivation gives for the session.
+    #[must_use]
+    pub fn pseudonym(&self) -> &PseudonymValue {
+        &self.pseudonym
     }
 
     /// The prover's job, once the device signature verifies under the MSO's device key.
@@ -192,18 +210,21 @@ impl Prepared {
     /// # Errors
     ///
     /// `device_binding` for a signature that does not verify.
-    pub fn job(&self, device_signature: &Es256Signature) -> Result<ProofJob, ProveError> {
+    pub fn job(
+        &self,
+        device_signature: &Signature,
+    ) -> Result<ProofJob<NymAuthRulebook>, ProveError> {
         let device_key = self.attestation.credential().mdoc().device_key();
-        if !es256_verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
+        if !verifies(device_key, self.data_to_sign.as_bytes(), device_signature) {
             return Err(ProveError::Rejected(vec![ZkpError::Credential(
                 CredentialCode::DeviceBinding,
             )]));
         }
         Ok(ProofJob::new(
             self.statement.clone(),
-            self.attestation.clone(),
+            self.attestation.credential().mdoc().clone(),
             self.seed.clone(),
-            *device_signature,
+            device_signature.clone(),
         ))
     }
 
@@ -257,8 +278,8 @@ impl Prepared {
     /// [`ProveError`]: the device signature, the prover's failure, or its output.
     pub fn prove(
         &self,
-        device_signature: &Es256Signature,
-        prover: &dyn NymAuthProver,
+        device_signature: &Signature,
+        prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<ZkpPresentation, ProveError> {
         let job = self.job(device_signature)?;
         let output = prover.prove(&job).map_err(|failure| match failure {
