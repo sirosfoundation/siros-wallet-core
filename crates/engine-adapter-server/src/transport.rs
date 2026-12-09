@@ -808,10 +808,17 @@ async fn post_invitation(
         }
     }
     if purpose == wmp_core::invitation::INVITATION_PURPOSE_JOIN {
-        // The group the invitation joins its consumer into: a session the
-        // store must hold (the inviter's own group session), named by the
-        // caller. Unnamed or unknown: `-32602` — the invitation names a
-        // bootstrap target, never a guess.
+        // The group the invitation joins its consumer into: named by the
+        // caller, and it must be the CALLER'S OWN session (#277) — the
+        // mint is the group owner's act, the invitation speaks for them
+        // (its `sender` is the principal's key), and no one may invite
+        // into a group they do not hold. The refusal is ONE arm for the
+        // session the store does not hold and the session another
+        // principal owns, the same message byte for byte: the mint must
+        // not double as a session-id enumeration oracle (wmp-transport
+        // §4.3.1: "A server MUST NOT reveal that a session ID exists to
+        // a principal that does not own it", wmp-core §8.7.1's "refused
+        // as for an unknown session" — the plain-HTTP form of the gate).
         let session_id = body_value
             .get("session_id")
             .and_then(serde_json::Value::as_str)
@@ -823,10 +830,10 @@ async fn post_invitation(
                 "the join invitation names no session",
             );
         }
-        if server.store.get(&session_id).is_none() {
+        if wmp_core::session::owned_session(&*server.store, &principal, &session_id).is_none() {
             return error_response(
                 wmp_core::error::ERR_INVALID_PARAMS as i64,
-                "the join invitation names an unknown session",
+                "the join invitation names a session the caller does not own",
             );
         }
         invitation.session_id = session_id;

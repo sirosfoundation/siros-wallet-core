@@ -98,36 +98,6 @@ async fn deliver(app: &axum::Router, sender: &str, to: &str) {
     assert_eq!(status, StatusCode::NO_CONTENT, "the deliver notification");
 }
 
-/// An UNAUTHENTICATED `wmp.message.deliver` notification (#282's
-/// shape: no bearer, no session of the sender's own — the delivery
-/// that names any recipient string).
-async fn deliver_anonymous(app: &axum::Router, to: &str) {
-    let request = Request::builder()
-        .method("POST")
-        .uri("/wmp")
-        .header("content-type", "application/json")
-        .body(Body::from(
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "method": "wmp.message.deliver",
-                "params": {
-                    "wmp": { "version": "0.1" },
-                    "to": [to],
-                    "content_type": "text/plain",
-                    "body": { "text": "hello" }
-                }
-            })
-            .to_string(),
-        ))
-        .expect("build request");
-    let response = app.clone().oneshot(request).await.expect("serve");
-    assert_eq!(
-        response.status(),
-        StatusCode::NO_CONTENT,
-        "the anonymous deliver notification"
-    );
-}
-
 /// How many entries `session`'s mailbox box holds (the poll route).
 async fn box_entries(app: &axum::Router, session: &str) -> usize {
     let (_, answer) = post_wmp(
@@ -270,15 +240,24 @@ async fn the_sweep_expires_sessions_cleans_nonces_and_releases_state() {
 /// messages outside any session) never releases.
 #[tokio::test]
 async fn the_sweep_releases_an_orphaned_deliverys_state() {
-    let server = Arc::new(engine_adapter_server::EngineServer::new(Config::default()));
+    // The orphan minting: a session that creates, holds state, and then
+    // slips out of the store's live set without a close — the expired
+    // session's record is swept (#283) before the retention pass, so
+    // its id is a candidate the store no longer counts. (The original
+    // #282 shape minted via an anonymous deliver naming a never-session;
+    // the ownership gate (#275) now refuses that path, so the orphan is
+    // minted through a real session instead — the release semantics the
+    // sweep owns are unchanged.)
+    let store = Arc::new(MemorySessionStore::new());
+    let server = Arc::new(engine_adapter_server::EngineServer::with_stores(
+        Config::default(),
+        store.clone(),
+        Arc::new(MemoryInvitationStore::new()),
+    ));
     let app = router(server.clone());
-
-    // The deliver to a string that never named a session: a mailbox box
-    // and an outbox log minted for nothing (the ownership-gate wave
-    // refuses the unauthenticated path; this release is what bounds
-    // whatever still slips through or predates the gate).
-    deliver_anonymous(&app, "ses-never-was").await;
-    assert_eq!(box_entries(&app, "ses-never-was").await, 1);
+    let orphan = create_session(&app, "req-orphan", 1).await;
+    deliver(&app, &orphan, &orphan).await;
+    assert_eq!(box_entries(&app, &orphan).await, 1);
     assert_eq!(server.outbox.backlog().unwrap().session_logs, 1);
 
     // A message outside any session: the outbox's no-session log.
@@ -293,19 +272,26 @@ async fn the_sweep_releases_an_orphaned_deliverys_state() {
         .unwrap();
     assert_eq!(server.outbox.backlog().unwrap().session_logs, 2);
 
-    let report = engine_adapter_server::run_lifecycle_sweeps(unix_now(), &server);
-    assert_eq!(report.expired_sessions, Some(0), "no session ever existed");
-    assert_eq!(report.released_orphans, Some(1), "the orphaned id released");
+    // The sweep at one second past the orphan's expiry: the record goes,
+    // and the retention pass releases its box and log — while the
+    // no-session log never releases.
+    let report = engine_adapter_server::run_lifecycle_sweeps(unix_now() + 2, &server);
+    assert_eq!(report.expired_sessions, Some(1), "the orphan expired");
+    assert_eq!(
+        report.released_orphans,
+        Some(0),
+        "the expiry hook released it; no orphan remains"
+    );
 
     assert_eq!(
-        box_entries(&app, "ses-never-was").await,
+        box_entries(&app, &orphan).await,
         0,
-        "the orphaned box released"
+        "the expired session's box released"
     );
     assert_eq!(
         server.outbox.backlog().unwrap().session_logs,
         1,
-        "the orphaned log released; the no-session log stays"
+        "the expired session's log released; the no-session log stays"
     );
 }
 

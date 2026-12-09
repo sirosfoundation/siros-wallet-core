@@ -96,6 +96,34 @@ impl Session {
     }
 }
 
+/// The session `id` names when the store holds it and `principal` owns it.
+///
+/// The one session-ownership gate every session-scoped method answers
+/// through (the review's S2/S3/S4/S13, #275): wmp-core §8.7.1 — "a
+/// credential for a different principal is refused **as for an unknown
+/// session**" — makes a session the store does not hold and one owned by
+/// another principal indistinguishable, both answering `None`, so no
+/// caller learns that a session exists (wmp-transport §4.3.1: "A server
+/// MUST NOT reveal that a session ID exists to a principal that does not
+/// own it").
+///
+/// A request method that needs the session maps the `None` to the
+/// `-31000` (Session not found) refusal — the refusal itself carries no
+/// hint of which case it was; a notification drops the message silently.
+/// An unauthenticated principal (an empty [`Principal::key`]) owns
+/// nothing, so the gate fails closed for it too.
+pub fn owned_session(
+    store: &dyn SessionStore,
+    principal: &crate::principal::Principal,
+    id: &str,
+) -> Option<Session> {
+    let key = principal.key();
+    if key.is_empty() {
+        return None;
+    }
+    store.get(id).filter(|session| session.owned_by(&key))
+}
+
 /// The store that persists sessions.
 ///
 /// go-wmp splits optional capabilities (token rotation, create-if-absent,
