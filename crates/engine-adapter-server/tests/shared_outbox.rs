@@ -40,9 +40,11 @@ fn write(backend: &dyn SharedOutbox, session: &str, method: &str) -> u64 {
             "result": {},
         }
     });
+    // A backend that cannot log fails the test (#227, issue #237:
+    // never a fabricated id) — the contract under test is the write.
     backend
         .write(session, message.to_string().as_bytes())
-        .expect("the backend writes")
+        .expect("the backend logs the event")
         .id
 }
 
@@ -154,8 +156,11 @@ impl SharedOutbox for DeadOutbox {
         &self,
         _session: &str,
         _data: &[u8],
-    ) -> Result<engine_adapter_server::outbox::LoggedEvent, wmp_core::session::StoreError> {
-        Err(wmp_core::session::StoreError::Backend(
+    ) -> Result<
+        engine_adapter_server::outbox::LoggedEvent,
+        engine_adapter_server::shared_outbox::LogError,
+    > {
+        Err(engine_adapter_server::shared_outbox::LogError::Store(
             "the store is down".to_owned(),
         ))
     }
@@ -176,14 +181,22 @@ impl SharedOutbox for DeadOutbox {
     fn subscribe(
         &self,
         _session: &str,
-    ) -> tokio::sync::broadcast::Receiver<engine_adapter_server::outbox::LoggedEvent> {
-        let (sender, receiver) = tokio::sync::broadcast::channel(1);
-        drop(sender);
-        receiver
+    ) -> Result<
+        tokio::sync::broadcast::Receiver<engine_adapter_server::outbox::LoggedEvent>,
+        engine_adapter_server::shared_outbox::LogError,
+    > {
+        Err(engine_adapter_server::shared_outbox::LogError::Store(
+            "the store is down".to_owned(),
+        ))
     }
 
-    fn subscriber_count(&self, _session: &str) -> usize {
-        0
+    fn subscriber_count(
+        &self,
+        _session: &str,
+    ) -> Result<usize, engine_adapter_server::shared_outbox::LogError> {
+        Err(engine_adapter_server::shared_outbox::LogError::Store(
+            "the store is down".to_owned(),
+        ))
     }
 }
 
@@ -241,7 +254,9 @@ fn the_listener_survives_a_lagged_channel() {
             .expect("the clock")
             .as_nanos()
     );
-    let mut rx = shared.subscribe(&session);
+    let mut rx = shared
+        .subscribe(&session)
+        .expect("VALKEY_URL is set but the store subscribes");
     let recv_runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

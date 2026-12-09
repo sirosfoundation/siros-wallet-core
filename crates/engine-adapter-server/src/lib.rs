@@ -40,6 +40,8 @@ pub mod mcp_tools;
 pub mod outbox;
 pub mod participant;
 pub mod ports;
+pub mod ratelimit;
+pub mod retention;
 pub mod shared_outbox;
 pub mod token;
 pub mod transport;
@@ -53,6 +55,16 @@ use std::sync::Arc;
 
 use crate::outbox::Outbox;
 use wmp_core::peer::Peer;
+
+/// A `std::sync` lock is poisoned: a holder panicked mid-mutation and the
+/// guarded state may be half-written. The engine never reads through a
+/// poison (issue #237's rule, as the session service treats a poisoned
+/// store): a request answers `-32603`, a notification names the drop in
+/// the log — the half-written state is never served as if it were
+/// consistent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the lock is poisoned; a holder died mid-mutation")]
+pub struct PoisonedLock;
 
 /// The running engine server: everything the routes need.
 pub struct EngineServer {
@@ -80,6 +92,21 @@ pub struct EngineServer {
     /// ES256 pair the create endpoint signs with and the consume path
     /// verifies. None when `public_url` is unset (the endpoint refuses).
     pub invitation_key: Option<Arc<crate::invitation::InvitationKey>>,
+    /// The session service the session methods run on (#283): the
+    /// lifecycle sweep's target — `SessionService::sweep` removes the
+    /// expired sessions and runs the expire hooks, each one the
+    /// [`retention`](Self::retention)'s release.
+    pub session_service: Arc<wmp_core::sessionservice::SessionService>,
+    /// The engine's retention (#282): the per-session release paths —
+    /// the mailbox, the outbox's session logs, the group registry —
+    /// driven by the expire hooks, the close path, and the lifecycle
+    /// sweep's orphan pass.
+    pub retention: Arc<crate::retention::Retention>,
+    /// The invitation mint limiter (#283): the per-principal cap on
+    /// `POST /wmp/invitation` (wmp-core §8.6's "Implementations SHOULD
+    /// enforce rate limits per participant"), refusing with `-31007`
+    /// (§3.8's code set) past the cap.
+    pub mint_limiter: Arc<crate::ratelimit::MintLimiter>,
     /// The participant's signing credential (issue #100): the
     /// certificate chain + signer the well-known's signed form rides —
     /// the PEM pair from the config, or a PKCS#11 token (CS-15 §8.4's
@@ -196,7 +223,7 @@ impl EngineServer {
                     .ok()
             })
             .flatten();
-        let (peer, runtime) = build_peer(
+        let (peer, runtime, session_service, retention) = build_peer(
             &peer_config,
             &peer_store,
             ports.clone(),
@@ -249,6 +276,11 @@ impl EngineServer {
             revocation,
             invitations,
             invitation_key,
+            session_service,
+            retention,
+            mint_limiter: Arc::new(crate::ratelimit::MintLimiter::new(
+                config.invitation_mint_limit,
+            )),
             participant_credential: crate::participant::from_config(&config),
             config,
         }
@@ -304,7 +336,7 @@ impl EngineServer {
                     .ok()
             })
             .flatten();
-        let (peer, runtime) = build_peer(
+        let (peer, runtime, session_service, retention) = build_peer(
             &peer_config,
             &peer_store,
             ports.clone(),
@@ -338,6 +370,11 @@ impl EngineServer {
             revocation,
             invitations,
             invitation_key,
+            session_service,
+            retention,
+            mint_limiter: Arc::new(crate::ratelimit::MintLimiter::new(
+                config.invitation_mint_limit,
+            )),
             participant_credential: crate::participant::from_config(&config),
             config,
         }
@@ -405,7 +442,12 @@ fn build_peer(
     flows: Arc<crate::host_bridge::FlowSessions>,
     invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
     invitation_key: Option<&Arc<crate::invitation::InvitationKey>>,
-) -> (Arc<Peer>, Arc<engine_core::runtime::FlowRuntime>) {
+) -> (
+    Arc<Peer>,
+    Arc<engine_core::runtime::FlowRuntime>,
+    Arc<wmp_core::sessionservice::SessionService>,
+    Arc<crate::retention::Retention>,
+) {
     // The peer needs a handler; the handler needs the runtime; the runtime
     // needs the peer. Break the cycle: build the runtime over a
     // placeholder peer first, then the real handler, then the real peer,
@@ -429,6 +471,13 @@ fn build_peer(
         invitations,
         invitation_key,
     );
+    // #283/#282: the sweep's targets leave the handler with the server —
+    // the session service the lifecycle sweep drives, and the retention
+    // whose release paths the sweep and the expire hooks run. The peer
+    // keeps the handler; these two live on the server so the periodic
+    // task and the routes address the same instances.
+    let session_service = handler.session_service().clone();
+    let retention = handler.retention().clone();
     let peer = wmp_core::peer::PeerBuilder::new(handler)
         .session_store(store.clone())
         .transport(Arc::new(crate::outbox::OutboxTransport::new(
@@ -486,7 +535,7 @@ fn build_peer(
     };
     let peer = peer.build();
     runtime.set_peer(peer.clone());
-    (peer, runtime)
+    (peer, runtime, session_service, retention)
 }
 
 /// A placeholder handler that answers every request with `-32601`,
@@ -510,6 +559,83 @@ pub fn main_entry() {
     runtime.block_on(async_main());
 }
 
+/// The lifecycle sweep period (#283): sixty seconds — the design-line
+/// port's own sweep period, the established shape the review's fix
+/// direction names.
+pub const SWEEP_PERIOD_SECS: u64 = 60;
+
+/// What one pass of the lifecycle sweeps did (#283). Each count is
+/// `None` when that step's store errored — the pass logs it loudly and
+/// the next tick retries; expired state persists only until the store
+/// answers again.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SweepReport {
+    /// The expired sessions the session sweep removed (whose expire
+    /// hooks released each one's mailbox box, outbox log and group
+    /// memberships — the retention, #282).
+    pub expired_sessions: Option<usize>,
+    /// The expired invitation nonces the cleanup removed.
+    pub cleaned_nonces: Option<usize>,
+    /// The session ids whose per-session state the orphan pass released
+    /// (#282): ids the store no longer counts live — the state a
+    /// deliver minted for an id that never was a session, and the state
+    /// a store without expire hooks leaves behind.
+    pub released_orphans: Option<usize>,
+}
+
+/// One pass of the lifecycle sweeps (#283, #282): the expired sessions
+/// ([`SessionService::sweep`](wmp_core::sessionservice::SessionService::sweep)
+/// — whose expire hooks release each ended session's state), the expired
+/// invitation nonces
+/// ([`InvitationStore::cleanup`](wmp_core::invitation::InvitationStore::cleanup)),
+/// and the per-session state whose session the store no longer holds
+/// (the retention's orphan release).
+///
+/// Failing loud: a step whose store errors is printed to stderr — a
+/// stuck sweep means expired state persists, and the operator must see
+/// it every tick until the store answers. The pass never aborts the
+/// server; the next tick retries.
+pub fn run_lifecycle_sweeps(now: i64, server: &EngineServer) -> SweepReport {
+    let mut report = SweepReport::default();
+    match server.session_service.sweep(now) {
+        Ok(count) => report.expired_sessions = Some(count),
+        Err(err) => eprintln!(
+            "engine-server: the session sweep failed ({err}); expired sessions persist until the store answers"
+        ),
+    }
+    match server.invitations.cleanup(now) {
+        Ok(count) => report.cleaned_nonces = Some(count),
+        Err(err) => eprintln!(
+            "engine-server: the invitation nonce cleanup failed ({err}); expired nonces persist until the store answers"
+        ),
+    }
+    match server.retention.release_orphans(now) {
+        Ok(count) => report.released_orphans = Some(count),
+        Err(err) => eprintln!(
+            "engine-server: the retention orphan release failed ({err}); ended sessions' state persists until the store answers"
+        ),
+    }
+    report
+}
+
+/// Spawns the lifecycle sweeps on the runtime (#283): a task that runs
+/// [`run_lifecycle_sweeps`] every [`SWEEP_PERIOD_SECS`] ticks, reading
+/// the time from `clock` (the standalone server passes the system
+/// clock; an embedder may inject its own). The first tick fires
+/// immediately — a restart sweeps the state the previous process left.
+pub fn spawn_lifecycle_sweeps(
+    server: Arc<EngineServer>,
+    clock: wmp_core::sessionservice::Clock,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(SWEEP_PERIOD_SECS));
+        loop {
+            tick.tick().await;
+            run_lifecycle_sweeps((clock)(), &server);
+        }
+    })
+}
+
 async fn async_main() {
     // The full-fidelity form first: `ENGINE_CONFIG` names a JSON file.
     // Then the container's form: the `ENGINE_*` variables over the
@@ -521,6 +647,13 @@ async fn async_main() {
         .unwrap_or_else(config::Config::from_env);
 
     let server = Arc::new(EngineServer::new(config.clone()));
+
+    // #283: the lifecycle sweeps on the server's runtime — the periodic
+    // task that runs the session sweep, the invitation-nonce cleanup and
+    // the retention's orphan release every tick, so expired state ends
+    // with its session instead of outliving the process.
+    spawn_lifecycle_sweeps(server.clone(), crate::handler::system_clock());
+
     let app = transport::router(server);
 
     let listener = tokio::net::TcpListener::bind(&config.listen_addr)

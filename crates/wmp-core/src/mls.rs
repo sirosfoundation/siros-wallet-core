@@ -16,7 +16,8 @@ use serde_json::value::RawValue;
 
 use crate::context::RequestContext;
 use crate::error::{
-    RpcError, ERR_CAPABILITY_NOT_SUPPORTED, ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS, ERR_MLS_ERROR,
+    RpcError, ERR_CAPABILITY_NOT_SUPPORTED, ERR_GROUP_NOT_FOUND, ERR_INTERNAL_ERROR,
+    ERR_INVALID_PARAMS, ERR_MLS_ERROR,
 };
 use crate::handler::HandlerError;
 use crate::profile::{DispatchResult, Profile};
@@ -89,6 +90,10 @@ pub struct GroupCreateResult {
 pub struct GroupJoinParams {
     /// The `wmp` envelope.
     pub wmp: Metadata,
+    /// The group the join announces (wmp-mls §3.2: the join names its
+    /// group — a session carries many groups, so the Welcome's group is
+    /// named, never guessed from the map's order).
+    pub group_id: String,
     /// Whether the Welcome was processed.
     pub welcome_processed: bool,
 }
@@ -273,12 +278,26 @@ pub trait MlsProvider: Send + Sync {
     fn generate_key_package(&self, cipher_suite: i64) -> Result<KeyPackage, HandlerError>;
 
     /// Creates a new group, returning the GroupInfo and the base64url
-    /// Welcomes keyed by participant.
+    /// Welcomes keyed by participant. `group_id` names the group
+    /// (wmp-mls §3.1's `group_id` — the base64url form of the MLS
+    /// GroupId bytes, wmp-mls §9.1): an empty name mints a fresh
+    /// random GroupId; a non-empty one mints the group UNDER that
+    /// name (RFC 9420 §11: the group creator chooses the opaque
+    /// GroupId), refusing a name the provider already holds — the
+    /// same group name must answer the same group state.
     fn create_group(
         &self,
         cipher_suite: i64,
+        group_id: &str,
         participants: &[String],
     ) -> Result<(String, BTreeMap<String, String>), HandlerError>;
+
+    /// The group's current epoch, read-only (wmp-mls §3.2: the Welcome
+    /// was processed before the join announces, so the epoch is the
+    /// group's live one, never a stored record's guess). An unknown
+    /// group refuses with `-31022` (wmp-core §3.8: the member holds no
+    /// state for the group named).
+    fn group_epoch(&self, group_id: &str) -> Result<i64, HandlerError>;
 
     /// Processes an incoming Welcome, joining the group.
     fn process_welcome(&self, welcome: &str) -> Result<(String, i64), HandlerError>;
@@ -485,10 +504,12 @@ impl MlsHandler for NoopMlsHandler {
         _ctx: &RequestContext,
         params: &GroupJoinParams,
     ) -> Result<GroupJoinResult, HandlerError> {
-        // In noop mode, the join is accepted without checking a Welcome.
+        // In noop mode, the join is accepted without checking a Welcome;
+        // the group the join names is the group it announces (spec §3.2:
+        // the join names its group).
         Ok(GroupJoinResult {
             wmp: params.wmp.clone(),
-            group_id: String::new(),
+            group_id: params.group_id.clone(),
             epoch: 0,
         })
     }
@@ -616,14 +637,32 @@ impl MlsProvider for NoopMlsProvider {
     fn create_group(
         &self,
         _cipher_suite: i64,
+        group_id: &str,
         participants: &[String],
     ) -> Result<(String, BTreeMap<String, String>), HandlerError> {
-        // Empty group info and empty welcomes, as in go-wmp.
+        // Empty group info and empty welcomes, as in go-wmp. The
+        // registry shape: the noop answers the name it was given.
         let welcomes: BTreeMap<String, String> = participants
             .iter()
             .map(|p| (p.clone(), String::new()))
             .collect();
-        Ok((String::new(), welcomes))
+        Ok((group_id.to_owned(), welcomes))
+    }
+
+    fn group_epoch(&self, group_id: &str) -> Result<i64, HandlerError> {
+        // The noop's one group is its fixed id (the same contract
+        // process_welcome_for_group holds): any other name is a group
+        // the noop does not hold.
+        if group_id == "noop-group" {
+            return Ok(0);
+        }
+        Err(RpcError::new(
+            ERR_GROUP_NOT_FOUND,
+            Some(serde_json::json!({
+                "reason": "unknown group", "group_id": group_id,
+            })),
+        )
+        .into())
     }
 
     fn process_welcome(&self, _welcome: &str) -> Result<(String, i64), HandlerError> {

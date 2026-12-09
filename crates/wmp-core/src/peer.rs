@@ -302,9 +302,10 @@ impl Peer {
                 ));
             }
         }
-        // Enrich the context with the (unauthenticated) sender and session
-        // claims; callers verify identity assertions and ownership. A store
-        // failure here fails the request: it must not read as "no session".
+        // Enrich the context with the (unauthenticated) sender claim and
+        // the owner-gated session (#275); callers verify identity
+        // assertions. A store failure here fails the request: it must
+        // not read as "no session" (#228).
         let ctx = match self.enrich_context(&ctx, &request) {
             Ok(ctx) => ctx,
             Err(_) => {
@@ -374,14 +375,23 @@ impl Peer {
     }
 
     /// Adds the sender and the session named in the request's `wmp`
-    /// metadata to the context. These are unauthenticated claims.
+    /// metadata to the context. The sender stays an unauthenticated claim;
+    /// the session does not: a request that carries an authenticated
+    /// principal resolves the session only when the principal owns it
+    /// (#275) — the single ownership gate of
+    /// [`crate::session::owned_session`] — so a session owned by another
+    /// principal stays as unresolvable here as one the store does not hold
+    /// (wmp-core §8.7.1), and the dispatch below answers it with the
+    /// session's own semantics. A request that carries no principal keeps
+    /// the legacy resolution: deployments that authorize at their own
+    /// transport answer for this themselves.
     ///
-    /// A store that cannot answer fails the request: a session read that
-    /// errors must not read as "no session" — the flow-start gate answers
-    /// `-31000` for a session that does not resolve, and the clients'
-    /// session-loss recovery re-creates the session on exactly that code
-    /// (the gdc 2026-11-17 class), so the outage answers `-32603`
-    /// instead (wmp-core §3.8, #228).
+    /// A store that cannot answer fails the request (#228): a session read
+    /// that errors must not read as "no session" — the flow-start gate
+    /// answers `-31000` for a session that does not resolve, and the
+    /// clients' session-loss recovery re-creates the session on exactly
+    /// that code (the gdc 2026-11-17 class), so the outage answers
+    /// `-32603` instead (wmp-core §3.8).
     fn enrich_context(
         &self,
         ctx: &RequestContext,
@@ -401,7 +411,17 @@ impl Peer {
             if let Some(session_id) = wmp.get("session_id").and_then(|s| s.as_str()) {
                 if !session_id.is_empty() {
                     if let Some(store) = self.store() {
-                        match store.get(session_id) {
+                        let session = match ctx
+                            .principal
+                            .as_ref()
+                            .filter(|principal| principal.is_authenticated())
+                        {
+                            Some(principal) => {
+                                crate::session::owned_session(&*store, principal, session_id)
+                            }
+                            None => store.get(session_id),
+                        };
+                        match session {
                             Ok(Some(session)) => ctx.session = Some(session),
                             Ok(None) => {}
                             Err(_) => {

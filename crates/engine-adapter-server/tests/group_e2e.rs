@@ -66,7 +66,9 @@ async fn post_wmp_as(
 }
 
 /// `POST /wmp/invitation` with a JSON body, answering the status and the
-/// parsed answer.
+/// parsed answer. The mint rides the group owner's bearer ("e2e-test"):
+/// #277's gate requires the named session to be the CALLER's own, and
+/// both group tests create their group sessions under that principal.
 async fn post_invitation(
     app: &axum::Router,
     body: serde_json::Value,
@@ -75,7 +77,7 @@ async fn post_invitation(
         .method("POST")
         .uri("/wmp/invitation")
         .header("content-type", "application/json")
-        .header("authorization", "Bearer e2e-inviter")
+        .header("authorization", "Bearer e2e-test")
         .body(Body::from(body.to_string()))
         .expect("build");
     let response = app.clone().oneshot(request).await.expect("serve");
@@ -164,6 +166,82 @@ async fn box_entries(app: &axum::Router, bearer: &str, session: &str, id: &str) 
         .cloned()
         .unwrap_or_default()
         .len()
+}
+
+/// Reads the stream until a quiet window passes, answering how many
+/// `wmp.message.deliver` events were seen — the drain that makes a
+/// later silence check meaningful: a fresh SSE stream replays the
+/// outbox's log first (transport §4.3.2), so what a stream carries
+/// right after opening is the backlog, not the live feed.
+async fn drained_deliver_events(
+    stream: &mut axum::body::BodyDataStream,
+    text: &mut String,
+) -> usize {
+    let mut seen = 0;
+    loop {
+        let Ok(frame) =
+            tokio::time::timeout(std::time::Duration::from_millis(750), stream.next()).await
+        else {
+            return seen;
+        };
+        let Some(Ok(bytes)) = frame else { return seen };
+        text.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(at) = text.find("data: ") {
+            let after = at + 6;
+            let Some(newline) = text[after..].find('\n') else {
+                break;
+            };
+            let line = text[after..after + newline].to_owned();
+            text.drain(..after + newline + 1);
+            if line.starts_with('{') {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+                    if value.get("method").and_then(serde_json::Value::as_str)
+                        == Some("wmp.message.deliver")
+                    {
+                        seen += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The next `wmp.message.deliver` event off an open member stream, or
+/// `None` when a quiet window passes without one — the observation
+/// channel for a session whose box can no longer be polled: the poll of
+/// a session the store no longer holds answers `-31000` (#275, the
+/// session's own semantics), so what the box still receives is read
+/// live, off the stream the member opened while its session stood.
+async fn next_deliver_event(
+    stream: &mut axum::body::BodyDataStream,
+    text: &mut String,
+) -> Option<serde_json::Value> {
+    loop {
+        let Ok(frame) =
+            tokio::time::timeout(std::time::Duration::from_millis(750), stream.next()).await
+        else {
+            return None;
+        };
+        let Some(Ok(bytes)) = frame else { return None };
+        text.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(at) = text.find("data: ") {
+            let after = at + 6;
+            let Some(newline) = text[after..].find('\n') else {
+                break;
+            };
+            let line = text[after..after + newline].to_owned();
+            text.drain(..after + newline + 1);
+            if line.starts_with('{') {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+                    if value.get("method").and_then(serde_json::Value::as_str)
+                        == Some("wmp.message.deliver")
+                    {
+                        return Some(value);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -368,8 +446,15 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
     assert_eq!(close_status, StatusCode::NO_CONTENT, "the member close");
 
     // A deliver to the group AFTER the leave: the member's box gets
-    // nothing new (the poll answers the same entries — the leave dropped
-    // the membership, no new delivery lands).
+    // nothing new. The member's session is closed, so its box can no
+    // longer be polled — the poll answers the session's own `-31000`
+    // (#275, the code the SDK recovery keys on) — and the no-new-delivery
+    // is observed on the member's still-open stream: the fan-out reaches
+    // a member's box only while the membership stands. The close also
+    // released the member's per-session state (#269: under every retention
+    // option the mailbox goes when its session ends; #282's release) —
+    // no pre-leave entry survives, and the post-leave delivery, its
+    // membership gone, landed nowhere.
     let (deliver_status, _) = post_wmp(
         &app,
         serde_json::json!({
@@ -400,15 +485,21 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
         .to_string(),
     )
     .await;
-    let after_messages = polled_again
-        .pointer("/result/messages")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    assert_eq!(
+        polled_again
+            .pointer("/error/code")
+            .and_then(serde_json::Value::as_i64),
+        Some(-31000),
+        "the closed session's poll answers Session not found: {polled_again}"
+    );
+    // The stream assertion stands (the membership dropped — no delivery
+    // reached it); the released box agrees: this branch's idiom observes
+    // the release through the closed session's own -31000 poll above.
     assert!(
-        after_messages.len() == 1,
-        "the left member's box carries only its pre-leave delivery ({} entries), never the post-leave one",
-        after_messages.len()
+        next_deliver_event(&mut stream_m, &mut text_m)
+            .await
+            .is_none(),
+        "the left member's stream carries no post-leave delivery — the membership dropped"
     );
 }
 
@@ -614,6 +705,33 @@ async fn a_non_owners_close_keeps_the_memberships_an_owners_close_evicts() {
         "the refused close kept the group membership — the delivery landed"
     );
 
+    // The member's stream, opened while its session stands: after the
+    // owner's close the box can no longer be polled (the poll answers
+    // the session's own -31000, #275), so the eviction's observable —
+    // no further delivery reaching the member — is read live off it.
+    let sse_member = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/wmp/events?session_id={session_m}"))
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(sse_member.status(), StatusCode::OK);
+    let mut stream_member = sse_member.into_body().into_data_stream();
+    let mut text_member = String::new();
+    // The replayed backlog first (transport §4.3.2): the two deliveries
+    // the member's box took before the stream opened. Once drained, the
+    // stream rests — so anything it carries after the close below is a
+    // NEW delivery, and nothing arriving is the eviction's proof.
+    assert_eq!(
+        drained_deliver_events(&mut stream_member, &mut text_member).await,
+        2,
+        "the member's stream replays its two pre-close deliveries"
+    );
+
     // ── A close by the OWNER (the member's principal) ──────────────────
     let (status, _) = post_wmp_as(
         &app,
@@ -657,13 +775,47 @@ async fn a_non_owners_close_keeps_the_memberships_an_owners_close_evicts() {
         "the owner's close deleted the session: {gone}"
     );
 
-    // The eviction ran: the group's next delivery reaches only A's box —
-    // the member's carries nothing new.
+    // The eviction ran: the group's next delivery reaches only A's box.
+    // The member's session is closed — its poll answers the session's own
+    // `-31000` — and its stream, still open, carries nothing: the
+    // membership the close dropped is what made the member a target.
+    // The close also released the member's own state with it (#282,
+    // #269: the mailbox goes when its session ends) — the released box
+    // stays empty: a re-created box would carry the delivery the
+    // dropped membership must not land.
     let (status, _) = deliver_to_group(&app, &session_a_id, "after the owner close").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, polled_after_close) = post_wmp_as(
+        &app,
+        "e2e-member",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "req-poll-3",
+            "method": "wmp.message.poll",
+            "params": {
+                "wmp": { "version": "0.1", "session_id": session_m },
+                "since": ""
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(
+        polled_after_close
+            .pointer("/error/code")
+            .and_then(serde_json::Value::as_i64),
+        Some(-31000),
+        "the closed session's poll answers Session not found: {polled_after_close}"
+    );
+    assert!(
+        next_deliver_event(&mut stream_member, &mut text_member)
+            .await
+            .is_none(),
+        "the owner's close dropped the membership — no delivery reached the member's stream"
+    );
     assert_eq!(
         box_entries(&app, "e2e-member", &session_m, "req-poll-3").await,
-        2,
-        "the owner's close dropped the membership — no delivery landed"
+        0,
+        "the owner's close dropped the membership and released the box — no delivery landed"
     );
 }

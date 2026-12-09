@@ -123,20 +123,35 @@ impl OpenMlsProvider {
 
     /// A provider whose MLS credential is the X.509 certificate chain
     /// (wmp-mls §2.3: "each participant uses the MLS credential type
-    /// appropriate for their scheme" — the `mtls`/`x5c` schemes carry the
+    /// appropriate for their scheme" — the `mtls`/`x50c` schemes carry the
     /// subscriber certificate, not a bare identity string). The chain is
     /// DER, leaf first; the MLS credential carries it so the group's peers
     /// find the member by certificate (found live at the Cleverbase
     /// interop: Echo's MLS refused to decrypt our messages because our
     /// member carried a BasicCredential while the scheme called for X.509).
     ///
-    /// The member signs with a fresh Ed25519 key here — blind to the
-    /// chain's key algorithm; [`Self::for_identity_with_certificate_and_key`]
-    /// is the form that carries the leaf's own private key.
+    /// A chain arrives WITH its leaf's private key or not at all (#291):
+    /// RFC 9420 §5.3 — "the public key encoded in the
+    /// subjectPublicKeyInfo of the end-entity certificate MUST be
+    /// identical to the signature_key" — so a fresh Ed25519 pair minted
+    /// beside the chain would sign with a key the certificate never
+    /// certified, and the group's peers refuse the member ("the leaf
+    /// node signature is not valid"). The chain+key form is
+    /// [`Self::for_identity_with_certificate_and_key`].
     pub fn for_identity_with_certificate(
         identity: &str,
         certificate_chain_der: Option<Vec<Vec<u8>>>,
     ) -> Result<Self, HandlerError> {
+        if certificate_chain_der
+            .as_ref()
+            .is_some_and(|chain| !chain.is_empty())
+        {
+            return Err(mls_error(
+                "the certificate chain arrives without the leaf's private key — the MLS \
+                 credential's key must be the certificate's (RFC 9420 §5.3); pass the \
+                 leaf's PKCS#8 key",
+            ));
+        }
         Self::for_identity_with_certificate_and_key(identity, certificate_chain_der, None)
     }
 
@@ -150,8 +165,10 @@ impl OpenMlsProvider {
     /// `private_key_der` is the leaf's private key, PKCS#8 (RFC 5958) —
     /// the one DER form that names its own algorithm (the OID), so the
     /// signer type derives from the key itself: Ed25519 (RFC 8410 §7)
-    /// or P-256 (RFC 5915). Without a key the member signs with a fresh
-    /// Ed25519 pair (the current behaviour).
+    /// or P-256 (RFC 5915). Without a certificate chain the member
+    /// signs with a fresh Ed25519 pair (the basic credential's own
+    /// key); a chain never arrives without its key (#291, RFC 9420
+    /// §5.3).
     pub fn for_identity_with_certificate_and_key(
         identity: &str,
         certificate_chain_der: Option<Vec<Vec<u8>>>,
@@ -197,7 +214,9 @@ impl OpenMlsProvider {
     /// their scheme" — the mtls/x5c schemes carry the chain, and the
     /// group's peers find the member by it), the basic credential
     /// otherwise (the did/opaque schemes' bare identity string).
-    fn credential(&self) -> CredentialWithKey {
+    /// Fallible: an oversize chain member exceeds the MLS varint range
+    /// (RFC 9420 §2.1.2) and refuses rather than truncating (#291).
+    fn credential(&self) -> Result<CredentialWithKey, HandlerError> {
         let credential = if !self.certificate_chain.is_empty() {
             // The X.509 credential content: the TLS-encoded certificate
             // chain (each cert: uint16 length + DER bytes), which
@@ -205,18 +224,20 @@ impl OpenMlsProvider {
             let mut content = Vec::new();
             for cert in &self.certificate_chain {
                 // The certificate length rides the MLS varint encoding
-                // (RFC 9420 §5.3: 0xxxxxxx for 0-127, 01xxxxxx xxxxxxxx
-                // for 128-16383), NOT a uint16 — the uint16 form writes
-                // `03 36` for 822 bytes where the protocol expects `43 36`.
-                // Found live at the interop: Echo's ts-mls stopped with
-                // "Data length exceeds buffer" on the uint16 form.
-                let len = cert.len().min(16383);
-                if len < 128 {
-                    content.push(len as u8);
-                } else {
-                    content.push(0x40 | ((len >> 8) & 0x3F) as u8);
-                    content.push((len & 0xFF) as u8);
-                }
+                // (RFC 9420 §2.1.2: the two most significant bits of
+                // the first byte encode the length in bytes — 00 = one
+                // byte for 0-63, 01 = two bytes for 64-16383, 10 = FOUR
+                // bytes for 16384-2^30-1, 11 invalid — and the encoded
+                // value MUST use the smallest form), NOT a uint16 and
+                // NOT a capped two-byte form (#291: a certificate
+                // longer than 16383 bytes — a long chain's leaf — got
+                // a wrong length prefix, desyncing the whole chain;
+                // a 64-127 byte length took the one-byte form, which
+                // decodes as a two-byte prefix eating the first DER
+                // byte). Found live at the interop for the 128-16383
+                // range: Echo's ts-mls stopped with "Data length
+                // exceeds buffer" on the uint16 form.
+                mls_varint(cert.len(), &mut content)?;
                 content.extend_from_slice(cert);
             }
             openmls::credentials::Credential::new(
@@ -226,21 +247,10 @@ impl OpenMlsProvider {
         } else {
             BasicCredential::new(self.identity.as_bytes().to_vec()).into()
         };
-        CredentialWithKey {
+        Ok(CredentialWithKey {
             credential,
             signature_key: self.signer.public().to_vec().into(),
-        }
-    }
-
-    /// A group's WMP id (`grp-<serial>`), minted. Retained for the engine
-    /// handler's own group naming (the FFI surface keys by the MLS
-    /// GroupId — see `create_group`); unused here since the id moved.
-    #[allow(dead_code)]
-    fn mint_id(&self) -> String {
-        let mut next = self.next.lock().unwrap_or_else(|p| p.into_inner());
-        let id = format!("grp-{:04}", *next);
-        *next += 1;
-        id
+        })
     }
 
     /// The epoch as the WMP results name it.
@@ -266,7 +276,17 @@ impl OpenMlsProvider {
         };
         StagedWelcome::new_from_welcome(
             &self.crypto,
-            &MlsGroupJoinConfig::default(),
+            // The join keeps the ratchet tree riding the group's
+            // GroupInfo (the create pins `use_ratchet_tree_extension`,
+            // so the Welcome this member processed carried it — the
+            // book's own async handshaking rule): a member that joined
+            // by a tree-bearing Welcome mints tree-bearing Welcomes for
+            // ITS adds, or the added member cannot join ("No ratchet
+            // tree available", found by the engine handler's add flow
+            // — the default join config drops the extension).
+            &MlsGroupJoinConfig::builder()
+                .use_ratchet_tree_extension(true)
+                .build(),
             welcome,
             // The ratchet tree rides the Welcome's GroupInfo (the create's
             // use_ratchet_tree_extension) — nothing out of band.
@@ -306,10 +326,9 @@ impl OpenMlsProvider {
         // member's group by it, so the creator's id addresses the joiner's
         // group too.
         let group_id = base64url(group.group_id().as_slice());
-        self.groups
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(group_id.clone(), group);
+        // A poisoned map answers -32603 (#296), never the state a
+        // panic left.
+        self.locked_groups()?.insert(group_id.clone(), group);
         Ok((group_id, epoch))
     }
 }
@@ -351,7 +370,7 @@ impl MlsProvider for OpenMlsProvider {
         self.signer
             .store(self.crypto.storage())
             .map_err(|e| mls_error(&e.to_string()))?;
-        let credential = self.credential();
+        let credential = self.credential()?;
         let bundle = KeyPackage::builder()
             // The published package must be addable to any group the
             // wire spec's accepted_credential_types ([x509, basic],
@@ -382,7 +401,8 @@ impl MlsProvider for OpenMlsProvider {
             .tls_serialize_detached()
             .map_err(|e| mls_error(&e.to_string()))?;
         let id = {
-            let mut next = self.next.lock().unwrap_or_else(|p| p.into_inner());
+            // A poisoned counter answers -32603 (#296).
+            let mut next = self.locked_next()?;
             let id = format!("kp-{:04}", *next);
             *next += 1;
             id
@@ -413,9 +433,36 @@ impl MlsProvider for OpenMlsProvider {
     fn create_group(
         &self,
         cipher_suite: i64,
+        group_id: &str,
         participants: &[String],
     ) -> Result<(String, BTreeMap<String, String>), HandlerError> {
         let suite = Self::suite(cipher_suite)?;
+        // The group's own name (wmp-mls §3.1's `group_id` — the
+        // base64url form of the MLS GroupId bytes, §9.1): an empty name
+        // mints a fresh random GroupId (the wallet's local mint — the
+        // FFI path); a non-empty name is decoded and the group is
+        // minted UNDER it (RFC 9420 §11: the creator chooses the opaque
+        // GroupId), so the id the create answers is the id every later
+        // group operation keys by — the same id a joiner's
+        // process_welcome answers (the FFI contract). A malformed name
+        // refuses (it is not the base64url form the spec defines).
+        let named = if group_id.is_empty() {
+            None
+        } else {
+            Some(decode_base64url(group_id)?)
+        };
+        // The overwrite refusal (#291): a create on a name the provider
+        // already holds would silently replace the group's state with a
+        // fresh epoch-0 group — the same name must answer the same
+        // group. The check runs BEFORE the mint so a duplicate costs
+        // no group state.
+        if let Some(bytes) = &named {
+            let canonical = base64url(bytes);
+            let groups = self.locked_groups()?;
+            if groups.contains_key(&canonical) {
+                return Err(group_exists(&canonical));
+            }
+        }
         let group = MlsGroup::builder()
             // The suite the caller names governs the group (spec §3.1's
             // cipher_suite param). The builder's own default is 0x0001,
@@ -426,6 +473,14 @@ impl MlsProvider for OpenMlsProvider {
             // certificate-key suite after the 0.10 upgrade: the group
             // was 0x0001 while the added member's package was 0x0002).
             .ciphersuite(suite)
+            // The named create mints the GroupId the caller chose
+            // (RFC 9420 §11: the creator picks the opaque GroupId; the
+            // MLS-ARCH duty on the chooser is uniqueness per creator —
+            // the overwrite refusal above holds it here).
+            .with_group_id(match &named {
+                Some(bytes) => GroupId::from_slice(bytes),
+                None => GroupId::random(self.crypto.rand()),
+            })
             // The Welcome's GroupInfo carries the ratchet tree (the
             // extension), so the joiner needs nothing out of band - the
             // book's own async handshaking rule.
@@ -457,7 +512,7 @@ impl MlsProvider for OpenMlsProvider {
                 None,
                 Some(&[CredentialType::Basic, CredentialType::X509]),
             ))
-            .build(&self.crypto, &self.signer, self.credential())
+            .build(&self.crypto, &self.signer, self.credential()?)
             .map_err(|e| mls_error(&e.to_string()))?;
         // The participants the create names join by the add flow once
         // their KeyPackages arrive; the create still answers a Welcome per
@@ -470,11 +525,28 @@ impl MlsProvider for OpenMlsProvider {
             ));
         }
         let group_id = base64url(group.group_id().as_slice());
-        self.groups
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(group_id.clone(), group);
+        let mut groups = self.locked_groups()?;
+        // The fresh-mint collision arm: a random GroupId colliding with
+        // a held group would overwrite it — refuse rather than replace
+        // (the named arm checked before the mint; this one checks the
+        // mint's own id).
+        if groups.contains_key(&group_id) {
+            return Err(group_exists(&group_id));
+        }
+        groups.insert(group_id.clone(), group);
         Ok((group_id, BTreeMap::new()))
+    }
+
+    /// The group's current epoch, read-only (spec §3.2: the Welcome was
+    /// processed before the join announces, so the epoch answered is the
+    /// group's live one). An unknown group answers `-31022` (#291: the
+    /// join used to answer the greatest id in a map).
+    fn group_epoch(&self, group_id: &str) -> Result<i64, HandlerError> {
+        let groups = self.locked_groups()?;
+        let Some(group) = groups.get(group_id) else {
+            return Err(no_group(group_id));
+        };
+        Ok(Self::epoch(group))
     }
 
     /// Joins by processing a Welcome (spec §3.2): the member's own key
@@ -527,7 +599,7 @@ impl MlsProvider for OpenMlsProvider {
         group_id: &str,
         key_package: &str,
     ) -> Result<(String, String), HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -554,7 +626,7 @@ impl MlsProvider for OpenMlsProvider {
 
     /// Removes a member (spec §3.4): the commit.
     fn remove_member(&self, group_id: &str, participant: &str) -> Result<String, HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -581,7 +653,7 @@ impl MlsProvider for OpenMlsProvider {
     /// round-trip test: a member processed a removal commit and its
     /// epoch stayed put).
     fn process_commit(&self, group_id: &str, commit: &str) -> Result<i64, HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -604,7 +676,7 @@ impl MlsProvider for OpenMlsProvider {
 
     /// A self-update commit (spec §3.5): the new leaf's commit, merged.
     fn self_update(&self, group_id: &str) -> Result<String, HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -624,7 +696,7 @@ impl MlsProvider for OpenMlsProvider {
     /// Encrypts plaintext for the group (spec §4): the ciphertext, the
     /// epoch it was encrypted under.
     fn encrypt(&self, group_id: &str, plaintext: &[u8]) -> Result<(String, i64), HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -643,7 +715,7 @@ impl MlsProvider for OpenMlsProvider {
     /// GroupInfo cannot serve.
     fn export_group_info(&self, group_id: &str) -> Result<String, HandlerError> {
         use openmls_traits::OpenMlsProvider as _;
-        let groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let groups = self.locked_groups()?;
         let Some(group) = groups.get(group_id) else {
             return Err(no_group(group_id));
         };
@@ -660,7 +732,7 @@ impl MlsProvider for OpenMlsProvider {
     /// epoch. A message this member sent itself refuses (MLS ratchets —
     /// own ciphertexts do not decrypt; the recipient's provider answers).
     fn decrypt(&self, group_id: &str, ciphertext: &str) -> Result<(Vec<u8>, i64), HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -731,6 +803,42 @@ fn signer_from_pkcs8_der(der: &[u8]) -> Result<SignatureKeyPair, HandlerError> {
 
 // ─── The codec + the errors ────────────────────────────────────────────────
 
+/// The group map under its lock, or `-32603` when a panic left it
+/// poisoned (#296: the old reads took `into_inner` and ran on the
+/// half-written state a panic left — the deliberate recovery is the
+/// refusal, never the stale state).
+fn poisoned() -> HandlerError {
+    RpcError::new(
+        wmp_core::error::ERR_INTERNAL_ERROR,
+        Some(serde_json::json!({
+            "reason": "the MLS state is poisoned by an earlier failure",
+        })),
+    )
+    .into()
+}
+
+impl OpenMlsProvider {
+    /// The groups map under its lock; a poisoned lock answers `-32603`
+    /// (#296), never the state a panic left.
+    fn locked_groups(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, BTreeMap<String, MlsGroup>>, HandlerError> {
+        let Ok(groups) = self.groups.lock() else {
+            return Err(poisoned());
+        };
+        Ok(groups)
+    }
+
+    /// The id counter under its lock; a poisoned lock answers `-32603`
+    /// (#296).
+    fn locked_next(&self) -> Result<std::sync::MutexGuard<'_, u64>, HandlerError> {
+        let Ok(next) = self.next.lock() else {
+            return Err(poisoned());
+        };
+        Ok(next)
+    }
+}
+
 /// base64url, unpadded (the wmp-mls spec's wire form).
 fn base64url(bytes: &[u8]) -> String {
     wmp_core::token::base64url_unpadded(bytes)
@@ -770,9 +878,61 @@ fn mls_error(reason: &str) -> HandlerError {
     .into()
 }
 
-/// A group the provider does not hold answers the MLS error.
+/// The MLS varint length prefix (RFC 9420 §2.1.2, Table 1): one byte
+/// for 0-63 (`00xxxxxx`), two for 64-16383 (`01xxxxxx` + 8), four for
+/// 16384-2^30-1 (`10xxxxxx` + 24) — always the smallest form the value
+/// fits, as the RFC's minimum-size rule demands. The `11` prefix is
+/// invalid and no form reaches past 2^30-1, so an oversize vector
+/// refuses rather than truncating (#291: the write used to cap every
+/// length at the two-byte form's 16383 maximum).
+fn mls_varint(len: usize, out: &mut Vec<u8>) -> Result<(), HandlerError> {
+    const VARINT_MAX: usize = (1 << 30) - 1;
+    if len < 64 {
+        out.push(len as u8);
+    } else if len < 16384 {
+        out.push(0x40 | ((len >> 8) as u8 & 0x3F));
+        out.push((len & 0xFF) as u8);
+    } else if len <= VARINT_MAX {
+        out.push(0x80 | ((len >> 24) as u8 & 0x3F));
+        out.push((len >> 16) as u8);
+        out.push((len >> 8) as u8);
+        out.push(len as u8);
+    } else {
+        return Err(mls_error(
+            "the vector length exceeds the MLS varint range (RFC 9420 §2.1.2)",
+        ));
+    }
+    Ok(())
+}
+
+/// A group the provider does not hold answers `-31022` (wmp-core §3.8:
+/// "the MLS group named by `group_id` is unknown to the relay, or the
+/// sender is not a member of it" — from the member's side, this member
+/// holds no state for it). The spec minted the code for exactly this
+/// case (spec PR #57: "today the only fit is the generic `-31004` MLS
+/// error"); MLS protocol failures — a malformed artefact, a Welcome
+/// naming another group — keep `-31004`.
 fn no_group(group_id: &str) -> HandlerError {
-    mls_error(&format!("unknown group {group_id}"))
+    RpcError::new(
+        wmp_core::error::ERR_GROUP_NOT_FOUND,
+        Some(serde_json::json!({
+            "reason": "unknown group", "group_id": group_id,
+        })),
+    )
+    .into()
+}
+
+/// A create on a group name the provider already holds answers the MLS
+/// error (#291: the create used to overwrite the entry with a fresh
+/// epoch-0 group, silently resetting the group's state).
+fn group_exists(group_id: &str) -> HandlerError {
+    RpcError::new(
+        wmp_core::error::ERR_MLS_ERROR,
+        Some(serde_json::json!({
+            "reason": "group already exists", "group_id": group_id,
+        })),
+    )
+    .into()
 }
 
 /// Not yet wired (the arms above that answer it).

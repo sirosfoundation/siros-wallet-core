@@ -31,7 +31,7 @@ fn write_the_interop_vectors() {
     let a = OpenMlsProvider::for_identity("wallet-a").expect("A's provider");
     let b = OpenMlsProvider::for_identity("wallet-b").expect("B's provider");
 
-    let (group_id, _) = a.create_group(0x0001, &[]).expect("the create");
+    let (group_id, _) = a.create_group(0x0001, "", &[]).expect("the create");
     let package = b.generate_key_package(0x0001).expect("B's package");
     let (_commit, welcome) = a
         .add_member(&group_id, &package.key_package)

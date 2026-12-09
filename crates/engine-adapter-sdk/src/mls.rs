@@ -147,7 +147,10 @@ impl WmpMls {
     /// members join by the add flow ([`Self::add_member`]) once their
     /// KeyPackages are at hand.
     pub fn create_group(&self, cipher_suite: i64) -> Result<MlsGroupCreated, MlsException> {
-        let (group_id, _welcomes) = self.provider.create_group(cipher_suite, &[]).map_err(mls)?;
+        let (group_id, _welcomes) = self
+            .provider
+            .create_group(cipher_suite, "", &[])
+            .map_err(mls)?;
         Ok(MlsGroupCreated { group_id, epoch: 0 })
     }
 

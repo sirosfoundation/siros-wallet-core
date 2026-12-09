@@ -22,7 +22,7 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 
 use crate::outbox::{LoggedEvent, RETAIN};
-use crate::shared_outbox::{OutboxStoreError, ReplayError, SharedOutbox};
+use crate::shared_outbox::{LogError, ReplayError, SharedOutbox};
 
 /// The Valkey-backed shared outbox.
 pub struct ValkeyOutbox {
@@ -166,6 +166,9 @@ impl ValkeyOutbox {
                     continue;
                 };
                 if let Some(sender) = channels.get(session) {
+                    // A subscriber gone is not an error: it reconnects
+                    // through the log (the same rule as the in-memory
+                    // outbox's broadcast).
                     let _ = sender.send(event.clone());
                 }
                 cursors.insert(session.to_owned(), event.id);
@@ -251,7 +254,7 @@ fn key_channel(session: &str) -> String {
 }
 
 impl SharedOutbox for ValkeyOutbox {
-    fn write(&self, session: &str, data: &[u8]) -> Result<LoggedEvent, OutboxStoreError> {
+    fn write(&self, session: &str, data: &[u8]) -> Result<LoggedEvent, LogError> {
         let client = self.client.clone();
         // INCR (the id), RPUSH (the entry), LTRIM (the window), PUBLISH
         // (the live tail): one task, atomic-enough at the store (the id
@@ -280,9 +283,11 @@ impl SharedOutbox for ValkeyOutbox {
                 Ok::<u64, fred::error::Error>(id)
             })
             .map_err(|err| {
-                wmp_core::session::StoreError::Backend(format!(
-                    "the valkey outbox write for {session} failed: {err}"
-                ))
+                // The store failure is named (issue #65's diagnostics
+                // ride the log) and the caller learns the event was not
+                // logged (#227, issue #237: never a fabricated id).
+                eprintln!("engine: valkey outbox write for {session} failed: {err}");
+                LogError::Store(err.to_string())
             })?;
         Ok(LoggedEvent {
             id,
@@ -299,6 +304,10 @@ impl SharedOutbox for ValkeyOutbox {
             .runtime
             .block_on(async { client.lrange::<_, _>(&key_log(session), 0, -1).await })
             .map_err(|err| {
+                // An unreadable store never reads as an empty log (#227,
+                // issue #237: the failure is named and the answer is the
+                // Store error, never a silent skip).
+                eprintln!("engine: valkey outbox replay for {session} failed: {err}");
                 ReplayError::Store(wmp_core::session::StoreError::Backend(format!(
                     "the valkey outbox read for {session} failed: {err}"
                 )))
@@ -344,7 +353,7 @@ impl SharedOutbox for ValkeyOutbox {
             .collect())
     }
 
-    fn subscribe(&self, session: &str) -> broadcast::Receiver<LoggedEvent> {
+    fn subscribe(&self, session: &str) -> Result<broadcast::Receiver<LoggedEvent>, LogError> {
         let sender = self
             .channels
             .entry(session.to_owned())
@@ -353,13 +362,14 @@ impl SharedOutbox for ValkeyOutbox {
                 sender
             })
             .clone();
-        sender.subscribe()
+        Ok(sender.subscribe())
     }
 
-    fn subscriber_count(&self, session: &str) -> usize {
-        self.channels
+    fn subscriber_count(&self, session: &str) -> Result<usize, LogError> {
+        Ok(self
+            .channels
             .get(session)
             .map(|sender| sender.receiver_count())
-            .unwrap_or(0)
+            .unwrap_or(0))
     }
 }
