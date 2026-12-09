@@ -4,20 +4,25 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
+use engine_core::runtime::{FlowContext, FlowHandler};
+use engine_core::Ports;
 use engine_oid4vp_legacy::attestation::AttestationRefusal;
 use engine_oid4vp_legacy::request::parse_request;
 use engine_oid4vp_legacy::trust::{
     build_verifier_info, evaluate_verifier_trust, DidRefusal, TrustError,
 };
 use engine_oid4vp_legacy::types::RequestError;
+use engine_oid4vp_legacy::Oid4vpFlow;
 use engine_ports::{
-    EvaluationRequest, EvaluationResponse, HttpClient, HttpError, HttpRequest, HttpResponse, Pdp,
-    PdpError, ResolveRequest, ResolveResponse,
+    ConsentParams, ConsentResult, EvaluationRequest, EvaluationResponse, Host, HostError,
+    HttpClient, HttpError, HttpRequest, HttpResponse, MatchParams, MatchResult, Pdp, PdpError,
+    ResolveRequest, ResolveResponse, SignParams, SignResult, VpParams, VpResult, VpSelection,
 };
 use serde_json::{json, Map, Value};
+use wmp_core::methods::FlowStartParams;
 
 /// The time the trust evaluation checks validity at: seconds since the
 /// epoch (RFC 7519 §2).
@@ -154,6 +159,21 @@ fn rows() -> Vec<Row> {
                      with a particular verification relationship cannot be used for that \
                      verification relationship.\"",
             check: || Box::pin(did_key_agreement()),
+        },
+        Row {
+            rule: "L6 (#239): the completion's response_code is the member named exactly \
+                   response_code (xresponse_code=AAA&response_code=BBB gives BBB)",
+            oracle: "OpenID4VP 1.0 §13.3, step 7: \"The Verifier receives the Request and \
+                     extracts the response_code parameter.\"",
+            check: || Box::pin(response_code_named_exactly()),
+        },
+        Row {
+            rule: "L6 (#239): an encoded & inside another member's value names no \
+                   response_code (next=/a%26response_code=CCC gives none)",
+            oracle: "RFC 3986 §2.2: \"If data for a URI component would conflict with a \
+                     reserved character's purpose as a delimiter, then the conflicting data \
+                     must be percent-encoded before the URI is formed.\"",
+            check: || Box::pin(response_code_inside_another_value()),
         },
     ]
 }
@@ -606,6 +626,205 @@ async fn did_key_agreement() -> Result<(), String> {
         },
     )
     .await
+}
+
+// ─── L6 ──────────────────────────────────────────────────────────────────
+
+async fn response_code_named_exactly() -> Result<(), String> {
+    let answer = "https://rp.example/done?xresponse_code=AAA&response_code=BBB";
+    match completion_response_code(answer).await? {
+        code if code == json!("BBB") => Ok(()),
+        code => Err(format!("response_code {code}")),
+    }
+}
+
+async fn response_code_inside_another_value() -> Result<(), String> {
+    let answer = "https://rp.example/done?next=/a%26response_code=CCC";
+    match completion_response_code(answer).await? {
+        Value::Null => Ok(()),
+        code => Err(format!("response_code {code}")),
+    }
+}
+
+/// The `response_code` of the flow's completion when the Response URI
+/// answers the presentation with `redirect_uri` (§8.2).
+async fn completion_response_code(redirect_uri: &str) -> Result<Value, String> {
+    let outgoing = Arc::new(Mutex::new(Vec::new()));
+    let peer = wmp_core::peer::PeerBuilder::new(Arc::new(NoHandler))
+        .transport(Arc::new(Wire(outgoing.clone())))
+        .build();
+    let answer = json!({ "redirect_uri": redirect_uri }).to_string();
+    let ctx = FlowContext {
+        flow_id: "flow-1".to_owned(),
+        flow_type: "oid4vp".to_owned(),
+        session: None,
+        ports: Arc::new(Ports {
+            http: Arc::new(ResponseUri(answer.into_bytes())),
+            clock: Arc::new(Fixed),
+            rng: Arc::new(Fixed),
+            host: Arc::new(Wallet),
+            pdp: Arc::new(ScriptedPdp::default()),
+            kv: Arc::new(Fixed),
+            telemetry: Arc::new(Fixed),
+            consent_check: engine_ports::ConsentCheckMode::Warn,
+            registration_policy: engine_ports::RegistrationPolicyMode::Notify,
+            require_authorization_response_issuer: false,
+            notifications: Arc::new(
+                engine_core::oid4vci::notification::NotificationContexts::default(),
+            ),
+        }),
+        peer,
+        request_context: wmp_core::context::RequestContext::default(),
+    };
+    let request = json!({
+        "client_id": "https://verifier.example/response",
+        "nonce": "nonce-1",
+        "response_uri": "https://verifier.example/response",
+        "response_mode": "direct_post",
+        "state": "state-1",
+        "dcql_query": {
+            "credentials": [{ "id": "pid", "meta": { "vct_values": ["urn:pid"] } }]
+        },
+    });
+    let params = FlowStartParams {
+        wmp: wmp_core::types::Metadata::default(),
+        flow_id: "flow-1".to_owned(),
+        flow_type: "oid4vp".to_owned(),
+        params: serde_json::value::RawValue::from_string(request.to_string()).ok(),
+        timeout: None,
+    };
+    Oid4vpFlow
+        .start_flow(&ctx, &params)
+        .await
+        .map_err(|error| format!("the flow failed: {error:?}"))?;
+    let wire = outgoing.lock().expect("lock");
+    wire.iter()
+        .rfind(|message| message["method"] == "wmp.flow.complete")
+        .map(|completion| completion["params"]["result"]["response_code"].clone())
+        .ok_or_else(|| "no completion crossed the wire".to_owned())
+}
+
+/// The Response URI: it answers the presentation's POST with `answer`.
+struct ResponseUri(Vec<u8>);
+
+#[async_trait::async_trait]
+impl HttpClient for ResponseUri {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        if request.method != "POST" || request.url != "https://verifier.example/response" {
+            return Err(HttpError::Transport(format!(
+                "unexpected {} {}",
+                request.method, request.url
+            )));
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: self.0.clone(),
+        })
+    }
+}
+
+/// The wallet host: one PID matches, the End-User consents, and the
+/// presentation is one token.
+struct Wallet;
+
+#[async_trait::async_trait]
+impl Host for Wallet {
+    async fn request_sign(&self, _params: SignParams) -> Result<SignResult, HostError> {
+        Err(HostError::Cannot(
+            "no plain sign in a presentation".to_owned(),
+        ))
+    }
+
+    async fn request_match(&self, _params: MatchParams) -> Result<MatchResult, HostError> {
+        Ok(MatchResult {
+            selections: vec![VpSelection {
+                credential_query_id: "pid".to_owned(),
+                credential_id: "credential-1".to_owned(),
+                disclosed_claims: Vec::new(),
+            }],
+            handle: None,
+        })
+    }
+
+    async fn request_consent(&self, _params: ConsentParams) -> Result<ConsentResult, HostError> {
+        Ok(ConsentResult { consented: true })
+    }
+
+    async fn request_tx_code(&self, _flow_id: &str) -> Result<String, HostError> {
+        Err(HostError::Cannot("no transaction code".to_owned()))
+    }
+
+    async fn open_authorization(&self, _flow_id: &str, _url: &str) -> Result<(), HostError> {
+        Ok(())
+    }
+
+    async fn request_vp(&self, _params: VpParams) -> Result<VpResult, HostError> {
+        Ok(VpResult {
+            vp_token: "token-pid".to_owned(),
+            refusal: None,
+        })
+    }
+
+    fn progress(&self, _flow_id: &str, _step: &str, _detail: Option<String>) {}
+}
+
+/// The peer's outgoing wire: every message the flow sends the wallet.
+struct Wire(Arc<Mutex<Vec<Value>>>);
+
+impl wmp_core::transport::Transport for Wire {
+    fn read_message(&self) -> Result<Vec<u8>, wmp_core::transport::TransportError> {
+        Ok(Vec::new())
+    }
+
+    fn write_message(&self, data: &[u8]) -> Result<(), wmp_core::transport::TransportError> {
+        let message = serde_json::from_slice(data).expect("the flow writes JSON");
+        self.0.lock().expect("lock").push(message);
+        Ok(())
+    }
+
+    fn close(&self) -> Result<(), wmp_core::transport::TransportError> {
+        Ok(())
+    }
+}
+
+/// The peer's handler: the flow asks nothing of it.
+struct NoHandler;
+
+impl wmp_core::handler::Handler for NoHandler {}
+
+/// The clock, the randomness, the store and the telemetry, fixed.
+struct Fixed;
+
+#[async_trait::async_trait]
+impl engine_ports::Clock for Fixed {
+    fn now_unix(&self) -> i64 {
+        NOW
+    }
+
+    async fn sleep(&self, _duration_ms: u64) {}
+}
+
+impl engine_ports::Rng for Fixed {
+    fn fill(&self, buffer: &mut [u8]) -> bool {
+        buffer.fill(7);
+        true
+    }
+}
+
+#[async_trait::async_trait]
+impl engine_ports::KeyValue for Fixed {
+    async fn get(&self, _key: &str) -> Option<engine_ports::KeyValueEntry> {
+        None
+    }
+
+    async fn put(&self, _key: &str, _entry: engine_ports::KeyValueEntry) {}
+
+    async fn delete(&self, _key: &str) {}
+}
+
+impl engine_ports::Telemetry for Fixed {
+    fn event(&self, _event: engine_ports::TelemetryEvent) {}
 }
 
 // ─── The doubles ─────────────────────────────────────────────────────────

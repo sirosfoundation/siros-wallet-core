@@ -13,6 +13,9 @@ description = "main's OpenID4VP flow of the engine, moved from engine-core as it
 engine-core = { path = "../engine-core" }
 engine-ports = { path = "../engine-ports" }
 wmp-core = { path = "../wmp-core" }
+# The core's reading of the Response URI's redirect_uri: its response_code
+# (OpenID4VP 1.0 §13.3, issue #239).
+siros-openid4vp = { workspace = true, features = ["uri"] }
 jose-rs = { version = "0.13.1", default-features = false }
 # jose-rs's crypto backend, pinned the same way jose-rs pins it
 # (rustcrypto only, no pkcs11).

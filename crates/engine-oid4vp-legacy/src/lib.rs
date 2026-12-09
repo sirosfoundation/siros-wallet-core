@@ -36,6 +36,7 @@ use wmp_core::handler::HandlerError;
 use wmp_core::methods::*;
 
 use engine_core::runtime::{FlowContext, FlowHandler};
+use siros_openid4vp::uri::RedirectTarget;
 
 /// The OID4VP flow handler: the full presentation flow — parse the request,
 /// evaluate the verifier's trust, ask the host for credential selection
@@ -737,17 +738,24 @@ impl FlowHandler for Oid4vpFlow {
                 .await;
         }
 
-        // OpenID4VP §14.2's Response Code (issue #136): the completion
-        // URL's one-time `response_code` query member — the cross-device
-        // surface's material. The same-device relay rode the
+        // The Response Code (OpenID4VP 1.0 §13.3, issue #136): the
+        // completion URL's one-time `response_code` member, the
+        // cross-device surface's material. The same-device relay rode the
         // open_authorization ask above (the browser that started the
         // flow navigates to the completion page); the completion
         // payload carries the raw material for the wallet UX that
         // cannot reach the starting browser — the code shown to the
-        // user, the completion URL rendered as a QR.
-        let response_code = redirect_uri
-            .as_deref()
-            .and_then(response_code_from_redirect);
+        // user, the completion URL rendered as a QR. The core reads it:
+        // the first member named exactly `response_code`, in the fragment,
+        // else in the query (RFC 3986 §3.4, §3.5; issue #239).
+        let response_code = match redirect_uri.as_deref() {
+            Some(uri) => RedirectTarget::parse(uri.to_owned())
+                .map_err(|err| flow_error(err.to_string()))?
+                .response_code()
+                .map_err(|err| flow_error(err.to_string()))?
+                .map(|code| code.as_str().to_owned()),
+            None => None,
+        };
 
         let _ = ctx
             .complete(&serde_json::json!({
@@ -854,16 +862,4 @@ async fn refuse_verifier(
         flow_id: ctx.flow_id.clone(),
         flow_type: ctx.flow_type.clone(),
     })
-}
-
-/// OpenID4VP §14.2's `response_code` from the completion URL's query —
-/// the verifier's one-time gate code the completion page checks. The
-/// FIRST `response_code` member, percent-decoded (RFC 3986 §2.1);
-/// absent when the redirect carries none (issue #136: the completion
-/// payload's cross-device material).
-fn response_code_from_redirect(redirect_uri: &str) -> Option<String> {
-    let (_, tail) = redirect_uri.split_once("response_code=")?;
-    let raw = tail.split('&').next().unwrap_or(tail);
-    let decoded = request::percent_decode(raw);
-    (!decoded.is_empty()).then_some(decoded)
 }
