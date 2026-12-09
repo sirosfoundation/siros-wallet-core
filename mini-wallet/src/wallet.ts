@@ -104,8 +104,8 @@ export interface MiniWalletOptions {
   /** The engine module (see EngineModule): the page loads the published
    *  wasm its own way and hands it over. */
   engine?: EngineModule;
-  /** The zkp presenter: the browser presenter wasm + the circuits
-   *  artifact the page serves. When set, the wallet answers the
+  /** The zkp presenter: the browser presenter wasm and the sources of
+   *  its circuit artifacts. When set, the wallet answers the
    *  engine's `vp` ask itself (the page's `ui.consent` still gates
    *  every presentation; a page's own `ui.vp` replaces this seam) and
    *  defaults the `match` ask when the page provides none. */
@@ -160,12 +160,12 @@ export class MiniWallet {
         })
       : null;
     // The SDKs' optimization, web-side: START THE PROVING LOAD EARLY.
-    // The presenter's wasm and the pinned circuits load while the person
-    // reads the page, so the first presentation pays neither the load
-    // time in-flow (seconds on a phone's network) nor the in-flow
-    // exposure to a load blip — a page-load failure retries here, long
-    // before any flow needs the prover. Fire-and-forget: ready() never
-    // rejects (its catch answers null and re-arms the retry).
+    // The presenter's wasm and the provers of its preloaded systems load
+    // while the person reads the page, so the first presentation pays
+    // neither the load time in-flow (seconds on a phone's network) nor the
+    // in-flow exposure to a load blip — a page-load failure retries here,
+    // long before any flow needs the prover. Fire-and-forget: ready()
+    // never rejects (its catch answers null and re-arms the retry).
     if (options.presenter?.wasmUrl) {
       void this.#presenter?.ready();
     }
