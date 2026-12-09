@@ -181,8 +181,11 @@ impl wmp_core::session::SessionStore for DeadStore {
     ) -> Result<(), wmp_core::session::StoreError> {
         Ok(())
     }
-    fn get(&self, _id: &str) -> Option<wmp_core::session::Session> {
-        None
+    fn get(
+        &self,
+        _id: &str,
+    ) -> Result<Option<wmp_core::session::Session>, wmp_core::session::StoreError> {
+        Ok(None)
     }
     fn update(
         &self,
@@ -205,8 +208,12 @@ impl wmp_core::session::SessionStore for DeadStore {
         &self,
         _now: i64,
     ) -> Result<Vec<wmp_core::session::Session>, wmp_core::session::StoreError> {
-        // The outage: the backend does not answer (issue #229).
-        Err(wmp_core::session::StoreError::Unsupported)
+        // The outage: the backend does not answer (issue #229) — a
+        // backend failure, which the failure model keeps apart from
+        // "operation unsupported" (#228).
+        Err(wmp_core::session::StoreError::Backend(
+            "the store is down".to_owned(),
+        ))
     }
     fn cleanup(&self, _now: i64) -> Result<usize, wmp_core::session::StoreError> {
         Ok(0)

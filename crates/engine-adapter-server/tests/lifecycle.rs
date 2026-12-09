@@ -199,10 +199,13 @@ async fn the_sweep_expires_sessions_cleans_nonces_and_releases_state() {
 
     // A is gone with its state; B stands with all of its own.
     assert!(
-        store.get(&session_a).is_none(),
+        store.get(&session_a).expect("the store answers").is_none(),
         "the expired session is removed"
     );
-    assert!(store.get(&session_b).is_some(), "the live session stands");
+    assert!(
+        store.get(&session_b).expect("the store answers").is_some(),
+        "the live session stands"
+    );
     assert_eq!(box_entries(&app, &session_a).await, 0, "A's box released");
     assert_eq!(
         box_entries(&app, &session_b).await,
@@ -326,7 +329,7 @@ async fn the_tick_runs_the_sweeps() {
     assert!(!session.is_empty());
     deliver(&app, &session, &session).await;
     assert_eq!(box_entries(&app, &session).await, 1);
-    assert!(store.get(&session).is_some());
+    assert!(store.get(&session).expect("the store answers").is_some());
 
     // One period of tokio time: the second tick sweeps.
     tokio::time::advance(std::time::Duration::from_secs(
@@ -336,7 +339,7 @@ async fn the_tick_runs_the_sweeps() {
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 
     assert!(
-        store.get(&session).is_none(),
+        store.get(&session).expect("the store answers").is_none(),
         "the tick expired the session"
     );
     assert_eq!(
@@ -359,8 +362,8 @@ async fn a_store_that_cannot_answer_fails_the_sweep_loud() {
         fn create(&self, _session: wmp_core::session::Session) -> Result<(), StoreError> {
             Err(StoreError::Unsupported)
         }
-        fn get(&self, _id: &str) -> Option<wmp_core::session::Session> {
-            None
+        fn get(&self, _id: &str) -> Result<Option<wmp_core::session::Session>, StoreError> {
+            Err(StoreError::Unsupported)
         }
         fn update(&self, _session: wmp_core::session::Session) -> Result<(), StoreError> {
             Err(StoreError::Unsupported)

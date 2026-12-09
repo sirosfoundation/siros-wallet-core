@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use rustc_hash::FxHashMap;
 
-use crate::error::{RpcError, ERR_NOT_AUTHORIZED};
+use crate::error::{RpcError, ERR_INTERNAL_ERROR, ERR_NOT_AUTHORIZED};
 use crate::handler::HandlerError;
 use crate::token::base64url_unpadded;
 use crate::types::Capabilities;
@@ -100,6 +100,13 @@ pub enum InvitationError {
     /// the JWKS entry that resolves its `kid`).
     #[error("wmp: invitation key: {0}")]
     Key(String),
+    /// The store backend failed, so the nonce's answer is not known: a
+    /// poisoned lock, file IO, a Valkey connection. Never read as an
+    /// invalid nonce (`-31002`) — that tells the client its invitation is
+    /// bad — the JSON-RPC surface answers `-32603` Internal error instead
+    /// (wmp-core §3.8, #228).
+    #[error("wmp: the invitation store failed: {0}")]
+    Store(String),
 }
 
 impl Invitation {
@@ -277,8 +284,12 @@ pub trait InvitationStore: Send + Sync {
     fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError>;
 
     /// Atomically removes a nonce and answers its invitation, at `now`:
-    /// `None` when the nonce is unknown or expired.
-    fn consume(&self, now: i64, nonce: &str) -> Option<Invitation>;
+    /// `Ok(None)` when the nonce is unknown or expired,
+    /// [`InvitationError::Store`] when the store cannot answer. A backend
+    /// failure is never an invalid nonce: the caller answers `-32603`
+    /// (wmp-core §3.8), never `-31002`, or a store outage reads as a
+    /// burnt invitation (#228).
+    fn consume(&self, now: i64, nonce: &str) -> Result<Option<Invitation>, InvitationError>;
 
     /// Removes expired nonces and answers how many.
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError>;
@@ -300,7 +311,9 @@ impl MemoryInvitationStore {
 impl InvitationStore for MemoryInvitationStore {
     fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
         let Ok(mut nonces) = self.nonces.lock() else {
-            return Err(InvitationError::Nonce("store unavailable".to_owned()));
+            return Err(InvitationError::Store(
+                "the store's lock is poisoned".to_owned(),
+            ));
         };
         if nonces.contains_key(nonce) {
             return Err(InvitationError::Nonce(format!(
@@ -311,20 +324,21 @@ impl InvitationStore for MemoryInvitationStore {
         Ok(())
     }
 
-    fn consume(&self, now: i64, nonce: &str) -> Option<Invitation> {
+    fn consume(&self, now: i64, nonce: &str) -> Result<Option<Invitation>, InvitationError> {
         let Ok(mut nonces) = self.nonces.lock() else {
-            return None;
+            return Err(InvitationError::Store(
+                "the store's lock is poisoned".to_owned(),
+            ));
         };
-        let inv = nonces.remove(nonce)?;
-        if inv.is_expired(now) {
-            return None;
-        }
-        Some(inv)
+        let inv = nonces.remove(nonce);
+        Ok(inv.filter(|inv| !inv.is_expired(now)))
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError> {
         let Ok(mut nonces) = self.nonces.lock() else {
-            return Err(InvitationError::Nonce("store unavailable".to_owned()));
+            return Err(InvitationError::Store(
+                "the store's lock is poisoned".to_owned(),
+            ));
         };
         let expired: Vec<String> = nonces
             .iter()
@@ -342,7 +356,10 @@ impl InvitationStore for MemoryInvitationStore {
 /// Checks the `invitation_nonce` of a `wmp.session.create` request: the
 /// nonce must exist, the invitation must not have expired, and its signature
 /// — when a verifier is given — must verify. A failed verification is
-/// treated the same as an invalid nonce: `-31002`.
+/// treated the same as an invalid nonce: `-31002`. A store failure is not
+/// an invalid nonce: it answers `-31002`'s sibling internal error `-32603`
+/// (wmp-core §3.8), so a backend outage never burns a client's invitation
+/// (#228).
 pub fn validate_invitation_nonce(
     store: &dyn InvitationStore,
     now: i64,
@@ -356,12 +373,20 @@ pub fn validate_invitation_nonce(
         )
         .into());
     }
-    let Some(inv) = store.consume(now, nonce) else {
-        return Err(RpcError::new(
-            ERR_NOT_AUTHORIZED,
-            Some(serde_json::json!({ "reason": "invalid_invitation_nonce" })),
-        )
-        .into());
+    let inv = match store.consume(now, nonce) {
+        Ok(Some(inv)) => inv,
+        // A genuinely unknown or expired nonce: the caller's own refusal.
+        Ok(None) => {
+            return Err(RpcError::new(
+                ERR_NOT_AUTHORIZED,
+                Some(serde_json::json!({ "reason": "invalid_invitation_nonce" })),
+            )
+            .into())
+        }
+        // The store cannot answer: the nonce's validity is not known, and
+        // the create must not run on the guess (wmp-invitation §2.4's
+        // single-use is only safe when the store's answer is).
+        Err(_) => return Err(RpcError::code(ERR_INTERNAL_ERROR).into()),
     };
     if inv.is_expired(now) {
         return Err(RpcError::new(
@@ -488,21 +513,26 @@ impl FileInvitationStore {
         }
     }
 
-    /// Atomically writes the nonces (tmp + rename).
+    /// Atomically writes the nonces (tmp + rename). A write that cannot
+    /// reach the disk is the store's own failure, never a nonce failure
+    /// (wmp-invitation §2.4's answers are about the nonce; the disk's are
+    /// not).
     fn flush(&self, nonces: &FxHashMap<String, Invitation>) -> Result<(), InvitationError> {
         let bytes = serde_json::to_vec(nonces)
-            .map_err(|_| InvitationError::Nonce("serialize".to_owned()))?;
+            .map_err(|_| InvitationError::Store("serialize".to_owned()))?;
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, bytes)
             .and_then(|_| std::fs::rename(&tmp, &self.path))
-            .map_err(|e| InvitationError::Nonce(format!("write: {e}")))
+            .map_err(|e| InvitationError::Store(format!("write: {e}")))
     }
 }
 
 impl InvitationStore for FileInvitationStore {
     fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
         let Ok(mut nonces) = self.nonces.lock() else {
-            return Err(InvitationError::Nonce("store unavailable".to_owned()));
+            return Err(InvitationError::Store(
+                "the store's lock is poisoned".to_owned(),
+            ));
         };
         if nonces.contains_key(nonce) {
             return Err(InvitationError::Nonce(format!(
@@ -514,21 +544,35 @@ impl InvitationStore for FileInvitationStore {
         Ok(())
     }
 
-    fn consume(&self, now: i64, nonce: &str) -> Option<Invitation> {
-        let mut nonces = self.nonces.lock().ok()?;
-        let inv = nonces.remove(nonce)?;
-        let _ = self.flush(&nonces);
-        if inv.is_expired(now) {
-            return None;
+    fn consume(&self, now: i64, nonce: &str) -> Result<Option<Invitation>, InvitationError> {
+        let mut nonces = self
+            .nonces
+            .lock()
+            .map_err(|_| InvitationError::Store("the store's lock is poisoned".to_owned()))?;
+        let Some(inv) = nonces.remove(nonce) else {
+            return Ok(None);
+        };
+        // The consume persists or it never happened (wmp-invitation §2.4:
+        // a nonce MUST be consumed after a *successful* session creation):
+        // a failed flush puts the nonce back — memory and file keep the
+        // same truth, and the invitation is neither burnt (the client may
+        // retry once the disk recovers) nor resurrected after a restart
+        // (#231).
+        if let Err(err) = self.flush(&nonces) {
+            nonces.insert(nonce.to_owned(), inv);
+            return Err(err);
         }
-        Some(inv)
+        if inv.is_expired(now) {
+            return Ok(None);
+        }
+        Ok(Some(inv))
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError> {
         let mut nonces = self
             .nonces
             .lock()
-            .map_err(|_| InvitationError::Nonce("store unavailable".to_owned()))?;
+            .map_err(|_| InvitationError::Store("the store's lock is poisoned".to_owned()))?;
         let expired: Vec<String> = nonces
             .iter()
             .filter(|(_, inv)| inv.is_expired(now))

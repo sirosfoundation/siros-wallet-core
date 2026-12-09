@@ -185,7 +185,10 @@ fn start_bytes(peer: &Arc<Peer>, ctx: &RequestContext, session_id: &str) -> Vec<
 /// The gate's own contract (wmp-core §8.7.1): the owner's session
 /// resolves, and a different principal's session does not — exactly as
 /// little as an id the store never held. An unauthenticated principal
-/// owns nothing, so it resolves no session at all.
+/// owns nothing, so it resolves no session at all. The store's own
+/// answer is unwrapped separately (`expect("the store answers")`), so
+/// the assertions test the gate, never a backend failure read as a
+/// refusal (#228).
 #[test]
 fn owned_session_resolves_only_for_the_owner() {
     let store = MemorySessionStore::new();
@@ -200,23 +203,32 @@ fn owned_session_resolves_only_for_the_owner() {
 
     let resolved = owned_session(&store, &alice, "ses-alice");
     assert_eq!(
-        resolved.expect("the owner's session resolves").id,
+        resolved
+            .expect("the store answers")
+            .expect("the owner's session resolves")
+            .id,
         "ses-alice"
     );
     // A different principal, and an unknown id: the same None.
     let mallory = Principal::new("mallory", "acme");
     assert!(
-        owned_session(&store, &mallory, "ses-alice").is_none(),
+        owned_session(&store, &mallory, "ses-alice")
+            .expect("the store answers")
+            .is_none(),
         "a foreign principal's session is refused"
     );
     assert!(
-        owned_session(&store, &alice, "ses-never-was").is_none(),
+        owned_session(&store, &alice, "ses-never-was")
+            .expect("the store answers")
+            .is_none(),
         "an unknown session is refused"
     );
     // Unauthenticated (no subject): nothing resolves, fail closed.
     let anonymous = Principal::default();
     assert!(
-        owned_session(&store, &anonymous, "ses-alice").is_none(),
+        owned_session(&store, &anonymous, "ses-alice")
+            .expect("the store answers")
+            .is_none(),
         "an unauthenticated principal owns nothing"
     );
 }

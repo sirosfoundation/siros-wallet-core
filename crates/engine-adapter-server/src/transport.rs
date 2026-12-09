@@ -386,9 +386,20 @@ async fn get_events(
         return (StatusCode::BAD_REQUEST, "session_id is required").into_response();
     };
     // The session must exist: a stream for a session nobody created has
-    // nothing to stream and nothing to resume into.
-    if wmp_core::session::SessionStore::get(&*server.store, &session).is_none() {
-        return (StatusCode::NOT_FOUND, "no such session").into_response();
+    // nothing to stream and nothing to resume into. A store that cannot
+    // answer is not "no such session" — the client would discard a live
+    // session id over a backend outage (#228); the stream answers the
+    // store's own failure and the client retries.
+    match wmp_core::session::SessionStore::get(&*server.store, &session) {
+        Ok(Some(_)) => {}
+        Ok(None) => return (StatusCode::NOT_FOUND, "no such session").into_response(),
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the session store cannot answer",
+            )
+                .into_response()
+        }
     }
 
     // The client's last received event id: the `Last-Event-ID` header
@@ -401,7 +412,11 @@ async fn get_events(
 
     // The replayed gap, oldest first. A gap the log cannot fill is `410
     // Gone`: the client is behind the retention window and must resume the
-    // session (the resumption token carries the state forward).
+    // session (the resumption token carries the state forward). A store
+    // that cannot answer is `503`: the log may hold every event the
+    // cursor names, and the client retries the stream with the same
+    // cursor — the recovery wmp-transport §4.3.4 keeps distinct from
+    // the 410 it MUST NOT retry (#227).
     let replayed = match server.outbox.replay(&session, last_id) {
         Ok(events) => events,
         Err(crate::outbox::ReplayError::Gap) => {
@@ -418,6 +433,13 @@ async fn get_events(
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the event log cannot be read; retry",
+            )
+                .into_response();
+        }
+        Err(crate::outbox::ReplayError::Store(_)) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the event log cannot answer; retry the stream",
             )
                 .into_response();
         }
@@ -830,11 +852,27 @@ async fn post_invitation(
                 "the join invitation names no session",
             );
         }
-        if wmp_core::session::owned_session(&*server.store, &principal, &session_id).is_none() {
-            return error_response(
-                wmp_core::error::ERR_INVALID_PARAMS as i64,
-                "the join invitation names a session the caller does not own",
-            );
+        // The honest store read under the gate (#228): a backend that
+        // cannot answer is not an unknown session — the invitation is
+        // refused with the store's own failure, never burnt on a
+        // false answer. The pre-#277 mint's unknown/foreign
+        // distinction does not survive the gate: §4.3.1's
+        // anti-enumeration MUST answers both with the one refusal
+        // above, byte for byte.
+        match wmp_core::session::owned_session(&*server.store, &principal, &session_id) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return error_response(
+                    wmp_core::error::ERR_INVALID_PARAMS as i64,
+                    "the join invitation names a session the caller does not own",
+                )
+            }
+            Err(_) => {
+                return error_response(
+                    wmp_core::error::ERR_INTERNAL_ERROR as i64,
+                    "the session store cannot answer",
+                )
+            }
         }
         invitation.session_id = session_id;
         // The group's display name (the front's `group_name`, wmp-mcp's

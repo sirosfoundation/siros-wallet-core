@@ -39,7 +39,8 @@ pub use crate::outbox::{LoggedEvent, ReplayError};
 
 /// Why an outbound event could not be logged or a log could not be read
 /// through the shared seam (issue #65's failure model, issue #237's rule:
-/// a failure is never a fabricated event id).
+/// a failure is never a fabricated event id; the store wave's #227 rule:
+/// the backend's own message rides the failure).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LogError {
     /// The memory log's lock is poisoned: a holder died mid-mutation
@@ -60,12 +61,21 @@ pub enum LogError {
 /// replay them oldest-first, and broadcast live events to the session's
 /// subscribers. The [`redact`](super::outbox::redact) filter runs before
 /// the log — the store never sees the withheld members.
+///
+/// **The failure model (#227):** a backend that cannot answer is never an
+/// answer: a failed write reports the failure (never a fabricated event
+/// id), a failed read is [`ReplayError::Store`] (never an empty log —
+/// the client would miss the events it never saw), and both the gap and
+/// the failure count as missed messages (the resume answer says the
+/// client is behind, never that it is caught up).
 pub trait SharedOutbox: Send + Sync {
     /// Logs one outbound message under its session (`wmp.session_id` its
     /// params carry, the empty key when none does), broadcasting it to the
-    /// live subscribers. The message arrives **already redacted**. A
-    /// backend that cannot log the event answers the failure — never a
-    /// fabricated event id the replay does not hold (issue #237).
+    /// live subscribers. The message arrives **already redacted**.
+    ///
+    /// A backend failure reports itself: the write never answers a
+    /// fabricated event — the caller fails the send visibly (#227, the
+    /// store-failure rule; issue #237: never a fabricated id).
     fn write(&self, session: &str, data: &[u8]) -> Result<LoggedEvent, LogError>;
 
     /// The events after `last_id` the session still retains, oldest first.
@@ -73,15 +83,19 @@ pub trait SharedOutbox: Send + Sync {
     /// whole retained window** (issue #72): a stream that never delivered a
     /// byte carries no `lastEventId` to name what it missed. A client past
     /// 0 replays its gap; a `last_id` below the retained window answers
-    /// [`ReplayError::Gap`]; a backend that cannot read answers
-    /// [`ReplayError::Poisoned`] (issue #237).
+    /// [`ReplayError::Gap`]; a poisoned log answers
+    /// [`ReplayError::Poisoned`] (issue #237); and a store that cannot
+    /// answer [`ReplayError::Store`] (#227) — the log may hold every
+    /// event the cursor names, and the route tells the client to retry,
+    /// not to resume.
     fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError>;
 
     /// How many events the session sent after `last_id` — the
     /// `wmp.session.resume` result's `missed_messages`. A gap counts as
     /// missed (the answer tells the client it is behind, never caught
-    /// up); so does an unreadable log — the safe direction, named in
-    /// the log (issue #237).
+    /// up); so does a store failure (0 over an outage would tell the
+    /// client it missed nothing, #227) and an unreadable log — the
+    /// safe direction, named in the log (issue #237).
     fn missed_since(&self, session: &str, last_id: &str) -> i64 {
         let Ok(last) = last_id.parse::<u64>() else {
             return 0;
@@ -96,6 +110,7 @@ pub trait SharedOutbox: Send + Sync {
                 );
                 i64::MAX
             }
+            Err(ReplayError::Store(_)) => i64::MAX,
         }
     }
 

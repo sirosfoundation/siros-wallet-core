@@ -228,20 +228,35 @@ impl EngineHandler {
     // exists to a principal that does not own it").
 
     /// The session `session_id` names when the request's authenticated
-    /// principal owns it, `None` for everything else — an anonymous
-    /// request, an unknown session, a session owned by another
-    /// principal. A notification maps the `None` to the silent drop; a
-    /// request method maps it through [`Self::ownership_refusal`].
+    /// principal owns it: `Ok(None)` for everything else — an anonymous
+    /// request (which owns nothing, answered before the store is
+    /// touched, so the no-credential refusal reveals nothing), an
+    /// unknown session, a session owned by another principal. A
+    /// notification maps the `None` to the silent drop; a request
+    /// method maps it through [`Self::ownership_refusal`].
+    ///
+    /// `Err` is only the store that cannot answer (#228, wmp-core
+    /// §3.8): the internal error `-32603`, never the ownership refusal
+    /// — a backend outage must not read as a session the caller does
+    /// not own, or the client's §4.5.4 session-loss recovery re-creates
+    /// its live session over the outage.
     fn callers_session(
         &self,
         ctx: &RequestContext,
         session_id: &str,
-    ) -> Option<wmp_core::session::Session> {
+    ) -> Result<Option<wmp_core::session::Session>, HandlerError> {
         let principal = ctx
             .principal
             .as_ref()
-            .filter(|principal| principal.is_authenticated())?;
+            .filter(|principal| principal.is_authenticated());
+        // The anonymous caller owns nothing: `Ok(None)` before the
+        // store is touched, so the refusal the caller maps it to is
+        // answered without a single store read (#275's no-oracle rule).
+        let Some(principal) = principal else {
+            return Ok(None);
+        };
         wmp_core::session::owned_session(&*self.session_store, principal, session_id)
+            .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))
     }
 
     /// The request-method refusal for a session the caller does not own
@@ -288,7 +303,7 @@ impl EngineHandler {
         if session.is_empty() {
             return Ok(());
         }
-        if self.callers_session(ctx, &session).is_some() {
+        if self.callers_session(ctx, &session)?.is_some() {
             return Ok(());
         }
         Err(flow_not_found(flow_id))
@@ -363,14 +378,31 @@ impl Handler for EngineHandler {
                     )
                     .into());
                 }
-                if self.session_store.get(&group).is_none() {
-                    return Err(RpcError::new(
-                        wmp_core::error::ERR_NOT_AUTHORIZED,
-                        Some(serde_json::json!({
-                            "reason": "the join invitation names an unknown session",
-                        })),
-                    )
-                    .into());
+                // The group session the invitation names must genuinely
+                // exist. A store that cannot answer is not "unknown
+                // session" (`-31002`) — the join would fail over a
+                // backend outage on a false answer (#228) — it is the
+                // engine's own internal error.
+                match self.session_store.get(&group) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        return Err(RpcError::new(
+                            wmp_core::error::ERR_NOT_AUTHORIZED,
+                            Some(serde_json::json!({
+                                "reason": "the join invitation names an unknown session",
+                            })),
+                        )
+                        .into());
+                    }
+                    Err(_) => {
+                        return Err(RpcError::new(
+                            wmp_core::error::ERR_INTERNAL_ERROR,
+                            Some(serde_json::json!({
+                                "reason": "the session store cannot answer",
+                            })),
+                        )
+                        .into());
+                    }
                 }
                 joined_group = Some(group);
             }
@@ -418,12 +450,17 @@ impl Handler for EngineHandler {
     /// state goes with it).
     fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
         self.session.session_close(ctx, params);
-        if self.session_store.get(&params.wmp.session_id).is_none() {
-            // The session ended: its whole per-session state is released
-            // (#282) — the box, the log, the memberships, the group entry.
-            // A poison in any piece names the leftover in the log (issue
-            // #237): the close itself is done, and a notification carries
-            // no refusal.
+        // The close's success report is read from the store the service
+        // shares (the peer's `forget_version` discipline): the release
+        // runs only when the record is GONE. A store failure keeps the
+        // state — the record's state is unknown, and releasing on a
+        // read failure would drop a live group's state (fail-closed,
+        // #228; the next read answers loudly). When it is gone: the
+        // whole per-session state is released (#282) — the box, the
+        // log, the memberships, the group entry — and a poison in any
+        // piece names the leftover in the log (issue #237): the close
+        // itself is done, and a notification carries no refusal.
+        if let Ok(None) = self.session_store.get(&params.wmp.session_id) {
             self.retention.release_session(&params.wmp.session_id);
         }
     }
@@ -482,7 +519,25 @@ impl Handler for EngineHandler {
         // error back (the peer discards the dispatch error once
         // [`RequestContext::is_notification`] is true), so the refusal is
         // the return: nothing is stored, nothing is pushed.
-        let Some(session) = self.callers_session(ctx, &params.wmp.session_id) else {
+        let owned = match self.callers_session(ctx, &params.wmp.session_id) {
+            Ok(session) => session,
+            // A notification has no response to carry the store
+            // failure's `-32603` on (#228): the deliver is dropped, and
+            // the drop is named (issue #237's discipline) — the
+            // sender's message reads undelivered until the store
+            // answers again.
+            Err(_) => {
+                eprintln!(
+                    "engine-server: the session store cannot answer; a deliver for session {} \
+                     from '{}' to {} recipient(s) was dropped",
+                    params.wmp.session_id,
+                    params.wmp.sender,
+                    params.to.len()
+                );
+                return;
+            }
+        };
+        let Some(session) = owned else {
             return;
         };
         if !params.wmp.sender.is_empty()
@@ -649,7 +704,24 @@ impl Handler for EngineHandler {
     /// `wmp.session.close` answers with).
     fn message_ack(&self, ctx: &RequestContext, params: &MessageAckParams) {
         let session = &params.wmp.session_id;
-        if self.callers_session(ctx, session).is_none() {
+        let owned = match self.callers_session(ctx, session) {
+            Ok(session) => session,
+            // A notification has no response to carry the store
+            // failure's `-32603` on (#228): the mark is dropped, and
+            // the drop is named (issue #237's discipline, the store's
+            // twin of the poisoned-mailbox drop below) — the sender's
+            // message reads undelivered until the store answers again.
+            Err(_) => {
+                eprintln!(
+                    "engine-server: the session store cannot answer; the '{}' ack of {} \
+                     message id(s) for session {session} was dropped",
+                    params.status,
+                    params.message_ids.len()
+                );
+                return;
+            }
+        };
+        if owned.is_none() {
             return;
         }
         let now = system_clock()();
@@ -695,7 +767,7 @@ impl Handler for EngineHandler {
         if session.is_empty() {
             return Err(RpcError::code(ERR_INVALID_PARAMS).into());
         }
-        let Some(session) = self.callers_session(ctx, session) else {
+        let Some(session) = self.callers_session(ctx, session)? else {
             return Err(self.ownership_refusal(ctx));
         };
         // A poisoned mailbox answers -32603 (issue #237: as the session
@@ -862,7 +934,7 @@ impl Handler for EngineHandler {
         // runtime directly, without this handler) and keeps its answer
         // from the capability gates below.
         if !params.wmp.session_id.is_empty()
-            && self.callers_session(ctx, &params.wmp.session_id).is_none()
+            && self.callers_session(ctx, &params.wmp.session_id)?.is_none()
         {
             return Err(self.ownership_refusal(ctx));
         }
