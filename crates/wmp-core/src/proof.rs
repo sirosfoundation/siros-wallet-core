@@ -2,6 +2,13 @@
 //! model (RFC 9449) — a compact JWS whose payload binds the request to the
 //! session. The proof travels as `Authorization: DPoP <proof-jws>` when the
 //! HTTPS transport cannot carry the client's credential at the TLS level.
+//!
+//! Two forms reach a receiver (RFC 9449 §7.1, wmp-core §4.4.8):
+//! the proof alone in the `Authorization` header (WMP's session-bound
+//! form), or — a standard RFC 9449 client — an access token under the
+//! `DPoP` scheme in `Authorization` with the proof in the `DPoP` header,
+//! in which case the proof MUST carry the `ath` hash of that token
+//! (RFC 9449 §4.2, §4.3 step 12).
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +27,14 @@ pub struct ProofPayload {
     /// authentication on `session.create` messages, mandatory otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sid: Option<String>,
+    /// The hash of the access token the proof is presented with (`ath`),
+    /// REQUIRED in that form (RFC 9449 §4.2: the base64url encoding of
+    /// the SHA-256 hash of the access token's ASCII; checked at
+    /// §4.3 step 12). Absent when the proof travels alone — the
+    /// `Authorization: DPoP <proof-jws>` form of §4.4.8, which binds
+    /// the request to the session through `sid` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ath: Option<String>,
 }
 
 impl ProofPayload {
@@ -31,6 +46,7 @@ impl ProofPayload {
             iat,
             jti: jti.to_owned(),
             sid: Some(sid.to_owned()),
+            ath: None,
         }
     }
 
@@ -43,6 +59,7 @@ impl ProofPayload {
             iat,
             jti: jti.to_owned(),
             sid: None,
+            ath: None,
         }
     }
 
@@ -84,6 +101,14 @@ pub struct ProofHeader {
     /// The DID Document key id (for DID-authenticated sessions).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kid: String,
+    /// The client's public key in JWK form (RFC 9449 §4.2's `jwk`): the
+    /// standard DPoP proof's key material, whose private counterpart the
+    /// proof's signature demonstrates possession of (RFC 9449 §4.3
+    /// step 6). MUST NOT carry private material (step 7). The WMP form
+    /// carries `x5c` or `kid` instead (§4.4.8); the access-token form
+    /// (RFC 9449 §7) accepts either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwk: Option<serde_json::Value>,
 }
 
 /// The proof: a compact JWS (header.payload.signature).
@@ -116,6 +141,14 @@ pub enum ProofError {
     UntrustedChain,
     /// The identity does not match.
     IdentityMismatch,
+    /// The `ath` claim does not hash the presented access token
+    /// (RFC 9449 §4.3 step 12: the proof's `ath` MUST equal the
+    /// base64url SHA-256 of the access token's ASCII).
+    AthMismatch,
+    /// The access token is not bound to the proof's public key
+    /// (RFC 9449 §4.3 step 12: the key the token's `cnf.jkt` names MUST
+    /// be the proof's key).
+    TokenKeyMismatch,
 }
 
 /// The parsed Authorization header's scheme.

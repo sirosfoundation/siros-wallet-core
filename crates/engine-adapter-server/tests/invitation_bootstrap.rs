@@ -23,6 +23,9 @@ async fn invitation_bootstrap_no_auth() {
     // issuer that accepts any bearer for the INVITER (the test config's
     // no-AS mode for the inviter's setup calls).
     let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         allow_plaintext: true,
         public_url: "https://relay.example.com".to_owned(),
@@ -108,6 +111,9 @@ async fn invitation_bootstrap_no_auth() {
 #[tokio::test(flavor = "multi_thread")]
 async fn invitation_bootstrap_foreign_token() {
     let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         allow_plaintext: true,
         public_url: "https://relay.example.com".to_owned(),

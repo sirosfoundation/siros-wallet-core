@@ -662,6 +662,9 @@ async fn post_invitation_as(app: &axum::Router, bearer: &str, body: &str) -> (St
 #[tokio::test(flavor = "multi_thread")]
 async fn the_join_mint_names_only_a_session_its_caller_owns() {
     let _server = Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): the gate's principals are
+        // raw bearers ("e2e-alice", "e2e-mallory" — #349's auth stack).
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         public_url: "https://wallet.example.com".to_owned(),
         ..Config::default()
@@ -674,8 +677,9 @@ async fn the_join_mint_names_only_a_session_its_caller_owns() {
 
     // The non-owner's mint while alice's session stands, and the same
     // mint once alice closed it: identical bytes — the mint answers
-    // "does not own" for a live foreign session exactly as for a gone
-    // one, never "does not exist".
+    // "unknown session" for a live foreign session exactly as for a
+    // gone one (wmp-core §8.7.1: refused as for an unknown session),
+    // never admitting the distinction.
     let (foreign_status, foreign_body) =
         post_invitation_as(&app, "e2e-mallory", &mint_of(&session_alice)).await;
     let (close_status, _) = post_wmp_as(
@@ -788,6 +792,10 @@ async fn a_deliver_claims_only_the_sender_its_session_recorded() {
 /// The engine's router over a fresh server.
 fn test_app() -> (Arc<EngineServer>, axum::Router) {
     let server = Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): the HTTP tests ride raw
+        // bearers as distinct principals (#349's auth stack), and the
+        // anonymous arm stays anonymous — its `-31002` is asserted.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         ..Config::default()
     }));

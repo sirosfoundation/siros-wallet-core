@@ -247,6 +247,9 @@ async fn next_deliver_event(
 #[tokio::test(flavor = "multi_thread")]
 async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
     let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         allow_plaintext: true,
         public_url: "https://wallet.example.com".to_owned(),
@@ -330,12 +333,15 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
     };
     let _ = status;
 
-    // The member's SSE stream, before the group's message.
+    // The member's SSE stream, before the group's message (#280: the
+    // stream is authenticated, and the session's owner is the
+    // invitation-consuming principal, "e2e-test").
     let sse_response = app
         .clone()
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session_m}"))
+                .header("authorization", "Bearer e2e-test")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -506,6 +512,9 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_join_invitation_refusals() {
     let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         allow_plaintext: true,
         public_url: "https://wallet.example.com".to_owned(),
@@ -566,6 +575,9 @@ async fn the_join_invitation_refusals() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_non_owners_close_keeps_the_memberships_an_owners_close_evicts() {
     let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         allow_plaintext: true,
         public_url: "https://wallet.example.com".to_owned(),
@@ -714,6 +726,10 @@ async fn a_non_owners_close_keeps_the_memberships_an_owners_close_evicts() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session_m}"))
+                // The stream is authenticated (#280) and the member's
+                // session is the member's own — the owner's credential,
+                // or the gate answers 401 before the ownership 404.
+                .header("authorization", "Bearer e2e-member")
                 .body(Body::empty())
                 .expect("build"),
         )

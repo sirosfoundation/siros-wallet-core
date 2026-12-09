@@ -14,6 +14,9 @@ use tower::ServiceExt;
 
 fn test_server() -> Arc<EngineServer> {
     Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         ..Config::default()
     }))

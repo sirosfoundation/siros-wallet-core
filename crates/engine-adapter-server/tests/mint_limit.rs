@@ -48,6 +48,9 @@ async fn mint(app: &axum::Router, bearer: &str) -> (StatusCode, serde_json::Valu
 #[tokio::test]
 async fn the_mint_refuses_past_the_cap_per_principal() {
     let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): the cap is per principal,
+        // and this suite rides raw bearers as its minting principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         allow_plaintext: true,
         public_url: "https://wallet.example.com".to_owned(),

@@ -148,7 +148,13 @@ async fn the_sweep_expires_sessions_cleans_nonces_and_releases_state() {
     let store = Arc::new(MemorySessionStore::new());
     let nonces = Arc::new(MemoryInvitationStore::new());
     let server = Arc::new(engine_adapter_server::EngineServer::with_stores(
-        Config::default(),
+        // The explicit no-AS dev mode (#281): this suite rides the raw
+        // bearer its helper sends as its principal — #349's auth stack
+        // refuses it without the flag.
+        Config {
+            dev_no_as_trust_raw_bearer: true,
+            ..Config::default()
+        },
         store.clone(),
         nonces.clone(),
     ));
@@ -253,7 +259,13 @@ async fn the_sweep_releases_an_orphaned_deliverys_state() {
     // sweep owns are unchanged.)
     let store = Arc::new(MemorySessionStore::new());
     let server = Arc::new(engine_adapter_server::EngineServer::with_stores(
-        Config::default(),
+        // The explicit no-AS dev mode (#281): this suite rides the raw
+        // bearer its helper sends as its principal — #349's auth stack
+        // refuses it without the flag.
+        Config {
+            dev_no_as_trust_raw_bearer: true,
+            ..Config::default()
+        },
         store.clone(),
         Arc::new(MemoryInvitationStore::new()),
     ));
@@ -307,7 +319,13 @@ async fn the_sweep_releases_an_orphaned_deliverys_state() {
 async fn the_tick_runs_the_sweeps() {
     let store = Arc::new(MemorySessionStore::new());
     let server = Arc::new(engine_adapter_server::EngineServer::with_stores(
-        Config::default(),
+        // The explicit no-AS dev mode (#281): this suite rides the raw
+        // bearer its helper sends as its principal — #349's auth stack
+        // refuses it without the flag.
+        Config {
+            dev_no_as_trust_raw_bearer: true,
+            ..Config::default()
+        },
         store.clone(),
         Arc::new(MemoryInvitationStore::new()),
     ));

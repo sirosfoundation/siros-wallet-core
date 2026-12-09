@@ -158,6 +158,16 @@ pub struct Config {
     /// invitations, the mailbox, the SSE outbox, the well-known, MCP
     /// tools. `ENGINE_RELAY_MODE`.
     pub relay_mode: bool,
+    /// The explicit no-AS dev mode (#281, the review's S8): when no
+    /// authorization server is configured (`as_external_url` empty), a
+    /// raw bearer string is accepted as the subject verbatim, so
+    /// distinct bearers are distinct principals. This is the test and
+    /// dev posture ONLY — it must never be reached by a silent default
+    /// (#281: a missing or corrupt `ENGINE_CONFIG` is a startup error;
+    /// the validator without an AS refuses every bearer otherwise).
+    /// `ENGINE_DEV_NO_AS_TRUST_RAW_BEARER`.
+    #[serde(default)]
+    pub dev_no_as_trust_raw_bearer: bool,
 }
 
 impl Default for Config {
@@ -191,6 +201,7 @@ impl Default for Config {
             persistence_path: String::new(),
             mcp_tools: true,
             relay_mode: false,
+            dev_no_as_trust_raw_bearer: false,
         }
     }
 }
@@ -323,6 +334,14 @@ impl Config {
         }
         if let Some(value) = text("ENGINE_RELAY_MODE") {
             config.relay_mode = matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on"
+            );
+        }
+        // The explicit no-AS dev mode (#281): an opt-in, never a default —
+        // the same truthy forms the other booleans read.
+        if let Some(value) = text("ENGINE_DEV_NO_AS_TRUST_RAW_BEARER") {
+            config.dev_no_as_trust_raw_bearer = matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "true" | "1" | "yes" | "on"
             );
