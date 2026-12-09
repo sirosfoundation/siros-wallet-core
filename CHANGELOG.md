@@ -986,6 +986,8 @@ All notable changes to this workspace. The format follows
 
 ### Removed
 
+- `crates/legacy/`: `main`'s 13 presentation crates, which no crate links. Their architecture
+  document moves to `docs/legacy/wallet-core-architecture.md`.
 - engine-host-match's matching on the legacy port, by the repository owner's decision:
   `EngineMatchRequest`, `match_request`, `match_store`, `parse_entries`, `Match`, `MatchConfig`,
   `MatchError`, `PickError`, `NoTransactions`, `now`, and the re-exports of `main`'s presentation

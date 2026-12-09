@@ -6,7 +6,7 @@ use engine_oid4vp_legacy::request::parse_request;
 use engine_oid4vp_legacy::types::{ClientIdScheme, RequestError, ResponseMode};
 use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest};
 
-/// The request-object read limit of docs/wallet-core-architecture.md §4.14 F5.
+/// The request-object read limit of docs/legacy/wallet-core-architecture.md §4.14 F5.
 const REQUEST_OBJECT_LIMIT: usize = 256 * 1024;
 
 struct FakeHttp {

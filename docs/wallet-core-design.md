@@ -7141,7 +7141,6 @@ engine-adapter-server, engine-adapter-wasm, engine-conformance     the colleague
 engine-oid4vp         the engine's OpenID4VP flow over the core, and its dispatcher
 └── engine-oid4vp-legacy   the colleague's: the engine's own OpenID4VP flow (section 10.4)
 engine-adapter-headless, engine-host-match    the colleague's: the headless holder and the hosts' match
-crates/legacy/        the colleague's presentation crates, which no crate depends on
 proving/              the colleague's: the proof backends and the browser presenter
 ```
 
@@ -7203,14 +7202,10 @@ traits is siros-zkp-catalogues' `plugin` (milestone 9's O5).
 siros-presentation, siros-transaction-data, and the base's siros-mdoc and siros-sdjwt, whose names
 pass to the plan's crates. siros-matcher stays in siros-dc-matcher.
 
-**Legacy.** `crates/legacy/` holds `main`'s presentation crates at 87c08842:
-- the seven crates above, and `main`'s siros-mdoc, siros-sdjwt, siros-trust, siros-wallet-state,
-  siros-zkp-req and siros-zkp-catalogues;
-- each as the package `legacy-<name>`, whose library keeps the name its code uses;
-- the six whose names the plan's crates hold build no docs (`doc = false`).
-
-No crate of this section's tree depends on a legacy crate. Milestone 9 decides each legacy crate's
-end.
+**Legacy.** `main`'s presentation crates at 87c08842 leave the repository: the seven crates above,
+and `main`'s siros-mdoc, siros-sdjwt, siros-trust, siros-wallet-state, siros-zkp-req and
+siros-zkp-catalogues. Section 10.3 names where each capability lands. Their architecture document
+is `docs/legacy/wallet-core-architecture.md`, which engine-oid4vp-legacy's tests cite.
 
 ### 10.3 The superseded presentation crates
 

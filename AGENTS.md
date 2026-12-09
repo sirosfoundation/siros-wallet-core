@@ -49,7 +49,6 @@ engine core. Keep changes small and protocol-specific.
 - **Nothing panics outside the tests.** No `unwrap`, `expect`, indexing or
   `panic!` in library code; CI enforces it with clippy and
   `scripts/check_panic_sites.py`.
-- **`crates/legacy/` is `main`'s presentation stack.** No crate depends on a legacy crate.
 - **Multipaz is an oracle only.** See CONTRIBUTING.md §Provenance before
   writing matching code: no Apache-2.0 expression enters this tree.
 - **The engine performs the core's effects.** It keeps its runtime, ports and

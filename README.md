@@ -123,7 +123,7 @@ wmp-mls raises its own floor to 1.94 for openmls 0.10.
 presenter (`siros-zkp-req-wasm`) — with its own 1.95 floor; see
 [CONTRIBUTING.md](CONTRIBUTING.md#development).
 
-### main's adapters and their legacy crates
+### main's adapters
 
 | Crate | Role |
 | --- | --- |
@@ -132,13 +132,8 @@ presenter (`siros-zkp-req-wasm`) — with its own 1.95 floor; see
 
 The headless holder presents through siros-openid4vp, siros-sdjwt and siros-ts12.
 engine-host-match registers through siros-sdjwt, siros-mdoc, siros-zkp-catalogues' `zkp_req`
-plug-in, siros-trust and siros-wallet-state. `crates/legacy/` holds `main`'s presentation crates
-with `main`'s code, each as the package `legacy-<name>` whose library keeps its name:
-`siros-codec`, `siros-credential`, `siros-dcql`, `siros-display`, `siros-mdoc`, `siros-oid4vp`,
-`siros-presentation`, `siros-sdjwt`, `siros-transaction-data`, `siros-trust`,
-`siros-wallet-state`, `siros-zkp-catalogues` and `siros-zkp-req`. No crate of the
-presentation core depends on them. `crates/legacy/wallet-core-architecture.md` is their
-architecture document.
+plug-in, siros-trust and siros-wallet-state. `docs/legacy/wallet-core-architecture.md` is the
+architecture document of `main`'s presentation crates, which the engine's legacy flow cites.
 
 The Android credential picker (`matcher.wasm`, `siros-registration`,
 `android-credman`) and the Kotlin/Swift bindings of the matcher stay in
