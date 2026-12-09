@@ -871,9 +871,10 @@ All notable changes to this workspace. The format follows
 - The Valkey stores work inside a Tokio runtime of either flavour. They run each command through
   `Valkey::run`.
 - The engine server sweeps the expired sessions and nonces every `sweep_interval_secs`
-  (`ENGINE_SWEEP_INTERVAL_SECS`, default 60). The sweep runs the session expire hooks, and it
-  removes the nonces at their expiry (wmp-invitation §2.4). `EngineServer::spawn_sweeper` starts
-  it. A deployment that builds the server with `EngineServer::with_stores` calls it once.
+  (`ENGINE_SWEEP_INTERVAL_SECS`, default 60). It removes the nonces at their expiry
+  (wmp-invitation §2.4). Each store is swept whatever the other one answers, and the error names
+  each store that failed. `EngineServer::spawn_sweeper` starts it. A deployment that builds the
+  server with `EngineServer::with_stores` calls it once.
 - `ValkeySessionStore` indexes its sessions in the sorted set `engine:session-expiry`, scored by
   expiry. A score only rises. `cleanup` removes the expired entries with one `ZREMRANGEBYSCORE`.
   A sweep holds no session lock, unless the store lacks an atomic token rotation.

@@ -273,7 +273,7 @@ impl EngineServer {
     ///
     /// # Errors
     ///
-    /// An unreadable clock, or the first store that fails.
+    /// An unreadable clock, or each store that failed.
     pub fn sweep(&self) -> Result<handler::Swept, handler::SweepError> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

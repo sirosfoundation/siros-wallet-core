@@ -1362,3 +1362,35 @@ async fn the_well_known_configuration_without_a_public_url_names_relative_paths(
         Some("/wmp")
     );
 }
+
+/// A failed session sweep still removes the expired nonces
+/// (wmp-invitation §2.4), and the error names the session store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_session_sweep_still_removes_the_expired_nonces() {
+    use wmp_core::invitation::{Invitation, InvitationStore};
+    let invitations = Arc::new(MemoryInvitationStore::new());
+    let expired = Invitation {
+        expires_at: Some("2000-01-01T00:00:00Z".to_owned()),
+        ..Invitation::default()
+    };
+    invitations.put("nonce-dead", &expired).expect("put");
+    let server = EngineServer::with_stores(
+        Config {
+            listen_addr: "127.0.0.1:0".to_owned(),
+            ..Config::default()
+        },
+        Arc::new(DownStore),
+        invitations.clone(),
+    );
+    assert!(
+        matches!(
+            server.sweep(),
+            Err(engine_adapter_server::handler::SweepError::Sessions(_))
+        ),
+        "the session store failed"
+    );
+    assert!(
+        invitations.put("nonce-dead", &expired).is_ok(),
+        "the expired nonce is gone"
+    );
+}

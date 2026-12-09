@@ -142,26 +142,27 @@ impl EngineHandler {
     }
 
     /// Removes the sessions and the nonces that expired at `now` (unix
-    /// seconds). The session service runs the expire hooks of each removed
-    /// session. wmp-invitation §2.4 removes a nonce at its expiry.
+    /// seconds). wmp-invitation §2.4 removes a nonce at its expiry. Each
+    /// store is swept whatever the other one answers.
     ///
     /// # Errors
     ///
-    /// The first store that fails. The other store is not swept.
+    /// Each store that failed.
     pub fn sweep(&self, now: i64) -> Result<Swept, SweepError> {
-        let sessions = self
-            .session
-            .service()
-            .sweep(now)
-            .map_err(SweepError::Sessions)?;
-        let invitations = self
-            .invitations
-            .cleanup(now)
-            .map_err(SweepError::Invitations)?;
-        Ok(Swept {
-            sessions,
-            invitations,
-        })
+        let sessions = self.session.service().sweep(now);
+        let invitations = self.invitations.cleanup(now);
+        match (sessions, invitations) {
+            (Ok(sessions), Ok(invitations)) => Ok(Swept {
+                sessions,
+                invitations,
+            }),
+            (Err(sessions), Ok(_)) => Err(SweepError::Sessions(sessions)),
+            (Ok(_), Err(invitations)) => Err(SweepError::Invitations(invitations)),
+            (Err(sessions), Err(invitations)) => Err(SweepError::Both {
+                sessions,
+                invitations,
+            }),
+        }
     }
 
     /// The message mailbox (issue #77): `wmp.message.deliver` writes,
@@ -627,6 +628,14 @@ pub enum SweepError {
     /// The invitation store failed.
     #[error("the invitation cleanup failed: {0}")]
     Invitations(wmp_core::invitation::InvitationError),
+    /// Both stores failed.
+    #[error("the session sweep failed: {sessions}; the invitation cleanup failed: {invitations}")]
+    Both {
+        /// The session store's failure.
+        sessions: HandlerError,
+        /// The invitation store's failure.
+        invitations: wmp_core::invitation::InvitationError,
+    },
 }
 
 /// An unexpected failure as the handler's `-32603`.
