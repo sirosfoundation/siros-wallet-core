@@ -23,6 +23,9 @@
 )]
 
 use siros_zkp_catalogues::artifact::{ArtifactPin, Pinned, Unobtained};
+pub mod lfa2;
+pub mod v07;
+
 use siros_zkp_catalogues::date::Date;
 use siros_zkp_catalogues::prover::{
     ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,

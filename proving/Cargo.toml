@@ -29,6 +29,18 @@ siros-zkp-backend-vega = { path = "siros-zkp-backend-vega" }
 # Without the js feature: its wasm-bindgen API stays out of siros-zkp-req-wasm.
 zk-cred-longfellow = { git = "https://github.com/sirosfoundation/zk-cred-longfellow", rev = "9756a0d39310aede1a48bfdeb16fcfceee932921", default-features = false }
 zk-cred-vega = { git = "https://github.com/sirosfoundation/zk-cred-vega", rev = "da7ec89cdd919b7ca5440382bc0e8e11211880a8" }
+# google/longfellow-zk's Rust runtime at the commit `longfellow-libzk-v1` names: the LFC2
+# circuit reader, the fields, the ZK prover and verifier, the transcript and the proof encoding.
+core-algebra = { git = "https://github.com/google/longfellow-zk", rev = "61a8a735964d1b22bccf79bf14ef6767249cdf92" }
+core-proto = { git = "https://github.com/google/longfellow-zk", rev = "61a8a735964d1b22bccf79bf14ef6767249cdf92" }
+runtime-algebra = { git = "https://github.com/google/longfellow-zk", rev = "61a8a735964d1b22bccf79bf14ef6767249cdf92" }
+runtime-ligero = { git = "https://github.com/google/longfellow-zk", rev = "61a8a735964d1b22bccf79bf14ef6767249cdf92" }
+runtime-proto = { git = "https://github.com/google/longfellow-zk", rev = "61a8a735964d1b22bccf79bf14ef6767249cdf92" }
+runtime-random = { git = "https://github.com/google/longfellow-zk", rev = "61a8a735964d1b22bccf79bf14ef6767249cdf92" }
+runtime-zk = { git = "https://github.com/google/longfellow-zk", rev = "61a8a735964d1b22bccf79bf14ef6767249cdf92" }
+# The public reference of systems/longfellow-nym_auth-0.7.md, Section 10: the credential reader
+# and the witness program of the decoy-digest circuits. Without its default `parallel`.
+nym-auth-zk-v07 = { git = "https://github.com/AltmannPeter/readdit-demo", rev = "ee003eebbf9b49e475a697290cbd9798bf250dc7", default-features = false }
 sha2 = "0.10.9"
 thiserror = "2"
 zstd = { version = "0.13.3", default-features = false }

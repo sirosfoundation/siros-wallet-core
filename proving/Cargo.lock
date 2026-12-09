@@ -306,6 +306,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "compile-algebra"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "core-algebra",
+ "num-bigint 0.4.8",
+ "num-traits",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -322,6 +332,22 @@ name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
+
+[[package]]
+name = "core-algebra"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+
+[[package]]
+name = "core-proto"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "compile-algebra",
+ "core-algebra",
+ "sha2 0.10.9",
+ "util",
+]
 
 [[package]]
 name = "coset"
@@ -1659,6 +1685,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtime-algebra"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "core-algebra",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1818,6 +1852,7 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
+ "sha2-asm",
 ]
 
 [[package]]
@@ -1829,6 +1864,15 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "sha2-asm"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -2068,6 +2112,9 @@ dependencies = [
 name = "siros-zkp-backend-longfellow"
 version = "0.11.0"
 dependencies = [
+ "core-algebra",
+ "core-proto",
+ "runtime-algebra",
  "sha2 0.10.9",
  "siros-zkp-catalogues",
  "siros-zkp-req",
@@ -2487,6 +2534,14 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "util"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "rustc-hash",
+]
 
 [[package]]
 name = "valuable"

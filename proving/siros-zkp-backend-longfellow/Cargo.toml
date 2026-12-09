@@ -16,6 +16,10 @@ thiserror = { workspace = true }
 zk-cred-longfellow = { workspace = true }
 sha2 = { workspace = true }
 zstd = { workspace = true }
+# The LFC2 reader of google/longfellow-zk, which recomputes each circuit's id.
+core-algebra = { workspace = true }
+core-proto = { workspace = true }
+runtime-algebra = { workspace = true }
 
 [lints]
 workspace = true
