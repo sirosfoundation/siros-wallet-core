@@ -276,6 +276,359 @@ async fn a_poll_refuses_a_foreign_and_an_unknown_session_identically() {
     );
 }
 
+// ── The flow binding (#276) ─────────────────────────────────────────────────
+
+/// A flow family that requires nothing, accepts every start and echoes
+/// every action: the reachability oracle for the flow gates — whatever
+/// reaches it answers, so what does NOT reach it is what the gate
+/// refused.
+struct EchoFlow;
+
+#[async_trait::async_trait]
+impl engine_core::runtime::FlowHandler for EchoFlow {
+    fn flow_types(&self) -> Vec<String> {
+        vec!["echo".to_owned()]
+    }
+
+    async fn start_flow(
+        &self,
+        _ctx: &engine_core::runtime::FlowContext,
+        params: &FlowStartParams,
+    ) -> Result<FlowStartResult, HandlerError> {
+        Ok(FlowStartResult {
+            wmp: Metadata::default(),
+            flow_id: params.flow_id.clone(),
+            flow_type: params.flow_type.clone(),
+        })
+    }
+
+    async fn handle_action(
+        &self,
+        _ctx: &engine_core::runtime::FlowContext,
+        params: &FlowActionParams,
+    ) -> Result<FlowActionResult, HandlerError> {
+        Ok(FlowActionResult {
+            wmp: Metadata::default(),
+            flow_id: params.flow_id.clone(),
+            action: params.action.clone(),
+            status: "accepted".to_owned(),
+        })
+    }
+
+    async fn handle_progress(
+        &self,
+        _ctx: &engine_core::runtime::FlowContext,
+        _params: &FlowProgressParams,
+    ) {
+    }
+
+    async fn handle_complete(
+        &self,
+        _ctx: &engine_core::runtime::FlowContext,
+        _params: &FlowCompleteParams,
+    ) {
+    }
+
+    async fn handle_error(
+        &self,
+        _ctx: &engine_core::runtime::FlowContext,
+        _params: &FlowErrorParams,
+    ) {
+    }
+
+    async fn handle_cancel(
+        &self,
+        _ctx: &engine_core::runtime::FlowContext,
+        _params: &FlowCancelParams,
+    ) -> Result<bool, HandlerError> {
+        Ok(true)
+    }
+}
+
+/// A handler over the caller's own store with the echo family
+/// registered, answering the note table the gates read.
+fn flow_handler() -> (
+    Arc<EngineHandler>,
+    Arc<MemorySessionStore>,
+    Arc<FlowSessions>,
+) {
+    let config = Config::default();
+    let server = EngineServer::new(config.clone());
+    let memory = Arc::new(MemorySessionStore::new());
+    let store: Arc<dyn SessionStore> = memory.clone();
+    let runtime = Arc::new(engine_core::runtime::FlowRuntime::new(
+        server.runtime.ports(),
+        server.runtime.peer(),
+    ));
+    runtime
+        .register(Arc::new(EchoFlow))
+        .expect("the echo family registers");
+    let flows = FlowSessions::new();
+    let handler = EngineHandler::new(
+        &config,
+        &store,
+        runtime,
+        server.outbox.clone(),
+        flows.clone(),
+    );
+    (handler, memory, flows)
+}
+
+/// The start params of `flow_type` naming `session_id`.
+fn start_params(flow_type: &str, flow_id: &str, session_id: &str) -> FlowStartParams {
+    FlowStartParams {
+        wmp: Metadata {
+            version: "0.1".to_owned(),
+            session_id: session_id.to_owned(),
+            ..Metadata::default()
+        },
+        flow_type: flow_type.to_owned(),
+        flow_id: flow_id.to_owned(),
+        params: None,
+        timeout: None,
+    }
+}
+
+/// The refusal a HandlerError carries, serialized — the bytes a caller
+/// would see on the wire.
+fn refusal_bytes(err: &HandlerError) -> Vec<u8> {
+    serde_json::to_vec(&err.to_rpc()).expect("the refusal serializes")
+}
+
+/// The start's ownership gate (#276): a start naming a session runs in
+/// it, so only its owner's start passes — the foreign and the unknown
+/// session answer the same `-31000` bytes — and a start that does not
+/// pass (or that the runtime refuses) writes no flow→session note: the
+/// note exists only after a start the session owns and the runtime
+/// accepted, so nothing can note its way into another session's asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_names_a_session_only_its_owner_may_start_in() {
+    let (handler, store, flows) = flow_handler();
+    store
+        .create(owned_session("ses-alice", "alice", ""))
+        .expect("seed alice's session");
+    store
+        .create(owned_session("ses-mallory", "mallory", ""))
+        .expect("seed mallory's session");
+
+    // The foreign session and the unknown one: the same -31000 bytes.
+    let foreign = handler
+        .flow_start(
+            &ctx_of("mallory"),
+            &start_params("echo", "flow-m", "ses-alice"),
+        )
+        .expect_err("the foreign start refuses");
+    let unknown = handler
+        .flow_start(
+            &ctx_of("mallory"),
+            &start_params("echo", "flow-m", "ses-never-was"),
+        )
+        .expect_err("the unknown start refuses");
+    assert_eq!(
+        refusal_bytes(&foreign),
+        refusal_bytes(&unknown),
+        "unknown and foreign answer identically"
+    );
+    assert!(
+        matches!(&foreign, HandlerError::Rpc(rpc) if rpc.code == -31000),
+        "Session not found: {foreign}"
+    );
+
+    // Neither refused start wrote a note.
+    assert!(
+        flows.session_of("flow-m").is_none(),
+        "a refused start notes no session"
+    );
+
+    // A start the runtime itself refuses (nobody registered the type)
+    // leaves no note either: the note is the acceptance's side effect.
+    handler
+        .flow_start(
+            &ctx_of("alice"),
+            &start_params("nonesuch", "flow-x", "ses-alice"),
+        )
+        .expect_err("the unregistered family refuses");
+    assert!(
+        flows.session_of("flow-x").is_none(),
+        "a start the runtime refused notes no session"
+    );
+
+    // The owner's start passes and writes the note.
+    handler
+        .flow_start(
+            &ctx_of("alice"),
+            &start_params("echo", "flow-a", "ses-alice"),
+        )
+        .expect("the owner's start passes the gate");
+    assert_eq!(
+        flows.session_of("flow-a").as_deref(),
+        Some("ses-alice"),
+        "the accepted start notes its session"
+    );
+}
+
+/// The action and the cancel bind to the flow's session (#276): a flow
+/// started in alice's session is mallory's non-event — answered, byte
+/// for byte and for the SAME flow id, exactly as a flow that does not
+/// exist (the runtime's own refusal after the flow is really gone, so
+/// the comparison crosses the gate's construction and the runtime's) —
+/// and a refused cancel unbinds nothing (the #278 ordering, at the flow
+/// scope): the note the asks route under survives every refusal and
+/// dies only with a cancel that ran.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_action_or_cancel_reaches_only_the_flow_s_session_owner() {
+    let (handler, store, flows) = flow_handler();
+    store
+        .create(owned_session("ses-alice", "alice", ""))
+        .expect("seed alice's session");
+    handler
+        .flow_start(
+            &ctx_of("alice"),
+            &start_params("echo", "flow-a", "ses-alice"),
+        )
+        .expect("alice starts the flow");
+
+    let action_params = |flow_id: &str| FlowActionParams {
+        wmp: Metadata {
+            version: "0.1".to_owned(),
+            session_id: "ses-alice".to_owned(),
+            ..Metadata::default()
+        },
+        flow_id: flow_id.to_owned(),
+        action: "go".to_owned(),
+        params: None,
+    };
+    let cancel_params = |flow_id: &str| FlowCancelParams {
+        wmp: Metadata {
+            version: "0.1".to_owned(),
+            session_id: "ses-alice".to_owned(),
+            ..Metadata::default()
+        },
+        flow_id: flow_id.to_owned(),
+        reason: "done".to_owned(),
+    };
+
+    // Mallory's action on alice's flow, and mallory's cancel of it: both
+    // refused while the flow is live and alice's.
+    let foreign_action = handler
+        .flow_action(&ctx_of("mallory"), &action_params("flow-a"))
+        .expect_err("the foreign action refuses");
+    let foreign_cancel = handler
+        .flow_cancel(&ctx_of("mallory"), &cancel_params("flow-a"))
+        .expect_err("the foreign cancel refuses");
+
+    // The refused cancel unbound nothing: the flow's session note
+    // stands and the owner's action still reaches the family.
+    assert_eq!(
+        flows.session_of("flow-a").as_deref(),
+        Some("ses-alice"),
+        "the refused cancel left the flow's session note standing"
+    );
+    let echoed = handler
+        .flow_action(&ctx_of("alice"), &action_params("flow-a"))
+        .expect("the owner's action reaches the flow");
+    assert_eq!(echoed.status, "accepted", "the flow still runs");
+
+    // The owner's cancel runs, and only now does the note go: the same
+    // flow id answers from the runtime itself — nobody's flow at all.
+    handler
+        .flow_cancel(&ctx_of("alice"), &cancel_params("flow-a"))
+        .expect("the owner's cancel runs");
+    assert!(
+        flows.session_of("flow-a").is_none(),
+        "the cancel that ran forgets the note"
+    );
+    let gone_action = handler
+        .flow_action(&ctx_of("mallory"), &action_params("flow-a"))
+        .expect_err("the gone flow refuses");
+    let gone_cancel = handler
+        .flow_cancel(&ctx_of("mallory"), &cancel_params("flow-a"))
+        .expect_err("the gone flow refuses");
+
+    // The indistinguishability, for the same flow id: the refusal while
+    // the flow was another principal's and the refusal now that it is
+    // truly gone are the same bytes — the gate's construction and the
+    // runtime's answer cannot be told apart.
+    assert_eq!(
+        refusal_bytes(&foreign_action),
+        refusal_bytes(&gone_action),
+        "a foreign flow answers as no flow at all"
+    );
+    assert_eq!(
+        refusal_bytes(&foreign_cancel),
+        refusal_bytes(&gone_cancel),
+        "a foreign flow's cancel answers as no flow at all"
+    );
+    assert!(
+        matches!(&foreign_action, HandlerError::Rpc(rpc) if rpc.code == -31006),
+        "Flow error, the runtime's own unknown-flow refusal: {foreign_action}"
+    );
+}
+
+/// The flow-start gate over the HTTP binding (#276): the same request
+/// from a principal that does not own the named session — once while
+/// another principal owns it, once after that owner closed it — answers
+/// the same status and body bytes, while the start naming the caller's
+/// OWN session passes the gate and meets the capability refusal the
+/// deployment test has always asserted.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_http_flow_start_refuses_a_foreign_and_an_unknown_session_identically() {
+    let (_server, app) = test_app();
+    let session_alice = create_session_as(&app, "e2e-alice").await;
+    let session_mallory = create_session_as(&app, "e2e-mallory").await;
+    let start_of = |session_id: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":"f1","method":"wmp.flow.start","params":{{"wmp":{{"version":"0.1","session_id":"{session_id}"}},"flow_type":"oid4vci","flow_id":"flow-http"}}}}"#
+        )
+    };
+
+    // Mallory naming alice's live session, and the same start after
+    // alice closed it: identical bytes.
+    let (foreign_status, foreign_body) =
+        post_wmp_as(&app, Some("e2e-mallory"), &start_of(&session_alice)).await;
+    let (close_status, _) = post_wmp_as(
+        &app,
+        Some("e2e-alice"),
+        &format!(
+            r#"{{"jsonrpc":"2.0","method":"wmp.session.close","params":{{"wmp":{{"version":"0.1","session_id":"{session_alice}"}},"reason":"complete"}}}}"#
+        ),
+    )
+    .await;
+    assert_eq!(
+        close_status,
+        StatusCode::NO_CONTENT,
+        "alice closes her session"
+    );
+    let (_, unknown_body) = post_wmp_as(&app, Some("e2e-mallory"), &start_of(&session_alice)).await;
+    assert_eq!(foreign_status, StatusCode::OK);
+    assert_eq!(
+        foreign_body, unknown_body,
+        "the binding answers a foreign and a closed session identically"
+    );
+    let refused: serde_json::Value =
+        serde_json::from_slice(&foreign_body).expect("the refusal is JSON");
+    assert_eq!(
+        refused
+            .pointer("/error/code")
+            .and_then(serde_json::Value::as_i64),
+        Some(-31000),
+        "Session not found: {refused}"
+    );
+
+    // Mallory naming its own session: the gate passes, and the runtime's
+    // own capability refusal answers — not the ownership gate's -31000.
+    let (status, body) = post_wmp_as(&app, Some("e2e-mallory"), &start_of(&session_mallory)).await;
+    assert_eq!(status, StatusCode::OK);
+    let answer: serde_json::Value = serde_json::from_slice(&body).expect("the start answers");
+    assert_eq!(
+        answer
+            .pointer("/error/code")
+            .and_then(serde_json::Value::as_i64),
+        Some(-31005),
+        "the caller's own session passes the gate and meets the capability refusal: {answer}"
+    );
+}
+
 // ── The HTTP surface: the POST /wmp binding ────────────────────────────────
 
 /// The engine's router over a fresh server.

@@ -231,6 +231,30 @@ impl EngineHandler {
         };
         RpcError::code(code).into()
     }
+
+    /// The flow→session binding of `wmp.flow.action` and
+    /// `wmp.flow.cancel` (#276): a flow belongs to the session it started
+    /// in — the note the start wrote — and only a caller who owns that
+    /// session may act on it or cancel it. A flow of another principal's
+    /// session is answered exactly as a flow that does not exist, byte
+    /// for byte: the runtime's own unknown-flow error, constructed here
+    /// identically, so neither the action nor the cancel reveals that
+    /// the flow exists (wmp-transport §4.3.1's anti-enumeration MUST,
+    /// the flow-scope twin of the session gate of wmp-core §8.7.1). A
+    /// flow the server started with no session (the in-process shape)
+    /// binds to nothing and keeps the runtime's own answer.
+    fn flows_owned_session(&self, ctx: &RequestContext, flow_id: &str) -> Result<(), HandlerError> {
+        let Some(session) = self.flows.session_of(flow_id) else {
+            return Ok(());
+        };
+        if session.is_empty() {
+            return Ok(());
+        }
+        if self.callers_session(ctx, &session).is_some() {
+            return Ok(());
+        }
+        Err(flow_not_found(flow_id))
+    }
 }
 
 impl Handler for EngineHandler {
@@ -629,21 +653,54 @@ impl Handler for EngineHandler {
             }
         }
 
+        // The session-ownership gate (#276, wmp-core §8.7.1): a start
+        // naming a session runs in that session — its asks ride it, its
+        // events stream on it — so the session must be the caller's own.
+        // An unknown session and one owned by another principal answer
+        // the same bare `-31000` (Session not found), indistinguishable
+        // (wmp-transport §4.3.1: "A server MUST NOT reveal that a session
+        // ID exists to a principal that does not own it"): the start is
+        // not an enumeration oracle either. A start naming no session is
+        // the in-process shape (the wasm and headless adapters drive the
+        // runtime directly, without this handler) and keeps its answer
+        // from the capability gates below.
+        if !params.wmp.session_id.is_empty()
+            && self.callers_session(ctx, &params.wmp.session_id).is_none()
+        {
+            return Err(self.ownership_refusal(ctx));
+        }
+
         // The flow's session: the host bridge starts this flow's asks
         // under it (the child flows' wmp envelopes name the same
-        // session, so the client's answers route back).
+        // session, so the client's answers route back). The note is
+        // written BEFORE the runtime runs — a start that awaits its
+        // wallet asks (the OID4x authorization handoff) routes those
+        // asks through it while the start is still in flight — but
+        // AFTER the ownership gate: a start the caller's session does
+        // not own notes nothing (#276). What the note must not survive
+        // is a start the runtime refused, and that one is rolled back
+        // below.
         self.flows.note(&params.flow_id, &params.wmp.session_id);
         // The runtime's start_flow is async; the peer's dispatch is sync.
         // Bridge through the current runtime: block_in_place tells the
         // multi-threaded runtime this thread is going to block, so it can
         // schedule other workers. (The server always runs multi-threaded.)
-        tokio::task::block_in_place(|| {
+        let result = tokio::task::block_in_place(|| {
             let runtime = self.runtime.clone();
             let ctx = ctx.clone();
             let params = params.clone();
             tokio::runtime::Handle::current()
                 .block_on(async move { runtime.start_flow(&ctx, &params).await })
-        })
+        });
+        if result.is_err() {
+            // The runtime refused the start: the note goes with the
+            // refusal. A note written before acceptance is the leftover
+            // the review flagged — a flow id pre-bound to a session for
+            // a start that never ran, which the next action would be
+            // gated against and the host asks would route under.
+            self.flows.forget(&params.flow_id);
+        }
+        result
     }
 
     fn flow_action(
@@ -651,6 +708,8 @@ impl Handler for EngineHandler {
         ctx: &RequestContext,
         params: &FlowActionParams,
     ) -> Result<FlowActionResult, HandlerError> {
+        // The ownership gate before the runtime resolves anything (#276).
+        self.flows_owned_session(ctx, &params.flow_id)?;
         // The OpenID4x action translation (3.1.2/3.2.2): the client's
         // user-response actions arrive under their OpenID4x names; the
         // engine's flow families answer the engine names. Translated
@@ -672,15 +731,24 @@ impl Handler for EngineHandler {
         ctx: &RequestContext,
         params: &FlowCancelParams,
     ) -> Result<FlowCancelResult, HandlerError> {
-        // The flow is off: its session note goes with it.
-        self.flows.forget(&params.flow_id);
-        tokio::task::block_in_place(|| {
+        // The ownership gate before any side effect (#276): the note is
+        // the flow's session binding — erasing it unbinds the flow's
+        // asks, the same side-effect-before-authorization order #278
+        // removed from the close path — so a non-owner's cancel must not
+        // reach it. The gate's refusal is byte-identical to the runtime's
+        // unknown-flow error, so the cancel reveals nothing either.
+        self.flows_owned_session(ctx, &params.flow_id)?;
+        let result = tokio::task::block_in_place(|| {
             let runtime = self.runtime.clone();
             let ctx = ctx.clone();
             let params = params.clone();
             tokio::runtime::Handle::current()
                 .block_on(async move { runtime.handle_cancel(&ctx, &params).await })
-        })
+        })?;
+        // The flow is off: its session note goes with it, now that the
+        // cancel actually ran.
+        self.flows.forget(&params.flow_id);
+        Ok(result)
     }
 
     // ── Everything else: the SessionHandler's defaults (which answer
@@ -827,6 +895,24 @@ fn flow_not_authorized(reason: &str) -> HandlerError {
     HandlerError::Rpc(RpcError::new(
         wmp_core::error::ERR_NOT_AUTHORIZED,
         Some(serde_json::json!({ "reason": reason })),
+    ))
+}
+
+/// The flow-scope indistinguishability refusal (#276): a flow of a
+/// session the caller does not own is answered exactly as a flow that
+/// does not exist — the runtime's own unknown-flow error, `-31006`
+/// with `reason: "flow not found: <id>"`, constructed here with the
+/// same bytes the runtime constructs (engine-core's `handle_action`
+/// and `handle_cancel`), so the two answers cannot be told apart and
+/// neither method reveals that the flow exists (wmp-transport §4.3.1's
+/// anti-enumeration MUST, the flow-scope twin of the session gate of
+/// wmp-core §8.7.1).
+fn flow_not_found(flow_id: &str) -> HandlerError {
+    HandlerError::Rpc(RpcError::new(
+        wmp_core::error::ERR_FLOW_ERROR,
+        Some(serde_json::json!({
+            "reason": format!("flow not found: {flow_id}"),
+        })),
     ))
 }
 
