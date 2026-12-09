@@ -17,24 +17,28 @@ use siros_trust::{AdmittedIssuer, Certificate, CertificateError};
 use zeroize::Zeroizing;
 
 use crate::catalogue::NymAuthQuery;
+use crate::curve::Curve;
 use crate::mdoc::{self, FormError, NymAuthMdoc, Reading};
 use crate::outcome::CredentialCode;
+use crate::system::NymAuthSystem;
 use crate::verifier_id::sha256;
 
-/// A Document Signer certificate with the P-256 key the issuer signs with: the first of an
-/// mdoc's `x5chain`, or the `issuer_key_set` of a presentation.
+/// A Document Signer certificate with the key the issuer signs with, on an issuer curve a
+/// circuit of the catalog is built for: the first of an mdoc's `x5chain`, or the
+/// `issuer_key_set` of a presentation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentSigner {
     certificate: Certificate,
     key: P256Key,
 }
 
-/// Why a certificate's key is no P-256 key in the systems' form.
+/// Why a certificate's key is no issuer key in the systems' form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum KeyError {
-    /// The key is not `id-ecPublicKey` on `prime256v1`.
-    #[error("the key is not `id-ecPublicKey` on `prime256v1`")]
-    NotP256,
+    /// The key is on no curve a system has a circuit for as the issuer's: it is not
+    /// `id-ecPublicKey`, or its curve is no issuer curve of the catalog.
+    #[error("the key is on no issuer curve a system has a circuit for")]
+    NoCircuit,
     /// The key is not an uncompressed point.
     #[error("the key is not an uncompressed point")]
     Point(#[source] PointError),
@@ -56,24 +60,36 @@ impl DocumentSignerError {
     pub fn code(self) -> &'static str {
         match self {
             Self::Certificate(e) => e.code(),
-            Self::Key(KeyError::NotP256) => "certificate_key_algorithm",
+            Self::Key(KeyError::NoCircuit) => "certificate_key_algorithm",
             Self::Key(KeyError::Point(_)) => "certificate_key_point",
         }
     }
 }
 
 impl DocumentSigner {
-    /// The Document Signer of the DER certificate `der`, whose key is an uncompressed P-256
-    /// point.
+    /// The Document Signer of the DER certificate `der`, whose key is an uncompressed point on
+    /// an issuer curve of the catalog's circuits.
     ///
     /// # Errors
     ///
     /// [`DocumentSignerError`]: the certificate or its key.
     pub fn parse(der: &[u8]) -> Result<Self, DocumentSignerError> {
         let certificate = Certificate::parse(der).map_err(DocumentSignerError::Certificate)?;
-        let point = certificate
-            .p256_key()
-            .ok_or(DocumentSignerError::Key(KeyError::NotP256))?;
+        let no_circuit = DocumentSignerError::Key(KeyError::NoCircuit);
+        let curve = match (certificate.p256_key(), certificate.p384_key()) {
+            (Some(_), _) => Curve::P256,
+            (None, Some(_)) => Curve::P384,
+            (None, None) => return Err(no_circuit),
+        };
+        if !NymAuthSystem::ALL
+            .into_iter()
+            .any(|system| system.curves().issuer == curve)
+        {
+            return Err(no_circuit);
+        }
+        // The statement's issuer key Q is a P-256 point; a circuit for a P-384 issuer takes
+        // the key type of sirosfoundation/siros-wallet-core#272.
+        let point = certificate.p256_key().ok_or(no_circuit)?;
         let key =
             P256Key::from_sec1(point).map_err(|e| DocumentSignerError::Key(KeyError::Point(e)))?;
         Ok(Self { certificate, key })
