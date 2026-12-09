@@ -330,13 +330,37 @@ impl Handler for EngineHandler {
         } else {
             params.message_id.clone()
         };
-        let envelope = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": METHOD_MESSAGE_DELIVER,
-            "params": serde_json::to_value(params).unwrap_or(serde_json::Value::Null),
-            "wmp_message_id": message_id,
-        });
-        let message = serde_json::to_vec(&envelope).unwrap_or_default();
+        // The envelope the recipients receive, verbatim around the
+        // params (issue #237): a serialisation failure refuses the
+        // delivery — a notification has no response to carry the
+        // refusal, so the log names what was dropped. `params: null` or
+        // an empty body would deliver a malformed message to every
+        // recipient's mailbox and SSE stream.
+        let envelope = match serde_json::to_value(params) {
+            Ok(params) => serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": METHOD_MESSAGE_DELIVER,
+                "params": params,
+                "wmp_message_id": message_id,
+            }),
+            Err(err) => {
+                eprintln!(
+                    "engine-server: the params of message {message_id} do not serialize ({err}); \
+                     the delivery was refused"
+                );
+                return;
+            }
+        };
+        let message = match serde_json::to_vec(&envelope) {
+            Ok(message) => message,
+            Err(err) => {
+                eprintln!(
+                    "engine-server: the envelope of message {message_id} does not serialize ({err}); \
+                     the delivery was refused"
+                );
+                return;
+            }
+        };
         // The clock read is fallible (issue #237): an undated entry
         // (unix time 0) would live in the recipients' boxes as if it
         // were ordered. A notification has no response to carry the
@@ -424,13 +448,24 @@ impl Handler for EngineHandler {
             return Err(RpcError::code(ERR_INVALID_PARAMS).into());
         }
         let entries = self.mailbox.poll(session, &params.since, params.limit);
-        // The entries' envelopes are JSON the deliver serialized; one that
-        // does not parse back (never, by the writer's own serialization)
-        // is skipped, never a panic.
+        // The entries' envelopes are JSON the deliver serialized — and
+        // the deliver now refuses an unserializable envelope, so one
+        // that does not parse back signals a corrupt box. It is skipped
+        // (never a panic, never a partial parse) and named in the log
+        // (issue #237): the poll answers the messages that are whole.
         let messages = entries
             .iter()
             .filter_map(|entry| {
-                serde_json::from_slice::<Box<serde_json::value::RawValue>>(&entry.message).ok()
+                serde_json::from_slice::<Box<serde_json::value::RawValue>>(&entry.message)
+                    .map_err(|err| {
+                        eprintln!(
+                            "engine-server: mailbox entry {} of session {session} does not \
+                             parse back ({err}); the entry is skipped",
+                            entry.id
+                        );
+                        err
+                    })
+                    .ok()
             })
             .collect();
         Ok(MessagePollResult {
