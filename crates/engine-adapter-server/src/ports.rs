@@ -203,9 +203,17 @@ impl RemoteHost {
 
     /// The session a flow's asks start under: the flow's own, else the
     /// empty key (the asks still route — the child ids are unique, and
-    /// the session names the envelope).
-    fn session(&self, flow_id: &str) -> String {
-        self.sessions.session_of(flow_id).unwrap_or_default()
+    /// the session names the envelope). A poisoned note map refuses the
+    /// ask (issue #295): an ask that cannot name its session would
+    /// leave under the empty key and the client could not group it —
+    /// never silently.
+    fn session(&self, flow_id: &str) -> Result<String, HostError> {
+        match self.sessions.session_of(flow_id) {
+            Ok(session) => Ok(session.unwrap_or_default()),
+            Err(crate::PoisonedLock) => Err(HostError::Cannot(
+                "the flow's session notes are unreadable".to_owned(),
+            )),
+        }
     }
 }
 
@@ -214,7 +222,7 @@ impl Host for RemoteHost {
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
@@ -236,7 +244,7 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::SigningKeyResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
@@ -258,7 +266,7 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::ResponseEncryptionKeyResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
+        let session = self.session(&params.flow_id)?;
         // Issue #59: the host's key generation is fast (a local pair);
         // the MATCH bound (30 s) is the Go ask-family's short one.
         // Issue #72's diagnostics: the ask's round-trip (start + outcome)
@@ -297,7 +305,7 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::DecryptCredentialResponseResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
+        let session = self.session(&params.flow_id)?;
         // Issue #59: the decrypt is local to the host (its own key, one
         // JWE); the MATCH bound (30 s) covers it.
         // Issue #72's diagnostics: the ask's round-trip (start + outcome).
@@ -335,7 +343,7 @@ impl Host for RemoteHost {
     ) -> Result<MatchResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
@@ -354,7 +362,7 @@ impl Host for RemoteHost {
     async fn request_consent(&self, params: ConsentParams) -> Result<ConsentResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
@@ -373,7 +381,7 @@ impl Host for RemoteHost {
     async fn request_tx_code(&self, flow_id: &str) -> Result<String, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(flow_id);
+        let session = self.session(flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
@@ -404,7 +412,7 @@ impl Host for RemoteHost {
     async fn open_authorization(&self, flow_id: &str, url: &str) -> Result<(), HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(flow_id);
+        let session = self.session(flow_id)?;
         // The authorization ask: the client navigates, and the redirect's
         // answer comes back through its own flow action — the ask itself
         // completes when the client took the URL (the redirect is the
@@ -429,7 +437,7 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::VpResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
@@ -451,7 +459,7 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::DpopProofResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
@@ -473,7 +481,7 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::AttestationResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(&params.flow_id);
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
@@ -493,13 +501,30 @@ impl Host for RemoteHost {
         // Fire and forget: the progress notification rides the peer's
         // transport (the outbox), the client's UI hears the step. The
         // bridge is not needed for it — but the peer is only reachable
-        // through it, so an unwired host drops the step.
+        // through it, so an unwired host drops the step. A step that
+        // cannot name its session, or a send that fails, is named in
+        // the log (issue #237's let _ =): the UI misses the step, never
+        // silently.
         let Some(bridge) = self.bridge.get() else {
             return;
         };
         let ctx = wmp_core::context::RequestContext::default();
-        let session = self.session(flow_id);
-        let _ = bridge.progress(&ctx, flow_id, &session, step, detail);
+        let session = match self.session(flow_id) {
+            Ok(session) => session,
+            Err(err) => {
+                eprintln!(
+                    "engine-server: the progress step {step} for flow {flow_id} cannot name \
+                     its session ({err}); the step was dropped"
+                );
+                return;
+            }
+        };
+        if let Err(err) = bridge.progress(&ctx, flow_id, &session, step, detail) {
+            eprintln!(
+                "engine-server: the progress step {step} for flow {flow_id} was not sent \
+                 ({err}); the step was dropped"
+            );
+        }
     }
 }
 

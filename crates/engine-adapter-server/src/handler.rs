@@ -673,8 +673,13 @@ impl Handler for EngineHandler {
 
         // The flow's session: the host bridge starts this flow's asks
         // under it (the child flows' wmp envelopes name the same
-        // session, so the client's answers route back).
-        self.flows.note(&params.flow_id, &params.wmp.session_id);
+        // session, so the client's answers route back). A poisoned note
+        // map refuses the start BEFORE the runtime runs (issues #237
+        // and #295): a flow whose asks cannot route never starts, and
+        // the client learns it, not the first ask.
+        self.flows
+            .note(&params.flow_id, &params.wmp.session_id)
+            .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?;
         // The runtime's start_flow is async; the peer's dispatch is sync.
         // Bridge through the current runtime: block_in_place tells the
         // multi-threaded runtime this thread is going to block, so it can
@@ -714,8 +719,18 @@ impl Handler for EngineHandler {
         ctx: &RequestContext,
         params: &FlowCancelParams,
     ) -> Result<FlowCancelResult, HandlerError> {
-        // The flow is off: its session note goes with it.
-        self.flows.forget(&params.flow_id);
+        // The flow is off: its session note goes with it — a poison
+        // names the leftover note (issues #237 and #295: a leak, not a
+        // broken flow) and the cancel still runs: the runtime's cancel
+        // is the operation the client asked for, and refusing here
+        // would leave the flow running over a missed note.
+        if let Err(crate::PoisonedLock) = self.flows.forget(&params.flow_id) {
+            eprintln!(
+                "engine-server: the flow session notes are poisoned; flow {}'s note was \
+                 not forgotten",
+                params.flow_id
+            );
+        }
         tokio::task::block_in_place(|| {
             let runtime = self.runtime.clone();
             let ctx = ctx.clone();
