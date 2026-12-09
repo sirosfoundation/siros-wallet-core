@@ -98,36 +98,6 @@ async fn deliver(app: &axum::Router, sender: &str, to: &str) {
     assert_eq!(status, StatusCode::NO_CONTENT, "the deliver notification");
 }
 
-/// An UNAUTHENTICATED `wmp.message.deliver` notification (#282's
-/// shape: no bearer, no session of the sender's own — the delivery
-/// that names any recipient string).
-async fn deliver_anonymous(app: &axum::Router, to: &str) {
-    let request = Request::builder()
-        .method("POST")
-        .uri("/wmp")
-        .header("content-type", "application/json")
-        .body(Body::from(
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "method": "wmp.message.deliver",
-                "params": {
-                    "wmp": { "version": "0.1" },
-                    "to": [to],
-                    "content_type": "text/plain",
-                    "body": { "text": "hello" }
-                }
-            })
-            .to_string(),
-        ))
-        .expect("build request");
-    let response = app.clone().oneshot(request).await.expect("serve");
-    assert_eq!(
-        response.status(),
-        StatusCode::NO_CONTENT,
-        "the anonymous deliver notification"
-    );
-}
-
 /// How many entries `session`'s mailbox box holds (the poll route).
 async fn box_entries(app: &axum::Router, session: &str) -> usize {
     let (_, answer) = post_wmp(
