@@ -18,6 +18,7 @@
 //! is append-only and per-session; the client dedupes by event id.
 
 use fred::prelude::*;
+use std::sync::Arc;
 use tokio::sync::broadcast;
 
 use crate::outbox::{LoggedEvent, RETAIN};
@@ -38,8 +39,11 @@ pub struct ValkeyOutbox {
     /// context may have none — a plain `#[test]`).
     runtime: tokio::runtime::Handle,
     /// The live-tail broadcasters, per session: the pub/sub listener feeds
-    /// them, the SSE route subscribes.
-    channels: dashmap::DashMap<String, broadcast::Sender<LoggedEvent>>,
+    /// them, the SSE route subscribes. Shared with the listener — a
+    /// clone of the `DashMap` is a snapshot of an empty map, and every
+    /// subscriber that arrives after construction would be invisible to
+    /// the listener forever (#227).
+    channels: Arc<dashmap::DashMap<String, broadcast::Sender<LoggedEvent>>>,
 }
 
 impl ValkeyOutbox {
@@ -73,7 +77,7 @@ impl ValkeyOutbox {
             client: client.clone(),
             url: url.clone(),
             runtime: handle.clone(),
-            channels: dashmap::DashMap::new(),
+            channels: Arc::new(dashmap::DashMap::new()),
         };
         // The listener spawns ON the dedicated runtime (a plain
         // tokio::spawn from this sync context has no reactor; the
@@ -84,15 +88,30 @@ impl ValkeyOutbox {
 
     /// The pub/sub listener: feeds every session's broadcaster from the
     /// store's channel. One pattern subscription (`wmp:outbox:*:ch`) for
-    /// every session; a listener failure is a transport failure — the
-    /// live tail goes quiet, the replay (the truth) is untouched.
+    /// every session.
+    ///
+    /// **The cursor and the lag (#294):** fred's message channel is a
+    /// bounded broadcast (capacity 32 by default); a burst the listener
+    /// cannot drain answers `Lagged`, which must not end the loop — a
+    /// listener that stops silently stops delivering live events until
+    /// the process restarts. On a lag the listener re-syncs from its
+    /// cursor: for every session it has seen that has a live receiver, it
+    /// re-reads the session's log and delivers every event after the
+    /// cursor. The redelivery is safe (wmp-transport §4.3.3: the client
+    /// dedupes by event id) and bounded by the retained window — the
+    /// events a lag dropped below the window are the resume's, not the
+    /// live tail's (§4.3.4).
     ///
     /// The spawn goes through an explicit handle: `tokio::spawn` needs a
     /// running reactor, which the dedicated runtime IS even when the
     /// constructor's caller has none (a plain `#[test]`).
     fn listen_on(&self, handle: &tokio::runtime::Handle) {
         let url = self.url.clone();
-        let channels = self.channels.clone();
+        let channels = Arc::clone(&self.channels);
+        // The re-sync reads the log through the WRITER's client: the
+        // listener's own connection is subscribed, and a subscribed
+        // connection refuses every other command.
+        let writer = self.client.clone();
         handle.spawn(async move {
             // A dedicated client: a subscribed connection refuses every
             // other command, so the listener can never share the writer's.
@@ -108,8 +127,26 @@ impl ValkeyOutbox {
             if client.psubscribe("wmp:outbox:*:ch").await.is_err() {
                 return;
             }
+            // The listener's cursor: the newest event id observed per
+            // session. On a lag it names what the re-sync must deliver.
+            let mut cursors: rustc_hash::FxHashMap<String, u64> = rustc_hash::FxHashMap::default();
             let mut rx = client.message_rx();
-            while let Ok(message) = rx.recv().await {
+            loop {
+                let message = match rx.recv().await {
+                    Ok(message) => message,
+                    // The listener fell behind fred's bounded message
+                    // channel: re-sync from the cursor and keep listening
+                    // instead of stopping (#294).
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        resync_from_cursors(&writer, &channels, &mut cursors).await;
+                        continue;
+                    }
+                    // The store's client is gone; nothing more can arrive.
+                    // Resubscribing after a reconnect is #227's remaining
+                    // listener work (the SubscriberClient and a reconnect
+                    // policy), not this one.
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
                 let channel = message.channel.to_string();
                 let Some(session) = channel
                     .strip_prefix("wmp:outbox:")
@@ -129,10 +166,58 @@ impl ValkeyOutbox {
                     continue;
                 };
                 if let Some(sender) = channels.get(session) {
-                    let _ = sender.send(event);
+                    let _ = sender.send(event.clone());
                 }
+                cursors.insert(session.to_owned(), event.id);
             }
         });
+    }
+}
+
+/// Re-syncs every live-received session from the listener's cursor: the
+/// events a lag dropped are re-delivered from the log (the truth), and
+/// the cursor advances to what was delivered (#294).
+///
+/// A session whose channel has no live receiver is skipped: the SSE
+/// route replays a fresh subscriber's gap from its own `Last-Event-ID`
+/// (§4.3.3), so the re-sync serves only the receivers already attached.
+async fn resync_from_cursors(
+    writer: &Client,
+    channels: &dashmap::DashMap<String, broadcast::Sender<LoggedEvent>>,
+    cursors: &mut rustc_hash::FxHashMap<String, u64>,
+) {
+    for session in cursors.keys().cloned().collect::<Vec<String>>() {
+        let Some(cursor) = cursors.get(&session).copied() else {
+            continue;
+        };
+        let Some(sender) = channels.get(&session) else {
+            continue;
+        };
+        if sender.receiver_count() == 0 {
+            continue;
+        }
+        let entries: Vec<Vec<u8>> = match writer.lrange(key_log(&session), 0, -1).await {
+            Ok(entries) => entries,
+            Err(err) => {
+                // The re-sync is a repair, not the log's own truth: a
+                // store that cannot answer leaves the listening to the
+                // next event and the replay to the route (§4.3.4).
+                eprintln!("engine: valkey outbox resync for {session} failed: {err}");
+                continue;
+            }
+        };
+        let mut newest = cursor;
+        for entry in &entries {
+            let Some(event) = decode_published(entry) else {
+                continue;
+            };
+            if event.id > cursor {
+                let _ = sender.send(event.clone());
+            }
+            newest = newest.max(event.id);
+        }
+        drop(sender);
+        cursors.insert(session, newest);
     }
 }
 

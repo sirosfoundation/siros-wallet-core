@@ -207,3 +207,100 @@ fn a_backend_failure_is_never_an_answer() {
     // The missed count never says "caught up" over an outage.
     assert_eq!(outbox.missed_since("ses-dead", "1"), i64::MAX);
 }
+
+/// The pub/sub listener survives a lag of fred's bounded message channel
+/// (its capacity is 32 by default): a burst the listener cannot drain
+/// re-syncs from its cursor instead of stopping the loop — a stopped
+/// listener silently ends live delivery until the process restarts
+/// (#294, wmp-transport §4.3.3's "each exactly once").
+///
+/// Run when `VALKEY_URL` names a live store. The burst is driven from
+/// many writer threads at once so the store's replies arrive in batches
+/// the listener cannot drain between — the shape that lags it. THE pin
+/// is the post-burst event: it arrives, so the loop lived through
+/// whatever the burst did. Run against a store the operator starts;
+/// skipped without one (the conformance pattern of external-store
+/// suites on demand).
+#[cfg(feature = "valkey")]
+#[test]
+fn the_listener_survives_a_lagged_channel() {
+    let Ok(url) = std::env::var("VALKEY_URL") else {
+        return;
+    };
+    // The outbox is a sync-constructed object (its methods drive their
+    // runtime through `block_on`), so the test body stays out of tokio
+    // and drives only its own receiver through a local runtime.
+    let outbox = engine_adapter_server::valkey_outbox::ValkeyOutbox::new(&url)
+        .expect("VALKEY_URL is set but the store answers");
+    let shared: std::sync::Arc<dyn SharedOutbox> = std::sync::Arc::new(outbox);
+    // A per-run session: the store keeps its id sequence across runs.
+    let session = format!(
+        "ses-lag-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock")
+            .as_nanos()
+    );
+    let mut rx = shared.subscribe(&session);
+    let recv_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the test's recv runtime");
+
+    // Event 1: the listener is alive, its cursor names 1.
+    write(shared.as_ref(), &session, "wmp.flow.progress");
+    let first = recv_runtime
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await
+        })
+        .expect("the first event arrives")
+        .expect("the live channel");
+    assert_eq!(first.id, 1, "the listener delivered event 1");
+
+    // The burst: 3_200 events from 32 concurrent writers — far past
+    // fred's broadcast capacity, pipelined through the one writer
+    // connection so the listener's channel has more to drain than its
+    // capacity between wakes.
+    const BURST: u64 = 3_200;
+    const WRITERS: u64 = 32;
+    let mut writers = Vec::new();
+    for _ in 0..WRITERS {
+        let shared = std::sync::Arc::clone(&shared);
+        let session = session.clone();
+        writers.push(std::thread::spawn(move || {
+            for _ in 0..(BURST / WRITERS) {
+                write(shared.as_ref(), &session, "wmp.flow.progress");
+            }
+        }));
+    }
+    for writer in writers {
+        writer.join().expect("the burst finishes");
+    }
+
+    // THE pin: the next event still arrives live. A listener that
+    // stopped on the lag never delivers it (#294's defect).
+    write(shared.as_ref(), &session, "wmp.flow.progress");
+    let expected = BURST + 2;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut arrived = false;
+    while !arrived && std::time::Instant::now() < deadline {
+        match recv_runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv()).await
+        }) {
+            // The timeout is only the poll cadence.
+            Err(_) => {}
+            // This receiver's own lag draining the burst (its capacity is
+            // the retention window's): keep reading.
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+            // The listener (re)delivers — live, or re-synced from the
+            // log; the id names which.
+            Ok(Ok(event)) if event.id == expected => arrived = true,
+            Ok(Ok(_)) => {}
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
+        }
+    }
+    assert!(
+        arrived,
+        "the listener survived the burst and delivered event {expected}"
+    );
+}
