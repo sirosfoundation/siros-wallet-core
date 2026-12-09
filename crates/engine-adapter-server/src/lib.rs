@@ -55,6 +55,16 @@ use std::sync::Arc;
 use crate::outbox::Outbox;
 use wmp_core::peer::Peer;
 
+/// A `std::sync` lock is poisoned: a holder panicked mid-mutation and the
+/// guarded state may be half-written. The engine never reads through a
+/// poison (issue #237's rule, as the session service treats a poisoned
+/// store): a request answers `-32603`, a notification names the drop in
+/// the log — the half-written state is never served as if it were
+/// consistent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the lock is poisoned; a holder died mid-mutation")]
+pub struct PoisonedLock;
+
 /// The running engine server: everything the routes need.
 pub struct EngineServer {
     /// The WMP peer the POST handler dispatches through.

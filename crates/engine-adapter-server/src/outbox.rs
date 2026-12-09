@@ -115,13 +115,16 @@ impl Outbox {
     /// live subscribers. The message is the full JSON-RPC envelope; the
     /// session is the `wmp.session_id` its params carry, or the empty key
     /// when none does (a message outside any session — logged all the same,
-    /// under that key).
-    pub fn write(&self, message: &[u8]) -> LoggedEvent {
+    /// under that key). A poisoned lock refuses the write (issue #237):
+    /// the event is not logged, and the caller learns it.
+    pub fn write(&self, message: &[u8]) -> Result<LoggedEvent, crate::PoisonedLock> {
         let redacted = redact(message);
         let session = session_of(message);
-        let mut logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        // A poison never logs onto half-written state (issue #237): the
+        // caller propagates or names the drop.
+        let mut logs = self.logs.lock().map_err(|_| crate::PoisonedLock)?;
         let log = logs.entry(session).or_insert_with(SessionLog::new);
-        log.push(redacted)
+        Ok(log.push(redacted))
     }
 
     /// The events after `last_id` the session still retains, oldest first.
@@ -133,14 +136,18 @@ impl Outbox {
     /// pre-authorized code lost its attestation ask this way (the request
     /// went out without the client attestation, the issuer refused, the
     /// single-use code burnt). A client past 0 replays its gap; a
-    /// `last_id` below the retained window answers [`ReplayGap`] — the SSE
-    /// binding's `410 Gone`, and the client must resume the session.
+    /// `last_id` below the retained window answers
+    /// [`ReplayError::Gap`] — the SSE binding's `410 Gone`, and the
+    /// client must resume the session; a poisoned log answers
+    /// [`ReplayError::Poisoned`] (issue #237 — never half-written).
     ///
     /// The redaction (the log's [`redact`], go-wmp's #163) already guards
     /// the replayable events; the client dedupes by event id (the SDK's
     /// `seenEventIds`), so a redelivered overlap is dropped, not doubled.
-    pub fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayGap> {
-        let logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+    pub fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError> {
+        // A poison never serves the half-written log (issue #237): the
+        // route answers 503, the client retries.
+        let logs = self.logs.lock().map_err(|_| ReplayError::Poisoned)?;
         let Some(log) = logs.get(session) else {
             // No log: nothing was ever sent. A client past 0 claims to have
             // seen something — behind a log that never existed. A client at
@@ -148,17 +155,17 @@ impl Outbox {
             if last_id == 0 {
                 return Ok(Vec::new());
             }
-            return Err(ReplayGap);
+            return Err(ReplayError::Gap);
         };
         let Some(oldest) = log.oldest() else {
             // An empty log: the same rule as no log.
             if last_id == 0 {
                 return Ok(Vec::new());
             }
-            return Err(ReplayGap);
+            return Err(ReplayError::Gap);
         };
         if last_id + 1 < oldest {
-            return Err(ReplayGap);
+            return Err(ReplayError::Gap);
         }
         // A client at 0 replays from the OLDEST RETAINED event (the whole
         // window): the black-holed first stream never named what it missed
@@ -178,7 +185,11 @@ impl Outbox {
 
     /// How many events the session sent after `last_id` — the
     /// `wmp.session.resume` result's `missed_messages`, answered from the
-    /// same log the SSE route replays (go-wmp's replayer contract).
+    /// same log the SSE route replays (go-wmp's replayer contract). The
+    /// [`MessageReplayer`] trait is infallible, so a poisoned log counts
+    /// as missed (the safe direction — the answer tells the client it is
+    /// behind, never that it is caught up) and names the poison in the
+    /// log (issue #237).
     pub fn missed_since(&self, session: &str, last_id: &str) -> i64 {
         let Ok(last) = last_id.parse::<u64>() else {
             return 0;
@@ -186,29 +197,45 @@ impl Outbox {
         match self.replay(session, last) {
             Ok(events) => i64::try_from(events.len()).unwrap_or(i64::MAX),
             // A gap counts as missed: the resume answer tells the client
-            // it is behind, never that it is caught up.
-            Err(ReplayGap) => i64::MAX,
+            // it is behind, never that it is caught up. A poison counts
+            // the same way — the explicit swallow the infallible trait
+            // leaves room for (issue #237).
+            Err(ReplayError::Gap) => i64::MAX,
+            Err(ReplayError::Poisoned) => {
+                eprintln!(
+                    "engine-server: the event log is poisoned; the missed-message count of \
+                     session {session} answers 'behind' (i64::MAX)"
+                );
+                i64::MAX
+            }
         }
     }
 
     /// Subscribes to the session's live events. A session with no log yet
-    /// subscribes to the log that is created on its first write.
-    pub fn subscribe(&self, session: &str) -> tokio::sync::broadcast::Receiver<LoggedEvent> {
-        let mut logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+    /// subscribes to the log that is created on its first write. A
+    /// poisoned lock refuses (issue #237): the caller either answers
+    /// (the SSE route's 503) or names the undelivered stream.
+    pub fn subscribe(
+        &self,
+        session: &str,
+    ) -> Result<tokio::sync::broadcast::Receiver<LoggedEvent>, crate::PoisonedLock> {
+        let mut logs = self.logs.lock().map_err(|_| crate::PoisonedLock)?;
         let log = logs
             .entry(session.to_owned())
             .or_insert_with(SessionLog::new);
-        log.broadcast.subscribe()
+        Ok(log.broadcast.subscribe())
     }
 
     /// How many live subscribers the session's log has (issue #72): the
     /// ask's delivery anchor — an ask streamed while this is 0 has no
-    /// reader, and its timeout must not burn in the delivery-less window.
-    pub fn subscriber_count(&self, session: &str) -> usize {
-        let logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
-        logs.get(session)
+    /// reader, and its timeout must not burn in the delivery-less
+    /// window. A poisoned lock refuses (issue #237).
+    pub fn subscriber_count(&self, session: &str) -> Result<usize, crate::PoisonedLock> {
+        let logs = self.logs.lock().map_err(|_| crate::PoisonedLock)?;
+        Ok(logs
+            .get(session)
             .map(|log| log.broadcast.receiver_count())
-            .unwrap_or(0)
+            .unwrap_or(0))
     }
 
     /// The log's fill level (the `wallet.debug.status` tool, issue #236):
@@ -217,19 +244,29 @@ impl Outbox {
     /// (wmp-transport.md §4.3), not a work queue — events are retained
     /// for the reconnect's replay, up to [`RETAIN`] per session, so this
     /// is the retention window's fill level, never a depth that drains.
-    pub fn backlog(&self) -> Backlog {
-        let logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
-        Backlog {
+    /// A poisoned lock refuses (issue #237): the debug tool answers its
+    /// UNAVAILABLE, never a stale fill level.
+    pub fn backlog(&self) -> Result<Backlog, crate::PoisonedLock> {
+        let logs = self.logs.lock().map_err(|_| crate::PoisonedLock)?;
+        Ok(Backlog {
             session_logs: logs.len(),
             retained_events: logs.values().map(|log| log.events.len()).sum(),
-        }
+        })
     }
 }
 
-/// The log cannot replay from `Last-Event-ID`: the events were dropped by
-/// the retention window, or no log exists.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ReplayGap;
+/// Why the log cannot serve a replay (wmp-transport.md §4.3, issue #237).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayError {
+    /// The retention window passed the client's `Last-Event-ID`, or the
+    /// session was never written: the client must resume the session
+    /// (the SSE binding's `410 Gone`).
+    Gap,
+    /// The log's lock is poisoned — a holder died mid-mutation, and the
+    /// log cannot be read without serving half-written state (issue
+    /// #237: never stale, never silent).
+    Poisoned,
+}
 
 /// The outbox as a [`Transport`]: the peer's outbound messages land in the
 /// log, and the SSE route reads them. Inbound never travels through here —
@@ -257,7 +294,13 @@ impl Transport for OutboxTransport {
     }
 
     fn write_message(&self, data: &[u8]) -> Result<(), TransportError> {
-        self.outbox.write(data);
+        // A poisoned log refuses the write (issue #237): the peer's send
+        // fails and the caller learns its notification did not land —
+        // the same refusal shape wmp-core's channel transport answers a
+        // poison with.
+        self.outbox
+            .write(data)
+            .map_err(|_| TransportError::Other("poisoned".to_owned()))?;
         Ok(())
     }
 
@@ -315,23 +358,34 @@ fn redact(message: &[u8]) -> Vec<u8> {
 /// [`Outbox::write`] derives the session from the message, so the adapter
 /// re-derives and writes the redacted bytes directly.
 impl crate::shared_outbox::SharedOutbox for Outbox {
-    fn write(&self, session: &str, data: &[u8]) -> LoggedEvent {
-        let mut logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+    fn write(
+        &self,
+        session: &str,
+        data: &[u8],
+    ) -> Result<LoggedEvent, crate::shared_outbox::LogError> {
+        let mut logs = self
+            .logs
+            .lock()
+            .map_err(|_| crate::shared_outbox::LogError::Poisoned)?;
         let log = logs
             .entry(session.to_owned())
             .or_insert_with(SessionLog::new);
-        log.push(data.to_vec())
+        Ok(log.push(data.to_vec()))
     }
 
-    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayGap> {
+    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError> {
         Outbox::replay(self, session, last_id)
     }
 
-    fn subscribe(&self, session: &str) -> tokio::sync::broadcast::Receiver<LoggedEvent> {
-        Outbox::subscribe(self, session)
+    fn subscribe(
+        &self,
+        session: &str,
+    ) -> Result<tokio::sync::broadcast::Receiver<LoggedEvent>, crate::shared_outbox::LogError> {
+        Outbox::subscribe(self, session).map_err(|_| crate::shared_outbox::LogError::Poisoned)
     }
 
-    fn subscriber_count(&self, session: &str) -> usize {
+    fn subscriber_count(&self, session: &str) -> Result<usize, crate::shared_outbox::LogError> {
         Outbox::subscriber_count(self, session)
+            .map_err(|_| crate::shared_outbox::LogError::Poisoned)
     }
 }

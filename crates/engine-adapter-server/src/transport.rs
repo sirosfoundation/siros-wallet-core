@@ -104,6 +104,40 @@ async fn post_resolve(
         .into_response()
 }
 
+/// The last-resort error body: a valid JSON-RPC internal-error envelope
+/// (JSON-RPC 2.0 §5.1's members, `wmp_core::error::ERR_INTERNAL_ERROR`)
+/// for the unreachable path where even the error envelope cannot be
+/// serialised. The client always parses a JSON-RPC error, never an empty
+/// body (issue #237: `to_vec(..).unwrap_or_default()` answered `200 OK`
+/// with zero bytes, and a strict client refuses the empty body).
+const INTERNAL_ERROR_ENVELOPE: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"wmp: internal handler error"}}"#;
+
+/// The JSON-RPC error body for a peer failure, shared by the HTTPS and
+/// WebSocket bindings (wmp-transport.md §1: all transports carry the
+/// same JSON-RPC 2.0 messages — one builder, one truth). A
+/// serialisation failure of the envelope itself — unreachable for a
+/// value built of a code and a message — is named in the log and answers
+/// the static internal-error envelope, never an empty body (issue #237).
+fn peer_error_body(err: &wmp_core::handler::HandlerError) -> Vec<u8> {
+    let rpc = err.to_rpc();
+    let json = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {
+            "code": rpc.code,
+            "message": rpc.message,
+        }
+    });
+    serde_json::to_vec(&json).unwrap_or_else(|dropped| {
+        eprintln!(
+            "engine-server: the error envelope for code {} does not serialize ({dropped}); \
+             answering the static internal error",
+            rpc.code
+        );
+        INTERNAL_ERROR_ENVELOPE.as_bytes().to_vec()
+    })
+}
+
 /// `POST /wmp` — the WMP HTTPS binding's request/response mode
 /// (wmp-transport.md §4.2). One JSON-RPC message in, the reply out; a
 /// notification answers empty.
@@ -206,20 +240,9 @@ async fn post_wmp(
     let response = server
         .peer
         .handle_request_sync(&ctx, &body)
-        .unwrap_or_else(|err| {
-            // The peer answered with an internal error; the response is
-            // the JSON-RPC error it named.
-            let rpc = err.to_rpc();
-            let json = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": null,
-                "error": {
-                    "code": rpc.code,
-                    "message": rpc.message,
-                }
-            });
-            Some(serde_json::to_vec(&json).unwrap_or_default())
-        });
+        // The peer answered with an internal error; the response is
+        // the JSON-RPC error it named.
+        .unwrap_or_else(|err| Some(peer_error_body(&err)));
 
     match response {
         Some(bytes) => (
@@ -311,8 +334,23 @@ fn carry_session(server: &Arc<EngineServer>, streams: &mut OutboxStreams, sessio
     if session.is_empty() || streams.contains_key(session) {
         return;
     }
-    let live = tokio_stream::wrappers::BroadcastStream::new(server.outbox.subscribe(session));
-    streams.insert(session.to_owned(), live);
+    // A poisoned log cannot subscribe (issue #237): the connection
+    // stays and the undelivered session is named in the log — the
+    // client's reconnect retries the subscribe.
+    let live = match server.outbox.subscribe(session) {
+        Ok(live) => live,
+        Err(crate::PoisonedLock) => {
+            eprintln!(
+                "engine-server: the event log is poisoned; this connection does not carry \
+                 session {session}'s notifications"
+            );
+            return;
+        }
+    };
+    streams.insert(
+        session.to_owned(),
+        tokio_stream::wrappers::BroadcastStream::new(live),
+    );
 }
 
 /// The `wmp.session_id` a request's params name — §3.6's routing field
@@ -371,18 +409,7 @@ async fn ws_loop(
                         let response = server
                             .peer
                             .handle_request_sync(&ctx, text.as_bytes())
-                            .unwrap_or_else(|err| {
-                                let rpc = err.to_rpc();
-                                let json = serde_json::json!({
-                                    "jsonrpc": "2.0",
-                                    "id": null,
-                                    "error": {
-                                        "code": rpc.code,
-                                        "message": rpc.message,
-                                    }
-                                });
-                                Some(serde_json::to_vec(&json).unwrap_or_default())
-                            });
+                            .unwrap_or_else(|err| Some(peer_error_body(&err)));
 
                         // A notification answers no frame; a request's
                         // reply goes back as a text frame.
@@ -544,20 +571,44 @@ async fn get_events(
     // session (the resumption token carries the state forward).
     let replayed = match server.outbox.replay(&session, last_id) {
         Ok(events) => events,
-        Err(_) => {
+        Err(crate::outbox::ReplayError::Gap) => {
             return (
                 StatusCode::GONE,
                 "the event log cannot replay from the last event id; resume the session",
             )
                 .into_response();
         }
+        // A poisoned log is never served as a healthy (even empty)
+        // stream (issue #237): 503, the client retries, the replay
+        // answers when the log recovers.
+        Err(crate::outbox::ReplayError::Poisoned) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the event log cannot be read; retry",
+            )
+                .into_response();
+        }
     };
 
     // The stream: the replayed events, then the live broadcast.
-    let live = server.outbox.subscribe(&session);
+    let live = match server.outbox.subscribe(&session) {
+        Ok(live) => live,
+        Err(crate::PoisonedLock) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the event log cannot be read; retry",
+            )
+                .into_response();
+        }
+    };
     let replayed_stream = tokio_stream::iter(replayed);
+    // A lagged receiver — the client stopped reading and the log's
+    // broadcast overtook it — ENDS the stream (issue #237's silent-skip:
+    // the WebSocket loop's #72 rule, closing beats silently dropping
+    // the engine's events): the SSE client reconnects with its
+    // Last-Event-ID and the replay above fills its gap.
     let live_stream =
-        tokio_stream::wrappers::BroadcastStream::new(live).filter_map(|event| event.ok());
+        tokio_stream::wrappers::BroadcastStream::new(live).map_while(|event| event.ok());
     let stream = replayed_stream
         .chain(live_stream)
         .map(|event: crate::outbox::LoggedEvent| {
@@ -590,9 +641,23 @@ async fn get_healthz() -> &'static str {
 /// the `503` that drains it — `/healthz` stays the process's own
 /// answer.
 async fn get_readyz(State(server): State<Arc<EngineServer>>) -> Response {
+    // The clock read is fallible (issue #237): a probe that cannot read
+    // the clock cannot decide expiry — the replica drains until the
+    // clock answers, never reports a healthy store it lied to about
+    // time.
+    let now = match crate::handler::unix_now() {
+        Ok(now) => now,
+        Err(err) => {
+            eprintln!("engine-server: the readiness clock does not read: {err}");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not ready: the system clock does not answer",
+            )
+                .into_response();
+        }
+    };
     // The store answers a read: a poisoned lock or a dead backend surfaces
     // here, not in a client's flow.
-    let now = crate::handler::system_clock()();
     match wmp_core::session::SessionStore::list(&*server.store, now) {
         Ok(_) => (StatusCode::OK, "ready").into_response(),
         Err(_) => (
@@ -638,9 +703,40 @@ async fn get_wmp_configuration(
             format!("{base}{path}")
         }
     };
-    let capabilities = crate::handler::supported_capabilities(&server.config)
-        .ok()
-        .and_then(|supported| serde_json::to_value(&supported.0).ok());
+    // The capabilities the session create negotiates (core §10.3): the
+    // advertisement must match what the session create enforces — one
+    // truth, the same supported_capabilities the session service is
+    // built from. A build that cannot produce them refuses (issue
+    // #237's .ok() family): a silently capability-less document is a
+    // lie a wallet plans its session create against, and the startup
+    // path exits on the same condition.
+    let capabilities = match crate::handler::supported_capabilities(&server.config) {
+        Ok(supported) => match serde_json::to_value(&supported.0) {
+            Ok(value) => Some(value),
+            Err(err) => {
+                eprintln!(
+                    "engine-server: the capabilities do not serialize ({err}); the \
+                     well-known configuration is not served"
+                );
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the configuration's capabilities do not hold together",
+                )
+                    .into_response();
+            }
+        },
+        Err(err) => {
+            eprintln!(
+                "engine-server: the capabilities do not hold together ({err}); the \
+                 well-known configuration is not served"
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the configuration's capabilities do not hold together",
+            )
+                .into_response();
+        }
+    };
     let config = wmp_core::discovery::WellKnownConfig {
         supported_versions: wmp_core::version::SUPPORTED_VERSIONS.to_vec(),
         participant_id: server.config.participant_id.clone(),
@@ -799,20 +895,44 @@ async fn invitation_route(
 ) -> Response {
     use wmp_core::invitation::new_invitation;
 
+    // The request body: one JSON object (the caller's `ttl_secs`,
+    // `purpose`, `session_id`, `group_name` members). A body that is
+    // not JSON — or not an object — refuses with `-32602` (issue #237:
+    // it used to mint with the default TTL and the `session` purpose,
+    // answering a malformed request as if it were spelled).
+    let body_value: serde_json::Value = match serde_json::from_slice::<serde_json::Value>(&body) {
+        Ok(value) if value.is_object() => value,
+        _ => {
+            return error_response(
+                wmp_core::error::ERR_INVALID_PARAMS as i64,
+                "the invitation body is not a JSON object",
+                StatusCode::BAD_REQUEST,
+            )
+        }
+    };
+
     // The caller's ttl, else the default, capped.
     let default_ttl = server.config.invitation_ttl_secs;
-    let ttl_secs = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| value.get("ttl_secs").and_then(serde_json::Value::as_i64))
+    let ttl_secs = body_value
+        .get("ttl_secs")
+        .and_then(serde_json::Value::as_i64)
         .filter(|ttl| *ttl > 0)
         .map(|ttl| ttl.min(default_ttl))
         .unwrap_or(default_ttl);
 
-    // Mint, sign, store.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default();
+    // Mint, sign, store. The clock read is fallible (issue #237): unix
+    // time 0 would mint an invitation dated before the epoch whose
+    // expiry no honest clock can reproduce — the mint refuses instead.
+    let now = match crate::handler::unix_now() {
+        Ok(now) => now,
+        Err(err) => {
+            return error_response(
+                wmp_core::error::ERR_INTERNAL_ERROR as i64,
+                &format!("the system clock does not read: {err}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        }
+    };
     // The engine's own OS RNG port (ports::OsRng): the same source the
     // flows' random choices use, wrapped in the entropy closure the
     // invitation nonce wants.
@@ -852,8 +972,6 @@ async fn invitation_route(
     // purpose defaults to `session` (the 1:1 shape); anything else the
     // core names is refused (`-32602`) — an unknown purpose is a client
     // error, never a silent session invitation.
-    let body_value =
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
     let purpose = body_value
         .get("purpose")
         .and_then(serde_json::Value::as_str)
@@ -940,7 +1058,19 @@ async fn invitation_route(
         }
     };
 
-    let invitation_json = serde_json::to_value(&invitation).unwrap_or(serde_json::Value::Null);
+    // The minted invitation in the answer (issue #237): a serialisation
+    // failure refuses — `"invitation": null` would hand the caller a
+    // minted, stored invitation it cannot see.
+    let invitation_json = match serde_json::to_value(&invitation) {
+        Ok(value) => value,
+        Err(err) => {
+            return error_response(
+                wmp_core::error::ERR_INTERNAL_ERROR as i64,
+                &format!("the minted invitation does not serialize: {err}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        }
+    };
     let json = serde_json::json!({
         "invitation": invitation_json,
         "uri": uri,

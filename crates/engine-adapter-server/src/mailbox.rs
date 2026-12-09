@@ -48,16 +48,22 @@ impl Mailbox {
     }
 
     /// Delivers one message to each recipient session: the mailbox entry
-    /// (ordered, appended) per `to`, answering the entries' ids.
+    /// (ordered, appended) per `to`, answering the entries' ids. A
+    /// poisoned lock refuses the whole delivery ([`PoisonedLock`], issue
+    /// #237) — nothing was written, so no recipient holds a half-written
+    /// box.
     pub fn deliver(
         &self,
         params: &MessageDeliverParams,
         message_id: &str,
         message: &[u8],
         at: i64,
-    ) -> Vec<(String, MailboxEntry)> {
-        let mut boxes = self.boxes.lock().unwrap_or_else(|p| p.into_inner());
-        params
+    ) -> Result<Vec<(String, MailboxEntry)>, crate::PoisonedLock> {
+        // A poison never reads as a healthy (empty) box: the lock's
+        // owner died mid-mutation, the entries may be half-written
+        // (issue #237). The caller refuses or logs; nothing here.
+        let mut boxes = self.boxes.lock().map_err(|_| crate::PoisonedLock)?;
+        Ok(params
             .to
             .iter()
             .filter(|to| !to.is_empty())
@@ -71,15 +77,23 @@ impl Mailbox {
                 boxes.entry(to.clone()).or_default().push(entry.clone());
                 (to.clone(), entry)
             })
-            .collect()
+            .collect())
     }
 
     /// The entries after `since` (a message id; empty = every entry),
-    /// oldest first, up to `limit` (None = the whole box).
-    pub fn poll(&self, session: &str, since: &str, limit: Option<i64>) -> Vec<MailboxEntry> {
-        let boxes = self.boxes.lock().unwrap_or_else(|p| p.into_inner());
+    /// oldest first, up to `limit` (None = the whole box). A poisoned
+    /// lock refuses the read ([`PoisonedLock`], issue #237): the poll
+    /// answers `-32603` instead of serving the half-written box as if
+    /// it were a consistent (even empty) one.
+    pub fn poll(
+        &self,
+        session: &str,
+        since: &str,
+        limit: Option<i64>,
+    ) -> Result<Vec<MailboxEntry>, crate::PoisonedLock> {
+        let boxes = self.boxes.lock().map_err(|_| crate::PoisonedLock)?;
         let Some(entries) = boxes.get(session) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let after = if since.is_empty() {
             0
@@ -91,20 +105,28 @@ impl Mailbox {
                 .map(|position| position + 1)
                 .unwrap_or(0)
         };
-        entries
+        Ok(entries
             .iter()
             .skip(after)
             .take(limit.map_or(usize::MAX, |limit| limit.max(0) as usize))
             .cloned()
-            .collect()
+            .collect())
     }
 
     /// Marks the entries (by id) with the ack status, answering how many
-    /// matched.
-    pub fn ack(&self, session: &str, ids: &[String], status: &str) -> usize {
-        let mut boxes = self.boxes.lock().unwrap_or_else(|p| p.into_inner());
+    /// matched. A poisoned lock refuses the marks ([`PoisonedLock`],
+    /// issue #237): the caller names the drop — a mark that silently
+    /// did not happen reads the sender's message as undelivered
+    /// forever.
+    pub fn ack(
+        &self,
+        session: &str,
+        ids: &[String],
+        status: &str,
+    ) -> Result<usize, crate::PoisonedLock> {
+        let mut boxes = self.boxes.lock().map_err(|_| crate::PoisonedLock)?;
         let Some(entries) = boxes.get_mut(session) else {
-            return 0;
+            return Ok(0);
         };
         let marked = entries
             .iter_mut()
@@ -113,6 +135,6 @@ impl Mailbox {
                 entry.ack = status.to_owned();
             })
             .count();
-        marked
+        Ok(marked)
     }
 }

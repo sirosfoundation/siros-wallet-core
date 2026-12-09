@@ -40,7 +40,12 @@ fn write(backend: &dyn SharedOutbox, session: &str, method: &str) -> u64 {
             "result": {},
         }
     });
-    backend.write(session, message.to_string().as_bytes()).id
+    // A backend that cannot log fails the test (issue #237: never a
+    // fabricated id) — the contract under test is the write itself.
+    backend
+        .write(session, message.to_string().as_bytes())
+        .expect("the backend logs the event")
+        .id
 }
 
 #[test]

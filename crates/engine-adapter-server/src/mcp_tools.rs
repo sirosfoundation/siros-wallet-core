@@ -382,13 +382,16 @@ impl McpToolProfile {
             None => serde_json::json!(UNAVAILABLE),
         };
         let outbox_backlog = match &self.state {
-            Some(state) => {
-                let backlog = state.outbox.backlog();
-                serde_json::json!({
+            Some(state) => match state.outbox.backlog() {
+                Ok(backlog) => serde_json::json!({
                     "session_logs": backlog.session_logs,
                     "retained_events": backlog.retained_events,
-                })
-            }
+                }),
+                // A poisoned log is UNAVAILABLE (issue #237): the debug
+                // tool never reports a stale fill level as if it were
+                // read — the same honest shape as the store's Err above.
+                Err(crate::PoisonedLock) => serde_json::json!(UNAVAILABLE),
+            },
             None => serde_json::json!(UNAVAILABLE),
         };
         serde_json::json!({
