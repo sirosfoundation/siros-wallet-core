@@ -1,8 +1,10 @@
 //! The scripted world: the ports the engine runs against during one
 //! vector — the HTTP the engine sends asserted and answered by the
 //! `http_out` steps, the sub-flows it asks the host for by the
-//! `host_ask` steps, the PDP from `setup`, the fixed clock and the
-//! seeded entropy, and the in-memory persistence.
+//! `host_ask` steps, the PDP and the wallet from `setup`, the fixed
+//! clock and the seeded entropy, and the in-memory persistence. The
+//! presentation core's asks script as the `host_ask` kinds
+//! `core_consent`, `authentication` and `act`.
 //!
 //! The steps are consumed in script order: the engine's next HTTP
 //! request must match the next expected `http_out` (or the vector
@@ -466,6 +468,37 @@ impl ScriptedHost {
     fn tx_code_answer(&self, value: &Value) -> Result<String, engine_ports::HostError> {
         Ok(value.as_str().unwrap_or_default().to_owned())
     }
+
+    /// A presentation core ask the script's `kind` step answers, in engine-ports' serde shape.
+    /// A script without such a step describes a host without the port: the ask is `Unsupported`,
+    /// and the legacy flow sends a held error at once, as `main` does. An answer of another shape
+    /// fails the vector.
+    fn scripted<T: serde::de::DeserializeOwned>(
+        &self,
+        kind: &str,
+        params: &impl serde::Serialize,
+    ) -> Result<T, engine_ports::HostError> {
+        let refused =
+            || engine_ports::HostError::Cannot(format!("the scripted host refused {kind}"));
+        let ask = serde_json::to_value(params).map_err(|err| {
+            self.world
+                .fail(format!("the {kind} ask serializes to no JSON: {err}"));
+            refused()
+        })?;
+        let value = self.world.host_ask(kind, ask).map_err(|reason| {
+            self.world.fail(reason);
+            refused()
+        })?;
+        if value.is_null() {
+            return Err(engine_ports::HostError::Unsupported);
+        }
+        serde_json::from_value(value).map_err(|err| {
+            self.world.fail(format!(
+                "the scripted {kind} answer is not the engine's shape: {err}"
+            ));
+            refused()
+        })
+    }
 }
 
 #[async_trait::async_trait]
@@ -718,6 +751,46 @@ impl engine_ports::Host for ScriptedHost {
                 ))
             }
         }
+    }
+
+    /// The wallet `setup.wallet` holds, in engine-ports' serde shape. A vector without one gives no
+    /// wallet, and its presentation runs on `main`'s path.
+    async fn request_wallet(
+        &self,
+        _params: engine_ports::WalletParams,
+    ) -> Result<engine_ports::WalletResult, engine_ports::HostError> {
+        let Some(wallet) = self.world.setup().get("wallet") else {
+            return Err(engine_ports::HostError::Unsupported);
+        };
+        serde_json::from_value(wallet.clone()).map_err(|err| {
+            self.world
+                .fail(format!("setup.wallet is not the engine's wallet: {err}"));
+            engine_ports::HostError::Cannot("the scripted wallet is malformed".to_owned())
+        })
+    }
+
+    /// The core consent: the script's `core_consent` step.
+    async fn request_core_consent(
+        &self,
+        params: engine_ports::CoreConsentParams,
+    ) -> Result<engine_ports::CoreConsentResult, engine_ports::HostError> {
+        self.scripted("core_consent", &params)
+    }
+
+    /// The End-User's authentication: the script's `authentication` step.
+    async fn request_authentication(
+        &self,
+        params: engine_ports::AuthenticationParams,
+    ) -> Result<engine_ports::AuthenticationResult, engine_ports::HostError> {
+        self.scripted("authentication", &params)
+    }
+
+    /// The act on a held error: the script's `act` step.
+    async fn request_act(
+        &self,
+        params: engine_ports::ActParams,
+    ) -> Result<engine_ports::ActResult, engine_ports::HostError> {
+        self.scripted("act", &params)
     }
 
     fn progress(&self, _flow_id: &str, _step: &str, _detail: Option<String>) {}
