@@ -192,7 +192,11 @@ async fn the_sweep_expires_sessions_cleans_nonces_and_releases_state() {
     // group A's session names (the group entry keyed on A).
     deliver(&app, &session_a, &session_b).await;
     deliver(&app, &session_b, &session_a).await;
-    server.retention.groups().join(&session_a, &session_b);
+    server
+        .retention
+        .groups()
+        .join(&session_a, &session_b)
+        .unwrap();
     assert_eq!(box_entries(&app, &session_a).await, 1);
     assert_eq!(box_entries(&app, &session_b).await, 1);
     assert_eq!(server.outbox.backlog().unwrap().session_logs, 2);
@@ -283,7 +287,10 @@ async fn the_sweep_releases_an_orphaned_deliverys_state() {
         "method": "wmp.flow.progress",
         "params": { "wmp": { "version": "0.1" } }
     });
-    server.outbox.write(no_session.to_string().as_bytes());
+    server
+        .outbox
+        .write(no_session.to_string().as_bytes())
+        .unwrap();
     assert_eq!(server.outbox.backlog().unwrap().session_logs, 2);
 
     let report = engine_adapter_server::run_lifecycle_sweeps(unix_now(), &server);

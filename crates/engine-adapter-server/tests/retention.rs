@@ -94,7 +94,8 @@ fn deliver(handler: &EngineHandler, session: &str, message_id: &str) {
     handler
         .retention()
         .mailbox()
-        .deliver(&params, message_id, b"{}", 1000);
+        .deliver(&params, message_id, b"{}", 1000)
+        .unwrap();
 }
 
 /// An outbound event envelope for `session` (the outbox's per-session
@@ -147,14 +148,18 @@ async fn the_expire_hook_releases_the_ended_sessions_state() {
     // The three stores an unauthenticated deliver grows (#282): a
     // mailbox box, an outbox log, a group membership.
     deliver(&handler, &session, "msg-1");
-    outbox.write(&outbox_message(&session));
-    handler.retention().groups().join("ses-group", &session);
+    outbox.write(&outbox_message(&session)).unwrap();
+    handler
+        .retention()
+        .groups()
+        .join("ses-group", &session)
+        .unwrap();
     assert_eq!(polled(&handler, &session), 1);
     assert_eq!(outbox.backlog().unwrap().session_logs, 1);
 
     // The no-session log (a message outside any session): never
     // released — no session's end can name it.
-    outbox.write(&outbox_message(""));
+    outbox.write(&outbox_message("")).unwrap();
 
     // The resume after the expiry (core §4.5): `-31001`, and the expire
     // hook — the retention the service registered — released the
@@ -205,8 +210,12 @@ async fn a_close_releases_only_the_owners_session_state() {
         .expect("the session creates");
     let session = created.wmp.session_id.clone();
     deliver(&handler, &session, "msg-1");
-    outbox.write(&outbox_message(&session));
-    handler.retention().groups().join("ses-group", &session);
+    outbox.write(&outbox_message(&session)).unwrap();
+    handler
+        .retention()
+        .groups()
+        .join("ses-group", &session)
+        .unwrap();
 
     let close = |caller: &RequestContext| {
         handler.session_close(
