@@ -1206,7 +1206,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow() != 61542.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_method_wmpengine_is_ready() != 45057.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_wmpengine_is_ready() != 35074.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_method_wmpengine_read_notification() != 24427.toShort()) {
@@ -1834,7 +1834,8 @@ private class JavaLangRefCleanable(
 public interface WmpEngineInterface {
     
     /**
-     * The engine's session store, for the health probe.
+     * The health probe: whether the engine's session store answers a
+     * read. An empty store is ready.
      */
     fun `isReady`(): kotlin.Boolean
     
@@ -1975,7 +1976,8 @@ open class WmpEngine: Disposable, AutoCloseable, WmpEngineInterface {
 
     
     /**
-     * The engine's session store, for the health probe.
+     * The health probe: whether the engine's session store answers a
+     * read. An empty store is ready.
      */override fun `isReady`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithPointer {
@@ -4396,7 +4398,12 @@ data class SigningKeyParams (
      * rule: each credential in a batch binds to its own key —
      * SDJWT-10.1). Default false.
      */
-    var `fresh`: kotlin.Boolean
+    var `fresh`: kotlin.Boolean, 
+    /**
+     * The JWS algorithm the key signs with: `ES256` (P-256) or `ES384` (P-384). A host
+     * without a key of this algorithm refuses; it never answers a key of another.
+     */
+    var `algorithm`: kotlin.String
 ) {
     
     companion object
@@ -4412,6 +4419,7 @@ public object FfiConverterTypeSigningKeyParams: FfiConverterRustBuffer<SigningKe
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
         )
     }
 
@@ -4419,7 +4427,8 @@ public object FfiConverterTypeSigningKeyParams: FfiConverterRustBuffer<SigningKe
             FfiConverterString.allocationSize(value.`flowId`) +
             FfiConverterOptionalString.allocationSize(value.`credentialConfigurationId`) +
             FfiConverterOptionalString.allocationSize(value.`keyId`) +
-            FfiConverterBoolean.allocationSize(value.`fresh`)
+            FfiConverterBoolean.allocationSize(value.`fresh`) +
+            FfiConverterString.allocationSize(value.`algorithm`)
     )
 
     override fun write(value: SigningKeyParams, buf: ByteBuffer) {
@@ -4427,6 +4436,7 @@ public object FfiConverterTypeSigningKeyParams: FfiConverterRustBuffer<SigningKe
             FfiConverterOptionalString.write(value.`credentialConfigurationId`, buf)
             FfiConverterOptionalString.write(value.`keyId`, buf)
             FfiConverterBoolean.write(value.`fresh`, buf)
+            FfiConverterString.write(value.`algorithm`, buf)
     }
 }
 
@@ -4600,6 +4610,12 @@ data class VpParams (
      */
     var `transactionData`: List<kotlin.String>, 
     /**
+     * The DCQL query as raw JSON text, when the request carried one —
+     * the presenter's transaction-data binding validates the entries'
+     * credential_ids against it (wmp-openid4x §3.2.5).
+     */
+    var `dcqlQuery`: kotlin.String?, 
+    /**
      * The transport's selection handle, as the match answer carried
      * it (WMP OpenID4x 3.2.3.1): passed through unchanged.
      */
@@ -4636,6 +4652,7 @@ public object FfiConverterTypeVpParams: FfiConverterRustBuffer<VpParams> {
             FfiConverterString.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterOptionalTypeVpVerifiedRequest.read(buf),
             FfiConverterOptionalTypeVpResponseEncryption.read(buf),
         )
@@ -4650,6 +4667,7 @@ public object FfiConverterTypeVpParams: FfiConverterRustBuffer<VpParams> {
             FfiConverterString.allocationSize(value.`verifierJwkThumbprint`) +
             FfiConverterString.allocationSize(value.`verifierSessionId`) +
             FfiConverterSequenceString.allocationSize(value.`transactionData`) +
+            FfiConverterOptionalString.allocationSize(value.`dcqlQuery`) +
             FfiConverterOptionalString.allocationSize(value.`selectionHandle`) +
             FfiConverterOptionalTypeVpVerifiedRequest.allocationSize(value.`verifiedRequest`) +
             FfiConverterOptionalTypeVpResponseEncryption.allocationSize(value.`responseEncryption`)
@@ -4664,6 +4682,7 @@ public object FfiConverterTypeVpParams: FfiConverterRustBuffer<VpParams> {
             FfiConverterString.write(value.`verifierJwkThumbprint`, buf)
             FfiConverterString.write(value.`verifierSessionId`, buf)
             FfiConverterSequenceString.write(value.`transactionData`, buf)
+            FfiConverterOptionalString.write(value.`dcqlQuery`, buf)
             FfiConverterOptionalString.write(value.`selectionHandle`, buf)
             FfiConverterOptionalTypeVpVerifiedRequest.write(value.`verifiedRequest`, buf)
             FfiConverterOptionalTypeVpResponseEncryption.write(value.`responseEncryption`, buf)
