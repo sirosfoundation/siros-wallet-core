@@ -18,7 +18,7 @@ use siros_mdoc::stored::MessageDigest;
 use siros_mdoc::SessionTranscript;
 use siros_zkp_req::{InputName, ProofBackend, ZkProof};
 
-use crate::attestation::{DocumentSigner, OpenedSeed};
+use crate::attestation::{DocumentSigner, OpenedSeed, Opening};
 use crate::pattern::Rulebook;
 use crate::verifier_id::{PseudonymValue, VerifierInput};
 
@@ -93,6 +93,19 @@ impl<R: Rulebook + ?Sized> ProofJob<R> {
     #[must_use]
     pub fn issuer_signed(&self) -> &[u8] {
         R::issuer_signed(&self.attestation)
+    }
+
+    /// The rulebook's typed attestation.
+    #[must_use]
+    pub fn attestation(&self) -> &R::Attestation {
+        &self.attestation
+    }
+
+    /// What the seed opened: `ssc` of the v1 items, or `bsc` with its `birth_date`, a private
+    /// input of nym_auth 0.7's hash circuit (`systems/longfellow-nym_auth-0.7.md`, Section 7).
+    #[must_use]
+    pub fn opening(&self) -> &Opening {
+        self.seed.opening()
     }
 
     /// The 16-byte `secret_seed`. It is zeroed when the job is dropped.

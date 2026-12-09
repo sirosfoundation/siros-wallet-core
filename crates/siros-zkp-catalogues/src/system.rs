@@ -1,5 +1,6 @@
 //! The nym_auth systems of the rulebook and the requests each supports (system rulebooks,
-//! Sections 1 to 3).
+//! Sections 1 to 3): the v1 systems over the v1 items, and the 0.7 system over the decoy-digest
+//! layout (`systems/longfellow-nym_auth-0.7.md`).
 //!
 //! `urn:mms:bbs-cd:nym_auth:v1` is not listed: no Wallet proves it yet.
 
@@ -16,6 +17,11 @@ pub const MAX_ZK_PROOF: usize = 1 << 20;
 
 const LONGFELLOW_ID: SystemId = SystemId::from_static("urn:circuits:longfellow:nym_auth:v1");
 const VEGA_ID: SystemId = SystemId::from_static("urn:circuits:vega:nym_auth:v1");
+/// `zkp_req`, Section 4.3: `urn:circuits:sha256:` and the SHA-256 of the artifact as
+/// distributed ([`V07_ARTIFACT`]).
+const V07_ID: SystemId = SystemId::from_static(
+    "urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd",
+);
 const LONGFELLOW_BACKENDS: &[ProofBackend] = &[ProofBackend::from_static("longfellow-libzk-v1")];
 const VEGA_BACKENDS: &[ProofBackend] = &[ProofBackend::from_static("vega-v1")];
 
@@ -26,6 +32,9 @@ pub enum NymAuthSystem {
     LongfellowV1,
     /// `urn:circuits:vega:nym_auth:v1` on `vega-v1`.
     VegaV1,
+    /// `urn:circuits:sha256:218a72…` on `longfellow-libzk-v1`: nym_auth 0.7's decoy-digest
+    /// layout (`systems/longfellow-nym_auth-0.7.md`).
+    LongfellowV07,
 }
 
 /// Why a system answers `unsupported` for an option (system rulebooks, Section 2).
@@ -36,7 +45,8 @@ pub enum Unsupported {
     NoPseudonym,
     /// `pseudonym.config` is another configuration than `known-offender-matching-ssc`.
     Config,
-    /// `pseudonym.prf` is another PRF than `sha-256`.
+    /// `pseudonym.prf` is another PRF than the system's: `sha-256` for the v1 systems,
+    /// `aes-128` for the 0.7 system.
     Prf,
     /// E or C lies outside the dates the system encodes.
     AgeBounds,
@@ -132,7 +142,7 @@ pub static V07_ARTIFACT: CircuitArtifact = CircuitArtifact {
 
 impl NymAuthSystem {
     /// Every system of this crate.
-    pub const ALL: [Self; 2] = [Self::LongfellowV1, Self::VegaV1];
+    pub const ALL: [Self; 3] = [Self::LongfellowV1, Self::VegaV1, Self::LongfellowV07];
 
     /// The system identifier.
     #[must_use]
@@ -140,6 +150,7 @@ impl NymAuthSystem {
         match self {
             Self::LongfellowV1 => LONGFELLOW_ID,
             Self::VegaV1 => VEGA_ID,
+            Self::LongfellowV07 => V07_ID,
         }
     }
 
@@ -153,7 +164,7 @@ impl NymAuthSystem {
     #[must_use]
     pub fn backends(self) -> &'static [ProofBackend] {
         match self {
-            Self::LongfellowV1 => LONGFELLOW_BACKENDS,
+            Self::LongfellowV1 | Self::LongfellowV07 => LONGFELLOW_BACKENDS,
             Self::VegaV1 => VEGA_BACKENDS,
         }
     }
@@ -175,7 +186,7 @@ impl NymAuthSystem {
     #[must_use]
     pub const fn curves(self) -> CircuitCurves {
         match self {
-            Self::LongfellowV1 | Self::VegaV1 => CircuitCurves::P256,
+            Self::LongfellowV1 | Self::VegaV1 | Self::LongfellowV07 => CircuitCurves::P256,
         }
     }
 
@@ -203,10 +214,19 @@ impl NymAuthSystem {
         curves
     }
 
-    /// The dates E and C may take (Section 2): 0000-01-01 to 9999-12-31 for both systems.
+    /// The dates E and C may take (Section 2): 0000-01-01 to 9999-12-31 for every system.
     pub fn bound_window(self) -> (Date, Date) {
         match self {
-            Self::LongfellowV1 | Self::VegaV1 => (Date::FIRST, Date::LAST),
+            Self::LongfellowV1 | Self::VegaV1 | Self::LongfellowV07 => (Date::FIRST, Date::LAST),
+        }
+    }
+
+    /// The PRF the system's `pseudonym` takes (Section 2).
+    #[must_use]
+    pub fn prf(self) -> Prf {
+        match self {
+            Self::LongfellowV1 | Self::VegaV1 => Prf::Sha256,
+            Self::LongfellowV07 => Prf::Aes128,
         }
     }
 
@@ -215,6 +235,7 @@ impl NymAuthSystem {
         match self {
             Self::LongfellowV1 => &LONGFELLOW_ARTIFACT,
             Self::VegaV1 => &VEGA_ARTIFACT,
+            Self::LongfellowV07 => &V07_ARTIFACT,
         }
     }
 
@@ -222,7 +243,7 @@ impl NymAuthSystem {
     #[must_use]
     pub fn zk_proof_len(self) -> Option<usize> {
         match self {
-            Self::LongfellowV1 => None,
+            Self::LongfellowV1 | Self::LongfellowV07 => None,
             Self::VegaV1 => Some(96_079),
         }
     }
@@ -253,7 +274,7 @@ impl NymAuthSystem {
         if *pseudonym.config() != Config::KnownOffenderMatchingSsc {
             return Err(Unsupported::Config);
         }
-        if pseudonym.prf() != Prf::Sha256 {
+        if pseudonym.prf() != self.prf() {
             return Err(Unsupported::Prf);
         }
         let (min, max) = self.bound_window();

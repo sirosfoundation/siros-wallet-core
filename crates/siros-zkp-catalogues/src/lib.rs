@@ -3,6 +3,9 @@
 //!
 //! The normative texts are `nym_auth_rulebook.md` (0.5), `systems/longfellow-nym_auth-v1.md`
 //! and `systems/vega-nym_auth-v1.md` of the nym_auth rulebook repository at commit `e65861c`.
+//! nym_auth 0.7's `nym_auth_rulebook.md` and `systems/longfellow-nym_auth-0.7.md` are those of
+//! commit `8fafd9c`, branch `zkp-req-split`: the `aes-128` PRF, the opening of `bsc`, and the
+//! decoy-digest layout ([`layout`]).
 //!
 //! | Module | Defines | Source |
 //! | --- | --- | --- |
@@ -18,7 +21,8 @@
     feature = "credential",
     doc = "\
 | [`request_object`] | A Request Object the host validated, checked against the policy, and its session | Binding, Response confidentiality |
-| [`mdoc`] | The nym_auth form of the ISO/IEC 18013-5 attestation | Attestation |
+| [`mdoc`] | The v1 items of the ISO/IEC 18013-5 attestation | Attestation |
+| [`layout`] | The layouts of the ISO/IEC 18013-5 attestation; the decoy-digest layout | nym_auth 0.7, Layouts; `systems/longfellow-nym_auth-0.7.md`, Section 2 |
 | [`attestation`] | The tested attestation; the usable attestation, its Document Signer admitted for the query (N3); the opened seed | System rulebooks, Section 7 |
 | [`presenter`] | The answer of an option, then the statement, the prover's job and the presentation | `zkp_req`, Sections 3, 4 |
 | [`prover`] | The statement and the prover interface | System rulebooks, Sections 3, 4, 7 |
@@ -80,6 +84,8 @@ pub mod verifier_id;
 
 #[cfg(feature = "credential")]
 pub mod attestation;
+#[cfg(feature = "credential")]
+pub mod layout;
 #[cfg(feature = "credential")]
 pub mod mdoc;
 #[cfg(feature = "credential")]

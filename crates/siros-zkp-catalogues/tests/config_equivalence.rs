@@ -34,6 +34,7 @@ use siros_trust::{AdmittedIssuer, Certificate, IssuerChain, TrustStore, Unadmitt
 use siros_zkp_catalogues::attestation::{SecretSeed, TestedAttestation};
 use siros_zkp_catalogues::catalogue::{CatalogueRule, Catalogued, NymAuthQuery};
 use siros_zkp_catalogues::date::DateTime;
+use siros_zkp_catalogues::layout::Layout;
 use siros_zkp_catalogues::pattern::answer::Answer as ConfigAnswer;
 use siros_zkp_catalogues::pattern::grammar::Query as ConfigQuery;
 use siros_zkp_catalogues::pattern::present::Prepared as ConfigPrepared;
@@ -287,7 +288,7 @@ fn spec_of(system: NymAuthSystem) -> &'static SystemSpec<NymAuthSystem> {
 /// proof backends, the pinned artifacts, the `zk_proof` length rule and the bound window.
 #[test]
 fn the_systems_table_matches_the_reference() {
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         let spec = spec_of(system);
         assert_eq!(spec.tag, system);
         assert_eq!(spec.id, system.id());
@@ -411,7 +412,7 @@ fn the_honest_flow_is_byte_identical_per_system() {
     };
     let ds = Issuer::root(0x11, "Test Document Signer");
     let data = issue(&ds, &Spec::default());
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         let reference = reference_prepared(system, &query, &data, &SEED);
         let config = config_prepared(system, &query, &data, &SEED);
 
@@ -506,7 +507,7 @@ fn the_readdit_values_agree() {
             .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
             .collect()
     };
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         let reference = reference_prepared(system, &query, data, &SEED);
         let config = config_prepared(system, &query, data, &SEED);
         assert_eq!(config.statement(), reference.statement(), "{system:?}");
@@ -520,6 +521,7 @@ fn the_readdit_values_agree() {
         let reference_name = match system {
             NymAuthSystem::LongfellowV1 => "longfellow",
             NymAuthSystem::VegaV1 => "vega",
+            NymAuthSystem::LongfellowV07 => panic!("the config shape reads the v1 items alone"),
         };
         let output = ProofOutput {
             zk_proof: siros_zkp_req::ZkProof::new(vec![7; system.zk_proof_len().unwrap_or(64)]),
@@ -578,16 +580,21 @@ fn the_refusal_rules_agree() {
             "credential_type",
             bbs,
             client_metadata(),
-            &NymAuthSystem::ALL,
+            Layout::V1Items.systems(),
         ),
         (
             "no_pseudonym",
             no_pseudonym,
             client_metadata(),
-            &NymAuthSystem::ALL,
+            Layout::V1Items.systems(),
         ),
-        ("config", psc, client_metadata(), &NymAuthSystem::ALL),
-        ("age_bounds", bounds, client_metadata(), &NymAuthSystem::ALL),
+        ("config", psc, client_metadata(), Layout::V1Items.systems()),
+        (
+            "age_bounds",
+            bounds,
+            client_metadata(),
+            Layout::V1Items.systems(),
+        ),
     ];
     for (name, query, metadata, systems) in cases {
         let (nym, config_query) = catalogued(&query);

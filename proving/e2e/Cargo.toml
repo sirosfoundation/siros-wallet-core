@@ -19,6 +19,8 @@ siros-zkp-backend-longfellow = { workspace = true }
 siros-zkp-backend-vega = { workspace = true }
 serde_json = { workspace = true }
 zeroize = "1.8.1"
+# The public reference's own Verifier of the 0.7 decoy-digest system, as the differential oracle.
+nym-auth-zk-v07 = { workspace = true }
 
 [lints]
 workspace = true

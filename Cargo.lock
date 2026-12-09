@@ -5560,6 +5560,7 @@ dependencies = [
 name = "siros-zkp-catalogues"
 version = "0.11.0"
 dependencies = [
+ "aes 0.8.4",
  "base64 0.23.1",
  "ciborium",
  "der 0.7.10",

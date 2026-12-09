@@ -114,25 +114,37 @@ impl Config {
 pub enum Prf {
     /// `sha-256`.
     Sha256,
+    /// `aes-128` (nym_auth 0.7, "PRF `aes-128`").
+    Aes128,
     /// `hashdh-bls12381g1`.
     HashdhBls12381G1,
 }
 
 impl Prf {
-    fn parse(text: &str) -> Option<Self> {
+    /// The PRF named `text`.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
         match text {
             "sha-256" => Some(Self::Sha256),
+            "aes-128" => Some(Self::Aes128),
             "hashdh-bls12381g1" => Some(Self::HashdhBls12381G1),
             _ => None,
         }
     }
 
-    /// Whether the catalogue defines this PRF for `form` and `config`.
-    fn defined_for(self, form: Form, config: &Config) -> bool {
+    /// Whether the catalogue defines this PRF for `form` and `config` (nym_auth 0.7, `pseudonym`,
+    /// "Parameters"): `sha-256` for `mso_mdoc` and every configuration; `aes-128` for `mso_mdoc`
+    /// and the configurations whose `prover_input` is public; `hashdh-bls12381g1` for `bbs_cd`
+    /// and `known-offender-matching-ssc`.
+    #[must_use]
+    pub fn defined_for(self, form: Form, config: &Config) -> bool {
         match (self, form) {
             (Self::Sha256, Form::Mdoc) => true,
+            (Self::Aes128, Form::Mdoc) => !matches!(config, Config::UserManagedPseudonymXsiteSsc),
             (Self::HashdhBls12381G1, Form::BbsCd) => *config == Config::KnownOffenderMatchingSsc,
-            (Self::Sha256, Form::BbsCd) | (Self::HashdhBls12381G1, Form::Mdoc) => false,
+            (Self::Sha256 | Self::Aes128, Form::BbsCd) | (Self::HashdhBls12381G1, Form::Mdoc) => {
+                false
+            }
         }
     }
 }

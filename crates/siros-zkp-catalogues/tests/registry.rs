@@ -22,6 +22,7 @@ use siros_mdoc::stored::StoredMdoc as Mdoc;
 use siros_trust::{AdmittedIssuer, Certificate, IssuerChain, TrustStore, Unadmitted};
 use siros_zkp_catalogues::attestation::SecretSeed;
 use siros_zkp_catalogues::date::DateTime;
+use siros_zkp_catalogues::layout::Layout;
 use siros_zkp_catalogues::pattern::verify as config_verify;
 use siros_zkp_catalogues::registry::{self, entry, Shape};
 use siros_zkp_catalogues::system::NymAuthSystem;
@@ -179,7 +180,7 @@ fn the_selections_compose_byte_identical_presentations_per_system() {
     let metadata = client_metadata();
     let session = session(&query, NONCE);
 
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         for composition in [
             present as fn(Shape, NymAuthSystem, &Value, &str, &[u8; 16]) -> _,
             prepare,

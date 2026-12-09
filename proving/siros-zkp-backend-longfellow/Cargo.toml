@@ -20,6 +20,15 @@ zstd = { workspace = true }
 core-algebra = { workspace = true }
 core-proto = { workspace = true }
 runtime-algebra = { workspace = true }
+# google/longfellow-zk's ZK prover and verifier, transcript and proof encoding, on which
+# `longfellow-libzk-v1` composes the 0.7 system's two circuits.
+runtime-ligero = { workspace = true }
+runtime-proto = { workspace = true }
+runtime-random = { workspace = true }
+runtime-zk = { workspace = true }
+# The witness program of the 0.7 decoy-digest circuits: the public reference of
+# systems/longfellow-nym_auth-0.7.md, Section 10.
+nym-auth-zk-v07 = { workspace = true }
 
 [lints]
 workspace = true

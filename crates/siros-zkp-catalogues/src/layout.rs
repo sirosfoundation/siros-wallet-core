@@ -1,0 +1,390 @@
+//! The layouts of a nym_auth attestation in the ISO/IEC 18013-5 form, and the reader of nym_auth
+//! 0.7's decoy-digest layout.
+//!
+//! nym_auth 0.7, "Layouts": the item layout holds `bsc` and `psc` as data elements, and the
+//! decoy-digest layout holds them as the MSO's digests. A Wallet Unit "selects a system whose
+//! rulebook names the version and the layout of its attestation" (nym_auth 0.7, "Systems"). The
+//! v1 attestations of rulebook 0.5 hold `birth_date`, `ssc` and `psc` as data elements of the
+//! `docType`'s namespace.
+
+use std::fmt;
+
+use siros_mdoc::stored::StoredMdoc;
+
+use crate::catalogue::MDOC_DOCTYPE;
+use crate::date::DateTime;
+use crate::key::{EcCurve, EcKey, PublicKey};
+use crate::mdoc::NymAuthMdoc;
+use crate::signature::{Signature, SignatureAlgorithm};
+use crate::system::NymAuthSystem;
+
+/// The namespace of `bsc` and `psc` in both layouts of nym_auth 0.7 ("Document type and
+/// namespace").
+pub const V07_NAMESPACE: &str = "eu.nym_auth.v1";
+
+/// The layout of a nym_auth attestation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Layout {
+    /// The v1 items of rulebook 0.5: `birth_date`, `ssc` and `psc` under the `docType`'s
+    /// namespace.
+    V1Items,
+    /// nym_auth 0.7's decoy-digest layout: `bsc` and `psc` as the MSO's digests, in the compact
+    /// profile.
+    DecoyDigest,
+}
+
+impl Layout {
+    /// The layout of `mdoc`; `None` for an mdoc that holds no nym_auth attestation.
+    ///
+    /// An mdoc of the nym_auth `docType` without `nameSpaces`, whose MSO holds a digest under
+    /// [`V07_NAMESPACE`], is in the decoy-digest layout. Every other mdoc of that `docType` is
+    /// read as the v1 items, whose reader names what it lacks.
+    #[must_use]
+    pub fn of(mdoc: &StoredMdoc) -> Option<Self> {
+        if *mdoc.doc_type() != MDOC_DOCTYPE {
+            return None;
+        }
+        let decoy = mdoc.name_spaces().is_empty()
+            && mdoc
+                .mso()
+                .value_digest(
+                    &siros_mdoc::stored::NameSpace::new(V07_NAMESPACE),
+                    siros_mdoc::stored::DigestId::new(0),
+                )
+                .is_some();
+        Some(if decoy {
+            Self::DecoyDigest
+        } else {
+            Self::V1Items
+        })
+    }
+
+    /// The systems that read the layout.
+    #[must_use]
+    pub fn systems(self) -> &'static [NymAuthSystem] {
+        match self {
+            Self::V1Items => &[NymAuthSystem::LongfellowV1, NymAuthSystem::VegaV1],
+            Self::DecoyDigest => &[NymAuthSystem::LongfellowV07],
+        }
+    }
+}
+
+/// Why an mdoc of the nym_auth `docType` is out of the compact profile
+/// (`systems/longfellow-nym_auth-0.7.md`, Section 2).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("decoy-digest layout: {}", self.code())]
+pub enum DecoyFault {
+    /// `IssuerSigned` holds another member than `issuerAuth`.
+    IssuerSigned,
+    /// `x5chain` holds this many certificates, where the profile holds one.
+    X5Chain(usize),
+    /// The issuer's `Sig_structure` has this many bytes, where the profile has 375.
+    Length(usize),
+    /// The byte at this offset of the `Sig_structure` differs from Section 2's.
+    Byte(usize),
+    /// A validity field is no date-time `YYYY-MM-DDThh:mm:ssZ`.
+    Validity,
+    /// The device key's x is the x-coordinate of no P-256 point.
+    DeviceKey,
+    /// The issuer's signature has another length than ES256's.
+    Signature,
+}
+
+impl DecoyFault {
+    /// A stable identifier.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::IssuerSigned => "issuer_signed_members",
+            Self::X5Chain(_) => "x5chain_length",
+            Self::Length(_) => "sig_structure_length",
+            Self::Byte(_) => "compact_profile",
+            Self::Validity => "validity",
+            Self::DeviceKey => "device_key_curve",
+            Self::Signature => "issuer_signature_length",
+        }
+    }
+}
+
+/// The length of the issuer's `Sig_structure` in the compact profile.
+const SIG_STRUCTURE_LEN: usize = 375;
+
+/// The fields of the compact profile's `Sig_structure`, at the offsets of Section 2.
+#[derive(Clone, PartialEq, Eq)]
+struct Fields {
+    bsc: [u8; 32],
+    psc: [u8; 32],
+    x: [u8; 32],
+    sign: u8,
+    signed: [u8; 20],
+    valid_from: [u8; 20],
+    valid_until: [u8; 20],
+}
+
+impl Fields {
+    /// The fields at Section 2's offsets: `bsc` 133, `psc` 168, `x` 233, `sign` 266, `signed`
+    /// 290, `validFrom` 322, `validUntil` 355.
+    fn at(s: &[u8]) -> Option<Self> {
+        let bytes = |at: usize| -> Option<[u8; 32]> { s.get(at..at + 32)?.try_into().ok() };
+        let text = |at: usize| -> Option<[u8; 20]> { s.get(at..at + 20)?.try_into().ok() };
+        Some(Self {
+            bsc: bytes(133)?,
+            psc: bytes(168)?,
+            x: bytes(233)?,
+            sign: *s.get(266)?,
+            signed: text(290)?,
+            valid_from: text(322)?,
+            valid_until: text(355)?,
+        })
+    }
+
+    /// The `Sig_structure` Section 2 gives with these fields, its grammar transcribed:
+    /// `84 6A 'Signature1' 43 A1 01 26 40 59 01 63 D8 18 59 01 5E ‖ MSO`.
+    fn sig_structure(&self) -> Vec<u8> {
+        let mut s = Vec::with_capacity(SIG_STRUCTURE_LEN);
+        s.extend_from_slice(b"\x84\x6aSignature1\x43\xa1\x01\x26\x40\x59\x01\x63");
+        s.extend_from_slice(b"\xd8\x18\x59\x01\x5e");
+        s.extend_from_slice(b"\xa6\x67version\x631.0\x6fdigestAlgorithm\x67SHA-256");
+        s.extend_from_slice(b"\x67docType\x78\x1ceu.europa.ec.eudi.nym_auth.1");
+        s.extend_from_slice(b"\x6cvalueDigests\xa1\x6eeu.nym_auth.v1\xa2\x00\x58\x20");
+        s.extend_from_slice(&self.bsc);
+        s.extend_from_slice(b"\x01\x58\x20");
+        s.extend_from_slice(&self.psc);
+        s.extend_from_slice(b"\x6ddeviceKeyInfo\xa1\x69deviceKey");
+        s.extend_from_slice(b"\xa4\x01\x02\x20\x01\x21\x58\x20");
+        s.extend_from_slice(&self.x);
+        s.extend_from_slice(&[0x22, self.sign]);
+        s.extend_from_slice(b"\x6cvalidityInfo\xa3\x66signed\xc0\x74");
+        s.extend_from_slice(&self.signed);
+        s.extend_from_slice(b"\x69validFrom\xc0\x74");
+        s.extend_from_slice(&self.valid_from);
+        s.extend_from_slice(b"\x6avalidUntil\xc0\x74");
+        s.extend_from_slice(&self.valid_until);
+        s
+    }
+}
+
+/// A nym_auth 0.7 attestation in the decoy-digest layout, in the compact profile.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DecoyMdoc {
+    issuer_signed: Vec<u8>,
+    sig_structure: Vec<u8>,
+    issuer_signature: Signature,
+    device_key: PublicKey,
+    valid_from: DateTime,
+    valid_until: DateTime,
+    bsc: [u8; 32],
+    psc: [u8; 32],
+}
+
+impl DecoyMdoc {
+    /// Reads `mdoc` in the compact profile of `systems/longfellow-nym_auth-0.7.md`, Section 2:
+    /// `IssuerSigned` holds `issuerAuth` alone, with one certificate in `x5chain`; the issuer's
+    /// `Sig_structure` is Section 2's, byte for byte outside its seven fields; the validity
+    /// fields are date-times; the device key's x lies on P-256.
+    ///
+    /// # Errors
+    ///
+    /// [`DecoyFault`]: the first rule the mdoc breaks.
+    pub fn read(mdoc: &StoredMdoc) -> Result<Self, DecoyFault> {
+        let issuer_signed = mdoc.issuer_signed();
+        // A map of one pair whose key is the text "issuerAuth".
+        if !issuer_signed.starts_with(b"\xa1\x6aissuerAuth") {
+            return Err(DecoyFault::IssuerSigned);
+        }
+        let auth = mdoc.issuer_auth();
+        let certificates = auth.x5chain().certificates().count();
+        if certificates != 1 {
+            return Err(DecoyFault::X5Chain(certificates));
+        }
+        let sig_structure = auth.sig_structure().as_bytes();
+        if sig_structure.len() != SIG_STRUCTURE_LEN {
+            return Err(DecoyFault::Length(sig_structure.len()));
+        }
+        let fields = Fields::at(sig_structure).ok_or(DecoyFault::Length(sig_structure.len()))?;
+        if let Some(offset) = fields
+            .sig_structure()
+            .iter()
+            .zip(sig_structure)
+            .position(|(expected, byte)| expected != byte)
+        {
+            return Err(DecoyFault::Byte(offset));
+        }
+        let time = |text: &[u8; 20]| {
+            std::str::from_utf8(text)
+                .ok()
+                .and_then(DateTime::parse)
+                .ok_or(DecoyFault::Validity)
+        };
+        let device_key = match fields.sign {
+            0xf4 => decompress(&fields.x, false),
+            0xf5 => decompress(&fields.x, true),
+            _ => None,
+        }
+        .ok_or(DecoyFault::DeviceKey)?;
+        Ok(Self {
+            issuer_signed: issuer_signed.to_vec(),
+            sig_structure: sig_structure.to_vec(),
+            issuer_signature: Signature::parse(
+                SignatureAlgorithm::Es256,
+                auth.signature().as_bytes(),
+            )
+            .map_err(|_| DecoyFault::Signature)?,
+            device_key,
+            valid_from: time(&fields.valid_from)?,
+            valid_until: time(&fields.valid_until)?,
+            bsc: fields.bsc,
+            psc: fields.psc,
+        })
+    }
+
+    /// The `IssuerSigned` structure, as issued.
+    #[must_use]
+    pub fn issuer_signed(&self) -> &[u8] {
+        &self.issuer_signed
+    }
+
+    /// The issuer's 375-byte `Sig_structure`.
+    #[must_use]
+    pub fn sig_structure(&self) -> &[u8] {
+        &self.sig_structure
+    }
+
+    /// The issuer's ES256 signature.
+    #[must_use]
+    pub fn issuer_signature(&self) -> &Signature {
+        &self.issuer_signature
+    }
+
+    /// The device key, decompressed.
+    #[must_use]
+    pub fn device_key(&self) -> &PublicKey {
+        &self.device_key
+    }
+
+    /// `validityInfo.validFrom`.
+    #[must_use]
+    pub fn valid_from(&self) -> DateTime {
+        self.valid_from
+    }
+
+    /// `validityInfo.validUntil`.
+    #[must_use]
+    pub fn valid_until(&self) -> DateTime {
+        self.valid_until
+    }
+
+    /// `bsc`: digestID 0.
+    #[must_use]
+    pub fn bsc(&self) -> &[u8; 32] {
+        &self.bsc
+    }
+
+    /// `psc`: digestID 1.
+    #[must_use]
+    pub fn psc(&self) -> &[u8; 32] {
+        &self.psc
+    }
+}
+
+/// Shows the device key and the validity: the commitments are undisclosable.
+impl fmt::Debug for DecoyMdoc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecoyMdoc")
+            .field("device_key", &self.device_key)
+            .field("valid_from", &self.valid_from)
+            .field("valid_until", &self.valid_until)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The P-256 point of x and the parity of y (SEC 1, Section 2.3.4).
+fn decompress(x: &[u8; 32], y_odd: bool) -> Option<PublicKey> {
+    use p256::elliptic_curve::sec1::{EncodedPoint, FromEncodedPoint, ToEncodedPoint};
+    let mut compressed = [if y_odd { 0x03 } else { 0x02 }; 33];
+    for (to, from) in compressed.iter_mut().skip(1).zip(x) {
+        *to = *from;
+    }
+    let encoded = EncodedPoint::<p256::NistP256>::from_bytes(compressed).ok()?;
+    let point: Option<p256::PublicKey> = p256::PublicKey::from_encoded_point(&encoded).into();
+    let uncompressed = point?.to_encoded_point(false);
+    EcKey::from_sec1(EcCurve::P256, uncompressed.as_bytes())
+        .ok()
+        .map(PublicKey::from)
+}
+
+/// A nym_auth attestation in one of its layouts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attested {
+    /// The v1 items.
+    V1(Box<NymAuthMdoc>),
+    /// The decoy-digest layout.
+    Decoy(Box<DecoyMdoc>),
+}
+
+impl Attested {
+    /// The layout.
+    #[must_use]
+    pub fn layout(&self) -> Layout {
+        match self {
+            Self::V1(_) => Layout::V1Items,
+            Self::Decoy(_) => Layout::DecoyDigest,
+        }
+    }
+
+    /// The `IssuerSigned` structure, as issued.
+    #[must_use]
+    pub fn issuer_signed(&self) -> &[u8] {
+        match self {
+            Self::V1(mdoc) => mdoc.issuer_signed(),
+            Self::Decoy(mdoc) => mdoc.issuer_signed(),
+        }
+    }
+
+    /// The `Sig_structure` the issuer signed.
+    #[must_use]
+    pub fn sig_structure(&self) -> &[u8] {
+        match self {
+            Self::V1(mdoc) => mdoc.sig_structure().as_bytes(),
+            Self::Decoy(mdoc) => mdoc.sig_structure(),
+        }
+    }
+
+    /// The issuer's signature.
+    #[must_use]
+    pub fn issuer_signature(&self) -> &Signature {
+        match self {
+            Self::V1(mdoc) => mdoc.issuer_signature(),
+            Self::Decoy(mdoc) => mdoc.issuer_signature(),
+        }
+    }
+
+    /// The device key.
+    #[must_use]
+    pub fn device_key(&self) -> &PublicKey {
+        match self {
+            Self::V1(mdoc) => mdoc.device_key(),
+            Self::Decoy(mdoc) => mdoc.device_key(),
+        }
+    }
+
+    /// The birth date the attestation states as a data element: the v1 items' `birth_date`.
+    /// nym_auth 0.7 commits to it in `bsc` alone.
+    #[must_use]
+    pub fn stated_birth_date(&self) -> Option<crate::date::Date> {
+        match self {
+            Self::V1(mdoc) => Some(*mdoc.birth_date().value()),
+            Self::Decoy(_) => None,
+        }
+    }
+
+    /// Whether the attestation is valid at `t`. The v1 systems take `validFrom` ≤ T <
+    /// `validUntil`. nym_auth 0.7 includes both bounds ("Mobile Security Object").
+    #[must_use]
+    pub fn valid_at(&self, t: DateTime) -> bool {
+        match self {
+            Self::V1(mdoc) => mdoc.valid_from() <= t && t < mdoc.valid_until(),
+            Self::Decoy(mdoc) => mdoc.valid_from() <= t && t <= mdoc.valid_until(),
+        }
+    }
+}

@@ -19,6 +19,7 @@
 )]
 
 mod presenting;
+pub mod v07;
 
 pub use presenting::{
     nym_query, prepared, present, read_query, registry, registry_with, signed_object,

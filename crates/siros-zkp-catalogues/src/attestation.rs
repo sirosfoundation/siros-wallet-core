@@ -20,10 +20,12 @@ use zeroize::Zeroizing;
 
 use crate::catalogue::NymAuthQuery;
 use crate::curve::Curve;
-use crate::mdoc::{self, FormError, NymAuthMdoc, Reading};
+use crate::date::Date;
+use crate::layout::{Attested, DecoyFault, DecoyMdoc, Layout};
+use crate::mdoc::{self, FormError, Reading};
 use crate::outcome::CredentialCode;
 use crate::system::NymAuthSystem;
-use crate::verifier_id::sha256;
+use crate::verifier_id::{aes128, aes128_decrypt, halves, sha256};
 
 /// A Document Signer certificate with the key the issuer signs with, on an issuer curve a
 /// circuit of the catalog is built for: the first of an mdoc's `x5chain`, or the
@@ -119,14 +121,14 @@ impl DocumentSigner {
 /// A nym_auth credential with its Document Signer read.
 #[derive(Debug, Clone)]
 pub struct Credential {
-    mdoc: NymAuthMdoc,
+    attested: Attested,
     signer: DocumentSigner,
 }
 
 impl Credential {
-    /// The attestation.
-    pub fn mdoc(&self) -> &NymAuthMdoc {
-        &self.mdoc
+    /// The attestation, in its layout.
+    pub fn attested(&self) -> &Attested {
+        &self.attested
     }
 
     /// The Document Signer.
@@ -139,8 +141,10 @@ impl Credential {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{}", self.code())]
 pub enum Unreadable {
-    /// The mdoc.
+    /// The mdoc, read as the v1 items.
     Form(#[source] FormError),
+    /// The mdoc, read in the decoy-digest layout.
+    Decoy(#[source] DecoyFault),
     /// The Document Signer.
     Signer(#[source] DocumentSignerError),
 }
@@ -150,6 +154,7 @@ impl Unreadable {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Form(e) => e.code(),
+            Self::Decoy(e) => e.code(),
             Self::Signer(e) => e.code(),
         }
     }
@@ -234,19 +239,25 @@ impl TestedAttestation {
     /// tests.
     pub fn of(mdoc: &StoredMdoc, proof_time: DateTime) -> Result<Self, Unusable> {
         let document_signer = mdoc.issuer_auth().x5chain().first();
-        let mdoc = match mdoc::read_mdoc(mdoc) {
-            Ok(Reading::NymAuth(mdoc)) => *mdoc,
-            Ok(Reading::OtherDocType) => return Err(Unusable::OtherDocType),
-            Err(e) => return Err(Unusable::Unreadable(Unreadable::Form(e))),
+        let attested = match Layout::of(mdoc) {
+            None => return Err(Unusable::OtherDocType),
+            Some(Layout::V1Items) => match mdoc::read_mdoc(mdoc) {
+                Ok(Reading::NymAuth(mdoc)) => Attested::V1(mdoc),
+                Ok(Reading::OtherDocType) => return Err(Unusable::OtherDocType),
+                Err(e) => return Err(Unusable::Unreadable(Unreadable::Form(e))),
+            },
+            Some(Layout::DecoyDigest) => Attested::Decoy(Box::new(
+                DecoyMdoc::read(mdoc).map_err(|e| Unusable::Unreadable(Unreadable::Decoy(e)))?,
+            )),
         };
         let signer = DocumentSigner::parse(document_signer.as_bytes())
             .map_err(|e| Unusable::Unreadable(Unreadable::Signer(e)))?;
         let signed = verifies(
             &signer.public_key(),
-            mdoc.sig_structure().as_bytes(),
-            mdoc.issuer_signature(),
+            attested.sig_structure(),
+            attested.issuer_signature(),
         );
-        let valid = mdoc.valid_from() <= proof_time && proof_time < mdoc.valid_until();
+        let valid = attested.valid_at(proof_time);
         let codes: Vec<CredentialCode> = [
             (signed, CredentialCode::IssuerSignature),
             (valid, CredentialCode::Validity),
@@ -255,7 +266,7 @@ impl TestedAttestation {
         .filter(|(passed, _)| !passed)
         .map(|(_, code)| code)
         .collect();
-        let credential = Credential { mdoc, signer };
+        let credential = Credential { attested, signer };
         if codes.is_empty() {
             Ok(Self {
                 credential,
@@ -344,7 +355,9 @@ impl UsableAttestation {
     }
 }
 
-/// `SHA-256(secret_seed)` is not the credential's `ssc`: `seed_mismatch`.
+/// The delivered seed opens no commitment of the credential: `seed_mismatch`. For the v1
+/// items, `SHA-256(secret_seed)` is not `ssc`. For nym_auth 0.7, `secret_seed` and no
+/// `birth_date` open `bsc` (`systems/longfellow-nym_auth-0.7.md`, Section 9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("{}", self.code())]
 pub struct SeedMismatch;
@@ -357,8 +370,8 @@ impl SeedMismatch {
     }
 }
 
-/// The 16-byte `secret_seed` an issuer delivered with a credential (privatedata, Section 5A).
-/// It is zeroed on drop.
+/// The 16-byte `secret_seed` an issuer delivered with a credential (privatedata, Section 5A;
+/// nym_auth 0.7, "Issuance of the seeds"). It is zeroed on drop.
 #[derive(Clone)]
 pub struct SecretSeed(Zeroizing<[u8; 16]>);
 
@@ -382,37 +395,133 @@ impl fmt::Debug for SecretSeed {
     }
 }
 
-/// A delivered `secret_seed` whose SHA-256 is the credential's `ssc`. The Wallet opens it again
+/// What a delivered seed opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opening {
+    /// `ssc` of the v1 items, `SHA-256(secret_seed)`.
+    Ssc,
+    /// `bsc` of nym_auth 0.7, with the `birth_date` it commits to.
+    Bsc(BirthDate),
+}
+
+/// The 10 ASCII bytes `YYYY-MM-DD` that `bsc` commits to, a calendar date. It is zeroed on drop.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BirthDate {
+    text: Zeroizing<[u8; 10]>,
+    date: Date,
+}
+
+impl BirthDate {
+    /// The 10 ASCII bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 10] {
+        &self.text
+    }
+
+    /// The date.
+    #[must_use]
+    pub fn date(&self) -> Date {
+        self.date
+    }
+}
+
+/// Shows nothing: the birth date stays private.
+impl fmt::Debug for BirthDate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BirthDate").finish_non_exhaustive()
+    }
+}
+
+/// A delivered `secret_seed` that opens its credential's commitment. The Wallet opens it again
 /// for each use (privatedata, Section 5A.2). It is zeroed on drop.
 #[derive(Clone)]
-pub struct OpenedSeed(Zeroizing<[u8; 16]>);
+pub struct OpenedSeed {
+    seed: Zeroizing<[u8; 16]>,
+    opening: Opening,
+}
+
+/// `"nym/b"`, the 5 ASCII bytes of `bsc`'s blocks (nym_auth 0.7, "Attributes").
+const BSC_TAG: &[u8; 5] = b"nym/b";
 
 impl OpenedSeed {
     /// The additive instance seam of the standard pattern (#198): the rulebook config's job
     /// closure assembles the opened seed from the pattern's opened bytes. Pure field
-    /// assembly — the pattern's flow checked the opening.
+    /// assembly — the pattern's flow checked the opening of `ssc`.
     #[cfg(feature = "request")]
     pub(crate) fn opened(seed: Zeroizing<[u8; 16]>) -> Self {
-        Self(seed)
+        Self {
+            seed,
+            opening: Opening::Ssc,
+        }
     }
 
-    /// Opens the `ssc` of `credential` with `secret_seed`.
+    /// Opens the commitment of `credential` with `secret_seed`: `ssc` of the v1 items, `bsc` of
+    /// nym_auth 0.7. Gives the opened seed and the birth date the `age_check` items read: the
+    /// v1 items' `birth_date` element, or the date `bsc` commits to.
+    ///
+    /// `bsc = AES-128-Enc(secret_seed, "nym/b" ‖ 0x01 ‖ birth_date) ‖ AES-128-Enc(secret_seed,
+    /// "nym/b" ‖ 0x02 ‖ 0x00×10)` (nym_auth 0.7, "Attributes"). The Wallet Unit decrypts the
+    /// first block to obtain `birth_date` ("Issuance of the seeds"), and checks the second.
     ///
     /// # Errors
     ///
-    /// [`SeedMismatch`] when `SHA-256(secret_seed)` is not `ssc`.
-    pub fn open(credential: &Credential, secret_seed: &SecretSeed) -> Result<Self, SeedMismatch> {
-        if sha256(&*secret_seed.0) == *credential.mdoc().ssc().value().as_bytes() {
-            Ok(Self(secret_seed.0.clone()))
-        } else {
-            Err(SeedMismatch)
-        }
+    /// [`SeedMismatch`] when the seed opens no commitment, or `bsc` commits to no calendar date.
+    pub fn open(
+        credential: &Credential,
+        secret_seed: &SecretSeed,
+    ) -> Result<(Self, Date), SeedMismatch> {
+        let (opening, birth_date) = match credential.attested() {
+            Attested::V1(mdoc) => {
+                if sha256(&*secret_seed.0) != *mdoc.ssc().value().as_bytes() {
+                    return Err(SeedMismatch);
+                }
+                (Opening::Ssc, *mdoc.birth_date().value())
+            }
+            Attested::Decoy(mdoc) => {
+                let birth_date = open_bsc(&secret_seed.0, mdoc.bsc())?;
+                let date = birth_date.date();
+                (Opening::Bsc(birth_date), date)
+            }
+        };
+        let seed = Self {
+            seed: secret_seed.0.clone(),
+            opening,
+        };
+        Ok((seed, birth_date))
     }
 
     /// The 16-byte `secret_seed`.
     pub fn secret_seed(&self) -> &[u8; 16] {
-        &self.0
+        &self.seed
     }
+
+    /// What the seed opened.
+    pub fn opening(&self) -> &Opening {
+        &self.opening
+    }
+}
+
+/// The `birth_date` that `secret_seed` opens `bsc` with.
+fn open_bsc(seed: &[u8; 16], bsc: &[u8; 32]) -> Result<BirthDate, SeedMismatch> {
+    let [first, second] = halves(bsc);
+    let mut constant = [0u8; 16];
+    for (to, from) in constant.iter_mut().zip(BSC_TAG.iter().chain(&[0x02])) {
+        *to = *from;
+    }
+    if aes128(seed, &constant) != second {
+        return Err(SeedMismatch);
+    }
+    let message = Zeroizing::new(aes128_decrypt(seed, &first));
+    let (prefix, text) = message.split_first_chunk::<6>().ok_or(SeedMismatch)?;
+    if prefix.get(..5) != Some(BSC_TAG.as_slice()) || prefix.get(5) != Some(&0x01) {
+        return Err(SeedMismatch);
+    }
+    let text = Zeroizing::new(<[u8; 10]>::try_from(text).map_err(|_| SeedMismatch)?);
+    let date = std::str::from_utf8(&*text)
+        .ok()
+        .and_then(Date::parse)
+        .ok_or(SeedMismatch)?;
+    Ok(BirthDate { text, date })
 }
 
 /// Shows nothing: the seed is a delivered secret.

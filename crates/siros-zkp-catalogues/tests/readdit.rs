@@ -21,6 +21,7 @@ use siros_zkp_catalogues::attestation::TestedAttestation;
 use siros_zkp_catalogues::catalogue::MDOC_DOCTYPE;
 use siros_zkp_catalogues::date::DateTime;
 use siros_zkp_catalogues::key::EcKey;
+use siros_zkp_catalogues::layout::Attested;
 use siros_zkp_catalogues::presenter::Prepared;
 use siros_zkp_catalogues::prover::ProofOutput;
 use siros_zkp_catalogues::request_object::ec_jwk_thumbprint;
@@ -74,7 +75,9 @@ fn our_credential(facts: &Value) -> Value {
             Err(unusable) => panic!("the credential fails its tests: {unusable:?}"),
         };
     let credential = attestation.credential();
-    let mdoc = credential.mdoc();
+    let Attested::V1(mdoc) = credential.attested() else {
+        panic!("readdit's credential holds the v1 items");
+    };
     json!({
         "sig_structure": hex(mdoc.sig_structure().as_bytes()),
         "issuer_signature": hex(mdoc.issuer_signature().as_bytes()),
