@@ -10,6 +10,8 @@ use std::fmt;
 use dyn_clone::DynClone;
 use siros_explain::Explain;
 
+#[cfg(feature = "resolve")]
+use crate::authenticate::Verifier;
 use crate::envelope::{Channel, Parameters};
 use crate::ids::{KeyId, NamedResponseUri};
 use crate::json::Node;
@@ -802,19 +804,37 @@ impl<'q> QueryContext<'q> {
 }
 
 /// What a format's phase 2 reads of a query: its phase-1 context, under the mode rule C5
-/// accepted. Only `Prepared::prepare` makes one, from a request whose mode C5 accepts, so no
-/// phase-2 reading under a refused mode exists.
+/// accepted, with the Verifier the core authenticated. Only `Prepared::prepare` makes one, from a
+/// request whose mode C5 accepts, so no phase-2 reading under a refused mode exists.
 #[cfg(feature = "resolve")]
 #[derive(Debug, Clone)]
 pub struct AnsweredContext<'q> {
     context: QueryContext<'q>,
     mode: ModeName,
+    verifier: &'q Verifier<'q>,
 }
 
 #[cfg(feature = "resolve")]
 impl<'q> AnsweredContext<'q> {
-    pub(crate) const fn of(context: QueryContext<'q>, mode: ModeName) -> Self {
-        Self { context, mode }
+    pub(crate) const fn of(
+        context: QueryContext<'q>,
+        mode: ModeName,
+        verifier: &'q Verifier<'q>,
+    ) -> Self {
+        Self {
+            context,
+            mode,
+            verifier,
+        }
+    }
+
+    /// The Verifier the core authenticated: its identifier with the prefix that authenticated it,
+    /// and what its trust framework states about it ([`Verifier::facts`]). A format's rule that
+    /// reads the Verifier's identity refuses the query here, before the End-User authenticates:
+    /// zkp_req's nym_auth `verifier_id` is one (nym_auth rulebook, "Verifier identity").
+    #[must_use]
+    pub const fn verifier(&self) -> &'q Verifier<'q> {
+        self.verifier
     }
 
     /// The accepted mode.

@@ -818,12 +818,16 @@ impl<'q> QueryContext<'q> {
 }
 
 /// What a format's phase 2 reads of a query: its phase-1 context, under the mode rule C5
-/// accepted. Only `Prepared::prepare` makes one, so no phase-2 reading under a refused mode
-/// exists.
-pub struct AnsweredContext<'q> { context: QueryContext<'q>, mode: ModeName }
+/// accepted, with the Verifier the core authenticated. Only `Prepared::prepare` makes one, so no
+/// phase-2 reading under a refused mode exists.
+pub struct AnsweredContext<'q> { context: QueryContext<'q>, mode: ModeName,
+                                 verifier: &'q Verifier<'q> }
 impl<'q> AnsweredContext<'q> {
     pub fn mode(&self) -> ModeName;
     pub fn context(&self) -> &QueryContext<'q>;
+    /// The authenticated Verifier: its `id` and the trust decision's `facts`. A format's rule
+    /// that reads them refuses the query here, before the End-User authenticates.
+    pub fn verifier(&self) -> &'q Verifier<'q>;
 }
 
 impl<H: Build> RegistryBuilder<H> {
@@ -869,6 +873,14 @@ alone gets C5's error in that mode's form at its authenticated `response_uri`.
 `QueryContext::mode` and `AnsweredContext::mode` give the mode's name; `Answered::mode` gives
 it to the profiles, for siros-paso's response mode signal and siros-ts12's KB-JWT
 `response_mode`. A format or a profile reads the name and names no mode in the core's types.
+
+`AnsweredContext::verifier` gives phase 2's formats the Verifier `Pending::authenticate`
+returned: `Verifier::id` and the trust decision's `Verifier::facts`. Phase 1 runs in the matcher
+before any authentication, so its `QueryContext` holds no Verifier. A format whose rule reads the
+Verifier refuses the query in `FormatHost::answer`, which `Prepared::prepare` calls before any
+fetch and before the End-User authenticates. zkp_req's plug-in reads nym_auth's `verifier_id` so
+(nym_auth rulebook, "Verifier identity"). Its options keep what `answer` derived, so `present`
+reads the Verifier through them.
 
 #### Verifier authentication (`authenticate.rs`, `resolve`; the prefixes and the signature step under `signed`)
 
@@ -1719,7 +1731,7 @@ pub trait ProfileHost<H>: Profile {
 /// Only the core's phase 2 makes one; `record()` and `resources()` read it.
 pub struct FetchedRecord<'r> { record: Answered<'r>, resources: &'r [Reply<Resource>] }
 /// A format's phase 2 over the build's host: each query read again under the mode rule C5
-/// accepted. Only that reading has phase-2 methods.
+/// accepted, with the authenticated Verifier. Only that reading has phase-2 methods.
 pub trait FormatHost<H>: Format {
     fn answer<'q>(&'q self, query: &'q Query<'q>, context: AnsweredContext<'q>)
         -> Result<Box<dyn AnsweredQuery<H> + 'q>, AllOf<Refusal>>;
@@ -2499,7 +2511,7 @@ authentication stay calls on the host's modules (section 4.2).
 | Effect or duty | Asked by | The caller does | Answers with |
 | :-- | :-- | :-- | :-- |
 | Request Object fetch | `Fetch::request` | GETs over TLS with `Accept: application/oauth-authz-req+jwt`: TLS as BCP 195 recommends, the server checked by DNS-ID as RFC 6125 §6 says, without CN-ID (RFC 9101 §8; HTTP-U1). Sends no identifying header and no PII (§15.8), follows no HTTP redirect, reads under a size limit of 2 MiB at least. That limit holds a JWE of a Request Object whose payload part is `jose::MAX_PART` long. Checks status 200 and the media type `application/oauth-authz-req+jwt`. | `FetchAnswer::Body` or `Failed` |
-| Trust evaluation | `Pending::questions`: siros-x509's `Evaluation`, the Origin's | Its trust framework decides: RFC 5280 path validation and revocation in full against its anchors (R5280-U1). The decision's context lists the endpoints it allows. | a `Decision` per evaluation, through `authenticate`'s `decide` |
+| Trust evaluation | `Pending::questions`: siros-x509's `Evaluation`, the Origin's | Its trust framework decides: RFC 5280 path validation and revocation in full against its anchors (R5280-U1). The decision's context lists the endpoints it allows. Its facts reach phase 2's formats through `AnsweredContext::verifier`. | a `Decision` per evaluation, through `authenticate`'s `decide` |
 | Resource fetch | `Prepared::questions`: each `Resource` (phase 2) | GETs the https URL. | a `Fetch` per resource, `Fetched` or `Unfetched`, through `respond`'s `fetch` |
 | Delivery | `Built::delivery`, `Route::refusal`, `unmet`, `Rejected::reply` | POSTs the form to the `response_uri`, following no HTTP redirect; returns DC API `data`; or cancels. | — |
 | The Response URI's answer | after `Delivery::Post` | Hands a body in `application/json` to `ResponseUriAnswer::parse`, shows the End-User the `outcomes()` the registered readers read (under the WE BUILD build the Verifier's error, CS-02 §6.1.7), and sends the user agent to `redirect()` (§8.2, HAIP §5.1). | — |
@@ -5695,7 +5707,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `RequestParseApi` | `routing` | The request's content, read from one envelope, by URI its scope values through the envelope's registry | Fixed (relational rule outside a step): `parse` takes the envelope alone and reads the routing and the registry it holds |
 | `AcceptedApi` | `routing` | The request rules over one request | Fixed (relational rule outside a step): `new` takes the request alone and reads its envelope's routing |
 | `QueryContext` | `routing` | A query's request, mode name, transaction naming and Verifier formats | Fixed (typestate gap): private fields behind accessors; only `Accepted::new` makes one |
-| `AnsweredContext` | `routing` | A query's context in phase 2, its mode the one rule C5 accepted | Fixed (a refused reading in phase 2): private; only `Prepared::prepare` makes one |
+| `AnsweredContext` | `routing` | A query's context in phase 2, its mode the one rule C5 accepted, with the authenticated Verifier | Fixed (a refused reading in phase 2): private; only `Prepared::prepare` makes one |
 | `UriError` | `uri` | One variant per U3 URI rule | Holds: a refusal enum, one variant per rule |
 | `AuthorizationUri` | `uri` | An Authorization Request URI with its `client_id`, `request_uri` and `request_uri_method` parsed (§9, U3 to U8, U18, U19) | Holds: private fields; `parse -> Result<_, Unreadable>` |
 | `AuthorizationUriApi` | `uri` | Parses the URI and reads its parameters | Holds: the inherent methods of `AuthorizationUri` |
@@ -7806,8 +7818,8 @@ reads only such keys and the wallet chooses only such keys; and `verifier_id::pr
 
 **M8** (`Request::client_id`) stays this plan's: it reads the envelope's `client_id`, a
 `ClientId` within RFC 6749 Appendix A.1's `*VSCHAR` (U3): a signed request's, by URI or over the
-DC API; `None` for an unsigned DC API request. Phase 2 reads the authenticated identity through
-`Verifier::id` and `Verifier::facts`.
+DC API; `None` for an unsigned DC API request. Phase 2's formats read the authenticated identity
+through `AnsweredContext::verifier`: `Verifier::id` and `Verifier::facts`.
 
 **siros-syntax's `AllOf` holds one value or more.** It keeps its values private: `new` refuses an
 empty list, and `one`, `and` and `map` keep one value or more. Section 4.2's `NoSignature` reasons

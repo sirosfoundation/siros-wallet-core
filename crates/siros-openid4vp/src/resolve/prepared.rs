@@ -12,7 +12,7 @@ use super::{
     AuthorizationResponse, Built, Finding, Outcome, ParameterBreach, RecordIndex, Rejection,
     ResponseMember, UndeclaredMember, VpToken,
 };
-use crate::authenticate::Authenticated;
+use crate::authenticate::{Authenticated, Verifier};
 use crate::detail;
 use crate::effects::{Fetch, Filled, Resource, Resources, Slots};
 use crate::host::{
@@ -141,7 +141,12 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
             let views = Views::of(&matched, env, context)?;
             let views = derived(&views, &returned)?;
             check(&accepted, &views)?;
-            let read = Read::of(&request, registry, accepted.mode().name())?;
+            let read = Read::of(
+                &request,
+                authenticated.verifier(),
+                registry,
+                accepted.mode().name(),
+            )?;
             let mut records = Vec::new();
             for view in views {
                 let picked = picked(
@@ -210,7 +215,7 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
             .filter(|mode| mode.carries() == Carries::Answers)
             .ok_or_else(|| fault(detail!("an accepted request without its mode")))?
             .name();
-        let read = Read::of(&request, registry, mode)?;
+        let read = Read::of(&request, authenticated.verifier(), registry, mode)?;
         let chosen = records
             .iter()
             .map(|picked| read.chosen(picked))
@@ -290,10 +295,11 @@ fn parameters<H: CoreHost>(
     Ok(members)
 }
 
-/// What reading a record's query for phase 2 takes: the request, its metadata, the registry and
-/// the accepted mode.
+/// What reading a record's query for phase 2 takes: the request, the Verifier the core
+/// authenticated, its metadata, the registry and the accepted mode.
 struct Read<'r, 'p, H: CoreHost> {
     request: &'r Request<'r>,
+    verifier: &'r Verifier<'r>,
     metadata: &'r ClientMetadata<'r>,
     registry: &'p Registry<H>,
     mode: ModeName,
@@ -302,6 +308,7 @@ struct Read<'r, 'p, H: CoreHost> {
 impl<'r, 'p: 'r, H: CoreHost> Read<'r, 'p, H> {
     fn of(
         request: &'r Request<'r>,
+        verifier: &'r Verifier<'r>,
         registry: &'p Registry<H>,
         mode: ModeName,
     ) -> Result<Self, Fault> {
@@ -311,6 +318,7 @@ impl<'r, 'p: 'r, H: CoreHost> Read<'r, 'p, H> {
             .ok_or_else(|| fault(detail!("an authenticated request without metadata")))?;
         Ok(Self {
             request,
+            verifier,
             metadata,
             registry,
             mode,
@@ -338,6 +346,7 @@ impl<'r, 'p: 'r, H: CoreHost> Read<'r, 'p, H> {
                 self.metadata.vp_formats(query.format()).cloned(),
             ),
             self.mode,
+            self.verifier,
         );
         let answered = format
             .answer(query, context)

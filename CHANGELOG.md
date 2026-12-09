@@ -31,6 +31,8 @@ All notable changes to this workspace. The format follows
     pseudonym and the opening of `bsc`;
   - the attestation's layout selects the system;
   - the item layout's wallet side records its private positions, behind its unpublished pin.
+- `siros-openid4vp::host::AnsweredContext::verifier` gives a format's phase 2 the Verifier the core
+  authenticated: its id and the trust decision's facts.
 - siros-zkp-catalogues carries `main`'s zkp_req work on the core's crates:
   - the rulebook registry, the standard pattern and the nym_auth rulebook as config (#198);
   - the rulebook-declared features (G1), the generic `Prover<R>` and `ProofVerifier<S>` (G4),
