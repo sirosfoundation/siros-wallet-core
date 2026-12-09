@@ -372,8 +372,8 @@ fn the_status_tool_answers_the_live_state() {
         "params": { "wmp": { "session_id": session_id, "version": "0.1" } }
     })
     .to_string();
-    outbox.write(event.as_bytes());
-    outbox.write(event.as_bytes());
+    outbox.write(event.as_bytes()).expect("the log writes");
+    outbox.write(event.as_bytes()).expect("the log writes");
 
     let report = call_report(&peer, &session_ctx, "wallet.debug.status");
     // One session created, two events written — the known answers, read

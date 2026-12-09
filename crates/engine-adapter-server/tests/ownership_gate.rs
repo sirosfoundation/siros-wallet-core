@@ -109,6 +109,7 @@ fn deliver_params(session_id: &str, sender: &str, to: &[&str]) -> MessageDeliver
 fn box_state(mailbox: &Mailbox, session_id: &str) -> Vec<(String, String)> {
     mailbox
         .poll(session_id, "", None)
+        .unwrap()
         .into_iter()
         .map(|entry| (entry.id, entry.ack))
         .collect()
@@ -437,7 +438,7 @@ async fn a_start_names_a_session_only_its_owner_may_start_in() {
 
     // Neither refused start wrote a note.
     assert!(
-        flows.session_of("flow-m").is_none(),
+        flows.session_of("flow-m").unwrap().is_none(),
         "a refused start notes no session"
     );
 
@@ -450,7 +451,7 @@ async fn a_start_names_a_session_only_its_owner_may_start_in() {
         )
         .expect_err("the unregistered family refuses");
     assert!(
-        flows.session_of("flow-x").is_none(),
+        flows.session_of("flow-x").unwrap().is_none(),
         "a start the runtime refused notes no session"
     );
 
@@ -462,7 +463,7 @@ async fn a_start_names_a_session_only_its_owner_may_start_in() {
         )
         .expect("the owner's start passes the gate");
     assert_eq!(
-        flows.session_of("flow-a").as_deref(),
+        flows.session_of("flow-a").unwrap().as_deref(),
         Some("ses-alice"),
         "the accepted start notes its session"
     );
@@ -521,7 +522,7 @@ async fn an_action_or_cancel_reaches_only_the_flow_s_session_owner() {
     // The refused cancel unbound nothing: the flow's session note
     // stands and the owner's action still reaches the family.
     assert_eq!(
-        flows.session_of("flow-a").as_deref(),
+        flows.session_of("flow-a").unwrap().as_deref(),
         Some("ses-alice"),
         "the refused cancel left the flow's session note standing"
     );
@@ -536,7 +537,7 @@ async fn an_action_or_cancel_reaches_only_the_flow_s_session_owner() {
         .flow_cancel(&ctx_of("alice"), &cancel_params("flow-a"))
         .expect("the owner's cancel runs");
     assert!(
-        flows.session_of("flow-a").is_none(),
+        flows.session_of("flow-a").unwrap().is_none(),
         "the cancel that ran forgets the note"
     );
     let gone_action = handler

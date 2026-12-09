@@ -450,7 +450,11 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
     // longer be polled — the poll answers the session's own `-31000`
     // (#275, the code the SDK recovery keys on) — and the no-new-delivery
     // is observed on the member's still-open stream: the fan-out reaches
-    // a member's box only while the membership stands.
+    // a member's box only while the membership stands. The close also
+    // released the member's per-session state (#269: under every retention
+    // option the mailbox goes when its session ends; #282's release) —
+    // no pre-leave entry survives, and the post-leave delivery, its
+    // membership gone, landed nowhere.
     let (deliver_status, _) = post_wmp(
         &app,
         serde_json::json!({
@@ -488,6 +492,9 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
         Some(-31000),
         "the closed session's poll answers Session not found: {polled_again}"
     );
+    // The stream assertion stands (the membership dropped — no delivery
+    // reached it); the released box agrees: this branch's idiom observes
+    // the release through the closed session's own -31000 poll above.
     assert!(
         next_deliver_event(&mut stream_m, &mut text_m)
             .await
@@ -772,6 +779,10 @@ async fn a_non_owners_close_keeps_the_memberships_an_owners_close_evicts() {
     // The member's session is closed — its poll answers the session's own
     // `-31000` — and its stream, still open, carries nothing: the
     // membership the close dropped is what made the member a target.
+    // The close also released the member's own state with it (#282,
+    // #269: the mailbox goes when its session ends) — the released box
+    // stays empty: a re-created box would carry the delivery the
+    // dropped membership must not land.
     let (status, _) = deliver_to_group(&app, &session_a_id, "after the owner close").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, polled_after_close) = post_wmp_as(
@@ -801,5 +812,10 @@ async fn a_non_owners_close_keeps_the_memberships_an_owners_close_evicts() {
             .await
             .is_none(),
         "the owner's close dropped the membership — no delivery reached the member's stream"
+    );
+    assert_eq!(
+        box_entries(&app, "e2e-member", &session_m, "req-poll-3").await,
+        0,
+        "the owner's close dropped the membership and released the box — no delivery landed"
     );
 }
