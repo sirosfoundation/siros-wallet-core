@@ -13,13 +13,17 @@ use std::sync::Mutex;
 use crate::{
     AttestationParams, ConsentParams, ConsentResult, CredentialSelectionParams,
     DecryptCredentialResponseParams, DpopProofParams, EvaluationRequest, Host, HttpClient,
-    MatchParams, MatchResult, Pdp, ResolveRequest, ResponseEncryptionKeyParams, SdkError,
-    SignParams, SignResult, SigningKeyParams, VpParams,
+    MatchParams, MatchResult, Pdp, PresentationHost, ResolveRequest, ResponseEncryptionKeyParams,
+    SdkError, SignParams, SignResult, SigningKeyParams, VpParams,
 };
 
 /// The SDK's `Host` callback as the engine's port: every sub-flow ask
 /// crosses the UniFFI boundary through here.
-pub struct HostBridge(pub(crate) Box<dyn Host>);
+pub struct HostBridge {
+    pub(crate) host: Box<dyn Host>,
+    /// The presentation core's asks; `None` answers each `Unsupported`.
+    pub(crate) presentation: Option<Box<dyn PresentationHost>>,
+}
 
 /// The SDK's `HttpClient` callback as the engine's port: every fetch
 /// the engine makes goes through the app's platform stack.
@@ -32,6 +36,31 @@ pub struct PdpBridge(pub(crate) Option<Box<dyn Pdp>>);
 
 /// The foreign error to the host error: a decline is the user's, the
 /// rest the host cannot answer.
+impl HostBridge {
+    /// The presentation host, or `Unsupported` when the app gave none.
+    fn presentation(&self) -> Result<&dyn PresentationHost, engine_ports::HostError> {
+        self.presentation
+            .as_deref()
+            .ok_or(engine_ports::HostError::Unsupported)
+    }
+}
+
+/// A presentation ask as JSON text.
+fn ask(params: &impl serde::Serialize) -> Result<String, engine_ports::HostError> {
+    serde_json::to_string(params)
+        .map_err(|err| engine_ports::HostError::Cannot(format!("serialize the ask: {err}")))
+}
+
+/// A presentation answer read from JSON text.
+fn answered<T: serde::de::DeserializeOwned>(
+    answer: Result<String, SdkError>,
+) -> Result<T, engine_ports::HostError> {
+    let text = answer.map_err(host_error)?;
+    serde_json::from_str(&text).map_err(|err| {
+        engine_ports::HostError::Cannot(format!("the answer is not the engine's shape: {err}"))
+    })
+}
+
 fn host_error(err: SdkError) -> engine_ports::HostError {
     match err {
         SdkError::Declined => engine_ports::HostError::Declined,
@@ -137,7 +166,7 @@ impl engine_ports::Host for HostBridge {
         params: engine_ports::SignParams,
     ) -> Result<engine_ports::SignResult, engine_ports::HostError> {
         let params: SignParams = params.into();
-        self.0
+        self.host
             .request_sign(params)
             .await
             .map(Into::into)
@@ -156,7 +185,7 @@ impl engine_ports::Host for HostBridge {
             algorithm: params.algorithm,
         };
         let answer = self
-            .0
+            .host
             .request_signing_key(params)
             .await
             .map_err(host_error)?;
@@ -174,7 +203,7 @@ impl engine_ports::Host for HostBridge {
         // parsed here, and a refusal (the legacy host's default) maps to
         // the engine-ports Cannot — negotiate_with_host's fallback.
         let answer = self
-            .0
+            .host
             .request_response_encryption_key(ResponseEncryptionKeyParams {
                 flow_id: params.flow_id,
                 credential_configuration_id: params.credential_configuration_id,
@@ -193,7 +222,7 @@ impl engine_ports::Host for HostBridge {
         params: engine_ports::DecryptCredentialResponseParams,
     ) -> Result<engine_ports::DecryptCredentialResponseResult, engine_ports::HostError> {
         let answer = self
-            .0
+            .host
             .request_decrypt_credential_response(DecryptCredentialResponseParams {
                 flow_id: params.flow_id,
                 credential_configuration_id: params.credential_configuration_id,
@@ -212,7 +241,7 @@ impl engine_ports::Host for HostBridge {
         params: engine_ports::MatchParams,
     ) -> Result<engine_ports::MatchResult, engine_ports::HostError> {
         let params: MatchParams = params.into();
-        self.0
+        self.host
             .request_match(params)
             .await
             .map(Into::into)
@@ -224,7 +253,7 @@ impl engine_ports::Host for HostBridge {
         params: engine_ports::VpParams,
     ) -> Result<engine_ports::VpResult, engine_ports::HostError> {
         let params: VpParams = params.into();
-        self.0
+        self.host
             .request_vp(params)
             .await
             .map(Into::into)
@@ -236,7 +265,7 @@ impl engine_ports::Host for HostBridge {
         params: engine_ports::DpopProofParams,
     ) -> Result<engine_ports::DpopProofResult, engine_ports::HostError> {
         let params: DpopProofParams = params.into();
-        self.0
+        self.host
             .request_dpop_proof(params)
             .await
             .map(Into::into)
@@ -253,7 +282,7 @@ impl engine_ports::Host for HostBridge {
             requested_claims: params.requested_claims,
             transaction_data: params.transaction_data,
         };
-        self.0
+        self.host
             .request_consent(params)
             .await
             .map(|ConsentResult { consented }| engine_ports::ConsentResult { consented })
@@ -261,7 +290,7 @@ impl engine_ports::Host for HostBridge {
     }
 
     async fn request_tx_code(&self, flow_id: &str) -> Result<String, engine_ports::HostError> {
-        self.0
+        self.host
             .request_tx_code(flow_id.to_owned())
             .await
             .map_err(host_error)
@@ -272,7 +301,7 @@ impl engine_ports::Host for HostBridge {
         flow_id: &str,
         url: &str,
     ) -> Result<(), engine_ports::HostError> {
-        self.0
+        self.host
             .open_authorization(flow_id.to_owned(), url.to_owned())
             .await
             .map_err(host_error)
@@ -289,7 +318,7 @@ impl engine_ports::Host for HostBridge {
             challenge: params.challenge,
         };
         let answer = self
-            .0
+            .host
             .request_attestation(params)
             .await
             .map_err(host_error)?;
@@ -308,7 +337,7 @@ impl engine_ports::Host for HostBridge {
             available: params.available.into_iter().map(Into::into).collect(),
         };
         let answer = self
-            .0
+            .host
             .request_credential_selection(params)
             .await
             .map_err(host_error)?;
@@ -318,8 +347,45 @@ impl engine_ports::Host for HostBridge {
         })
     }
 
+    async fn request_wallet(
+        &self,
+        params: engine_ports::WalletParams,
+    ) -> Result<engine_ports::WalletResult, engine_ports::HostError> {
+        let presentation = self.presentation()?;
+        let answer = presentation.request_wallet(ask(&params)?).await;
+        answered(answer)
+    }
+
+    async fn request_core_consent(
+        &self,
+        params: engine_ports::CoreConsentParams,
+    ) -> Result<engine_ports::CoreConsentResult, engine_ports::HostError> {
+        let presentation = self.presentation()?;
+        let answer = presentation.request_core_consent(ask(&params)?).await;
+        answered(answer)
+    }
+
+    async fn request_authentication(
+        &self,
+        params: engine_ports::AuthenticationParams,
+    ) -> Result<engine_ports::AuthenticationResult, engine_ports::HostError> {
+        let presentation = self.presentation()?;
+        let answer = presentation.request_authentication(ask(&params)?).await;
+        answered(answer)
+    }
+
+    async fn request_act(
+        &self,
+        params: engine_ports::ActParams,
+    ) -> Result<engine_ports::ActResult, engine_ports::HostError> {
+        let presentation = self.presentation()?;
+        let answer = presentation.request_act(ask(&params)?).await;
+        answered(answer)
+    }
+
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>) {
-        self.0.progress(flow_id.to_owned(), step.to_owned(), detail);
+        self.host
+            .progress(flow_id.to_owned(), step.to_owned(), detail);
     }
 }
 

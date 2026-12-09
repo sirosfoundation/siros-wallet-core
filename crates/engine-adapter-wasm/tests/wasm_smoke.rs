@@ -219,7 +219,7 @@ async fn a_flow_without_the_capability_refuses_with_the_wmp_error() {
 /// `{}`, every zkp query empty, the presentation refused).
 #[wasm_bindgen_test]
 async fn the_host_asks_cross_as_plain_objects_never_maps() {
-    use engine_adapter_wasm::ports::JsHost;
+    use engine_adapter_wasm::ports::{JsHost, PresentationCallbacks};
     use engine_ports::{ClientIdScheme, Host, MatchParams, VerifierInfo};
 
     // The JS side records what it saw: the dcql root's constructor, the
@@ -253,6 +253,7 @@ async fn the_host_asks_cross_as_plain_objects_never_maps() {
         signing_key: None,
         response_encryption_key: None,
         decrypt_credential_response: None,
+        presentation: PresentationCallbacks::default(),
     };
     let dcql = serde_json::json!({
         "credentials": [ { "id": "q1", "params": { "ver": 1 } } ]

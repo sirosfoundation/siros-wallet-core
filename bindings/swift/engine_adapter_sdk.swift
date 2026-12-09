@@ -562,7 +562,8 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
 public protocol WmpEngineProtocol : AnyObject {
     
     /**
-     * The engine's session store, for the health probe.
+     * The health probe: whether the engine's session store answers a
+     * read. An empty store is ready.
      */
     func isReady()  -> Bool
     
@@ -670,7 +671,8 @@ open class WmpEngine:
 
     
     /**
-     * The engine's session store, for the health probe.
+     * The health probe: whether the engine's session store answers a
+     * read. An empty store is ready.
      */
 open func isReady() -> Bool {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -4633,6 +4635,11 @@ public struct SigningKeyParams {
      * SDJWT-10.1). Default false.
      */
     public var fresh: Bool
+    /**
+     * The JWS algorithm the key signs with: `ES256` (P-256) or `ES384` (P-384). A host
+     * without a key of this algorithm refuses; it never answers a key of another.
+     */
+    public var algorithm: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4652,11 +4659,16 @@ public struct SigningKeyParams {
          * Whether the host must answer with a FRESH key (the OID4VCI batch
          * rule: each credential in a batch binds to its own key —
          * SDJWT-10.1). Default false.
-         */fresh: Bool) {
+         */fresh: Bool, 
+        /**
+         * The JWS algorithm the key signs with: `ES256` (P-256) or `ES384` (P-384). A host
+         * without a key of this algorithm refuses; it never answers a key of another.
+         */algorithm: String) {
         self.flowId = flowId
         self.credentialConfigurationId = credentialConfigurationId
         self.keyId = keyId
         self.fresh = fresh
+        self.algorithm = algorithm
     }
 }
 
@@ -4676,6 +4688,9 @@ extension SigningKeyParams: Equatable, Hashable {
         if lhs.fresh != rhs.fresh {
             return false
         }
+        if lhs.algorithm != rhs.algorithm {
+            return false
+        }
         return true
     }
 
@@ -4684,6 +4699,7 @@ extension SigningKeyParams: Equatable, Hashable {
         hasher.combine(credentialConfigurationId)
         hasher.combine(keyId)
         hasher.combine(fresh)
+        hasher.combine(algorithm)
     }
 }
 
@@ -4698,7 +4714,8 @@ public struct FfiConverterTypeSigningKeyParams: FfiConverterRustBuffer {
                 flowId: FfiConverterString.read(from: &buf), 
                 credentialConfigurationId: FfiConverterOptionString.read(from: &buf), 
                 keyId: FfiConverterOptionString.read(from: &buf), 
-                fresh: FfiConverterBool.read(from: &buf)
+                fresh: FfiConverterBool.read(from: &buf), 
+                algorithm: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -4707,6 +4724,7 @@ public struct FfiConverterTypeSigningKeyParams: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.credentialConfigurationId, into: &buf)
         FfiConverterOptionString.write(value.keyId, into: &buf)
         FfiConverterBool.write(value.fresh, into: &buf)
+        FfiConverterString.write(value.algorithm, into: &buf)
     }
 }
 
@@ -5019,6 +5037,12 @@ public struct VpParams {
      */
     public var transactionData: [String]
     /**
+     * The DCQL query as raw JSON text, when the request carried one —
+     * the presenter's transaction-data binding validates the entries'
+     * credential_ids against it (wmp-openid4x §3.2.5).
+     */
+    public var dcqlQuery: String?
+    /**
      * The transport's selection handle, as the match answer carried
      * it (WMP OpenID4x 3.2.3.1): passed through unchanged.
      */
@@ -5066,6 +5090,11 @@ public struct VpParams {
          * The transaction data entries, raw — the KB-JWT hashes.
          */transactionData: [String], 
         /**
+         * The DCQL query as raw JSON text, when the request carried one —
+         * the presenter's transaction-data binding validates the entries'
+         * credential_ids against it (wmp-openid4x §3.2.5).
+         */dcqlQuery: String?, 
+        /**
          * The transport's selection handle, as the match answer carried
          * it (WMP OpenID4x 3.2.3.1): passed through unchanged.
          */selectionHandle: String?, 
@@ -5087,6 +5116,7 @@ public struct VpParams {
         self.verifierJwkThumbprint = verifierJwkThumbprint
         self.verifierSessionId = verifierSessionId
         self.transactionData = transactionData
+        self.dcqlQuery = dcqlQuery
         self.selectionHandle = selectionHandle
         self.verifiedRequest = verifiedRequest
         self.responseEncryption = responseEncryption
@@ -5121,6 +5151,9 @@ extension VpParams: Equatable, Hashable {
         if lhs.transactionData != rhs.transactionData {
             return false
         }
+        if lhs.dcqlQuery != rhs.dcqlQuery {
+            return false
+        }
         if lhs.selectionHandle != rhs.selectionHandle {
             return false
         }
@@ -5142,6 +5175,7 @@ extension VpParams: Equatable, Hashable {
         hasher.combine(verifierJwkThumbprint)
         hasher.combine(verifierSessionId)
         hasher.combine(transactionData)
+        hasher.combine(dcqlQuery)
         hasher.combine(selectionHandle)
         hasher.combine(verifiedRequest)
         hasher.combine(responseEncryption)
@@ -5164,6 +5198,7 @@ public struct FfiConverterTypeVpParams: FfiConverterRustBuffer {
                 verifierJwkThumbprint: FfiConverterString.read(from: &buf), 
                 verifierSessionId: FfiConverterString.read(from: &buf), 
                 transactionData: FfiConverterSequenceString.read(from: &buf), 
+                dcqlQuery: FfiConverterOptionString.read(from: &buf), 
                 selectionHandle: FfiConverterOptionString.read(from: &buf), 
                 verifiedRequest: FfiConverterOptionTypeVpVerifiedRequest.read(from: &buf), 
                 responseEncryption: FfiConverterOptionTypeVpResponseEncryption.read(from: &buf)
@@ -5179,6 +5214,7 @@ public struct FfiConverterTypeVpParams: FfiConverterRustBuffer {
         FfiConverterString.write(value.verifierJwkThumbprint, into: &buf)
         FfiConverterString.write(value.verifierSessionId, into: &buf)
         FfiConverterSequenceString.write(value.transactionData, into: &buf)
+        FfiConverterOptionString.write(value.dcqlQuery, into: &buf)
         FfiConverterOptionString.write(value.selectionHandle, into: &buf)
         FfiConverterOptionTypeVpVerifiedRequest.write(value.verifiedRequest, into: &buf)
         FfiConverterOptionTypeVpResponseEncryption.write(value.responseEncryption, into: &buf)
@@ -7529,6 +7565,281 @@ extension FfiConverterCallbackInterfacePdp : FfiConverter {
     }
 }
 
+
+
+
+/**
+ * The presentation core's asks: an optional second host, given to
+ * [`create_engine_with_presentation`]. Each ask and each answer is JSON
+ * text in engine-ports' serde shape. A host that gives this interface
+ * answers all four asks.
+ */
+public protocol PresentationHost : AnyObject {
+    
+    /**
+     * The held credentials, their wording and the PaSO state:
+     * `WalletParams` in, `WalletResult` out.
+     */
+    func requestWallet(params: String) async throws  -> String
+    
+    /**
+     * The End-User's consent on siros-consent-ui's screens:
+     * `CoreConsentParams` in, `CoreConsentResult` out.
+     */
+    func requestCoreConsent(params: String) async throws  -> String
+    
+    /**
+     * The End-User's authentication at the strength the presentation
+     * needs: `AuthenticationParams` in, `AuthenticationResult` out.
+     */
+    func requestAuthentication(params: String) async throws  -> String
+    
+    /**
+     * The End-User's act on a held error: `ActParams` in, `ActResult`
+     * out.
+     */
+    func requestAct(params: String) async throws  -> String
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfacePresentationHost {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    static var vtable: UniffiVTableCallbackInterfacePresentationHost = UniffiVTableCallbackInterfacePresentationHost(
+        requestWallet: { (
+            uniffiHandle: UInt64,
+            params: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<UniffiForeignFuture>
+        ) in
+            let makeCall = {
+                () async throws -> String in
+                guard let uniffiObj = try? FfiConverterCallbackInterfacePresentationHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.requestWallet(
+                     params: try FfiConverterString.lift(params)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: String) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: FfiConverterString.lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            let uniffiForeignFuture = uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeSdkError.lower
+            )
+            uniffiOutReturn.pointee = uniffiForeignFuture
+        },
+        requestCoreConsent: { (
+            uniffiHandle: UInt64,
+            params: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<UniffiForeignFuture>
+        ) in
+            let makeCall = {
+                () async throws -> String in
+                guard let uniffiObj = try? FfiConverterCallbackInterfacePresentationHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.requestCoreConsent(
+                     params: try FfiConverterString.lift(params)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: String) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: FfiConverterString.lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            let uniffiForeignFuture = uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeSdkError.lower
+            )
+            uniffiOutReturn.pointee = uniffiForeignFuture
+        },
+        requestAuthentication: { (
+            uniffiHandle: UInt64,
+            params: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<UniffiForeignFuture>
+        ) in
+            let makeCall = {
+                () async throws -> String in
+                guard let uniffiObj = try? FfiConverterCallbackInterfacePresentationHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.requestAuthentication(
+                     params: try FfiConverterString.lift(params)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: String) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: FfiConverterString.lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            let uniffiForeignFuture = uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeSdkError.lower
+            )
+            uniffiOutReturn.pointee = uniffiForeignFuture
+        },
+        requestAct: { (
+            uniffiHandle: UInt64,
+            params: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<UniffiForeignFuture>
+        ) in
+            let makeCall = {
+                () async throws -> String in
+                guard let uniffiObj = try? FfiConverterCallbackInterfacePresentationHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.requestAct(
+                     params: try FfiConverterString.lift(params)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: String) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: FfiConverterString.lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            let uniffiForeignFuture = uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeSdkError.lower
+            )
+            uniffiOutReturn.pointee = uniffiForeignFuture
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterCallbackInterfacePresentationHost.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface PresentationHost: handle missing in uniffiFree")
+            }
+        }
+    )
+}
+
+private func uniffiCallbackInitPresentationHost() {
+    uniffi_engine_adapter_sdk_fn_init_callback_vtable_presentationhost(&UniffiCallbackInterfacePresentationHost.vtable)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfacePresentationHost {
+    fileprivate static var handleMap = UniffiHandleMap<PresentationHost>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfacePresentationHost : FfiConverter {
+    typealias SwiftType = PresentationHost
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -7987,6 +8298,23 @@ public func createEngine(config: EngineConfig, http: HttpClient, host: Host, pdp
 })
 }
 /**
+ * Creates the engine as [`create_engine`] does, with `presentation`
+ * answering the presentation core's asks: the wallet's credentials, the
+ * core consent, the End-User's authentication and the act on a held
+ * error. An engine without it runs every presentation on `main`'s path.
+ */
+public func createEngineWithPresentation(config: EngineConfig, http: HttpClient, host: Host, pdp: Pdp?, presentation: PresentationHost) -> WmpEngine {
+    return try!  FfiConverterTypeWmpEngine.lift(try! rustCall() {
+    uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(
+        FfiConverterTypeEngineConfig.lower(config),
+        FfiConverterCallbackInterfaceHttpClient.lower(http),
+        FfiConverterCallbackInterfaceHost.lower(host),
+        FfiConverterOptionCallbackInterfacePdp.lower(pdp),
+        FfiConverterCallbackInterfacePresentationHost.lower(presentation),$0
+    )
+})
+}
+/**
  * A smoke that needs no host.
  */
 public func ping()async  -> String {
@@ -8041,13 +8369,16 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_func_create_engine() != 40731) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 241) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_engine_adapter_sdk_checksum_func_ping() != 18660) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow() != 61542) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_method_wmpengine_is_ready() != 45057) {
+    if (uniffi_engine_adapter_sdk_checksum_method_wmpengine_is_ready() != 35074) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_wmpengine_read_notification() != 24427) {
@@ -8146,10 +8477,23 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_method_pdp_evaluate_entitlement() != 15208) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_engine_adapter_sdk_checksum_method_presentationhost_request_wallet() != 40010) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_presentationhost_request_core_consent() != 8476) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_presentationhost_request_authentication() != 42567) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_presentationhost_request_act() != 32153) {
+        return InitializationResult.apiChecksumMismatch
+    }
 
     uniffiCallbackInitHost()
     uniffiCallbackInitHttpClient()
     uniffiCallbackInitPdp()
+    uniffiCallbackInitPresentationHost()
     return InitializationResult.ok
 }()
 

@@ -57,8 +57,11 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 ///   `(params) -> Promise<answer>`; the optional `signingKey`
 ///   (`{flow_id, key_id?, fresh} -> Promise<{jwk}>`, the public JWK —
 ///   with its `kid` — for the proof headers; `fresh` asks for a new key,
-///   the batch rule); and the optional `progress` notification
-///   callback.
+///   the batch rule); the optional `progress` notification
+///   callback; and the presentation core's optional asks `wallet`,
+///   `coreConsent`, `authentication` and `act`, in engine-ports' serde
+///   shapes. A page without `wallet` runs every presentation on
+///   `main`'s path.
 /// - `pdp`: `{evaluate(request) -> Promise<{trusted, decision?}>}`.
 /// - `kv` (optional): `{get, put, del}` — the flow stash; without it
 ///   the stash is in-memory and the authorization-code resume does
@@ -128,6 +131,12 @@ impl WasmEngine {
                 // the client in the browser).
                 response_encryption_key: optional(&host, "responseEncryptionKey"),
                 decrypt_credential_response: optional(&host, "decryptCredentialResponse"),
+                presentation: ports::PresentationCallbacks {
+                    wallet: optional(&host, "wallet"),
+                    core_consent: optional(&host, "coreConsent"),
+                    authentication: optional(&host, "authentication"),
+                    act: optional(&host, "act"),
+                },
             }),
             Err(err) => return Err(err),
         };

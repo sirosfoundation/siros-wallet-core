@@ -39,6 +39,7 @@ engine-ports = { path = "../engine-ports" }
 wmp-core = { path = "../wmp-core" }
 wmp-mls = { path = "../wmp-mls", optional = true }
 rustc-hash = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 uniffi = { version = "0.28", features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "time", "rt-multi-thread"] }

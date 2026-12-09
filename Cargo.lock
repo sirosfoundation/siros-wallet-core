@@ -1510,6 +1510,7 @@ dependencies = [
  "engine-ports",
  "parking_lot",
  "rustc-hash",
+ "serde",
  "serde_json",
  "tokio",
  "uniffi 0.28.3",

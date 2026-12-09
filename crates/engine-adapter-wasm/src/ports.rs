@@ -219,6 +219,25 @@ pub struct JsHost {
     /// credential response with its held private key. Absent, the
     /// legacy engine-held decrypt.
     pub decrypt_credential_response: Option<js_sys::Function>,
+    /// The optional asks of the presentation core's path (engine-ports' presentation asks), each
+    /// `(params) -> Promise<answer>` in their serde shapes. A page without them runs every
+    /// presentation on `main`'s path.
+    pub presentation: PresentationCallbacks,
+}
+
+/// The page's optional callbacks for the presentation core's asks.
+#[derive(Default)]
+pub struct PresentationCallbacks {
+    /// `wallet(params) -> Promise<WalletResult>`: the held credentials and their wording.
+    pub wallet: Option<js_sys::Function>,
+    /// `coreConsent(params) -> Promise<{ids}>`: the End-User's consent on siros-consent-ui's
+    /// screens.
+    pub core_consent: Option<js_sys::Function>,
+    /// `authentication(params) -> Promise<AuthenticationResult>`: the End-User's
+    /// authentication at the strength the presentation needs.
+    pub authentication: Option<js_sys::Function>,
+    /// `act(params) -> Promise<{act}>`: the End-User's act on a held error.
+    pub act: Option<js_sys::Function>,
 }
 
 impl JsHost {
@@ -246,6 +265,19 @@ impl JsHost {
         }))
         .await
         .map_err(host_error)?
+    }
+}
+
+impl JsHost {
+    /// Calls an optional callback; an absent one is an unanswered port.
+    async fn optional<T: serde::de::DeserializeOwned + Send + 'static>(
+        function: Option<&js_sys::Function>,
+        ask: &impl serde::Serialize,
+    ) -> Result<T, HostError> {
+        match function {
+            Some(function) => Self::call(function, ask).await,
+            None => Err(HostError::Unsupported),
+        }
     }
 }
 
@@ -329,6 +361,34 @@ impl Host for JsHost {
         params: AttestationParams,
     ) -> Result<AttestationResult, HostError> {
         Self::call(&self.attestation, &params).await
+    }
+
+    async fn request_wallet(
+        &self,
+        params: engine_ports::WalletParams,
+    ) -> Result<engine_ports::WalletResult, HostError> {
+        Self::optional(self.presentation.wallet.as_ref(), &params).await
+    }
+
+    async fn request_core_consent(
+        &self,
+        params: engine_ports::CoreConsentParams,
+    ) -> Result<engine_ports::CoreConsentResult, HostError> {
+        Self::optional(self.presentation.core_consent.as_ref(), &params).await
+    }
+
+    async fn request_authentication(
+        &self,
+        params: engine_ports::AuthenticationParams,
+    ) -> Result<engine_ports::AuthenticationResult, HostError> {
+        Self::optional(self.presentation.authentication.as_ref(), &params).await
+    }
+
+    async fn request_act(
+        &self,
+        params: engine_ports::ActParams,
+    ) -> Result<engine_ports::ActResult, HostError> {
+        Self::optional(self.presentation.act.as_ref(), &params).await
     }
 
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>) {

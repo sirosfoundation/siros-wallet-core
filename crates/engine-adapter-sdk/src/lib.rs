@@ -791,6 +791,30 @@ pub trait Host: Send + Sync {
     fn progress(&self, flow_id: String, step: String, detail: Option<String>);
 }
 
+/// The presentation core's asks: an optional second host, given to
+/// [`create_engine_with_presentation`](crate::engine::create_engine_with_presentation).
+/// Each ask and each answer is JSON text in engine-ports' serde shape.
+/// A host that gives this interface answers all four asks.
+#[uniffi::export(callback_interface)]
+#[async_trait::async_trait]
+pub trait PresentationHost: Send + Sync {
+    /// The held credentials, their wording and the PaSO state:
+    /// `WalletParams` in, `WalletResult` out.
+    async fn request_wallet(&self, params: String) -> Result<String, SdkError>;
+
+    /// The End-User's consent on siros-consent-ui's screens:
+    /// `CoreConsentParams` in, `CoreConsentResult` out.
+    async fn request_core_consent(&self, params: String) -> Result<String, SdkError>;
+
+    /// The End-User's authentication at the strength the presentation
+    /// needs: `AuthenticationParams` in, `AuthenticationResult` out.
+    async fn request_authentication(&self, params: String) -> Result<String, SdkError>;
+
+    /// The End-User's act on a held error: `ActParams` in, `ActResult`
+    /// out.
+    async fn request_act(&self, params: String) -> Result<String, SdkError>;
+}
+
 // ─── The smoke test target ───────────────────────────────────────────────
 
 /// Drives one flow through both ports, end to end. This is the P0.4

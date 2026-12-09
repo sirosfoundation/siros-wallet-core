@@ -18,7 +18,7 @@ use crate::ports::{
     HostBridge, HttpClientBridge, InMemoryKv, NoopTelemetry, OsRng, PdpBridge, SystemClock,
     UnusedHost, UnusedHttp,
 };
-use crate::{Host, HttpClient, Pdp, SdkError};
+use crate::{Host, HttpClient, Pdp, PresentationHost, SdkError};
 
 use engine_core::runtime::FlowRuntime;
 use wmp_core::context::RequestContext;
@@ -160,6 +160,32 @@ pub fn create_engine(
     host: Box<dyn Host>,
     pdp: Option<Box<dyn Pdp>>,
 ) -> Arc<WmpEngine> {
+    engine(config, http, host, pdp, None)
+}
+
+/// Creates the engine as [`create_engine`] does, with `presentation`
+/// answering the presentation core's asks: the wallet's credentials, the
+/// core consent, the End-User's authentication and the act on a held
+/// error. An engine without it runs every presentation on `main`'s path.
+#[uniffi::export]
+pub fn create_engine_with_presentation(
+    config: EngineConfig,
+    http: Box<dyn HttpClient>,
+    host: Box<dyn Host>,
+    pdp: Option<Box<dyn Pdp>>,
+    presentation: Box<dyn PresentationHost>,
+) -> Arc<WmpEngine> {
+    engine(config, http, host, pdp, Some(presentation))
+}
+
+/// The engine over the callbacks.
+fn engine(
+    config: EngineConfig,
+    http: Box<dyn HttpClient>,
+    host: Box<dyn Host>,
+    pdp: Option<Box<dyn Pdp>>,
+    presentation: Option<Box<dyn PresentationHost>>,
+) -> Arc<WmpEngine> {
     let store = Arc::new(MemorySessionStore::new());
 
     // The tokio runtime the engine's async work runs on: the flow
@@ -213,7 +239,7 @@ pub fn create_engine(
         http: Arc::new(HttpClientBridge(http)),
         clock: Arc::new(SystemClock),
         rng: Arc::new(OsRng),
-        host: Arc::new(HostBridge(host)),
+        host: Arc::new(HostBridge { host, presentation }),
         pdp: Arc::new(PdpBridge(pdp)),
         kv: Arc::new(InMemoryKv::default()),
         telemetry: Arc::new(NoopTelemetry),
