@@ -96,6 +96,7 @@ pub async fn discover_as_metadata(
             "pre-authorized_code".to_owned(),
         ],
         authorization_response_iss_supported: None,
+        dpop_signing_alg_values_supported: None,
     };
     Ok(metadata)
 }

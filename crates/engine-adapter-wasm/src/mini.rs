@@ -704,6 +704,14 @@ impl Host for MiniHost {
         &self,
         params: engine_ports::SigningKeyParams,
     ) -> Result<engine_ports::SigningKeyResult, HostError> {
+        // The mini host's keys are P-256 keys: it answers ES256 asks only, and refuses
+        // another algorithm rather than answer a key of the wrong curve.
+        if params.algorithm != MINI_KEY_ALGORITHM.jose_name() {
+            return Err(HostError::Cannot(format!(
+                "the mini host holds no {} key",
+                params.algorithm
+            )));
+        }
         let use_client =
             params
                 .key_id

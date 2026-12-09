@@ -76,6 +76,7 @@ fn plain_exchange() -> TokenExchangeContext<'static> {
         flow_id: "flow-1",
         dpop_key_id: None,
         client_key_kid: None,
+        client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
         client_id: "client-1",
         dpop: None,
         rng: &FAKE_RNG,
@@ -95,6 +96,7 @@ fn test_as() -> AsMetadata {
         code_challenge_methods: None,
         grant_types: Vec::new(),
         authorization_response_iss_supported: None,
+        dpop_signing_alg_values_supported: None,
     }
 }
 
@@ -221,7 +223,10 @@ impl HttpClient for SequencedHttp {
 
 #[tokio::test]
 async fn the_pre_auth_exchange_carries_dpop_and_retries_the_nonce() {
-    let key = engine_core::oid4vci::dpop::DpopKey::generate().expect("keygen");
+    let key = engine_core::oid4vci::dpop::DpopKey::generate(
+        engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+    )
+    .expect("keygen");
     let http = SequencedHttp::new(vec![
         // The DPoP nonce demand (RFC 9449 §8).
         engine_ports::HttpResponse {
@@ -249,6 +254,7 @@ async fn the_pre_auth_exchange_carries_dpop_and_retries_the_nonce() {
             flow_id: "flow-1",
             dpop_key_id: None,
             client_key_kid: None,
+            client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
             client_id: "client-1",
             dpop: Some(&key),
             rng: &FakeRng,
@@ -344,6 +350,7 @@ async fn the_client_held_dpop_proof_is_preferred() {
             flow_id: "flow-1",
             dpop_key_id: None,
             client_key_kid: None,
+            client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
             client_id: "client-1",
             dpop: None, // no engine-held fallback
             rng: &FakeRng,

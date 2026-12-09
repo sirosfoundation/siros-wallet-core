@@ -305,6 +305,7 @@ async fn the_challenge_resolution_prefers_the_header_then_the_endpoint() {
         code_challenge_methods: None,
         grant_types: Vec::new(),
         authorization_response_iss_supported: None,
+        dpop_signing_alg_values_supported: None,
     };
 
     // The response header wins without touching the endpoint.

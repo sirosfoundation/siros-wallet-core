@@ -223,6 +223,9 @@ pub struct ParPushSpec<'a> {
     /// `kid`, when the flow start carried one (the app knows the kid
     /// it registered).
     pub client_key_kid: Option<&'a str>,
+    /// The JWS algorithm of the registered client key (`client_key_alg` at the flow start;
+    /// ES256 when absent): the assertion's `alg` follows the key.
+    pub client_key_alg: super::key_algorithm::KeyAlgorithm,
     /// The Rng port (the assertion's `jti`).
     pub rng: &'a dyn engine_ports::Rng,
     /// The Clock port's now (the assertion's `iat` and `exp`).
@@ -278,6 +281,7 @@ pub async fn push_authorization_request_with_attestation(
                     flow_id: spec.flow_id,
                     dpop_key_id: None,
                     client_key_kid: spec.client_key_kid,
+                    client_key_alg: spec.client_key_alg,
                     client_id: spec.client_id,
                     dpop: None,
                     rng: spec.rng,
@@ -500,6 +504,9 @@ pub struct CodeExchangeSpec<'a> {
     /// pre-authorized exchange does (RFC 7523 §2: the assertion's
     /// `kid` identifies the registered key).
     pub client_key_kid: Option<&'a str>,
+    /// The JWS algorithm of the registered client key (`client_key_alg` at the flow start;
+    /// ES256 when absent): the assertion's `alg` follows the key.
+    pub client_key_alg: super::key_algorithm::KeyAlgorithm,
     /// The wallet's client_id (the PoP `iss`).
     pub client_id: &'a str,
     /// The authorization code the redirect answered.
@@ -562,6 +569,7 @@ pub async fn exchange_authorization_code_with_attestation(
                     flow_id: spec.flow_id,
                     dpop_key_id: spec.dpop_key_id,
                     client_key_kid: spec.client_key_kid,
+                    client_key_alg: spec.client_key_alg,
                     client_id: spec.client_id,
                     dpop: spec.dpop,
                     rng: spec.rng,
