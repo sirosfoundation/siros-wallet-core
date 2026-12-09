@@ -57,16 +57,20 @@ fn mls_peer() -> Arc<Peer> {
 }
 
 fn ctx() -> RequestContext {
+    as_principal("wallet")
+}
+
+fn as_principal(subject: &str) -> RequestContext {
     RequestContext {
-        principal: Some(Principal::new("wallet", "")),
+        principal: Some(Principal::new(subject, "")),
         ..RequestContext::default()
     }
 }
 
-/// Sends one message, answering the parsed response, or `None` for no
-/// response.
-fn send(peer: &Arc<Peer>, message: &Value) -> Option<Value> {
-    peer.handle_request_sync(&ctx(), &serde_json::to_vec(message).expect("serializes"))
+/// Sends one message as the principal of `ctx`, answering the parsed
+/// response, or `None` for no response.
+fn send_as(peer: &Arc<Peer>, ctx: &RequestContext, message: &Value) -> Option<Value> {
+    peer.handle_request_sync(ctx, &serde_json::to_vec(message).expect("serializes"))
         .expect("the peer answers")
         .map(|bytes| serde_json::from_slice(&bytes).expect("a JSON response"))
 }
@@ -74,8 +78,14 @@ fn send(peer: &Arc<Peer>, message: &Value) -> Option<Value> {
 /// The session the [`ctx`] principal creates. Every MLS call names it,
 /// because the peer's owner gate admits a call only on an owned session.
 fn create_session(peer: &Arc<Peer>) -> String {
-    let created = send(
+    create_session_as(peer, &ctx())
+}
+
+/// The session the principal of `ctx` creates.
+fn create_session_as(peer: &Arc<Peer>, ctx: &RequestContext) -> String {
+    let created = send_as(
         peer,
+        ctx,
         &json!({
             "jsonrpc": "2.0", "id": "c1", "method": "wmp.session.create",
             "params": { "wmp": { "version": "0.1" } }
@@ -89,15 +99,22 @@ fn create_session(peer: &Arc<Peer>) -> String {
 }
 
 /// One request in `session`, answering the result or the error response.
-fn request(
+fn request(peer: &Arc<Peer>, session: &str, method: &str, params: Value) -> Result<Value, Value> {
+    request_as(peer, &ctx(), session, method, params)
+}
+
+/// One request in `session` as the principal of `ctx`.
+fn request_as(
     peer: &Arc<Peer>,
+    ctx: &RequestContext,
     session: &str,
     method: &str,
     mut params: Value,
 ) -> Result<Value, Value> {
     params["wmp"] = json!({ "version": "0.1", "session_id": session });
-    let value = send(
+    let value = send_as(
         peer,
+        ctx,
         &json!({ "jsonrpc": "2.0", "id": "r1", "method": method, "params": params }),
     )
     .expect("a request answers");
@@ -139,6 +156,56 @@ fn a_group_create_answers_the_callers_named_group() {
     assert_eq!(
         duplicate["error"]["code"],
         json!(wmp_core::error::ERR_MLS_ERROR)
+    );
+}
+
+/// wmp-mls §3.1 makes a group for a session, and join, add, remove and
+/// update name no group. Each acts on the group of the session it names.
+#[test]
+fn each_session_acts_on_its_own_group() {
+    let peer = mls_peer();
+    let alice = as_principal("alice");
+    let mallory = as_principal("mallory");
+    let ses_a = create_session_as(&peer, &alice);
+    let ses_m = create_session_as(&peer, &mallory);
+    let create = |ctx: &RequestContext, session: &str, group_id: &str| {
+        request_as(
+            &peer,
+            ctx,
+            session,
+            "wmp.mls.group.create",
+            json!({ "group_id": group_id, "cipher_suite": 1, "group_info": "", "welcomes": {} }),
+        )
+    };
+    let join = |ctx: &RequestContext, session: &str| {
+        request_as(
+            &peer,
+            ctx,
+            session,
+            "wmp.mls.group.join",
+            json!({ "welcome_processed": true }),
+        )
+    };
+    create(&alice, &ses_a, "grp-a").expect("Alice's create answers");
+
+    let refused = join(&mallory, &ses_m).expect_err("Mallory's session holds no group");
+    assert_eq!(
+        refused["error"]["code"],
+        json!(wmp_core::error::ERR_MLS_ERROR),
+        "{refused}"
+    );
+    create(&mallory, &ses_m, "grp-a").expect("a group id is the session's own");
+    create(&mallory, &ses_m, "grp-m").expect("Mallory's create answers");
+
+    let joined = join(&alice, &ses_a).expect("Alice's join answers");
+    assert_eq!(joined["group_id"], json!("grp-a"), "Alice's own group");
+    let joined = join(&mallory, &ses_m).expect("Mallory's join answers");
+    assert_eq!(joined["group_id"], json!("grp-m"), "Mallory's newest group");
+    let unnamed = create(&mallory, "", "grp-none").expect_err("a create names its session");
+    assert_eq!(
+        unnamed["error"]["code"],
+        json!(wmp_core::error::ERR_MLS_ERROR),
+        "{unnamed}"
     );
 }
 

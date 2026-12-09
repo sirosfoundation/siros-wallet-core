@@ -25,6 +25,8 @@ use crate::OpenMlsProvider;
 
 /// One group the handler created.
 struct Group {
+    /// The session whose create made the group.
+    session: String,
     /// The WMP group id the create named.
     group_id: String,
     /// The MLS GroupId the provider minted for it.
@@ -36,12 +38,14 @@ struct Group {
 /// The engine's MLS handler: one provider per engine instance (the
 /// engine's own member identity), and the groups it created.
 ///
-/// The params of join, add, remove and update name no group, so these act
-/// on the newest group. `wmp.message.fetch` answers the trait's `-31005`:
-/// the engine queues no MLS messages by epoch.
+/// wmp-mls §3.1 makes a group for a session. The params of join, add,
+/// remove and update name no group, so each acts on the newest group of
+/// the session that its `wmp.session_id` names. A request in another
+/// session never reaches the group. `wmp.message.fetch` answers the
+/// trait's `-31005`: the engine queues no MLS messages by epoch.
 pub struct EngineMlsHandler {
     provider: OpenMlsProvider,
-    /// The created groups, oldest first.
+    /// The created groups of every session, oldest first.
     groups: Mutex<Vec<Group>>,
 }
 
@@ -63,17 +67,27 @@ impl EngineMlsHandler {
             .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR).into())
     }
 
-    /// Processes `commit` in the newest group, and answers the group's new
-    /// epoch. The provider refuses a commit that does not process.
-    fn process_commit(&self, commit: &str) -> Result<i64, HandlerError> {
+    /// Processes `commit` in the newest group of `session`, and answers the
+    /// group's new epoch. The provider refuses a commit that does not
+    /// process.
+    fn process_commit(&self, session: &str, commit: &str) -> Result<i64, HandlerError> {
         let mut groups = self.groups()?;
-        let group = groups.last_mut().ok_or_else(no_group)?;
+        let group = newest(&mut groups, session)?;
         group.epoch = self.provider.process_commit(&group.provider_id, commit)?;
         Ok(group.epoch)
     }
 }
 
-/// The MLS error for a request that needs a group before any create.
+/// The newest group that `session` created.
+fn newest<'g>(groups: &'g mut [Group], session: &str) -> Result<&'g mut Group, HandlerError> {
+    groups
+        .iter_mut()
+        .rev()
+        .find(|group| group.session == session)
+        .ok_or_else(no_group)
+}
+
+/// The MLS error for a request in a session that created no group.
 fn no_group() -> HandlerError {
     RpcError::new(
         ERR_MLS_ERROR,
@@ -84,8 +98,9 @@ fn no_group() -> HandlerError {
 
 impl MlsHandler for EngineMlsHandler {
     /// `wmp.mls.group.create`: the provider mints the group, and the handler
-    /// records it under the WMP id the create names. An empty id answers
-    /// `-32602`, and an id the handler already holds answers the MLS error.
+    /// records it under the create's session and the WMP id it names. An
+    /// empty id answers `-32602`. The MLS error answers a create that names
+    /// no session, and an id that the session holds already.
     fn group_create(
         &self,
         _ctx: &wmp_core::context::RequestContext,
@@ -111,8 +126,19 @@ impl MlsHandler for EngineMlsHandler {
             )
             .into());
         }
+        let session = &params.wmp.session_id;
+        if session.is_empty() {
+            return Err(RpcError::new(
+                ERR_MLS_ERROR,
+                Some(serde_json::json!({ "reason": "the create names no session" })),
+            )
+            .into());
+        }
         let mut groups = self.groups()?;
-        if groups.iter().any(|group| group.group_id == params.group_id) {
+        if groups
+            .iter()
+            .any(|group| group.session == *session && group.group_id == params.group_id)
+        {
             return Err(RpcError::new(
                 ERR_MLS_ERROR,
                 Some(serde_json::json!({ "reason": "group already exists" })),
@@ -121,6 +147,7 @@ impl MlsHandler for EngineMlsHandler {
         }
         let (provider_id, _welcomes) = self.provider.create_group(params.cipher_suite, &[])?;
         groups.push(Group {
+            session: session.clone(),
             group_id: params.group_id.clone(),
             provider_id,
             epoch: 0,
@@ -133,7 +160,7 @@ impl MlsHandler for EngineMlsHandler {
     }
 
     /// `wmp.mls.group.join`: the Welcome processed client-side. The join
-    /// answers the newest group and its epoch.
+    /// answers the newest group of its session and that group's epoch.
     fn group_join(
         &self,
         _ctx: &wmp_core::context::RequestContext,
@@ -148,8 +175,8 @@ impl MlsHandler for EngineMlsHandler {
             )
             .into());
         }
-        let groups = self.groups()?;
-        let group = groups.last().ok_or_else(no_group)?;
+        let mut groups = self.groups()?;
+        let group = newest(&mut groups, &params.wmp.session_id)?;
         Ok(GroupJoinResult {
             wmp: params.wmp.clone(),
             group_id: group.group_id.clone(),
@@ -157,9 +184,9 @@ impl MlsHandler for EngineMlsHandler {
         })
     }
 
-    /// `wmp.mls.group.add`: the newest group processes the caller's staged
-    /// commit, and the add answers the new epoch. The Welcome reaches the
-    /// joiner out of band (spec §3.2).
+    /// `wmp.mls.group.add`: the session's newest group processes the
+    /// caller's staged commit, and the add answers the new epoch. The
+    /// Welcome reaches the joiner out of band (spec §3.2).
     fn group_add(
         &self,
         _ctx: &wmp_core::context::RequestContext,
@@ -167,12 +194,12 @@ impl MlsHandler for EngineMlsHandler {
     ) -> Result<GroupAddResult, HandlerError> {
         Ok(GroupAddResult {
             wmp: params.wmp.clone(),
-            epoch: self.process_commit(&params.commit)?,
+            epoch: self.process_commit(&params.wmp.session_id, &params.commit)?,
         })
     }
 
-    /// `wmp.mls.group.remove`: the newest group processes the caller's
-    /// staged commit, and the removal answers the new epoch.
+    /// `wmp.mls.group.remove`: the session's newest group processes the
+    /// caller's staged commit, and the removal answers the new epoch.
     fn group_remove(
         &self,
         _ctx: &wmp_core::context::RequestContext,
@@ -180,17 +207,18 @@ impl MlsHandler for EngineMlsHandler {
     ) -> Result<GroupRemoveResult, HandlerError> {
         Ok(GroupRemoveResult {
             wmp: params.wmp.clone(),
-            epoch: self.process_commit(&params.commit)?,
+            epoch: self.process_commit(&params.wmp.session_id, &params.commit)?,
         })
     }
 
-    /// `wmp.mls.group.update`: the newest group processes the caller's
-    /// staged rotation.
+    /// `wmp.mls.group.update`: the session's newest group processes the
+    /// caller's staged rotation.
     fn group_update(
         &self,
         _ctx: &wmp_core::context::RequestContext,
         params: &GroupUpdateParams,
     ) -> Result<(), HandlerError> {
-        self.process_commit(&params.commit).map(|_epoch| ())
+        self.process_commit(&params.wmp.session_id, &params.commit)
+            .map(|_epoch| ())
     }
 }
