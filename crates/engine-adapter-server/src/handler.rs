@@ -41,10 +41,11 @@ pub struct EngineHandler {
     /// carrying an `invitation_nonce` consumes it single-use here.
     invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
     invitation_verifier: Option<Arc<dyn wmp_core::invitation::InvitationVerifier>>,
-    /// The group registry (issue #77's `join` purpose): the sessions that
-    /// joined a group session by consuming its invitation. The mailbox's
-    /// fan-out source.
-    groups: Arc<crate::groups::GroupRegistry>,
+    /// The retention (#282): the per-session release paths — the mailbox
+    /// the message methods read, the group registry the fan-out reads,
+    /// and the expire hook the session service runs for each expired
+    /// session.
+    retention: Arc<crate::retention::Retention>,
     /// The session store (the join validation's lookup: a `join`
     /// invitation names a session the store must still hold).
     session_store: Arc<dyn wmp_core::session::SessionStore>,
@@ -52,9 +53,6 @@ pub struct EngineHandler {
     /// invitation-bypass stamps its principal in this mode so the
     /// session's ownership matches the deployment's.
     principal_mode: wmp_core::principal::PrincipalMode,
-    /// The message mailbox (issue #77): the `wmp.message.deliver` target
-    /// store, the `wmp.message.poll` source.
-    mailbox: Arc<crate::mailbox::Mailbox>,
     /// The outbound event log (issue #77's deliver pushes through it): the
     /// recipient session's SSE stream delivers the message live, the
     /// replay serves the reconnect.
@@ -73,6 +71,18 @@ impl EngineHandler {
         outbox: Arc<Outbox>,
         flows: Arc<crate::host_bridge::FlowSessions>,
     ) -> Arc<Self> {
+        // The retention (#282): the per-session release paths — the
+        // mailbox, the outbox's session logs, the group registry — built
+        // before the session service so the service can register it as
+        // its expire hook: an expired session's state releases the
+        // moment the sweep (or a resume attempt, core §4.5) removes the
+        // record.
+        let retention = Arc::new(crate::retention::Retention::new(
+            store.clone(),
+            Arc::new(crate::mailbox::Mailbox::new()),
+            outbox.clone(),
+            Arc::new(crate::groups::GroupRegistry::new()),
+        ));
         let service = Arc::new(
             SessionService::new(SessionServiceConfig {
                 store: Some(store.clone()),
@@ -81,6 +91,11 @@ impl EngineHandler {
                 replay: Some(Arc::new(OutboxReplayer {
                     outbox: outbox.clone(),
                 })),
+                // #282: the expire hook — the ended session's mailbox
+                // box, outbox log and group memberships release with
+                // the record.
+                expire_hooks: vec![retention.clone()
+                    as std::sync::Arc<dyn wmp_core::sessionservice::SessionExpirer>],
                 // The flows capability the engine's families gate on
                 // (core §10.3): the session create advertises it, so a
                 // client that did not offer it refuses at the session,
@@ -114,10 +129,9 @@ impl EngineHandler {
             // a create carrying a nonce answers -31002 (nobody issued it).
             invitations: Arc::new(wmp_core::invitation::MemoryInvitationStore::new()),
             invitation_verifier: None,
-            groups: Arc::new(crate::groups::GroupRegistry::new()),
+            retention,
             session_store: store.clone(),
             principal_mode: config.principal_mode,
-            mailbox: Arc::new(crate::mailbox::Mailbox::new()),
             outbox,
         })
     }
@@ -160,15 +174,32 @@ impl EngineHandler {
 
     /// The message mailbox (issue #77): `wmp.message.deliver` writes,
     /// `wmp.message.poll` reads. The builder's setter (the peer's
-    /// constructor path keeps the default).
+    /// constructor path keeps the default). The swap reaches the
+    /// retention slot, so the expire-hook release and the reads address
+    /// the new box (#282: a swapped-in mailbox that outlives its
+    /// sessions would re-grow the leak the release exists to close).
     #[must_use]
     pub fn with_mailbox(mut self: Arc<Self>, mailbox: Arc<crate::mailbox::Mailbox>) -> Arc<Self> {
         let handler = Arc::get_mut(&mut self).unwrap_or_else(|| {
             eprintln!("engine-server: the mailbox cannot be set under shares");
             std::process::exit(1);
         });
-        handler.mailbox = mailbox;
+        handler.retention.set_mailbox(mailbox);
         self
+    }
+
+    /// The session service the session methods run on (#283: the
+    /// lifecycle sweep's target — `SessionService::sweep` removes the
+    /// expired sessions and runs the expire hooks, the retention's
+    /// release).
+    pub fn session_service(&self) -> &Arc<SessionService> {
+        self.session.service()
+    }
+
+    /// The retention (#282): the per-session release paths and the state
+    /// they release — the mailbox, the outbox, the group registry.
+    pub fn retention(&self) -> &Arc<crate::retention::Retention> {
+        &self.retention
     }
 
     /// Overrides the #319 lifecycle gate (the backend adapter's
@@ -272,7 +303,9 @@ impl Handler for EngineHandler {
             // not refuse the create (the session exists — a client retry
             // would mint a second one), so the dropped membership is
             // named in the log (issue #237) and the operator re-joins.
-            if let Err(crate::PoisonedLock) = self.groups.join(&group, &result.wmp.session_id) {
+            if let Err(crate::PoisonedLock) =
+                self.retention.groups().join(&group, &result.wmp.session_id)
+            {
                 eprintln!(
                     "engine-server: the group registry is poisoned; session {} was not \
                      registered into group {} — its group deliveries are lost until the \
@@ -292,31 +325,28 @@ impl Handler for EngineHandler {
         self.session.session_resume(ctx, params)
     }
 
-    /// `wmp.session.close` (core §4.3): the close runs first, the group
-    /// eviction only on its success (issue #278). A notification has no
-    /// response, so the session service's refusal — no principal, an
+    /// `wmp.session.close` (core §4.3): the close runs first, the
+    /// release only on its success (issue #278, #282). A notification has
+    /// no response, so the session service's refusal — no principal, an
     /// unknown session, a caller that does not own the session — surfaces
     /// only as the session left standing in the store; the deletion is
     /// the close's one success report. The handler reads that report from
     /// the store it shares with the service (the peer's `forget_version`
-    /// discipline): a refused close keeps every group membership
+    /// discipline): a refused close keeps every piece of session state
     /// (wmp-invitation §5.3's join is consumed once, never re-learned),
-    /// and only a close that happened stops the closing member's
-    /// deliveries (issue #77).
+    /// and only a close that happened releases the closing member's
+    /// mailbox box, outbox log, group memberships and any group it owned
+    /// (#282 — the close is a session end; under every #269 option the
+    /// state goes with it).
     fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
         self.session.session_close(ctx, params);
         if self.session_store.get(&params.wmp.session_id).is_none() {
-            // The eviction after a close that happened: a poison names the
-            // leftover memberships (issue #237) — the close itself is
-            // done, and a notification carries no refusal.
-            if let Err(crate::PoisonedLock) = self.groups.leave(&params.wmp.session_id) {
-                eprintln!(
-                    "engine-server: the group registry is poisoned; session {}'s group \
-                     memberships were not dropped — its group deliveries continue until \
-                     the registry recovers",
-                    params.wmp.session_id
-                );
-            }
+            // The session ended: its whole per-session state is released
+            // (#282) — the box, the log, the memberships, the group entry.
+            // A poison in any piece names the leftover in the log (issue
+            // #237): the close itself is done, and a notification carries
+            // no refusal.
+            self.retention.release_session(&params.wmp.session_id);
         }
     }
 
@@ -417,7 +447,7 @@ impl Handler for EngineHandler {
                 if !to.contains(recipient) {
                     to.push(recipient.clone());
                 }
-                let members = match self.groups.members(recipient) {
+                let members = match self.retention.groups().members(recipient) {
                     Ok(members) => members,
                     Err(crate::PoisonedLock) => {
                         eprintln!(
@@ -435,7 +465,11 @@ impl Handler for EngineHandler {
             }
             let mut expanded = params.clone();
             expanded.to = to;
-            match self.mailbox.deliver(&expanded, &message_id, &message, now) {
+            match self
+                .retention
+                .mailbox()
+                .deliver(&expanded, &message_id, &message, now)
+            {
                 Ok(entries) => entries,
                 Err(crate::PoisonedLock) => {
                     // Nothing was written (the lock refused before the
@@ -483,18 +517,23 @@ impl Handler for EngineHandler {
         }
     }
 
-    /// `wmp.message.ack` (notification): mark the caller's entries.
+    /// `wmp.message.ack` (notification): mark the caller's entries. The
+    /// first mark stamps the entry's acknowledgment time — #269's
+    /// retention clock, which an acknowledged-entry release (once the
+    /// spec's retention semantics land) reads.
     fn message_ack(&self, ctx: &RequestContext, params: &MessageAckParams) {
         let session = &params.wmp.session_id;
         if session.is_empty() {
             return;
         }
+        let now = system_clock()();
         // A poisoned mailbox refuses the marks (issue #237): the drop is
         // named — a mark that silently did not happen leaves the
         // sender's message reading undelivered forever.
         if let Err(crate::PoisonedLock) =
-            self.mailbox
-                .ack(session, &params.message_ids, &params.status)
+            self.retention
+                .mailbox()
+                .ack(now, session, &params.message_ids, &params.status)
         {
             eprintln!(
                 "engine-server: the mailbox is poisoned; the '{}' ack of {} message id(s) \
@@ -526,7 +565,8 @@ impl Handler for EngineHandler {
         // service answers a poisoned store) — the half-written box is
         // never served as a consistent, even empty, one.
         let entries = self
-            .mailbox
+            .retention
+            .mailbox()
             .poll(session, &params.since, params.limit)
             .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?;
         // The entries' envelopes are JSON the deliver serialized — and
