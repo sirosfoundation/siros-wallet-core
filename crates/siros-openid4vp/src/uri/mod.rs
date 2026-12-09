@@ -292,6 +292,82 @@ impl RedirectTarget {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
+
+    /// The `response_code` the Response URI added to the `redirect_uri` (OpenID4VP 1.0 §13.3,
+    /// steps 6 and 7; feature `uri`): the first member of that name in the fragment, else in the
+    /// query. §8.2's example writes it in the fragment. A component's members are `name=value`
+    /// pairs split at `&`, and each name and value is percent-decoded after the split (RFC 3986
+    /// §2.1, §3.4, §3.5): an encoded `%26` stays inside its member. A member of an empty value
+    /// carries no code.
+    ///
+    /// # Errors
+    ///
+    /// The member's value is no UTF-8 text once decoded.
+    #[cfg(feature = "uri")]
+    pub fn response_code(&self) -> Result<Option<ResponseCode>, NotText> {
+        let in_fragment = self
+            .0
+            .fragment()
+            .map(|fragment| response_code_in(fragment, self.as_str()))
+            .transpose()?
+            .flatten();
+        if in_fragment.is_some() {
+            return Ok(in_fragment);
+        }
+        Ok(self
+            .0
+            .query()
+            .map(|query| response_code_in(query, self.as_str()))
+            .transpose()?
+            .flatten())
+    }
+}
+
+/// The first `response_code` member of a component; `None` without one, or for an empty value.
+#[cfg(feature = "uri")]
+fn response_code_in<E: fluent_uri::pct_enc::Encoder>(
+    component: &fluent_uri::pct_enc::EStr<E>,
+    uri: &str,
+) -> Result<Option<ResponseCode>, NotText> {
+    for member in component.split('&') {
+        let Some((name, value)) = member.split_once('=') else {
+            continue;
+        };
+        if *name.decode().to_bytes() != *b"response_code" {
+            continue;
+        }
+        let value = value.decode().to_string().map_err(|_| NotText {
+            uri: uri.to_owned(),
+        })?;
+        return Ok((!value.is_empty()).then(|| ResponseCode(value.into_owned())));
+    }
+    Ok(None)
+}
+
+/// The fresh number the Response URI links with the Authorization Response it received, which the
+/// Verifier extracts at the redirect (OpenID4VP 1.0 §13.3, steps 6 and 7): a non-empty text. Only
+/// [`RedirectTarget::response_code`] makes one (feature `uri`).
+#[cfg(feature = "uri")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseCode(String);
+
+#[cfg(feature = "uri")]
+impl ResponseCode {
+    /// The code, percent-decoded.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A `redirect_uri` whose `response_code` is no UTF-8 text once percent-decoded (feature `uri`).
+#[cfg(feature = "uri")]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+#[explain(id = "uri.response_code_text")]
+#[error("the response_code of {uri:?} is no UTF-8 text once percent-decoded")]
+pub struct NotText {
+    /// The `redirect_uri`.
+    pub uri: String,
 }
 
 /// The Redirect URIs a trust framework lists for the authenticated Verifier. OpenID Federation

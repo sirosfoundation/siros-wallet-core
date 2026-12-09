@@ -430,3 +430,34 @@ fn a_response_uri_answer_is_a_json_object_and_redirects_to_a_uri() {
         assert!(holds, "{body}: {got:?}");
     }
 }
+
+/// The `response_code` a `redirect_uri` carries (OpenID4VP 1.0 §13.3, steps 6 and 7): §8.2's
+/// example; a member named exactly `response_code`; a `&` percent-encoded inside another member's
+/// value, which no split reads as a separator (RFC 3986 §2.1); the fragment's member before the
+/// query's (§8.2's example writes it in the fragment).
+#[test]
+fn a_redirect_target_gives_the_response_code_of_its_fragment_else_its_query() {
+    use siros_openid4vp::uri::RedirectTarget;
+    for (redirect, want) in [
+        (
+            "https://client.example.org/cb#response_code=091535f699ea575c7937fa5f0f454aee",
+            Some("091535f699ea575c7937fa5f0f454aee"),
+        ),
+        (
+            "https://client.example.org/cb?xresponse_code=AAA&response_code=BBB",
+            Some("BBB"),
+        ),
+        (
+            "https://client.example.org/cb?next=/a%26response_code=CCC",
+            None,
+        ),
+        (
+            "https://client.example.org/cb?response_code=QQQ#response_code=FFF",
+            Some("FFF"),
+        ),
+    ] {
+        let target = RedirectTarget::parse(redirect.to_owned()).expect("a URI with a scheme");
+        let code = target.response_code().expect("a UTF-8 code");
+        assert_eq!(code.as_ref().map(|code| code.as_str()), want, "{redirect}");
+    }
+}

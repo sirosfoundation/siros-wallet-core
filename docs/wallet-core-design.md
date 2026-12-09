@@ -391,6 +391,16 @@ pub struct AuthorizationUri<'a> { uri: fluent_uri::Uri<&'a str>, client_id: Clie
 pub struct RequestUri(fluent_uri::Uri<String>);      // absolute `https`, a host (U7)
 pub struct ResponseUri(fluent_uri::Uri<String>);     // absolute `https`, a host (A13)
 pub struct RedirectTarget(fluent_uri::Uri<String>);  // a URI with a scheme (reading 23)
+/// §13.3 steps 6 and 7: the code the Response URI adds, which the Verifier reads at the redirect.
+pub struct ResponseCode(String);                      // non-empty, percent-decoded
+
+impl RedirectTarget {
+    /// The first `response_code` member of the fragment, else of the query (§8.2's example writes
+    /// it in the fragment): members split at `&`, each name and value percent-decoded after the
+    /// split (RFC 3986 §2.1, §3.4, §3.5); an empty value carries no code. `NotText`: the value is
+    /// no UTF-8 once decoded.
+    pub fn response_code(&self) -> Result<Option<ResponseCode>, NotText>;
+}
 
 pub enum RequestUriMethod { Get, Post }                    // §5.1; absent reads `get` (U8)
 
@@ -4100,7 +4110,7 @@ siros-zkp-catalogues `cbor`, `dc-api` and `uri` (its policy names `DcApiJwt` and
 | `match` | phase 1: JOSE parsing, the envelope, routing over the registered response types and modes, the request rules, matching with `ExcludedBy`, `UnmetCode`, `Match::unmet` and `TransactionBinding`, consent entries; `ParameterName`, `Placement`; `ResponseParameters`; `Build` with `NoHost`'s case, `HostedFormat`, `HostedProfile`, `HostedMode`, `HostedResponseParameters`, `JweHost`; `ClientPrefix`, `MetadataSource` and `RegistryBuilder::declared_prefix`; `KeyChoice`, `modes::key_rule`, `KEY_RULE`, `VerifierMetadata::lists`; the types the core's enums carry in every build: `AuthorizationUri`, `RequestUri`, `ResponseUri` with `ResponseUri::parse`, `NotHttps`, `NotUri`, `RedirectTarget`, `RequestUriMethod`, `FormBody`, `PostBody`, `PrefixName`, `HashName`, `ScopeValue`, `Scopes`, `ScopeEntry`, `JweError`, `JweAlgorithms`, `ErrorDescription`, `MediaType` with `form` and `is_form`, `ImageMedia`; `CORE_METADATA`, `CORE_PARAMETERS`, `CORE_ANSWER` and `CORE_RESPONSE`, checked in every build | base64, sha2, serde_json, fluent-uri (for `HttpsUrl`), idna, icu_properties (the text rules and every refusal's quoting, `refusal::printable`) | every build |
 | `resolve` | phase 2: `Route`, `AnswerRoute`, `Unroutable`, `Delivery`, the sealing of encrypted answers and `RouteBreach`, A.4's errors, `Rejected::reply`, `DcApiErrors`, `Reply`, the session's binding facts, `Prepared`, `ResponseParametersHost` and `ParameterBreach`, the authentication step and its Origin evaluation, the host access traits, `CoreHost`, `Build`'s case of a host holding a `Platform` with `FormatHost`, `ProfileHost`, `ModeHost`, `Haip` with `VerificationKey` and `PublicJwk`, `MetadataMember` | | the plug-ins' `resolve` |
 | `dc-api` | `Received::dc_api`; the modes `dc_api` and `dc_api.jwt` | | the app's DC API build, the matcher |
-| `uri` | URI arrival's parsers and steps: `AuthorizationUri::parse`, `RequestUri::parse`, `RedirectTarget::parse`, `Fetch`, `NoFetch`, `FormBody::of`; `RequestPost`, `WalletMetadata`, `RequestUriPost`, `PostContribution`, `EphemeralKey`, `KeyHandle`; `ResponseUriAnswer`, `AnswerReader`; `ScopeQuery` and `RegistryBuilder::scope`; the modes `direct_post.jwt` and `direct_post` | serde_urlencoded, form_urlencoded, fluent-uri `net` | the app's URI build, siros-webuild; implies `signed` and `resolve` |
+| `uri` | URI arrival's parsers and steps: `AuthorizationUri::parse`, `RequestUri::parse`, `RedirectTarget::parse`, `RedirectTarget::response_code`, `ResponseCode`, `Fetch`, `NoFetch`, `FormBody::of`; `RequestPost`, `WalletMetadata`, `RequestUriPost`, `PostContribution`, `EphemeralKey`, `KeyHandle`; `ResponseUriAnswer`, `AnswerReader`; `ScopeQuery` and `RegistryBuilder::scope`; the modes `direct_post.jwt` and `direct_post` | serde_urlencoded, form_urlencoded, fluent-uri `net` | the app's URI build, siros-webuild; implies `signed` and `resolve` |
 | `signed` | `PrefixHost`, `HostedPrefix`, `client_prefix`, the signature step of authentication (A7, A8), `ObjectRule` (A14), `Decided::of`, `Object::distinct`, `recourse::listed`; a build without it refuses a signed request with A2 (A1 for `origin`), as a build that registers no prefix does | | siros-x509, siros-did, siros-attestation, siros-federation's `signed`, siros-webuild; `uri` |
 | `request-decryption` | `EncryptedRequests`, `RequestDecryption`, `CompactJwe` | | the WE BUILD build; implies `uri` |
 | `cbor` | the `cbor` module and its COSE reading | ciborium, ciborium-io, ciborium-ll, half, coset | siros-mdoc's `resolve`; siros-paso's `sealed-signals` |
