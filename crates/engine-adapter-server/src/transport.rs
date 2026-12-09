@@ -573,6 +573,10 @@ async fn get_invitation_jwks(State(server): State<Arc<EngineServer>>) -> Respons
 /// JWS, the `signature` field). The store: `put` (the consume path's
 /// single-use source).
 ///
+/// The rate limit (#283, wmp-core §8.6): the per-principal cap of the
+/// config's `invitation_mint_limit` mints per 60-second window; past the
+/// cap the route answers HTTP `429` with `-31007` (§3.8).
+///
 /// The answer: `{ invitation, uri }` — the `wmp://invite?data=` form
 /// (the QR/deep-link), the invitation itself for the caller's records.
 /// The HTTPS fallback form is derivable (`invitation.https_uri()`).
@@ -611,6 +615,21 @@ async fn post_invitation(
         );
     };
 
+    // The mint's clock: the window the limiter counts in is keyed on
+    // this `now`, and the invitation's own expiry is minted from it.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default();
+
+    // #283: the per-principal mint cap (wmp-core §8.6: "Implementations
+    // SHOULD enforce rate limits per participant") — a bounded counter
+    // per principal; past the cap the mint refuses with `-31007`
+    // (§3.8's rate-limit code) over HTTP `429`.
+    if !server.mint_limiter.allow(now, &principal.key()) {
+        return rate_limited_response(server.mint_limiter.retry_after(now, &principal.key()));
+    }
+
     // The caller's ttl, else the default, capped.
     let default_ttl = server.config.invitation_ttl_secs;
     let ttl_secs = serde_json::from_slice::<serde_json::Value>(&body)
@@ -621,10 +640,6 @@ async fn post_invitation(
         .unwrap_or(default_ttl);
 
     // Mint, sign, store.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default();
     // The engine's own OS RNG port (ports::OsRng): the same source the
     // flows' random choices use, wrapped in the entropy closure the
     // invitation nonce wants.
@@ -749,6 +764,29 @@ fn error_response(code: i64, message: &str) -> Response {
         "error": { "code": code, "message": message },
     });
     (StatusCode::BAD_REQUEST, axum::Json(json)).into_response()
+}
+
+/// The mint rate-limit refusal (#283): HTTP `429` carrying the
+/// JSON-RPC error object of `-31007` Rate limited (wmp-core §3.8 —
+/// §8.6's signalled code), with the window reset as `Retry-After`
+/// seconds so a well-behaved caller waits instead of hammering.
+fn rate_limited_response(retry_after_secs: i64) -> Response {
+    let json = serde_json::json!({
+        "error": {
+            "code": wmp_core::error::ERR_RATE_LIMITED as i64,
+            "message": wmp_core::error::error_message(wmp_core::error::ERR_RATE_LIMITED),
+        },
+    });
+    let retry_after = retry_after_secs.max(1).to_string();
+    match header::HeaderValue::from_str(&retry_after) {
+        Ok(value) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, value)],
+            axum::Json(json),
+        )
+            .into_response(),
+        Err(_) => (StatusCode::TOO_MANY_REQUESTS, axum::Json(json)).into_response(),
+    }
 }
 
 /// The principal from the `Authorization: Bearer <token>` header, validated

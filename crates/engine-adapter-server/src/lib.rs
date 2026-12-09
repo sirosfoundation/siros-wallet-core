@@ -40,6 +40,7 @@ pub mod mcp_tools;
 pub mod outbox;
 pub mod participant;
 pub mod ports;
+pub mod ratelimit;
 pub mod retention;
 pub mod shared_outbox;
 pub mod token;
@@ -91,6 +92,11 @@ pub struct EngineServer {
     /// driven by the expire hooks, the close path, and the lifecycle
     /// sweep's orphan pass.
     pub retention: Arc<crate::retention::Retention>,
+    /// The invitation mint limiter (#283): the per-principal cap on
+    /// `POST /wmp/invitation` (wmp-core §8.6's "Implementations SHOULD
+    /// enforce rate limits per participant"), refusing with `-31007`
+    /// (§3.8's code set) past the cap.
+    pub mint_limiter: Arc<crate::ratelimit::MintLimiter>,
     /// The participant's signing credential (issue #100): the
     /// certificate chain + signer the well-known's signed form rides —
     /// the PEM pair from the config, or a PKCS#11 token (CS-15 §8.4's
@@ -262,6 +268,9 @@ impl EngineServer {
             invitation_key,
             session_service,
             retention,
+            mint_limiter: Arc::new(crate::ratelimit::MintLimiter::new(
+                config.invitation_mint_limit,
+            )),
             participant_credential: crate::participant::from_config(&config),
             config,
         }
@@ -353,6 +362,9 @@ impl EngineServer {
             invitation_key,
             session_service,
             retention,
+            mint_limiter: Arc::new(crate::ratelimit::MintLimiter::new(
+                config.invitation_mint_limit,
+            )),
             participant_credential: crate::participant::from_config(&config),
             config,
         }
