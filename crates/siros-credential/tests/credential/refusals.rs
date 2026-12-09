@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 use siros_codec::cbor::Value as Cbor;
+use siros_codec::key::{MlDsa, OkpCurve};
 use siros_codec::signature::SignatureAlgorithm;
 use siros_credential::Credential;
 use siros_wallet_state::WalletState;
@@ -84,6 +85,38 @@ fn a_p384_cnf_is_a_p384_holder_key() {
     let key = credential.holder_key().unwrap();
     assert_eq!(key.algorithm(), SignatureAlgorithm::Es384);
     assert_eq!(key.as_ec().unwrap().x(), [1; 48]);
+}
+
+/// An OKP `cnf.jwk` on Ed448 (RFC 8037, Section 2) and an AKP `cnf.jwk` on ML-DSA-65
+/// (RFC 9964, Section 3) are holder keys of their own algorithms: the key type is data,
+/// and an SD-JWT VC may name any key this crate reads (#351). No Ed448 or ML-DSA
+/// key-binding verifier is in this crate, so the reading and the algorithm are what is
+/// asserted.
+#[test]
+fn okp_and_akp_cnfs_are_holder_keys_of_their_algorithms() {
+    let (given_name, given_name_digest) = disclosure(&json!(["s0", "given_name", "Ada"]));
+    let ed448 = json!({"kty": "OKP", "crv": "Ed448",
+        "x": siros_codec::base64url::encode(&(0u8..57).collect::<Vec<_>>()).into_string()});
+    let mut payload = honest_payload(&given_name_digest);
+    payload["cnf"]["jwk"] = ed448;
+    let state = WalletState::parse(&vc_state(&payload, &[&given_name])).unwrap();
+    let credential = Credential::parse(&state.credentials()[0]).unwrap();
+    let key = credential.holder_key().unwrap();
+    assert_eq!(key.algorithm(), SignatureAlgorithm::Ed448);
+    assert_eq!(key.as_okp().map(|key| key.curve()), Some(OkpCurve::Ed448));
+
+    let ml_dsa_65 = json!({"kty": "AKP", "alg": "ML-DSA-65",
+        "pub": siros_codec::base64url::encode(&[0x37; 1952]).into_string()});
+    let mut payload = honest_payload(&given_name_digest);
+    payload["cnf"]["jwk"] = ml_dsa_65;
+    let state = WalletState::parse(&vc_state(&payload, &[&given_name])).unwrap();
+    let credential = Credential::parse(&state.credentials()[0]).unwrap();
+    let key = credential.holder_key().unwrap();
+    assert_eq!(key.algorithm(), SignatureAlgorithm::MlDsa65);
+    assert_eq!(
+        key.as_akp().map(|key| key.algorithm()),
+        Some(MlDsa::MlDsa65)
+    );
 }
 
 #[test]
@@ -319,6 +352,61 @@ fn each_rule_refuses_its_input() {
             "holder_key_coordinate",
             vc_state(
                 &with(&|p| p["cnf"]["jwk"]["x"] = json!("AQ")),
+                &[&given_name],
+            ),
+        ),
+        (
+            // RFC 8037, Section 3.2: X25519 is key agreement, none of the OKP curves
+            // that sign.
+            "cnf.jwk of an OKP key on X25519",
+            "holder_key_type",
+            vc_state(
+                &with(&|p| {
+                    p["cnf"]["jwk"] = json!({"kty": "OKP", "crv": "X25519", "x": "AA"});
+                }),
+                &[&given_name],
+            ),
+        ),
+        (
+            // RFC 8032, Section 5.2.1: an Ed448 public key is 57 bytes, not 32.
+            "cnf.jwk of an Ed448 key with a 32-byte public key",
+            "holder_key_coordinate",
+            vc_state(
+                &with(&|p| {
+                    p["cnf"]["jwk"] = json!({"kty": "OKP", "crv": "Ed448", "x": "AA"});
+                }),
+                &[&given_name],
+            ),
+        ),
+        (
+            // RFC 9964, Section 5: `ML-DSA-22` is no parameter set.
+            "cnf.jwk of an AKP key of no ML-DSA parameter set",
+            "holder_key_type",
+            vc_state(
+                &with(&|p| {
+                    p["cnf"]["jwk"] = json!({"kty": "AKP", "alg": "ML-DSA-22", "pub": "AA"});
+                }),
+                &[&given_name],
+            ),
+        ),
+        (
+            // RFC 9964, Section 5, Table 1: an ML-DSA-44 public key is 1312 bytes, not 3.
+            "cnf.jwk of an ML-DSA-44 key with a 3-byte public key",
+            "holder_key_coordinate",
+            vc_state(
+                &with(&|p| {
+                    p["cnf"]["jwk"] = json!({"kty": "AKP", "alg": "ML-DSA-44", "pub": "AAAA"});
+                }),
+                &[&given_name],
+            ),
+        ),
+        (
+            "cnf.jwk of an RSA key",
+            "holder_key_type",
+            vc_state(
+                &with(&|p| {
+                    p["cnf"]["jwk"] = json!({"kty": "RSA", "n": "AA", "e": "AQAB"});
+                }),
                 &[&given_name],
             ),
         ),

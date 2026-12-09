@@ -99,11 +99,10 @@ pub enum CredentialError {
     /// algorithm than the one agreed (#272).
     #[error("oid4vci: the proof algorithm: {0}")]
     ProofAlgorithm(String),
-    /// The proof key's JWK has no RFC 7638 thumbprint: a key type §3.2 gives
-    /// no required members for here (an unknown `kty` — `AKP` lands with
-    /// ML-DSA support, #350), a §3.2 member that is missing, or a refused
-    /// digest. The `kid` names the key: the request fails, never a proof
-    /// whose key is named by an empty string (#350).
+    /// The proof key's JWK has no RFC 7638 thumbprint: a key type whose required members no
+    /// thumbprint names (an unknown or absent `kty`), a member of its type's set that is
+    /// missing, or a canonical form no serializer writes. The `kid` names the key: the
+    /// request fails, never a proof whose key is named by an empty string (#350).
     #[error("oid4vci: the RFC 7638 thumbprint of the JWK failed: {0}")]
     Thumbprint(String),
     /// The credential endpoint answered a non-200.
@@ -901,55 +900,16 @@ fn public_jwk_for_header(jwk: &Value) -> Result<Value, CredentialError> {
 /// `jose.calculateJwkThumbprint(jwk, "sha256")` convention. The `kid`
 /// is always this thumbprint, never a random or conventional name.
 ///
-/// A JWK has this thumbprint only when RFC 7638 §3.2 names its key
-/// type's required members and every one of them is present. Anything
-/// else refuses: the `kid` is data, and a key the engine cannot name
-/// must fail the request, never carry an empty string for a `kid`
-/// (#350).
+/// The members are the codec's one thumbprint helper's — EC, RSA and
+/// `oct` (RFC 7638 §3.2), OKP (RFC 8037 §2) and AKP (RFC 9964 §6, the
+/// ML-DSA thumbprint, #351) — and a JWK has this thumbprint only when
+/// its key type's members are named and every one of them is present.
+/// Anything else refuses: the `kid` is data, and a key the engine
+/// cannot name must fail the request, never carry an empty string for
+/// a `kid` (#350).
 fn rfc7638_thumbprint(jwk: &Value) -> Result<String, CredentialError> {
-    // The required members per key type (RFC 7638 §3.2).
-    let kty = jwk.get("kty").and_then(Value::as_str).unwrap_or_default();
-    let required: Vec<&str> = match kty {
-        "EC" => vec!["crv", "kty", "x", "y"],
-        "OKP" => vec!["crv", "kty", "x"],
-        "RSA" => vec!["e", "kty", "n"],
-        // TODO(#350): `AKP` — the thumbprint members `alg`, `kty`,
-        // `pub`, in RFC 9964 §6's lexicographic order — lands together
-        // with ML-DSA support; no ML-DSA key exists in the wallet yet.
-        _ => {
-            return Err(CredentialError::Thumbprint(format!(
-                "no thumbprint members for the key type {kty:?} (RFC 7638 §3.2)"
-            )));
-        }
-    };
-    // The canonical form: the required members, sorted, no whitespace —
-    // and every one of them present: a JWK missing a §3.2 member has no
-    // thumbprint at all, never one over the members that remain.
-    let mut members: Vec<(&str, &Value)> = Vec::with_capacity(required.len());
-    for &name in &required {
-        let Some(value) = jwk.get(name) else {
-            return Err(CredentialError::Thumbprint(format!(
-                "the {kty:?} JWK has no {name:?} member (RFC 7638 §3.2)"
-            )));
-        };
-        members.push((name, value));
-    }
-    members.sort_by_key(|(name, _)| *name);
-    let canonical = format!(
-        "{{{}}}",
-        members
-            .iter()
-            .map(|(name, value)| format!(
-                "{}:{}",
-                serde_json::to_string(name).unwrap_or_default(),
-                serde_json::to_string(value).unwrap_or_default()
-            ))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    let digest =
-        kryptering::digest::digest(kryptering::HashAlgorithm::Sha256, canonical.as_bytes())
-            .map_err(|err| CredentialError::Thumbprint(err.to_string()))?;
+    let digest = siros_codec::key::rfc7638_thumbprint(jwk)
+        .map_err(|fault| CredentialError::Thumbprint(fault.to_string()))?;
     Ok(base64url(&digest))
 }
 

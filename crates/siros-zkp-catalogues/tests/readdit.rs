@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use siros_codec::date::DateTime;
 use siros_codec::key::EcKey;
 use siros_mdoc::Mdoc;
-use siros_oid4vp::ec_jwk_thumbprint;
+use siros_oid4vp::jwk_thumbprint;
 use siros_zkp_catalogues::attestation::TestedAttestation;
 use siros_zkp_catalogues::catalogue::MDOC_DOCTYPE;
 use siros_zkp_catalogues::presenter::Prepared;
@@ -102,7 +102,7 @@ fn prepared_for(facts: &Value, system: NymAuthSystem) -> Prepared {
     assert_eq!(proof_time(facts).unix(), NOW);
     assert_eq!(
         unhex(&inputs["jwk_thumbprint"]),
-        ec_jwk_thumbprint(&encryption_jwk()).unwrap().as_bytes()
+        jwk_thumbprint(&encryption_jwk()).unwrap().as_bytes()
     );
     let query = query(Some("18+"), true);
     let request = verified_request(&query, NONCE);

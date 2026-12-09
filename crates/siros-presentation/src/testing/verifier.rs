@@ -93,11 +93,12 @@ pub fn encryption_jwk() -> Value {
     json!({"kty": "EC", "crv": "P-256", "alg": "ECDH-ES", "use": "enc", "kid": "enc-1", "x": x, "y": y})
 }
 
-/// The JWK SHA-256 Thumbprint of the encryption key (RFC 7638, Section 3.2).
+/// The JWK SHA-256 Thumbprint of the encryption key (RFC 7638, Section 3.2) — the codec's
+/// one thumbprint helper (#351), never a local EC-only canonical form. It panics on a broken
+/// fixture, as this module does.
 pub fn thumbprint() -> [u8; 32] {
-    let (x, y) = coordinates();
-    let canonical = format!(r#"{{"crv":"P-256","kty":"EC","x":"{x}","y":"{y}"}}"#);
-    Sha256::digest(canonical.as_bytes()).into()
+    siros_codec::key::rfc7638_thumbprint(&encryption_jwk())
+        .expect("the fixture's JWK has an RFC 7638 thumbprint")
 }
 
 /// The verifier metadata: the encryption key and the `zkp_req` lists.

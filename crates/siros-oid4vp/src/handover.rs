@@ -132,23 +132,13 @@ impl JwkThumbprint {
     }
 }
 
-/// The JWK SHA-256 Thumbprint (RFC 7638) of an elliptic-curve key: the digest of
-/// `{"crv":…,"kty":"EC","x":…,"y":…}` with no whitespace. `None` for a key of another type or
-/// without these members as strings.
+/// The JWK SHA-256 Thumbprint (RFC 7638) of a key of any type whose required members a
+/// thumbprint hashes — EC, RSA and `oct` (RFC 7638, Section 3.2), OKP (RFC 8037, Section 2)
+/// and AKP (RFC 9964, Section 6): the codec's one thumbprint helper, never a local
+/// EC-only copy. `None` for a key of another type or missing one of its type's members.
 #[must_use]
-pub fn ec_jwk_thumbprint(jwk: &Value) -> Option<JwkThumbprint> {
-    if jwk.get("kty")?.as_str()? != "EC" {
-        return None;
-    }
-    let member = |name: &str| jwk.get(name).and_then(Value::as_str);
-    let canonical = serde_json::json!({
-        "crv": member("crv")?,
-        "kty": "EC",
-        "x": member("x")?,
-        "y": member("y")?,
-    });
-    // serde_json writes object members in key order without whitespace, as RFC 7638 asks.
-    Some(JwkThumbprint(
-        Sha256::digest(canonical.to_string().as_bytes()).into(),
-    ))
+pub fn jwk_thumbprint(jwk: &Value) -> Option<JwkThumbprint> {
+    siros_codec::key::rfc7638_thumbprint(jwk)
+        .ok()
+        .map(JwkThumbprint::new)
 }

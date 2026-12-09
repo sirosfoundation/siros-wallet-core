@@ -86,7 +86,7 @@ pub enum CredentialError {
     SelectivelyDisclosed(RegisteredClaim),
     /// The SD-JWT VC's `cnf` is not a JSON object (RFC 7800, Section 3.1).
     Cnf,
-    /// The SD-JWT VC's `cnf` holds no P-256 `jwk`. The code is its own.
+    /// The SD-JWT VC's `cnf` holds no `jwk` this crate reads. The code is its own.
     HolderKey(#[source] HolderKeyError),
     /// The SD-JWT VC's `nbf` or `exp` is not a NumericDate of years 0000 to 9999 (RFC 7519,
     /// Section 2).
@@ -171,16 +171,20 @@ impl ValidityError {
     }
 }
 
-/// A coordinate of a JWK of an EC key (RFC 7518, Section 6.2.1).
+/// A byte member of the `jwk` a fault is about: an EC key's coordinates (RFC 7518,
+/// Section 6.2.1), an OKP key's public key `x` (RFC 8037, Section 2) or an AKP key's public
+/// key `pub` (RFC 9964, Section 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Coordinate {
     /// `x`.
     X,
     /// `y`.
     Y,
+    /// The AKP `pub`.
+    Pub,
 }
 
-/// Why a coordinate of the `jwk` is no base64url of the curve's coordinate size.
+/// Why a byte member of the `jwk` is not base64url of the size its key type gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum CoordinateFault {
     /// It is absent or not a string.
@@ -189,22 +193,28 @@ pub enum CoordinateFault {
     /// The string is not base64url.
     #[error("the string is not base64url")]
     Base64(#[source] Base64Error),
-    /// The bytes number this many, where the curve's coordinate has 32 (P-256) or 48 (P-384).
-    #[error("the bytes number {0}, not the size of the curve's coordinate")]
+    /// The bytes number this many, where the size is the curve's coordinate, the curve's
+    /// public key or the parameter set's public key.
+    #[error("the bytes number {0}, not the size its key type gives it")]
     Length(usize),
 }
 
-/// Why an SD-JWT VC's `cnf` gives no P-256 or P-384 holder key.
+/// Why an SD-JWT VC's `cnf` gives no holder key this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("{}", self.code())]
 pub enum HolderKeyError {
     /// `cnf` has no `jwk` object (RFC 7800, Section 3.2).
     Jwk,
-    /// The `jwk`'s `kty` is not `EC` (RFC 7518, Section 6.2.1).
+    /// The `jwk`'s `kty` is none of `EC` (RFC 7518, Section 6.2.1), `OKP` (RFC 8037,
+    /// Section 2) and `AKP` (RFC 9964, Section 3).
     KeyType,
-    /// The `jwk`'s `crv` is neither `P-256` nor `P-384` (RFC 7518, Section 6.2.1).
+    /// The `jwk`'s `crv` is none the key type reads: `P-256` and `P-384` for an EC key
+    /// (RFC 7518, Section 6.2.1.1), `Ed25519` and `Ed448` for an OKP key (RFC 8037,
+    /// Section 3.1).
     Curve,
-    /// The `jwk`'s `x` or `y` is not base64url of the curve's coordinate size.
+    /// The `jwk`'s AKP `alg` names no ML-DSA parameter set (RFC 9964, Section 5).
+    Algorithm,
+    /// The `jwk`'s `x`, `y` or `pub` is not base64url of the size its key type gives it.
     Coordinate(Coordinate, #[source] CoordinateFault),
 }
 
@@ -214,7 +224,7 @@ impl HolderKeyError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Jwk => "holder_key_jwk",
-            Self::KeyType | Self::Curve => "holder_key_type",
+            Self::KeyType | Self::Curve | Self::Algorithm => "holder_key_type",
             Self::Coordinate(..) => "holder_key_coordinate",
         }
     }

@@ -1607,6 +1607,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "siros-codec",
  "thiserror 2.0.21",
  "tokio",
  "wmp-core",
@@ -4910,6 +4911,7 @@ version = "0.11.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
 ]
 

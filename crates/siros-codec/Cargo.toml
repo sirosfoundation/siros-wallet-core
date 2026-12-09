@@ -17,6 +17,8 @@ json = ["dep:serde", "serde_json/raw_value"]
 [dependencies]
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true }
+# The JWK SHA-256 thumbprint (RFC 7638) of the key module.
+sha2 = "0.10.9"
 thiserror = { workspace = true }
 
 [[test]]
