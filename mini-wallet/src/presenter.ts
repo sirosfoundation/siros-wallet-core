@@ -54,23 +54,24 @@ export interface PresenterOptions {
 const LONGFELLOW_V1 = "urn:circuits:longfellow:nym_auth:v1";
 
 /** The wasm module's surface as this seam uses it (wasm-bindgen's
- *  generated names; the module is loaded dynamically from the page). */
+ *  generated names; the module is loaded dynamically from the page).
+ *  `credentialUsable` and `seedCommits` are module exports: the wasm
+ *  declares them as functions, outside `ZkpPresenter`. */
 interface PresenterModule {
   default: (input?: string | URL) => Promise<void>;
   ZkpPresenter: {
     prepare(input: unknown): PresenterPrepared;
-    /** #161: whether an mdoc credential can present at the current time —
-     * the same credential half `prepare` tests (form, signature,
-     * validity), without a query. Null when the build predates it. */
-    credentialUsable?(credential: string): { usable: boolean; code?: string } | null;
-    /** G8 (#198): whether a delivered seed commits to the credential's
-     * own seed commitment — the receipt-time check, read through the
-     * rulebook's declared seed-path (the claim row, not a hardwired
-     * name). Null when the build predates it or the check cannot judge
-     * (another doctype, a form it cannot read); the caller decides what
-     * that means. */
-    seedCommits?(credential: string, seed: Uint8Array): { commits: boolean } | null;
   };
+  /** #161: whether an mdoc credential can present at the current time —
+   * the same credential half `prepare` tests (form, signature,
+   * validity), without a query. Absent when the build predates it. */
+  credentialUsable?(credential: string): { usable: boolean; code?: string } | null;
+  /** G8 (#198): whether a delivered seed opens the credential's own
+   * commitment — the receipt-time check: the v1 items' ssc through the
+   * rulebook's declared seed-path, or nym_auth 0.7's bsc. Null when the
+   * check cannot judge (another doctype, a form it cannot read); the
+   * caller decides what that means. Absent when the build predates it. */
+  seedCommits?(credential: string, seed: Uint8Array): { commits: boolean } | null;
   ZkpProvers: new () => PresenterProvers;
   /** Obtains a system's circuit artifact through the wasm's sources and
    *  loads its prover; throws the refusal shape when no source gives the
@@ -340,9 +341,9 @@ async function usableRecords(
     // stays), and it is resolved ONCE for the whole filter, not per
     // record.
     module ??= (await load())?.module ?? null;
-    if (!module?.ZkpPresenter?.credentialUsable) return true;
+    if (!module?.credentialUsable) return true;
     try {
-      const answer = module.ZkpPresenter.credentialUsable(credential);
+      const answer = module.credentialUsable(credential);
       if (answer == null) return true; // the build predates the check
       return answer.usable;
     } catch {
@@ -740,7 +741,7 @@ export class ZkpPresenterPort {
    */
   async seedCommitsToRecordSsc(seed: Uint8Array, credential: string): Promise<boolean | null> {
     const loaded = await this.ready();
-    const answered = loaded?.module.ZkpPresenter.seedCommits?.(credential, seed);
+    const answered = loaded?.module.seedCommits?.(credential, seed);
     if (answered != null) return answered.commits;
     return seedCommitsToRecordSsc(seed, credential);
   }
@@ -918,7 +919,7 @@ export class ZkpPresenterPort {
     // The walk reads the v1 items' `ssc` alone. A decoy-digest credential holds `bsc` in its
     // MSO, and the presenter's seedCommits judges its opening (nym_auth 0.7, "Issuance of
     // the seeds").
-    if (walked === null && loaded.module.ZkpPresenter.seedCommits?.(credential, seed)?.commits === false) {
+    if (walked === null && loaded.module.seedCommits?.(credential, seed)?.commits === false) {
       return this.#refusal(
         "record-seed-mismatch",
         "the record's seed does not open its own commitment — a stale seed from an earlier record; reset-and-receive is the remedy",

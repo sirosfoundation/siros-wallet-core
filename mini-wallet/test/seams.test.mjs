@@ -818,10 +818,8 @@ test("the port's receipt check delegates to the presenter's seedCommits when the
   const seed = Buffer.alloc(16, 7);
   const credential = await buildMdocWithSsc(seed); // the walk's answer for THIS seed is true
   const moduleText = `export default async () => {};
-export const ZkpPresenter = {
-  prepare() {},
-  seedCommits(_credential, _seed) { return { commits: false }; },
-};
+export const ZkpPresenter = { prepare() {} };
+export const seedCommits = (_credential, _seed) => ({ commits: false });
 export class ZkpProvers { add() {} systems() { return []; } }
 export const obtainProver = async (input) => ({ system: () => input.system });
 export const vpTokenJson = () => "{}";`;
