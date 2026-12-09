@@ -11,14 +11,12 @@
 //! second at which `is_expired` holds.
 //!
 //! A sorted set (`engine:session-expiry`) indexes each session key by its
-//! record's `expires_at`. A session without an expiry scores `+inf`.
+//! record's `expires_at`. A session without an expiry scores `+inf`. A
+//! score only rises (`ZADD GT`), so no record outlives its entry's score.
 //!
 //! - `list` reads the keys that score `now` or later.
-//! - `cleanup` reads the keys that score before `now`. It removes each one
-//!   whose record expired or is gone. It re-scores a record that a later
-//!   write extended.
-//!
-//! A sweep thus reads only the expired entries.
+//! - `cleanup` removes the entries that score before `now` with one
+//!   `ZREMRANGEBYSCORE`. Their records expired through their own `EXAT`.
 //!
 //! The token rotation and the creates are atomic in the store, so replicas
 //! that share it agree:
@@ -34,6 +32,7 @@ use wmp_core::session::{Rotation, Session, SessionStore, StoreError};
 
 use fred::bytes::Bytes;
 use fred::prelude::*;
+use fred::types::sorted_sets::Ordering;
 use fred::types::{Expiration, SetOptions};
 
 use crate::valkey::Valkey;
@@ -115,53 +114,45 @@ impl ValkeySessionStore {
             .map_err(backend)
     }
 
-    /// Scores `key` by `expires_at` in the index.
-    fn index(&self, key: &str, expires_at: Option<i64>) -> Result<(), StoreError> {
-        self.valkey
-            .run(async {
-                self.valkey
-                    .client
-                    .zadd::<i64, _, _>(
-                        SESSION_INDEX,
-                        None,
-                        None,
-                        false,
-                        false,
-                        (score(expires_at), key),
-                    )
-                    .await
-            })
-            .map(|_added| ())
-            .map_err(backend)
-    }
-
-    /// Writes `session` with `options`, then indexes it. Answers whether
+    /// Writes `session` with `options`, and indexes it. Answers whether
     /// the write happened: `SET NX` and `SET XX` skip it on a taken or a
     /// free key.
+    ///
+    /// A write that can make a record indexes it first, so a failure
+    /// between the two commands leaves no record above its entry's score.
+    /// `SET XX` replaces a record that an entry indexes already, so it
+    /// indexes after the write. A refused `SET XX` then leaves no entry
+    /// for a key that holds no record.
     fn write(&self, session: &Session, options: Option<SetOptions>) -> Result<bool, StoreError> {
         let key = session_key(&session.id);
         let value = serde_json::to_vec(session).map_err(backend)?;
         let expire = session.expires_at.map(expiry);
+        let replaces = options == Some(SetOptions::XX);
+        let index = || async {
+            self.valkey
+                .client
+                .zadd::<i64, _, _>(
+                    SESSION_INDEX,
+                    None,
+                    Some(Ordering::GreaterThan),
+                    false,
+                    false,
+                    (score(session.expires_at), key.as_str()),
+                )
+                .await
+        };
         self.valkey
             .run(async {
+                if !replaces {
+                    index().await?;
+                }
                 let written: Option<String> = self
                     .valkey
                     .client
                     .set(&key, value, expire, options, false)
                     .await?;
-                if written.is_some() {
-                    let _added: i64 = self
-                        .valkey
-                        .client
-                        .zadd(
-                            SESSION_INDEX,
-                            None,
-                            None,
-                            false,
-                            false,
-                            (score(session.expires_at), key.as_str()),
-                        )
-                        .await?;
+                if replaces && written.is_some() {
+                    index().await?;
                 }
                 Ok::<bool, fred::error::Error>(written.is_some())
             })
@@ -253,25 +244,28 @@ impl SessionStore for ValkeySessionStore {
         Ok(sessions)
     }
 
-    /// Valkey's TTL removed most expired records already. Counts the
-    /// index entries that this call removed.
+    /// Removes the index entries of the records that expired at `now`,
+    /// and counts them. Each record expired through its own `EXAT`, one
+    /// second after its `expires_at`. An entry's score is at least its
+    /// record's `expires_at`, so the call removes no entry of a live
+    /// record.
     fn cleanup(&self, now: i64) -> Result<usize, StoreError> {
         // An entry expired when its score is below `now`, since
         // `is_expired` holds when `now > expires_at`.
-        let keys = self.indexed(f64::NEG_INFINITY, score(Some(now.saturating_sub(1))))?;
-        let mut removed = 0;
-        for key in keys {
-            match self.read(&key)? {
-                Some(session) if !session.is_expired(now) => {
-                    self.index(&key, session.expires_at)?;
-                }
-                Some(_) | None => {
-                    self.remove(&key)?;
-                    removed += 1;
-                }
-            }
-        }
-        Ok(removed)
+        let removed: u64 = self
+            .valkey
+            .run(async {
+                self.valkey
+                    .client
+                    .zremrangebyscore(
+                        SESSION_INDEX,
+                        f64::NEG_INFINITY,
+                        score(Some(now.saturating_sub(1))),
+                    )
+                    .await
+            })
+            .map_err(backend)?;
+        usize::try_from(removed).map_err(backend)
     }
 
     fn rotate_resumption_token(

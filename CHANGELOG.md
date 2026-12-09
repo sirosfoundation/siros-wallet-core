@@ -874,7 +874,8 @@ All notable changes to this workspace. The format follows
   removes the nonces at their expiry (wmp-invitation §2.4). `EngineServer::spawn_sweeper` starts
   it. A deployment that builds the server with `EngineServer::with_stores` calls it once.
 - `ValkeySessionStore` indexes its sessions in the sorted set `engine:session-expiry`, scored by
-  expiry. `cleanup` reads only the expired entries.
+  expiry. A score only rises. `cleanup` removes the expired entries with one `ZREMRANGEBYSCORE`.
+  A sweep holds no session lock, unless the store lacks an atomic token rotation.
 - `ValkeySessionStore` rotates a resumption token through a compare-and-set script. Of the
   rotations that present one token at once, exactly one succeeds (core §4.5.2).
 - `ValkeySessionStore::create_if_absent` writes with `SET NX` and refuses a taken identifier as

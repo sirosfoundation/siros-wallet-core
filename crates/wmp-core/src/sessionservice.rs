@@ -3,7 +3,7 @@
 //! binding to the authenticated principal, and single-use rotating
 //! resumption tokens.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::context::RequestContext;
 use crate::error::{
@@ -151,6 +151,11 @@ pub struct SessionService {
     locks: Vec<Mutex<()>>,
     /// The lock `lock_for` falls back to; unreachable while the stripes exist.
     zero: Mutex<()>,
+    /// Keeps a sweep's cleanup out of a fallback rotation's read and write.
+    /// Each fallback rotation holds it shared, and the cleanup holds it
+    /// alone. No other operation takes it, so a store that rotates by
+    /// itself lets no request wait on a sweep.
+    rotations: RwLock<()>,
 }
 
 struct NormalizedConfig {
@@ -212,6 +217,7 @@ impl SessionService {
             },
             locks: (0..SESSION_LOCK_STRIPES).map(|_| Mutex::new(())).collect(),
             zero: Mutex::new(()),
+            rotations: RwLock::new(()),
         })
     }
 
@@ -449,20 +455,16 @@ impl SessionService {
             Ok(expired) => expired,
             Err(StoreError::Unsupported) => {
                 // Cleanup must not run between a fallback rotation's read
-                // and write, so hold every stripe.
-                let guards = self
-                    .locks
-                    .iter()
-                    .map(|lock| lock.lock())
-                    .collect::<Result<Vec<_>, _>>()
+                // and write.
+                let _alone = self
+                    .rotations
+                    .write()
                     .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
-                let count = self
+                return self
                     .cfg
                     .store
                     .cleanup(now)
-                    .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
-                drop(guards);
-                return Ok(count);
+                    .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR).into());
             }
             Err(_) => return Err(RpcError::code(ERR_INTERNAL_ERROR).into()),
         };
@@ -579,6 +581,7 @@ impl SessionService {
             Err(StoreError::Unsupported) => {}
             other => return other,
         }
+        let _shared = self.rotations.read().map_err(StoreError::poisoned)?;
         let _guard = self.lock_for(id)?;
         let session = self.cfg.store.get(id)?.ok_or(StoreError::NoSuchSession)?;
         let updated = rotation.apply(&session)?;
