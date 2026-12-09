@@ -229,8 +229,8 @@ impl Handler for EngineHandler {
         ctx: &RequestContext,
         params: &SessionCreateParams,
     ) -> Result<SessionCreateResult, HandlerError> {
-        // The invitation bootstrap (wmp-invitation §5.2): "the nonce
-        // validation replaces or supplements normal authentication."
+        // The invitation bootstrap (wmp-invitation §4.2 step 6): "The
+        // nonce validation replaces or supplements normal authentication."
         // An unauthenticated caller that presents a nonce creates the
         // session as the invitee. An authenticated caller keeps the
         // transport's principal.

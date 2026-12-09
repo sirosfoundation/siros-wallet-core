@@ -121,9 +121,9 @@ impl Principal {
         }
     }
 
-    /// The principal of a session that the invitation `nonce` bootstraps
-    /// (wmp-invitation §5.2): the nonce proves that the invitee received the
-    /// invitation. Its key is [`INVITATION_OWNER_PREFIX`] and the escaped
+    /// The principal of a session that the invitation `nonce` bootstraps.
+    /// wmp-invitation §4.2 step 6: the nonce proves that the invitee received
+    /// the invitation. Its key is [`INVITATION_OWNER_PREFIX`] and the escaped
     /// nonce in every mode.
     #[must_use]
     pub fn invitee(nonce: &str) -> Self {
