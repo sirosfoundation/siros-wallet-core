@@ -1074,10 +1074,11 @@ async fn every_advertised_security_mode_is_accepted_and_every_unserved_one_refus
 
 /// The invitation JWKS serving (the kid-resolution path, wmp-core §12.2):
 /// the well-known carries `invitation_jwks`, the `/wmp/jwks` route answers
-/// the same set, and the `kid` matches the JWS `kid` on a minted invitation
-/// — an external verifier resolves the thumbprint and verifies the ES256
-/// signature (found live in the Cleverbase interop: the key signed but
-/// nothing published it).
+/// the same set, and a minted invitation's §2.3 `kid`
+/// (`<sender>#<key-fragment>`) names the JWKS entry by its fragment — an
+/// external verifier splits the kid at `#`, resolves the fragment to the
+/// JWKS's key and verifies the ES256 signature (found live in the
+/// Cleverbase interop: the key signed but nothing published it).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
     let server = Arc::new(EngineServer::new(Config {
@@ -1184,21 +1185,38 @@ async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
     let minted: serde_json::Value = serde_json::from_slice(&bytes).expect("the mint answer");
 
     // The JWS's protected header (the first segment of the signature)
-    // carries the kid — and it names the JWKS's kid.
+    // carries §2.3's kid: the inviter's sender identifier, '#', the key
+    // fragment — and the fragment names the JWKS's kid.
     let signature = minted["invitation"]["signature"]
         .as_str()
         .expect("the signature");
-    let header_b64 = signature.split('.').next().expect("the header segment");
+    let segments: Vec<&str> = signature.split('.').collect();
+    assert_eq!(segments.len(), 3, "the compact serialization: {signature}");
+    assert!(
+        segments[1].is_empty(),
+        "§2.3's detached form: the payload segment is empty"
+    );
+    let sender = minted["invitation"]["sender"].as_str().expect("the sender");
+    let header_b64 = segments[0];
     let header_json =
         wmp_core::invitation::decode_base64url(header_b64).expect("the header decodes");
     let header: serde_json::Value =
         serde_json::from_slice(&header_json).expect("the header is JSON");
     assert_eq!(
         header["kid"].as_str(),
-        Some(kid.as_str()),
-        "the minted invitation's JWS kid matches the served JWKS kid"
+        Some(format!("{sender}#{kid}").as_str()),
+        "the minted invitation's §2.3 kid names the served JWKS kid as its fragment"
     );
     assert_eq!(header["alg"], "ES256");
+    assert_eq!(
+        header["b64"], false,
+        "§2.3: the unencoded payload (RFC 7797)"
+    );
+    assert_eq!(
+        header["crit"],
+        serde_json::json!(["b64"]),
+        "§2.3: the b64 parameter is critical"
+    );
 }
 
 /// The relative-path shape: no `public_url`, the endpoints name the

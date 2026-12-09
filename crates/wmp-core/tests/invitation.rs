@@ -2,8 +2,8 @@
 //! the nonce store.
 
 use wmp_core::invitation::{
-    new_invitation, parse_invitation_uri, Invitation, InvitationError, InvitationStore,
-    MemoryInvitationStore,
+    new_invitation, parse_invitation_json, parse_invitation_uri, Invitation, InvitationError,
+    InvitationStore, MemoryInvitationStore,
 };
 use wmp_core::sessionservice::EntropyFn;
 
@@ -41,6 +41,46 @@ fn nonce_round_trips_through_the_uri() {
     assert_eq!(back.nonce, inv.nonce);
     assert_eq!(back.provider, inv.provider);
     assert_eq!(back.sender, inv.sender);
+}
+
+/// wmp-invitation §2.3 steps 1–3: the signing payload is the JCS form
+/// (RFC 8785 §3.2.3 sorts members by UTF-16 code units, at every
+/// depth) of the invitation minus `signature`. The referee is the
+/// §2.2 example: its exact canonical bytes, `capabilities` first
+/// (the example displays it eighth) and its members sorted inside.
+#[test]
+fn the_signing_payload_is_the_jcs_form_of_the_spec_example() {
+    let wire = serde_json::json!({
+        "provider": "x509:san:dns:wallet.example.com",
+        "sender": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+        "nonce": "inv-7f3a9b2c4e5d6f1a",
+        "relay": "wss://wallet.example.com/wmp",
+        "purpose": "session",
+        "label": "Alice's Wallet",
+        "capabilities": {
+            "messaging": {"max_size": 65536},
+            "flows": {"max_concurrent": 5}
+        },
+        "expires_at": "2026-05-29T14:30:00Z",
+        "signature": "eyJhbGciOiJFZERTQSIsImtpZCI6ImRpZDprZXk6ejZNa2hhWGdCWkR2b3REa0w1MjU3ZmFpenRpR2lDMlF0S0xHcGJubkVHdGEyZG9LI3o2TWtoYVhnQlpEdm90RGtMNTI1N2ZhaXp0aUdpQzJRdEtMR3Bibm5FR3RhMmRvSyJ9..SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    });
+    let invitation =
+        parse_invitation_json(wire.to_string().as_bytes()).expect("the example parses");
+    let bytes = invitation.signing_payload().expect("the payload encodes");
+    let text = String::from_utf8(bytes).expect("the payload is UTF-8");
+    assert_eq!(
+        text,
+        "{\"capabilities\":{\"flows\":{\"max_concurrent\":5},\
+         \"messaging\":{\"max_size\":65536}},\
+         \"expires_at\":\"2026-05-29T14:30:00Z\",\
+         \"label\":\"Alice's Wallet\",\
+         \"nonce\":\"inv-7f3a9b2c4e5d6f1a\",\
+         \"provider\":\"x509:san:dns:wallet.example.com\",\
+         \"purpose\":\"session\",\
+         \"relay\":\"wss://wallet.example.com/wmp\",\
+         \"sender\":\"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK\"}",
+        "the signing payload is RFC 8785 §3.2.3's member order"
+    );
 }
 
 #[test]
