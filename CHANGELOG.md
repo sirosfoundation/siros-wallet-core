@@ -712,6 +712,8 @@ All notable changes to this workspace. The format follows
   (`AnswerError::Unlisted`).
 - `siros-zkp-catalogues`: nym_auth's transcript reads the authenticated Verifier's metadata.
   `check_request` takes the route's encryption keys as an argument.
+- `Profile::on_session_close` runs after `wmp.session.close` closed the session. A refused close
+  runs no hook.
 - A flow id is scoped to its session (wmp-core §6.2). The engine runtime keys its flows, its KV
   registry, the authorization-code stash and the notification contexts by the session and the flow
   id. `engine_ports::Host::for_session` answers the host that asks the client of one session, and

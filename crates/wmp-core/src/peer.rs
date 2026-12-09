@@ -713,9 +713,7 @@ impl Peer {
             }
             METHOD_SESSION_CLOSE => {
                 let ps: SessionCloseParams = params_of!(SessionCloseParams);
-                self.run_session_close_hooks(ctx, &ps);
-                self.handler.session_close(ctx, &ps)?;
-                self.forget_version(&ps.wmp.session_id);
+                self.close_session(ctx, &ps)?;
                 Ok(None)
             }
             METHOD_SESSION_AUTHENTICATE => {
@@ -1377,15 +1375,21 @@ impl Peer {
         }
     }
 
-    /// The session-close hooks, run on the session the request names.
-    fn run_session_close_hooks(&self, ctx: &RequestContext, ps: &SessionCloseParams) {
-        let Some(store) = self.store() else {
-            return;
-        };
-        let Some(session) = store.get(&ps.wmp.session_id) else {
-            return;
-        };
-        self.registry.run_session_close_hooks(ctx, &session, ps);
+    /// Closes the session the request names through the handler. Only a
+    /// close that the handler accepted runs the session-close hooks, on
+    /// the session as the store held it before the close.
+    fn close_session(
+        &self,
+        ctx: &RequestContext,
+        ps: &SessionCloseParams,
+    ) -> Result<(), HandlerError> {
+        let closing = self.store().and_then(|store| store.get(&ps.wmp.session_id));
+        self.handler.session_close(ctx, ps)?;
+        self.forget_version(&ps.wmp.session_id);
+        if let Some(session) = closing {
+            self.registry.run_session_close_hooks(ctx, &session, ps);
+        }
+        Ok(())
     }
 
     /// Resolves a WMP identifier to an endpoint using the registered
