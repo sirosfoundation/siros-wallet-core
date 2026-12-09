@@ -208,6 +208,14 @@ impl ZkpPresenter {
         Self::prepare(input)
     }
 
+    /// The identifier of the system the statement proves with: the input's `system`, or the one
+    /// `prepare` selected by the credential's layout (nym_auth 0.7, "Systems"). The host loads
+    /// this system's prover before [`crate::ZkpProvers::prove_job`].
+    #[wasm_bindgen(js_name = system)]
+    pub fn system(&self) -> String {
+        self.prepared.statement().system.id().as_str().to_owned()
+    }
+
     /// The bytes the device key signs — ES256 over these, host-side (the
     /// page's `WscdManagerJs.sign`, or WebCrypto directly); the key never
     /// crosses the wasm boundary.

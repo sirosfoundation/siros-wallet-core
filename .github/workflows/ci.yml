@@ -240,6 +240,11 @@ jobs:
       # zstd-sys compiles C for wasm32 with clang.
       - run: cargo clippy --locked -p siros-zkp-req-wasm --target wasm32-unknown-unknown -- -D warnings
       - run: cargo build --locked -p siros-zkp-req-wasm --target wasm32-unknown-unknown --release
+      # The wasm tests embed the pinned artifacts at compile time, and run on Node.
+      - run: scripts/fetch-artifacts.sh
+      - name: Install wasm-pack
+        run: curl -sSLf https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
+      - run: wasm-pack test --node siros-zkp-req-wasm
 
   msrv:
     name: Minimum supported Rust

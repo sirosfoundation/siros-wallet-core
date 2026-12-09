@@ -27,6 +27,16 @@ serde = { workspace = true }
 serde-wasm-bindgen = "0.6.5"
 serde_bytes = "0.11.19"
 wasm-bindgen = "0.2.100"
+# The circuit sources: the page's `fetch` and Cache Storage, awaited from Rust.
+wasm-bindgen-futures = "0.4.79"
+web-sys = { version = "0.3.106", features = [
+    "Cache",
+    "CacheStorage",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "ReadableStreamReadResult",
+    "Response",
+] }
 
 [lints]
 workspace = true
@@ -38,6 +48,8 @@ workspace = true
 # test-fixtures feature (features add up, the path stays canonical).
 siros-zkp-catalogues = { workspace = true, features = ["test-fixtures"] }
 wasm-bindgen-test = "0.3"
+# The circuit sources' test: the SHA-256 of the kept file, computed apart from the pin check.
+sha2 = { workspace = true }
 
 # The test fixtures reach getrandom 0.4 through siros-testkit's AES-GCM; on wasm32 it needs
 # the JS backend.
