@@ -500,28 +500,30 @@ fn the_repository_vector_runs() {
         .build()
         .unwrap_or_else(|err| panic!("build the tokio runtime: {err}"));
     let mut report = engine_conformance::runner::Report::default();
+    let mut problems = Vec::new();
     for vector in &vectors {
         let verdict = runtime.block_on(async { run_vector(vector) });
         match &verdict {
+            Verdict::Pass => {}
             // A capability skip is only possible for a vector that
             // declares `requires`; every other vector must pass, as
             // before the gate existed.
-            Verdict::Unsupported(_) => assert!(
-                !vector.requires.is_empty(),
+            Verdict::Unsupported(_) if !vector.requires.is_empty() => {}
+            Verdict::Unsupported(_) => problems.push(format!(
                 "the repository vector {} was not run although it requires nothing",
                 vector.id
-            ),
-            other => assert_eq!(
-                other,
-                &Verdict::Pass,
-                "the repository vector {} must pass",
+            )),
+            other => problems.push(format!(
+                "the repository vector {} must pass, got {other:?}",
                 vector.id
-            ),
+            )),
         }
         report.record(&vector.id, &vector.provenance, verdict);
     }
-    // Written past the test harness's capture, so every run shows how
-    // many vectors did not run and why.
+    // The summary first, written past the test harness's capture, so
+    // every run (a failing one too) shows how many vectors did not run
+    // and why.
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "{}", report.summary());
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
