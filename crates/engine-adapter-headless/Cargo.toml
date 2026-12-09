@@ -36,6 +36,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-trait = "0.1"
 jose-rs = { version = "0.13.1", default-features = false }
+# `/keys/sign` reads and writes base64url without padding (RFC 4648 §5): the base64 crate's
+# `URL_SAFE_NO_PAD` refuses padding, trailing bits and the standard alphabet.
+base64 = { workspace = true }
 siros-codec = { package = "legacy-siros-codec", path = "../legacy/siros-codec" }
 thiserror = "2"
 

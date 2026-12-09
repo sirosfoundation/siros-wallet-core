@@ -7,6 +7,8 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -121,7 +123,7 @@ async fn sign(
     State(api): State<Api>,
     Json(body): Json<Sign>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let data = siros_codec::base64url::decode(&body.data).map_err(|e| {
+    let data = URL_SAFE_NO_PAD.decode(&body.data).map_err(|e| {
         (
             axum::http::StatusCode::BAD_REQUEST,
             format!("the data does not decode as base64url: {e}"),
@@ -135,7 +137,7 @@ async fn sign(
     Ok(Json(json!({
         "kid": body.kid,
         "alg": "ES256",
-        "signature": siros_codec::base64url::encode(&signature).into_string(),
+        "signature": URL_SAFE_NO_PAD.encode(&signature),
     })))
 }
 
