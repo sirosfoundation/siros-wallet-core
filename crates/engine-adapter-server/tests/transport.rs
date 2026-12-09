@@ -273,7 +273,9 @@ fn log_event(server: &Arc<EngineServer>, session: &str) {
         "method": "wmp.flow.progress",
         "params": { "wmp": { "session_id": session, "version": "0.1" } }
     });
-    std::sync::Arc::clone(&server.outbox).write(&message.to_string().into_bytes());
+    std::sync::Arc::clone(&server.outbox)
+        .write(&message.to_string().into_bytes())
+        .expect("the log writes");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -329,6 +331,51 @@ async fn a_reconnect_behind_the_retention_window_answers_410_gone() {
         .await
         .expect("serve");
     assert_eq!(response.status(), StatusCode::GONE);
+}
+
+/// A lagged live stream (issue #237's silent-skip): the client stopped
+/// reading and the log's broadcast overtook it. The WebSocket loop
+/// closes on a lag (the #72 rule: closing beats silently dropping the
+/// engine's events — the client reconnects and resumes); the SSE stream
+/// now ends the same way, and the client's reconnect replays its gap
+/// from its Last-Event-ID. The old `filter_map(.. .ok())` skipped the
+/// lag notice and kept the stream open, so the client silently missed
+/// every overtaken event.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lagged_live_stream_ends_instead_of_skipping_the_overtaken_events() {
+    let server = test_server();
+    let session = create_session(&server).await;
+
+    // The stream first (the replay and the subscription exist by the
+    // time oneshot answers), then more events than the retention window
+    // holds — the reader never polls, so the receiver lags.
+    let app = engine_adapter_server::transport::router(server.clone());
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/wmp/events?session_id={session}"))
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    for _ in 0..(engine_adapter_server::outbox::RETAIN + 4) {
+        log_event(&server, &session);
+    }
+
+    // The stream ends (the lag notice closes it) rather than hanging
+    // open behind keepalive pings.
+    use futures_util::StreamExt;
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while stream.next().await.is_some() {}
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "the lagged stream ends so the client reconnects and replays its gap"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1289,6 +1336,57 @@ async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
         serde_json::json!(["b64"]),
         "§2.3: the b64 parameter is critical"
     );
+}
+
+/// The invitation route's body gate (issue #237): a body that is not a
+/// JSON object refuses with `-32602` — it used to mint with the default
+/// TTL and the `session` purpose, answering a malformed request as if it
+/// were spelled. One fixture per malformed shape.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_body_that_is_not_a_json_object_refuses_32602() {
+    let server = Arc::new(EngineServer::new(Config {
+        listen_addr: "127.0.0.1:0".to_owned(),
+        public_url: "https://wallet.example.com".to_owned(),
+        ..Config::default()
+    }));
+    let app = engine_adapter_server::transport::router(server.clone());
+    for body in ["not json {", "[1,2,3]", "\"a string\"", "5"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/wmp/invitation")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer e2e-inviter")
+                    .body(Body::from(body))
+                    .expect("build request"),
+            )
+            .await
+            .expect("serve");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("read body");
+        let answer: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("the refusal is a JSON error object");
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{body:?}: the refusal answers 400"
+        );
+        assert_eq!(
+            answer
+                .pointer("/error/code")
+                .and_then(serde_json::Value::as_i64),
+            Some(-32602),
+            "{body:?}: the invalid-params code (JSON-RPC 2.0 §5.1): {answer}"
+        );
+        assert!(
+            answer.get("invitation").is_none(),
+            "{body:?}: nothing was minted: {answer}"
+        );
+    }
 }
 
 /// The relative-path shape: no `public_url`, the endpoints name the
