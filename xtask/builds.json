@@ -810,6 +810,26 @@
           "features": []
         }
       ]
+    },
+    {
+      "name": "the mobile SDK's circuit sources",
+      "crates": [
+        {
+          "name": "engine-adapter-sdk",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "siros-zkp-catalogues/credential",
+        "siros-mdoc/resolve",
+        "siros-trust"
+      ],
+      "exact": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": []
+        }
+      ]
     }
   ],
   "alone": [

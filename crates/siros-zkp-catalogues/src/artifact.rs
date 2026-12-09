@@ -92,6 +92,12 @@ impl Pinned {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    /// The bytes, for a host that hands the checked file across a foreign interface.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
 }
 
 /// Shows the pin: the bytes are a public artifact, too long to log.

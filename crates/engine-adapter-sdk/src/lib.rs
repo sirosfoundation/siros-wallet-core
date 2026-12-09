@@ -33,6 +33,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod circuits;
 pub mod client;
 pub mod engine;
 // The MLS crypto surface (the wmp-mls spec): the wallet's in-process

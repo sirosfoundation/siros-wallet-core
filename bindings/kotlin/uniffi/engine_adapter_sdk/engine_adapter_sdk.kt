@@ -661,6 +661,18 @@ internal open class UniffiForeignFutureStructVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceCircuitDownloadMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`name`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceCircuitFilesMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`name`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceCircuitFilesMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`name`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceCircuitFilesMethod2 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`name`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceHostMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,)
 }
@@ -711,6 +723,44 @@ internal interface UniffiCallbackInterfacePdpMethod1 : com.sun.jna.Callback {
 }
 internal interface UniffiCallbackInterfacePdpMethod2 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`request`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,)
+}
+@Structure.FieldOrder("download", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceCircuitDownload(
+    @JvmField internal var `download`: UniffiCallbackInterfaceCircuitDownloadMethod0? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `download`: UniffiCallbackInterfaceCircuitDownloadMethod0? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceCircuitDownload(`download`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceCircuitDownload) {
+        `download` = other.`download`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
+}
+@Structure.FieldOrder("read", "keep", "evict", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceCircuitFiles(
+    @JvmField internal var `read`: UniffiCallbackInterfaceCircuitFilesMethod0? = null,
+    @JvmField internal var `keep`: UniffiCallbackInterfaceCircuitFilesMethod1? = null,
+    @JvmField internal var `evict`: UniffiCallbackInterfaceCircuitFilesMethod2? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `read`: UniffiCallbackInterfaceCircuitFilesMethod0? = null,
+        `keep`: UniffiCallbackInterfaceCircuitFilesMethod1? = null,
+        `evict`: UniffiCallbackInterfaceCircuitFilesMethod2? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceCircuitFiles(`read`,`keep`,`evict`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceCircuitFiles) {
+        `read` = other.`read`
+        `keep` = other.`keep`
+        `evict` = other.`evict`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
 }
 @Structure.FieldOrder("requestSign", "requestMatch", "requestVp", "requestDpopProof", "requestConsent", "requestTxCode", "openAuthorization", "requestSigningKey", "requestAttestation", "requestCredentialSelection", "requestResponseEncryptionKey", "requestDecryptCredentialResponse", "progress", "uniffiFree")
 internal open class UniffiVTableCallbackInterfaceHost(
@@ -922,6 +972,14 @@ internal open class UniffiVTableCallbackInterfacePdp(
 
 
 
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -932,6 +990,8 @@ internal interface UniffiLib : Library {
             .also { lib: UniffiLib ->
                 uniffiCheckContractApiVersion(lib)
                 uniffiCheckApiChecksums(lib)
+                uniffiCallbackInterfaceCircuitDownload.register(lib)
+                uniffiCallbackInterfaceCircuitFiles.register(lib)
                 uniffiCallbackInterfaceHost.register(lib)
                 uniffiCallbackInterfaceHttpClient.register(lib)
                 uniffiCallbackInterfacePdp.register(lib)
@@ -984,12 +1044,18 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_method_wmpmls_self_update(`ptr`: Pointer,`groupId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_engine_adapter_sdk_fn_init_callback_vtable_circuitdownload(`vtable`: UniffiVTableCallbackInterfaceCircuitDownload,
+    ): Unit
+    fun uniffi_engine_adapter_sdk_fn_init_callback_vtable_circuitfiles(`vtable`: UniffiVTableCallbackInterfaceCircuitFiles,
+    ): Unit
     fun uniffi_engine_adapter_sdk_fn_init_callback_vtable_host(`vtable`: UniffiVTableCallbackInterfaceHost,
     ): Unit
     fun uniffi_engine_adapter_sdk_fn_init_callback_vtable_httpclient(`vtable`: UniffiVTableCallbackInterfaceHttpClient,
     ): Unit
     fun uniffi_engine_adapter_sdk_fn_init_callback_vtable_pdp(`vtable`: UniffiVTableCallbackInterfacePdp,
     ): Unit
+    fun uniffi_engine_adapter_sdk_fn_func_circuit_artifact(`systemId`: RustBuffer.ByValue,`files`: RustBuffer.ByValue,`download`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_create_engine(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
     fun uniffi_engine_adapter_sdk_fn_func_ping(
@@ -1108,6 +1174,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun ffi_engine_adapter_sdk_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_engine_adapter_sdk_checksum_func_circuit_artifact(
+    ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_create_engine(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_ping(
@@ -1145,6 +1213,14 @@ internal interface UniffiLib : Library {
     fun uniffi_engine_adapter_sdk_checksum_method_wmpmls_self_update(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_constructor_wmpmls_new(
+    ): Short
+    fun uniffi_engine_adapter_sdk_checksum_method_circuitdownload_download(
+    ): Short
+    fun uniffi_engine_adapter_sdk_checksum_method_circuitfiles_read(
+    ): Short
+    fun uniffi_engine_adapter_sdk_checksum_method_circuitfiles_keep(
+    ): Short
+    fun uniffi_engine_adapter_sdk_checksum_method_circuitfiles_evict(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_method_host_request_sign(
     ): Short
@@ -1197,6 +1273,9 @@ private fun uniffiCheckContractApiVersion(lib: UniffiLib) {
 
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: UniffiLib) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 33987.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine() != 40731.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1252,6 +1331,18 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_constructor_wmpmls_new() != 25503.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_circuitdownload_download() != 15992.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_circuitfiles_read() != 35397.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_circuitfiles_keep() != 1186.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_circuitfiles_evict() != 21699.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_method_host_request_sign() != 1394.toShort()) {
@@ -4914,6 +5005,238 @@ public object FfiConverterTypeVpVerifiedRequest: FfiConverterRustBuffer<VpVerifi
 
 
 
+
+
+/**
+ * Why no pinned artifact was obtained.
+ */
+sealed class CircuitException: kotlin.Exception() {
+    
+    /**
+     * The identifier names no system of the catalogue.
+     */
+    class UnknownSystem(
+        
+        val v1: kotlin.String
+        ) : CircuitException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    /**
+     * No source holds the file.
+     */
+    class Absent(
+        ) : CircuitException() {
+        override val message
+            get() = ""
+    }
+    
+    /**
+     * A source failed, for the app's reason.
+     */
+    class Failed(
+        
+        val v1: kotlin.String
+        ) : CircuitException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    /**
+     * A source answered later than at once.
+     */
+    class Pending(
+        ) : CircuitException() {
+        override val message
+            get() = ""
+    }
+    
+    /**
+     * The bytes have this length, another than the pin's.
+     */
+    class Size(
+        
+        val v1: kotlin.ULong
+        ) : CircuitException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    /**
+     * The bytes have the pin's length and another SHA-256.
+     */
+    class Pin(
+        ) : CircuitException() {
+        override val message
+            get() = ""
+    }
+    
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<CircuitException> {
+        override fun lift(error_buf: RustBuffer.ByValue): CircuitException = FfiConverterTypeCircuitError.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCircuitError : FfiConverterRustBuffer<CircuitException> {
+    override fun read(buf: ByteBuffer): CircuitException {
+        
+
+        return when(buf.getInt()) {
+            1 -> CircuitException.UnknownSystem(
+                FfiConverterString.read(buf),
+                )
+            2 -> CircuitException.Absent()
+            3 -> CircuitException.Failed(
+                FfiConverterString.read(buf),
+                )
+            4 -> CircuitException.Pending()
+            5 -> CircuitException.Size(
+                FfiConverterULong.read(buf),
+                )
+            6 -> CircuitException.Pin()
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: CircuitException): ULong {
+        return when(value) {
+            is CircuitException.UnknownSystem -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is CircuitException.Absent -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is CircuitException.Failed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is CircuitException.Pending -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is CircuitException.Size -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterULong.allocationSize(value.v1)
+            )
+            is CircuitException.Pin -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: CircuitException, buf: ByteBuffer) {
+        when(value) {
+            is CircuitException.UnknownSystem -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is CircuitException.Absent -> {
+                buf.putInt(2)
+                Unit
+            }
+            is CircuitException.Failed -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is CircuitException.Pending -> {
+                buf.putInt(4)
+                Unit
+            }
+            is CircuitException.Size -> {
+                buf.putInt(5)
+                FfiConverterULong.write(value.v1, buf)
+                Unit
+            }
+            is CircuitException.Pin -> {
+                buf.putInt(6)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
+
+
+/**
+ * Why an app callback gave no answer.
+ */
+sealed class CircuitFileException: kotlin.Exception() {
+    
+    /**
+     * The app could not complete the call, for this reason.
+     */
+    class Failed(
+        
+        val v1: kotlin.String
+        ) : CircuitFileException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<CircuitFileException> {
+        override fun lift(error_buf: RustBuffer.ByValue): CircuitFileException = FfiConverterTypeCircuitFileError.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCircuitFileError : FfiConverterRustBuffer<CircuitFileException> {
+    override fun read(buf: ByteBuffer): CircuitFileException {
+        
+
+        return when(buf.getInt()) {
+            1 -> CircuitFileException.Failed(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: CircuitFileException): ULong {
+        return when(value) {
+            is CircuitFileException.Failed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+        }
+    }
+
+    override fun write(value: CircuitFileException, buf: ByteBuffer) {
+        when(value) {
+            is CircuitFileException.Failed -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
 /**
  * The client_id scheme of the verifier. Mirrors
  * `engine_ports::ClientIdScheme`.
@@ -5475,6 +5798,212 @@ public object FfiConverterTypeSdkError : FfiConverterRustBuffer<SdkException> {
 
 
 /**
+ * The app's download of a circuit artifact from its mirrors, by file name.
+ */
+public interface CircuitDownload {
+    
+    /**
+     * The bytes of the file `name`, or `None` when no mirror holds it.
+     */
+    fun `download`(`name`: kotlin.String): kotlin.ByteArray?
+    
+    companion object
+}
+
+// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+internal const val IDX_CALLBACK_FREE = 0
+// Callback return codes
+internal const val UNIFFI_CALLBACK_SUCCESS = 0
+internal const val UNIFFI_CALLBACK_ERROR = 1
+internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
+
+/**
+ * @suppress
+ */
+public abstract class FfiConverterCallbackInterface<CallbackInterface: Any>: FfiConverter<CallbackInterface, Long> {
+    internal val handleMap = UniffiHandleMap<CallbackInterface>()
+
+    internal fun drop(handle: Long) {
+        handleMap.remove(handle)
+    }
+
+    override fun lift(value: Long): CallbackInterface {
+        return handleMap.get(value)
+    }
+
+    override fun read(buf: ByteBuffer) = lift(buf.getLong())
+
+    override fun lower(value: CallbackInterface) = handleMap.insert(value)
+
+    override fun allocationSize(value: CallbackInterface) = 8UL
+
+    override fun write(value: CallbackInterface, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceCircuitDownload {
+    internal object `download`: UniffiCallbackInterfaceCircuitDownloadMethod0 {
+        override fun callback(`uniffiHandle`: Long,`name`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCircuitDownload.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`download`(
+                    FfiConverterString.lift(`name`),
+                )
+            }
+            val writeReturn = { value: kotlin.ByteArray? -> uniffiOutReturn.setValue(FfiConverterOptionalByteArray.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: CircuitFileException -> FfiConverterTypeCircuitFileError.lower(e) }
+            )
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeCircuitDownload.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceCircuitDownload.UniffiByValue(
+        `download`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_engine_adapter_sdk_fn_init_callback_vtable_circuitdownload(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeCircuitDownload: FfiConverterCallbackInterface<CircuitDownload>()
+
+
+
+
+
+/**
+ * The app's copies of circuit artifacts, in its bundle or its storage, by file name.
+ */
+public interface CircuitFiles {
+    
+    /**
+     * The bytes the app holds under `name`, or `None` when it holds no such file.
+     */
+    fun `read`(`name`: kotlin.String): kotlin.ByteArray?
+    
+    /**
+     * Keeps `bytes` under `name`: a downloaded file that matched its pin.
+     */
+    fun `keep`(`name`: kotlin.String, `bytes`: kotlin.ByteArray)
+    
+    /**
+     * Removes the copy held under `name`: a copy that failed its pin.
+     */
+    fun `evict`(`name`: kotlin.String)
+    
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceCircuitFiles {
+    internal object `read`: UniffiCallbackInterfaceCircuitFilesMethod0 {
+        override fun callback(`uniffiHandle`: Long,`name`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCircuitFiles.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`read`(
+                    FfiConverterString.lift(`name`),
+                )
+            }
+            val writeReturn = { value: kotlin.ByteArray? -> uniffiOutReturn.setValue(FfiConverterOptionalByteArray.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: CircuitFileException -> FfiConverterTypeCircuitFileError.lower(e) }
+            )
+        }
+    }
+    internal object `keep`: UniffiCallbackInterfaceCircuitFilesMethod1 {
+        override fun callback(`uniffiHandle`: Long,`name`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCircuitFiles.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`keep`(
+                    FfiConverterString.lift(`name`),
+                    FfiConverterByteArray.lift(`bytes`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: CircuitFileException -> FfiConverterTypeCircuitFileError.lower(e) }
+            )
+        }
+    }
+    internal object `evict`: UniffiCallbackInterfaceCircuitFilesMethod2 {
+        override fun callback(`uniffiHandle`: Long,`name`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCircuitFiles.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`evict`(
+                    FfiConverterString.lift(`name`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: CircuitFileException -> FfiConverterTypeCircuitFileError.lower(e) }
+            )
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeCircuitFiles.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceCircuitFiles.UniffiByValue(
+        `read`,
+        `keep`,
+        `evict`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_engine_adapter_sdk_fn_init_callback_vtable_circuitfiles(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeCircuitFiles: FfiConverterCallbackInterface<CircuitFiles>()
+
+
+
+
+
+/**
  * The wallet host: the sub-flows the engine asks the wallet's user for.
  * The Kotlin/Swift implementation is the adapter's
  * `engine_ports::Host`.
@@ -5571,38 +6100,7 @@ public interface Host {
     companion object
 }
 
-// Magic number for the Rust proxy to call using the same mechanism as every other method,
-// to free the callback once it's dropped by Rust.
-internal const val IDX_CALLBACK_FREE = 0
-// Callback return codes
-internal const val UNIFFI_CALLBACK_SUCCESS = 0
-internal const val UNIFFI_CALLBACK_ERROR = 1
-internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
 
-/**
- * @suppress
- */
-public abstract class FfiConverterCallbackInterface<CallbackInterface: Any>: FfiConverter<CallbackInterface, Long> {
-    internal val handleMap = UniffiHandleMap<CallbackInterface>()
-
-    internal fun drop(handle: Long) {
-        handleMap.remove(handle)
-    }
-
-    override fun lift(value: Long): CallbackInterface {
-        return handleMap.get(value)
-    }
-
-    override fun read(buf: ByteBuffer) = lift(buf.getLong())
-
-    override fun lower(value: CallbackInterface) = handleMap.insert(value)
-
-    override fun allocationSize(value: CallbackInterface) = 8UL
-
-    override fun write(value: CallbackInterface, buf: ByteBuffer) {
-        buf.putLong(lower(value))
-    }
-}
 
 // Put the implementation in an object so we don't pollute the top-level namespace
 internal object uniffiCallbackInterfaceHost {
@@ -6513,6 +7011,70 @@ public object FfiConverterOptionalTypeVpVerifiedRequest: FfiConverterRustBuffer<
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeCircuitDownload: FfiConverterRustBuffer<CircuitDownload?> {
+    override fun read(buf: ByteBuffer): CircuitDownload? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCircuitDownload.read(buf)
+    }
+
+    override fun allocationSize(value: CircuitDownload?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCircuitDownload.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CircuitDownload?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCircuitDownload.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeCircuitFiles: FfiConverterRustBuffer<CircuitFiles?> {
+    override fun read(buf: ByteBuffer): CircuitFiles? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCircuitFiles.read(buf)
+    }
+
+    override fun allocationSize(value: CircuitFiles?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCircuitFiles.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CircuitFiles?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCircuitFiles.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypePdp: FfiConverterRustBuffer<Pdp?> {
     override fun read(buf: ByteBuffer): Pdp? {
         if (buf.get().toInt() == 0) {
@@ -6741,6 +7303,29 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
 
 
 
+
+        /**
+         * The circuit artifact of the system `system_id`, as its system rulebook pins it (Section 8).
+         *
+         * The app's `files` answer first, then its `download`. A held copy that fails the pin is
+         * evicted. A downloaded copy that matches is kept in `files`. The answer is the file's bytes,
+         * for the app's prover of that system.
+         *
+         * # Errors
+         *
+         * [`CircuitError::UnknownSystem`] for an identifier of no system. Otherwise the last source's
+         * error when no source gives a matching copy, and the app's error when a keep or an eviction
+         * fails.
+         */
+    @Throws(CircuitException::class) fun `circuitArtifact`(`systemId`: kotlin.String, `files`: CircuitFiles?, `download`: CircuitDownload?): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCallWithError(CircuitException) { _status ->
+    UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_circuit_artifact(
+        FfiConverterString.lower(`systemId`),FfiConverterOptionalTypeCircuitFiles.lower(`files`),FfiConverterOptionalTypeCircuitDownload.lower(`download`),_status)
+}
+    )
+    }
+    
 
         /**
          * Creates the in-process WMP engine with the given configuration and

@@ -1510,6 +1510,8 @@ dependencies = [
  "parking_lot",
  "rustc-hash",
  "serde_json",
+ "sha2 0.11.3",
+ "siros-zkp-catalogues",
  "tokio",
  "uniffi 0.28.3",
  "wmp-core",

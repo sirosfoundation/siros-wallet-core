@@ -4291,6 +4291,8 @@ compiles `plugin` with `credential` and `request`, and none of siros-testkit and
 
 The row "the native hosts' circuit files" is engine-adapter-server's link of siros-zkp-catalogues.
 The server and headless hosts take the pins and `Sources` from it, without `credential`.
+The row "the mobile SDK's circuit sources" is engine-adapter-sdk's link. Its `circuit_artifact`
+takes the pins and `Sources`, so the SDK compiles neither siros-trust nor siros-mdoc's `resolve`.
 
 Gates: I25, I39.
 

@@ -5673,6 +5673,181 @@ public func FfiConverterTypeVpVerifiedRequest_lower(_ value: VpVerifiedRequest) 
     return FfiConverterTypeVpVerifiedRequest.lower(value)
 }
 
+
+/**
+ * Why no pinned artifact was obtained.
+ */
+public enum CircuitError {
+
+    
+    
+    /**
+     * The identifier names no system of the catalogue.
+     */
+    case UnknownSystem(String
+    )
+    /**
+     * No source holds the file.
+     */
+    case Absent
+    /**
+     * A source failed, for the app's reason.
+     */
+    case Failed(String
+    )
+    /**
+     * A source answered later than at once.
+     */
+    case Pending
+    /**
+     * The bytes have this length, another than the pin's.
+     */
+    case Size(UInt64
+    )
+    /**
+     * The bytes have the pin's length and another SHA-256.
+     */
+    case Pin
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCircuitError: FfiConverterRustBuffer {
+    typealias SwiftType = CircuitError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CircuitError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .UnknownSystem(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 2: return .Absent
+        case 3: return .Failed(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 4: return .Pending
+        case 5: return .Size(
+            try FfiConverterUInt64.read(from: &buf)
+            )
+        case 6: return .Pin
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CircuitError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .UnknownSystem(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .Absent:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .Failed(v1):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case .Pending:
+            writeInt(&buf, Int32(4))
+        
+        
+        case let .Size(v1):
+            writeInt(&buf, Int32(5))
+            FfiConverterUInt64.write(v1, into: &buf)
+            
+        
+        case .Pin:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+extension CircuitError: Equatable, Hashable {}
+
+extension CircuitError: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
+
+
+/**
+ * Why an app callback gave no answer.
+ */
+public enum CircuitFileError {
+
+    
+    
+    /**
+     * The app could not complete the call, for this reason.
+     */
+    case Failed(String
+    )
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCircuitFileError: FfiConverterRustBuffer {
+    typealias SwiftType = CircuitFileError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CircuitFileError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .Failed(
+            try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CircuitFileError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .Failed(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(v1, into: &buf)
+            
+        }
+    }
+}
+
+
+extension CircuitFileError: Equatable, Hashable {}
+
+extension CircuitFileError: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
+
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
@@ -6502,6 +6677,286 @@ extension SdkError: Foundation.LocalizedError {
 
 
 /**
+ * The app's download of a circuit artifact from its mirrors, by file name.
+ */
+public protocol CircuitDownload : AnyObject {
+    
+    /**
+     * The bytes of the file `name`, or `None` when no mirror holds it.
+     */
+    func download(name: String) throws  -> Data?
+    
+}
+
+// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+private let IDX_CALLBACK_FREE: Int32 = 0
+// Callback return codes
+private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
+private let UNIFFI_CALLBACK_ERROR: Int32 = 1
+private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceCircuitDownload {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    static var vtable: UniffiVTableCallbackInterfaceCircuitDownload = UniffiVTableCallbackInterfaceCircuitDownload(
+        download: { (
+            uniffiHandle: UInt64,
+            name: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Data? in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCircuitDownload.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.download(
+                     name: try FfiConverterString.lift(name)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterOptionData.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeCircuitFileError.lower
+            )
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterCallbackInterfaceCircuitDownload.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface CircuitDownload: handle missing in uniffiFree")
+            }
+        }
+    )
+}
+
+private func uniffiCallbackInitCircuitDownload() {
+    uniffi_engine_adapter_sdk_fn_init_callback_vtable_circuitdownload(&UniffiCallbackInterfaceCircuitDownload.vtable)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceCircuitDownload {
+    fileprivate static var handleMap = UniffiHandleMap<CircuitDownload>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceCircuitDownload : FfiConverter {
+    typealias SwiftType = CircuitDownload
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+
+
+/**
+ * The app's copies of circuit artifacts, in its bundle or its storage, by file name.
+ */
+public protocol CircuitFiles : AnyObject {
+    
+    /**
+     * The bytes the app holds under `name`, or `None` when it holds no such file.
+     */
+    func read(name: String) throws  -> Data?
+    
+    /**
+     * Keeps `bytes` under `name`: a downloaded file that matched its pin.
+     */
+    func keep(name: String, bytes: Data) throws 
+    
+    /**
+     * Removes the copy held under `name`: a copy that failed its pin.
+     */
+    func evict(name: String) throws 
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceCircuitFiles {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    static var vtable: UniffiVTableCallbackInterfaceCircuitFiles = UniffiVTableCallbackInterfaceCircuitFiles(
+        read: { (
+            uniffiHandle: UInt64,
+            name: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Data? in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCircuitFiles.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.read(
+                     name: try FfiConverterString.lift(name)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterOptionData.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeCircuitFileError.lower
+            )
+        },
+        keep: { (
+            uniffiHandle: UInt64,
+            name: RustBuffer,
+            bytes: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCircuitFiles.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.keep(
+                     name: try FfiConverterString.lift(name),
+                     bytes: try FfiConverterData.lift(bytes)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeCircuitFileError.lower
+            )
+        },
+        evict: { (
+            uniffiHandle: UInt64,
+            name: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCircuitFiles.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.evict(
+                     name: try FfiConverterString.lift(name)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeCircuitFileError.lower
+            )
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterCallbackInterfaceCircuitFiles.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface CircuitFiles: handle missing in uniffiFree")
+            }
+        }
+    )
+}
+
+private func uniffiCallbackInitCircuitFiles() {
+    uniffi_engine_adapter_sdk_fn_init_callback_vtable_circuitfiles(&UniffiCallbackInterfaceCircuitFiles.vtable)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceCircuitFiles {
+    fileprivate static var handleMap = UniffiHandleMap<CircuitFiles>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceCircuitFiles : FfiConverter {
+    typealias SwiftType = CircuitFiles
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+
+
+/**
  * The wallet host: the sub-flows the engine asks the wallet's user for.
  * The Kotlin/Swift implementation is the adapter's
  * `engine_ports::Host`.
@@ -6597,13 +7052,7 @@ public protocol Host : AnyObject {
     
 }
 
-// Magic number for the Rust proxy to call using the same mechanism as every other method,
-// to free the callback once it's dropped by Rust.
-private let IDX_CALLBACK_FREE: Int32 = 0
-// Callback return codes
-private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
-private let UNIFFI_CALLBACK_ERROR: Int32 = 1
-private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
+
 
 // Put the implementation in a struct so we don't pollute the top-level namespace
 fileprivate struct UniffiCallbackInterfaceHost {
@@ -7688,6 +8137,54 @@ fileprivate struct FfiConverterOptionTypeVpVerifiedRequest: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionCallbackInterfaceCircuitDownload: FfiConverterRustBuffer {
+    typealias SwiftType = CircuitDownload?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterCallbackInterfaceCircuitDownload.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterCallbackInterfaceCircuitDownload.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionCallbackInterfaceCircuitFiles: FfiConverterRustBuffer {
+    typealias SwiftType = CircuitFiles?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterCallbackInterfaceCircuitFiles.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterCallbackInterfaceCircuitFiles.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionCallbackInterfacePdp: FfiConverterRustBuffer {
     typealias SwiftType = Pdp?
 
@@ -7996,6 +8493,28 @@ public func uniffiForeignFutureHandleCountEngineAdapterSdk() -> Int {
     UNIFFI_FOREIGN_FUTURE_HANDLE_MAP.count
 }
 /**
+ * The circuit artifact of the system `system_id`, as its system rulebook pins it (Section 8).
+ *
+ * The app's `files` answer first, then its `download`. A held copy that fails the pin is
+ * evicted. A downloaded copy that matches is kept in `files`. The answer is the file's bytes,
+ * for the app's prover of that system.
+ *
+ * # Errors
+ *
+ * [`CircuitError::UnknownSystem`] for an identifier of no system. Otherwise the last source's
+ * error when no source gives a matching copy, and the app's error when a keep or an eviction
+ * fails.
+ */
+public func circuitArtifact(systemId: String, files: CircuitFiles?, download: CircuitDownload?)throws  -> Data {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeCircuitError.lift) {
+    uniffi_engine_adapter_sdk_fn_func_circuit_artifact(
+        FfiConverterString.lower(systemId),
+        FfiConverterOptionCallbackInterfaceCircuitFiles.lower(files),
+        FfiConverterOptionCallbackInterfaceCircuitDownload.lower(download),$0
+    )
+})
+}
+/**
  * Creates the in-process WMP engine with the given configuration and
  * ports. The SDK calls this once and holds the returned handle as its
  * Transport.
@@ -8074,6 +8593,9 @@ private var initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
+    if (uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 33987) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_engine_adapter_sdk_checksum_func_create_engine() != 40731) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -8131,6 +8653,18 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_constructor_wmpmls_new() != 25503) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_engine_adapter_sdk_checksum_method_circuitdownload_download() != 15992) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_circuitfiles_read() != 35397) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_circuitfiles_keep() != 1186) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_circuitfiles_evict() != 21699) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_engine_adapter_sdk_checksum_method_host_request_sign() != 1394) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -8183,6 +8717,8 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
 
+    uniffiCallbackInitCircuitDownload()
+    uniffiCallbackInitCircuitFiles()
     uniffiCallbackInitHost()
     uniffiCallbackInitHttpClient()
     uniffiCallbackInitPdp()
