@@ -492,7 +492,9 @@ impl Handler for EngineHandler {
         // A poisoned mailbox refuses the marks (issue #237): the drop is
         // named — a mark that silently did not happen leaves the
         // sender's message reading undelivered forever.
-        if let Err(crate::PoisonedLock) = self.mailbox.ack(session, &params.message_ids, &params.status)
+        if let Err(crate::PoisonedLock) =
+            self.mailbox
+                .ack(session, &params.message_ids, &params.status)
         {
             eprintln!(
                 "engine-server: the mailbox is poisoned; the '{}' ack of {} message id(s) \

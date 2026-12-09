@@ -440,8 +440,8 @@ async fn get_events(
     // the WebSocket loop's #72 rule, closing beats silently dropping
     // the engine's events): the SSE client reconnects with its
     // Last-Event-ID and the replay above fills its gap.
-    let live_stream = tokio_stream::wrappers::BroadcastStream::new(live)
-        .map_while(|event| event.ok());
+    let live_stream =
+        tokio_stream::wrappers::BroadcastStream::new(live).map_while(|event| event.ok());
     let stream = replayed_stream
         .chain(live_stream)
         .map(|event: crate::outbox::LoggedEvent| {

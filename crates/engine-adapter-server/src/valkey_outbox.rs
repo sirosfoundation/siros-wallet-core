@@ -250,10 +250,7 @@ impl SharedOutbox for ValkeyOutbox {
             .collect())
     }
 
-    fn subscribe(
-        &self,
-        session: &str,
-    ) -> Result<broadcast::Receiver<LoggedEvent>, LogError> {
+    fn subscribe(&self, session: &str) -> Result<broadcast::Receiver<LoggedEvent>, LogError> {
         let sender = self
             .channels
             .entry(session.to_owned())

@@ -147,10 +147,7 @@ impl Outbox {
     pub fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError> {
         // A poison never serves the half-written log (issue #237): the
         // route answers 503, the client retries.
-        let logs = self
-            .logs
-            .lock()
-            .map_err(|_| ReplayError::Poisoned)?;
+        let logs = self.logs.lock().map_err(|_| ReplayError::Poisoned)?;
         let Some(log) = logs.get(session) else {
             // No log: nothing was ever sent. A client past 0 claims to have
             // seen something — behind a log that never existed. A client at
@@ -361,7 +358,11 @@ fn redact(message: &[u8]) -> Vec<u8> {
 /// [`Outbox::write`] derives the session from the message, so the adapter
 /// re-derives and writes the redacted bytes directly.
 impl crate::shared_outbox::SharedOutbox for Outbox {
-    fn write(&self, session: &str, data: &[u8]) -> Result<LoggedEvent, crate::shared_outbox::LogError> {
+    fn write(
+        &self,
+        session: &str,
+        data: &[u8],
+    ) -> Result<LoggedEvent, crate::shared_outbox::LogError> {
         let mut logs = self
             .logs
             .lock()

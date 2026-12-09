@@ -1368,14 +1368,17 @@ async fn an_invitation_body_that_is_not_a_json_object_refuses_32602() {
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .expect("read body");
-        let answer: serde_json::Value = serde_json::from_slice(&bytes)
-            .expect("the refusal is a JSON error object");
+        let answer: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("the refusal is a JSON error object");
         assert_eq!(
-            status, StatusCode::BAD_REQUEST,
+            status,
+            StatusCode::BAD_REQUEST,
             "{body:?}: the refusal answers 400"
         );
         assert_eq!(
-            answer.pointer("/error/code").and_then(serde_json::Value::as_i64),
+            answer
+                .pointer("/error/code")
+                .and_then(serde_json::Value::as_i64),
             Some(-32602),
             "{body:?}: the invalid-params code (JSON-RPC 2.0 §5.1): {answer}"
         );

@@ -62,10 +62,7 @@ impl Mailbox {
         // A poison never reads as a healthy (empty) box: the lock's
         // owner died mid-mutation, the entries may be half-written
         // (issue #237). The caller refuses or logs; nothing here.
-        let mut boxes = self
-            .boxes
-            .lock()
-            .map_err(|_| crate::PoisonedLock)?;
+        let mut boxes = self.boxes.lock().map_err(|_| crate::PoisonedLock)?;
         Ok(params
             .to
             .iter()
