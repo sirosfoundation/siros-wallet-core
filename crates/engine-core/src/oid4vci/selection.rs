@@ -225,7 +225,7 @@ pub async fn select_configurations(
             HostError::Declined => SelectionError::Declined,
             // A host that cannot answer: fail closed — never issue
             // configurations unasked.
-            HostError::Cannot(_) => SelectionError::Invalid,
+            HostError::Cannot(_) | HostError::Unsupported => SelectionError::Invalid,
         })?;
 
     // The answer's set (the plural member; the legacy single member is

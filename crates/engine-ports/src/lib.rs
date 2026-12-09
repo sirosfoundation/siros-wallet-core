@@ -31,6 +31,16 @@
 
 use serde::{Deserialize, Serialize};
 
+mod presentation;
+
+pub use presentation::{
+    Act, ActParams, ActResult, AttackDetectionReport, AuthenticationFactor, AuthenticationParams,
+    AuthenticationResult, AuthenticationStrength, CoreConsentParams, CoreConsentResult,
+    HeldAuthority, InherenceIsolation, InherenceModality, KeyHolder, KnowledgeMethod, PasoState,
+    Recipient, RegisteredCredential, RegisteredDocument, SignalMeasurement, SignalReading,
+    WalletParams, WalletResult, Wording,
+};
+
 // ─── HttpRequest / HttpResponse ──────────────────────────────────────────
 
 /// What an HTTP request is for. The engine core declares the purpose, and
@@ -796,6 +806,10 @@ pub enum HostError {
     /// The host cannot answer (no UI, no key, no credential).
     #[error("engine: host cannot answer: {0}")]
     Cannot(String),
+    /// The host implements no answer to this ask: the default of each ask the presentation core
+    /// adds, which keeps the flow on `main`'s engine path.
+    #[error("engine: the host does not answer this ask")]
+    Unsupported,
 }
 
 /// The sub-flow requests the engine makes of the wallet's host.
@@ -959,6 +973,40 @@ pub trait Host: Send + Sync {
         Err(HostError::Cannot(
             "credential responses are engine-decrypted on this host".to_owned(),
         ))
+    }
+
+    /// Asks the host for the wallet the presentation core reads: the credentials as the
+    /// wallet registered them, its wording, and what its profiles read (design §10.4). The
+    /// default answers [`HostError::Unsupported`], and the flow runs `main`'s engine path.
+    async fn request_wallet(&self, _params: WalletParams) -> Result<WalletResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the End-User to consent to the core's entries: the host shows the screens and
+    /// answers the chosen record ids, or [`HostError::Declined`]. The default answers
+    /// [`HostError::Unsupported`].
+    async fn request_core_consent(
+        &self,
+        _params: CoreConsentParams,
+    ) -> Result<CoreConsentResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the End-User to authenticate at least as strongly as the response needs; a failed
+    /// or cancelled authentication is [`HostError::Declined`]. The default answers
+    /// [`HostError::Unsupported`].
+    async fn request_authentication(
+        &self,
+        _params: AuthenticationParams,
+    ) -> Result<AuthenticationResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the End-User to act on a reply the engine holds: return to the Verifier, or
+    /// dismiss (OpenID4VP 1.0 §15.4.1, §15.9.2). The default answers
+    /// [`HostError::Unsupported`].
+    async fn request_act(&self, _params: ActParams) -> Result<ActResult, HostError> {
+        Err(HostError::Unsupported)
     }
 
     /// Reports progress on a flow (a notification, not a request).

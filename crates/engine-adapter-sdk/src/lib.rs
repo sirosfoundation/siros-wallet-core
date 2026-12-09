@@ -678,6 +678,9 @@ impl From<engine_ports::HostError> for SdkError {
         match err {
             engine_ports::HostError::Declined => Self::Declined,
             engine_ports::HostError::Cannot(detail) => Self::Cannot(detail),
+            unsupported @ engine_ports::HostError::Unsupported => {
+                Self::Cannot(unsupported.to_string())
+            }
         }
     }
 }
