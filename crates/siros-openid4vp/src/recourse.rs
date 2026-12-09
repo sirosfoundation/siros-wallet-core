@@ -202,14 +202,43 @@ impl<'r> Rejected<'r> {
     ///
     /// A URI route in a build without the feature `uri`.
     pub fn reply(&self, policy: DcApiErrors) -> Result<Reply, Fault> {
-        let (Some(code), Some(route)) = (self.failure.code(), &self.route) else {
+        let Some(code) = self.failure.code() else {
             return Ok(Reply::Cancel);
         };
-        let error = ErrorResponse::of(
+        self.answer(
             code,
             ErrorDescription::sanitized(&self.failure.to_string()),
-            route.echo.clone(),
-        );
+            policy,
+        )
+    }
+
+    /// The wallet's refusal of the request on the failure's route: `access_denied` (§8.5)
+    /// without a description, `state` as received; [`Reply::Cancel`] where [`Rejected::reply`]
+    /// cancels. A wallet whose own policy refused the Verifier answers it in place of the
+    /// failure's error, so that the Verifier cannot tell the refusal from a decline (§15.4.1,
+    /// §15.9). A deployment's registration policy, which its trust service applies, is one.
+    ///
+    /// # Errors
+    ///
+    /// A URI route in a build without the feature `uri`.
+    pub fn refusal(&self, policy: DcApiErrors) -> Result<Reply, Fault> {
+        if self.failure.code().is_none() {
+            return Ok(Reply::Cancel);
+        }
+        self.answer(ErrorCode::ACCESS_DENIED, None, policy)
+    }
+
+    /// The error of `code` and `description` on the route, in the clear.
+    fn answer(
+        &self,
+        code: ErrorCode,
+        description: Option<ErrorDescription>,
+        policy: DcApiErrors,
+    ) -> Result<Reply, Fault> {
+        let Some(route) = &self.route else {
+            return Ok(Reply::Cancel);
+        };
+        let error = ErrorResponse::of(code, description, route.echo.clone());
         match (&route.target, policy) {
             (ErrorTarget::DcApi, DcApiErrors::Cancel) => Ok(Reply::Cancel),
             (ErrorTarget::DcApi, DcApiErrors::Respond) => {

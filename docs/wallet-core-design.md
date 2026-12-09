@@ -1528,6 +1528,11 @@ impl<'r> Rejected<'r> {
     /// `response_uri`. `Reply::Cancel` for a terminating failure, without a route, and over the
     /// DC API under `DcApiErrors::Cancel`. A URI route in a build without `uri` is a `Fault`.
     pub fn reply(&self, policy: DcApiErrors) -> Result<Reply, Fault>;
+    /// The wallet's own refusal on the same route: `access_denied` (§8.5) without a description,
+    /// so that the Verifier cannot tell it from a decline (§15.4.1, §15.9); `Reply::Cancel` where
+    /// `reply` cancels. A deployment's registration policy, which its trust service applies,
+    /// refuses this way (section 10.4).
+    pub fn refusal(&self, policy: DcApiErrors) -> Result<Reply, Fault>;
 }
 
 pub enum DcApiErrors { Cancel, Respond }             // §15.9.2; the app's configuration picks one
