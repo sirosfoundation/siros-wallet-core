@@ -88,6 +88,40 @@ async fn post_resolve(
         .into_response()
 }
 
+/// The last-resort error body: a valid JSON-RPC internal-error envelope
+/// (JSON-RPC 2.0 §5.1's members, `wmp_core::error::ERR_INTERNAL_ERROR`)
+/// for the unreachable path where even the error envelope cannot be
+/// serialised. The client always parses a JSON-RPC error, never an empty
+/// body (issue #237: `to_vec(..).unwrap_or_default()` answered `200 OK`
+/// with zero bytes, and a strict client refuses the empty body).
+const INTERNAL_ERROR_ENVELOPE: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"wmp: internal handler error"}}"#;
+
+/// The JSON-RPC error body for a peer failure, shared by the HTTPS and
+/// WebSocket bindings (wmp-transport.md §1: all transports carry the
+/// same JSON-RPC 2.0 messages — one builder, one truth). A
+/// serialisation failure of the envelope itself — unreachable for a
+/// value built of a code and a message — is named in the log and answers
+/// the static internal-error envelope, never an empty body (issue #237).
+fn peer_error_body(err: &wmp_core::handler::HandlerError) -> Vec<u8> {
+    let rpc = err.to_rpc();
+    let json = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {
+            "code": rpc.code,
+            "message": rpc.message,
+        }
+    });
+    serde_json::to_vec(&json).unwrap_or_else(|dropped| {
+        eprintln!(
+            "engine-server: the error envelope for code {} does not serialize ({dropped}); \
+             answering the static internal error",
+            rpc.code
+        );
+        INTERNAL_ERROR_ENVELOPE.as_bytes().to_vec()
+    })
+}
+
 /// `POST /wmp` — the WMP HTTPS binding's request/response mode
 /// (wmp-transport.md §4.2). One JSON-RPC message in, the reply out; a
 /// notification answers empty.
@@ -119,20 +153,9 @@ async fn post_wmp(
     let response = server
         .peer
         .handle_request_sync(&ctx, &body)
-        .unwrap_or_else(|err| {
-            // The peer answered with an internal error; the response is
-            // the JSON-RPC error it named.
-            let rpc = err.to_rpc();
-            let json = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": null,
-                "error": {
-                    "code": rpc.code,
-                    "message": rpc.message,
-                }
-            });
-            Some(serde_json::to_vec(&json).unwrap_or_default())
-        });
+        // The peer answered with an internal error; the response is
+        // the JSON-RPC error it named.
+        .unwrap_or_else(|err| Some(peer_error_body(&err)));
 
     match response {
         Some(bytes) => (
@@ -259,18 +282,7 @@ async fn ws_loop(
                         let response = server
                             .peer
                             .handle_request_sync(&ctx, text.as_bytes())
-                            .unwrap_or_else(|err| {
-                                let rpc = err.to_rpc();
-                                let json = serde_json::json!({
-                                    "jsonrpc": "2.0",
-                                    "id": null,
-                                    "error": {
-                                        "code": rpc.code,
-                                        "message": rpc.message,
-                                    }
-                                });
-                                Some(serde_json::to_vec(&json).unwrap_or_default())
-                            });
+                            .unwrap_or_else(|err| Some(peer_error_body(&err)));
 
                         // A notification answers no frame; a request's
                         // reply goes back as a text frame.
