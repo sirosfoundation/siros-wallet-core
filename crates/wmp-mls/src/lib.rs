@@ -197,7 +197,9 @@ impl OpenMlsProvider {
     /// their scheme" — the mtls/x5c schemes carry the chain, and the
     /// group's peers find the member by it), the basic credential
     /// otherwise (the did/opaque schemes' bare identity string).
-    fn credential(&self) -> CredentialWithKey {
+    /// Fallible: an oversize chain member exceeds the MLS varint range
+    /// (RFC 9420 §2.1.2) and refuses rather than truncating (#291).
+    fn credential(&self) -> Result<CredentialWithKey, HandlerError> {
         let credential = if !self.certificate_chain.is_empty() {
             // The X.509 credential content: the TLS-encoded certificate
             // chain (each cert: uint16 length + DER bytes), which
@@ -205,18 +207,20 @@ impl OpenMlsProvider {
             let mut content = Vec::new();
             for cert in &self.certificate_chain {
                 // The certificate length rides the MLS varint encoding
-                // (RFC 9420 §5.3: 0xxxxxxx for 0-127, 01xxxxxx xxxxxxxx
-                // for 128-16383), NOT a uint16 — the uint16 form writes
-                // `03 36` for 822 bytes where the protocol expects `43 36`.
-                // Found live at the interop: Echo's ts-mls stopped with
-                // "Data length exceeds buffer" on the uint16 form.
-                let len = cert.len().min(16383);
-                if len < 128 {
-                    content.push(len as u8);
-                } else {
-                    content.push(0x40 | ((len >> 8) & 0x3F) as u8);
-                    content.push((len & 0xFF) as u8);
-                }
+                // (RFC 9420 §2.1.2: the two most significant bits of
+                // the first byte encode the length in bytes — 00 = one
+                // byte for 0-63, 01 = two bytes for 64-16383, 10 = FOUR
+                // bytes for 16384-2^30-1, 11 invalid — and the encoded
+                // value MUST use the smallest form), NOT a uint16 and
+                // NOT a capped two-byte form (#291: a certificate
+                // longer than 16383 bytes — a long chain's leaf — got
+                // a wrong length prefix, desyncing the whole chain;
+                // a 64-127 byte length took the one-byte form, which
+                // decodes as a two-byte prefix eating the first DER
+                // byte). Found live at the interop for the 128-16383
+                // range: Echo's ts-mls stopped with "Data length
+                // exceeds buffer" on the uint16 form.
+                mls_varint(cert.len(), &mut content)?;
                 content.extend_from_slice(cert);
             }
             openmls::credentials::Credential::new(
@@ -226,10 +230,10 @@ impl OpenMlsProvider {
         } else {
             BasicCredential::new(self.identity.as_bytes().to_vec()).into()
         };
-        CredentialWithKey {
+        Ok(CredentialWithKey {
             credential,
             signature_key: self.signer.public().to_vec().into(),
-        }
+        })
     }
 
     /// A group's WMP id (`grp-<serial>`), minted. Retained for the engine
@@ -351,7 +355,7 @@ impl MlsProvider for OpenMlsProvider {
         self.signer
             .store(self.crypto.storage())
             .map_err(|e| mls_error(&e.to_string()))?;
-        let credential = self.credential();
+        let credential = self.credential()?;
         let bundle = KeyPackage::builder()
             // The published package must be addable to any group the
             // wire spec's accepted_credential_types ([x509, basic],
@@ -458,7 +462,7 @@ impl MlsProvider for OpenMlsProvider {
                 None,
                 Some(&[CredentialType::Basic, CredentialType::X509]),
             ))
-            .build(&self.crypto, &self.signer, self.credential())
+            .build(&self.crypto, &self.signer, self.credential()?)
             .map_err(|e| mls_error(&e.to_string()))?;
         // The participants the create names join by the add flow once
         // their KeyPackages arrive; the create still answers a Welcome per
@@ -805,6 +809,33 @@ fn mls_error(reason: &str) -> HandlerError {
         Some(serde_json::json!({ "reason": reason })),
     )
     .into()
+}
+
+/// The MLS varint length prefix (RFC 9420 §2.1.2, Table 1): one byte
+/// for 0-63 (`00xxxxxx`), two for 64-16383 (`01xxxxxx` + 8), four for
+/// 16384-2^30-1 (`10xxxxxx` + 24) — always the smallest form the value
+/// fits, as the RFC's minimum-size rule demands. The `11` prefix is
+/// invalid and no form reaches past 2^30-1, so an oversize vector
+/// refuses rather than truncating (#291: the write used to cap every
+/// length at the two-byte form's 16383 maximum).
+fn mls_varint(len: usize, out: &mut Vec<u8>) -> Result<(), HandlerError> {
+    const VARINT_MAX: usize = (1 << 30) - 1;
+    if len < 64 {
+        out.push(len as u8);
+    } else if len < 16384 {
+        out.push(0x40 | ((len >> 8) as u8 & 0x3F));
+        out.push((len & 0xFF) as u8);
+    } else if len <= VARINT_MAX {
+        out.push(0x80 | ((len >> 24) as u8 & 0x3F));
+        out.push((len >> 16) as u8);
+        out.push((len >> 8) as u8);
+        out.push(len as u8);
+    } else {
+        return Err(mls_error(
+            "the vector length exceeds the MLS varint range (RFC 9420 §2.1.2)",
+        ));
+    }
+    Ok(())
 }
 
 /// A group the provider does not hold answers the MLS error.
