@@ -66,7 +66,9 @@ async fn post_wmp_as(
 }
 
 /// `POST /wmp/invitation` with a JSON body, answering the status and the
-/// parsed answer.
+/// parsed answer. The mint rides the group owner's bearer ("e2e-test"):
+/// #277's gate requires the named session to be the CALLER's own, and
+/// both group tests create their group sessions under that principal.
 async fn post_invitation(
     app: &axum::Router,
     body: serde_json::Value,
@@ -75,7 +77,7 @@ async fn post_invitation(
         .method("POST")
         .uri("/wmp/invitation")
         .header("content-type", "application/json")
-        .header("authorization", "Bearer e2e-inviter")
+        .header("authorization", "Bearer e2e-test")
         .body(Body::from(body.to_string()))
         .expect("build");
     let response = app.clone().oneshot(request).await.expect("serve");

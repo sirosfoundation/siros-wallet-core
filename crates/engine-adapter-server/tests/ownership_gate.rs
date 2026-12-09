@@ -629,6 +629,87 @@ async fn the_http_flow_start_refuses_a_foreign_and_an_unknown_session_identicall
     );
 }
 
+// ── The invitation mint's gate (#277) ───────────────────────────────────────
+
+/// `POST /wmp/invitation` as `bearer` with a JSON body, answering the
+/// status and the raw body bytes.
+async fn post_invitation_as(app: &axum::Router, bearer: &str, body: &str) -> (StatusCode, Vec<u8>) {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/wmp/invitation")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {bearer}"))
+        .body(Body::from(body.to_owned()))
+        .expect("build request");
+    let response = app.clone().oneshot(request).await.expect("serve");
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("read body")
+        .to_vec();
+    (status, body)
+}
+
+/// The join mint's ownership gate (#277): the join invitation speaks for
+/// the group's owner — its `sender` is the minter's identity, the wallet
+/// that consumes it joins the named session on that authority — so the
+/// named session must be the caller's own. The refusal is ONE arm for the
+/// session the store does not hold and the session another principal
+/// owns, the same bytes for both, so the mint is not a session-id
+/// enumeration oracle (wmp-transport §4.3.1); the owner's mint answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_join_mint_names_only_a_session_its_caller_owns() {
+    let _server = Arc::new(EngineServer::new(Config {
+        listen_addr: "127.0.0.1:0".to_owned(),
+        public_url: "https://wallet.example.com".to_owned(),
+        ..Config::default()
+    }));
+    let app = engine_adapter_server::transport::router(_server.clone());
+    let session_alice = create_session_as(&app, "e2e-alice").await;
+    let mint_of = |session_id: &str| {
+        format!(r#"{{"purpose":"join","session_id":"{session_id}","group_name":"matrix-gate"}}"#)
+    };
+
+    // The non-owner's mint while alice's session stands, and the same
+    // mint once alice closed it: identical bytes — the mint answers
+    // "does not own" for a live foreign session exactly as for a gone
+    // one, never "does not exist".
+    let (foreign_status, foreign_body) =
+        post_invitation_as(&app, "e2e-mallory", &mint_of(&session_alice)).await;
+    let (close_status, _) = post_wmp_as(
+        &app,
+        Some("e2e-alice"),
+        &format!(
+            r#"{{"jsonrpc":"2.0","method":"wmp.session.close","params":{{"wmp":{{"version":"0.1","session_id":"{session_alice}"}},"reason":"complete"}}}}"#
+        ),
+    )
+    .await;
+    assert_eq!(
+        close_status,
+        StatusCode::NO_CONTENT,
+        "alice closes her session"
+    );
+    let (_, unknown_body) = post_invitation_as(&app, "e2e-mallory", &mint_of(&session_alice)).await;
+    assert_eq!(foreign_status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        foreign_body, unknown_body,
+        "the mint's refusal carries no existence signal"
+    );
+
+    // The owner's mint of its own live session answers the invitation.
+    let session_live = create_session_as(&app, "e2e-alice").await;
+    let (status, body) = post_invitation_as(&app, "e2e-alice", &mint_of(&session_live)).await;
+    assert_eq!(status, StatusCode::OK, "the owner's mint: {body:?}");
+    let answer: serde_json::Value = serde_json::from_slice(&body).expect("the mint answers");
+    assert_eq!(
+        answer
+            .pointer("/invitation/purpose")
+            .and_then(serde_json::Value::as_str),
+        Some("join"),
+        "the owner's mint names the group: {answer}"
+    );
+}
+
 // ── The HTTP surface: the POST /wmp binding ────────────────────────────────
 
 /// The engine's router over a fresh server.
