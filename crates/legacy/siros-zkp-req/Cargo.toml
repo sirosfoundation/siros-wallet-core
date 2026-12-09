@@ -11,6 +11,8 @@ rust-version.workspace = true
 
 [lib]
 name = "siros_zkp_req"
+# The design line's siros-zkp-req documents the library name `siros_zkp_req`; one crate per name documents.
+doc = false
 
 [features]
 # Reading the presentations of a query from a JSON `vp_token`, with siros-codec's strict JSON

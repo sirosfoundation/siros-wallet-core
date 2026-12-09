@@ -11,6 +11,8 @@ rust-version.workspace = true
 
 [lib]
 name = "siros_trust"
+# The design line's siros-trust documents the library name `siros_trust`; one crate per name documents.
+doc = false
 
 [features]
 # The trust store, issuer chains, path validation and the admission witness: X.509 and ECDSA.

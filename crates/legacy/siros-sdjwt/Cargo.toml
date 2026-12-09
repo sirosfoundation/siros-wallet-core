@@ -11,6 +11,8 @@ rust-version.workspace = true
 
 [lib]
 name = "siros_sdjwt"
+# The design line's siros-sdjwt documents the library name `siros_sdjwt`; one crate per name documents.
+doc = false
 
 [dependencies]
 rustc-hash = { workspace = true }

@@ -11,6 +11,8 @@ rust-version.workspace = true
 
 [lib]
 name = "siros_zkp_catalogues"
+# The design line's siros-zkp-catalogues documents the library name `siros_zkp_catalogues`; one crate per name documents.
+doc = false
 
 [features]
 default = ["credential"]

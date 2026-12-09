@@ -11,6 +11,8 @@ rust-version.workspace = true
 
 [lib]
 name = "siros_mdoc"
+# The design line's siros-mdoc documents the library name `siros_mdoc`; one crate per name documents.
+doc = false
 
 [features]
 # ES256 and ES384 verification.
