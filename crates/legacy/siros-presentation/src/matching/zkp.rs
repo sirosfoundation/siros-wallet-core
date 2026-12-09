@@ -171,6 +171,7 @@ impl ZkpQuery {
 
     /// The formats the verifier advertised — the pair selection's input, as the respond
     /// flow re-pairs its choice through the registry (#198).
+    #[cfg(feature = "wallet")]
     pub(crate) fn formats(&self) -> &ZkpFormats {
         &self.formats
     }
