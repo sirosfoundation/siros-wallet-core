@@ -46,6 +46,7 @@ pub struct Prepared<'p, H: CoreHost> {
     request: Request<'p>,
     records: Vec<Picked<'p, H>>,
     resources: Slots<Resource>,
+    need: AuthenticationNeed,
 }
 
 /// A derived record: its query, its option, the wallet's credential, and the transaction it
@@ -130,7 +131,7 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
     ) -> Result<Self, Outcome> {
         let request = Request::authenticated(authenticated)?;
         let mut questions = Vec::new();
-        let records = {
+        let (records, mode) = {
             let accepted = Accepted::new(&request, registry)?;
             let returned = ids
                 .iter()
@@ -156,8 +157,9 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
                 drop(read.chosen(&picked)?);
                 records.push(picked);
             }
-            records
+            (records, accepted.mode().name())
         };
+        let need = need(&request, &records, mode)?;
         Ok(Self {
             authenticated,
             registry,
@@ -165,6 +167,7 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
             request,
             records,
             resources: Slots::of(questions),
+            need,
         })
     }
 
@@ -172,6 +175,15 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
     #[must_use]
     pub fn questions(&self) -> &[Resource] {
         self.resources.questions()
+    }
+
+    /// The End-User authentication [`Prepared::respond`] asks `Platform::authenticate` for: the
+    /// strongest need of the records' profiles (CS-12 §5 item 4; TS12 §3.6), `Presence` for a
+    /// selection without a transaction. A host whose prompt cannot run inside `respond`, such as
+    /// a browser's, prompts with it first (design §10.4).
+    #[must_use]
+    pub const fn need(&self) -> AuthenticationNeed {
+        self.need
     }
 
     /// Phase 2's last step, in order: each record's query read again through its format's
@@ -203,6 +215,7 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
             request,
             records,
             resources,
+            need,
         } = self;
         let routing = authenticated.envelope().routing();
         let mode = routing
@@ -232,7 +245,7 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
             mode,
         };
         let presenting = phase.revalidate(&chosen, &filled, &session)?;
-        let authentication = phase.authenticate(&chosen)?;
+        let authentication = phase.authenticate(need)?;
         let mut vp_token = VpToken::default();
         for Presenting { record, option } in &presenting {
             let members = phase.members(record, &authentication)?;
@@ -257,6 +270,31 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
         }
         Ok(Built::of(response, delivery, used, audience))
     }
+}
+
+/// The strongest need of the records' profiles, each reading its record under the accepted mode;
+/// `Presence` without a transaction.
+fn need<H>(
+    request: &Request<'_>,
+    records: &[Picked<'_, H>],
+    mode: ModeName,
+) -> Result<AuthenticationNeed, Fault> {
+    records
+        .iter()
+        .filter_map(|picked| {
+            picked
+                .transacted
+                .as_ref()
+                .map(|transacted| (picked, transacted))
+        })
+        .map(|(picked, transacted)| {
+            transacted
+                .profile
+                .authentication(transacted.answered(request, picked.credential, mode))
+        })
+        .try_fold(AuthenticationNeed::Presence, |strongest, need| {
+            need.map(|need| strongest.max(need))
+        })
 }
 
 /// The registered response parameters' members, in registration order, each of a name the
@@ -505,28 +543,9 @@ impl<'a, 'r: 'a, H: CoreHost> Phase<'a, 'r, H> {
             .ok_or_else(|| fault(detail!("a record's option its format no longer answers")))
     }
 
-    /// The End-User's authentication, at least as strong as the strongest need of the records'
-    /// profiles; refused when the platform's is weaker.
-    fn authenticate(&self, records: &[Chosen<'r, '_, H>]) -> Result<Authentication, Outcome> {
-        let need = records
-            .iter()
-            .filter_map(|record| {
-                record
-                    .picked
-                    .transacted
-                    .as_ref()
-                    .map(|transacted| (record.picked, transacted))
-            })
-            .map(|(picked, transacted)| {
-                transacted.profile.authentication(transacted.answered(
-                    self.request,
-                    picked.credential,
-                    self.mode,
-                ))
-            })
-            .try_fold(AuthenticationNeed::Presence, |strongest, need| {
-                need.map(|need| strongest.max(need))
-            })?;
+    /// The End-User's authentication, at least as strong as `need`; refused when the platform's
+    /// is weaker.
+    fn authenticate(&self, need: AuthenticationNeed) -> Result<Authentication, Outcome> {
         let authentication = self
             .host
             .get::<dyn Platform>()

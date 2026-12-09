@@ -368,6 +368,75 @@ fn f12_a_ts12_login_answers_over_the_dc_api_under_the_we_build_build() {
     );
 }
 
+/// `Prepared::need`, which a host whose prompt runs before phase 2 reads first (design §10.4):
+/// `Strong` for a TS12 entry (TS12 §3.6), `Strong` for a PaSO type whose risk signals require
+/// `amr` (Risk Signal Registry §2.8), `Presence` for a request without transaction data.
+#[test]
+fn a_prepared_selection_states_the_authentication_its_profiles_need() {
+    use super::flows::{SAN, dc_api, need_of, parameters, pid, signed_object};
+    let context = own_modules(&english(), AMOUNTS);
+    let registry = we_build_registry().expect("the WE BUILD build");
+    let host = host();
+    let data = format!(
+        r#"{{"request":"{}"}}"#,
+        signed(&dc_api_payload(LOGIN, &x509_hash(&leaf())))
+    );
+    let received = dc_api_received(&data);
+    let envelope = Envelope::parse(&received, &registry).expect("an envelope");
+    let authenticated = authentic(&envelope, &registry, &requiring_registration(), &host);
+    assert_eq!(
+        need_of(&authenticated, &[held()], &registry, &host, context),
+        AuthenticationNeed::Strong,
+        "TS12 §3.6"
+    );
+
+    let registry = crate::common::registry().expect("the real registry");
+    let host = super::authenticated_as_a2();
+    let core = super::annex("paso-core.md", "A.1");
+    let entry = siros_testkit::verifier::encode(&core[1]).expect("Core A.1's entry");
+    let payload = format!(
+        r#"{{"response_type":"vp_token","response_mode":"dc_api.jwt","nonce":"{NONCE}","client_metadata":{{"jwks":{{"keys":[{B26_KEY}]}}}},"dcql_query":{},"transaction_data":["{entry}"],"client_id":"{SAN}","expected_origins":["{ORIGIN}"]}}"#,
+        super::member(&core[0], "dcql_query")
+    );
+    let data = format!(r#"{{"request":"{}"}}"#, signed_object(&payload));
+    let received = dc_api("openid4vp-v1-signed", &data);
+    let envelope = Envelope::parse(&received, &registry).expect("an envelope");
+    let authenticated = authentic(&envelope, &registry, &TestTrust::default(), &host);
+    let document = siros_testkit::verifier::paso_document(
+        "https://bank.example/sca/card",
+        "dc+sd-jwt",
+        &super::payment_metadata(),
+        None,
+        siros_testkit::verifier::ISSUER,
+    )
+    .expect("the card's PaSO document");
+    let mut card = Held::new(
+        "card",
+        "dc+sd-jwt",
+        r#"{"type": "https://bank.example/sca/card", "metadata": {}, "values": {"pan_last_four": "1234", "scheme": "visa"},
+            "alg": "ES256", "curve": "P-256", "key_alg": "ES256", "key_curve": "P-256"}"#,
+    )
+    .with_issued()
+    .expect("the issued SD-JWT");
+    card.documents
+        .push(("paso".to_owned(), document.into_bytes()));
+    assert_eq!(
+        need_of(&authenticated, &[card], &registry, &host, context),
+        AuthenticationNeed::Strong,
+        "Risk Signal Registry §2.8: amr required"
+    );
+
+    let data = parameters("dc_api", "");
+    let received = dc_api("openid4vp-v1-unsigned", &data);
+    let envelope = Envelope::parse(&received, &registry).expect("an envelope");
+    let authenticated = authentic(&envelope, &registry, &TestTrust::default(), &host);
+    assert_eq!(
+        need_of(&authenticated, &[pid()], &registry, &host, context),
+        AuthenticationNeed::Presence,
+        "no transaction data"
+    );
+}
+
 /// CS-12 §7.3 item 7; rb-sca-iban §9: an SCA attestation answers only the query a TS12 entry names.
 #[test]
 fn an_sca_attestation_answers_only_the_query_its_transaction_names() {

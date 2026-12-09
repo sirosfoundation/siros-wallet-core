@@ -1838,6 +1838,10 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
                    registry: &'p Registry<H>, env: &'p Env, context: &Context, host: &H)
         -> Result<Self, Outcome>;
     pub fn questions(&self) -> &[Resource];
+    /// The authentication `respond` asks `Platform::authenticate` for: the strongest need of the
+    /// records' profiles, `Presence` without a transaction. A host whose prompt runs before
+    /// `respond` prompts with it first (section 10.4).
+    pub fn need(&self) -> AuthenticationNeed;
     /// In order: each query read again through `FormatHost::answer`; `fetch` answers every
     /// resource, once, in order; the route and its `AnswerRoute`, or the answering mode's refusal
     /// (`Outcome::Refused`, C7 under the sealing module's statement), which ends phase 2 before
@@ -7498,8 +7502,8 @@ and the engine's ports are async. The native engines run the core's steps on a b
 whose module implementations wait on the ports. The browser engine runs on one thread, so its
 modules answer from data it holds. Its `Haip::sign` signs with a key in WASM memory, as the mini
 host's kryptering signer does. Its `Platform::authenticate` returns the authentication the page
-completed before `respond`. The page needs the authentication's strength first: `Prepared` states
-it (`Prepared::need`, a method this section adds). A key that only an asynchronous browser API
+completed before `respond`. The page needs the authentication's strength first: `Prepared::need` states
+it. A key that only an asynchronous browser API
 reaches, WebCrypto or WebAuthn, needs signing as an effect. Decision 13 keeps signing in `Haip`,
 so that trade is the owner's.
 

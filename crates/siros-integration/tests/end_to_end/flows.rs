@@ -87,7 +87,7 @@ pub(super) fn leaf() -> Vec<u8> {
 
 /// A request's parameters: its mode, `client_metadata` with B.2.6's key, the PID query, then
 /// `extra` members.
-fn parameters(mode: &str, extra: &str) -> String {
+pub(super) fn parameters(mode: &str, extra: &str) -> String {
     format!(
         r#"{{"response_type":"vp_token","response_mode":"{mode}","nonce":"{NONCE}","client_metadata":{{"jwks":{{"keys":[{B26_KEY}]}}}},"dcql_query":{PID_QUERY}{extra}}}"#
     )
@@ -212,8 +212,32 @@ pub(super) fn built_by<H: CoreHost + Build, T>(
         .map(|built| read(&built))
 }
 
+/// The End-User authentication phase 2 asks for phase 1's first selection, as `Prepared` states
+/// it before `respond`.
+pub(super) fn need_of<H: CoreHost + Build>(
+    authenticated: &Authenticated<'_>,
+    held: &[Held],
+    registry: &Registry<H>,
+    host: &H,
+    context: &Context<'_>,
+) -> AuthenticationNeed {
+    let env = english();
+    let wallet = Wallet::new(
+        held.iter()
+            .map(|h| h.credential().expect("a credential"))
+            .collect(),
+    )
+    .expect("a wallet");
+    let request = Request::authenticated(authenticated).expect("the request");
+    let ids = first_selection(&request, &wallet, registry, &env, context).expect("a selection");
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    Prepared::prepare(authenticated, &ids, &wallet, registry, &env, context, host)
+        .unwrap_or_else(|outcome| panic!("prepared: {outcome}"))
+        .need()
+}
+
 /// A DC API arrival from the Origin.
-fn dc_api<'a>(protocol: &'a str, data: &'a str) -> Received<'a> {
+pub(super) fn dc_api<'a>(protocol: &'a str, data: &'a str) -> Received<'a> {
     Received::dc_api(
         protocol,
         data,
