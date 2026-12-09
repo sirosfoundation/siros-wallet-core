@@ -65,9 +65,10 @@ fn owned_session(id: &str, subject: &str, sender: &str) -> Session {
         ..Session::default()
     };
     if !sender.is_empty() {
-        session
-            .metadata
-            .insert("wmp.sender".to_owned(), sender.to_owned());
+        session.metadata.insert(
+            wmp_core::sessionservice::METADATA_KEY_SENDER.to_owned(),
+            sender.to_owned(),
+        );
     }
     session
 }
@@ -707,6 +708,77 @@ async fn the_join_mint_names_only_a_session_its_caller_owns() {
             .and_then(serde_json::Value::as_str),
         Some("join"),
         "the owner's mint names the group: {answer}"
+    );
+}
+
+/// The deliver's sender claim (#286): the stored and forwarded envelope
+/// is honest — the claimed `wmp.sender` must be the identity the session
+/// recorded at its create, the owner's own declaration (wmp-core §8.7.1:
+/// "A message on session S is accepted only if it arrives on a transport
+/// connection authenticated as the sender identity recorded for that
+/// session"). A deliver claiming no sender rides the transport binding
+/// alone (§8.10.1); a claim the session never recorded — another
+/// identity, or any at all on a session that recorded none — backs
+/// nothing and stores nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deliver_claims_only_the_sender_its_session_recorded() {
+    let (handler, store, mailbox) = mailbox_handler();
+    store
+        .create(owned_session(
+            "ses-alice",
+            "alice",
+            "x509:san:dns:alice.example.com",
+        ))
+        .expect("seed alice's session");
+    store
+        .create(owned_session("ses-bare", "alice", ""))
+        .expect("seed the bare session");
+
+    // No claim: the recipient infers the sender from the transport
+    // binding (§8.10.1). The claim the session recorded: passes.
+    handler.message_deliver(
+        &ctx_of("alice"),
+        &deliver_params("ses-alice", "", &["ses-alice"]),
+    );
+    handler.message_deliver(
+        &ctx_of("alice"),
+        &deliver_params(
+            "ses-alice",
+            "x509:san:dns:alice.example.com",
+            &["ses-alice"],
+        ),
+    );
+    assert_eq!(
+        box_state(&mailbox, "ses-alice").len(),
+        2,
+        "the unclaimed and the recorded-claim delivers landed"
+    );
+
+    // Another identity: refused, whatever the `to` — the mailbox carries
+    // no attribution the owner never made.
+    handler.message_deliver(
+        &ctx_of("alice"),
+        &deliver_params(
+            "ses-alice",
+            "x509:san:dns:mallory.example.com",
+            &["ses-alice"],
+        ),
+    );
+    assert_eq!(
+        box_state(&mailbox, "ses-alice").len(),
+        2,
+        "the forged sender claim stored nothing"
+    );
+
+    // A claim on a session that recorded no identity: unverifiable, so
+    // refused — fail closed.
+    handler.message_deliver(
+        &ctx_of("alice"),
+        &deliver_params("ses-bare", "x509:san:dns:alice.example.com", &["ses-bare"]),
+    );
+    assert!(
+        box_state(&mailbox, "ses-bare").is_empty(),
+        "the unbacked sender claim stored nothing"
     );
 }
 

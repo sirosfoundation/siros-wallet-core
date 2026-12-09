@@ -395,6 +395,17 @@ impl Handler for EngineHandler {
     /// be NAMED there awaits the spec's Q7 answer and is not decided
     /// here.
     ///
+    /// **The sender claim (#286, same invariant):** the claimed
+    /// `wmp.sender` is stored and forwarded only when it is the identity
+    /// the session recorded at its create — the owner's own declaration,
+    /// so the attribution the mailbox carries is the one the
+    /// authenticated principal established. A deliver claiming no sender
+    /// rides the transport binding alone (§8.10.1: "The recipient can
+    /// trust that the `wmp.sender` is authentic because the transport
+    /// binding was established during session creation"); a claim the
+    /// session never recorded — a different identity, or any at all on a
+    /// session that recorded none — backs nothing and is dropped.
+    ///
     /// The message id: the params' own `message_id` when carried, else
     /// derived — `msg-` + a UUID v4 (issue #232: the id was the
     /// millisecond clock, and two delivers in the same millisecond
@@ -405,11 +416,20 @@ impl Handler for EngineHandler {
     fn message_deliver(&self, ctx: &RequestContext, params: &MessageDeliverParams) {
         use wmp_core::methods::METHOD_MESSAGE_DELIVER;
         // The ownership gate: the session the envelope names must be the
-        // caller's own. A notification can never deliver a JSON-RPC error
-        // back (the peer discards the dispatch error once
+        // caller's own, and the claimed sender must be the identity that
+        // session recorded. A notification can never deliver a JSON-RPC
+        // error back (the peer discards the dispatch error once
         // [`RequestContext::is_notification`] is true), so the refusal is
         // the return: nothing is stored, nothing is pushed.
-        if self.callers_session(ctx, &params.wmp.session_id).is_none() {
+        let Some(session) = self.callers_session(ctx, &params.wmp.session_id) else {
+            return;
+        };
+        if !params.wmp.sender.is_empty()
+            && session
+                .metadata
+                .get(wmp_core::sessionservice::METADATA_KEY_SENDER)
+                .is_none_or(|recorded| recorded != &params.wmp.sender)
+        {
             return;
         }
         // The body (or the ciphertext) rides the envelope verbatim — an
