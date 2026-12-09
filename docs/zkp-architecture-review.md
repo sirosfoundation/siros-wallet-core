@@ -615,7 +615,7 @@ Seen as a general capability system (not just nym_auth), the specification fixes
 
 | Axis | Where nym_auth fixes it | The general surface |
 |---|---|---|
-| The attestation form | `type Form` + `DOCTYPE` + `ISSUER_ALGORITHM`/`DIGEST_ALGORITHM` + `CLAIMS` | the form profile, the doctype, the algorithms, the claims table |
+| The attestation form | `type Form` + `DOCTYPE` + `DIGEST_ALGORITHM` + the systems' curves + `CLAIMS` | the form profile, the doctype, the algorithms, the claims table |
 | The claims grammar | `pattern/grammar.rs` + `form_of`/`read_config` | which query items the rulebook serves, with what parameters |
 | The commitment | `SEED_CLAIM` + the witness phase's seed opening | which claim the seed commits to, how it opens |
 | The pseudonym | `admits`/`verifier_input`/`pseudonym_value` | the verifier-scoped derivation and its policy |

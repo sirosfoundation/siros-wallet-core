@@ -8,6 +8,7 @@ use siros_zkp_req::{CredentialType, PairRefusal, ProofBackend, SystemId, ZkProof
 
 use crate::age::Bounds;
 use crate::catalogue::{Config, Form, Item, Prf, MDOC_DOCTYPE};
+use crate::curve::{CircuitCurves, Curve};
 use crate::verifier_id::sha256;
 
 /// The largest `zk_proof` the proof backends read (`longfellow-libzk-v1`, `vega-v1`).
@@ -170,6 +171,40 @@ impl NymAuthSystem {
     /// The attestation form it proves over.
     pub fn form(self) -> Form {
         Form::Mdoc
+    }
+
+    /// The issuer and device curves its circuit is built for, as the circuit catalog records
+    /// them: P-256 for both. The catalog's `nymauth-longfellow-mdoc-v1` and
+    /// `nymauth-vega-mdoc-v1` entries name no curve.
+    #[must_use]
+    pub const fn curves(self) -> CircuitCurves {
+        match self {
+            Self::LongfellowV1 | Self::VegaV1 => CircuitCurves::P256,
+        }
+    }
+
+    /// Whether a system has a circuit for `curves`: a credential whose issuer and device keys
+    /// are on no listed pair is not ZK-eligible.
+    #[must_use]
+    pub fn any_has_circuit(curves: CircuitCurves) -> bool {
+        Self::ALL
+            .into_iter()
+            .any(|system| system.curves() == curves)
+    }
+
+    /// The device-key curves some system has a circuit for with the issuer curve `issuer`, in
+    /// the order of [`Self::ALL`], each once: the curves a holder key of a ZK-enabled
+    /// credential may be on.
+    #[must_use]
+    pub fn device_curves(issuer: Curve) -> Vec<Curve> {
+        let mut curves = Vec::new();
+        for system in Self::ALL {
+            let pair = system.curves();
+            if pair.issuer == issuer && !curves.contains(&pair.device) {
+                curves.push(pair.device);
+            }
+        }
+        curves
     }
 
     /// The dates E and C may take (Section 2): 0000-01-01 to 9999-12-31 for both systems.

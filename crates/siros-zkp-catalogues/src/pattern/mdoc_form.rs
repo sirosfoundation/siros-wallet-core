@@ -16,8 +16,10 @@ use siros_mdoc::{
     CoseAlgorithm, DigestAlgorithm, ElementIdentifier, IssuerSignedItem, Mdoc, SigStructure,
 };
 
+use crate::curve::{CircuitCurves, Curve};
 use crate::mdoc::{CommitmentFault, ElementFault, FullDateFault};
 
+use super::systems::has_circuit;
 use super::Rulebook;
 
 /// The mdoc's own fields beside the claims: the parts every mdoc form shares, read once for
@@ -223,7 +225,12 @@ pub fn read_mdoc<R: Rulebook + ?Sized>(mdoc: &Mdoc) -> Result<Reading<R>, R::For
     }
     let auth = mdoc.issuer_auth();
     let fault = R::form_error_of;
-    if auth.algorithm() != R::ISSUER_ALGORITHM {
+    // The MSO holds a P-256 device key: siros-mdoc reads no other.
+    let curves = Curve::of_cose_algorithm(auth.algorithm().value()).map(|issuer| CircuitCurves {
+        issuer,
+        device: Curve::P256,
+    });
+    if !curves.is_some_and(has_circuit::<R>) {
         return Err(fault(FormFault::Algorithm(auth.algorithm())));
     }
     let issuer_signature = Signature::parse(SignatureAlgorithm::Es256, auth.signature())

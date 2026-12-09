@@ -31,3 +31,15 @@ default = ["pdp", "mls"]
 pdp = ["dep:reqwest", "dep:tokio"]
 mls = ["dep:wmp-mls"]
 responder = ["dep:jose-rs"]
+
+[dev-dependencies]
+# The PDP client's fail-closed tests (issue #290): the mock endpoint is
+# a raw TCP socket serving canned HTTP — the pattern
+# engine-adapter-server's pdp_contract tests use. The runtime, the
+# test macros and the socket IO; nothing more.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
+
+# The authzen suite exercises SpocpPdp, which the `pdp` feature builds.
+[[test]]
+name = "authzen"
+required-features = ["pdp"]

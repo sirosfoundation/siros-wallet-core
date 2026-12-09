@@ -859,17 +859,27 @@ pub fn untrusted_verifier_data(verifier: &str, detail: &str) -> serde_json::Valu
 /// The x509_hash identity of a did:mls request's VERIFIER (the JAR's
 /// signer), for the PDP evaluation's subject: the client_id names the
 /// MLS group (the audience), and the PDP's whitelist matches the
-/// signer's certificate hash, not the group id. `None` when the
+/// signer's certificate hash, not the group id (wmp-mls §9: the
+/// verifier's authenticity is established by the request object's
+/// signature against its certificate chain and never through the DID —
+/// "the policy evaluation over the verified chain"). `None` when the
 /// request is not a did:mls form, or the x5c leaf is unreadable (the
 /// caller falls back to the raw client_id, preserving the fail-closed
 /// rule: an unreadable leaf means the PDP cannot identify the verifier
 /// and denies).
 ///
+/// The form: the DID [`did_of`] reads — the bare `did:mls:` spelling
+/// or the one behind the `decentralized_identifier:` prefix (OpenID4VP
+/// 1.0 §5.9.3 spells the client_id_scheme's name in full; the two are
+/// the same scheme). The subject step takes the same read the key
+/// material step takes, so one request names one verifier both ways.
+///
 /// The hash: OpenID4VP 1.0 §5.2.3 — the base64url-unpadded SHA-256 over
 /// the leaf DER, the same computation the x509_hash scheme's own
 /// validation runs (request.rs).
 fn did_mls_verifier_subject(auth_req: &AuthorizationRequest) -> Option<String> {
-    if !auth_req.client_id.starts_with("did:mls:") {
+    let did = did_of(&auth_req.client_id)?;
+    if !did.starts_with("did:mls:") {
         return None;
     }
     // The x5c entries are base64-encoded DER (RFC 7515 §4.1.6, the

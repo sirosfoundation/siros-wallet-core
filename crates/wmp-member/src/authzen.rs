@@ -101,8 +101,9 @@ impl AuthZenRequest {
 }
 
 /// The evaluation's outcome. Fail-closed: every failure mode — the
-/// PDP unreachable, the response malformed, the decision not a
-/// boolean — denies, with the reason named for the log.
+/// PDP unreachable, its evaluation refused (a non-2xx status, issue
+/// #290), the response malformed, the decision not a boolean — denies,
+/// with the reason named for the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Allow,
@@ -164,8 +165,22 @@ impl SpocpPdp {
         })
     }
 
-    /// Evaluate one request, fail-closed: any transport or parse
-    /// failure denies.
+    /// Evaluate one request, fail-closed: any transport failure, any
+    /// non-2xx status, and any parse failure denies.
+    ///
+    /// A non-2xx is an evaluation failure, never a decision (issue
+    /// #290): the AuthZEN Authorization API's HTTP binding carries a
+    /// decision only in a 200 — "a successful request that results in
+    /// a deny is indicated by a 200 OK status code with a
+    /// `{\"decision\": false}` payload", and a 4xx/5xx body is "an
+    /// error message string ... unrelated to the outcome of an
+    /// authorization decision" (AuthZEN 1.0 §10.1.2). The body a
+    /// refusal status carries is therefore never parsed for a
+    /// decision — before this, an error document quoting
+    /// `"decision": true` (an echo of the request, a proxy's
+    /// passthrough, a debug endpoint) read as an allow and joined the
+    /// member. Every caller treats [`Decision::Deny`] as the refusal,
+    /// so a PDP outage is a closed door, never an open one.
     pub async fn evaluate(&self, request: &AuthZenRequest) -> Decision {
         match self
             .client
@@ -176,6 +191,13 @@ impl SpocpPdp {
         {
             Ok(response) => {
                 let status = response.status();
+                if !status.is_success() {
+                    tracing::warn!(
+                        "the PDP answered {status} — an evaluation failure, \
+                         not a decision (AuthZEN 1.0 §10.1.2) — denying"
+                    );
+                    return Decision::Deny;
+                }
                 match response.json::<serde_json::Value>().await {
                     Ok(body) => match parse_authzen_decision(&body) {
                         Ok(decision) => decision,

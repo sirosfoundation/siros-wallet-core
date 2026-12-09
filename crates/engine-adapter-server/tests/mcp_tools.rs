@@ -23,7 +23,9 @@ use wmp_core::session::MemorySessionStore;
 use wmp_core::sessionservice::{SessionHandler, SessionService, SessionServiceConfig};
 use wmp_core::types::Capabilities;
 
-use engine_adapter_server::mcp_tools::{McpToolProfile, CAPABILITY_MCP};
+use engine_adapter_server::config::Config;
+use engine_adapter_server::mcp_tools::{DebugState, McpToolProfile, CAPABILITY_MCP};
+use engine_adapter_server::outbox::Outbox;
 
 /// A fixed clock (the session service's `now`).
 fn fixed_clock() -> wmp_core::sessionservice::Clock {
@@ -45,9 +47,21 @@ fn counter_entropy() -> wmp_core::sessionservice::EntropyFn {
 
 /// The engine-side peer shape: a session service advertising the engine's
 /// supported set (flows + `mcp` when `mcp_tools`), the MCP profile registered
-/// on the peer's registry — [crate::build_peer]'s wiring, in test form.
+/// on the peer's registry — [crate::build_peer]'s wiring, in test form. The
+/// debug state (issue #236) is the same handles build_peer threads; a bare
+/// profile answers "unavailable" for every source.
 fn mcp_peer(mcp_tools: bool) -> Arc<Peer> {
-    let store = Arc::new(MemorySessionStore::new());
+    peer_over(mcp_tools, Arc::new(MemorySessionStore::new()), None)
+}
+
+/// The peer over caller-held state: the session service and the debug
+/// tools read the SAME store (the sessions the status tool counts are
+/// the sessions the peer serves).
+fn peer_over(
+    mcp_tools: bool,
+    store: Arc<MemorySessionStore>,
+    state: Option<DebugState>,
+) -> Arc<Peer> {
     let mut supported = Capabilities(
         [(
             "flows".to_owned(),
@@ -76,11 +90,13 @@ fn mcp_peer(mcp_tools: bool) -> Arc<Peer> {
         .expect("the service config is valid"),
     );
     let handler = Arc::new(SessionHandler::new(service, fixed_clock()));
+    let mut profile = McpToolProfile::new(mcp_tools).with_clock(fixed_clock());
+    if let Some(state) = state {
+        profile = profile.with_state(state);
+    }
     PeerBuilder::new(handler)
         .session_store(store.clone())
-        .profile(Arc::new(
-            McpToolProfile::new(mcp_tools).with_clock(fixed_clock()),
-        ))
+        .profile(Arc::new(profile))
         .expect("register the mcp profile")
         .build()
 }
@@ -311,4 +327,179 @@ fn a_call_answers_the_debug_tool_and_an_unknown_tool_refuses() {
     )
     .expect_err("the unknown tool refuses");
     assert_eq!(err["error"]["code"], wmp_core::error::ERR_INVALID_PARAMS);
+}
+
+/// The report a tool call answers, parsed out of its text content (the
+/// MCP tool-result shape: the report rides as JSON text).
+fn call_report(peer: &Arc<Peer>, ctx: &RequestContext, tool: &str) -> serde_json::Value {
+    let call = request(
+        peer,
+        ctx,
+        "tools/call",
+        json!({ "name": tool, "arguments": {} }),
+    )
+    .expect("the tool call answers");
+    let text = call["content"][0]["text"]
+        .as_str()
+        .expect("the tool's text answer");
+    serde_json::from_str(text).expect("the answer's text is a JSON report")
+}
+
+/// Issue #236: the status tool answers the live state its description
+/// names — the sessions the store holds and the outbox's fill level,
+/// read at call time — and names "unavailable" for the sources this
+/// engine's shape does not carry (the in-flight flow registry, the ask
+/// queue behind the host bridge), never a constant text.
+#[test]
+fn the_status_tool_answers_the_live_state() {
+    let store = Arc::new(MemorySessionStore::new());
+    let outbox = Arc::new(Outbox::new());
+    let peer = peer_over(
+        true,
+        store.clone(),
+        Some(DebugState {
+            store: store.clone(),
+            outbox: outbox.clone(),
+            config: Config::default(),
+        }),
+    );
+    let (session_id, session_ctx) = create_session(&peer, true);
+    // Two events on the session's log: the outbox's fill level the
+    // status tool must read (the same write the SSE transport does).
+    let event = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "wmp.flow.progress",
+        "params": { "wmp": { "session_id": session_id, "version": "0.1" } }
+    })
+    .to_string();
+    outbox.write(event.as_bytes());
+    outbox.write(event.as_bytes());
+
+    let report = call_report(&peer, &session_ctx, "wallet.debug.status");
+    // One session created, two events written — the known answers, read
+    // back through the tool.
+    assert_eq!(
+        report["sessions"].as_i64(),
+        Some(1),
+        "the live session count: {report}"
+    );
+    assert_eq!(
+        report["outbox_backlog"]["session_logs"].as_i64(),
+        Some(1),
+        "one session's log: {report}"
+    );
+    assert_eq!(
+        report["outbox_backlog"]["retained_events"].as_i64(),
+        Some(2),
+        "the two written events: {report}"
+    );
+    assert_eq!(
+        report["in_flight_flows"], "unavailable",
+        "no in-flight registry exists to read: {report}"
+    );
+    assert_eq!(
+        report["ask_queue_depth"], "unavailable",
+        "the ask queue is the host bridge's, built after the peer: {report}"
+    );
+}
+
+/// Issue #236's redaction: the config tool answers the settings the
+/// engine runs under and the capabilities it supports, and the config's
+/// secrets and key material — the PDP bearer, the participant key, the
+/// PKCS#11 material, the certificate chain — never answer, not even as
+/// a presence marker.
+#[test]
+fn the_config_tool_answers_the_redacted_settings() {
+    let config = Config {
+        participant_id: "x509:san:dns:engine.example.com".to_owned(),
+        relay_mode: true,
+        pdp_token: "secret-pdp-bearer".to_owned(),
+        participant_cert_pem: "-----BEGIN CERTIFICATE-----".to_owned(),
+        participant_key_pem: "-----BEGIN PRIVATE KEY-----".to_owned(),
+        pkcs11_module: "/lib/softhsm.so".to_owned(),
+        pkcs11_pin: "the-pin".to_owned(),
+        pkcs11_key_label: "the-key".to_owned(),
+        ..Config::default()
+    };
+    let peer = peer_over(
+        true,
+        Arc::new(MemorySessionStore::new()),
+        Some(DebugState {
+            store: Arc::new(MemorySessionStore::new()),
+            outbox: Arc::new(Outbox::new()),
+            config,
+        }),
+    );
+    let (_, session_ctx) = create_session(&peer, true);
+
+    let report = call_report(&peer, &session_ctx, "wallet.debug.config");
+    assert_eq!(
+        report["participant_id"], "x509:san:dns:engine.example.com",
+        "the settings answer: {report}"
+    );
+    assert_eq!(report["relay_mode"], true, "the settings answer: {report}");
+    // The supported set the negotiation takes from (core §10.3) and the
+    // security modes the well-known advertises — the real capabilities,
+    // not a "mcp tools enabled" string.
+    assert!(
+        report["supported_capabilities"]
+            .as_object()
+            .is_some_and(|capabilities| capabilities.contains_key("flows")),
+        "the supported set answers: {report}"
+    );
+    assert!(
+        report["security_modes"]
+            .as_array()
+            .is_some_and(|modes| !modes.is_empty()),
+        "the security modes answer: {report}"
+    );
+    for withheld in [
+        "pdp_token",
+        "participant_cert_pem",
+        "participant_key_pem",
+        "pkcs11_module",
+        "pkcs11_slot_id",
+        "pkcs11_pin",
+        "pkcs11_key_label",
+        "pkcs11_alg",
+    ] {
+        assert!(
+            report.get(withheld).is_none(),
+            "the redaction withholds {withheld}: {report}"
+        );
+    }
+    let call = request(
+        &peer,
+        &session_ctx,
+        "tools/call",
+        json!({ "name": "wallet.debug.config" }),
+    )
+    .expect("the config call answers");
+    let text = call["content"][0]["text"].as_str().expect("the text");
+    for secret in ["secret-pdp-bearer", "the-pin", "the-key", "PRIVATE"] {
+        assert!(
+            !text.contains(secret),
+            "the redacted material leaks into the answer: {text}"
+        );
+    }
+}
+
+/// Issue #236's no-fabrication arm: a profile built bare (no state
+/// threaded — the unit-test shape, no engine behind it) answers
+/// "unavailable" for every source, never an invented value.
+#[test]
+fn a_bare_profile_answers_unavailable_rather_than_fabricated_state() {
+    let peer = mcp_peer(true);
+    let (_, session_ctx) = create_session(&peer, true);
+    let report = call_report(&peer, &session_ctx, "wallet.debug.status");
+    assert_eq!(
+        report["sessions"], "unavailable",
+        "no store to read: {report}"
+    );
+    assert_eq!(
+        report["outbox_backlog"], "unavailable",
+        "no outbox to read: {report}"
+    );
+    let report = call_report(&peer, &session_ctx, "wallet.debug.config");
+    assert_eq!(report, "unavailable", "no config to answer: {report}");
 }

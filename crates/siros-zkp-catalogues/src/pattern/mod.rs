@@ -41,7 +41,7 @@ pub mod witness;
 use serde_json::Value;
 #[cfg(feature = "request")]
 use siros_codec::signature::Signature;
-use siros_mdoc::{CoseAlgorithm, DigestAlgorithm};
+use siros_mdoc::DigestAlgorithm;
 use siros_zkp_req::{CredentialType, InputName};
 use std::fmt::Debug;
 
@@ -81,9 +81,6 @@ pub trait Rulebook {
 
     /// The `docType` of the attestation and of its namespace.
     const DOCTYPE: &'static str;
-
-    /// The COSE algorithm the issuer signs with.
-    const ISSUER_ALGORITHM: CoseAlgorithm;
 
     /// The MSO's digest algorithm.
     const DIGEST_ALGORITHM: DigestAlgorithm;
