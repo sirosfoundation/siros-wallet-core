@@ -3,7 +3,9 @@
 //! confidentiality"), and the session it gives.
 
 use serde_json::Value;
-use siros_oid4vp::{ec_jwk_thumbprint, ClientId, Handover, JwkThumbprint, Nonce, Origin};
+use siros_oid4vp::{
+    jwk_thumbprint as thumbprint_of, ClientId, Handover, JwkThumbprint, Nonce, Origin,
+};
 
 use crate::policy::PolicyRule;
 
@@ -146,7 +148,7 @@ impl CheckedRequest {
         let known = self
             .encryption_keys
             .iter()
-            .any(|k| ec_jwk_thumbprint(k).as_ref() == Some(jwk_thumbprint));
+            .any(|k| thumbprint_of(k).as_ref() == Some(jwk_thumbprint));
         if !known {
             return Err(KeyNotInRequest);
         }

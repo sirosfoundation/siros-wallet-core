@@ -66,7 +66,7 @@ mod x509;
 
 pub use client_id::{ClientId, ClientIdError, ClientIdPrefix};
 pub use error_code::ErrorCode;
-pub use handover::{ec_jwk_thumbprint, Handover, HandoverInvalid, JwkThumbprint};
+pub use handover::{jwk_thumbprint, Handover, HandoverInvalid, JwkThumbprint};
 pub use jws_rules::JwsRule;
 pub use parameters::{Nonce, ParameterFault, State, VerifierInfoRule};
 pub use protocol::Protocol;

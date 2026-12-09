@@ -43,7 +43,7 @@ use siros_codec::base64url;
 use siros_codec::cbor::Value as Cbor;
 use siros_codec::date::DateTime;
 use siros_codec::signature::{Signature as HostSignature, SignatureAlgorithm};
-use siros_oid4vp::ec_jwk_thumbprint;
+use siros_oid4vp::jwk_thumbprint;
 use siros_zkp_req::ZkProof;
 use x509_cert::builder::{Builder, CertificateBuilder, Profile};
 use x509_cert::name::Name;
@@ -330,7 +330,7 @@ pub fn session(query: &Value, nonce: &str) -> Session {
         Channel::Redirect,
     )
     .unwrap();
-    let thumbprint = ec_jwk_thumbprint(&encryption_jwk()).unwrap();
+    let thumbprint = jwk_thumbprint(&encryption_jwk()).unwrap();
     Session {
         handover: checked.handover(&thumbprint).unwrap(),
         verifier_id: VerifierId::x509_san_dns(checked.client_id(), Intermediary::Absent).unwrap(),

@@ -33,7 +33,8 @@ pub enum MdocError {
     /// `valueDigests` is no non-empty map from namespaces to non-empty maps from `digestID` to
     /// digests of the algorithm's length, each namespace and `digestID` once.
     ValueDigests(#[source] ValueDigestsFault),
-    /// `deviceKeyInfo.deviceKey` is no P-256 `COSE_Key` with 32-byte coordinates.
+    /// `deviceKeyInfo.deviceKey` is no `COSE_Key` of an EC2, OKP or AKP key this crate
+    /// reads.
     DeviceKey(#[source] DeviceKeyFault),
     /// `keyAuthorizations` breaks its CDDL, repeats a name, or names a namespace both whole and
     /// by its elements.
@@ -175,15 +176,24 @@ pub enum DeviceKeyFault {
     /// `deviceKeyInfo` has no `deviceKey`.
     #[error("`deviceKeyInfo` has no `deviceKey`")]
     Absent,
-    /// `kty` (label 1) is not 2, EC2.
-    #[error("`kty` (label 1) is not 2, EC2")]
+    /// `kty` (label 1) is not one of 2 (EC2), 1 (OKP) and 7 (AKP) (RFC 9053, Section 13;
+    /// RFC 9964, Section 8.1.2).
+    #[error("`kty` (label 1) is not one of 2, EC2; 1, OKP; and 7, AKP")]
     KeyType,
-    /// `crv` (label -1) is not 1, P-256, or 2, P-384.
-    #[error("`crv` (label -1) is not 1, P-256, or 2, P-384")]
+    /// `crv` (label -1) names no curve the key type reads: 1 (P-256) or 2 (P-384) for an EC2
+    /// key (RFC 9053, Section 7.1.1), 6 (Ed25519) or 7 (Ed448) for an OKP key (RFC 9053,
+    /// Section 7.1).
+    #[error("`crv` (label -1) names no curve the key type reads")]
     Curve,
-    /// `x` (label -2) or `y` (label -3) is not a byte string of the curve's coordinate size.
+    /// `alg` (label 3) names no ML-DSA parameter set: -48 (ML-DSA-44), -49 (ML-DSA-65) or
+    /// -50 (ML-DSA-87) (RFC 9964, Section 8.1.1).
+    #[error("`alg` (label 3) names no ML-DSA parameter set")]
+    Algorithm,
+    /// `x` (label -2), `y` (label -3) or an AKP key's `pub` (label -1) is not a byte string
+    /// of the size its type gives it.
     #[error(
-        "`x` (label -2) or `y` (label -3) is not a byte string of the curve's coordinate size"
+        "`x` (label -2), `y` (label -3) or an AKP key's `pub` (label -1) is not a byte string \
+         of the size its type gives it"
     )]
     Coordinate,
 }

@@ -12,6 +12,10 @@ description = "The flow runtime and the OpenID4 flow family on top of it — the
 [dependencies]
 engine-ports = { path = "../engine-ports" }
 wmp-core = { path = "../wmp-core" }
+# The one RFC 7638 JWK thumbprint helper of the key module (#351): the
+# proof-header `kid` (oid4vci) and the verifier's response-encryption key's
+# thumbprint (oid4vp).
+siros-codec = { workspace = true }
 jose-rs = { version = "0.13.1", default-features = false }
 # jose-rs's crypto backend, pinned the same way jose-rs pins it
 # (rustcrypto only, no pkcs11) — the SHA-256 for the PKCE S256 challenge.

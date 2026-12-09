@@ -1,8 +1,8 @@
 //! The rules of SD-JWT VC (draft-ietf-oauth-sd-jwt-vc-19) over a stored SD-JWT.
 
-use siros_codec::base64url;
+use serde_json::Value;
 use siros_codec::date::DateTime;
-use siros_codec::key::{EcCurve, EcKey, PublicKey};
+use siros_codec::key::{KeyFault, KeyMember, KeyMemberFault, PublicKey};
 use siros_dcql::{CryptographicBinding, Vct};
 use siros_sdjwt::{Claim, ClaimValue, Element, Object, SdJwt};
 
@@ -81,40 +81,72 @@ impl SdJwtVc {
     }
 }
 
-/// The key of `cnf`'s `jwk`: `kty` `EC`, `crv` `P-256` or `P-384`, and `x` and `y` of the
-/// curve's coordinate size in base64url (RFC 7518, Section 6.2.1).
+/// The key of `cnf`'s `jwk`: an EC key (RFC 7518, Section 6.2.1), an OKP key (RFC 8037,
+/// Section 2) or an AKP key (RFC 9964, Section 3) — read by the one JWK reader of the
+/// codec's key module, over the claims' JSON value of the `jwk`.
 fn cnf_jwk(cnf: &Object) -> Result<PublicKey, HolderKeyError> {
     let jwk = match cnf.get("jwk").map(Claim::value) {
         Some(ClaimValue::Object(jwk)) => jwk,
         _ => return Err(HolderKeyError::Jwk),
     };
-    let text = |name: &str| match jwk.get(name).map(Claim::value) {
-        Some(ClaimValue::String(text)) => Some(text.as_str()),
-        _ => None,
-    };
-    if text("kty") != Some("EC") {
-        return Err(HolderKeyError::KeyType);
+    PublicKey::from_jwk(&json_value(jwk)).map_err(holder_key_fault)
+}
+
+/// The holder-key refusal of the JWK reader's fault.
+fn holder_key_fault(fault: KeyFault) -> HolderKeyError {
+    match fault {
+        KeyFault::KeyType => HolderKeyError::KeyType,
+        KeyFault::Curve => HolderKeyError::Curve,
+        KeyFault::Algorithm => HolderKeyError::Algorithm,
+        KeyFault::Member(member, fault) => HolderKeyError::Coordinate(
+            match member {
+                KeyMember::X => Coordinate::X,
+                KeyMember::Y => Coordinate::Y,
+                KeyMember::Pub => Coordinate::Pub,
+            },
+            match fault {
+                KeyMemberFault::Absent => CoordinateFault::NotString,
+                KeyMemberFault::Base64(e) => CoordinateFault::Base64(e),
+                KeyMemberFault::Length(len) => CoordinateFault::Length(len),
+            },
+        ),
     }
-    let curve = text("crv")
-        .and_then(EcCurve::from_jwk_crv)
-        .ok_or(HolderKeyError::Curve)?;
-    let coordinate = |which: Coordinate, name: &str| -> Result<Vec<u8>, HolderKeyError> {
-        let fault = |fault| HolderKeyError::Coordinate(which, fault);
-        let bytes = base64url::decode(text(name).ok_or(fault(CoordinateFault::NotString))?)
-            .map_err(|e| fault(CoordinateFault::Base64(e)))?;
-        if bytes.len() == curve.coordinate_length() {
-            Ok(bytes)
-        } else {
-            Err(fault(CoordinateFault::Length(bytes.len())))
+}
+
+/// The JSON value of the claims' `object`: every member its disclosures revealed, at its
+/// name.
+fn json_value(object: &Object) -> Value {
+    let mut members: Vec<(String, Value)> = Vec::with_capacity(object.members().len());
+    for (name, claim) in object.members() {
+        // A repeated name keeps its first member, as `Object::get` reads it.
+        if members.iter().any(|(held, _)| held == name) {
+            continue;
         }
-    };
-    let (x, y) = (
-        coordinate(Coordinate::X, "x")?,
-        coordinate(Coordinate::Y, "y")?,
-    );
-    EcKey::new(curve, &x, &y)
-        .map(PublicKey::Ec2)
-        .map_err(|_| HolderKeyError::Coordinate(Coordinate::X, CoordinateFault::Length(x.len())))
+        members.push((name.to_owned(), json_claim(claim.value())));
+    }
+    Value::Object(serde_json::Map::from_iter(members))
+}
+
+/// The JSON value of one processed claim (SD-JWT VC, Section 9.1.2: an array keeps its
+/// issued positions — an element the credential kept back has no value, and reads as
+/// `null`).
+fn json_claim(value: &ClaimValue) -> Value {
+    match value {
+        ClaimValue::Null => Value::Null,
+        ClaimValue::Bool(b) => Value::Bool(*b),
+        ClaimValue::Number(number) => Value::Number(number.clone()),
+        ClaimValue::String(text) => Value::String(text.clone()),
+        ClaimValue::Array(elements) => Value::Array(
+            elements
+                .iter()
+                .map(|element| match element {
+                    Element::Present(claim) => json_claim(claim.value()),
+                    Element::Withheld => Value::Null,
+                })
+                .collect(),
+        ),
+        ClaimValue::Object(object) => json_value(object),
+    }
 }
 
 /// Whether a disclosure reveals `claim` or one of its sub-claims.

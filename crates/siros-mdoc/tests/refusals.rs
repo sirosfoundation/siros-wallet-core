@@ -275,6 +275,54 @@ fn each_rule_refuses_its_fixture() {
             Got::Mdoc(MdocError::DeviceKey(DeviceKeyFault::Coordinate)),
         ),
         (
+            // RFC 9053, Section 13.1: `kty` 3 is RSA, which a device key never is.
+            "device_key of kty RSA",
+            edited(|p| p.device_key[0].1 = Value::Unsigned(3)),
+            Got::Mdoc(MdocError::DeviceKey(DeviceKeyFault::KeyType)),
+        ),
+        (
+            // RFC 9053, Sections 13.2 and 7.1: an OKP key's `crv` values are 6 (Ed25519)
+            // and 7 (Ed448), not EC2's 1.
+            "device_key of kty OKP with crv 1",
+            edited(|p| p.device_key[0].1 = Value::Unsigned(1)),
+            Got::Mdoc(MdocError::DeviceKey(DeviceKeyFault::Curve)),
+        ),
+        (
+            // RFC 8032, Section 5.2.1: an Ed448 public key is 57 bytes, not 32.
+            "device_key of Ed448 with a 32-byte public key",
+            edited(|p| {
+                p.device_key = vec![
+                    (Value::Unsigned(1), Value::Unsigned(1)),
+                    (Value::Negative(0), Value::Unsigned(7)),
+                    (Value::Negative(1), Value::Bytes(vec![0; 32])),
+                ];
+            }),
+            Got::Mdoc(MdocError::DeviceKey(DeviceKeyFault::Coordinate)),
+        ),
+        (
+            // RFC 9964, Section 8.1.1: alg -47 is no ML-DSA parameter set.
+            "device_key of kty AKP with alg -47",
+            edited(|p| {
+                p.device_key = vec![
+                    (Value::Unsigned(1), Value::Unsigned(7)),
+                    (Value::Unsigned(3), Value::Negative(46)),
+                ];
+            }),
+            Got::Mdoc(MdocError::DeviceKey(DeviceKeyFault::Algorithm)),
+        ),
+        (
+            // RFC 9964, Section 5, Table 1: an ML-DSA-44 public key is 1312 bytes, not 32.
+            "device_key of ML-DSA-44 with a 32-byte public key",
+            edited(|p| {
+                p.device_key = vec![
+                    (Value::Unsigned(1), Value::Unsigned(7)),
+                    (Value::Unsigned(3), Value::Negative(47)),
+                    (Value::Negative(0), Value::Bytes(vec![0; 32])),
+                ];
+            }),
+            Got::Mdoc(MdocError::DeviceKey(DeviceKeyFault::Coordinate)),
+        ),
+        (
             "key_authorizations",
             edited(|p| {
                 p.key_authorizations = map(vec![
@@ -354,6 +402,29 @@ fn each_rule_refuses_its_fixture() {
     assert_eq!(edited(|_| {}), Got::Accepted);
     assert_eq!(
         disclosed(&HONEST_SELECTION, &HONEST_DEVICE_SIGNED),
+        Got::Accepted
+    );
+    // An OKP device key on Ed448 (RFC 9053, Section 13.2) and an AKP device key on ML-DSA-65
+    // (RFC 9964, Section 8.1) read: the key type is data, and the MSO may carry any key
+    // this crate reads (#351).
+    assert_eq!(
+        edited(|p| {
+            p.device_key = vec![
+                (Value::Unsigned(1), Value::Unsigned(1)),
+                (Value::Negative(0), Value::Unsigned(7)),
+                (Value::Negative(1), Value::Bytes((0..57).collect())),
+            ];
+        }),
+        Got::Accepted
+    );
+    assert_eq!(
+        edited(|p| {
+            p.device_key = vec![
+                (Value::Unsigned(1), Value::Unsigned(7)),
+                (Value::Unsigned(3), Value::Negative(48)),
+                (Value::Negative(0), Value::Bytes(vec![0x37; 1952])),
+            ];
+        }),
         Got::Accepted
     );
     let failures: Vec<String> = cases

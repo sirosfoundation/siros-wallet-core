@@ -19,7 +19,7 @@ use hmac::{Hmac, Mac};
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::{EncodedPoint, PublicKey, SecretKey};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use siros_oid4vp::{
     ErrorCode, Handover, IntakeState, JwkThumbprint, PostBody, Presentation, ResponseMode,
     Submission, VerifiedRequest,
@@ -231,11 +231,12 @@ fn entries(map: &Cbor) -> Vec<(Cbor, Cbor)> {
     entries
 }
 
-/// The JWK SHA-256 Thumbprint of the recipient's key (RFC 7638, Section 3.2).
+/// The JWK SHA-256 Thumbprint of the recipient's key (RFC 7638, Section 3.2) — the codec's
+/// one thumbprint helper (#351), never a local EC-only canonical form.
 fn thumbprint() -> JwkThumbprint {
     let (x, y) = coordinates();
-    let canonical = format!(r#"{{"crv":"P-256","kty":"EC","x":"{x}","y":"{y}"}}"#);
-    JwkThumbprint::new(Sha256::digest(canonical.as_bytes()).into())
+    let jwk = json!({"kty": "EC", "crv": "P-256", "x": x, "y": y});
+    JwkThumbprint::new(siros_codec::key::rfc7638_thumbprint(&jwk).unwrap())
 }
 
 #[test]

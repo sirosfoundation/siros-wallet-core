@@ -8,7 +8,7 @@ use super::signature::{UriRule, Verifier};
 use super::trust::Verdict;
 use super::{IntakeError, JwkFault};
 use crate::client_id::ClientId;
-use crate::handover::ec_jwk_thumbprint;
+use crate::handover::jwk_thumbprint;
 use crate::jose;
 use crate::parameters::{self, Carrier, DcApiEncoding, Encoding, Metadata};
 use crate::protocol::Protocol;
@@ -240,7 +240,7 @@ fn encryption(
         IntakeError::EncryptionKeyMissing,
         IntakeError::EncryptionKeyInvalid,
     ))?;
-    let thumbprint = ec_jwk_thumbprint(jwk).ok_or(IntakeError::EncryptionKeyMissing)?;
+    let thumbprint = jwk_thumbprint(jwk).ok_or(IntakeError::EncryptionKeyMissing)?;
     let enc = match metadata.and_then(|m| m.get("encrypted_response_enc_values_supported")) {
         None => ContentEncryption::A128Gcm,
         Some(values) => values

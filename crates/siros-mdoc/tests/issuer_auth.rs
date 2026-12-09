@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use siros_codec::base64url;
 use siros_codec::cbor::decode;
 use siros_codec::cbor::Value;
-use siros_codec::key::EcCurve;
+use siros_codec::key::{EcCurve, MlDsa, OkpCurve};
 use siros_codec::signature::{Signature as HostSignature, SignatureAlgorithm};
 use siros_mdoc::{signature_verifies, CoseAlgorithm, ElementId, Mdoc, SessionTranscript};
 
@@ -178,6 +178,40 @@ fn example_device_key() -> Value {
             Value::Bytes(point.y().unwrap().to_vec()),
         ),
     ])
+}
+
+/// An OKP `deviceKey` (RFC 9053, Section 13.2: `kty` 1, Ed448's `crv` 7) and an AKP
+/// `deviceKey` (RFC 9964, Section 8.1.2: `kty` 7, ML-DSA-65's `alg` -49, `pub` at -1) read
+/// as keys of their own algorithms: the key type is data, and an MSO may carry any key this
+/// crate reads (#351). No Ed448 or ML-DSA verifier is in this crate, so the reading and the
+/// algorithm are what is asserted — their device signatures verify nowhere, by
+/// `signature_verifies`' EC-only gate.
+#[test]
+fn okp_and_akp_device_keys_read_with_their_algorithms() {
+    let ed448: Vec<u8> = (0..57).collect();
+    let (mdoc, _, _) = es384_mdoc_with(Value::Map(vec![
+        (Value::Unsigned(1), Value::Unsigned(1)),
+        (Value::Negative(0), Value::Unsigned(7)),
+        (Value::Negative(1), Value::Bytes(ed448.clone())),
+    ]));
+    let okp = mdoc.mso().device_key();
+    assert_eq!(okp.algorithm(), SignatureAlgorithm::Ed448);
+    assert_eq!(
+        okp.as_okp().map(|key| (key.curve(), key.x())),
+        Some((OkpCurve::Ed448, ed448.as_slice()))
+    );
+
+    let (mdoc, _, _) = es384_mdoc_with(Value::Map(vec![
+        (Value::Unsigned(1), Value::Unsigned(7)),
+        (Value::Unsigned(3), Value::Negative(48)),
+        (Value::Negative(0), Value::Bytes(vec![0x37; 1952])),
+    ]));
+    let akp = mdoc.mso().device_key();
+    assert_eq!(akp.algorithm(), SignatureAlgorithm::MlDsa65);
+    assert_eq!(
+        akp.as_akp().map(|key| (key.algorithm(), key.public())),
+        Some((MlDsa::MlDsa65, &[0x37; 1952][..]))
+    );
 }
 
 /// A P-384 `deviceKey` signs `deviceSignature` with ES384: the signing input and the
