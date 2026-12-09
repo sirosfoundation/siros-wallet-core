@@ -21,6 +21,8 @@ openmls = "0.10.0-rc.1"
 openmls_rust_crypto = "0.7.0-rc.1"
 openmls_basic_credential = "0.7.0-rc.1"
 serde_json = { workspace = true }
+# The provider's groups by id (clippy.toml bans std's hashers and the BTree maps).
+rustc-hash = { workspace = true }
 sha2 = "0.10"
 openmls_traits = "0.7.0-rc.1"
 # The certificate key import (issue #114): the same signature crates

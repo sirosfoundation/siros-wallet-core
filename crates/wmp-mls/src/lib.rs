@@ -45,7 +45,7 @@
 pub mod engine;
 
 pub use engine::EngineMlsHandler;
-use std::collections::BTreeMap;
+use rustc_hash::FxHashMap;
 use std::sync::Mutex;
 
 use openmls::framing::{MlsMessageBodyIn, MlsMessageIn, ProcessedMessage, ProcessedMessageContent};
@@ -92,7 +92,7 @@ pub struct OpenMlsProvider {
     /// chain for the `mtls`/`x5c` schemes, the basic identity for the
     /// `did`/`opaque` schemes.
     credential: Credential,
-    groups: Mutex<BTreeMap<String, MlsGroup>>,
+    groups: Mutex<FxHashMap<String, MlsGroup>>,
     next: Mutex<u64>,
 }
 
@@ -180,7 +180,7 @@ impl OpenMlsProvider {
             signer,
             identity: identity.to_owned(),
             credential,
-            groups: Mutex::new(BTreeMap::new()),
+            groups: Mutex::new(FxHashMap::default()),
             next: Mutex::new(1),
         })
     }
@@ -395,11 +395,15 @@ impl MlsProvider for OpenMlsProvider {
     /// operations by it across members (found by the FFI round-trip
     /// test: a member could not decrypt under the CREATOR's id because
     /// the join had minted a fresh, unrelated one).
+    #[expect(
+        clippy::disallowed_types,
+        reason = "MlsProvider::create_group answers wmp-core's ordered map of Welcomes"
+    )]
     fn create_group(
         &self,
         cipher_suite: i64,
         participants: &[String],
-    ) -> Result<(String, BTreeMap<String, String>), HandlerError> {
+    ) -> Result<(String, std::collections::BTreeMap<String, String>), HandlerError> {
         let suite = Self::suite(cipher_suite)?;
         let group = MlsGroup::builder()
             // The suite the caller names governs the group (spec §3.1's
@@ -459,7 +463,7 @@ impl MlsProvider for OpenMlsProvider {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(group_id.clone(), group);
-        Ok((group_id, BTreeMap::new()))
+        Ok((group_id, std::collections::BTreeMap::new()))
     }
 
     /// Joins by processing a Welcome (spec §3.2): the member's own key

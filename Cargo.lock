@@ -6942,6 +6942,7 @@ dependencies = [
  "openmls_rust_crypto",
  "openmls_traits",
  "p256 0.14.0",
+ "rustc-hash",
  "serde_json",
  "sha2 0.10.9",
  "wmp-core",

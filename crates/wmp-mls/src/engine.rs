@@ -26,13 +26,21 @@ use wmp_core::mls::{
 
 use crate::OpenMlsProvider;
 
+/// The joined groups' latest epochs by group id. A join announces the group
+/// whose id sorts last, so the map keeps its keys in order.
+#[expect(
+    clippy::disallowed_types,
+    reason = "the join announces the group whose id sorts last"
+)]
+type Epochs = std::collections::BTreeMap<String, i64>;
+
 /// The engine's MLS handler: one provider per engine instance (the
 /// engine's own member identity), the group records the handler keeps
 /// (the epochs the fetch answers from).
 pub struct EngineMlsHandler {
     provider: OpenMlsProvider,
     /// The joined groups' latest epochs (the fetch's answer state).
-    epochs: Mutex<std::collections::BTreeMap<String, i64>>,
+    epochs: Mutex<Epochs>,
 }
 
 impl EngineMlsHandler {
@@ -41,15 +49,13 @@ impl EngineMlsHandler {
     pub fn new(provider: OpenMlsProvider) -> Self {
         Self {
             provider,
-            epochs: Mutex::new(std::collections::BTreeMap::new()),
+            epochs: Mutex::new(Epochs::new()),
         }
     }
 
     /// The recorded epochs. A holder of the lock that panicked leaves them
     /// in an unknown state, which answers `-32603`.
-    fn epochs(
-        &self,
-    ) -> Result<MutexGuard<'_, std::collections::BTreeMap<String, i64>>, HandlerError> {
+    fn epochs(&self) -> Result<MutexGuard<'_, Epochs>, HandlerError> {
         self.epochs
             .lock()
             .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR).into())
