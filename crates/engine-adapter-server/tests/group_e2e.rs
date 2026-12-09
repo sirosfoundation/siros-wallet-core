@@ -16,6 +16,10 @@
 //! session, an unknown purpose — each `-32602` at the mint, never a silent
 //! session invitation. A `join` naming another principal's session answers
 //! exactly as the unknown session does (wmp-transport §4.3.1).
+//!
+//! The close ordering (issue #278): a close by a non-owner is refused
+//! without touching the member's group membership; only the owner's close
+//! evicts the session from its groups.
 
 use std::sync::Arc;
 
@@ -29,11 +33,23 @@ use tower::ServiceExt;
 /// `POST /wmp` (a JSON-RPC call or a notification), answering the status
 /// and the parsed body.
 async fn post_wmp(app: &axum::Router, body: String) -> (StatusCode, serde_json::Value) {
+    post_wmp_as(app, "e2e-test", body).await
+}
+
+/// [`post_wmp`] as the named principal: the no-AS test mode mints the
+/// bearer's token into the subject, so distinct bearers are distinct
+/// session owners — the close-ordering test's non-owner is a second
+/// bearer, not a second deployment.
+async fn post_wmp_as(
+    app: &axum::Router,
+    bearer: &str,
+    body: String,
+) -> (StatusCode, serde_json::Value) {
     let request = Request::builder()
         .method("POST")
         .uri("/wmp")
         .header("content-type", "application/json")
-        .header("authorization", format!("Bearer {OWNER}"))
+        .header("authorization", format!("Bearer {bearer}"))
         .body(Body::from(body))
         .expect("build request");
     let response = app.clone().oneshot(request).await.expect("serve");
@@ -104,6 +120,58 @@ async fn create_session(app: &axum::Router, id: &str) -> (StatusCode, String, se
     (status, session_id, answer)
 }
 
+/// A `wmp.message.deliver` notification addressed to the group's own
+/// session: the fan-out whose member targets are the group registry's.
+async fn deliver_to_group(
+    app: &axum::Router,
+    group: &str,
+    text: &str,
+) -> (StatusCode, serde_json::Value) {
+    post_wmp(
+        app,
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "wmp.message.deliver",
+            "params": {
+                "wmp": { "version": "0.1", "session_id": group },
+                "to": [group],
+                "content_type": "text/plain",
+                "body": { "text": text }
+            }
+        })
+        .to_string(),
+    )
+    .await
+}
+
+/// How many entries `session`'s mailbox holds, polled under `bearer`:
+/// the group fan-out's observable — a delivery to the group lands in a
+/// member's box only while the membership stands.
+async fn box_entries(app: &axum::Router, bearer: &str, session: &str, id: &str) -> usize {
+    let (status, answer) = post_wmp_as(
+        app,
+        bearer,
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "wmp.message.poll",
+            "params": {
+                "wmp": { "version": "0.1", "session_id": session },
+                "since": ""
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the poll: {answer}");
+    answer
+        .pointer("/result/messages")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .len()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
     let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
@@ -160,7 +228,7 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
     assert!(!nonce.is_empty(), "the nonce");
 
     // ── The MCP endpoint consumes it — its session joins the group ────
-    let session_m = {
+    let (status, session_m) = {
         let (status, answer) = post_wmp(
             &app,
             serde_json::json!({
@@ -187,8 +255,9 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
             .unwrap_or_default()
             .to_owned();
         assert!(!session_id.is_empty(), "the member session id: {answer}");
-        session_id
+        (status, session_id)
     };
+    let _ = status;
 
     // The member's SSE stream, before the group's message.
     let sse_response = app
@@ -428,5 +497,221 @@ async fn the_join_invitation_refusals() {
         answer["invitation"]["purpose"].as_str(),
         Some("session"),
         "the default purpose: {answer}"
+    );
+}
+
+/// The close ordering (issue #278): `wmp.session.close` is a
+/// notification (core §4.3) with no response to carry a refusal, so the
+/// service's non-owner refusal is silent — and it must leave BOTH the
+/// session and its group memberships standing. Only a close that
+/// happened (the owner's, proven by the session's deletion) evicts the
+/// session from its groups: the join (wmp-invitation §5.3) is consumed
+/// once, so a membership dropped by a refused close is never re-learned.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_non_owners_close_keeps_the_memberships_an_owners_close_evicts() {
+    let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+        listen_addr: "127.0.0.1:0".to_owned(),
+        allow_plaintext: true,
+        public_url: "https://wallet.example.com".to_owned(),
+        ..Config::default()
+    }));
+    let app = router(server.clone());
+
+    // The group: A's session, owned by the "e2e-test" principal.
+    let (_, session_a_id, _) = create_session(&app, "req-a").await;
+    assert!(!session_a_id.is_empty(), "A's session");
+
+    // The join invitation naming it, consumed under the member's OWN
+    // principal ("e2e-member"): the member session's owner is that
+    // principal, making "e2e-test" (A) a non-owner of the member's
+    // session — the close the ordering is about.
+    let (status, created) = post_invitation(
+        &app,
+        OWNER,
+        serde_json::json!({
+            "purpose": "join",
+            "session_id": session_a_id,
+            "group_name": "matrix-ordering"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the join invitation: {created}");
+    let nonce = created["invitation"]["nonce"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!nonce.is_empty(), "the nonce");
+
+    let (status, member_created) = post_wmp_as(
+        &app,
+        "e2e-member",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "req-m",
+            "method": "wmp.session.create",
+            "params": {
+                "wmp": { "version": "0.1" },
+                "invitation_nonce": nonce,
+                "security": { "mode": "tls" }
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the member session: {member_created}"
+    );
+    let session_m = member_created
+        .pointer("/result/wmp/session_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!session_m.is_empty(), "the member session id");
+    let token_m = member_created
+        .pointer("/result/resumption_token")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!token_m.is_empty(), "the member's resumption token");
+
+    // The membership is live: the group's delivery reaches the member.
+    let (status, _) = deliver_to_group(&app, &session_a_id, "hello, group").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "the group deliver");
+    assert_eq!(
+        box_entries(&app, "e2e-member", &session_m, "req-poll-1").await,
+        1,
+        "the member's box holds the group's delivery"
+    );
+
+    // ── A close by a NON-owner (A's principal) ─────────────────────────
+    // The notification answers 204 regardless; the refusal is visible
+    // only in what must NOT have changed.
+    let (status, _) = post_wmp_as(
+        &app,
+        "e2e-test",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "wmp.session.close",
+            "params": {
+                "wmp": { "version": "0.1", "session_id": session_m },
+                "reason": "complete"
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "the non-owner close");
+
+    // The refusal kept the session: the owner still resumes it.
+    let (status, resumed) = post_wmp_as(
+        &app,
+        "e2e-member",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "req-resume",
+            "method": "wmp.session.resume",
+            "params": {
+                "wmp": { "version": "0.1" },
+                "session_id": session_m,
+                "resumption_token": token_m
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the resume after the refused close: {resumed}"
+    );
+    assert_eq!(
+        resumed
+            .pointer("/result/resumed")
+            .and_then(serde_json::Value::as_bool),
+        Some(true),
+        "the refused close left the session resumable: {resumed}"
+    );
+    let token_rotated = resumed
+        .pointer("/result/resumption_token")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!token_rotated.is_empty(), "the rotated token: {resumed}");
+
+    // The refusal kept the membership: the group's next delivery still
+    // reaches the member's box.
+    let (status, _) = deliver_to_group(&app, &session_a_id, "after the refused close").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        box_entries(&app, "e2e-member", &session_m, "req-poll-2").await,
+        2,
+        "the refused close kept the group membership — the delivery landed"
+    );
+
+    // The member's event log: the group's deliveries land there too. The
+    // owner gate refuses a poll of a closed session (wmp-core §8.7.1), so
+    // the log is the eviction's observable after the close.
+    let logged = |session: &str| {
+        server
+            .outbox
+            .replay(session, 0)
+            .expect("the member's log")
+            .len()
+    };
+    let before_close = logged(&session_m);
+
+    // ── A close by the OWNER (the member's principal) ──────────────────
+    let (status, _) = post_wmp_as(
+        &app,
+        "e2e-member",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "wmp.session.close",
+            "params": {
+                "wmp": { "version": "0.1", "session_id": session_m },
+                "reason": "complete"
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "the owner close");
+
+    // The close happened: the session is gone (core §4.5.4 — the client
+    // must create a new one).
+    let (status, gone) = post_wmp_as(
+        &app,
+        "e2e-member",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "req-resume-gone",
+            "method": "wmp.session.resume",
+            "params": {
+                "wmp": { "version": "0.1" },
+                "session_id": session_m,
+                "resumption_token": token_rotated
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the error answers 200: {gone}");
+    assert_eq!(
+        gone.pointer("/error/code")
+            .and_then(serde_json::Value::as_i64),
+        Some(-31000),
+        "the owner's close deleted the session: {gone}"
+    );
+
+    // The eviction ran: the group's next delivery reaches only A's box —
+    // the member's carries nothing new.
+    let (status, _) = deliver_to_group(&app, &session_a_id, "after the owner close").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        logged(&session_m),
+        before_close,
+        "the owner's close dropped the membership — no delivery landed"
     );
 }

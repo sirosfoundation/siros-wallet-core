@@ -90,20 +90,25 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  conformance:
-    name: OIDF conformance (vci + vp)
+  conformance-vci:
+    # The VCI half of the suite, its own job: the two halves run in
+    # PARALLEL (each brings up its own stack on its own runner), so a
+    # failing variant burns its retries in one job's budget, not both —
+    # found twice in the v0.2.9 round: the serialised 4+4 matrix (one
+    # job, workers:1, retries:2) hit the 45m runner cap twice on a real
+    # authorization_code failure and cancelled the whole run.
+    name: OIDF conformance (vci)
     runs-on: ubuntu-24.04
-    # 135m: this job runs the vci half and then the vp half. The vci half
-    # takes 90m, and the vp half keeps its 45m.
-    # 90m for vci (2026-11-17): the 45m cap killed the vci job four times in one
+    # 90m (2026-11-17): the 45m cap killed the vci job four times in one
     # day (v0.2.18's and v0.2.19's tag runs, #42's branch runs) - every
     # "cancellation" was the timeout firing mid-suite, which reads as
     # someone cancelling and cost hours of triage. The suite's real wall
     # time has grown past 45m on the current runner generation (dep-tree
-    # compile + the variants). The step-back review's A.5 retired the
+    # compile + the variants); 90 gives it the headroom the vp half's
+    # shorter runs never needed. The step-back review's A.5 retired the
     # 45m cap for the release matrix; this is the same fix for the
     # PR/tag job.
-    timeout-minutes: 135
+    timeout-minutes: 90
     env:
       # The suite's TLS host — the suite validates callbacks against
       # this name (docs/oidf-conformance.md's prerequisite).
@@ -191,6 +196,89 @@ jobs:
           export CONFORMANCE_BLACKLIST="$(cat "$GITHUB_WORKSPACE/conformance/blacklist.json" 2>/dev/null || echo '{}')"
           NODE_TLS_REJECT_UNAUTHORIZED=0 npx playwright test specs/conformance/mini-wallet.spec.ts
 
+      - name: The results, as artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance-results-vci
+          path: |
+            conformance-repo/conformance-results/
+            conformance-repo/test-results/
+          if-no-files-found: warn
+
+  conformance-vp:
+    # The VP half, the same split (see conformance-vci's comment).
+    name: OIDF conformance (vp)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CONFORMANCE_URL: https://localhost.emobix.co.uk:8443/
+      MINI_WALLET_URL: http://localhost:3010/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Checkout the conformance repo (pinned ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: sirosfoundation/siros-conformance
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.conformance-ref || 'main' }}
+          path: conformance-repo
+
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install wasm-pack
+        run: curl -sSLf https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
+
+      - name: Build the mini-wallet page
+        run: make wasm-page
+
+      - name: The suite's TLS host
+        run: echo "127.0.0.1 localhost.emobix.co.uk" | sudo tee -a /etc/hosts
+
+      - name: The suite version (pinned, from conformance/suite-version)
+        run: |
+          TAG="$(grep -oE 'release-v[0-9.]+' conformance/suite-version | head -1)"
+          if [ -z "$TAG" ]; then
+            echo "::error::conformance/suite-version carries no release tag"
+            exit 1
+          fi
+          echo "CONFORMANCE_SUITE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "The OIDF conformance suite: $TAG"
+
+      - name: Bring up the mini-wallet stack
+        working-directory: conformance-repo
+        run: |
+          npm ci
+          npx playwright install chromium --with-deps
+          CONFORMANCE_SUITE_TAG="$CONFORMANCE_SUITE_TAG" \
+            WALLET_PAGE_DIR="$GITHUB_WORKSPACE/target/wasm-page" \
+            docker compose \
+              -f compose/wallet.yml \
+              -f compose/mini-wallet.yml \
+              -f compose/go-trust.yml \
+              -f compose/vc-services.yml \
+              -f compose/conformance-suite.yml \
+              up -d --remove-orphans
+          for i in $(seq 1 60); do
+            if curl -sk -o /dev/null -w '%{http_code}' "${CONFORMANCE_URL%/}/" | grep -q 302; then
+              echo "The suite is up (attempt $i)"
+              break
+            fi
+            sleep 5
+          done
+          curl -sk -o /dev/null "${CONFORMANCE_URL%/}/" || true
+
+      - name: The blacklist (module name → reason)
+        run: |
+          echo "The blacklist:"
+          cat conformance/blacklist.json
+
       - name: Run the VP suite (presentation)
         working-directory: conformance-repo
         run: |
@@ -201,7 +289,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: conformance-results
+          name: conformance-results-vp
           path: |
             conformance-repo/conformance-results/
             conformance-repo/test-results/
@@ -235,7 +323,7 @@ jobs:
     # OR the explicit `tag` re-trigger (the recovery path: the named
     # tag's verdict, rebuilt by today's workflow).
     if: (github.event_name == 'push' && github.ref_type == 'tag') || inputs.tag != ''
-    needs: conformance
+    needs: [conformance-vci, conformance-vp]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -251,10 +339,18 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - name: The suites' results, from the artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
-          name: conformance-results
+          # The A.2 matrix split's two halves (conformance-vci/conformance-vp)
+          # upload their results as conformance-results-vci / -vp; this job
+          # predates the split and downloaded the unsplit conformance-results
+          # name - every release tag since the split answered "artifact not
+          # found" and went red over the missing verdict (found on v0.2.19,
+          # 2026-11-17: both suites green, the run still failing). Pattern
+          # both; the merge step below handles both halves.
+          pattern: conformance-results-*
           path: results/
+          merge-multiple: true
 
       - name: The certification ZIPs and run summaries, on the release
         env:

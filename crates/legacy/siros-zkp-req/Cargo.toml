@@ -1,0 +1,30 @@
+[package]
+name = "legacy-siros-zkp-req"
+version = "0.11.0"
+description = "The zkp_req protocol layer: queries, options, system selection and the presentation encoding"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "siros_zkp_req"
+
+[features]
+# Reading the presentations of a query from a JSON `vp_token`, with siros-codec's strict JSON
+# reader.
+vp-token = ["siros-codec/json"]
+
+[dependencies]
+siros-codec = { package = "legacy-siros-codec", path = "../siros-codec" }
+siros-dcql = { package = "legacy-siros-dcql", path = "../siros-dcql" }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

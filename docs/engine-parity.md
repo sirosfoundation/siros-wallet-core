@@ -138,9 +138,11 @@ Aligned after the conformance milestones unless noted:
 
 - Response modes: all four (`direct_post`, `direct_post.jwt`, `query`,
   `fragment`) implemented; JARM negotiation incl. `*_values_supported`
-  inference and usable-key selection (§8.3) — suite-validated. **Gap D1**:
-  Go sanitizes the response endpoint (http/https only, SSRF break,
-  `oid4vp.go:1679-1695`) — Rust posts to whatever the request names.
+  inference and usable-key selection (§8.3) — suite-validated. **D1 — closed**:
+  the endpoint sanitisation (http/https only) IS implemented
+  (`response.rs` `submit_response`, the same rule as Go's
+  `sanitizeEndpointURL`) — this entry predates the fix; verified
+  2026-11-14 against the code.
 - Request parsing: URL schemes (`openid4vp:`, `haip:`, `haip-vp:`,
   `mdoc-openid4vp:`, raw query, bare reference), by-value/by-reference,
   request-object `typ` + JWS + `x5c`, `x509_hash` binding — suite-validated.
@@ -157,8 +159,10 @@ Aligned after the conformance milestones unless noted:
   does not carry over.
 - Decline/no-match OAuth descriptions: Go sends the **same** description
   (`"The wallet did not fulfil the request"`) for decline and no-match so
-  the verifier cannot probe which; Rust sends distinct strings —
-  **gap D2**, trivially aligned.
+  the verifier cannot probe which; Rust sends the SAME description on
+  every refusal path (`"The wallet did not fulfil the request"` — found
+  in all four call sites, 2026-11-14) — **D2 closed**, this entry
+  predated the fix.
 - VCTM protocol: Go registers it; Rust has no family — **gap E2** (out of
   scope until the SDKs' VCTM flows are triaged).
 
@@ -217,10 +221,10 @@ proceeds.
 
 | Issue | What it is | The plan's coverage |
 |---|---|---|
-| **#432** | WMP routing and replay state shared across engine replicas (follow-up to #163) | **Deployment concern for the Rust server adapter** — the outbox (`outbox.rs`) is per-process in-memory today; a multi-replica deployment needs shared state for the event log (replay) and the flow registry (routing), or sticky sessions. Recorded here; the backend adapter's shared store (Redis, the Go backend's own plan) is the seam — the `Outbox` and `Registry` are the traits to back. |
-| **#441** | OID4VP error responses aren't JARM-encoded for `direct_post.jwt` | **A real gap, W3.** The Rust `submit_error_response` (`response.rs:67-84`) posts plain form for every mode — the P0.6 note characterized the Go bug, not the spec. OpenID4VP 1.0 + JARM: in `direct_post.jwt` mode the error response (decline, no-match, transaction-data) is a JWT encrypted to the verifier's key, in the `response` parameter — the same key selection `submit_jarm_response` already uses for the success path. |
+| **#432** | WMP routing and replay state shared across engine replicas (follow-up to #163) | **Open — tracked:** siros-wallet-core **#65**. The outbox (`outbox.rs`) is per-process in-memory today; a multi-replica deployment needs shared state for the event log (replay) and the flow registry (routing), or sticky sessions. The `Outbox` and `Registry` are the traits to back; a shared (Redis) implementation with a defined failure model (replica loss, lease expiry, resume elsewhere, duplicate delivery) is the plan there. Until then: session affinity keyed by the WMP session id, warned at startup when more than one replica is configured. |
+| **#441** | OID4VP error responses aren't JARM-encoded for `direct_post.jwt` | **Fixed.** `submit_error_response` (`crates/engine-core/src/oid4vp/response.rs`) dispatches `ResponseMode::DirectPostJwt` to `jarm::submit_jarm_error_response` (`jarm.rs`) — the same key selection as the success path. Pinned: `a_direct_post_jwt_error_rides_the_response_parameter_as_jarm` (`crates/engine-core/tests/oid4vp_response.rs`). |
 | **#478** | `flow_start` accepts a client-generated flow id | Legacy WS protocol — retires with the engine. (The WMP `flow_id` is client-supplied by design; the flow-route claim and the registry's generation counter are the WMP-native collision guards.) |
-| **#502** | Credential-data-free consent shape (WMP spec #27) | Covered: **W6** (the consent component). |
+| **#502** | Credential-data-free consent shape (WMP spec #27) | **Open — the engine still relays `credential_id`/`disclosed_claims`.** W6 shipped the DCQL vetting and the `selection_handle` pass-through, not the removal. Tracked: siros-wallet-core **#64** (`VpSelection`/`MatchResult` reduced to `credential_query_id` + handle; the vetting moves wallet-side; the SDK adapters change together). |
 | **#511** | The offer's `authorization_server` hint is ignored (MUST NOT proceed on mismatch) | **Fixed.** `select_as_url` (`crates/engine-core/src/oid4vci/mod.rs`) reads the grant-level hint, requires an exact match with an advertised `authorization_servers` entry (fail closed otherwise), before AS discovery. Pinned: `a_matching_hint_selects_the_hinted_as`, `a_mismatched_hint_fails_closed`, `no_hint_keeps_the_first_advertised`, `the_hint_is_read_from_either_grant` (`crates/engine-core/tests/oid4vci_flow.rs`). |
 | **#521** | "Last connection wins" is per replica | WS-session-specific — stays backend/legacy. |
 | **#530** | Failed DPoP signing burns the notification context | Covered: **W7** (#527/#528 — the spend-after-contact semantics land with the flow). |
@@ -251,12 +255,14 @@ whether the response MUST be encrypted.
    `type`; at most one entry per (type, path); `to_issuer` entries may
    carry a boolean `required` (a `required` in `to_wallet` is
    malformed); a `hash_commitment` entry needs a string `alg` and a
-   valid claims path (OpenID4VCI App. C: a non-empty array of strings,
-   nulls, non-negative integers), and MUST NOT carry `opening` or
-   `commitment` at any depth (values, never metadata). An unrecognised
-   type is ignored (§3) — only its `required` is read, and only in
-   `to_issuer` (a required entry the wallet cannot send makes the
-   configuration unusable).
+   valid claims path (OpenID4VCI 1.0 Appendix C: a non-empty array of
+   strings, nulls and integers, read by the configuration's format;
+   C.1 and C.2 use a negative integer only as an ISO mdoc map key. A
+   presentation request's path follows OpenID4VP 1.0 §7), and MUST
+   NOT carry `opening` or `commitment` at any depth (values, never
+   metadata). An unrecognised type is ignored (§3) — only its
+   `required` is read, and only in `to_issuer` (a required entry the
+   wallet cannot send makes the configuration unusable).
 
 2. **`secretDelivery` — what the engine takes from one configuration**
    (`secretDeliveryOf`): `requireEncryption` (any `to_wallet`
@@ -409,8 +415,9 @@ three refusals (unusable, required-without-proof-type, plain-secret).
 6. **W6 — COMPLETE (the consent component #525 + the selection)**:
    `oid4vp/consent.rs` — the DCQL vetting of the host's match answer
    (the Go `checkConsentAgainstDCQL`, its fixture table ported case
-   for case): the four reason classes, `always_disclosed`, the bounds
-   (a 32-element path, a 512-byte entry, a 64-character logged id),
+   for case): the four reason classes, each claims path parsed once
+   by OpenID4VP 1.0 §7 for its query's format, `always_disclosed`, the
+   bounds (a 32-element path, a 512-byte entry, a 64-character logged id),
    the bare and `.`-joined entry spellings, the memoised wildcard
    matcher, the `credential_sets` options constraint. The mode
    (`presentation.dcql_consent_check`: off/warn/enforce, the default
@@ -474,6 +481,33 @@ three refusals (unusable, required-without-proof-type, plain-secret).
    chain x5c > the metadata's jwks > the request JWT header's jwk).
    The parser retains the raw request JWT, the chain and the
    attestation on `AuthorizationRequest` for the evaluation.
+   **The registration certificate (issues #193/#194, 2026-12-05)**:
+   the eval-context map gains go-trust's client-suppliable keys
+   `wrprc` (the WRPRC the request's `verifier_info` carried — ETSI
+   TS 119 472-2 RO-13..16, the `data` member's base64url encoding
+   decoded once to the compact JWS, RO-16; a malformed element
+   refuses the request, exactly as go-trust's `extractWRPRC` denies a
+   present-but-invalid member) and `query` (the DCQL query, from
+   which go-trust reads the requested claims for its over-request
+   detection); `AuthorizationRequest` carries the parsed
+   `verifier_info` (the payload's, or the multisigned form's
+   qualifying-signature protected header, A.3.2.2). On top of it the
+   **registration policy mode** (#194): `RegistrationPolicyMode`
+   (off/notify/enforce, the default notify) on `Ports` — deployment
+   policy, tightened (never loosened) by a backend-supplied tenant
+   value in the evaluation response context (`registration_policy`);
+   notify records a typed `RegistrationFinding` (`unregistered`,
+   `not_evaluated`, `over_request` with go-trust's
+   `reason.over_request_warnings` verbatim, `intended_use_mismatch`
+   with `reason.intended_use_warnings` verbatim — the registrar
+   dataset's `intendedUseIdentifier` goes to go-trust as
+   `intended_use_id` and must match the WRPRC's, TS 119 475 Table 9)
+   on `VerifierInfo` and the
+   additive `trust_evaluated` progress; enforce refuses before the
+   user is asked (`access_denied` to the verifier, the finding's code
+   as the completion's reason; over the DC API the error returns
+   through the browser). A certificate that failed evaluation denied
+   the request — the trust step refuses first, in both modes.
 9. **W9 — IN PROGRESS (the Rust half landed)**: **the strict offer
    decode** (the folded W4 remainder — see W4's entry); **the
    peer↔runtime cycle fixed at the root** — `FlowRuntime::set_peer`:

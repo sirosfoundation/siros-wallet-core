@@ -10,14 +10,6 @@ use engine_ports::{
 
 use super::types::{AuthorizationRequest, ClientIdScheme};
 
-/// The DID document resource type of the `Pdp::resolve` port (the
-/// recorded gap-A2 architecture, docs/engine-parity.md §1): the DID
-/// document resolution moves behind the port, and the engine verifies
-/// the request JWT against the resolved keys itself — the same split
-/// the Go engine makes between resolution (`TrustSvc.ResolveDID`) and
-/// trust (`evaluate`).
-pub const RESOURCE_TYPE_DID_DOCUMENT: &str = "did_document";
-
 /// The maximum size of a client metadata document: 1 MiB. The Go engine
 /// reads this stream unbounded (a Go bug class the sans-network core
 /// closes); every fetch the core makes declares a bound.
@@ -197,6 +189,7 @@ pub fn build_verifier_info(
         framework: String::new(),
         reason: String::new(),
         trust_context: None,
+        registration: None,
     };
     if let Some(metadata) = client_metadata {
         if !metadata.client_name.is_empty() {
@@ -242,7 +235,16 @@ pub async fn evaluate_verifier_trust(
 
     let response = pdp
         .evaluate(EvaluationRequest {
-            subject: auth_req.client_id.clone(),
+            // The did:mls group form (wmp-mls.md §9): the client_id names
+            // the consignment session's MLS group — the AUDIENCE the
+            // wallet's KB binds to, not the verifier. The PDP evaluates
+            // the VERIFIER (the JAR's signer), whose identity is the
+            // x509_hash of the request's leaf certificate (§5.2.3) — the
+            // same form the x509_hash scheme's own client_id carries. The
+            // engine derives it here so the PDP's whitelist check matches
+            // the verifier, not the group.
+            subject: did_mls_verifier_subject(auth_req)
+                .unwrap_or_else(|| auth_req.client_id.clone()),
             key_material,
             // The subject's role for the evaluator: the verifier side
             // of the presentation. The backend's proxy maps this to
@@ -323,7 +325,7 @@ fn did_of(client_id: &str) -> Option<String> {
 /// verification methods itself, the matched key being what the PDP
 /// evaluates.
 ///
-/// **A PDP that does not implement `did_document` resolutions** answers
+/// **A PDP that does not implement DID resolutions** answers
 /// `NotImplemented`: the engine treats the verifier as best-effort,
 /// the documented transition state — the key material falls back to
 /// the client metadata's `jwks`, the request JWT unverified, the same
@@ -349,10 +351,40 @@ async fn did_key_material(
             "a did-schemed request must be JWT-secured".to_owned(),
         ));
     };
+    // The self-resolving did:mls method (wmp-mls §9.1/§9.3 as amended by
+    // spec PR #60, wmp-openid4x §7.9 option 3 — the did:key model): the
+    // resolver CONSTRUCTS the DID document locally from the identifier —
+    // deterministic, identical for every resolver, fetched from nothing
+    // and no one; no port call, no network, no dependence on the
+    // KeyPackage publication path. The derived document is minimal:
+    // `{"@context": "https://www.w3.org/ns/did/v1", "id":
+    // "did:mls:<group_id>", "verificationMethod": [], "authentication":
+    // []}` — empty BY DESIGN. The honest difference from did:key: its
+    // identifiers carry key bytes (self-certifying); did:mls carries the
+    // group NAME (the RFC 9420 GroupId, opaque) — self-resolving in the
+    // no-fetch sense, not self-certifying. The empty verification set is
+    // what routes the request's signature check to the x5c chain the
+    // JAR header carried (verified before any scheme processing):
+    // no DID key ever vouches for the verifier, the JWT-against-document
+    // verification is vacuous — nothing to verify against — and the
+    // trust evaluation reads that chain.
+    if did.strip_prefix("did:mls:").is_some() {
+        return Ok(best_effort_key_material(auth_req, client_metadata));
+    }
     match pdp
         .resolve(ResolveRequest {
             uri: did,
-            resource_type: RESOURCE_TYPE_DID_DOCUMENT.to_owned(),
+            // NO resource_type - the wallet FRONTEND's own resolve shape
+            // (wallet-common AuthZENClient: subject_id + subject_type
+            // "key", nothing else): the backend proxy defaults an absent
+            // resource_type to "resolution" for key subjects, its SPOCP
+            // rules allow that for did: subjects, and go-trust answers
+            // resolution-only with the DID document under
+            // context.trust_metadata. A bespoke "did_document" type was
+            // denied 403 at the proxy (found on-device 2026-11-16: every
+            // DID-schemed presentation failed closed, while the
+            // frontend's identical-resolution worked).
+            resource_type: String::new(),
         })
         .await
     {
@@ -363,7 +395,7 @@ async fn did_key_material(
             let matched = verify_request_against_did(jwt, &response.metadata)?;
             Ok(matched.to_string().into_bytes())
         }
-        // Until a Pdp implementation answers did_document resolutions
+        // Until a Pdp implementation answers DID resolutions
         // (the wasm mini host among them), the did-schemed verifier is
         // best-effort: the key material the client metadata published,
         // the request JWT unverified.
@@ -538,12 +570,15 @@ fn decode_base64url(encoded: &str) -> Option<Vec<u8>> {
 /// `client_id_scheme` (the claim's name), the `response_uri` and
 /// `redirect_uri` the request named, the `trust_chain` from the request
 /// object's JAR header (OID4VP §5.9.3.6 — a pre-supplied OIDF trust
-/// chain the PDP validates instead of resolving it from scratch), and
-/// the verifier attestation's `attestation_issuer`,
-/// `attestation_subject` and `attestation_jwt` (§5.9.3.4: the PDP
-/// verifies the whole attestation JWT — its signature, issuer chain,
-/// expiry and redirect_uris claims — not just the subject and key it
-/// asserts).
+/// chain the PDP validates instead of resolving it from scratch), the
+/// verifier attestation's `attestation_issuer`, `attestation_subject`
+/// and `attestation_jwt` (§5.9.3.4: the PDP verifies the whole
+/// attestation JWT — its signature, issuer chain, expiry and
+/// redirect_uris claims — not just the subject and key it asserts), the
+/// verifier's registration certificate `wrprc` and the DCQL `query`
+/// (issue #193: the go-trust client-suppliable context keys, from
+/// which the evaluator checks the registration and detects
+/// over-request).
 pub fn build_eval_context(auth_req: &AuthorizationRequest) -> serde_json::Value {
     let mut context = serde_json::json!({
         "client_id_scheme": auth_req.client_id_scheme.name(),
@@ -592,6 +627,33 @@ pub fn build_eval_context(auth_req: &AuthorizationRequest) -> serde_json::Value 
                 serde_json::Value::String(attestation_jwt),
             );
         }
+    }
+    // The verifier's registration certificate (issue #193, ETSI TS
+    // 119 472-2 RO-13..16): the WRPRC the request's `verifier_info`
+    // carried, decoded to its compact JWS — the go-trust context key
+    // `wrprc`, which the evaluator checks against the registrar's
+    // anchors and binds to the access certificate that signed the
+    // request, and whose parsed entitlements answer in
+    // `trust_metadata.wrprc`. The certificate's own verification is
+    // the PDP's, never the engine's.
+    if let Some(jws) = auth_req.registration_cert_jws() {
+        object.insert(
+            "wrprc".to_owned(),
+            serde_json::Value::String(jws.to_owned()),
+        );
+    }
+    // The intended use the registrar dataset names: the go-trust
+    // context key `intended_use_id`, which the evaluator matches
+    // against the WRPRC's own `intended_use_id`. A mismatch comes back
+    // as `reason.intended_use_warnings` for the registration policy.
+    if let Some(intended_use) = auth_req.intended_use_id() {
+        object.insert("intended_use_id".to_owned(), intended_use.clone());
+    }
+    // The DCQL query (issue #193): the go-trust context key `query`,
+    // from which the evaluator reads the requested claims for its
+    // over-request detection (the whole-credential shape included).
+    if let Some(query) = &auth_req.dcql_query {
+        object.insert("query".to_owned(), query.clone());
     }
     context
 }
@@ -792,4 +854,41 @@ pub fn untrusted_verifier_data(verifier: &str, detail: &str) -> serde_json::Valu
         "detail": detail,
         "retryable": false,
     })
+}
+
+/// The x509_hash identity of a did:mls request's VERIFIER (the JAR's
+/// signer), for the PDP evaluation's subject: the client_id names the
+/// MLS group (the audience), and the PDP's whitelist matches the
+/// signer's certificate hash, not the group id (wmp-mls §9: the
+/// verifier's authenticity is established by the request object's
+/// signature against its certificate chain and never through the DID —
+/// "the policy evaluation over the verified chain"). `None` when the
+/// request is not a did:mls form, or the x5c leaf is unreadable (the
+/// caller falls back to the raw client_id, preserving the fail-closed
+/// rule: an unreadable leaf means the PDP cannot identify the verifier
+/// and denies).
+///
+/// The form: the DID [`did_of`] reads — the bare `did:mls:` spelling
+/// or the one behind the `decentralized_identifier:` prefix (OpenID4VP
+/// 1.0 §5.9.3 spells the client_id_scheme's name in full; the two are
+/// the same scheme). The subject step takes the same read the key
+/// material step takes, so one request names one verifier both ways.
+///
+/// The hash: OpenID4VP 1.0 §5.2.3 — the base64url-unpadded SHA-256 over
+/// the leaf DER, the same computation the x509_hash scheme's own
+/// validation runs (request.rs).
+fn did_mls_verifier_subject(auth_req: &AuthorizationRequest) -> Option<String> {
+    let did = did_of(&auth_req.client_id)?;
+    if !did.starts_with("did:mls:") {
+        return None;
+    }
+    // The x5c entries are base64-encoded DER (RFC 7515 §4.1.6, the
+    // standard alphabet): the leaf is the first entry.
+    let cert = auth_req.x5c.as_ref()?.first()?.as_str();
+    let der = super::request::decode_base64(cert)?;
+    let digest = kryptering::digest::digest(kryptering::HashAlgorithm::Sha256, &der).ok()?;
+    Some(format!(
+        "x509_hash:{}",
+        wmp_core::token::base64url_unpadded(&digest)
+    ))
 }

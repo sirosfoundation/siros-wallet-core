@@ -251,15 +251,8 @@ pub trait MlsHandler: Send + Sync {
         Err(RpcError::code(ERR_CAPABILITY_NOT_SUPPORTED).into())
     }
 
-    /// `wmp.mls.group.update`. The peer answers the error of an update sent
-    /// as a request.
-    fn group_update(
-        &self,
-        _ctx: &RequestContext,
-        _params: &GroupUpdateParams,
-    ) -> Result<(), HandlerError> {
-        Ok(())
-    }
+    /// `wmp.mls.group.update` (a notification).
+    fn group_update(&self, _ctx: &RequestContext, _params: &GroupUpdateParams) {}
 
     /// `wmp.message.fetch`
     fn message_fetch(
@@ -395,7 +388,7 @@ impl Profile for MlsProfile {
             METHOD_GROUP_UPDATE => {
                 let ps: GroupUpdateParams = serde_json::from_value(params.clone())
                     .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INVALID_PARAMS)))?;
-                self.handler.group_update(ctx, &ps)?;
+                self.handler.group_update(ctx, &ps);
                 Ok(None)
             }
             METHOD_MESSAGE_FETCH => {

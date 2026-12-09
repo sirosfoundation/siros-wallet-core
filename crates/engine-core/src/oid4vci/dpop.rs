@@ -4,6 +4,8 @@
 
 use engine_ports::{Host, SignParams};
 
+use super::key_algorithm::KeyAlgorithm;
+
 /// The DPoP proof's claims, per RFC 9449 §4.2.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DpopClaims {
@@ -77,9 +79,10 @@ pub async fn create_dpop_proof(
         nonce: nonce.map(str::to_owned),
     };
 
-    // The header.
+    // The header: the algorithm of the key `jwk` (RFC 9449, Section 4.2).
+    let algorithm = KeyAlgorithm::of_jwk(jwk).ok_or(DpopError::KeyAlgorithm)?;
     let header = DpopHeader {
-        alg: "ES256".to_owned(),
+        alg: algorithm.jose_name().to_owned(),
         typ: "dpop+jwt".to_owned(),
         jwk: jwk.clone(),
     };
@@ -99,7 +102,7 @@ pub async fn create_dpop_proof(
             flow_id: "dpop-proof".to_owned(),
             to_sign: tbs.as_bytes().to_vec(),
             key_id: None,
-            algorithm: "ES256".to_owned(),
+            algorithm: algorithm.jose_name().to_owned(),
         })
         .await
         .map_err(|err| DpopError::Sign(err.to_string()))?;
@@ -145,13 +148,17 @@ pub enum DpopError {
     /// The Rng port could not supply the proof's identifier.
     #[error("oid4vci: DPoP jti entropy failed")]
     Entropy,
+    /// The key is no EC key on P-256 or P-384.
+    #[error("oid4vci: the DPoP key is neither ES256 nor ES384")]
+    KeyAlgorithm,
     /// The jose-rs signing failed.
     #[error("oid4vci: DPoP sign failed: {0}")]
     Jose(String),
 }
 
 /// The engine-held ephemeral DPoP key — the Go engine's legacy mode
-/// (`clientAuthLegacy`): a P-256 pair generated for the flow, the public
+/// (`clientAuthLegacy`): a pair generated for the flow, on the curve of the
+/// algorithm negotiated from the AS's `dpop_signing_alg_values_supported`, the public
 /// JWK carried in every proof's header, the proofs signed in-process
 /// through jose-rs. The client-held mode (the target design,
 /// go-wallet-backend#317: the device's key signs whole proofs on
@@ -169,18 +176,35 @@ pub struct DpopKey {
     private: jose_rs::jwk::Jwk,
     /// The public JWK as the proof headers carry it.
     public: serde_json::Value,
+    /// The algorithm the key signs with.
+    algorithm: KeyAlgorithm,
 }
 
 impl DpopKey {
-    /// Generates a fresh flow-scoped key pair.
-    pub fn generate() -> Result<Self, DpopError> {
-        let private =
-            jose_rs::jwk::generate::generate_ec("P-256").map_err(|_| DpopError::KeyGeneration)?;
+    /// Generates a fresh flow-scoped key pair for `algorithm`.
+    pub fn generate(algorithm: KeyAlgorithm) -> Result<Self, DpopError> {
+        let private = jose_rs::jwk::generate::generate_ec(algorithm.jwk_crv())
+            .map_err(|_| DpopError::KeyGeneration)?;
+        Self::of_private(private)
+    }
+
+    /// The key of the private JWK `private`, its algorithm that of its curve.
+    fn of_private(private: jose_rs::jwk::Jwk) -> Result<Self, DpopError> {
         let public = private.to_public_jwk();
         let public_json = public.to_json().map_err(|_| DpopError::KeyGeneration)?;
         let public: serde_json::Value =
             serde_json::from_str(&public_json).map_err(|_| DpopError::KeyGeneration)?;
-        Ok(Self { private, public })
+        let algorithm = KeyAlgorithm::of_jwk(&public).ok_or(DpopError::KeyAlgorithm)?;
+        Ok(Self {
+            private,
+            public,
+            algorithm,
+        })
+    }
+
+    /// The algorithm the key signs with.
+    pub fn algorithm(&self) -> KeyAlgorithm {
+        self.algorithm
     }
 
     /// The public JWK, as the proof headers carry it.
@@ -203,11 +227,7 @@ impl DpopKey {
     pub fn from_private_jwk_json(jwk_json: &str) -> Result<Self, DpopError> {
         let private: jose_rs::jwk::Jwk =
             serde_json::from_str(jwk_json).map_err(|_| DpopError::KeyGeneration)?;
-        let public = private.to_public_jwk();
-        let public_json = public.to_json().map_err(|_| DpopError::KeyGeneration)?;
-        let public: serde_json::Value =
-            serde_json::from_str(&public_json).map_err(|_| DpopError::KeyGeneration)?;
-        Ok(Self { private, public })
+        Self::of_private(private)
     }
 
     /// Signs a fresh DPoP proof (RFC 9449 §4.2): `jti` from the Rng
@@ -245,14 +265,14 @@ impl DpopKey {
         // The header: typ dpop+jwt, the public JWK (deliberate — RFC 9449
         // §4.2 mandates it, so the key-reference opt-in is exactly for
         // this).
-        let mut header = jose_rs::header::JoseHeader::new("ES256");
+        let mut header = jose_rs::header::JoseHeader::new(self.algorithm.jose_name());
         header.typ = Some("dpop+jwt".to_owned());
         header.jwk = Some(self.public.clone());
 
         let payload = serde_json::to_vec(&claims).map_err(|_| DpopError::Build)?;
 
         let mut private = self.private.clone();
-        private.alg = Some("ES256".to_owned());
+        private.alg = Some(self.algorithm.jose_name().to_owned());
         let mut options = jose_rs::jws::compact::SignOptions::default();
         // RFC 9449 §4.2 mandates the jwk header member; the opt-in is
         // exactly for deliberate key references like this one.

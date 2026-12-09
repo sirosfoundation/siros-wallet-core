@@ -259,6 +259,7 @@ mod auth_code_flow_tests {
                 kv: Arc::new(MemKv(Mutex::new(rustc_hash::FxHashMap::default()))),
                 telemetry: Arc::new(NoopTelemetry),
                 consent_check: engine_ports::ConsentCheckMode::Warn,
+                registration_policy: engine_ports::RegistrationPolicyMode::Notify,
                 require_authorization_response_issuer: require_iss,
                 notifications: std::sync::Arc::new(
                     engine_core::oid4vci::notification::NotificationContexts::default(),
@@ -811,7 +812,9 @@ mod renewal_flow_tests {
     #[tokio::test]
     async fn the_renewal_reuses_the_dpop_key_and_the_reissuance_kid() {
         // The key the original issuance bound the refresh token to.
-        let dpop_key = dpop::DpopKey::generate().expect("keygen");
+        let dpop_key =
+            dpop::DpopKey::generate(engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256)
+                .expect("keygen");
         let relay = dpop_key.private_jwk_json().expect("relay");
 
         let http = Arc::new(RenewalHttp {
@@ -856,6 +859,7 @@ mod renewal_flow_tests {
                 kv: Arc::new(MemKv(Mutex::new(rustc_hash::FxHashMap::default()))),
                 telemetry: Arc::new(NoTelemetry),
                 consent_check: engine_ports::ConsentCheckMode::Warn,
+                registration_policy: engine_ports::RegistrationPolicyMode::Notify,
                 notifications: std::sync::Arc::new(
                     engine_core::oid4vci::notification::NotificationContexts::default(),
                 ),

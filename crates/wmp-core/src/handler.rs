@@ -75,15 +75,8 @@ pub trait Handler: Send + Sync {
         Err(RpcError::code(ERR_METHOD_NOT_FOUND).into())
     }
 
-    /// `wmp.session.close`. `Ok` means the handler closed the session. The
-    /// peer answers the error of a close sent as a request.
-    fn session_close(
-        &self,
-        _ctx: &RequestContext,
-        _params: &SessionCloseParams,
-    ) -> Result<(), HandlerError> {
-        Err(RpcError::code(ERR_METHOD_NOT_FOUND).into())
-    }
+    /// `wmp.session.close` (notification; the error is for logging only).
+    fn session_close(&self, _ctx: &RequestContext, _params: &SessionCloseParams) {}
 
     /// `wmp.session.authenticate`
     fn session_authenticate(
@@ -94,15 +87,8 @@ pub trait Handler: Send + Sync {
         Err(RpcError::code(ERR_METHOD_NOT_FOUND).into())
     }
 
-    /// `wmp.message.deliver`. The peer answers the error of a deliver sent
-    /// as a request.
-    fn message_deliver(
-        &self,
-        _ctx: &RequestContext,
-        _params: &MessageDeliverParams,
-    ) -> Result<(), HandlerError> {
-        Ok(())
-    }
+    /// `wmp.message.deliver` (notification; the error is for logging only).
+    fn message_deliver(&self, _ctx: &RequestContext, _params: &MessageDeliverParams) {}
 
     /// `wmp.message.ack` (notification; the error is for logging only).
     fn message_ack(&self, _ctx: &RequestContext, _params: &MessageAckParams) {}

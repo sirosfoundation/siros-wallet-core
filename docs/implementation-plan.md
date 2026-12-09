@@ -80,6 +80,9 @@ siros-wallet-engine/
     ├── siros-integration/
     ├── siros-zkp-req/
     ├── siros-zkp-catalogues/
+    ├── legacy/                # main's presentation crates, as main has them, for its two adapters:
+    ├── engine-adapter-headless/ #   the headless holder
+    ├── engine-host-match/     #   the hosts' match
     ├── wmp-core/              # engine stubs until the spike opens (S0):
     ├── engine-ports/          #   ports, core, adapters, conformance
     ├── engine-core/

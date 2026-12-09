@@ -7,7 +7,8 @@
 
 use engine_ports::{
     AvailableCredential, ConsentCheckMode, ConsentParams, ConsentResult, CredentialSelectionParams,
-    Host, HostError, MatchParams, MatchResult, SignParams, SignResult,
+    Host, HostError, MatchParams, MatchResult, RegistrationFinding, RegistrationFindingCode,
+    RegistrationPolicyMode, SignParams, SignResult,
 };
 use serde_json::json;
 
@@ -27,6 +28,126 @@ fn the_mode_names_parse_with_warn_as_the_default() {
         ConsentCheckMode::parse(""),
         ConsentCheckMode::Warn,
         "the empty configured value is the default, warn"
+    );
+}
+
+/// The registration policy's mode names (issue #194): `off`, `notify`,
+/// `enforce` — and the default: the empty or unrecognised configured
+/// value is notify, never off, so a typo cannot silently disable the
+/// policy.
+#[test]
+fn the_registration_policy_mode_names_parse_with_notify_as_the_default() {
+    assert_eq!(
+        RegistrationPolicyMode::parse("notify"),
+        RegistrationPolicyMode::Notify
+    );
+    assert_eq!(
+        RegistrationPolicyMode::parse("enforce"),
+        RegistrationPolicyMode::Enforce
+    );
+    assert_eq!(
+        RegistrationPolicyMode::parse("off"),
+        RegistrationPolicyMode::Off
+    );
+    assert_eq!(
+        RegistrationPolicyMode::parse(""),
+        RegistrationPolicyMode::Notify,
+        "the empty configured value is the default, notify"
+    );
+    assert_eq!(
+        RegistrationPolicyMode::parse("banana"),
+        RegistrationPolicyMode::Notify,
+        "an unrecognised value is notify, never off"
+    );
+    assert_eq!(
+        RegistrationPolicyMode::default(),
+        RegistrationPolicyMode::Notify
+    );
+}
+
+/// The typed registration finding's wire shape (issue #194): the code
+/// by its snake_case name, the over-request report verbatim and absent
+/// when there is none — and the verifier info omits the member
+/// entirely without a finding, so the wire an old host sees is
+/// unchanged.
+#[test]
+fn the_registration_finding_carries_its_code_and_report() {
+    let over = RegistrationFinding {
+        code: RegistrationFindingCode::OverRequest,
+        over_request: Some(json!({
+            "over_requested": ["family_name"],
+            "allowed": ["given_name"],
+            "requested": ["given_name", "family_name"],
+        })),
+        intended_use: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&over).expect("the finding serializes"),
+        json!({
+            "code": "over_request",
+            "over_request": {
+                "over_requested": ["family_name"],
+                "allowed": ["given_name"],
+                "requested": ["given_name", "family_name"],
+            }
+        })
+    );
+    // The stable wire names of every code.
+    assert_eq!(
+        RegistrationFindingCode::Unregistered.as_str(),
+        "unregistered"
+    );
+    assert_eq!(
+        RegistrationFindingCode::OverRequest.as_str(),
+        "over_request"
+    );
+    assert_eq!(
+        RegistrationFindingCode::NotEvaluated.as_str(),
+        "not_evaluated"
+    );
+    assert_eq!(
+        RegistrationFindingCode::IntendedUseMismatch.as_str(),
+        "intended_use_mismatch"
+    );
+
+    // The intended-use finding carries go-trust's report verbatim, and
+    // serde's name for the code is the wire name.
+    let mismatch = RegistrationFinding {
+        code: RegistrationFindingCode::IntendedUseMismatch,
+        over_request: None,
+        intended_use: Some(json!({"requested": "employment", "wrprc": "age-check"})),
+    };
+    let wire = serde_json::to_value(&mismatch).expect("the finding serializes");
+    assert_eq!(
+        wire,
+        json!({
+            "code": "intended_use_mismatch",
+            "intended_use": {"requested": "employment", "wrprc": "age-check"},
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<RegistrationFinding>(wire).expect("the finding parses"),
+        mismatch
+    );
+
+    // No finding, no member on the verifier info.
+    let without = engine_ports::VerifierInfo {
+        name: "verifier.example".to_owned(),
+        client_id: "x509_san_dns:verifier.example".to_owned(),
+        client_id_scheme: engine_ports::ClientIdScheme::X509SanDns,
+        domain: "verifier.example".to_owned(),
+        logo_uri: String::new(),
+        trusted: true,
+        framework: String::new(),
+        reason: String::new(),
+        trust_context: None,
+        registration: None,
+    };
+    let wire: serde_json::Value =
+        serde_json::to_value(&without).expect("the verifier info serializes");
+    assert!(
+        wire.get("registration").is_none(),
+        "no finding, no member — the wire an old host sees is unchanged"
     );
 }
 
@@ -136,6 +257,7 @@ fn the_handle_rides_the_wire_as_an_absent_member_when_there_is_none() {
         verifier_jwk_thumbprint: String::new(),
         verifier_session_id: String::new(),
         transaction_data: Vec::new(),
+        dcql_query: None,
         origin: String::new(),
         selection_handle: answer.handle,
         verified_request: None,
@@ -175,6 +297,7 @@ fn the_verifier_info_relays_the_pdp_context_verbatim() {
             ],
             "display_name": "Verifier Example"
         })),
+        registration: None,
     };
     let wire: serde_json::Value =
         serde_json::to_value(&with_context).expect("the verifier info serialises");
@@ -219,6 +342,7 @@ fn the_verified_request_carries_the_wallets_gate_members() {
         verifier_jwk_thumbprint: "thumbprint".to_owned(),
         verifier_session_id: String::new(),
         transaction_data: Vec::new(),
+        dcql_query: None,
         origin: String::new(),
         selection_handle: None,
         verified_request: Some(engine_ports::VpVerifiedRequest {

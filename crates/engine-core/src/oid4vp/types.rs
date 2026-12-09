@@ -60,6 +60,37 @@ impl ResponseMode {
     }
 }
 
+/// One parsed `verifier_info` attestation (OpenID4VP 1.0 §5.1): the
+/// verifier's own statement about itself, by its `format`.
+///
+/// The parse keeps the element the trust evaluation reads — the
+/// `registration_cert` (ETSI TS 119 472-2 RO-13..16) — in a form that
+/// can only hold a readable certificate; every other format is carried
+/// verbatim, interpreted by no one here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VerifierInfoAttestation {
+    /// The `registration_cert` element (ETSI TS 119 472-2 RO-13..16):
+    /// the RP registration certificate (the WRPRC, ETSI TS 119 475),
+    /// whose `data` member is the base64url encoding of the serialized
+    /// certificate (RO-16) — a compact JWS of `typ` `rc-wrp+jwt` —
+    /// decoded here. The trust evaluation forwards it as
+    /// `context.wrprc`; the PDP verifies it against the registrar's
+    /// anchors and binds it to the access certificate that signed the
+    /// request. Constructible only when `data` decodes to a compact
+    /// JWS: a malformed element refuses the request.
+    RegistrationCert {
+        /// The registration certificate's compact JWS.
+        jws: String,
+    },
+    /// Any other `format`, with its `data` verbatim.
+    Other {
+        /// The attestation's `format` (§5.1).
+        format: String,
+        /// The attestation's `data`: an object or a string (§5.1).
+        data: serde_json::Value,
+    },
+}
+
 /// The parsed authorization request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthorizationRequest {
@@ -132,6 +163,52 @@ pub struct AuthorizationRequest {
     /// subject and key it asserts.
     #[serde(default)]
     pub attestation_jwt: Option<String>,
+    /// The parsed `verifier_info` attestations (OpenID4VP 1.0 §5.1),
+    /// when the request object's payload carried the member — or, for
+    /// the multisigned Digital Credentials API form, the qualifying
+    /// signature's protected header did (A.3.2.2). `None` when the
+    /// request carries no `verifier_info`; a present member is a
+    /// non-empty array (issue #193).
+    #[serde(default)]
+    pub verifier_info: Option<Vec<VerifierInfoAttestation>>,
+}
+
+impl AuthorizationRequest {
+    /// The registration certificate's compact JWS (ETSI TS 119 472-2
+    /// RO-13..16, issue #193), when the request's `verifier_info`
+    /// carries a `registration_cert` element: the WRPRC (ETSI TS
+    /// 119 475) the trust evaluation forwards as `context.wrprc`.
+    #[must_use]
+    pub fn registration_cert_jws(&self) -> Option<&str> {
+        self.verifier_info
+            .as_ref()?
+            .iter()
+            .find_map(|attestation| match attestation {
+                VerifierInfoAttestation::RegistrationCert { jws } => Some(jws.as_str()),
+                VerifierInfoAttestation::Other { .. } => None,
+            })
+    }
+
+    /// The intended use the request names: the `intendedUseIdentifier`
+    /// of the `registrar_dataset` element (ETSI TS 119 472-2 §6.3.2.2,
+    /// RO-06..12), verbatim. The trust evaluation forwards it as
+    /// `context.intended_use_id`; the PDP matches it against the
+    /// WRPRC's `intended_use_id` (ETSI TS 119 475 Table 9) and rejects
+    /// a malformed value, so it is passed on unchecked.
+    #[must_use]
+    pub fn intended_use_id(&self) -> Option<&serde_json::Value> {
+        self.verifier_info
+            .as_ref()?
+            .iter()
+            .find_map(|attestation| match attestation {
+                VerifierInfoAttestation::Other { format, data }
+                    if format == "registrar_dataset" =>
+                {
+                    data.get("intendedUseIdentifier")
+                }
+                _ => None,
+            })
+    }
 }
 
 /// Why an authorization request was refused.
@@ -159,8 +236,11 @@ pub enum RequestError {
         mode: String,
     },
     /// The transaction_data is malformed or unsupported.
-    #[error("oid4vp: {0}")]
-    TransactionData(String),
+    ///
+    /// The typed rule's own message carries the engine's `oid4vp:`
+    /// prefix, so the template adds none.
+    #[error("{0}")]
+    TransactionData(#[from] TransactionDataError),
     /// The request object fetch failed.
     #[error("oid4vp: request object fetch failed: {0}")]
     Fetch(String),
@@ -173,6 +253,14 @@ pub enum RequestError {
         "oid4vp: x509_hash: the client_id hash does not match the request object's certificate"
     )]
     ClientIdHashMismatch,
+    /// The `x509_san_dns` client_id does not match any DNS name in the
+    /// request object's `x5c` leaf certificate's SAN (OpenID4VP 1.0 §5).
+    #[error("oid4vp: x509_san_dns: the client_id does not match the certificate's SAN DNS names")]
+    ClientIdSanDnsMismatch,
+    /// The `x509_san_uri` client_id does not match any URI in the
+    /// request object's `x5c` leaf certificate's SAN (OpenID4VP 1.0 §5.1).
+    #[error("oid4vp: x509_san_uri: the client_id does not match the certificate's SAN URIs")]
+    ClientIdSanUriMismatch,
     /// The scheme requires a signed request object carrying the
     /// certificate chain (§5: x509_san_dns; §5.2.3: x509_hash), and the
     /// request carried none.
@@ -238,6 +326,15 @@ pub enum RequestError {
     /// the request's expected_origins named (OpenID4VP 1.0 §8.4).
     #[error("oid4vp: the origin is not in expected_origins")]
     OriginMismatch,
+    /// The `verifier_info` parameter breaks a rule of OpenID4VP 1.0
+    /// §5.1 or ETSI TS 119 472-2 RO-13..16 (issue #193): not a
+    /// non-empty array of objects with a string `format` and a `data`
+    /// object or string, `credential_ids` that name no Credential Query
+    /// of the request's DCQL query, or a `registration_cert` element
+    /// whose `data` is not the base64url encoding of a readable
+    /// registration certificate.
+    #[error("oid4vp: verifier_info: {0}")]
+    VerifierInfo(String),
 }
 
 // ─── Transaction Data (OpenID4VP §5.1) ────────────────────────────────────
@@ -287,7 +384,20 @@ pub enum TransactionDataError {
 /// The allow-listed transaction data types (the Go engine has one; the spec
 /// allows type authors to define their own, but the engine checks against
 /// what it knows).
-pub const KNOWN_TRANSACTION_DATA_TYPES: &[&str] = &["owf_payment_initiation"];
+///
+/// The four types of EC TS12 v1.0.1 §4.3 — the SCA rulebooks whose payloads,
+/// KB-JWT claims and type metadata this wallet's own stack implements
+/// (`siros-transaction-data`, `Ts12Type`) — ride beside the OWF's payment
+/// initiation. The engine's gate checks the TYPE only (the P0.6 nuance:
+/// type support is the client's judgement); the rulebooks themselves live
+/// behind the host port.
+pub const KNOWN_TRANSACTION_DATA_TYPES: &[&str] = &[
+    "owf_payment_initiation",
+    "urn:eudi:sca:payment:1",
+    "urn:eudi:sca:login_risk_transaction:1",
+    "urn:eudi:sca:account_access:1",
+    "urn:eudi:sca:emandate:1",
+];
 
 // ─── Response submission ──────────────────────────────────────────────────
 

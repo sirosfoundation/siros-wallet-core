@@ -45,7 +45,7 @@
 pub mod engine;
 
 pub use engine::EngineMlsHandler;
-use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use openmls::framing::{MlsMessageBodyIn, MlsMessageIn, ProcessedMessage, ProcessedMessageContent};
@@ -92,7 +92,7 @@ pub struct OpenMlsProvider {
     /// chain for the `mtls`/`x5c` schemes, the basic identity for the
     /// `did`/`opaque` schemes.
     credential: Credential,
-    groups: Mutex<FxHashMap<String, MlsGroup>>,
+    groups: Mutex<BTreeMap<String, MlsGroup>>,
     next: Mutex<u64>,
 }
 
@@ -180,7 +180,7 @@ impl OpenMlsProvider {
             signer,
             identity: identity.to_owned(),
             credential,
-            groups: Mutex::new(FxHashMap::default()),
+            groups: Mutex::new(BTreeMap::new()),
             next: Mutex::new(1),
         })
     }
@@ -384,26 +384,22 @@ impl MlsProvider for OpenMlsProvider {
     /// the initial participants ride their KeyPackages — fetched from
     /// their well-known publication (spec §2.3) by the engine wiring — so
     /// this engine-side create names the participants for the registry
-    /// and mints the group; the add flow ([`MlsProvider::add_member`]) is how members
+    /// and mints the group; the add flow ([`add_member`]) is how members
     /// with real packages join.
     ///
     /// **The id**: the group's own MLS `GroupId` (base64url) — NOT a
     /// provider-local mint. The GroupId rides the GroupContext (every
     /// member's tree shares it), so the id the create answers HERE is
-    /// the same id [`MlsProvider::process_welcome`] answers for a member joining the
+    /// the same id [`process_welcome`] answers for a member joining the
     /// same group by its Welcome — the FFI contract keys the group
     /// operations by it across members (found by the FFI round-trip
     /// test: a member could not decrypt under the CREATOR's id because
     /// the join had minted a fresh, unrelated one).
-    #[expect(
-        clippy::disallowed_types,
-        reason = "MlsProvider::create_group answers wmp-core's ordered map of Welcomes"
-    )]
     fn create_group(
         &self,
         cipher_suite: i64,
         participants: &[String],
-    ) -> Result<(String, std::collections::BTreeMap<String, String>), HandlerError> {
+    ) -> Result<(String, BTreeMap<String, String>), HandlerError> {
         let suite = Self::suite(cipher_suite)?;
         let group = MlsGroup::builder()
             // The suite the caller names governs the group (spec §3.1's
@@ -463,7 +459,7 @@ impl MlsProvider for OpenMlsProvider {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(group_id.clone(), group);
-        Ok((group_id, std::collections::BTreeMap::new()))
+        Ok((group_id, BTreeMap::new()))
     }
 
     /// Joins by processing a Welcome (spec §3.2): the member's own key

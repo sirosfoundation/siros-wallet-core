@@ -1,12 +1,12 @@
 //! The shared outbox: the engine's outbound event log behind a trait, so a
 //! multi-replica deployment can back it with a shared store (Redis) instead
-//! of the per-process memory this crate's [`Outbox`](crate::outbox::Outbox) provides (issue #65).
+//! of the per-process memory this crate's [`Outbox`] provides (issue #65).
 //!
 //! The log's contract is the SSE binding's replay truth (wmp-transport.md
 //! §4.3): every session's events, retained up to a window, replayed
 //! oldest-first on reconnect, counted by `wmp.session.resume`'s
 //! `missed_messages`. The redaction happens **before** the log (the
-//! transport's own `redact` — a shared store never sees the withheld
+//! transport's own [`redact`] — a shared store never sees the withheld
 //! members), and the client dedupes by event id, so an implementation may
 //! redeliver freely.
 //!
@@ -27,7 +27,9 @@
 //! Until every shared state lives behind a store — the flow `Registry`
 //! (wmp-core) is process-local by design: a flow's start/complete/cancel all
 //! arrive at the instance that owns it — a multi-replica deployment MUST
-//! route by session affinity, keyed by the WMP session id.
+//! route by session affinity, keyed by the WMP session id. The server warns
+//! at startup when more than one replica is configured
+//! ([`crate::config::Config::replicas`]).
 
 use std::sync::Arc;
 
@@ -64,9 +66,9 @@ pub enum ReplayFailure {
 /// transport, read by the SSE route's replay and the resume result's
 /// missed-message count (issue #65's shared seam).
 ///
-/// Implementations MUST retain at least [`RETAIN`](crate::outbox::RETAIN) events per session,
+/// Implementations MUST retain at least [`RETAIN`] events per session,
 /// replay them oldest-first, and broadcast live events to the session's
-/// subscribers. The outbox's `redact` filter runs before
+/// subscribers. The [`redact`](super::outbox::redact) filter runs before
 /// the log — the store never sees the withheld members.
 pub trait SharedOutbox: Send + Sync {
     /// Logs one outbound message under its session (`wmp.session_id` its
@@ -107,16 +109,14 @@ pub trait SharedOutbox: Send + Sync {
 }
 
 /// The shared outbox as a factory-configured instance: the deployment's
-/// config names the backend (`memory` or `valkey`), the constructor builds
-/// it. Only the `valkey` backend reads `valkey_url`.
+/// config names the backend (`memory`, `redis`), the constructor builds it.
 pub fn shared_outbox(
     backend: &str,
-    #[cfg_attr(
-        not(feature = "valkey"),
-        expect(unused_variables, reason = "only the valkey backend reads the url")
-    )]
     valkey_url: Option<&str>,
 ) -> Result<Arc<dyn SharedOutbox>, String> {
+    // The valkey backend reads it; the memory-only build does not (the
+    // parameter stays for the call sites' one shape).
+    let _ = &valkey_url;
     match backend {
         "memory" | "" => Ok(Arc::new(super::outbox::Outbox::new())),
         #[cfg(feature = "valkey")]

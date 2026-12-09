@@ -118,13 +118,11 @@ pub enum InvitationError {
     /// The entropy source is missing.
     #[error("wmp: no entropy source for the invitation nonce")]
     NoEntropy,
-    /// The sender's scheme needs an `x5c` header (wmp-invitation §2.3),
-    /// and the signing key has no certificate.
-    #[error("wmp: the sender {0:?} needs x5c (wmp-invitation §2.3)")]
-    NeedsX5c(String),
-    /// The signer failed.
-    #[error("wmp: sign the invitation: {0}")]
-    Sign(String),
+    /// The invitation's signing key failed: a thumbprint, JWK
+    /// serialization or JWS operation error (the §2.3 signature and
+    /// the JWKS entry that resolves its `kid`).
+    #[error("wmp: invitation key: {0}")]
+    Key(String),
 }
 
 impl Invitation {
@@ -142,17 +140,24 @@ impl Invitation {
         }
     }
 
-    /// The payload octets `M` of the invitation signature (wmp-invitation
-    /// §2.3): the RFC 8785 form of every field except `signature`, UTF-8.
+    /// The invitation's JCS-canonicalized signing payload (wmp-invitation
+    /// §2.3 steps 1–3): every field except `signature`, the members
+    /// sorted per RFC 8785 §3.2.3 at every depth — the payload octets
+    /// `M` the detached JWS signs. The `serde_json::Value` map is a
+    /// `BTreeMap` keyed by code point, which agrees with §3.2.3's
+    /// UTF-16 code-unit ordering for the member names the protocol's
+    /// schemas define; the round trip also parses the `capabilities`
+    /// raw JSON into sorted maps, so the order holds below the top
+    /// level too.
     ///
     /// # Errors
     ///
-    /// [`InvitationError::Unmarshal`] on a refusal of
-    /// [`crate::jcs::canonical_bytes`].
+    /// [`InvitationError::Unmarshal`] when serialization fails.
     pub fn signing_payload(&self) -> Result<Vec<u8>, InvitationError> {
         let mut copy = self.clone();
         copy.signature = String::new();
-        crate::jcs::canonical_bytes(&copy)
+        serde_json::to_value(&copy)
+            .and_then(|value| serde_json::to_vec(&value))
             .map_err(|err| InvitationError::Unmarshal(err.to_string()))
     }
 

@@ -1,0 +1,44 @@
+# The headless holder's container image — the organization's credential
+# custodian for the business wallet (the headless design v0.2's first
+# milestone: engine-core embed + sealed store + softkey custody + policy
+# consent + the WMP peer).
+#
+# Build from the workspace root:
+#
+#   docker build -f Dockerfile.headless -t sirosfoundation/headless-holder .
+#
+# The binary is static (musl), the image is distroless, and the holder
+# reads its configuration from HOLDER_* env vars (the admin API's
+# surface on HOLDER_API_ADDR, the engine's WMP surface on
+# HOLDER_LISTEN_ADDR). The store and the WSCD keys persist under
+# /data/holder (mount a volume for anything that survives a restart).
+
+FROM rust:1.99.1-slim AS builder
+WORKDIR /build
+
+RUN rustup target add x86_64-unknown-linux-musl \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends musl-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ crates/
+RUN cargo build --release -p engine-adapter-headless --target x86_64-unknown-linux-musl \
+    && mkdir -p /build/holder-data
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/engine-adapter-headless /usr/local/bin/headless-holder
+# The store's directory, owned by the nonroot user (uid 65532): the
+# volumeless first boot — the CI probe, an ephemeral run — has no
+# /data/holder until the seal's open makes it, and distroless ships no
+# mkdir for the binary to call. The production volume overlays this
+# with its own ownership.
+COPY --from=builder --chown=65532:65532 /build/holder-data /data/holder
+
+EXPOSE 8780 8781
+ENV HOLDER_LISTEN_ADDR=0.0.0.0:8780
+ENV HOLDER_API_ADDR=0.0.0.0:8781
+ENV HOLDER_STORE_PATH=/data/holder/store.json
+ENV HOLDER_WSCD_PATH=/data/holder/wscd-keys.json
+
+ENTRYPOINT ["/usr/local/bin/headless-holder"]

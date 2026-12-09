@@ -39,6 +39,25 @@ members = [
     "crates/engine-adapter-wasm",
     "crates/wmp-member",
     "crates/engine-conformance",
+    # main's adapters over its own presentation crates: the headless holder and the hosts' match.
+    "crates/engine-adapter-headless",
+    "crates/engine-host-match",
+    # main's presentation crates, as main has them, for the two adapters above. Each package is
+    # `legacy-<name>`; its library keeps the name its code uses. No crate of the presentation core
+    # depends on one.
+    "crates/legacy/siros-codec",
+    "crates/legacy/siros-credential",
+    "crates/legacy/siros-dcql",
+    "crates/legacy/siros-display",
+    "crates/legacy/siros-mdoc",
+    "crates/legacy/siros-oid4vp",
+    "crates/legacy/siros-presentation",
+    "crates/legacy/siros-sdjwt",
+    "crates/legacy/siros-transaction-data",
+    "crates/legacy/siros-trust",
+    "crates/legacy/siros-wallet-state",
+    "crates/legacy/siros-zkp-catalogues",
+    "crates/legacy/siros-zkp-req",
     # The workspace's build gates (`cargo xtask`).
     "xtask",
 ]

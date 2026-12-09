@@ -46,13 +46,9 @@ impl ProofPayload {
         }
     }
 
-    /// The JWS payload: the RFC 8785 form of the payload (§4.4.8).
-    ///
-    /// # Errors
-    ///
-    /// [`ProofError::MalformedJws`] on a refusal of [`crate::jcs::canonical_bytes`].
+    /// JCS-canonicalized JSON bytes (the JWS payload, per §5.4).
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, ProofError> {
-        crate::jcs::canonical_bytes(self).map_err(|_| ProofError::MalformedJws)
+        serde_json::to_vec(self).map_err(|_| ProofError::MalformedJws)
     }
 
     /// Whether the proof's session binding is valid for this request

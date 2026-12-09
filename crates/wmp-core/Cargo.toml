@@ -15,8 +15,6 @@ serde_json = { workspace = true, features = ["raw_value"] }
 thiserror = { workspace = true }
 rustc-hash = { workspace = true }
 sha2 = "0.10"
-# RFC 8785 canonical JSON, the signed form of wmp-core §5.4. It refuses duplicate keys.
-serde_jcs = "0.4"
 # The key-to-leaf binding of the `binding` feature (RFC 9420 §5.3): the
 # signer and the certificate's key, through the crates jose-rs signs with.
 kryptering = { version = "0.7.1", default-features = false, features = ["rustcrypto"], optional = true }

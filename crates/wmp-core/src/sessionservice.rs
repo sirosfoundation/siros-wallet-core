@@ -406,42 +406,26 @@ impl SessionService {
     }
 
     /// Implements `wmp.session.close`: deletes the session when the caller
-    /// owns it. `Ok` means the session is deleted. The refusals:
-    ///
-    /// - a request without an authenticated principal answers `-31002`;
-    /// - an unknown session and a foreign one both answer `-31000`
-    ///   (wmp-transport §4.3.1);
-    /// - a poisoned stripe lock or a failed delete answers `-32603`.
-    ///
-    /// The peer drops the refusal of a close that arrives as a notification.
-    pub fn session_close(
-        &self,
-        _now: i64,
-        ctx: &RequestContext,
-        p: &SessionCloseParams,
-    ) -> Result<(), HandlerError> {
-        let principal = ctx
-            .principal
-            .as_ref()
-            .filter(|p| p.is_authenticated())
-            .ok_or_else(|| RpcError::code(ERR_NOT_AUTHORIZED))?;
+    /// owns it. Anything else — no principal, an unknown session, not the
+    /// owner — is silently ignored, as a notification has no response.
+    pub fn session_close(&self, _now: i64, ctx: &RequestContext, p: &SessionCloseParams) {
+        let Some(principal) = ctx.principal.as_ref().filter(|p| p.is_authenticated()) else {
+            return;
+        };
         // Serialise with the fallback token rotation so a concurrent resume
         // cannot write the session back after it was closed.
-        let _guard = self
-            .lock_for(&p.wmp.session_id)
-            .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
-        let session = self
-            .cfg
-            .store
-            .get(&p.wmp.session_id)
-            .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?
-            .filter(|session| session.owned_by(&principal.key()))
-            .ok_or_else(|| RpcError::code(ERR_SESSION_NOT_FOUND))?;
-        self.cfg
-            .store
-            .delete(&session.id)
-            .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
-        Ok(())
+        let Ok(_guard) = self.lock_for(&p.wmp.session_id) else {
+            return;
+        };
+        // A store that fails to answer closes nothing; the peer reads the
+        // store after the close and answers its failure.
+        let Ok(Some(session)) = self.cfg.store.get(&p.wmp.session_id) else {
+            return;
+        };
+        if !session.owned_by(&principal.key()) {
+            return;
+        }
+        let _ = self.cfg.store.delete(&session.id);
     }
 
     /// Removes expired sessions and returns how many were removed.
@@ -762,12 +746,7 @@ impl SessionHandler {
     }
 
     /// Delegates `wmp.session.close`.
-    pub fn close(
-        &self,
-        now: i64,
-        ctx: &RequestContext,
-        params: &SessionCloseParams,
-    ) -> Result<(), HandlerError> {
+    pub fn close(&self, now: i64, ctx: &RequestContext, params: &SessionCloseParams) {
         self.service.session_close(now, ctx, params)
     }
 }
@@ -791,13 +770,13 @@ impl crate::handler::Handler for SessionHandler {
             .session_resume(read_clock(&self.clock)?, ctx, params)
     }
 
-    fn session_close(
-        &self,
-        ctx: &RequestContext,
-        params: &SessionCloseParams,
-    ) -> Result<(), HandlerError> {
-        self.service
-            .session_close(read_clock(&self.clock)?, ctx, params)
+    fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
+        // The close is a notification (core §4.3): a clock that cannot read
+        // the time closes nothing, as the service's other refusals do.
+        let Ok(now) = read_clock(&self.clock) else {
+            return;
+        };
+        self.service.session_close(now, ctx, params)
     }
 
     fn session_store(&self) -> Option<Arc<dyn SessionStore>> {

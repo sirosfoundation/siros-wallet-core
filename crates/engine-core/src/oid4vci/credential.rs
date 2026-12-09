@@ -95,6 +95,10 @@ pub enum CredentialError {
     /// The host could not provide the proofs.
     #[error("oid4vci: key proofs failed: {0}")]
     Proofs(String),
+    /// No proof algorithm was agreed with the issuer, or the host's key is of another
+    /// algorithm than the one agreed (#272).
+    #[error("oid4vci: the proof algorithm: {0}")]
+    ProofAlgorithm(String),
     /// The credential endpoint answered a non-200.
     #[error("oid4vci: credential endpoint answered {0}")]
     Status(u16),
@@ -175,6 +179,9 @@ pub struct CredentialRequestAux<'a> {
     /// The advertised `to_wallet` entries, verbatim, so the client can
     /// check its response against them (§7.2).
     pub auxiliary_data_to_wallet: &'a [serde_json::Value],
+    /// The wallet's key algorithms, most preferred first (#272); the default (ES256, then
+    /// ES384) when `None`.
+    pub key_preference: Option<&'a super::key_algorithm::KeyPreference>,
     /// The Clock port's now (the proof's `iat`).
     pub now_unix: i64,
 }
@@ -257,11 +264,26 @@ pub async fn request_credential(
         .as_ref()
         .map(|batch| batch.batch_size.max(1) as usize)
         .unwrap_or(1);
+    // The proof's algorithm (#272): the wallet's most preferred one that the
+    // configuration's `proof_signing_alg_values_supported` names (Appendix F.1).
+    // A configuration that accepts none of them is refused, never answered with
+    // another algorithm.
+    let default_preference = super::key_algorithm::KeyPreference::default();
+    let algorithm = aux
+        .and_then(|aux| aux.key_preference)
+        .unwrap_or(&default_preference)
+        .proof_algorithm(
+            metadata
+                .credential_configurations
+                .get(configuration_id)
+                .unwrap_or(&serde_json::Value::Null),
+        )
+        .map_err(|err| CredentialError::ProofAlgorithm(err.to_string()))?;
     let mut proofs: Vec<String> = Vec::with_capacity(batch_size);
     for i in 0..batch_size {
         let mut proof_header = serde_json::json!({
             "typ": "openid4vci-proof+jwt",
-            "alg": "ES256",
+            "alg": algorithm.jose_name(),
         });
         // The batch rule (batch_size > 1): every proof in a batch binds to
         // a FRESH key — two proofs over the same key link the credentials
@@ -287,9 +309,21 @@ pub async fn request_credential(
                 credential_configuration_id: Some(configuration_id.to_owned()),
                 key_id: aux.and_then(|aux| aux.reissuance_kid).map(str::to_owned),
                 fresh,
+                algorithm: algorithm.jose_name().to_owned(),
             })
             .await
         {
+            // The host answers a key of the asked algorithm, or none: a key of
+            // another would sign a proof its header misnames.
+            let named_key = answer.jwk.get("kty").is_some();
+            if named_key
+                && super::key_algorithm::KeyAlgorithm::of_jwk(&answer.jwk) != Some(algorithm)
+            {
+                return Err(CredentialError::ProofAlgorithm(format!(
+                    "the host answered a key that is not {}",
+                    algorithm.jose_name()
+                )));
+            }
             if let Some(header) = proof_header.as_object_mut() {
                 header.insert("jwk".to_owned(), public_jwk_for_header(&answer.jwk));
             }
@@ -313,7 +347,7 @@ pub async fn request_credential(
                 credential_configuration_id: Some(configuration_id.to_owned()),
                 key_id: answer_kid
                     .or_else(|| aux.and_then(|aux| aux.reissuance_kid).map(str::to_owned)),
-                algorithm: "ES256".to_owned(),
+                algorithm: algorithm.jose_name().to_owned(),
             })
             .await
             .map_err(|err| CredentialError::Proofs(err.to_string()))?;

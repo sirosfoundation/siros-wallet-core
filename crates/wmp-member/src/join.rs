@@ -3,16 +3,14 @@
 //! PDP evaluations, the Welcome exchange. The transport-independent
 //! core every WMP member service shares.
 
+use anyhow::{anyhow, Context as _, Result};
 use serde::Deserialize;
 
-#[cfg(all(feature = "mls", feature = "pdp"))]
-use crate::authzen::{AuthZenRequest, Decision, SpocpPdp};
-#[cfg(all(feature = "mls", feature = "pdp"))]
+#[cfg(feature = "pdp")]
+use crate::authzen::SpocpPdp;
+use crate::authzen::{AuthZenRequest, Decision};
 use crate::identity::leaf_dns_names;
-#[cfg(all(feature = "mls", feature = "pdp"))]
 use crate::invite::ParsedInvite;
-#[cfg(all(feature = "mls", feature = "pdp"))]
-use anyhow::{anyhow, Context as _, Result};
 
 /// The `[wmp]` block: the member surface's deployment config.
 #[derive(Debug, Deserialize)]
@@ -89,7 +87,7 @@ pub struct JoinedGroup {
 
 /// The WMP member surface: the member identity, the held credentials,
 /// the parsed invites, the joined groups.
-#[cfg(all(feature = "mls", feature = "pdp"))]
+#[cfg(feature = "mls")]
 pub struct WmpSurface {
     /// The held credentials that the responder draws from.
     credentials: Vec<WmpCredential>,
@@ -101,7 +99,7 @@ pub struct WmpSurface {
     joined: tokio::sync::Mutex<Vec<JoinedGroup>>,
 }
 
-#[cfg(all(feature = "mls", feature = "pdp"))]
+#[cfg(feature = "mls")]
 impl WmpSurface {
     /// Build the surface from the config: the member provider (the
     /// identity chain + key loaded and checked), the config invites

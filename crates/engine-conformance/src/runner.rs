@@ -152,6 +152,7 @@ pub fn run_vector(vector: &VectorFile) -> Verdict {
         kv: Arc::new(MemoryKv::new()),
         telemetry: Arc::new(NoTelemetry),
         consent_check: engine_ports::ConsentCheckMode::Warn,
+        registration_policy: engine_ports::RegistrationPolicyMode::Notify,
         require_authorization_response_issuer: false,
         notifications: std::sync::Arc::new(
             engine_core::oid4vci::notification::NotificationContexts::default(),
@@ -502,7 +503,7 @@ impl wmp_core::handler::Handler for EngineHandler {
         &self,
         ctx: &wmp_core::context::RequestContext,
         params: &wmp_core::methods::SessionCloseParams,
-    ) -> Result<(), wmp_core::handler::HandlerError> {
+    ) {
         self.session.session_close(ctx, params)
     }
 

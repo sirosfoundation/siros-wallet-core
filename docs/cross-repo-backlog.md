@@ -1,7 +1,8 @@
 # The cross-repo backlog
 
 **Scope:** engine-core, the Kotlin and Swift SDKs, go-wallet-backend, go-trust.
-**Dated:** 2026-11-12 — the step-back review after the v0.2.2 / v0.23.0 / v0.17.0 release train.
+**Dated:** 2026-11-17 — the post-v0.2.20 / multi-credential update on top of the
+2026-11-12 step-back review.
 
 This is the working backlog across the platform, not any one repo's issue list —
 the tiers are ranked by blast radius, every item links to its issue, and the
@@ -10,17 +11,292 @@ re-rank freely; the tiers are proposals.
 
 ---
 
+## The wmp-mcp requirements (2026-11-23, from the Madrid live testing)
+
+From the wmp-mcp session (the `sirosid-gdc-wmp-mcp.fly.dev` sidecar —
+engine-server **v0.3.5** image, relay mode, strict AS). Both are
+**next-train items, after the v0.4.0 MLS gate**
+(`docs/release-validation-v0.24.0.md`); **nothing lands before Madrid
+(Nov 24–25)**.
+
+| Requirement | Live evidence | The contract to decide |
+|---|---|---|
+| **Engine state must survive restarts** (R-PERSIST). The engine-server's in-memory state is the single point of loss: sessions, groups, memberships, mailboxes all vanish on restart. Persist them (SQLite or a boot snapshot) so a restart does not kill groups or group membership; the wmp-mcp front already reconnects per visitor, so the engine-side durability is the only gap. | A routine restart (a fly secrets change) at 22:20:52Z wiped every group and membership; a wallet mid-join hit the rebooting engine and hung to the device-side timeout; after restart, the group `ses-d6ff0773de8e600248a3b177c3d443e6` and all its memberships were gone. | Storage choice (SQLite vs snapshot file vs a `SessionStore` impl in front of the existing port), the write path (per-mutation vs periodic), and the boot replay. The `SessionStore` port the core already defines is the natural seam — the server adapter's in-memory store becomes a durable one. |
+| **A superfluous invite needs a distinct error** (R-ALREADY-MEMBER). A wallet already in a group scanning a fresh invite for that same group must answer in bounded time — never a stall to the device timeout. Caveat: tonight's stall was the restart racing the scan (not this bug), and the join path today creates a SECOND session for the same principal+group cleanly (`ses-a7420be1bee1d66f379af506dc0a17af`, 0.37s, via `POST /api/invite-consume`) — so this is a requirement, not a reproduced bug. | The re-join probe above: `session.create` + SSE open for the same principal+group succeeds with no dedup and no error. | Idempotent join (the answer returns the existing membership — the friendlier UX for a re-scan) or an explicit refusal — either way a **named error code the Kotlin/Swift SDKs map to a one-second user-facing message**. File the code in `wmp-core`'s error registry alongside the existing ranges so both SDKs share the number. |
+
+Repro material: the local engine binary
+(`siros-wallet-core/target/debug/engine-server`), the relay-mode env
+(`wmp-mcp/Dockerfile.sidecar`), the join path
+(`wmp-mcp`'s `/api/invite-consume`), the handover + deploy postmortem
+(`wmp-mcp/docs/wmp-mcp-handover.md`), and the fly app
+`sirosid-gdc-wmp-mcp` for the live logs.
+
+---
+
+## Where we stand (2026-11-17)
+
+| Piece | State |
+|---|---|
+| wallet-core **v0.2.10–v0.2.20** | All released. **v0.2.20** (2026-11-17): the npm republish — the proof fix (`7ef64ae`, every OID4VCI proof 401'd `invalid_proof` since the regression) + the #45 realeyes `ZkpPresenter` reach `@sirosfoundation/siros-wallet-core`; the XCFramework/AAR from the same tag; conformance **86/86** (the v0.2.19 verdict, the first since v0.2.9). Central quota-blocked until 2026-12-01 (workflow steps non-fatal by design). **The tag-cut lesson:** v0.2.20 was first cut from a stale ref — seven commits behind main, missing the wasm-pack install fix AND the proof fix itself; the npm workflow's missing-install failure refused to publish the stale package, the runs were cancelled and the tag re-cut at the true head. **Rule: `git fetch` main and tag `FETCH_HEAD` (or its verified SHA), never a tracking ref.** |
+| Multi-credential issuance (Platform-Epics#63, go-wallet-backend#549, this repo's #28) | **DONE in both engines.** The owner's exception to the 2026-11-12 "WS out of scope" decision is recorded on #549. WS engine: go-wallet-backend **#554 (merged)** — the flow-start `credential_configuration_ids` set IS the selection, `engine_issuance_selection_policy` (`issue_all` default / `user_selects` ask, answered with a set; the legacy single member accepted), one token with the joined scope, the per-config loop (fresh-key proofs beyond the first), `flow_complete` with per-result `credential_configuration_id`/encrypted/display members + the `failures` report, exactly one `flow_error` on zero successes, per-response notification contexts. Rust twin: this repo's **PR #46** (in CI) — the same contract (`selected_credential_configuration_ids` on the flow start here, the same policy knob, `CredentialSelectionResult` the set). Spec: go-wallet-backend **#555** (the protocol-spec edit). |
+| Kotlin SDK **v0.23.2** | **Released 2026-11-16**: the full settings restructure (menu-of-sub-menus), the backends registry, the 18045 editor, the journal aggregate, TS11 registry discovery, engine AAR **v0.2.17**. Device-validated (Pixel). **v0.23.3 in CI (PR #413)**: the engine pin **v0.2.20** (the proof fix + the presenter reach the embedded AAR; `MatchParams.clientMetadata` vendored). |
+| Swift SDK **v0.17.2** | **Released 2026-11-16**: settings parity tree, 0.14.2 bindings vendored (iOS-scoped), engine XCFramework **v0.2.17**. **v0.17.3 in CI (PR #291)**: the pin **v0.2.20** + the re-vendored bindings — **BUILD SUCCEEDED** on the macmini (iPhone 17 Pro simulator) against the 0.2.20 xcframework. #289 (swift-crypto 5.1.1) still open: one macOS test failure (`BleWriteReadyGateTests.testStaleTimeoutDoesNotHitLaterWaiter`) needs eyes. |
+| go-wallet-backend **v0.25.2** / go-trust **v0.30.1** | Released. go-trust #264 (the registry-sourced `display_name` in the evaluation context, #249) merged and in v0.30.1; main's Docker image rebuilt with it. |
+| GDC | Backend 0.25.2; the **wmp-engine pin v0.2.9 → v0.2.20** (2026-11-17 — the deployed engine predated the entire proof-fix era; eleven patch releases in one jump), the fly-up in flight; healthz to verify. |
+| Backlog E (the tests-out-of-src sweep class) | **Three instances lost coverage** (client_id form member → v0.2.16; batch `credentials[]` decode → v0.2.17; the proof request side `answer_kid`/batch loop/`key_ops` → `7ef64ae`), each restored verbatim from v0.2.9 with a regression test pinning it. **The review rule stands: every test-relocating merge is diffed assertion-by-assertion against its parent.** PR #4 (wmp-core, Wicpar) was audited retroactively under that rule on 2026-11-17: **clean** — 39/39 tests accounted for, 32 bodies byte-identical, 5 mechanical refactors, 2 rewrites verified coverage-equivalent and slightly stronger (the `rfc3339` boundary pairs pin the exact integers; the version tests keep all 8 malformed strings through the same private parser), no pub-surface change, the promised `negotiate_version` follow-up landed as PR #6. |
+| J (local RICAL/VICAL from the PDP) | **Deferred to the next cycle** — "en route upstream": go-trust #263 (VICAL/RICAL trust anchors for offline presentation) is open. |
+| Spherity's EUCC issuer | External; the wallet declines honestly until the corrected `vct` spelling (`urn:eudi:eucc:1`) ships. The wallet-side shim was implemented and fully reverted everywhere per the owner's call — we wait for Spherity. |
+
+**The v0.2.9-era state (2026-11-12) is preserved below as history.**
+
+---
+
 ## Where we stand (2026-11-12)
 
 | Piece | State |
 |---|---|
-| wallet-core **v0.2.2–v0.2.5** | Released: AARs on Central + GH Packages, XCFramework + bindings per tag, engine image on ghcr, conformance green. **v0.2.4**: `VpParams` carries `verified_request` + `response_encryption` (#33). **v0.2.5** (2026-11-13): `VpVerifiedRequest` carries `signature_verification` (#34 — the on-device find below) |
-| Kotlin SDK **v0.23.0** | Released: Maven Central, GH Packages, Play internal track — the consent round and the credential deck shipped. **Predates #404** (the zkp_req match + sign pipeline, the session recovery, the diagnostics, the dialog buttons) |
-| Swift SDK **v0.17.0** | Released: tarballs + TestFlight — the consent bridge and the listener-contract repairs shipped. **Predates #283** (the session recovery twin) |
-| GDC | Backend 0.25.2 (deployed), engine **re-pinned to v0.2.5 and verified live** (2026-11-13: `fly-up` ran, the machine runs `engine-server:v0.2.5`, `/healthz` answers 200 through the wallet-proxy) |
+| wallet-core **v0.2.2–v0.2.9** | Released: AARs on Central + GH Packages, XCFramework + bindings per tag, engine image on ghcr, conformance green. **v0.2.4–v0.2.8** (#33–#37): the nym_auth zkp chain's five wire members. **v0.2.9** (#40, 2026-11-14): the RFC 9207 `iss` gate (the #551 twin) + the mini-wallet page's client rollout (the conformance suite caught it — the `authorization_code` variant) |
+| Kotlin SDK **v0.23.1** | **Released 2026-11-14** (Maven Central + GH Packages + Play internal track, from the v0.23.1 tag): carries #404/#405 (the WMP zkp chain), #406/#407 (the message journal, the Show me action, the completion-race fix), the engine AAR pin **v0.2.9** (bindings byte-identical v0.2.2→v0.2.9 — the whole engine train rode JSON through the Host port) |
+| Swift SDK **v0.17.1** | **Released 2026-11-14** (tarballs + TestFlight, from the v0.17.1 tag): carries #283 (the session recovery twin), the xcframework pin **v0.2.9** (FFI surface byte-identical). The zkp parity (#277) stays open |
+| GDC | Backend 0.25.2 (deployed), engine **v0.2.8 verified live**; Spherity's OID4VCI issuer whitelisted (2026-11-13, the sd-jwt offer test) |
 | Native AARs | **8/8 on Maven Central** (wallet-core 0.2.2 and verifier-core-ffi 0.1.2 added 2026-11-12; the token-free resolution is proven) |
 | Multi-credential issuance (Platform-Epics#63) | Analyzed, decided (no mid-flow selection; subset-at-flow-start; `IssuanceSelectionPolicy` knob), tracked in five repos — **not started** |
-| **SDK patch releases (v0.23.1 / v0.17.1)** | **Queued behind the morning nym_auth validation.** Carry #404/#283 from merged main + embed engine **v0.2.4** — both SDKs currently pin **v0.2.2** (Kotlin: the `walletCoreVersion` gradle property in `sdk/transport/build.gradle.kts`; Swift: the `Package.swift` xcframework zip URL). The embedded engine only serves local-first mode (a local-first zkp_req needs v0.2.4's `VpParams` or it dies at the same policy gate); the remote path deserializes the params from the wire, so the morning test does not wait on this. The #33 change touched no FFI records (`VpParams` is an engine-internal port), so the vendored UniFFI bindings are unchanged — the bump is the AAR pin + the zip URL, re-vendored from v0.2.4 anyway for the same-release rule |
+| **SDK patch releases (v0.23.1 / v0.17.1)** | **[2026-11-14] UNBLOCKED — the nym_auth chain is device-validated end-to-end.** Carry #404/#405/#406/#407 from merged main + embed engine **v0.2.8** — both SDKs currently pin **v0.2.2** (Kotlin: the `walletCoreVersion` gradle property in `sdk/transport/build.gradle.kts`; Swift: the `Package.swift` xcframework zip URL). The embedded engine only serves local-first mode (a local-first zkp_req needs v0.2.4+'s `VpParams` members or it dies at the same policy gate); the remote path deserializes the params from the wire. The #33–#37 changes touched no FFI records (`VpParams`/`MatchParams`/`VerifierInfo` — hmm, `VerifierInfo` IS a uniffi Record: re-vendor the bindings from v0.2.8 for the `trust_context` member), so the bump is the AAR pin + the zip URL + the re-vendored bindings, all from v0.2.8 per the same-release rule |
+
+**[2026-11-14] THE NYM_AUTH ZKP_REQ CHAIN IS DONE — device-validated end-to-end**
+(match → consent → the ZK proof → the engine's JARM submission →
+`onFlowComplete` → the spinner clears). Seven gates found and fixed, each one
+found on-device and root-caused:
+1. v0.2.5 (#34): `signature_verification` rides the ask — the gate's missing member.
+2. #404 (merged): the WMP synthesis dropped `verified_request`/`response_encryption`.
+3. v0.2.6 (#35): the encryption key from `client_metadata.jwks`, not the top-level `jwk`.
+4. v0.2.7 (#36): `VerifierInfo.trust_context` — the PDP's `verifier_ids` relay.
+5. v0.2.8 (#37): the match ask carries `client_metadata` — the planner's circuit lists.
+6. #405 (merged): the SSE data-line log leak + the apiCheck dump.
+7. #407 (the "stuck at contacting verifier" fix, in flight): **`WmpPeer.startFlow` tracked
+   a wallet-initiated flow's type AFTER the start RPC** — the engine answers that RPC
+   only after the flow completes, so the completion always won the race, found
+   `type=unknown`, and was silently dropped. Track BEFORE the call; forget on the
+   start's own failure paths. Plus the completion-drop recovery (a spinner can
+   never hang again).
+The full hunt is on #407 and in the Kotlin commit history; the Swift twins of
+the engine-side members ride the #277 parity sweep (the `trust_context`/
+`client_metadata` mirrors + the `iss` items below).
+
+---
+
+## The step-back review (2026-11-14, post-v0.2.9 / v0.23.1 / v0.17.1)
+
+After the release train: a full-platform gap analysis. Sources:
+`engine-parity.md` (the wave history — W1–W8 complete, W9 in progress),
+the SDK checkouts, the CI surfaces, and this week's on-device findings.
+Ranked by risk × likelihood, not by effort.
+
+### A. The structural risks (the ones that bite in production)
+
+1. **The server adapter's state is all in-process — multi-replica is broken
+   today** (parity #432, known and recorded): `MemorySessionStore` (the WMP
+   sessions — this week's on-device "Session not found" was the single-replica
+   TTL lapse; a replica bounce is the multi-replica version), `InMemoryKv`
+   (the `AuthorizationStash`, 600s TTL), the outbox (the SSE replay log),
+   the flow-type registry. The Rust engine answers correctly for ONE pod;
+   a Fly deploy with `min_machines>1` or a restart mid-flow silently loses
+   every in-flight session/stash/replay. **The TEE stateless-resume design
+   (below) is ALSO the fix here** — the client-held sealed stash moves the
+   resumable state off the server entirely; the session store becomes a
+   cache. Until then: `min_machines=1`, sticky sessions, and the stash TTL
+   kept short.
+
+2. **The conformance suite's 45-minute runner cap is a recurring flake**
+   (two cancelled runs this week, both the `authorization_code` variant
+   burning 10m × 4 modules × 2 retries on a real failure, the third a
+   genuine timeout). The suite serialises 4 VCI variants + 4 VP variants
+   on ONE job. Split the matrix (VCI/VP as parallel jobs) or raise the cap
+   — the job is the only CI gate that has blocked merges twice this week
+   for infra reasons.
+
+3. **`wallet-frontend` (the wasm consumer) is the least-tested surface.**
+   The mini-wallet page (`engine-adapter-wasm/page/wallet.js`) is the
+   reference consumer and its `kv` is localStorage, its resume is
+   sessionStorage, its engine is a fresh WASM instance per page load — and
+   this week's `iss` catch showed exactly how its gaps surface (through the
+   conformance suite, not its own tests). The page has NO test coverage of
+   its own; every wallet-side fix lands there last. **Priority: the
+   duplicate-`iss` guard and the forwarded-`iss` we just shipped exist only
+   there and in the conformance evidence — port them as first-class tests
+   or move the page's logic into the wasm crate's testable surface.**
+
+### B. The SDK parity gaps (ranked)
+
+4. **Swift `CredentialMatcher.matchDcql` has NO `circuitZk`/`zkSystemIds`
+   parameters at all** (#277, the known biggest lift): the Swift WMP match
+   path offers every eligible credential regardless of the query's zkp_req
+   format filter, and there is no Swift ZK sign pipeline. This is the ONLY
+   remaining blocker for zkp_req parity — a Swift user presenting to a
+   zkp_req verifier gets a refusal (or worse, a wrong-credential match).
+   The engine-side members (`trust_context`, `client_metadata`,
+   `verified_request`, `response_encryption`) are all wire-shape-stable
+   now, so the port can be built against them without churn.
+
+5. **The Kotlin embedded-engine path (`WmpEngineAskHandler`) forwards nulls
+   for the new wire members** — `verified_request`/`response_encryption`
+   are in the uniffi `VpParams` Record but the handler passes null (the
+   vendored bindings predate them); local-first mode would refuse at the
+   same policy gates the remote path just cleared. Same for the Swift
+   `WmpEngineAskHandler` twins. **The bindings are byte-identical because
+   the members ride JSON — but the EMBEDDED adapters still need their
+   bridges updated** (engine-adapter-sdk's `From` impls) to populate them.
+   Verify with one local-first device test.
+
+6. **Swift #283's session-recovery fix landed, but the bearer-precedence
+   parity and the SSE-logging diagnostics did not** (the Kotlin #404 set
+   is only partially twinned): no Swift `SSE line`-equivalent trace, no
+   dispatch logging. The Kotlin round proved those diagnostics are what
+   makes on-device debugging tractable at all — port them BEFORE the next
+   Swift on-device debugging session, not during it.
+
+### C. The engine (the Rust core)
+
+7. **`select_as_url` first-entry on multi-AS issuers** (#511, W1-remainder,
+   recorded): a grant-level `authorization_server` hint MUST match; absent
+   + several advertised takes `first()`. Fail-closed on mismatch landed;
+   the absent-then-first case is a documented choice but a real interop
+   hazard for multi-AS production issuers.
+
+8. **The decline/no-match OAuth description divergence** (#D2, trivial):
+   Go sends the same description for decline and no-match (the verifier
+   cannot probe which); Rust sends distinct strings. One-line align.
+
+9. **The response-endpoint sanitisation** (#D1): Go sanitises the
+   response endpoint scheme (http/https); Rust posts to whatever the
+   request names. An SSRF-adjacent gap on the submission path — worth
+   closing with the same rule as Go.
+
+### D. The process gaps (this week's meta-findings)
+
+10. **The admin-merge-before-CI lesson, twice-learned**: #404 (the SSE log
+    leak reached main) and #407 (the translations lint) both merged on
+    partial CI. The auto-merge watchers now gate on `fail==0 AND
+    pending==0`, but the discipline is: no admin merge before the FULL
+    suite, ever — the watchers suffice.
+
+11. **The engine releases are tag-per-PR** (v0.2.4–v0.2.9 in two days): the
+    release train is cheap and correct, but GDC re-pins are manual
+    per-release. A rolling `engine-server:latest-sha` tag + an auto-pin
+    pipeline would retire the per-release ceremony; until then the
+    per-release pin stays deliberate.
+
+### E. The Swift↔Kotlin parity sweep (2026-11-14, the second pass)
+
+The listener-surface and feature-set diff, beyond the known #277. Ranked
+by user-visible blast radius:
+
+12. **The Credential Auxiliary Data surface is ABSENT in Swift** (the
+    #480 wave's wallet half): Kotlin's `AuxiliaryDataV01` /
+    `AuxiliaryDataShape` / `AuxiliarySelection` (46 call sites in
+    SirosWallet — the advertised-selection bookkeeping, the
+    `auxiliary_data_to_issuer`/`_to_wallet` answer slots) has NO Swift
+    counterpart. The `secretSeedAdvertised` per-issuer bookkeeping, the
+    seed-delivery answer, the conflict/refusal listeners
+    (`onAuxiliaryDataConflict`/`onAuxiliaryDataRefused`) — none exist.
+    A Swift wallet presenting to a nym_auth verifier that advertises
+    auxiliary data cannot deliver the seed commitment: the issuance and
+    the presentation both miss. **This is the largest single gap; it
+    blocks the nym_auth issuance path on Swift entirely.**
+
+13. **`onTransactionDataRefused` has no Swift twin**: Kotlin reports the
+    TS12 refusal's reason class (`TransactionDataReason`, the typed
+    decline the UI words locally); Swift's `TransactionDataError.Reason`
+    exists but no listener callback surfaces it. The Swift wallet cannot
+    tell a user-decline from an unsupported-transaction-type refusal in
+    its UI — the exact conflation the Kotlin side words apart.
+
+14. **`onCredentialSelectionRequired` is async-with-answer in Swift but
+    the Swift ENGINE path appears to drive selection differently**:
+    Kotlin's WMP `consent`/`presentation` asks thread the engine's own
+    selection (`credentials_to_include`, the `EngineVpParams.selections`
+    relay); Swift's `handleWmpVpRequest` synthesizes from
+    `EngineVpParams.selections` but its `onCredentialSelectionRequired`
+    returns the DC-API presentation's answer. Verify the two SDKs agree
+    on WHO picks (the engine's relay vs the wallet's ask) for the same
+    request — a mismatch here is a silent wrong-credential presentation.
+
+15. **The verifier module**: Kotlin's `verifier` (mdoc reader) and
+    `passkey-provider` modules have Swift counterparts
+    (`SirosVerifier`, `Sources/SirosWallet/SirosWallet+Passkey.swift`)
+    but the SirosVerifier module list looks thinner (Mdoc/, trust/) —
+    verify the reader trust roots and the NFC engagement parity.
+    Lower priority (the verifier is the other side's problem).
+
+16. **The SSE-logging + dispatch diagnostics** (already in the review's
+    B.6): reconfirmed — no Swift `SSE line`-equivalent, no dispatch trace.
+    The completion-race fix (#407) landed Kotlin-side only; the Swift
+    `WmpSession.startFlow` tracking has the same latent race if its
+    transport awaits the start RPC (verify: `WmpSession.swift`'s
+    `sendRequest` path).
+
+17. **The Kotlin side's gaps (the reverse sweep)**: `onNoMatchingCredential`
+    (with `requestedTypes`) and `onTransactionLogFailure` exist ONLY in
+    Swift — Kotlin reports the no-match via `onFlowComplete(matchedNothing)`
+    and the transaction-log failure not at all. Port both to Kotlin for
+    the parity-check CI to hold.
+
+### F. The plugin-selection test program (2026-11-15, from the key-loss hunt)
+
+18. **Test the plugin-selection policy engine end-to-end: set tier requirements
+    on the credential catalogue that force nym_auth onto a hardware-bound
+    plugin.** The 2026-11-15 key-loss hunt found the selection machinery
+    exercised only incidentally: the sample app offers every plugin
+    (`softkey`, `fido2`, `r2ps`) to `WscdSelectionPolicy`, which picks per
+    required tier — but nothing in the current catalogue *demands* a
+    hardware tier, so softkey wins every pick and the policy's
+    hw-requirement branch has never fired on-device. A deliberate test:
+    annotate the credential catalogue (the zk-circuits manifest / the
+    issuer metadata the sample consumes) with a tier requirement that
+    nym_auth cannot satisfy in software, forcing the fido2/r2ps path —
+    then issue and present nym_auth against it. This validates:
+    - the policy's requirement parsing (the catalogue annotation →
+      the effective tier),
+    - the fail-closed behaviour when the demanded plugin is absent
+      (a wallet with no fido2 hardware),
+    - the fallback/ordering semantics between the offered keystores,
+    - and, with the softkey write-through (v0.14.2) landed, it
+      cross-checks that hw-bound keys were never affected by the
+      volatility bug — the mdoc deviceKey path on this device was
+      softkey-resident all along, so "nym_auth worked" was survivorship
+      (its issuance-to-presentation window never crossed a restart), not
+      a different key path.
+    **[2026-11-15] The test's supporting config surface (the reporter's
+    addition): build settings in BOTH SDKs and expose them in the sample
+    apps to allow mapping credential-catalog labels to a WSCD plugin** —
+    the sample app already sketches this shape
+    (`WalletViewModel.defaultWscdMappingText`, the
+    `"issuer|credentialType=pluginId"` parsed form feeding
+    `WalletConfig.defaultWscdMapping`), but it is a UI-side
+    pre-population for the *policy's* own selection, not a first-class
+    SDK setting: promote the mapping to a real
+    `WalletConfig`/`SirosWallet` surface (the label → pluginId map the
+    `WscdSelectionPolicy` consults beside the tier requirements), expose
+    it in both sample apps' settings, and use it as the F.18 test's
+    actuator — flipping a nym_auth catalogue label onto `fido2`/`r2ps`
+    at runtime is the test itself.
+    owner: the credential-catalogue annotation is
+    siros-zk-catalogues/issuer-metadata work; the policy itself is
+    `WscdSelectionPolicy` (both SDKs) + the catalogue's schema; the
+    mapping setting is SDK-side (`WalletConfig.defaultWscdMapping`
+    already exists as the parsed form — promote it) + both sample apps.
+
+### The ranked order (next two weeks)
+
+1. **#277** — the Swift zkp parity (the only feature-parity blocker left)
+2. **The TEE stateless-resume design doc + the `AuthorizationStash`
+   sealed-blob shape** (fixes A.1 in passing, the backlog's standing item)
+3. **A.2** — the conformance matrix split (infra, one workflow edit)
+4. **A.5** — the embedded-adapter bridges + one local-first device test
+5. **C.8 + C.9** — the two small engine alignments (#D2, #D1)
+6. **A.3** — the wasm page's tests (or its logic into the crate)
+7. Then the P1 sweep as it stands (consent-set hardening, EUCC, #511's
+   full multi-AS treatment)
 
 ---
 
@@ -332,6 +608,31 @@ B. **The credential deck's accessibility semantics** — the hand-written gestur
 C. **The release doctor** (see P1 item 11) — listed there; file as its own
    issue on whichever repo owns the workflow templates.
 D. **Kotlin's `.claude/` ignore** — a one-line PR.
+E. **Merge-swept regression guards — a recurring failure class (2026-11-16,
+   twice found).** The tests-out-of-src / move-the-tests merges resolved their
+   file conflicts against branches cut BEFORE the fixes whose tests they moved:
+   #11 swept `1b78321`'s client_id form assertions off `auth_code.rs` entirely
+   (found via wallet-frontend wasm: apigw refuses the authorization_code grant
+   without client_id — green release, real regression, `9596d5c` restores it);
+   #16 swept `1cfebe1` the same way (restored manually at the time). Review
+   rule: EVERY test-relocating merge is diffed assertion-by-assertion against
+   MAIN's current tests — compile-green is not enough, the moved set must be
+   main's set, and every drive-validated fix's assertions must survive the
+   move. Conformance suites do not backstop this: the OIDF mini-wallet tests
+   against a permissive AS and does not require client_id, so the swept guard
+   was the only one. When filing: the rule belongs in the merge checklist of
+   whichever repo owns the tests.
+F. **The language picker + the i18n migration it needs (2026-11-16).** The
+   settings restructure (sdk-kotlin `14edd7ac`) covered every audited
+   WalletConfig knob EXCEPT the language picker — deferred deliberately:
+   much of the sample apps' Compose UI uses literal English strings (the
+   res/values-{sv,fi,el,pt} translations cover only part of the surface), so
+   a per-app locale switch (LocaleManager on API 33+; the apps are
+   ComponentActivity, not AppCompatActivity) would render a half-translated
+   UI until the literal strings are migrated to resources. The migration is
+   its own item: move the literal Compose strings to res, then add the picker
+   (persisted app language → per-app locale on 33+). Until then, locale
+   follows the system setting.
 
 ## Proposed next steps
 
@@ -340,3 +641,54 @@ D. **Kotlin's `.claude/` ignore** — a one-line PR.
 3. **go-trust#249** — assign or pick up; small, high consent-UX value.
 4. **The #549 spec edit** — the backend owner; unblocks four repos.
 5. The P1 sweep as capacity allows, starting with the parity set (#399/#277).
+
+## The 2026-11-16 settings restructure — state and remainder (post-review)
+
+The Kotlin sample app's settings is now a menu of sub-menus over the audited
+WalletConfig surface (sdk-kotlin `53c191f5` + `d40e2422`, device-validated):
+General (facts, Appearance, passkeys, accounts), Backends (the multi-backend
+registry + connection tuning incl. the TS11 registry URL and the TS11
+credential-tier catalog with its cache windows), Security & Trust (RICAL/VICAL
+modes + roots + the WSCD/18045 entries), Credentials, Profiles (TS12),
+Request Policy / ZKP & Proofs (split), Devices, Diagnostics (toggles + the
+journal cap), Danger Zone. The journal surface owns the aggregate
+presentations; each credential's detail view links its own filtered history.
+
+Still open from the review (in order):
+
+- ~~**G. TS11 discovery re-homing**~~ — resolved differently (2026-11-16,
+  sdk-kotlin `d0a67c3c`): the discovery card STAYS in the WSCD screen (it is
+  the mapping tool — its discovered list feeds the user overrides/TOFU
+  machinery directly), but the incoherence is fixed at the root: the
+  configured TS11 registry URL now feeds the discovery (see I).
+- ~~**H. Devices 404**~~ — done (2026-11-16, sdk-kotlin `d0a67c3c`): the
+  screen degrades to "this backend does not support wallet instances" on
+  404. The backend lifecycle release (`feat/wallet-instance-lifecycle`,
+  which serves the route) remains its own train.
+- **I. Credential-registry dedup** — first cut done (the discovery now
+  reads the configured registry URL, the public catalog as fallback;
+  2026-11-16, sdk-kotlin `d0a67c3c`). Remaining: audit the other two
+  consumers (verifierIdRegistry/RICAL paths, the issuer-catalog
+  `no_backup` cache) for overlapping caches and conflicting reads.
+- **J. Local RICAL/VICAL defaults from the PDP** — deferred 2026-11-16:
+  go-trust's `/registries` lists anchors as identifiers, no PEM-serving
+  endpoint found on main; revisit what the support actually is before
+  building the client fetch. (2026-11-16b: en route upstream; saved for
+  the NEXT release cycle per review.)
+- ~~**K. Remaining unexposed knobs**~~ — CLOSED 2026-11-16, deliberate
+  scope decision (per review): the remaining WalletConfig knobs
+  (`useLegacyAuth`, `wscdPluginClaims`, `circuitZkVerifierIdSources`,
+  `circuitZkPredicateFunctions`, `circuitZkProfiles`, the `R2psConfig`
+  clientId/context/keys/authMode, `softkeyKeysFile` path) stay
+  INTEGRATION-TIME constants in both sample apps, not settings: each is
+  a deployment/integration fact a host app supplies at construction
+  (which plugin keys the R2PS server owns, which verifier-id sources
+  exist, the proof predicate catalogue, the F.18 tier-forcing
+  configuration), not a preference a user picks. Exposing them as
+  settings would invite misconfiguration of things whose correct values
+  are facts, not choices. The coverage audit's real product was the
+  settings tree + the ~20 knobs it DID surface (trust modes, registry
+  URL, tier catalog, journal cap, connection tuning). The Swift
+  parity pass: done (sdk-swift `d152331`, BUILD SUCCEEDED on the
+  remote build machine - the tree minus the Android-only backends
+  registry and the 18045 editor).

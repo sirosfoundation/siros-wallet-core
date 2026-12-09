@@ -123,6 +123,21 @@ wmp-mls raises its own floor to 1.94 for openmls 0.10.
 presenter (`siros-zkp-req-wasm`) — with its own 1.95 floor; see
 [CONTRIBUTING.md](CONTRIBUTING.md#development).
 
+### main's adapters and their legacy crates
+
+| Crate | Role |
+| --- | --- |
+| `engine-adapter-headless` | The headless holder: the engine with policy and a WSCD in place of a screen (`docs/siros-wallet-headless-design.md`) |
+| `engine-host-match` | The match half of the engine's `Host` port for the adapter hosts: `MatchParams` in, `MatchResult` out |
+
+These two crates run on `main`'s presentation crates. `crates/legacy/` holds those crates
+with `main`'s code, each as the package `legacy-<name>` whose library keeps its name:
+`siros-codec`, `siros-credential`, `siros-dcql`, `siros-display`, `siros-mdoc`, `siros-oid4vp`,
+`siros-presentation`, `siros-sdjwt`, `siros-transaction-data`, `siros-trust`,
+`siros-wallet-state`, `siros-zkp-catalogues` and `siros-zkp-req`. No crate of the
+presentation core depends on them. `crates/legacy/wallet-core-architecture.md` is their
+architecture document.
+
 The Android credential picker (`matcher.wasm`, `siros-registration`,
 `android-credman`) and the Kotlin/Swift bindings of the matcher stay in
 [siros-dc-matcher](https://github.com/sirosfoundation/siros-dc-matcher); they
@@ -145,6 +160,14 @@ python3 scripts/check_panic_sites.py Cargo.toml proving/Cargo.toml
 cargo metadata --locked --format-version 1 --manifest-path proving/Cargo.toml > /dev/null   # proving's lock holds what its manifests name
 cargo xtask builds   # each build of xtask/builds.json against the crates it excludes and its count
 cargo xtask alone    # each crate alone, built and documented, with and without its default features
+```
+
+On a push to `main`, CI's per-merge tier also runs the workspace's ignored tests. Among them
+are siros-i18n-formats' differentials against ICU4X 2.4: dates, times and years, plural
+categories, numbers and amounts in every currency.
+
+```sh
+cargo test --locked --workspace --all-features -- --ignored
 ```
 
 Nothing panics outside the tests: a type makes the impossible state
@@ -172,7 +195,14 @@ Built by the standard GitHub builders on a `v*` tag
   `org.siros:siros-wallet-core`
 - **iOS**: `make xcframework` — the aarch64 device and simulator slices, the
   FFI header and modulemap, packaged as the XCFramework
-- Both consume the UniFFI bindings the release generates alongside
+- **npm**: `make npm-pkg` — the wasm adapter (wasm-pack `--target web`)
+  composed with the npm metadata, published as
+  [`@sirosfoundation/siros-wallet-core`](https://www.npmjs.com/package/@sirosfoundation/siros-wallet-core)
+  ([npm-publish.yml](.github/workflows/npm-publish.yml); `make npm-publish
+  VERSION=<x.y.z>` is the first, manual publication, the tag-driven runs
+  publish through OIDC trusted publishing)
+- Both mobile artifacts consume the UniFFI bindings the release generates
+  alongside
 
 ## Conformance
 

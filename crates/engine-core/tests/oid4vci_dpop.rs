@@ -166,7 +166,8 @@ impl engine_ports::Rng for FakeRng {
 
 #[test]
 fn the_engine_held_key_signs_a_verifiable_proof() {
-    let key = DpopKey::generate().expect("keygen");
+    let key = DpopKey::generate(engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256)
+        .expect("keygen");
     let proof = key
         .proof(
             &FakeRng,

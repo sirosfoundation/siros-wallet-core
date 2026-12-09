@@ -16,10 +16,15 @@
 //! that did not negotiate it answers `-31005` (capability not supported),
 //! exactly as the flows gate refuses.
 //!
-//! The first registry: the `wallet.debug` toolset — the engine's live state as
-//! tools an agent (the MCP client; the first acceptance test joins it via a
-//! wallet-to-wallet invitation, #77) can call. Later tools — QERDS records,
-//! the address book — register on the same surface.
+//! The first registry: the `wallet.debug` toolset — the engine's live
+//! state as tools an agent (the MCP client; the first acceptance test
+//! joins it via a wallet-to-wallet invitation, #77) can call. The
+//! state the tools answer is threaded through the profile's
+//! construction ([`DebugState`], issue #236): every number is read
+//! from its named source at call time, and a source this engine's
+//! shape does not carry answers "unavailable", never a fabricated
+//! text. Later tools — QERDS records, the address book — register on
+//! the same surface.
 
 use std::sync::Arc;
 
@@ -54,8 +59,10 @@ pub struct Tool {
 }
 
 /// The `wallet.debug` toolset: the engine's live state as tools. Read-only;
-/// the answers name the counters the later PRs thread through the registry's
-/// construction.
+/// each answer reads the state its description names at call time
+/// (issue #236), and a described source the engine's shape does not
+/// carry answers [`UNAVAILABLE`] — the description stays the promise,
+/// the answer stays honest about which parts of it exist.
 fn debug_tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -81,6 +88,20 @@ fn debug_tools() -> Vec<Tool> {
     ]
 }
 
+/// The engine's live state the debug tools read (issue #236): the
+/// handles the registration site threads — `build_peer` holds every
+/// one. The tools read at CALL time, so an answer is the state the
+/// engine is in when the agent asks, never a constant text about it.
+#[derive(Clone)]
+pub struct DebugState {
+    /// The session store: the status tool's "the sessions".
+    pub store: std::sync::Arc<dyn wmp_core::session::SessionStore>,
+    /// The outbound event log: the status tool's "the outbox backlog".
+    pub outbox: std::sync::Arc<crate::outbox::Outbox>,
+    /// The engine's configuration: the config tool's redacted settings.
+    pub config: crate::config::Config,
+}
+
 /// The MCP tool registry as a profile: the engine's `tools/list` answer and
 /// `tools/call` dispatch, gated on the session's negotiated `mcp`
 /// capability.
@@ -95,6 +116,10 @@ pub struct McpToolProfile {
     /// by the registration site (the peer's own clock); `None` keeps the
     /// pre-#104 behaviour (no expiry pre-check, only the resolution check).
     clock: Option<wmp_core::sessionservice::Clock>,
+    /// The engine's live state the debug tools read (issue #236): `None`
+    /// — a profile built bare, the unit tests' shape — answers
+    /// [`UNAVAILABLE`] for every source, never a fabricated value.
+    state: Option<DebugState>,
 }
 
 impl McpToolProfile {
@@ -104,6 +129,7 @@ impl McpToolProfile {
             tools: debug_tools(),
             enabled,
             clock: None,
+            state: None,
         }
     }
 
@@ -112,6 +138,15 @@ impl McpToolProfile {
     /// every session-bound gate.
     pub fn with_clock(mut self, clock: wmp_core::sessionservice::Clock) -> Self {
         self.clock = Some(clock);
+        self
+    }
+
+    /// Threads the engine's live state the debug tools read (issue #236):
+    /// the registration site passes the handles it holds — without one,
+    /// the tools answer [`UNAVAILABLE`] for every source, never a
+    /// fabricated value.
+    pub fn with_state(mut self, state: DebugState) -> Self {
+        self.state = Some(state);
         self
     }
 
@@ -222,7 +257,8 @@ impl McpToolProfile {
         let Some(_tool) = self.tools.iter().find(|tool| tool.name == name) else {
             return Err(not_a_tool(name));
         };
-        debug_call(name, &arguments)
+        let _ = arguments; // the debug tools' schemas carry no properties
+        self.debug_call(name)
     }
 }
 
@@ -289,24 +325,117 @@ fn not_a_tool(name: &str) -> HandlerError {
     ))
 }
 
-/// The read-only debug answers. The state tools answer from the engine's own
-/// view — the later PRs thread the real counters (the sessions, the
-/// in-flight flows) through the profile's construction; the names and the
-/// routing land first, so the acceptance test's `wallet.debug` round-trip
-/// works end to end.
-fn debug_call(name: &str, _arguments: &serde_json::Value) -> DispatchResult {
-    let text = match name {
-        "wallet.debug.status" => {
-            "engine: ok (the live counters thread through the profile's \
-             construction; the names and the routing land first)"
-        }
-        "wallet.debug.config" => {
-            "engine config: mcp tools enabled (the redacted settings surface \
-             lands with the real counters)"
-        }
-        _ => return Err(not_a_tool(name)),
-    };
-    Ok(Some(serde_json::json!({
-        "content": [{ "type": "text", "text": text }],
-    })))
+/// The honest answer for a described source the engine's shape does
+/// not carry (issue #236): the tool's text never fabricates a value.
+const UNAVAILABLE: &str = "unavailable";
+
+impl McpToolProfile {
+    /// The read-only debug answers, from the live state the construction
+    /// threaded (issue #236 — the constant texts the tools answered
+    /// before named state they never read). Each answer is the named
+    /// sources as JSON text — parseable by the agent, the
+    /// MCP tool-result content shape — with [`UNAVAILABLE`] where no
+    /// source exists.
+    fn debug_call(&self, name: &str) -> DispatchResult {
+        let report = match name {
+            "wallet.debug.status" => self.status_report(),
+            "wallet.debug.config" => self.config_report(),
+            _ => return Err(not_a_tool(name)),
+        };
+        // The MCP tool-result content: text that carries the JSON report.
+        let text = serde_json::to_string(&report).unwrap_or_else(|_| UNAVAILABLE.to_owned());
+        Ok(Some(serde_json::json!({
+            "content": [{ "type": "text", "text": text }],
+        })))
+    }
+
+    /// `wallet.debug.status`: the engine's live state, one member per
+    /// source the description names.
+    ///
+    /// - **the sessions** — the store's live count, read at call time.
+    /// - **the in-flight flows (type, step, age)** — no source tracks
+    ///   them: the adapter's flow bookkeeping is the flow→session notes
+    ///   the host bridge routes its asks under, not an in-flight
+    ///   registry, and a count read off notes that completed flows
+    ///   outlive would be fabricated — [`UNAVAILABLE`].
+    /// - **the ask queue depth** — the asks' queue lives in the host
+    ///   bridge, which exists only after the peer (it sends through
+    ///   it), so the profile built before it cannot hold it — and the
+    ///   headless host never builds one at all — [`UNAVAILABLE`].
+    /// - **the outbox backlog** — the log's fill level
+    ///   ([`Outbox::backlog`]): how many session logs, how many
+    ///   retained events.
+    fn status_report(&self) -> serde_json::Value {
+        let sessions = match &self.state {
+            Some(state) => {
+                let now = match &self.clock {
+                    Some(clock) => clock(),
+                    None => wmp_core::sessionservice::system_now(),
+                };
+                // A clock that cannot read the time counts nothing.
+                match now.map(|now| state.store.list(now)) {
+                    // The live sessions, never a stale count: the read is
+                    // the probe the readiness route reads.
+                    Ok(Ok(sessions)) => serde_json::json!(sessions.len()),
+                    Ok(Err(_)) | Err(_) => serde_json::json!(UNAVAILABLE),
+                }
+            }
+            None => serde_json::json!(UNAVAILABLE),
+        };
+        let outbox_backlog = match &self.state {
+            Some(state) => {
+                let backlog = state.outbox.backlog();
+                serde_json::json!({
+                    "session_logs": backlog.session_logs,
+                    "retained_events": backlog.retained_events,
+                })
+            }
+            None => serde_json::json!(UNAVAILABLE),
+        };
+        serde_json::json!({
+            "sessions": sessions,
+            "in_flight_flows": UNAVAILABLE,
+            "ask_queue_depth": UNAVAILABLE,
+            "outbox_backlog": outbox_backlog,
+        })
+    }
+
+    /// `wallet.debug.config`: the engine's supported capabilities (the
+    /// set a session's negotiation takes for every name both sides
+    /// offered, core §10.3 — the same set the well-known document
+    /// advertises), its security modes, and its settings — REDACTED:
+    /// the PDP bearer, the participant key, the PKCS#11 material and
+    /// the certificate chain are the config's secrets and key
+    /// material, and they never answer. Every member is named here —
+    /// nothing rides by default, so a future secret cannot leak by
+    /// being added to `Config` and forgotten here.
+    fn config_report(&self) -> serde_json::Value {
+        let Some(state) = &self.state else {
+            return serde_json::json!(UNAVAILABLE);
+        };
+        let config = &state.config;
+        let supported_capabilities = crate::handler::supported_capabilities(config)
+            .ok()
+            .and_then(|capabilities| serde_json::to_value(capabilities).ok())
+            .unwrap_or_else(|| serde_json::json!(UNAVAILABLE));
+        serde_json::json!({
+            "participant_id": config.participant_id,
+            "public_url": config.public_url,
+            "listen_addr": config.listen_addr,
+            "relay_mode": config.relay_mode,
+            "mcp_tools": config.mcp_tools,
+            "max_message_size": config.max_message_size,
+            "max_concurrent_flows": config.max_concurrent_flows,
+            "default_session_ttl_secs": config.default_session_ttl_secs,
+            "invitation_ttl_secs": config.invitation_ttl_secs,
+            "metadata_type": config.metadata_type,
+            "require_authorization_response_issuer":
+                config.require_authorization_response_issuer,
+            "allow_plaintext": config.allow_plaintext,
+            "principal_mode": config.principal_mode,
+            "persistence_path": config.persistence_path,
+            "supported_capabilities": supported_capabilities,
+            "security_modes": crate::handler::security_modes(),
+        })
+    }
 }

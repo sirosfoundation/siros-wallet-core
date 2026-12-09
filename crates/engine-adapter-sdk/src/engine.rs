@@ -218,6 +218,7 @@ pub fn create_engine(
         kv: Arc::new(InMemoryKv::default()),
         telemetry: Arc::new(NoopTelemetry),
         consent_check: engine_ports::ConsentCheckMode::parse(&config.consent_check),
+        registration_policy: engine_ports::RegistrationPolicyMode::Notify,
         require_authorization_response_issuer: false,
         notifications: Arc::new(
             engine_core::oid4vci::notification::NotificationContexts::default(),
@@ -289,6 +290,7 @@ fn fallback_engine(
         kv: Arc::new(InMemoryKv::default()),
         telemetry: Arc::new(NoopTelemetry),
         consent_check: engine_ports::ConsentCheckMode::Warn,
+        registration_policy: engine_ports::RegistrationPolicyMode::Notify,
         require_authorization_response_issuer: false,
         notifications: Arc::new(
             engine_core::oid4vci::notification::NotificationContexts::default(),
@@ -361,11 +363,7 @@ impl wmp_core::handler::Handler for SdkHandler {
         self.session.session_resume(ctx, params)
     }
 
-    fn session_close(
-        &self,
-        ctx: &RequestContext,
-        params: &SessionCloseParams,
-    ) -> Result<(), HandlerError> {
+    fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
         self.session.session_close(ctx, params)
     }
 

@@ -1,0 +1,68 @@
+[package]
+name = "legacy-siros-zkp-catalogues"
+version = "0.11.0"
+description = "The zkp_req catalogue crate: every rulebook lands here as modules and features. nym_auth today — requests, systems, session binding, credential checks and the presenter phases around a host's prover"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "siros_zkp_catalogues"
+
+[features]
+default = ["credential"]
+# The ISO/IEC 18013-5 credential, the checks that need it, the answer and the verifier. The
+# matcher needs only the catalogue and the systems, and builds without it.
+credential = [
+    "dep:siros-mdoc",
+    "siros-mdoc/crypto",
+    "siros-oid4vp/crypto",
+    "dep:siros-trust",
+    "siros-trust/chain",
+    "dep:zeroize",
+]
+# The nym_auth request of a verified request (N2), and the presentation of a usable answer.
+request = ["credential", "siros-oid4vp/crypto"]
+# A test issuer, signed requests and host, for this crate's tests and those of the bindings.
+test-fixtures = [
+    "request",
+    "dep:p256",
+    "dep:rand_core",
+    "dep:x509-cert",
+    "dep:der",
+    "p256/pkcs8",
+    "p256/pem",
+    "x509-cert/builder",
+    "sha2/oid",
+]
+
+[dependencies]
+siros-codec = { package = "legacy-siros-codec", path = "../siros-codec" }
+siros-display = { package = "legacy-siros-display", path = "../siros-display", default-features = false }
+siros-dcql = { package = "legacy-siros-dcql", path = "../siros-dcql" }
+siros-oid4vp = { package = "legacy-siros-oid4vp", path = "../siros-oid4vp" }
+siros-zkp-req = { package = "legacy-siros-zkp-req", path = "../siros-zkp-req" }
+siros-mdoc = { package = "legacy-siros-mdoc", path = "../siros-mdoc", optional = true }
+siros-trust = { package = "legacy-siros-trust", path = "../siros-trust", optional = true, default-features = false }
+serde_json = { workspace = true }
+sha2 = { version = "0.10.9", features = ["oid"] }
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "alloc", "pkcs8"], optional = true }
+thiserror = { workspace = true }
+x509-cert = { version = "0.2.5", default-features = false, features = ["std"], optional = true }
+der = { version = "0.7.10", optional = true }
+zeroize = { version = "1.8.1", optional = true }
+rand_core = { version = "0.6.4", optional = true }
+
+# This crate, on itself, to switch on `test-fixtures` for its own tests; ciborium reads
+# presentations independently of this workspace's CBOR code.
+[dev-dependencies]
+siros-zkp-catalogues = { package = "legacy-siros-zkp-catalogues", path = ".", features = ["test-fixtures"] }
+siros-zkp-req = { package = "legacy-siros-zkp-req", path = "../siros-zkp-req", features = ["vp-token"] }
+ciborium = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

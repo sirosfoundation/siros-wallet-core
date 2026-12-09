@@ -1,0 +1,48 @@
+[package]
+name = "engine-adapter-headless"
+version = "0.1.0"
+edition = "2021"
+description = "The headless holder: the engine with policy and a WSCD in place of a screen — the organization's credential custodian for the business wallet (the headless design v0.2's first milestone: engine-core embed + sealed store + softkey custody + policy consent + the WMP peer)"
+license = "BSD-2-Clause"
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+engine-ports = { path = "../engine-ports" }
+engine-adapter-server = { path = "../engine-adapter-server" }
+wmp-core = { path = "../wmp-core" }
+siros-sdjwt = { package = "legacy-siros-sdjwt", path = "../legacy/siros-sdjwt" }
+siros-dcql = { package = "legacy-siros-dcql", path = "../legacy/siros-dcql" }
+# The transaction-data binding rule (T7; EC TS12 v1.0.1 §3.6): the entry
+# parse, the rulebook and the KB-JWT claims the presenter binds — the
+# rule's only implementation, linked, never copied. The workspace pins it
+# without the default features: the presenter needs no wallet selection.
+siros-transaction-data = { package = "legacy-siros-transaction-data", path = "../legacy/siros-transaction-data", default-features = false }
+# The binding rule's wire types (the raw entry item, the response mode).
+siros-oid4vp = { package = "legacy-siros-oid4vp", path = "../legacy/siros-oid4vp" }
+# plugin-softkey-PURE, not plugin-softkey: the full feature pulls josekit,
+# whose serde_json/preserve_order unifies across the whole workspace and
+# flips every JSON object's iteration order (the display known-answer
+# test caught it; the error sizes followed). The softkey plugin's own
+# code uses no josekit — the pure feature compiles the identical signing
+# path, and the headless holder's own JWE seal rides jose-rs, not josekit.
+siros-wscd-manager = { git = "https://github.com/sirosfoundation/siros-wscd-manager", branch = "main", default-features = false, features = ["plugin-softkey-pure"] }
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-trait = "0.1"
+jose-rs = { version = "0.13.1", default-features = false }
+siros-codec = { package = "legacy-siros-codec", path = "../legacy/siros-codec" }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+# The verifier's own digest crate (siros-verifier-core src/sdjwt.rs hashes
+# with sha2): the presenter tests compute the KB's expected
+# `transaction_data_hashes` by the verifier's implementation, not the
+# wallet's, so the composition is checked across the two sides.
+sha2 = "0.11"
+# The verifier's own base64 alphabet (siros-verifier-core src/sdjwt.rs:
+# base64url without padding), for the same reason as sha2.
+base64 = "0.23"

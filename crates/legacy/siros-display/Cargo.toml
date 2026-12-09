@@ -1,0 +1,42 @@
+[package]
+name = "legacy-siros-display"
+version = "0.11.0"
+description = "Display for the SIROS wallet core: display metadata and its locale, credential cards, claim rows, purpose lines and proof statement rows"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "siros_display"
+
+[features]
+default = ["credential"]
+# Display metadata, credential cards and the claim labels of a stored credential. The credential
+# picker builds without it: it links the claim rows over a registration's labels, the purpose
+# lines and the proof statement rows.
+credential = ["dep:siros-wallet-state"]
+
+[dependencies]
+rustc-hash = { workspace = true }
+serde_json = { workspace = true }
+siros-codec = { package = "legacy-siros-codec", path = "../siros-codec" }
+siros-credential = { package = "legacy-siros-credential", path = "../siros-credential" }
+siros-dcql = { package = "legacy-siros-dcql", path = "../siros-dcql" }
+siros-wallet-state = { package = "legacy-siros-wallet-state", path = "../siros-wallet-state", optional = true }
+siros-zkp-req = { package = "legacy-siros-zkp-req", path = "../siros-zkp-req" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The oracle of the characters display text refuses.
+unicode-general-category = "1.1.0"
+serde_json = { workspace = true }
+siros-codec = { package = "legacy-siros-codec", path = "../siros-codec" }
+siros-credential = { package = "legacy-siros-credential", path = "../siros-credential" }
+siros-dcql = { package = "legacy-siros-dcql", path = "../siros-dcql" }
+siros-wallet-state = { package = "legacy-siros-wallet-state", path = "../siros-wallet-state" }
+
+[lints]
+workspace = true

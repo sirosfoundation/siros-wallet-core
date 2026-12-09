@@ -101,28 +101,29 @@ impl AuthZenRequest {
 }
 
 /// The evaluation's outcome. Fail-closed: every failure mode — the
-/// PDP unreachable, the response malformed, the decision not a
-/// boolean — denies, with the reason named for the log.
+/// PDP unreachable, its evaluation refused (a non-2xx status, issue
+/// #290), the response malformed, the decision not a boolean — denies,
+/// with the reason named for the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Allow,
     Deny,
 }
 
-/// Reads an AuthZEN evaluation response through
-/// [`wmp_core::authzen::Decision::parse`] (Authorization API 1.0 §5.5).
-///
-/// # Errors
-///
-/// The response breaks §5.5.
+/// Parse an AuthZEN `EvaluationResponse`: `{"decision": <bool>,
+/// "context"?: ...}`. A present-but-non-boolean decision is malformed
+/// (refused), never guessed.
 pub fn parse_authzen_decision(response: &serde_json::Value) -> Result<Decision> {
-    let decision = wmp_core::authzen::Decision::parse(response)
-        .map_err(|e| anyhow!("{e} — refusing rather than guessing"))?;
-    Ok(if decision.allowed {
-        Decision::Allow
-    } else {
-        Decision::Deny
-    })
+    match response.get("decision") {
+        Some(serde_json::Value::Bool(true)) => Ok(Decision::Allow),
+        Some(serde_json::Value::Bool(false)) => Ok(Decision::Deny),
+        Some(other) => Err(anyhow!(
+            "the PDP answered a non-boolean decision ({other}) — refusing rather than guessing"
+        )),
+        None => Err(anyhow!(
+            "the PDP answered no decision — refusing rather than guessing"
+        )),
+    }
 }
 
 /// The go-spocp PDP client: the deployment's external rules engine,
@@ -164,9 +165,22 @@ impl SpocpPdp {
         })
     }
 
-    /// Evaluate one request, fail-closed: any transport or parse
-    /// failure denies, and so does an HTTP error status (Authorization
-    /// API 1.0 §10.1.2: the PDP signals an error by its HTTP status).
+    /// Evaluate one request, fail-closed: any transport failure, any
+    /// non-2xx status, and any parse failure denies.
+    ///
+    /// A non-2xx is an evaluation failure, never a decision (issue
+    /// #290): the AuthZEN Authorization API's HTTP binding carries a
+    /// decision only in a 200 — "a successful request that results in
+    /// a deny is indicated by a 200 OK status code with a
+    /// `{\"decision\": false}` payload", and a 4xx/5xx body is "an
+    /// error message string ... unrelated to the outcome of an
+    /// authorization decision" (AuthZEN 1.0 §10.1.2). The body a
+    /// refusal status carries is therefore never parsed for a
+    /// decision — before this, an error document quoting
+    /// `"decision": true` (an echo of the request, a proxy's
+    /// passthrough, a debug endpoint) read as an allow and joined the
+    /// member. Every caller treats [`Decision::Deny`] as the refusal,
+    /// so a PDP outage is a closed door, never an open one.
     pub async fn evaluate(&self, request: &AuthZenRequest) -> Decision {
         match self
             .client
@@ -175,12 +189,15 @@ impl SpocpPdp {
             .send()
             .await
         {
-            Ok(response) if !response.status().is_success() => {
-                tracing::warn!("the PDP answered {} — denying", response.status());
-                Decision::Deny
-            }
             Ok(response) => {
                 let status = response.status();
+                if !status.is_success() {
+                    tracing::warn!(
+                        "the PDP answered {status} — an evaluation failure, \
+                         not a decision (AuthZEN 1.0 §10.1.2) — denying"
+                    );
+                    return Decision::Deny;
+                }
                 match response.json::<serde_json::Value>().await {
                     Ok(body) => match parse_authzen_decision(&body) {
                         Ok(decision) => decision,

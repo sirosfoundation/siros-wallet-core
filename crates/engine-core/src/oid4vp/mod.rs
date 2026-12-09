@@ -5,6 +5,7 @@
 pub mod consent;
 pub mod dcql;
 pub mod jarm;
+pub mod registration;
 pub mod request;
 pub mod response;
 pub mod transaction_data;
@@ -140,19 +141,84 @@ impl FlowHandler for Oid4vpFlow {
             _ => HandlerError::Rpc(flow_error(err.to_string())),
         })?;
 
-        let _ = ctx
-            .progress(
-                "trust_evaluated",
-                &serde_json::json!({
-                    "verifier_trust_evaluated": true,
-                    "verifier": verifier.client_id,
-                    "verifier_name": verifier.name,
-                    "trusted": verifier.trusted,
-                    "framework": verifier.framework,
-                    "reason": verifier.reason,
-                }),
+        // The registration policy (#194), after the trust decision and
+        // before matching and consent: the typed finding on the
+        // verifier info (both notify and enforce), and the enforce-mode
+        // refusal — a certificate that failed evaluation denied the
+        // request above, so what remains is the unregistered, the
+        // unevaluated and the over-request.
+        let registration_refusal = registration::decide(&ctx.ports, &auth_req, &mut verifier);
+
+        // The registration finding rides the trust report (additive,
+        // like the issuer entitlement findings): typed, so the SDK
+        // consent screens render it without parsing go-trust's context.
+        let mut trust_report = serde_json::json!({
+            "verifier_trust_evaluated": true,
+            "verifier": verifier.client_id,
+            "verifier_name": verifier.name,
+            "trusted": verifier.trusted,
+            "framework": verifier.framework,
+            "reason": verifier.reason,
+        });
+        if let Some(finding) = &verifier.registration {
+            if let Some(object) = trust_report.as_object_mut() {
+                object.insert(
+                    "registration".to_owned(),
+                    serde_json::to_value(finding).unwrap_or_default(),
+                );
+            }
+        }
+        let _ = ctx.progress("trust_evaluated", &trust_report).await;
+
+        // The enforce-mode registration refusal (#194): the verifier is
+        // answered `access_denied` before the user is asked — the
+        // same public shape as every refusal, so it cannot be told from
+        // a decline or an empty wallet — and the flow ends with the
+        // finding's code as its reason class.
+        if let Some(finding) = registration_refusal {
+            if auth_req.response_mode.is_dc_api() {
+                // The Digital Credentials API channel: the error
+                // returns through the browser (the error data rides
+                // the completion, §8.4) — no HTTP POST from the wallet.
+                let _ = ctx
+                    .complete(&serde_json::json!({
+                        "refused": true,
+                        "reason": finding.code.as_str(),
+                        "dc_api_response": {
+                            "error": "access_denied",
+                            "error_description": "The wallet did not fulfil the request",
+                        },
+                    }))
+                    .await;
+                return Ok(FlowStartResult {
+                    wmp: wmp_core::types::Metadata::default(),
+                    flow_id: params.flow_id.clone(),
+                    flow_type: params.flow_type.clone(),
+                });
+            }
+            let _ = response::submit_error_response(
+                ctx.http().as_ref(),
+                &auth_req,
+                "access_denied",
+                // The same description as every refusal: the verifier
+                // must not tell a registration refusal from a decline
+                // or an empty wallet apart.
+                "The wallet did not fulfil the request",
+                ctx.clock().now_unix(),
             )
             .await;
+            let _ = ctx
+                .complete(&serde_json::json!({
+                    "refused": true,
+                    "reason": finding.code.as_str(),
+                }))
+                .await;
+            return Ok(FlowStartResult {
+                wmp: wmp_core::types::Metadata::default(),
+                flow_id: params.flow_id.clone(),
+                flow_type: params.flow_type.clone(),
+            });
+        }
 
         // Validate the transaction data against the DCQL query.
         let transaction_data = transaction_data::validate_transaction_data(
@@ -184,6 +250,13 @@ impl FlowHandler for Oid4vpFlow {
                 scope: auth_req.scope.clone(),
                 verifier: verifier.clone(),
                 transaction_data: auth_req.transaction_data_raw.clone(),
+                // The verifier's client metadata, verbatim — the wallet's
+                // planner reads `vp_formats_supported.zkp_req`'s circuit lists
+                // for the plan's system_filter, and the consent reads
+                // client_name/logo_uri. Found on-device: without it the plan
+                // carried no filter and every zkp_req ask refused at
+                // step=CIRCUIT.
+                client_metadata: auth_req.client_metadata.clone(),
             })
             .await
             .map_err(|err| flow_error(err.to_string()))?;
@@ -316,7 +389,7 @@ impl FlowHandler for Oid4vpFlow {
             let _ = ctx
                 .complete(&serde_json::json!({
                     "refused": true,
-                    "reason": violation.reason,
+                    "reason": violation.reason.class(),
                 }))
                 .await;
             return Ok(FlowStartResult {
@@ -409,6 +482,12 @@ impl FlowHandler for Oid4vpFlow {
                 verifier_session_id: trust::query_param(&outer_request_uri, "sessionId")
                     .unwrap_or_default(),
                 transaction_data: auth_req.transaction_data_raw.clone(),
+                // The DCQL query the entries name (wmp-openid4x
+                // §3.2.5): the presenter's transaction-data binding
+                // validates each entry's credential_ids against it —
+                // the entries an ask carries ride beside the query
+                // that admits them.
+                dcql_query: auth_req.dcql_query.clone(),
                 // The Digital Credentials API channel's actual origin:
                 // the transport's caller, validated against the
                 // expected_origins at the parse (empty otherwise).
@@ -628,8 +707,8 @@ impl FlowHandler for Oid4vpFlow {
                 })
                 .filter(|uri| !uri.is_empty())
         };
-        if let Some(uri) = redirect_uri {
-            let _ = ctx.host().open_authorization(&params.flow_id, &uri).await;
+        if let Some(uri) = redirect_uri.as_deref() {
+            let _ = ctx.host().open_authorization(&params.flow_id, uri).await;
             let _ = ctx
                 .progress(
                     "redirect_opened",
@@ -637,6 +716,18 @@ impl FlowHandler for Oid4vpFlow {
                 )
                 .await;
         }
+
+        // OpenID4VP §14.2's Response Code (issue #136): the completion
+        // URL's one-time `response_code` query member — the cross-device
+        // surface's material. The same-device relay rode the
+        // open_authorization ask above (the browser that started the
+        // flow navigates to the completion page); the completion
+        // payload carries the raw material for the wallet UX that
+        // cannot reach the starting browser — the code shown to the
+        // user, the completion URL rendered as a QR.
+        let response_code = redirect_uri
+            .as_deref()
+            .and_then(response_code_from_redirect);
 
         let _ = ctx
             .complete(&serde_json::json!({
@@ -646,6 +737,8 @@ impl FlowHandler for Oid4vpFlow {
                     .iter()
                     .map(|s| s.credential_id.clone())
                     .collect::<Vec<_>>(),
+                "redirect_uri": redirect_uri,
+                "response_code": response_code,
             }))
             .await;
 
@@ -741,4 +834,16 @@ async fn refuse_verifier(
         flow_id: ctx.flow_id.clone(),
         flow_type: ctx.flow_type.clone(),
     })
+}
+
+/// OpenID4VP §14.2's `response_code` from the completion URL's query —
+/// the verifier's one-time gate code the completion page checks. The
+/// FIRST `response_code` member, percent-decoded (RFC 3986 §2.1);
+/// absent when the redirect carries none (issue #136: the completion
+/// payload's cross-device material).
+fn response_code_from_redirect(redirect_uri: &str) -> Option<String> {
+    let (_, tail) = redirect_uri.split_once("response_code=")?;
+    let raw = tail.split('&').next().unwrap_or(tail);
+    let decoded = request::percent_decode(raw);
+    (!decoded.is_empty()).then_some(decoded)
 }

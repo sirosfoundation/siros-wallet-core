@@ -51,6 +51,7 @@ fn test_as() -> AsMetadata {
         code_challenge_methods: None,
         grant_types: vec!["authorization_code".to_owned()],
         authorization_response_iss_supported: None,
+        dpop_signing_alg_values_supported: None,
     }
 }
 
@@ -172,6 +173,7 @@ async fn the_par_push_carries_the_attestation_headers() {
             flow_id: "flow-1",
             client_id: "client-1",
             client_key_kid: None,
+            client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
             rng: &TestRng,
             now_unix: 1_000,
         },
@@ -269,6 +271,7 @@ async fn the_par_push_carries_the_private_key_jwt_assertion_with_the_registered_
             flow_id: "flow-1",
             client_id: "client-1",
             client_key_kid: Some("client-key-1"),
+            client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
             rng: &TestRng,
             now_unix: 1_000,
         },
@@ -331,6 +334,7 @@ async fn a_par_attestation_challenge_retries_once_with_the_fresh_challenge() {
             flow_id: "flow-1",
             client_id: "client-1",
             client_key_kid: None,
+            client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
             rng: &TestRng,
             now_unix: 1_000,
         },
@@ -380,6 +384,7 @@ async fn the_par_challenge_retry_happens_once() {
             flow_id: "flow-1",
             client_id: "client-1",
             client_key_kid: None,
+            client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
             rng: &TestRng,
             now_unix: 1_000,
         },
@@ -426,6 +431,7 @@ async fn the_code_exchange_carries_the_attestation_and_retries_the_challenge() {
             flow_id: "flow-1",
             dpop_key_id: None,
             client_key_kid: None,
+            client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
             client_id: "client-1",
             code: "code-1",
             redirect_uri: "https://wallet.example/cb",
@@ -650,4 +656,51 @@ async fn a_failed_exchange_reports_the_safe_error_code() {
         err,
         TokenError::Status(400, ref error_code) if error_code == "invalid_grant"
     ));
+}
+
+/// The client assertion's `alg` follows the registered client key (#272): `client_key_alg`
+/// ES384 names ES384 in the RFC 7523 assertion's header (RFC 7518, Section 3.1).
+#[tokio::test]
+async fn the_client_assertion_alg_follows_the_client_key() {
+    let mut as_metadata = test_as();
+    as_metadata.token_endpoint_auth_methods = vec!["private_key_jwt".to_owned()];
+    let http = SequencedHttp::new(vec![(
+        "https://as.example/par".to_owned(),
+        HttpResponse {
+            status: 201,
+            headers: Vec::new(),
+            body: br#"{"request_uri":"urn:par:1"}"#.to_vec(),
+        },
+    )]);
+    let host = SigningHost {
+        key_ids: std::sync::Mutex::new(Vec::new()),
+    };
+    push_authorization_request_with_attestation(
+        &http,
+        &host,
+        &as_metadata,
+        &ParPushSpec {
+            flow_id: "flow-1",
+            client_id: "client-1",
+            client_key_kid: Some("client-key-1"),
+            client_key_alg: engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es384,
+            rng: &TestRng,
+            now_unix: 1_000,
+        },
+        &[("response_type".to_owned(), "code".to_owned())],
+    )
+    .await
+    .expect("push");
+    let seen = http.seen.lock().expect("lock");
+    let form = String::from_utf8_lossy(&seen[0].body).into_owned();
+    let assertion = form
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("client_assertion="))
+        .expect("the assertion");
+    let header = assertion.split('.').next().expect("the header");
+    let header: serde_json::Value =
+        serde_json::from_slice(&jose_rs::base64url::decode(header).expect("base64url"))
+            .expect("json");
+    assert_eq!(header["alg"], "ES384");
+    assert_eq!(header["kid"], "client-key-1");
 }

@@ -19,11 +19,13 @@ use serde_json::{json, Value};
 use wmp_core::context::RequestContext;
 use wmp_core::peer::{Peer, PeerBuilder};
 use wmp_core::principal::Principal;
-use wmp_core::session::{MemorySessionStore, SessionStore as _};
+use wmp_core::session::MemorySessionStore;
 use wmp_core::sessionservice::{SessionHandler, SessionService, SessionServiceConfig};
 use wmp_core::types::Capabilities;
 
-use engine_adapter_server::mcp_tools::{McpToolProfile, CAPABILITY_MCP};
+use engine_adapter_server::config::Config;
+use engine_adapter_server::mcp_tools::{DebugState, McpToolProfile, CAPABILITY_MCP};
+use engine_adapter_server::outbox::Outbox;
 
 /// A fixed clock (the session service's `now`).
 fn fixed_clock() -> wmp_core::sessionservice::Clock {
@@ -45,14 +47,21 @@ fn counter_entropy() -> wmp_core::sessionservice::EntropyFn {
 
 /// The engine-side peer shape: a session service advertising the engine's
 /// supported set (flows + `mcp` when `mcp_tools`), the MCP profile registered
-/// on the peer's registry — [crate::build_peer]'s wiring, in test form.
+/// on the peer's registry — [crate::build_peer]'s wiring, in test form. The
+/// debug state (issue #236) is the same handles build_peer threads; a bare
+/// profile answers "unavailable" for every source.
 fn mcp_peer(mcp_tools: bool) -> Arc<Peer> {
-    mcp_peer_and_store(mcp_tools).0
+    peer_over(mcp_tools, Arc::new(MemorySessionStore::new()), None)
 }
 
-/// [`mcp_peer`] with the session store it reads.
-fn mcp_peer_and_store(mcp_tools: bool) -> (Arc<Peer>, Arc<MemorySessionStore>) {
-    let store = Arc::new(MemorySessionStore::new());
+/// The peer over caller-held state: the session service and the debug
+/// tools read the SAME store (the sessions the status tool counts are
+/// the sessions the peer serves).
+fn peer_over(
+    mcp_tools: bool,
+    store: Arc<MemorySessionStore>,
+    state: Option<DebugState>,
+) -> Arc<Peer> {
     let mut supported = Capabilities(
         [(
             "flows".to_owned(),
@@ -81,14 +90,15 @@ fn mcp_peer_and_store(mcp_tools: bool) -> (Arc<Peer>, Arc<MemorySessionStore>) {
         .expect("the service config is valid"),
     );
     let handler = Arc::new(SessionHandler::new(service, fixed_clock()));
-    let peer = PeerBuilder::new(handler)
+    let mut profile = McpToolProfile::new(mcp_tools).with_clock(fixed_clock());
+    if let Some(state) = state {
+        profile = profile.with_state(state);
+    }
+    PeerBuilder::new(handler)
         .session_store(store.clone())
-        .profile(Arc::new(
-            McpToolProfile::new(mcp_tools).with_clock(fixed_clock()),
-        ))
+        .profile(Arc::new(profile))
         .expect("register the mcp profile")
-        .build();
-    (peer, store)
+        .build()
 }
 
 /// The request context a principal rides.
@@ -99,15 +109,10 @@ fn ctx() -> RequestContext {
     }
 }
 
-/// A created session: its id and the capabilities its create negotiated.
-struct Created {
-    id: String,
-    capabilities: Value,
-}
-
-/// `wmp.session.create` offering `mcp` (unless `offer_mcp` is false), as the
-/// principal of [`ctx`].
-fn create_session(peer: &Arc<Peer>, offer_mcp: bool) -> Created {
+/// `wmp.session.create` offering `mcp` (unless `offer_mcp` is false),
+/// answering the negotiated session id. The negotiated capabilities ride
+/// the result too (the assertions' source).
+fn create_session(peer: &Arc<Peer>, offer_mcp: bool) -> (String, RequestContext) {
     let mut params = json!({
         "wmp": { "version": "0.1" },
         "capabilities_offered": { "flows": {} },
@@ -126,26 +131,33 @@ fn create_session(peer: &Arc<Peer>, offer_mcp: bool) -> Created {
         .expect("create answers a response")
         .expect("create answers a result");
     let value: Value = serde_json::from_slice(&response).expect("a JSON response");
-    Created {
-        id: value["result"]["wmp"]["session_id"]
-            .as_str()
-            .expect("the session id")
-            .to_owned(),
-        capabilities: value["result"]["capabilities"].clone(),
-    }
+    let session_id = value["result"]["wmp"]["session_id"]
+        .as_str()
+        .expect("the session id")
+        .to_owned();
+    // The per-session context: the session the tools calls name.
+    let mut session_ctx = ctx();
+    session_ctx.session = Some(wmp_core::session::Session {
+        id: session_id.clone(),
+        capabilities: serde_json::from_value(value["result"]["capabilities"].clone())
+            .expect("the negotiated capabilities parse"),
+        ..Default::default()
+    });
+    (session_id, session_ctx)
 }
 
-/// One request against the peer as the principal of [`ctx`], naming
-/// `session` in its `wmp` metadata. It answers the parsed result or the
-/// JSON-RPC error object.
+/// One request against the peer, answering the parsed result or the
+/// JSON-RPC error object. A context that carries a session names it in the
+/// request's `wmp` metadata, where the peer's owner gate reads it
+/// (wmp-core §8.7.1).
 fn request(
     peer: &Arc<Peer>,
-    session: Option<&str>,
+    ctx: &RequestContext,
     method: &str,
     mut params: Value,
 ) -> Result<Value, Value> {
-    if let Some(session) = session {
-        params["wmp"] = json!({ "version": "0.1", "session_id": session });
+    if let Some(session) = &ctx.session {
+        params["wmp"] = json!({ "version": "0.1", "session_id": session.id });
     }
     let body = json!({
         "jsonrpc": "2.0",
@@ -154,7 +166,7 @@ fn request(
         "params": params,
     });
     let response = peer
-        .handle_request_sync(&ctx(), &serde_json::to_vec(&body).expect("serializes"))
+        .handle_request_sync(ctx, &serde_json::to_vec(&body).expect("serializes"))
         .expect("the request answers a response")
         .expect("the request answers a payload");
     let value: Value = serde_json::from_slice(&response).expect("a JSON response");
@@ -167,14 +179,14 @@ fn request(
 #[test]
 fn a_session_offering_mcp_negotiates_the_capability_and_lists_tools() {
     let peer = mcp_peer(true);
-    let session = create_session(&peer, true);
+    let (_, session_ctx) = create_session(&peer, true);
     // The negotiation carried the `mcp` params (the supported side's).
+    let session = session_ctx.session.as_ref().expect("the session");
     assert!(
-        session.capabilities.get(CAPABILITY_MCP).is_some(),
+        session.capabilities.0.contains_key(CAPABILITY_MCP),
         "the session negotiated the mcp capability"
     );
-    let list =
-        request(&peer, Some(&session.id), "tools/list", json!({})).expect("the list answers");
+    let list = request(&peer, &session_ctx, "tools/list", json!({})).expect("the list answers");
     let tools = list["tools"].as_array().expect("the list carries tools");
     assert!(tools
         .iter()
@@ -192,16 +204,15 @@ fn a_session_offering_mcp_negotiates_the_capability_and_lists_tools() {
 #[test]
 fn a_session_not_offering_mcp_refuses_every_tools_call() {
     let peer = mcp_peer(true);
-    let session = create_session(&peer, false);
-    let err =
-        request(&peer, Some(&session.id), "tools/list", json!({})).expect_err("the list refuses");
+    let (_, session_ctx) = create_session(&peer, false);
+    let err = request(&peer, &session_ctx, "tools/list", json!({})).expect_err("the list refuses");
     assert_eq!(
         err["error"]["code"],
         wmp_core::error::ERR_CAPABILITY_NOT_SUPPORTED
     );
     let err = request(
         &peer,
-        Some(&session.id),
+        &session_ctx,
         "tools/call",
         json!({ "name": "wallet.debug.status" }),
     )
@@ -215,9 +226,9 @@ fn a_session_not_offering_mcp_refuses_every_tools_call() {
 #[test]
 fn a_call_naming_no_session_refuses() {
     let peer = mcp_peer(true);
-    create_session(&peer, true);
+    let _ = create_session(&peer, true);
     let err =
-        request(&peer, None, "tools/list", json!({})).expect_err("the no-session call refuses");
+        request(&peer, &ctx(), "tools/list", json!({})).expect_err("the no-session call refuses");
     assert_eq!(
         err["error"]["code"],
         wmp_core::error::ERR_CAPABILITY_NOT_SUPPORTED
@@ -233,11 +244,14 @@ fn a_call_naming_no_session_refuses() {
 #[test]
 fn a_call_naming_a_session_the_store_lost_answers_the_sessions_own_not_found() {
     let peer = mcp_peer(true);
+    // The peer's owner gate answers a named session that the store does
+    // not hold with -31000 and the session id, before the profile runs
+    // (wmp-core §8.7.1).
     let err = request(
         &peer,
-        Some("ses-lost-in-the-restart"),
+        &ctx(),
         "tools/list",
-        json!({}),
+        json!({ "wmp": { "version": "0.1", "session_id": "ses-lost-in-the-restart" } }),
     )
     .expect_err("the lost-session call refuses");
     assert_eq!(
@@ -256,21 +270,30 @@ fn a_call_naming_a_session_the_store_lost_answers_the_sessions_own_not_found() {
 /// instead of running the tool against a dead record.
 #[test]
 fn an_expired_sessions_tools_call_answers_session_expired() {
-    let (peer, store) = mcp_peer_and_store(true);
+    let store = Arc::new(MemorySessionStore::new());
+    let peer = peer_over(true, store.clone(), None);
     // A session the store resolves but whose TTL the clock has passed:
-    // the fixed clock reads 1_000_000, the record expired at 999_000.
+    // the fixed clock reads 1_000_000, the record expired at 999_000. The
+    // owner gate admits it, because the request's principal owns it.
     let owner = ctx().principal.expect("the test principal").key();
-    store
-        .create(wmp_core::session::Session {
+    wmp_core::session::SessionStore::create(
+        &*store,
+        wmp_core::session::Session {
             id: "ses-expired".to_owned(),
             owner,
             expires_at: Some(999_000),
             capabilities: Capabilities::default(),
             ..Default::default()
-        })
-        .expect("the store holds the expired record");
-    let err = request(&peer, Some("ses-expired"), "tools/list", json!({}))
-        .expect_err("the expired-session call refuses");
+        },
+    )
+    .expect("the store holds the expired record");
+    let err = request(
+        &peer,
+        &ctx(),
+        "tools/list",
+        json!({ "wmp": { "version": "0.1", "session_id": "ses-expired" } }),
+    )
+    .expect_err("the expired-session call refuses");
     assert_eq!(
         err["error"]["code"],
         wmp_core::error::ERR_SESSION_EXPIRED,
@@ -281,8 +304,8 @@ fn an_expired_sessions_tools_call_answers_session_expired() {
 #[test]
 fn an_engine_opting_out_refuses_even_the_offering_session() {
     let peer = mcp_peer(false);
-    let session = create_session(&peer, true);
-    let err = request(&peer, Some(&session.id), "tools/list", json!({}))
+    let (_, session_ctx) = create_session(&peer, true);
+    let err = request(&peer, &session_ctx, "tools/list", json!({}))
         .expect_err("the opted-out engine refuses");
     assert_eq!(
         err["error"]["code"],
@@ -293,10 +316,10 @@ fn an_engine_opting_out_refuses_even_the_offering_session() {
 #[test]
 fn a_call_answers_the_debug_tool_and_an_unknown_tool_refuses() {
     let peer = mcp_peer(true);
-    let session = create_session(&peer, true);
+    let (_, session_ctx) = create_session(&peer, true);
     let call = request(
         &peer,
-        Some(&session.id),
+        &session_ctx,
         "tools/call",
         json!({ "name": "wallet.debug.status", "arguments": {} }),
     )
@@ -307,10 +330,185 @@ fn a_call_answers_the_debug_tool_and_an_unknown_tool_refuses() {
 
     let err = request(
         &peer,
-        Some(&session.id),
+        &session_ctx,
         "tools/call",
         json!({ "name": "wallet.not-a-tool" }),
     )
     .expect_err("the unknown tool refuses");
     assert_eq!(err["error"]["code"], wmp_core::error::ERR_INVALID_PARAMS);
+}
+
+/// The report a tool call answers, parsed out of its text content (the
+/// MCP tool-result shape: the report rides as JSON text).
+fn call_report(peer: &Arc<Peer>, ctx: &RequestContext, tool: &str) -> serde_json::Value {
+    let call = request(
+        peer,
+        ctx,
+        "tools/call",
+        json!({ "name": tool, "arguments": {} }),
+    )
+    .expect("the tool call answers");
+    let text = call["content"][0]["text"]
+        .as_str()
+        .expect("the tool's text answer");
+    serde_json::from_str(text).expect("the answer's text is a JSON report")
+}
+
+/// Issue #236: the status tool answers the live state its description
+/// names — the sessions the store holds and the outbox's fill level,
+/// read at call time — and names "unavailable" for the sources this
+/// engine's shape does not carry (the in-flight flow registry, the ask
+/// queue behind the host bridge), never a constant text.
+#[test]
+fn the_status_tool_answers_the_live_state() {
+    let store = Arc::new(MemorySessionStore::new());
+    let outbox = Arc::new(Outbox::new());
+    let peer = peer_over(
+        true,
+        store.clone(),
+        Some(DebugState {
+            store: store.clone(),
+            outbox: outbox.clone(),
+            config: Config::default(),
+        }),
+    );
+    let (session_id, session_ctx) = create_session(&peer, true);
+    // Two events on the session's log: the outbox's fill level the
+    // status tool must read (the same write the SSE transport does).
+    let event = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "wmp.flow.progress",
+        "params": { "wmp": { "session_id": session_id, "version": "0.1" } }
+    })
+    .to_string();
+    outbox.write(event.as_bytes());
+    outbox.write(event.as_bytes());
+
+    let report = call_report(&peer, &session_ctx, "wallet.debug.status");
+    // One session created, two events written — the known answers, read
+    // back through the tool.
+    assert_eq!(
+        report["sessions"].as_i64(),
+        Some(1),
+        "the live session count: {report}"
+    );
+    assert_eq!(
+        report["outbox_backlog"]["session_logs"].as_i64(),
+        Some(1),
+        "one session's log: {report}"
+    );
+    assert_eq!(
+        report["outbox_backlog"]["retained_events"].as_i64(),
+        Some(2),
+        "the two written events: {report}"
+    );
+    assert_eq!(
+        report["in_flight_flows"], "unavailable",
+        "no in-flight registry exists to read: {report}"
+    );
+    assert_eq!(
+        report["ask_queue_depth"], "unavailable",
+        "the ask queue is the host bridge's, built after the peer: {report}"
+    );
+}
+
+/// Issue #236's redaction: the config tool answers the settings the
+/// engine runs under and the capabilities it supports, and the config's
+/// secrets and key material — the PDP bearer, the participant key, the
+/// PKCS#11 material, the certificate chain — never answer, not even as
+/// a presence marker.
+#[test]
+fn the_config_tool_answers_the_redacted_settings() {
+    let config = Config {
+        participant_id: "x509:san:dns:engine.example.com".to_owned(),
+        relay_mode: true,
+        pdp_token: "secret-pdp-bearer".to_owned(),
+        participant_cert_pem: "-----BEGIN CERTIFICATE-----".to_owned(),
+        participant_key_pem: "-----BEGIN PRIVATE KEY-----".to_owned(),
+        pkcs11_module: "/lib/softhsm.so".to_owned(),
+        pkcs11_pin: "the-pin".to_owned(),
+        pkcs11_key_label: "the-key".to_owned(),
+        ..Config::default()
+    };
+    let peer = peer_over(
+        true,
+        Arc::new(MemorySessionStore::new()),
+        Some(DebugState {
+            store: Arc::new(MemorySessionStore::new()),
+            outbox: Arc::new(Outbox::new()),
+            config,
+        }),
+    );
+    let (_, session_ctx) = create_session(&peer, true);
+
+    let report = call_report(&peer, &session_ctx, "wallet.debug.config");
+    assert_eq!(
+        report["participant_id"], "x509:san:dns:engine.example.com",
+        "the settings answer: {report}"
+    );
+    assert_eq!(report["relay_mode"], true, "the settings answer: {report}");
+    // The supported set the negotiation takes from (core §10.3) and the
+    // security modes the well-known advertises — the real capabilities,
+    // not a "mcp tools enabled" string.
+    assert!(
+        report["supported_capabilities"]
+            .as_object()
+            .is_some_and(|capabilities| capabilities.contains_key("flows")),
+        "the supported set answers: {report}"
+    );
+    assert!(
+        report["security_modes"]
+            .as_array()
+            .is_some_and(|modes| !modes.is_empty()),
+        "the security modes answer: {report}"
+    );
+    for withheld in [
+        "pdp_token",
+        "participant_cert_pem",
+        "participant_key_pem",
+        "pkcs11_module",
+        "pkcs11_slot_id",
+        "pkcs11_pin",
+        "pkcs11_key_label",
+        "pkcs11_alg",
+    ] {
+        assert!(
+            report.get(withheld).is_none(),
+            "the redaction withholds {withheld}: {report}"
+        );
+    }
+    let call = request(
+        &peer,
+        &session_ctx,
+        "tools/call",
+        json!({ "name": "wallet.debug.config" }),
+    )
+    .expect("the config call answers");
+    let text = call["content"][0]["text"].as_str().expect("the text");
+    for secret in ["secret-pdp-bearer", "the-pin", "the-key", "PRIVATE"] {
+        assert!(
+            !text.contains(secret),
+            "the redacted material leaks into the answer: {text}"
+        );
+    }
+}
+
+/// Issue #236's no-fabrication arm: a profile built bare (no state
+/// threaded — the unit-test shape, no engine behind it) answers
+/// "unavailable" for every source, never an invented value.
+#[test]
+fn a_bare_profile_answers_unavailable_rather_than_fabricated_state() {
+    let peer = mcp_peer(true);
+    let (_, session_ctx) = create_session(&peer, true);
+    let report = call_report(&peer, &session_ctx, "wallet.debug.status");
+    assert_eq!(
+        report["sessions"], "unavailable",
+        "no store to read: {report}"
+    );
+    assert_eq!(
+        report["outbox_backlog"], "unavailable",
+        "no outbox to read: {report}"
+    );
+    let report = call_report(&peer, &session_ctx, "wallet.debug.config");
+    assert_eq!(report, "unavailable", "no config to answer: {report}");
 }

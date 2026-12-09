@@ -65,9 +65,6 @@ path = "src/main.rs"
 # The well-known signed-form tests (issue #100): real self-signed
 # participant certificates to sign the document under.
 rcgen = "0.14"
-# The invitation signature test verifies with RustCrypto's ECDSA, apart from
-# the jose-rs that signs.
-p256 = { workspace = true, features = ["ecdsa"] }
 
 [features]
 # The Valkey-backed shared outbox (issue #65): a multi-replica deployment
@@ -77,7 +74,7 @@ p256 = { workspace = true, features = ["ecdsa"] }
 valkey = ["dep:fred", "dep:dashmap"]
 # The MLS group encryption (the wmp-mls spec, RFC 9420): the OpenMLS-backed
 # provider + the handler bridge, the MlsProfile registered on the peer.
-# Rides wmp-mls's 0.10 line, whose floor is 1.94.
+# The feature builds wmp-mls, so it needs wmp-mls's floor (1.94).
 mls = ["dep:wmp-mls"]
 # The PKCS#11 participant credential (issue #100): the signing key lives
 # on a token — CS-15 §8.4's WSCA/QSCD — and kryptering's Pkcs11Signer

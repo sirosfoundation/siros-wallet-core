@@ -1,5 +1,5 @@
-//! The session-close hooks run after a close that the handler accepted,
-//! and never after a refused one.
+//! The session-close hooks run after a close that removed the session, and
+//! never after a refused one.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use wmp_core::context::RequestContext;
-use wmp_core::error::{RpcError, ERR_INTERNAL_ERROR};
 use wmp_core::handler::{Handler, HandlerError};
 use wmp_core::methods::{SessionCloseParams, SessionCreateParams, SessionCreateResult};
 use wmp_core::peer::{Peer, PeerBuilder};
@@ -40,13 +39,11 @@ impl Handler for Closer {
         self.session.session_create(ctx, params)
     }
 
-    fn session_close(
-        &self,
-        ctx: &RequestContext,
-        params: &SessionCloseParams,
-    ) -> Result<(), HandlerError> {
+    /// A refused close leaves the session in the store, as the session
+    /// service's refusal does.
+    fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
         if self.refuse.load(Ordering::SeqCst) {
-            return Err(RpcError::code(ERR_INTERNAL_ERROR).into());
+            return;
         }
         self.session.session_close(ctx, params)
     }
@@ -135,15 +132,13 @@ fn only_an_accepted_close_runs_the_close_hooks() {
     let close = json!({"jsonrpc": "2.0", "id": "x", "method": "wmp.session.close",
                        "params": {"wmp": {"version": "0.1", "session_id": session}}});
 
-    let refused = send(&peer, &owner, &close);
-    assert_eq!(refused["error"]["code"], ERR_INTERNAL_ERROR, "{refused}");
+    send(&peer, &owner, &close);
     assert!(
         hook.closed.lock().expect("the record").is_empty(),
         "a refused close runs no hook"
     );
 
     handler.refuse.store(false, Ordering::SeqCst);
-    let closed = send(&peer, &owner, &close);
-    assert!(closed.get("result").is_some(), "{closed}");
+    send(&peer, &owner, &close);
     assert_eq!(*hook.closed.lock().expect("the record"), [session]);
 }

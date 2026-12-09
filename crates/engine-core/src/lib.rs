@@ -90,6 +90,19 @@ pub struct Ports {
     /// policy — the adapter parses its configured value; the default
     /// is warn.
     pub consent_check: engine_ports::ConsentCheckMode,
+    /// The verifier registration policy (issue #194): how a verifier
+    /// request that goes beyond its registration certificate (the
+    /// WRPRC) — or carries none — is treated. `notify` (the default)
+    /// records a typed finding on the verifier info and the
+    /// `trust_evaluated` progress, `enforce` refuses before the user
+    /// is asked, `off` compares nothing. Deployment policy, parsed
+    /// like `consent_check`: the adapter parses its configured value
+    /// (the operator's or the app build's); the backend may supply a
+    /// tenant value in the PDP's response context
+    /// (`registration_policy`), which can only tighten — the stricter
+    /// of the two wins. No WMP message, user setting or verifier input
+    /// changes it.
+    pub registration_policy: engine_ports::RegistrationPolicyMode,
     /// Whether the RFC 9207 `iss` is REQUIRED on every authorization
     /// response (the Go `security.require_authorization_response_issuer`
     /// / `WALLET_SECURITY_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER`): FAPI

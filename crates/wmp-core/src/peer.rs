@@ -811,7 +811,7 @@ impl Peer {
                 if self.intercept_message(ctx, METHOD_MESSAGE_DELIVER)? {
                     return Ok(None);
                 }
-                self.handler.message_deliver(ctx, &ps)?;
+                self.handler.message_deliver(ctx, &ps);
                 Ok(None)
             }
             METHOD_MESSAGE_ACK => {
@@ -1459,23 +1459,30 @@ impl Peer {
         }
     }
 
-    /// Closes the session the request names through the handler. Only a
-    /// close that the handler accepted runs the session-close hooks, on
-    /// the session as the store held it before the close.
+    /// Closes the session the request names through the handler. The close
+    /// is a notification (core §4.3), so its one success report is the
+    /// session gone from the store. Only a close that removed the session
+    /// runs the session-close hooks, on the session as the store held it
+    /// before the close.
     ///
     /// # Errors
     ///
-    /// The handler's refusal, and `-32603` when the session store fails
-    /// to answer.
+    /// `-32603` when the session store fails to answer.
     fn close_session(
         &self,
         ctx: &RequestContext,
         ps: &SessionCloseParams,
     ) -> Result<(), HandlerError> {
         let closing = self.session(&ps.wmp.session_id).map_err(internal)?;
-        self.handler.session_close(ctx, ps)?;
+        self.handler.session_close(ctx, ps);
         if let Some(session) = closing {
-            self.registry.run_session_close_hooks(ctx, &session, ps);
+            if self
+                .session(&ps.wmp.session_id)
+                .map_err(internal)?
+                .is_none()
+            {
+                self.registry.run_session_close_hooks(ctx, &session, ps);
+            }
         }
         self.forget_version(&ps.wmp.session_id)
     }

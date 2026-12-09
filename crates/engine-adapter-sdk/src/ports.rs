@@ -153,6 +153,7 @@ impl engine_ports::Host for HostBridge {
             credential_configuration_id: params.credential_configuration_id,
             key_id: params.key_id,
             fresh: params.fresh,
+            algorithm: params.algorithm,
         };
         let answer = self
             .0

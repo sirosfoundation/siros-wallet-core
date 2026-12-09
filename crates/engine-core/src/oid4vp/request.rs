@@ -4,7 +4,9 @@
 
 use engine_ports::{FetchPurpose, HttpClient, HttpRequest, RedirectPolicy};
 
-use super::types::{AuthorizationRequest, ClientIdScheme, RequestError, ResponseMode};
+use super::types::{
+    AuthorizationRequest, ClientIdScheme, RequestError, ResponseMode, VerifierInfoAttestation,
+};
 
 /// The maximum size of a request object fetched by reference: 256 KiB (per
 /// the P0.6-verified `fetchRequestFromURI` limit in the Go engine).
@@ -166,7 +168,7 @@ fn url_to_params(text: &str) -> Result<serde_json::Value, RequestError> {
 
 /// Percent-decodes a query member (RFC 3986 §2.1; the `+` form is not
 /// used in these URLs).
-fn percent_decode(value: &str) -> String {
+pub(crate) fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     // A hex digit, or 0xff when the byte is not one.
@@ -293,6 +295,11 @@ fn parse_general_jws(general: &serde_json::Value) -> Result<AuthorizationRequest
     // against it — the invalidated signature's claim never
     // authenticates anything.
     let mut verified_client_id: Option<String> = None;
+    // The first VERIFIED signature's `verifier_info` (A.3.2.2: the
+    // multisigned form carries it in each signature's protected
+    // header): the qualifying signature's is the request's (issue
+    // #193).
+    let mut verified_verifier_info: Option<serde_json::Value> = None;
     let mut verified_any = false;
     for signature in signatures {
         let protected = signature
@@ -349,6 +356,7 @@ fn parse_general_jws(general: &serde_json::Value) -> Result<AuthorizationRequest
                         .and_then(|v| v.as_str())
                         .filter(|jwt| !jwt.is_empty())
                         .map(str::to_owned);
+                    verified_verifier_info = header.get("verifier_info").cloned();
                 }
             }
             // A failing signature is skipped, not fatal: the others
@@ -381,6 +389,17 @@ fn parse_general_jws(general: &serde_json::Value) -> Result<AuthorizationRequest
                     "client_id".to_owned(),
                     serde_json::Value::String(header_client_id),
                 );
+            }
+        }
+    }
+    // The multisigned form carries `verifier_info` in each signature's
+    // protected header (A.3.2.2): the qualifying signature's is the
+    // request's — injected into the payload value the same way, so the
+    // shared parse below reads it (issue #193).
+    if value.get("verifier_info").is_none() {
+        if let Some(verifier_info) = verified_verifier_info {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("verifier_info".to_owned(), verifier_info);
             }
         }
     }
@@ -538,12 +557,44 @@ fn validate_scheme_requirements(
             Ok(())
         }
         ClientIdScheme::X509SanDns => {
-            // §5: the DNS binding rides a signed request object whose
-            // x5c chain names the certificate. The signature under the
-            // leaf was verified at the header.
-            leaf_der.ok_or(RequestError::SchemeRequiresRequestObject {
+            // OpenID4VP 1.0 §5: the client_id IS a DNS name in the
+            // certificate's SAN — the binding the scheme exists for. The
+            // signature under the leaf was verified at the header; the
+            // client_id's VALUE is now verified against the
+            // certificate's own SAN entries (issue #129: the value was
+            // never compared, so any signed request could claim any SAN).
+            let der = leaf_der.ok_or(RequestError::SchemeRequiresRequestObject {
                 scheme: "x509_san_dns".to_owned(),
             })?;
+            let claimed = request
+                .client_id
+                .strip_prefix("x509_san_dns:")
+                .unwrap_or_default();
+            if !certificate_san_dns(&der)?
+                .iter()
+                .any(|name| wmp_core::token::tokens_equal(name.as_str(), claimed))
+            {
+                return Err(RequestError::ClientIdSanDnsMismatch);
+            }
+            Ok(())
+        }
+        ClientIdScheme::X509SanUri => {
+            // OpenID4VP 1.0 §5.1: the client_id IS a URI in the
+            // certificate's SAN — the URI binding, verified against the
+            // certificate's own SAN entries (issue #129's second arm).
+            let der = leaf_der.ok_or(RequestError::SchemeRequiresRequestObject {
+                scheme: "x509_san_uri".to_owned(),
+            })?;
+            let claimed = request
+                .client_id
+                .strip_prefix("x509_san_uri:")
+                .unwrap_or_default();
+            if !certificate_san_uris(&der)?
+                .iter()
+                .any(|uri| wmp_core::token::tokens_equal(uri.as_str(), claimed))
+            {
+                return Err(RequestError::ClientIdSanUriMismatch);
+            }
             Ok(())
         }
         ClientIdScheme::VerifierAttestation => {
@@ -749,7 +800,20 @@ fn parse_request_value(
     // The DCQL query (raw JSON).
     let dcql_query = obj.get("dcql_query").cloned();
 
-    // The transaction_data (array of base64url strings).
+    // The verifier_info attestations (§5.1, issue #193): the payload's
+    // own member, or — for the multisigned Digital Credentials API
+    // form — the qualifying signature's protected header, injected
+    // into the payload value before this parse.
+    let verifier_info = parse_verifier_info(obj.get("verifier_info"), dcql_query.as_ref())?;
+
+    // The transaction_data (array of base64url strings). JSON `null` is a
+    // TYPE error, not an absent member (the P0.6-verified fail-closed rule —
+    // `TransactionDataError::Null`): the parse calls the rule, so a request
+    // carrying `"transaction_data": null` is refused here, never read as
+    // an empty array and presented without binding anything.
+    if let Some(member) = obj.get("transaction_data") {
+        super::transaction_data::reject_null(member)?;
+    }
     let transaction_data_raw: Vec<String> = obj
         .get("transaction_data")
         .and_then(|v| v.as_array())
@@ -813,13 +877,145 @@ fn parse_request_value(
         request_jwt: None,
         x5c: None,
         attestation_jwt: None,
+        verifier_info,
     })
+}
+
+// ─── The verifier_info attestations (§5.1, issue #193) ──────────────────────
+
+/// Parses the `verifier_info` attestations (OpenID4VP 1.0 §5.1), by
+/// the rules `siros-oid4vp`'s intake applies to the same member: a
+/// non-empty array of objects, each with a string `format`, a `data`
+/// object or string, and `credential_ids` that, when present, are a
+/// non-empty array naming Credential Queries of the request's DCQL
+/// query.
+///
+/// The `registration_cert` element (ETSI TS 119 472-2 RO-13..16) is
+/// decoded here: its `data` is the base64url encoding of the
+/// serialized RP registration certificate (RO-16), and a `data` that
+/// is not the encoding of a readable compact JWS is malformed and
+/// refuses the request.
+///
+/// `None` when the request carries no `verifier_info` member.
+fn parse_verifier_info(
+    value: Option<&serde_json::Value>,
+    dcql_query: Option<&serde_json::Value>,
+) -> Result<Option<Vec<VerifierInfoAttestation>>, RequestError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let refused = |reason: &str| RequestError::VerifierInfo(reason.to_owned());
+    let attestations = value
+        .as_array()
+        .ok_or_else(|| refused("must be an array"))?;
+    if attestations.is_empty() {
+        return Err(refused("must not be empty"));
+    }
+    let known_ids: Vec<&str> = dcql_query.map(credential_query_ids).unwrap_or_default();
+    let mut parsed = Vec::with_capacity(attestations.len());
+    for attestation in attestations {
+        let object = attestation
+            .as_object()
+            .ok_or_else(|| refused("each element must be an object"))?;
+        let format = object
+            .get("format")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| refused("each element must carry a string format"))?;
+        let data = object
+            .get("data")
+            .filter(|data| data.is_object() || data.is_string())
+            .ok_or_else(|| refused("each element must carry a data object or string"))?;
+        if let Some(ids) = object.get("credential_ids") {
+            let ids = ids
+                .as_array()
+                .filter(|ids| !ids.is_empty())
+                .ok_or_else(|| refused("credential_ids must be a non-empty array"))?;
+            for id in ids {
+                let id = id
+                    .as_str()
+                    .ok_or_else(|| refused("credential_ids must hold strings"))?;
+                if !known_ids.contains(&id) {
+                    return Err(refused(
+                        "credential_ids must name the request's Credential Queries",
+                    ));
+                }
+            }
+        }
+        parsed.push(match format {
+            "registration_cert" => VerifierInfoAttestation::RegistrationCert {
+                jws: registration_cert_jws(data)?,
+            },
+            _ => VerifierInfoAttestation::Other {
+                format: format.to_owned(),
+                data: data.clone(),
+            },
+        });
+    }
+    Ok(Some(parsed))
+}
+
+/// The registration certificate of a `registration_cert` element (ETSI
+/// TS 119 472-2 RO-16): `data` carries the serialized certificate — a
+/// compact JWS (RFC 7515 §7.1: three non-empty, unpadded base64url
+/// segments) — in **either serialization**: the compact JWS itself,
+/// verbatim (erds-wb's form: `.` is not in the base64url alphabet, so a
+/// `data` that splits into three decodable segments is the JWS), or its
+/// base64url encoding (the wrapped form). A `data` that is neither is
+/// malformed and refuses the request (issue #193); the certificate's
+/// own verification — the `typ` `rc-wrp+jwt`, the registrar's chain,
+/// the validity period, the binding to the access certificate — is the
+/// PDP's (go-trust's rpcert), never the parser's.
+fn registration_cert_jws(data: &serde_json::Value) -> Result<String, RequestError> {
+    let refused = |reason: &str| RequestError::VerifierInfo(reason.to_owned());
+    let encoded = data.as_str().ok_or_else(|| {
+        refused("registration_cert data must carry the serialized certificate (RO-16)")
+    })?;
+    // RO-16's two serializations of the same certificate: a `data`
+    // carrying the JWS's `.` separators is the compact form itself
+    // (base64url excludes `.`); a `data` without them is the base64url
+    // encoding. Read either; verify neither.
+    let jws = if encoded.contains('.') {
+        encoded.to_owned()
+    } else {
+        let decoded = decode_base64url(encoded)
+            .ok_or_else(|| refused("registration_cert data does not base64url-decode (RO-16)"))?;
+        String::from_utf8(decoded)
+            .map_err(|_| refused("registration_cert data is not the encoding of a compact JWS"))?
+    };
+    let segments: Vec<&str> = jws.split('.').collect();
+    if segments.len() != 3 || segments.iter().any(|segment| segment.is_empty()) {
+        return Err(refused(
+            "registration_cert data is not a compact JWS (RFC 7515 §7.1)",
+        ));
+    }
+    // Each segment is unpadded base64url (RFC 7515 §7.1): one that
+    // does not decode is not a readable JWS segment.
+    for segment in segments {
+        if decode_base64url(segment).is_none() {
+            return Err(refused(
+                "registration_cert data is not a compact JWS (RFC 7515 §7.1)",
+            ));
+        }
+    }
+    Ok(jws)
+}
+
+/// The ids of the Credential Queries of a DCQL query (OpenID4VP 1.0
+/// §6.1): `credentials[].id`, in the query's order.
+fn credential_query_ids(query: &serde_json::Value) -> Vec<&str> {
+    query
+        .get("credentials")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|credential| credential.get("id").and_then(serde_json::Value::as_str))
+        .collect()
 }
 
 /// Minimal base64url decoding.
 /// Decodes a base64-encoded value (the standard alphabet, RFC 4648
 /// §4) — the x5c entries' DER (RFC 7515 §4.1.6), padding tolerated.
-fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
     fn value(b: u8) -> Option<u8> {
         match b {
             b'A'..=b'Z' => Some(b - b'A'),
@@ -878,6 +1074,59 @@ fn decode_base64url(encoded: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+// ── The x509 SAN extraction (issue #129) ────────────────────────────────────
+
+/// The leaf certificate's SAN DNS names (RFC 5280 §4.2.1.6): the strings the
+/// `x509_san_dns:` scheme's client_id must carry. An absent SAN extension
+/// answers an empty list — a certificate with no DNS names binds none.
+fn certificate_san_dns(leaf_der: &[u8]) -> Result<Vec<String>, RequestError> {
+    let certificate = <x509_cert::Certificate as x509_cert::der::Decode>::from_der(leaf_der)
+        .map_err(|_| RequestError::NotRecognized)?;
+    // TbsCertificate::get::<T>() decodes the SubjectAltName extension
+    // by its associated OID; None answers the empty list.
+    let san: Option<x509_cert::ext::pkix::SubjectAltName> = certificate
+        .tbs_certificate
+        .get::<x509_cert::ext::pkix::SubjectAltName>()
+        .map_err(|_| RequestError::NotRecognized)?
+        .map(|(_, san)| san);
+    Ok(san
+        .map(|san| {
+            san.0
+                .iter()
+                .filter_map(|name| match name {
+                    x509_cert::ext::pkix::name::GeneralName::DnsName(dns) => Some(dns.to_string()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// The leaf certificate's SAN URIs (RFC 5280 §4.2.1.6): the strings the
+/// `x509_san_uri:` scheme's client_id must carry.
+fn certificate_san_uris(leaf_der: &[u8]) -> Result<Vec<String>, RequestError> {
+    let certificate = <x509_cert::Certificate as x509_cert::der::Decode>::from_der(leaf_der)
+        .map_err(|_| RequestError::NotRecognized)?;
+    let san: Option<x509_cert::ext::pkix::SubjectAltName> = certificate
+        .tbs_certificate
+        .get::<x509_cert::ext::pkix::SubjectAltName>()
+        .map_err(|_| RequestError::NotRecognized)?
+        .map(|(_, san)| san);
+    Ok(san
+        .map(|san| {
+            san.0
+                .iter()
+                .filter_map(|name| match name {
+                    x509_cert::ext::pkix::name::GeneralName::UniformResourceIdentifier(uri) => {
+                        Some(uri.to_string())
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 #[cfg(test)]

@@ -280,9 +280,8 @@ fn a_running_sweep_stalls_no_close() {
             },
             reason: String::new(),
         };
-        closed
-            .send(closer.session_close(10, &ctx, &params).is_ok())
-            .expect("the test waits for the close");
+        closer.session_close(10, &ctx, &params);
+        closed.send(true).expect("the test waits for the close");
     });
     let answered = close_answer.recv_timeout(Duration::from_secs(5));
     release.send(()).expect("the cleanup waits");

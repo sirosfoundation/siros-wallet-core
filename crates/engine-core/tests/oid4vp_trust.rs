@@ -93,6 +93,7 @@ fn test_request(client_id: &str) -> AuthorizationRequest {
         attestation_jwt: None,
         expected_origins: Vec::new(),
         dc_api_origin: String::new(),
+        verifier_info: None,
     }
 }
 
@@ -260,5 +261,105 @@ fn the_untrusted_verifier_data_carries_the_class_reason_and_detail() {
         data.get("retryable").and_then(serde_json::Value::as_bool),
         Some(false),
         "an untrusted verdict is never retryable: the wallet never re-asks"
+    );
+}
+
+/// The did:mls group form: the client_id names the MLS group (the
+/// audience), but the PDP evaluation's subject is the VERIFIER's
+/// x509_hash (the JAR signer's leaf certificate hash) — the same form
+/// the x509_hash scheme carries. Both spellings of the scheme read the
+/// same: the bare `did:mls:` form and OpenID4VP 1.0 §5.9.3's
+/// `decentralized_identifier:did:mls:` prefix (the subject reads the
+/// DID `did_of` extracts — the same read the key material takes, so
+/// one request names one verifier both ways). The group id never
+/// reaches the PDP as the subject.
+#[tokio::test]
+async fn the_did_mls_group_subject_is_the_verifiers_x509_hash() {
+    // The conformance verifier's certificate (the same test fixture the
+    // request tests use): its x5c chain is the JAR's signing chain.
+    let verifier_x5c = "MIIBvjCCAWOgAwIBAgIUfw4in2xbbaO4BRVzCMJ9jcx+MYUwCgYIKoZIzj0EAwIwIjEgMB4GA1UEAwwXY29uZm9ybWFuY2UuZXhhbXBsZS5jb20wHhcNMjYwNTE1MDc1MzQ1WhcNMjcwNTE1MDc1MzQ1WjAiMSAwHgYDVQQDDBdjb25mb3JtYW5jZS5leGFtcGxlLmNvbTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABBz7RGBBEDRnDhhrUF55vFW268lmDhe3ZZkynA8CMZOtKnv02968XSiEmNSoGPaHX3LXl+boQztsK0DB46VhE6+jdzB1MB0GA1UdDgQWBBR/zA7h3+ikKBoa3jyMiSX7sFdkyzAfBgNVHSMEGDAWgBR/zA7h3+ikKBoa3jyMiSX7sFdkyzAPBgNVHRMBAf8EBTADAQH/MCIGA1UkEQQbMBmCF2NvbmZvcm1hbmNlLmV4YW1wbGUuY29tMAoGCCqGSM49BAMCA0kAMEYCIQC4lhxwiQy3+GPtzdQW9IlDSrQoEnncom6YsKZ3izHuIgIhAKZIjNYWTG0xIpFrS4DVkvo1qiV9kNf1Qvp8StOW6pEr";
+    // The x509_hash value: the base64url SHA-256 over the leaf DER —
+    // one expected subject for both spellings (the same signer).
+    let url_safe: String = verifier_x5c
+        .trim_end_matches('=')
+        .chars()
+        .map(|c| match c {
+            '+' => '-',
+            '/' => '_',
+            c => c,
+        })
+        .collect();
+    let der = jose_rs::base64url::decode(&url_safe).expect("the certificate decodes");
+    let digest =
+        kryptering::digest::digest(kryptering::HashAlgorithm::Sha256, &der).expect("sha256");
+    let expected = format!("x509_hash:{}", wmp_core::token::base64url_unpadded(&digest));
+
+    // The MLS group id, in both spellings the scheme's client_id takes.
+    for client_id in [
+        "did:mls:xPzzJwTm4g28zLkmC9ek-A",
+        "decentralized_identifier:did:mls:xPzzJwTm4g28zLkmC9ek-A",
+    ] {
+        let mut request = test_request(client_id);
+        request.x5c = Some(vec![verifier_x5c.to_owned()]);
+        // The did-scheme check requires a JWT-secured request; the mls
+        // branch skips the DID resolution and returns the x5c-derived key
+        // material, so any well-formed JWS shape suffices here.
+        request.request_jwt = Some("e30.e30.AQ".to_owned());
+
+        let pdp = FakePdp {
+            trusted: true,
+            reason: Some("in the registry".to_owned()),
+            unreachable: false,
+            subjects: std::sync::Mutex::new(Vec::new()),
+        };
+        let mut verifier = build_verifier_info(&request, None);
+        evaluate_verifier_trust(&pdp, &request, None, &mut verifier)
+            .await
+            .expect("the did:mls verifier passes with the derived subject");
+
+        let subjects = pdp.subjects.lock().expect("lock");
+        assert_eq!(subjects.len(), 1, "one evaluation for {client_id}");
+        let subject = &subjects[0];
+        assert!(
+            subject.starts_with("x509_hash:"),
+            "the PDP received the verifier's x509_hash, not the group id ({client_id}): {subject}"
+        );
+        assert!(
+            !subject.contains("did:mls"),
+            "the MLS group id never reaches the PDP as the subject ({client_id}): {subject}"
+        );
+        assert_eq!(
+            subject, &expected,
+            "the x509_hash over the leaf DER ({client_id})"
+        );
+    }
+}
+
+/// A did:mls request WITHOUT an x5c chain: the leaf is unreadable, so
+/// the verifier's identity cannot be derived — the subject falls back
+/// to the raw client_id, and the PDP's whitelist denies it (the
+/// fail-closed rule: an unreadable leaf means the verifier cannot be
+/// identified).
+#[tokio::test]
+async fn a_did_mls_request_without_x5c_sends_the_raw_client_id() {
+    let mut request = test_request("did:mls:xPzzJwTm4g28zLkmC9ek-A");
+    // No x5c: the verifier's identity cannot be derived — the raw
+    // client_id is the subject (the PDP denies it). The JWT-secured
+    // check still requires a request object.
+    request.request_jwt = Some("e30.e30.AQ".to_owned());
+    let pdp = FakePdp {
+        trusted: true,
+        reason: Some("in the registry".to_owned()),
+        unreachable: false,
+        subjects: std::sync::Mutex::new(Vec::new()),
+    };
+    let mut verifier = build_verifier_info(&request, None);
+    evaluate_verifier_trust(&pdp, &request, None, &mut verifier)
+        .await
+        .expect("the evaluation runs");
+    let subjects = pdp.subjects.lock().unwrap();
+    assert_eq!(
+        subjects[0], "did:mls:xPzzJwTm4g28zLkmC9ek-A",
+        "no x5c: the raw client_id is the subject (the PDP denies)"
     );
 }

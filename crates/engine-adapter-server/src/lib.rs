@@ -94,9 +94,10 @@ pub struct EngineServer {
 
 impl EngineServer {
     /// The invitation signing keys as a JWKS (RFC 7517): `{"keys":[…]}`
-    /// with each JWK carrying its `kid` (the thumbprint the invitation
-    /// JWS's `kid` names). `None` when the invitation endpoint is not
-    /// configured (no key, nothing to serve).
+    /// with each JWK carrying its `kid` — the key fragment of the
+    /// invitation JWS's §2.3 kid (`<sender>#<fragment>`; the thumbprint),
+    /// the match key for a verifier walking this JWKS. `None` when the
+    /// invitation endpoint is not configured (no key, nothing to serve).
     ///
     /// Served at `GET /wmp/jwks` and embedded in the well-known
     /// (`invitation_jwks`) — the kid-resolution path the invitation
@@ -125,8 +126,8 @@ impl EngineServer {
     /// Builds the server over caller-provided stores — the pluggable
     /// injection point for deployments that bring their own persistence
     /// (the Android SDK's Room-backed store, the iOS SDK's Core Data, the
-    /// Go backend's database). The [`SessionStore`](wmp_core::session::SessionStore) and
-    /// [`InvitationStore`](wmp_core::invitation::InvitationStore) traits are the boundary; this constructor
+    /// Go backend's database). The [`SessionStore`] and
+    /// [`InvitationStore`] traits are the boundary; this constructor
     /// accepts any implementation.
     pub fn with_stores(
         config: config::Config,
@@ -159,6 +160,7 @@ impl EngineServer {
             kv: Arc::new(crate::ports::InMemoryKv::default()),
             telemetry: Arc::new(crate::ports::NoopTelemetry),
             consent_check: engine_ports::ConsentCheckMode::Warn,
+            registration_policy: engine_ports::RegistrationPolicyMode::Notify,
             // The FAPI `iss` knob (ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER,
             // go-wallet-backend#551's WALLET_SECURITY_* twin): off by default.
             require_authorization_response_issuer: config.require_authorization_response_issuer,
@@ -231,6 +233,95 @@ impl EngineServer {
             }
         }
 
+        Self {
+            peer,
+            handler,
+            store,
+            validator,
+            runtime,
+            outbox,
+            revocation,
+            invitations,
+            invitation_key,
+            participant_credential: crate::participant::from_config(&config),
+            dpop: dpop::DpopVerifier::from_config(&config),
+            config,
+        }
+    }
+
+    /// Builds the server over caller-provided stores AND a caller-provided
+    /// Host — the headless holder's injection point (the design's "policy
+    /// and an HSM in place of a screen"): the same peer, runtime, outbox
+    /// and invitation machinery as [`Self::with_stores`], but the engine's
+    /// asks (match, consent, the vp construction) answer IN-PROCESS through
+    /// the given host instead of riding child flows to a remote wallet
+    /// client. The host bridge is skipped — it exists to carry a
+    /// [`crate::ports::RemoteHost`]'s asks over the peer, which a local
+    /// host never needs.
+    pub fn with_stores_and_host(
+        config: config::Config,
+        store: Arc<dyn wmp_core::session::SessionStore>,
+        invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
+        host: Arc<dyn engine_ports::Host>,
+    ) -> Self {
+        let revocation = Arc::new(token::JtiBlacklist::default());
+        let validator = Arc::new(
+            token::TokenValidator::from_config(&config).with_revocation(revocation.clone()),
+        );
+        let outbox = Arc::new(Outbox::new());
+        let ports = Arc::new(engine_core::Ports {
+            http: Arc::new(crate::ports::ServerHttpClient::new(&config)),
+            clock: Arc::new(crate::ports::SystemClock),
+            rng: Arc::new(crate::ports::OsRng),
+            host: host.clone(),
+            pdp: Arc::new(crate::ports::BackendProxyPdp::new(&config)),
+            kv: Arc::new(crate::ports::InMemoryKv::default()),
+            telemetry: Arc::new(crate::ports::NoopTelemetry),
+            consent_check: engine_ports::ConsentCheckMode::Warn,
+            registration_policy: engine_ports::RegistrationPolicyMode::Notify,
+            require_authorization_response_issuer: config.require_authorization_response_issuer,
+            notifications: std::sync::Arc::new(
+                engine_core::oid4vci::notification::NotificationContexts::default(),
+            ),
+        });
+        let peer_store = store.clone();
+        let peer_config = config.clone();
+        let peer_outbox = outbox.clone();
+        let invitation_key = (!config.public_url.is_empty())
+            .then(|| {
+                crate::invitation::InvitationKey::generate()
+                    .map(Arc::new)
+                    .map_err(|err| {
+                        eprintln!("engine-server: {err}");
+                        err
+                    })
+                    .ok()
+            })
+            .flatten();
+        let (peer, runtime, handler) = build_peer(
+            &peer_config,
+            &peer_store,
+            ports.clone(),
+            peer_outbox,
+            invitations.clone(),
+            invitation_key.as_ref(),
+        );
+        if !config.relay_mode {
+            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vci::Oid4vciFlow)) {
+                eprintln!("engine-server: register the oid4vci family: {err}");
+                std::process::exit(1);
+            }
+            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow)) {
+                eprintln!("engine-server: register the oid4vp family: {err}");
+                std::process::exit(1);
+            }
+            if let Err(err) = runtime.register(Arc::new(
+                engine_core::oid4vci::notification::CredentialNotificationFlow,
+            )) {
+                eprintln!("engine-server: register the credential_notification family: {err}");
+                std::process::exit(1);
+            }
+        }
         Self {
             peer,
             handler,
@@ -385,7 +476,9 @@ fn build_peer(
     );
     let peer = wmp_core::peer::PeerBuilder::new(handler.clone())
         .session_store(store.clone())
-        .transport(Arc::new(crate::outbox::OutboxTransport::new(outbox)))
+        .transport(Arc::new(crate::outbox::OutboxTransport::new(
+            outbox.clone(),
+        )))
         .max_message_size(config.max_message_size)
         // #48: the flow-start capability gate's session-expiry check —
         // a start naming an expired session answers -31001 instead of
@@ -398,9 +491,16 @@ fn build_peer(
         // #104: the gate carries the peer's clock — the expired-session
         // pre-check answers -31001, the same one time source every
         // session-bound gate reads.
+        // #236: the debug tools read the live state — the store, the
+        // outbox, the config this builder holds.
         .profile(Arc::new(
             crate::mcp_tools::McpToolProfile::new(config.mcp_tools)
-                .with_clock(wmp_core::sessionservice::system_clock()),
+                .with_clock(wmp_core::sessionservice::system_clock())
+                .with_state(crate::mcp_tools::DebugState {
+                    store: store.clone(),
+                    outbox: outbox.clone(),
+                    config: config.clone(),
+                }),
         ))
         .unwrap_or_else(|err| {
             eprintln!("engine-server: register the mcp tool surface: {err}");

@@ -231,7 +231,9 @@ pub enum IssuerMetadataError {
 // ─── Credential Format Profiles (OpenID4VCI 1.0 Appendix A) ───────────────
 
 /// A Credential Format Profile, named by its Credential Format Identifier
-/// in a credential configuration's `format`.
+/// in a credential configuration's `format`, or in a DCQL Credential
+/// Query's `format` (OpenID4VP 1.0 §6.1, whose Appendix B defines each
+/// profile but `jwt_vc_json-ld`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialFormat {
     /// `jwt_vc_json`: a W3C VC signed as a JWT, without JSON-LD
@@ -306,6 +308,11 @@ pub struct AsMetadata {
     /// The supported grant types.
     #[serde(default)]
     pub grant_types: Vec<String>,
+    /// The JWS algorithms the AS accepts for DPoP proofs
+    /// (`dpop_signing_alg_values_supported`, RFC 9449, Section 5.1), as published. `None`
+    /// when the document does not declare the member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpop_signing_alg_values_supported: Option<serde_json::Value>,
     /// Whether the AS requires the RFC 9207 `iss` parameter on the
     /// authorization response (`authorization_response_iss_parameter_supported`).
     /// `Some(true)`: a response without a matching `iss` is refused before

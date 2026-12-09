@@ -1,0 +1,24 @@
+[package]
+name = "legacy-siros-sdjwt"
+version = "0.11.0"
+description = "SD-JWT VC for the SIROS wallet core: the stored credential, disclosure selection, and the presentation with its KB-JWT signing input"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "siros_sdjwt"
+
+[dependencies]
+rustc-hash = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10.9"
+siros-codec = { package = "legacy-siros-codec", path = "../siros-codec", features = ["json"] }
+siros-dcql = { package = "legacy-siros-dcql", path = "../siros-dcql" }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

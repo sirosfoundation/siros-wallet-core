@@ -10,7 +10,10 @@
 //! **WebSocket binding (§3):**
 //! - `GET  /wmp` with `Upgrade: websocket` — the persistent bidirectional
 //!   channel. Each text frame is one JSON-RPC message; the subprotocol is
-//!   `wmp.v1`; ping every 30 s, close after 90 s without a pong.
+//!   `wmp.v1`; ping every 30 s, close after 90 s without a pong. The
+//!   engine's notifications ride the connection as text frames too (§1:
+//!   all transports carry the same JSON-RPC 2.0 messages) — a WebSocket
+//!   client opens no `GET /wmp/events` stream to receive them.
 //!
 //! **Probes:**
 //! - `GET  /healthz` and `GET /readyz`.
@@ -194,8 +197,10 @@ async fn post_wmp(
 /// subprotocol is `wmp.v1` when the client asks for it.
 ///
 /// The WebSocket binding is bidirectional: the same connection carries
-/// client-to-engine requests and engine-to-client notifications, and the
-/// session lifecycle survives reconnection (`wmp.session.resume`).
+/// client-to-engine requests and engine-to-client notifications (§1: "All
+/// transports carry the same JSON-RPC 2.0 messages" — the WebSocket
+/// binding is a persistent bidirectional channel), and the session
+/// lifecycle survives reconnection (`wmp.session.resume`).
 async fn get_wmp_ws(
     State(server): State<Arc<EngineServer>>,
     headers: HeaderMap,
@@ -222,32 +227,70 @@ async fn get_wmp_ws(
         ..RequestContext::default()
     };
 
-    // The subprotocol: `wmp.v1` when the client asks for it.
-    let protocol = headers
-        .get("sec-websocket-protocol")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-
-    // Accept the `wmp.v1` subprotocol (§3.1: "clients SHOULD request it").
+    // Accept the `wmp.v1` subprotocol (§3.1: "Clients SHOULD request the
+    // `wmp.v1` WebSocket subprotocol"): the upgrade negotiates it — the
+    // 101 answer echoes it when the client offered it.
     let upgrade = ws.protocols(["wmp.v1"]);
-    upgrade.on_upgrade(move |socket| ws_loop(server, ctx, socket, protocol))
+    upgrade.on_upgrade(move |socket| ws_loop(server, ctx, socket))
+}
+
+/// The live outbox event streams the WebSocket loop carries, keyed by
+/// session id: one per session the connection names.
+type OutboxStreams = tokio_stream::StreamMap<
+    String,
+    tokio_stream::wrappers::BroadcastStream<crate::outbox::LoggedEvent>,
+>;
+
+/// Subscribes the loop to a session's outbox events: from here on the
+/// connection carries the session's notifications — the same redacted
+/// JSON-RPC messages the SSE route streams (§4.3), one text frame each
+/// (§3.2: one JSON-RPC message per frame; §1: all transports carry the
+/// same JSON-RPC 2.0 messages). Nothing to do for an id no frame names,
+/// or a session the connection already carries.
+fn carry_session(server: &Arc<EngineServer>, streams: &mut OutboxStreams, session: Option<&str>) {
+    let Some(session) = session else { return };
+    if session.is_empty() || streams.contains_key(session) {
+        return;
+    }
+    let live = tokio_stream::wrappers::BroadcastStream::new(server.outbox.subscribe(session));
+    streams.insert(session.to_owned(), live);
+}
+
+/// The `wmp.session_id` a request's params name — §3.6's routing field
+/// ("messages are routed by the `session_id` field in the `wmp` metadata
+/// object"). `None` when the frame names no session.
+fn session_of_params(frame: &serde_json::Value) -> Option<&str> {
+    frame.pointer("/params/wmp/session_id")?.as_str()
+}
+
+/// The `wmp.session_id` a reply's result names — a `wmp.session.create`
+/// answer carries the session it minted.
+fn session_of_result(frame: &serde_json::Value) -> Option<&str> {
+    frame.pointer("/result/wmp/session_id")?.as_str()
 }
 
 /// The WebSocket message loop: reads JSON-RPC frames, dispatches through
-/// the peer, writes replies and notifications back. Ping every 30 s;
+/// the peer, writes replies and notifications back. The notifications are
+/// the outbox events of every session the connection names — forwarded as
+/// text frames, the same messages the SSE route streams (§4.3), so the
+/// client needs no second connection to `GET /wmp/events` (§1: all
+/// transports carry the same JSON-RPC 2.0 messages). Ping every 30 s;
 /// close after 90 s without a pong (§3.3).
 async fn ws_loop(
     server: Arc<EngineServer>,
     ctx: RequestContext,
     mut socket: axum::extract::ws::WebSocket,
-    protocol: Option<String>,
 ) {
     use axum::extract::ws::Message;
     use std::time::Duration;
 
-    // Negotiate the subprotocol: accept `wmp.v1` when offered (§3.1). The
-    // `protocols` call is on the upgrade, not here; record what was chosen.
-    let _ = protocol;
+    // The sessions this connection carries (§3.6: "A single WebSocket
+    // connection MAY carry messages for multiple WMP sessions"): one live
+    // outbox stream each, subscribed as the client's frames name a
+    // session — a frame naming one picks it up (§7.2: a session started
+    // on another transport migrates here by being named), and a create
+    // reply names the session it minted.
+    let mut streams = OutboxStreams::new();
 
     let mut last_pong = tokio::time::Instant::now();
     let ping_interval = Duration::from_secs(30);
@@ -259,6 +302,13 @@ async fn ws_loop(
             frame = socket.recv() => {
                 match frame {
                     Some(Ok(Message::Text(text))) => {
+                        // The session the frame names, subscribed BEFORE
+                        // the dispatch: a notification the handling itself
+                        // emits is already carried, not missed.
+                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text.as_str()) {
+                            carry_session(&server, &mut streams, session_of_params(&value));
+                        }
+
                         let response = server
                             .peer
                             .handle_request_sync(&ctx, text.as_bytes())
@@ -278,6 +328,14 @@ async fn ws_loop(
                         // A notification answers no frame; a request's
                         // reply goes back as a text frame.
                         if let Some(bytes) = response {
+                            // A create reply names the session it minted
+                            // in its result: the connection carries it
+                            // from here on.
+                            if let Ok(value) =
+                                serde_json::from_slice::<serde_json::Value>(&bytes)
+                            {
+                                carry_session(&server, &mut streams, session_of_result(&value));
+                            }
                             let reply = String::from_utf8_lossy(&bytes).into_owned();
                             if socket.send(Message::Text(reply.into())).await.is_err() {
                                 break;
@@ -295,6 +353,26 @@ async fn ws_loop(
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(_)) => break,
                     _ => {}
+                }
+            }
+
+            // An outbox event: the engine sent a notification for a
+            // session this connection carries (§1) — the same redacted
+            // event the SSE route streams (§4.3), as one text frame
+            // (§3.2).
+            Some((_session, event)) = streams.next(), if !streams.is_empty() => {
+                let event = match event {
+                    Ok(event) => event,
+                    // A lagged receiver: the client stopped reading and
+                    // the log's broadcast overtook it. Closing beats
+                    // silently dropping the engine's asks (the #72
+                    // class): the client reconnects (§3.5) and recovers
+                    // through `wmp.session.resume`.
+                    Err(_) => break,
+                };
+                let notification = String::from_utf8_lossy(&event.data).into_owned();
+                if socket.send(Message::Text(notification.into())).await.is_err() {
+                    break;
                 }
             }
 
@@ -388,13 +466,36 @@ async fn get_healthz() -> &'static str {
     "ok"
 }
 
-/// `GET /readyz` — readiness: the session store and the invitation store
-/// each answer a read. A store that fails, such as a poisoned lock or a
-/// dead backend, answers `503`.
+/// `GET /readyz` — readiness: the session store answers a read (issue
+/// #229). The probe is a `list`, not the `get` it was: `get` answers an
+/// `Option` that flattens "no such session" — the probe id was never
+/// created, so `None` was the HEALTHY answer too — and "the backend is
+/// dead" into the same `None`, and no 503 could come of it. `list`
+/// answers a `Result`: a poisoned lock, the file store's IO, a valkey
+/// connection all surface as `Err`. The Kubernetes probe contract
+/// (Container Probes: readiness gates traffic, liveness does not):
+/// `Ok` answers the `200` that routes requests to this replica, `Err`
+/// the `503` that drains it — `/healthz` stays the process's own
+/// answer.
+///
+/// The invitation store answers its probe too. A dead invitation backend
+/// fails every invited create and every mint, so it drains the replica.
 async fn get_readyz(State(server): State<Arc<EngineServer>>) -> Response {
-    if let Err(err) = wmp_core::session::SessionStore::get(&*server.store, "readyz-probe") {
-        eprintln!("engine-server: readyz: the session store failed: {err}");
-        return (StatusCode::SERVICE_UNAVAILABLE, "the session store failed").into_response();
+    // The store answers a read: a poisoned lock or a dead backend surfaces
+    // here, not in a client's flow.
+    let Ok(now) = wmp_core::sessionservice::system_now() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "not ready: the clock does not read",
+        )
+            .into_response();
+    };
+    if wmp_core::session::SessionStore::list(&*server.store, now).is_err() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "not ready: the session store does not answer",
+        )
+            .into_response();
     }
     if let Err(err) = server.invitations.probe() {
         eprintln!("engine-server: readyz: the invitation store failed: {err}");
@@ -550,9 +651,9 @@ async fn get_invitation_jwks(State(server): State<Arc<EngineServer>>) -> Respons
 /// The TTL: the caller's `ttl_secs` when carried (capped at the config's
 /// `invitation_ttl_secs`), else the config's default. The nonce:
 /// `generate_nonce` (128 entropy bits). The signature: the engine's
-/// `InvitationKey` signs the RFC 8785 signing payload as the detached
-/// ES256 JWS of wmp-invitation §2.3, the `signature` field. The store:
-/// `put` (the consume path's single-use source).
+/// `InvitationKey` signs the JCS payload (the §2.3 detached unencoded
+/// JWS, the `signature` field). The store: `put` (the consume path's
+/// single-use source).
 ///
 /// The answer: `{ invitation, uri }` — the `wmp://invite?data=` form
 /// (the QR/deep-link), the invitation itself for the caller's records.

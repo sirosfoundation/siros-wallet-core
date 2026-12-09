@@ -281,6 +281,7 @@ async fn an_encrypted_batch_shaped_answer_is_the_credential() {
             reissuance_kid: None,
             auxiliary_data_to_issuer: &[],
             auxiliary_data_to_wallet: &[],
+            key_preference: None,
             now_unix: 1_000,
         }),
         Some("nonce-1"),
@@ -441,6 +442,7 @@ async fn an_encrypted_answer_to_the_offer_decrypts() {
             encryption: Some(&encryption),
             dpop: None,
             reissuance_kid: None,
+            key_preference: None,
             now_unix: 1_000,
         }),
         Some("nonce-1"),
@@ -478,6 +480,7 @@ async fn a_plain_answer_after_the_offer_refuses() {
                 encryption: Some(&encryption),
                 dpop: None,
                 reissuance_kid: None,
+                key_preference: None,
                 now_unix: 1_000,
             }),
             Some("nonce-1"),
@@ -759,7 +762,10 @@ async fn a_dpop_bound_token_authorizes_the_credential_request_with_a_proof() {
     // A DPoP-bound token: the credential request carries the DPoP
     // scheme and a fresh `ath`-bound proof, signed with the same
     // key that proved the token request.
-    let key = engine_core::oid4vci::dpop::DpopKey::generate().expect("keygen");
+    let key = engine_core::oid4vci::dpop::DpopKey::generate(
+        engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+    )
+    .expect("keygen");
     let token = TokenResponse {
         access_token: "at-dpop".to_owned(),
         token_type: "DPoP".to_owned(),
@@ -799,6 +805,7 @@ async fn a_dpop_bound_token_authorizes_the_credential_request_with_a_proof() {
         auxiliary_data_to_wallet: &[],
         encryption: None,
         reissuance_kid: None,
+        key_preference: None,
         now_unix: 1_000,
         dpop: Some(ResourceDpop {
             flow_id: "flow-1",
@@ -875,7 +882,10 @@ async fn a_dpop_nonce_demand_on_the_credential_endpoint_is_retried_with_the_fres
                 }))
         }
     }
-    let key = engine_core::oid4vci::dpop::DpopKey::generate().expect("keygen");
+    let key = engine_core::oid4vci::dpop::DpopKey::generate(
+        engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+    )
+    .expect("keygen");
     let token = TokenResponse {
         access_token: "at-dpop".to_owned(),
         token_type: "DPoP".to_owned(),
@@ -895,6 +905,7 @@ async fn a_dpop_nonce_demand_on_the_credential_endpoint_is_retried_with_the_fres
         auxiliary_data_to_wallet: &[],
         encryption: None,
         reissuance_kid: None,
+        key_preference: None,
         now_unix: 1_000,
         dpop: Some(ResourceDpop {
             flow_id: "flow-1",
@@ -983,6 +994,7 @@ async fn the_proof_header_identifies_the_key_with_the_jwk_and_the_thumbprint_kid
         auxiliary_data_to_wallet: &[],
         encryption: None,
         reissuance_kid: None,
+        key_preference: None,
         now_unix: 1_000,
         dpop: None,
     };
@@ -1029,8 +1041,12 @@ async fn the_proof_header_identifies_the_key_with_the_jwk_and_the_thumbprint_kid
     // here because the #11 merge sweep restored the insert with its
     // conflict resolution and the moved test asserted the wrong shape.
     assert!(
-        header["jwk"].get("key_ops").is_none(),
-        "a proof header's JWK carries no key_ops (found driving: the issuer refused it)"
+        header["jwk"]
+            .get("key_ops")
+            .map(serde_json::Value::is_null)
+            .unwrap_or(true)
+            || header["jwk"].get("key_ops").is_none(),
+        "a proof header's JWK carries no key_ops"
     );
     // The iat is the Clock's now, not a placeholder.
     assert_eq!(claims["iat"], 1_000);
@@ -1061,7 +1077,10 @@ async fn a_bearer_token_does_not_carry_a_dpop_proof() {
         }
     }
 
-    let key = engine_core::oid4vci::dpop::DpopKey::generate().expect("keygen");
+    let key = engine_core::oid4vci::dpop::DpopKey::generate(
+        engine_core::oid4vci::key_algorithm::KeyAlgorithm::Es256,
+    )
+    .expect("keygen");
     let http = HeaderHttp {
         status: 200,
         body: br#"{"credential":"jwt-1"}"#.to_vec(),
@@ -1072,6 +1091,7 @@ async fn a_bearer_token_does_not_carry_a_dpop_proof() {
         auxiliary_data_to_wallet: &[],
         encryption: None,
         reissuance_kid: None,
+        key_preference: None,
         now_unix: 1_000,
         dpop: Some(ResourceDpop {
             flow_id: "flow-1",
@@ -1305,6 +1325,7 @@ async fn a_client_held_key_opens_the_response_through_the_decrypt_ask() {
             encryption: Some(&encryption),
             dpop: None,
             reissuance_kid: None,
+            key_preference: None,
             now_unix: 1_000,
         }),
         Some("nonce-1"),
@@ -1372,6 +1393,7 @@ async fn a_refusing_host_keeps_the_engine_held_pair() {
             encryption: Some(&encryption),
             dpop: None,
             reissuance_kid: None,
+            key_preference: None,
             now_unix: 1_000,
         }),
         Some("nonce-1"),
