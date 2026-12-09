@@ -571,7 +571,9 @@ pub(super) fn phase_2_answers_only_the_request_and_records_the_matcher_displayed
             &host,
         )
         .and_then(|prepared| {
-            prepared.respond(|resource| Published::default().answer(resource), &host)
+            prepared
+                .respond(|resource| Published::default().answer(resource), &host)
+                .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))
         }) {
             Ok(_) => Ok(()),
             Err(Phase2::Fallback(findings)) => {

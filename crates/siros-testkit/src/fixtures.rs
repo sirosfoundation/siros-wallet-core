@@ -683,12 +683,14 @@ pub fn answer_first<H: siros_openid4vp::host::CoreHost>(
         host,
     )
     .and_then(|prepared| prepared.respond(|resource| published.answer(resource), host))
+    .and_then(|signing| signing.sign(|ask| crate::TestHaip.sign(ask), host))
     .map(|built| built.response().vp_token().json())
     .map_err(|e| e.to_string())
 }
 
 /// The presentation of a query's option for a credential, as phase 2 makes it: the option among
-/// those the query's [`AnsweredQuery::choose`] gives, presented over the host.
+/// those the query's [`AnsweredQuery::choose`] gives, presented over the host, a signature it
+/// waits on answered by `sign`.
 ///
 /// # Errors
 ///
@@ -703,6 +705,10 @@ pub fn present_option<H>(
     members: &siros_openid4vp::plugins::Members,
     session: &siros_openid4vp::session::Session<'_>,
     host: &H,
+    sign: impl FnOnce(
+        &siros_openid4vp::host::SignAsk,
+    )
+        -> Result<siros_openid4vp::host::Signature, siros_openid4vp::host::SignFailed>,
 ) -> Result<siros_openid4vp::host::Presentation, siros_openid4vp::host::PresentError> {
     let env = env(&["en"], Vec::new())
         .map_err(|e| crate::caused(siros_openid4vp::detail!("the fixture's env"), e))?;
@@ -716,7 +722,13 @@ pub fn present_option<H>(
                 "an option the credential does not answer"
             ))
         })?;
-    answered.present(members, session, host)
+    match answered.present(members, session, host)? {
+        siros_openid4vp::host::Presented::Ready(presentation) => Ok(presentation),
+        siros_openid4vp::host::Presented::Unsigned(unsigned) => {
+            let signature = sign(unsigned.ask())?;
+            unsigned.finish(signature)
+        }
+    }
 }
 
 /// `let $name = $parameters;` as a signed DC API request over the parameters, the test Verifier's

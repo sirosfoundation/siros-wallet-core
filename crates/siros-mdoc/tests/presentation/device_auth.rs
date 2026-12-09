@@ -137,6 +137,7 @@ where
         host,
     )
     .and_then(|prepared| prepared.respond(|_| Fetch::Unfetched, host))
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), host))
     .map(|built| built.response().vp_token().json())
 }
 

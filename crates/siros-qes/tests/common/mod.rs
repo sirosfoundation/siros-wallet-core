@@ -16,7 +16,8 @@ use siros_openid4vp::detail;
 use siros_openid4vp::effects::{Fetch, MediaType, Resource};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::host::{
-    AnsweredContext, AnsweredOption, AnsweredQuery, FormatHost, PresentError, Presentation, Usable,
+    AnsweredContext, AnsweredOption, AnsweredQuery, FormatHost, PresentError, Presentation,
+    Presented, Usable,
 };
 use siros_openid4vp::ids::{CredentialId, DocumentKey, FormatId, LocaleTag};
 use siros_openid4vp::json::{Node, quote};
@@ -394,7 +395,7 @@ impl<H> AnsweredOption<H> for StandInOption<'_> {
         members: &Members,
         _session: &Session<'_>,
         _host: &H,
-    ) -> Result<Presentation, PresentError> {
+    ) -> Result<Presented, PresentError> {
         let written: Vec<String> = members
             .iter()
             .map(|(member, value)| {
@@ -418,7 +419,9 @@ impl<H> AnsweredOption<H> for StandInOption<'_> {
             quote(self.credential.credential().id.as_str()),
             written.join(",")
         );
-        Ok(Presentation::object(&text).map_err(|e| caused(detail!("presentation"), e))?)
+        Ok(Presented::Ready(
+            Presentation::object(&text).map_err(|e| caused(detail!("presentation"), e))?,
+        ))
     }
 }
 
@@ -658,7 +661,8 @@ pub fn approve(
         english(),
         &host,
     )?
-    .respond(fetch, &host)?;
+    .respond(fetch, &host)
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))?;
     let vp_token: Json =
         serde_json::from_str(&response.response().vp_token().json()).expect("vp_token");
     Ok(vp_token["xyz123"][0]["members"].clone())

@@ -29,12 +29,14 @@ pub use authentication::{
 pub use ciphertext::{NotSealed, SealedJwe};
 #[cfg(feature = "uri")]
 pub use ephemeral::{EphemeralKey, KeyHandle};
-pub use phase2::{AnsweredOption, AnsweredQuery, FormatHost, PresentError, ProfileHost};
+pub use phase2::{
+    AnsweredOption, AnsweredQuery, FormatHost, PresentError, Presented, ProfileHost, SignAsk,
+    SigningAlgorithm, Unsigned,
+};
 pub use values::{NotPresentation, Presentation, Seconds, Signature, Timestamp, Usable};
 
 use siros_explain::Explain;
 
-use crate::ids::CredentialId;
 #[cfg(feature = "request-decryption")]
 use crate::jose::{CompactJwe, JweAlgorithms};
 use crate::jose::{JwsAlgorithms, Signed, VerificationKey};
@@ -61,10 +63,11 @@ pub trait Platform {
     fn authenticate(&self, need: AuthenticationNeed) -> Option<Authentication>;
 }
 
-/// HAIP's cryptography (HAIP §5, §7), one family (decision 13); the credentials' keys sit in the
-/// platform's keystore. The module states what it implements, and the core accepts exactly that:
-/// a module without a capability states none ([`JwsAlgorithms::NONE`], [`Agreements::NONE`]),
-/// and the core never calls the method that would serve it.
+/// HAIP's cryptography (HAIP §5, §7), one family (decision 13). The module states what it
+/// implements, and the core accepts exactly that: a module without a capability states none
+/// ([`JwsAlgorithms::NONE`], [`Agreements::NONE`]), and the core never calls the method that would
+/// serve it. A credential's signature is no method: phase 2 asks the caller for it ([`SignAsk`],
+/// decision D2), so a keystore that answers later serves it too.
 ///
 /// # Implementing
 ///
@@ -86,12 +89,6 @@ pub trait Haip {
     ///
     /// The signature does not verify under the key.
     fn verify(&self, key: &VerificationKey, signed: &Signed<'_>) -> Result<(), SignatureInvalid>;
-    /// A signature with the credential's key.
-    ///
-    /// # Errors
-    ///
-    /// The End-User cancelled the key prompt, or the keystore broke its contract.
-    fn sign(&self, credential: &CredentialId<'_>, data: &[u8]) -> Result<Signature, SignFailed>;
     /// The curves, key agreements and content encryptions `encrypt_jwe` implements, in the
     /// module's order of preference; HAIP's module states ECDH-ES on P-256 with A256GCM and
     /// A128GCM (§5).
@@ -158,7 +155,7 @@ pub trait RequestDecryption {
 #[error("the JWE does not decrypt under the key")]
 pub struct DecryptFailed;
 
-/// Why the credential's key made no signature.
+/// Why the credential's key made no signature: the caller's answer to a [`SignAsk`].
 #[derive(Debug, thiserror::Error, Explain)]
 pub enum SignFailed {
     /// The End-User cancelled the key prompt.

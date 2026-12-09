@@ -58,6 +58,7 @@ fn presented_over(
                 &members,
                 phase_two.session,
                 phase_two.host,
+                |ask| siros_testkit::TestHaip.sign(ask),
             )
         },
     )

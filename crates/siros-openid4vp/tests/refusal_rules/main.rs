@@ -568,6 +568,7 @@ fn phase_2_answers_no_request_the_rules_refuse() {
     .and_then(|prepared| {
         prepared
             .respond(|resource| Published::default().answer(resource), &host)
+            .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))
             .map(drop)
     });
     let Err(Outcome::Refused(refused)) = outcome else {

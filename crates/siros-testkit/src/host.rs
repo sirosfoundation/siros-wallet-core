@@ -13,9 +13,9 @@ use sha2::{Digest, Sha256};
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
     Authentication, AuthenticationNeed, Factor, Haip, Knowledge, Platform, Possession,
-    RequestDecryption, SealedJwe, SignFailed, Signature, SignatureInvalid, Timestamp, Usable,
+    RequestDecryption, SealedJwe, SignAsk, SignFailed, Signature, SignatureInvalid, Timestamp,
+    Usable,
 };
-use siros_openid4vp::ids::CredentialId;
 use siros_openid4vp::jose::{JwsAlgorithm, JwsAlgorithms};
 use siros_openid4vp::jose::{Signed, VerificationKey};
 use siros_openid4vp::json::Node;
@@ -104,9 +104,22 @@ impl Platform for TestPlatform {
     }
 }
 
-/// HAIP's keystore stand-in.
+/// HAIP's keystore stand-in, which also answers phase 2's signature asks.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TestHaip;
+
+impl TestHaip {
+    /// The answer to a signature ask: `sig:{credential}:{digest of the input}`.
+    ///
+    /// # Errors
+    ///
+    /// None: the stand-in's keystore signs every ask.
+    pub fn sign(&self, ask: &SignAsk) -> Result<Signature, SignFailed> {
+        Ok(Signature::new(
+            format!("sig:{}:{}", ask.credential(), digest_prefix(ask.input())).into_bytes(),
+        ))
+    }
+}
 
 impl Haip for TestHaip {
     fn verifies(&self) -> JwsAlgorithms {
@@ -119,13 +132,6 @@ impl Haip for TestHaip {
             && crate::jose::verifies(key, signed.signing_input(), signed.signature().as_bytes()))
         .then_some(())
         .ok_or(SignatureInvalid)
-    }
-
-    /// `sig:{credential}:{digest of the data}`.
-    fn sign(&self, credential: &CredentialId<'_>, data: &[u8]) -> Result<Signature, SignFailed> {
-        Ok(Signature::new(
-            format!("sig:{credential}:{}", digest_prefix(data)).into_bytes(),
-        ))
     }
 
     fn agreements(&self) -> Agreements {
@@ -182,10 +188,6 @@ impl Haip for JweHaip {
 
     fn verify(&self, key: &VerificationKey, signed: &Signed<'_>) -> Result<(), SignatureInvalid> {
         TestHaip.verify(key, signed)
-    }
-
-    fn sign(&self, credential: &CredentialId<'_>, data: &[u8]) -> Result<Signature, SignFailed> {
-        TestHaip.sign(credential, data)
     }
 
     fn agreements(&self) -> Agreements {

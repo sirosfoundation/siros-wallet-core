@@ -12,9 +12,9 @@ use siros_openid4vp::detail;
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::host::{
     Authentication, AuthenticationNeed, CoreHost, Factor, Haip, Knowledge, Platform, ProfileHost,
-    RequestDecryption, SealedJwe, SignFailed, Signature, SignatureInvalid,
+    RequestDecryption, SealedJwe, SignatureInvalid,
 };
-use siros_openid4vp::ids::{CredentialId, TransactionType};
+use siros_openid4vp::ids::TransactionType;
 use siros_openid4vp::jose::JwsAlgorithms;
 use siros_openid4vp::jose::{Signed, VerificationKey};
 use siros_openid4vp::matching::{
@@ -150,6 +150,7 @@ fn outcome_in(
         host,
     )
     .and_then(|prepared| prepared.respond(|resource| Published::default().answer(resource), host))
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), host))
     .map(|built| built.response().vp_token().json())
 }
 
@@ -415,6 +416,7 @@ fn phase_2_refuses_an_authentication_weaker_than_a_profile_needs() {
         &host,
     )
     .and_then(|prepared| prepared.respond(|resource| Published::default().answer(resource), &host))
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))
     {
         Err(Outcome::AuthenticationTooWeak { need, covered }) => {
             assert_eq!(need, AuthenticationNeed::Strong);
@@ -513,6 +515,7 @@ fn phase_2_faults_on_a_member_the_profile_does_not_declare() {
         &host,
     )
     .and_then(|prepared| prepared.respond(|resource| Published::default().answer(resource), &host))
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))
     {
         Err(Outcome::Fault(fault)) => assert_eq!(
             std::error::Error::source(&fault)
@@ -540,9 +543,6 @@ impl Haip for FailingHaip {
         TestHaip.verify(key, signed)
     }
 
-    fn sign(&self, credential: &CredentialId<'_>, data: &[u8]) -> Result<Signature, SignFailed> {
-        TestHaip.sign(credential, data)
-    }
     fn encrypt_jwe(
         &self,
         _: &AgreeableKey<'_>,
@@ -567,10 +567,6 @@ impl Haip for SealerlessHaip {
 
     fn verify(&self, key: &VerificationKey, signed: &Signed<'_>) -> Result<(), SignatureInvalid> {
         TestHaip.verify(key, signed)
-    }
-
-    fn sign(&self, credential: &CredentialId<'_>, data: &[u8]) -> Result<Signature, SignFailed> {
-        TestHaip.sign(credential, data)
     }
 
     fn encrypt_jwe(
@@ -627,6 +623,7 @@ fn sealed<H: CoreHost>(
         host,
     )
     .and_then(|prepared| prepared.respond(|resource| Published::default().answer(resource), host))
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), host))
     .map(|built| built.delivery().clone())
 }
 
@@ -884,7 +881,9 @@ fn phase_2_writes_the_registered_response_parameters_after_vp_token() {
             &host,
         )
         .and_then(|prepared| {
-            prepared.respond(|resource| Published::default().answer(resource), &host)
+            prepared
+                .respond(|resource| Published::default().answer(resource), &host)
+                .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))
         })
         .map(|built| built.response().json())
     };

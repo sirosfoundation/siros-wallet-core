@@ -143,6 +143,7 @@ pub(super) fn tampered(
             &host(&[]),
         )
         .and_then(|prepared| prepared.respond(|resource| nothing.answer(resource), &host(&[])))
+        .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host(&[])))
         {
             Err(Outcome::Rejected(_)) => tally.add("tampered selections rejected"),
             other => panic!("R-tampered selection accepted: {bad:?} {other:?}"),
@@ -160,6 +161,7 @@ pub(super) fn tampered(
             &host(&[]),
         )
         .and_then(|prepared| prepared.respond(|resource| nothing.answer(resource), &host(&[])))
+        .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host(&[])))
         {
             Err(Outcome::Fallback(findings)) => {
                 let got: Vec<usize> = findings
@@ -226,6 +228,7 @@ pub(super) fn renewed(
         host,
     )
     .and_then(|prepared| prepared.respond(|resource| published.answer(resource), host))
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), host))
     {
         Err(Outcome::Fallback(findings)) => {
             let kinds: Vec<&str> = findings

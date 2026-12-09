@@ -246,7 +246,9 @@ fn answer<'a, H: CoreHost + Default>(
             .expect("authentic");
     let built = Prepared::prepare(&authenticated, &ids, wallet, registry, env, context, &host)
         .and_then(|prepared| {
-            prepared.respond(|resource| Published::default().answer(resource), &host)
+            prepared
+                .respond(|resource| Published::default().answer(resource), &host)
+                .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))
         })
         .expect("response");
     Answer {
@@ -407,7 +409,9 @@ fn a_hash_algorithms_digest_holds_the_octets_it_states() {
             &host,
         )
         .and_then(|prepared| {
-            prepared.respond(|resource| Published::default().answer(resource), &host)
+            prepared
+                .respond(|resource| Published::default().answer(resource), &host)
+                .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))
         });
         match (writes, outcome) {
             (32, Ok(response)) => {

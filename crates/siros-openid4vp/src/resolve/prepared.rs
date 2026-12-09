@@ -17,7 +17,7 @@ use crate::detail;
 use crate::effects::{Fetch, Filled, Resource, Resources, Slots};
 use crate::host::{
     AnsweredOption, AnsweredQuery, Authentication, AuthenticationNeed, Categories, CoreHost, Host,
-    Platform, PresentError, Usable,
+    Platform, PresentError, Presented, SignAsk, SignFailed, Signature, Usable,
 };
 use crate::ids::CredentialId;
 use crate::matching::{Accepted, EntryView, Match, ReturnedRecord, TransactionBinding, Views};
@@ -28,10 +28,10 @@ use crate::plugins::{
 };
 use crate::plugins::{caused, fault};
 use crate::refusal::Refused;
-use crate::request::{ClientMetadata, Query, QueryIndex, Request};
+use crate::request::{ClientMetadata, QueryIndex, Request};
 use crate::routing::{AnsweredContext, Carries, EntryNaming, ModeName, QueryContext, Routing};
 use crate::rows::Env;
-use crate::session::Session;
+use crate::session::{Audience, Session};
 use crate::wallet::{Credential, Wallet};
 use crate::wallet_metadata::Placement;
 
@@ -61,7 +61,6 @@ struct Picked<'p, H> {
 /// A record phase 2 answers: its query as its format read it for phase 2 under the accepted
 /// mode, its option, the wallet's credential, and the transaction it authorizes.
 struct Chosen<'r, 'p, H: CoreHost> {
-    query: &'r Query<'r>,
     answered: Box<dyn AnsweredQuery<H> + 'r>,
     picked: &'r Picked<'p, H>,
 }
@@ -196,6 +195,9 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
     /// registered response parameters' members after `vp_token` and `state`, and the delivery
     /// through [`AnswerRoute::answer`](super::AnswerRoute::answer).
     ///
+    /// A proof the credential's key signs waits on its signature: [`Signing::sign`] writes the
+    /// response once the caller answers each [`Signing::asks`].
+    ///
     /// # Errors
     ///
     /// The answering mode's refusal (C7, or C6), a finding (Fallback), the End-User
@@ -207,7 +209,7 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
         self,
         fetch: impl FnMut(&Resource) -> Fetch,
         host: &H,
-    ) -> Result<Built<'p>, Outcome> {
+    ) -> Result<Signing<'p, H>, Outcome> {
         let Self {
             authenticated,
             registry,
@@ -246,21 +248,15 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
         };
         let presenting = phase.revalidate(&chosen, &filled, &session)?;
         let authentication = phase.authenticate(need)?;
-        let mut vp_token = VpToken::default();
+        let mut written = Vec::new();
         for Presenting { record, option } in &presenting {
             let members = phase.members(record, &authentication)?;
-            let presentation =
-                option
-                    .present(&members, &session, host)
-                    .map_err(|failed| match failed {
-                        PresentError::Fault(fault) => Outcome::Fault(fault),
-                        PresentError::Failed { reason } => Outcome::NotPresented(reason),
-                    })?;
-            vp_token.push(record.query.id(), presentation);
+            let presented = option
+                .present(&members, &session, host)
+                .map_err(not_presented)?;
+            written.push((record.picked.query, presented));
         }
         let members = parameters(registry, routing, &session, host)?;
-        let response = AuthorizationResponse::of(vp_token, routing.state(), members);
-        let delivery = answering.answer(&response, host)?;
         let mut used: Vec<CredentialId<'static>> = Vec::new();
         for Presenting { record, .. } in &presenting {
             let credential = record.picked.credential.id.clone().into_owned();
@@ -268,7 +264,103 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
                 used.push(credential);
             }
         }
+        drop(presenting);
+        drop(chosen);
+        Ok(Signing {
+            authenticated,
+            route,
+            request,
+            written,
+            members,
+            used,
+            audience,
+        })
+    }
+}
+
+/// Phase 2 once its presentations are written: the signatures their proofs wait on (design
+/// decision D2), then the response. Only [`Prepared::respond`] makes one; [`Signing::sign`]
+/// consumes it. The caller may hold it while it obtains the signatures.
+#[must_use]
+pub struct Signing<'p, H: CoreHost> {
+    authenticated: &'p Authenticated<'p>,
+    route: Route<'p, H>,
+    request: Request<'p>,
+    written: Vec<(QueryIndex, Presented)>,
+    members: Vec<ResponseMember>,
+    used: Vec<CredentialId<'static>>,
+    audience: Audience,
+}
+
+impl<'p, H: CoreHost> Signing<'p, H> {
+    /// The signatures the presentations wait on, in the response's order: what the caller signs.
+    pub fn asks(&self) -> impl Iterator<Item = &SignAsk> {
+        self.written
+            .iter()
+            .filter_map(|(_, presented)| match presented {
+                Presented::Unsigned(unsigned) => Some(unsigned.ask()),
+                Presented::Ready(_) => None,
+            })
+    }
+
+    /// Phase 2's response: `answer` signs every ask of [`Signing::asks`], once, in order, and
+    /// each presentation takes its signature; then the registered response parameters' members
+    /// after `vp_token` and `state`, and the delivery through
+    /// [`AnswerRoute::answer`](super::AnswerRoute::answer).
+    ///
+    /// # Errors
+    ///
+    /// A signature the End-User cancelled, or a presentation that failed with it
+    /// (`NotPresented`); a keystore's or a plug-in's fault.
+    pub fn sign(
+        self,
+        mut answer: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>,
+        host: &H,
+    ) -> Result<Built<'p>, Outcome> {
+        let Self {
+            authenticated,
+            route,
+            request,
+            written,
+            members,
+            used,
+            audience,
+        } = self;
+        let mut vp_token = VpToken::default();
+        for (query, presented) in written {
+            let presentation = match presented {
+                Presented::Ready(presentation) => presentation,
+                Presented::Unsigned(unsigned) => {
+                    let signature = answer(unsigned.ask())
+                        .map_err(PresentError::from)
+                        .map_err(not_presented)?;
+                    unsigned.finish(signature).map_err(not_presented)?
+                }
+            };
+            let query = request
+                .query(query)
+                .ok_or_else(|| fault(detail!("a record names no query")))?;
+            vp_token.push(query.id(), presentation);
+        }
+        let response = AuthorizationResponse::of(
+            vp_token,
+            authenticated.envelope().routing().state(),
+            members,
+        );
+        let answering = route
+            .answering()
+            .ok_or_else(|| fault(detail!("the route of an accepted request answers nothing")))?;
+        let delivery = answering.answer(&response, host)?;
         Ok(Built::of(response, delivery, used, audience))
+    }
+}
+
+/// Phase 2's outcome for a presentation that failed: the format's fault, or `NotPresented` with
+/// the step's reason.
+fn not_presented(failed: PresentError) -> Outcome {
+    match failed {
+        PresentError::Fault(fault) => Outcome::Fault(fault),
+        PresentError::Failed { reason } => Outcome::NotPresented(reason),
     }
 }
 
@@ -380,11 +472,7 @@ impl<'r, 'p: 'r, H: CoreHost> Read<'r, 'p, H> {
         let answered = format
             .answer(query, context)
             .map_err(|refusals| Outcome::Refused(Refused::all(refusals)))?;
-        Ok(Chosen {
-            query,
-            answered,
-            picked,
-        })
+        Ok(Chosen { answered, picked })
     }
 }
 

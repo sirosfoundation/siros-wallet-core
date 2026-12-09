@@ -8,14 +8,15 @@
 //!
 //! Its steps: [`Prepared::prepare`] derives and checks the records and asks for the resources
 //! their profiles revalidate with; the caller fetches each of [`Prepared::questions`];
-//! [`Prepared::respond`] takes the fetches and builds the response.
+//! [`Prepared::respond`] takes the fetches and writes the presentations; the caller signs each of
+//! [`Signing::asks`]; [`Signing::sign`] takes the signatures and builds the response.
 
 mod prepared;
 mod response;
 mod route;
 mod selection;
 
-pub use prepared::Prepared;
+pub use prepared::{Prepared, Signing};
 pub use response::{
     AnswerContent, AuthorizationResponse, Body, Built, DcApiData, Delivery, ErrorContent,
     ErrorResponse, FormMedia, ModeRoute, NotObject, PostBody, ResponseMember, RouteKey, VpToken,

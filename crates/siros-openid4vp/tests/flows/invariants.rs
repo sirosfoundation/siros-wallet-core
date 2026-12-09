@@ -740,7 +740,8 @@ fn run(seen: &mut Seen, under: &Under, registry: &Registry<TestHost>, case: &Cas
         context,
         &host,
     )
-    .and_then(|prepared| prepared.respond(|resource| Published::default().answer(resource), &host));
+    .and_then(|prepared| prepared.respond(|resource| Published::default().answer(resource), &host))
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host));
     // A `TestMode` answers on its route, writes its own channel's body or breaches with the other
     // channel's, and is refused under its C7; the core's modes answer or refuse.
     let wants = match (&expected, under) {
@@ -937,6 +938,7 @@ fn delivery_bytes(under: &Under, registry: &Registry<TestHost>, case: &Case) -> 
         &host,
     )
     .and_then(|prepared| prepared.respond(|resource| Published::default().answer(resource), &host))
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))
     .expect("an answer");
     match built.delivery() {
         Delivery::DcApi(data) => data.as_str().as_bytes().to_vec(),

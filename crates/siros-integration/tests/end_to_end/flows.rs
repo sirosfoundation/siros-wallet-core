@@ -209,6 +209,7 @@ pub(super) fn built_by<H: CoreHost + Build, T>(
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     Prepared::prepare(authenticated, &ids, &wallet, registry, &env, context, host)
         .and_then(|prepared| prepared.respond(|resource| published.answer(resource), host))
+        .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), host))
         .map(|built| read(&built))
 }
 

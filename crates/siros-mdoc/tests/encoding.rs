@@ -16,8 +16,8 @@ use siros_openid4vp::cbor::cose::coset::iana;
 use siros_openid4vp::cbor::cose::coset::{AsCborValue, CoseSign1, CoseSign1Builder, HeaderBuilder};
 use siros_openid4vp::cbor::{Value, decode, embedded, encode};
 use siros_openid4vp::host::{
-    CoreHost, FormatHost, Haip, Has, Held, MayHave, Platform, SealedJwe, SignFailed, Signature,
-    Usable,
+    CoreHost, FormatHost, Haip, Has, Held, MayHave, Platform, SealedJwe, SignAsk, SignFailed,
+    Signature, Usable,
 };
 use siros_openid4vp::ids::CredentialId;
 use siros_openid4vp::json::Node;
@@ -55,10 +55,6 @@ impl Haip for Records {
     ) -> Result<(), siros_openid4vp::host::SignatureInvalid> {
         TestHaip.verify(key, signed)
     }
-    fn sign(&self, credential: &CredentialId<'_>, data: &[u8]) -> Result<Signature, SignFailed> {
-        self.signed.borrow_mut().push(data.to_vec());
-        TestHaip.sign(credential, data)
-    }
     fn encrypt_jwe(
         &self,
         key: &AgreeableKey<'_>,
@@ -66,6 +62,14 @@ impl Haip for Records {
         plaintext: &[u8],
     ) -> Result<SealedJwe, Fault> {
         TestHaip.encrypt_jwe(key, enc, plaintext)
+    }
+}
+
+impl Records {
+    /// The keystore's answer to a signature ask, its input recorded.
+    fn sign(&self, ask: &SignAsk) -> Result<Signature, SignFailed> {
+        self.signed.borrow_mut().push(ask.input().to_vec());
+        TestHaip.sign(ask)
     }
 }
 
@@ -136,6 +140,7 @@ fn present<H>(
     members: Members,
     sealed: bool,
     host: &H,
+    sign: impl FnOnce(&SignAsk) -> Result<Signature, SignFailed> + 'static,
 ) -> Node<'static>
 where
     H: CoreHost + Has<dyn Haip> + MayHave<dyn DeviceMac> + 'static,
@@ -168,6 +173,7 @@ where
                 &members,
                 phase_two.session,
                 phase_two.host,
+                sign,
             )
             .expect("presentation");
             Node::parse(presentation.as_str())
@@ -208,7 +214,16 @@ fn the_host_authenticates_rfc_9052s_structures() {
         (mac.as_str(), "MAC0", "a10105"),
     ] {
         let host = Recording::new();
-        let presentation = present(QUERY, metadata, &held, Members::none(), false, &host);
+        let records = host.records;
+        let presentation = present(
+            QUERY,
+            metadata,
+            &held,
+            Members::none(),
+            false,
+            &host,
+            move |ask| records.sign(ask),
+        );
         let bytes = URL_SAFE_NO_PAD
             .decode(presentation.as_str().expect("text"))
             .expect("base64url");
@@ -411,6 +426,7 @@ fn the_reading_equals_the_frozen_models_presentations() {
             members,
             sealed,
             &Recording::new(),
+            |ask| TestHaip.sign(ask),
         );
         let device_alg = case["view"]
             .as_str()

@@ -320,11 +320,11 @@ impl ClaimsPlugin for Mdoc {
 }
 
 #[cfg(feature = "resolve")]
-/// Signs with HAIP's keystore, or MACs with the device MAC module when the build holds it.
+/// Asks for the device key's signature, or MACs with the device MAC module when the build holds
+/// it.
 impl<H> siros_openid4vp::host::FormatHost<H> for Mdoc
 where
-    H: siros_openid4vp::host::Has<dyn siros_openid4vp::host::Haip>
-        + siros_openid4vp::host::MayHave<dyn DeviceMac>,
+    H: siros_openid4vp::host::MayHave<dyn DeviceMac>,
 {
     fn answer<'q>(
         &'q self,
@@ -338,8 +338,7 @@ where
 #[cfg(feature = "resolve")]
 impl<H> kit::ClaimsPresent<H> for Mdoc
 where
-    H: siros_openid4vp::host::Has<dyn siros_openid4vp::host::Haip>
-        + siros_openid4vp::host::MayHave<dyn DeviceMac>,
+    H: siros_openid4vp::host::MayHave<dyn DeviceMac>,
 {
     /// ISO/IEC 18013-5 §9.1.3 and OpenID4VP B.2.4: a device authentication the Verifier
     /// accepts, with the device MAC module when the host's type holds it.
@@ -355,7 +354,7 @@ where
         &self,
         presenting: kit::Presenting<'_>,
         host: &H,
-    ) -> Result<siros_openid4vp::host::Presentation, siros_openid4vp::host::PresentError> {
+    ) -> Result<siros_openid4vp::host::Presented, siros_openid4vp::host::PresentError> {
         presentation::present(presenting, host)
     }
 }

@@ -406,6 +406,7 @@ fn a_transaction_binds_its_entry_through_the_record_into_the_response() {
         &host,
     )
     .and_then(|prepared| prepared.respond(|resource| Published::default().answer(resource), &host))
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))
     .expect("response");
     // dc_api answers with the response parameters as the DigitalCredential's data (Annex A).
     let Delivery::DcApi(data) = response.delivery() else {

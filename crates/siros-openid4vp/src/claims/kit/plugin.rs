@@ -26,7 +26,7 @@ use crate::rows::Env;
 use crate::wallet::Credential;
 #[cfg(feature = "resolve")]
 use crate::{
-    host::{AnsweredContext, AnsweredOption, AnsweredQuery, PresentError, Presentation, Usable},
+    host::{AnsweredContext, AnsweredOption, AnsweredQuery, PresentError, Presented, Usable},
     plugins::{FindingData, Members},
     session::Session,
 };
@@ -72,12 +72,12 @@ pub trait ClaimsPresent<H>: ClaimsPlugin {
     ) -> Result<Option<Box<dyn FindingData>>, Fault>;
 
     /// The presentation of what the option discloses, its proof holding the members beside the
-    /// format's own.
+    /// format's own; a proof the credential's key signs waits on that signature.
     ///
     /// # Errors
     ///
     /// The format's contract broken, or a step that failed with its reason.
-    fn present(&self, presenting: Presenting<'_>, host: &H) -> Result<Presentation, PresentError>;
+    fn present(&self, presenting: Presenting<'_>, host: &H) -> Result<Presented, PresentError>;
 }
 
 /// What a claims format presents: the query, the credential's view, the elements the chosen
@@ -339,7 +339,7 @@ impl<H, P: ClaimsPresent<H>> AnsweredOption<H> for PluginOption<'_, '_, P> {
         members: &Members,
         session: &Session<'_>,
         host: &H,
-    ) -> Result<Presentation, PresentError> {
+    ) -> Result<Presented, PresentError> {
         let credential = self.credential.credential();
         let view = ClaimsView::read(credential)?;
         let provided: Vec<Member> = members.names().cloned().collect();

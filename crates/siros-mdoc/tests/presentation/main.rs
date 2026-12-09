@@ -123,6 +123,7 @@ where
                 &Members::new(members).expect("members"),
                 phase_two.session,
                 phase_two.host,
+                |ask| siros_testkit::TestHaip.sign(ask),
             )?;
             Ok(Node::parse(presentation.as_str())
                 .expect("JSON")

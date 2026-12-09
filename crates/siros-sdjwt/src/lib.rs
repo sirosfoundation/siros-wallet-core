@@ -378,11 +378,10 @@ impl ClaimsPlugin for SdJwtVc {
 }
 
 #[cfg(feature = "resolve")]
-/// Signs the Key Binding JWT with HAIP's keystore, its `iat` the platform's clock.
+/// Asks for the Key Binding JWT's signature, its `iat` the platform's clock.
 impl<H> siros_openid4vp::host::FormatHost<H> for SdJwtVc
 where
-    H: siros_openid4vp::host::Has<dyn siros_openid4vp::host::Haip>
-        + siros_openid4vp::host::Has<dyn siros_openid4vp::host::Platform>,
+    H: siros_openid4vp::host::Has<dyn siros_openid4vp::host::Platform>,
 {
     fn answer<'q>(
         &'q self,
@@ -396,8 +395,7 @@ where
 #[cfg(feature = "resolve")]
 impl<H> kit::ClaimsPresent<H> for SdJwtVc
 where
-    H: siros_openid4vp::host::Has<dyn siros_openid4vp::host::Haip>
-        + siros_openid4vp::host::Has<dyn siros_openid4vp::host::Platform>,
+    H: siros_openid4vp::host::Has<dyn siros_openid4vp::host::Platform>,
 {
     /// Nothing: the presentation needs only required modules, and its key binding reads
     /// the view phase 2 derived again.
@@ -413,7 +411,7 @@ where
         &self,
         presenting: kit::Presenting<'_>,
         host: &H,
-    ) -> Result<siros_openid4vp::host::Presentation, siros_openid4vp::host::PresentError> {
+    ) -> Result<siros_openid4vp::host::Presented, siros_openid4vp::host::PresentError> {
         presentation::present(presenting, host)
     }
 }

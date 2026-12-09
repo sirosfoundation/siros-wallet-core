@@ -9,7 +9,8 @@ use siros_openid4vp::authenticate::PrefixName;
 use siros_openid4vp::consent::DrawnCard;
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
-    AnsweredContext, AnsweredOption, AnsweredQuery, FormatHost, PresentError, Presentation, Usable,
+    AnsweredContext, AnsweredOption, AnsweredQuery, FormatHost, PresentError, Presentation,
+    Presented, Usable,
 };
 use siros_openid4vp::host::{Haip, Platform, RequestDecryption};
 use siros_openid4vp::ids::FormatId;
@@ -170,7 +171,7 @@ impl<H> AnsweredOption<H> for RecorderOption {
         _: &Members,
         session: &Session<'_>,
         _: &H,
-    ) -> Result<Presentation, PresentError> {
+    ) -> Result<Presented, PresentError> {
         let SessionBinding::DcApi { origin } = session.binding() else {
             return Err(siros_testkit::fault(detail!("a redirect binding")).into());
         };
@@ -178,8 +179,10 @@ impl<H> AnsweredOption<H> for RecorderOption {
             .encrypted_to()
             .map(|key| [key.key().kid().as_str(), key.enc().as_str()]);
         let text = serde_json::json!({"aud": session.audience().as_str(), "origin": origin.as_str(), "nonce": session.nonce().as_str(), "sealed": sealed});
-        Ok(Presentation::object(&text.to_string())
-            .map_err(|e| siros_testkit::caused(detail!("recorded"), e))?)
+        Ok(Presented::Ready(
+            Presentation::object(&text.to_string())
+                .map_err(|e| siros_testkit::caused(detail!("recorded"), e))?,
+        ))
     }
 }
 

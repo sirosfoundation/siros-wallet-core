@@ -12,7 +12,8 @@ use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::consent::{CardVisual, DrawnCard};
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
-    AnsweredContext, AnsweredOption, AnsweredQuery, FormatHost, PresentError, Presentation, Usable,
+    AnsweredContext, AnsweredOption, AnsweredQuery, FormatHost, PresentError, Presentation,
+    Presented, Usable,
 };
 use siros_openid4vp::ids::{FormatId, InvalidId, QueryId};
 use siros_openid4vp::json::{Node, quote};
@@ -539,8 +540,8 @@ impl<H> AnsweredOption<H> for TestOption<'_> {
         members: &Members,
         session: &Session<'_>,
         _host: &H,
-    ) -> Result<Presentation, PresentError> {
-        Ok(self.presentation(members, session)?)
+    ) -> Result<Presented, PresentError> {
+        Ok(Presented::Ready(self.presentation(members, session)?))
     }
 }
 

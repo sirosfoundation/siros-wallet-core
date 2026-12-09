@@ -61,6 +61,7 @@ fn every_parse_refuses_a_member_named_twice() {
     .and_then(|prepared| {
         prepared
             .respond(|resource| Published::default().answer(resource), &host)
+            .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))
             .map(drop)
     });
     assert!(

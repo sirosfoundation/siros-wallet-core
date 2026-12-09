@@ -21,7 +21,7 @@ use siros_openid4vp::effects::{Fetch, Resource};
 use siros_openid4vp::envelope::Envelope;
 use siros_openid4vp::host::{
     AnsweredContext, AnsweredOption, AnsweredQuery, Authentication, AuthenticationNeed, CoreHost,
-    FormatHost, Haip, Has, PresentError, Presentation, ProfileHost, Usable,
+    FormatHost, Haip, Has, PresentError, Presented, ProfileHost, Usable,
 };
 use siros_openid4vp::ids::{FormatId, InvalidId};
 use siros_openid4vp::json::{Node, Object};
@@ -398,7 +398,7 @@ impl<H: 'static> AnsweredOption<H> for AnsweringOption<'_, '_> {
         _members: &Members,
         _session: &Session<'_>,
         _host: &H,
-    ) -> Result<Presentation, PresentError> {
+    ) -> Result<Presented, PresentError> {
         Err(stopped().into())
     }
 }

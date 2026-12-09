@@ -12,13 +12,12 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use siros_explain::Explain;
 use siros_openid4vp::cbor::cose::coset::AsCborValue;
-use siros_openid4vp::cbor::cose::coset::iana;
-use siros_openid4vp::cbor::{Composed, Value};
+use siros_openid4vp::cbor::{Composed, Item, Value};
 use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::claims::kit::{Presenting, Revalidating};
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
-    Haip, Has, Host, MayHave, PresentError, Presentation, Signature, Slot,
+    Host, MayHave, PresentError, Presentation, Presented, SignAsk, SigningAlgorithm, Slot, Unsigned,
 };
 use siros_openid4vp::ids::CredentialId;
 use siros_openid4vp::json::Node;
@@ -56,8 +55,8 @@ pub enum DeviceAuthRefused {
 /// How the device authenticates the document (ISO/IEC 18013-5 §9.1.3); `M` the device MAC
 /// module, or what stands for it.
 enum DeviceAuth<'k, M> {
-    /// `deviceSignature` with the device key's COSE algorithm, an entry of IANA's registry.
-    Signature(iana::Algorithm),
+    /// `deviceSignature` with the device key's algorithm.
+    Signature(crate::cose::SignatureAlgorithm),
     /// `deviceMac` by the module, its key agreed with this Verifier key.
     Mac {
         /// The Verifier key.
@@ -115,7 +114,7 @@ impl<'k, M> DeviceAuth<'k, M> {
                 let Some(alg) = device.alg() else {
                     return Ok(Err(DeviceAuthRefused::KeyAgreementOnly));
                 };
-                Self::Signature(crate::cose::registered(alg))
+                Self::Signature(alg)
             }
         }))
     }
@@ -161,11 +160,11 @@ fn caused<E: std::error::Error + Send + Sync + 'static>(
 }
 
 /// The presentation of what the option discloses, with the transaction's members as
-/// device-signed data elements.
-pub(crate) fn present<H: Has<dyn Haip> + MayHave<dyn DeviceMac>>(
+/// device-signed data elements; a device signature's waits on the device key's signature.
+pub(crate) fn present<H: MayHave<dyn DeviceMac>>(
     presenting: Presenting<'_>,
     host: &H,
-) -> Result<Presentation, PresentError> {
+) -> Result<Presented, PresentError> {
     let view = presenting.view;
     let credential = view.credential();
     let id = &credential.id;
@@ -246,53 +245,87 @@ pub(crate) fn present<H: Has<dyn Haip> + MayHave<dyn DeviceMac>>(
         .map_err(caused(id, "SessionTranscript"))?;
     let detached = device_authentication_bytes(&transcript, doctype, &namespaces)
         .map_err(caused(id, "DeviceAuthentication"))?;
-    let (mode, structure) = match auth {
-        DeviceAuth::Signature(alg) => (
-            "deviceSignature",
-            device_signature(alg, &detached, |data| {
-                host.get::<dyn Haip>()
-                    .sign(id, data)
-                    .map(Signature::into_bytes)
-            })?
-            .to_cbor_value()
-            .map_err(caused(id, "DeviceSignature"))?,
-        ),
+    let issuer_signed = Item::parse(
+        issuer_signed
+            .encode()
+            .map_err(caused(id, "the disclosed IssuerSigned"))?,
+    )
+    .map_err(caused(id, "the disclosed IssuerSigned"))?;
+    let written = Written {
+        id: id.clone().into_owned(),
+        doctype: doctype.to_owned(),
+        issuer_signed,
+        namespaces: namespaces.tagged(),
+    };
+    match auth {
+        DeviceAuth::Signature(alg) => {
+            let (sign1, input) = device_signature(alg, &detached);
+            let algorithm = SigningAlgorithm::parse(alg.name()).ok_or_else(|| {
+                crate::fault(detail!(
+                    "{id}: the device key's algorithm has no JOSE name",
+                    id = id.to_string()
+                ))
+            })?;
+            let ask = SignAsk::new(id, algorithm, input);
+            Ok(Presented::Unsigned(Unsigned::new(ask, move |signature| {
+                let mut sign1 = sign1;
+                sign1.signature = signature.into_bytes();
+                let structure = sign1
+                    .to_cbor_value()
+                    .map_err(caused(&written.id, "DeviceSignature"))?;
+                Ok(written.response("deviceSignature", structure)?)
+            })))
+        }
         DeviceAuth::Mac { reader, module } => {
             let salt = transcript
                 .tagged_bytes()
                 .map_err(caused(id, "SessionTranscriptBytes"))?;
-            (
-                "deviceMac",
-                device_mac(&detached, |data| {
-                    module.mac(id, reader, &salt, data).map(Mac::into_bytes)
-                })?
-                .to_cbor_value()
-                .map_err(caused(id, "DeviceMac"))?,
-            )
+            let structure = device_mac(&detached, |data| {
+                module.mac(id, reader, &salt, data).map(Mac::into_bytes)
+            })?
+            .to_cbor_value()
+            .map_err(caused(id, "DeviceMac"))?;
+            Ok(Presented::Ready(written.response("deviceMac", structure)?))
         }
-    };
-    let text = |name: &str| Value::Text(name.to_owned());
-    let document = Composed::Map(vec![
-        (text("docType"), Composed::Value(text(doctype))),
-        (text("issuerSigned"), issuer_signed),
-        (
-            text("deviceSigned"),
-            Composed::Value(Value::Map(vec![
-                (text("nameSpaces"), namespaces.tagged()),
-                (
-                    text("deviceAuth"),
-                    Value::Map(vec![(text(mode), structure)]),
-                ),
-            ])),
-        ),
-    ]);
-    let response = Composed::Map(vec![
-        (text("version"), Composed::Value(text("1.0"))),
-        (text("documents"), Composed::Array(vec![document])),
-        (text("status"), Composed::Value(Value::Integer(0.into()))),
-    ]);
-    let bytes = response
-        .encode()
-        .map_err(caused(id, "the DeviceResponse"))?;
-    Ok(Presentation::text(&URL_SAFE_NO_PAD.encode(bytes)))
+    }
+}
+
+/// What a document's DeviceResponse holds beside its device authentication, owned, so that a
+/// device signature's step can write it once the key signs.
+struct Written {
+    id: CredentialId<'static>,
+    doctype: String,
+    issuer_signed: Item,
+    namespaces: Value,
+}
+
+impl Written {
+    /// The DeviceResponse of one document (ISO/IEC 18013-5 §8.3.2.1.2.2) authenticated by
+    /// `structure` under `mode`, as its base64url text without padding (OpenID4VP B.2.5).
+    fn response(&self, mode: &str, structure: Value) -> Result<Presentation, Fault> {
+        let text = |name: &str| Value::Text(name.to_owned());
+        let document = Composed::Map(vec![
+            (text("docType"), Composed::Value(text(&self.doctype))),
+            (text("issuerSigned"), Composed::Item(&self.issuer_signed)),
+            (
+                text("deviceSigned"),
+                Composed::Value(Value::Map(vec![
+                    (text("nameSpaces"), self.namespaces.clone()),
+                    (
+                        text("deviceAuth"),
+                        Value::Map(vec![(text(mode), structure)]),
+                    ),
+                ])),
+            ),
+        ]);
+        let response = Composed::Map(vec![
+            (text("version"), Composed::Value(text("1.0"))),
+            (text("documents"), Composed::Array(vec![document])),
+            (text("status"), Composed::Value(Value::Integer(0.into()))),
+        ]);
+        let bytes = response
+            .encode()
+            .map_err(caused(&self.id, "the DeviceResponse"))?;
+        Ok(Presentation::text(&URL_SAFE_NO_PAD.encode(bytes)))
+    }
 }

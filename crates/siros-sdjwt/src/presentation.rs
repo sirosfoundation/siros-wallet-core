@@ -10,7 +10,9 @@ use std::borrow::Cow;
 use siros_openid4vp::claims::kit::Presenting;
 use siros_openid4vp::claims::{Concrete, ConcretePath};
 use siros_openid4vp::detail;
-use siros_openid4vp::host::{Haip, Has, Host, Platform, PresentError, Presentation};
+use siros_openid4vp::host::{
+    Has, Host, Platform, PresentError, Presentation, Presented, SignAsk, SigningAlgorithm, Unsigned,
+};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::{Fault, Member, MemberValue};
 use siros_openid4vp::wallet::{Credential, Holder};
@@ -36,11 +38,12 @@ fn fault(credential: &Credential<'_>, why: PresentFault) -> Fault {
 }
 
 /// The presentation of what the option discloses, with the transaction's members as Key Binding
-/// JWT claims.
-pub(crate) fn present<H: Has<dyn Haip> + Has<dyn Platform>>(
+/// JWT claims; a bound credential's waits on the holder key's signature over the Key Binding JWT
+/// (RFC 9901 §4.3).
+pub(crate) fn present<H: Has<dyn Platform>>(
     presenting: Presenting<'_>,
     host: &H,
-) -> Result<Presentation, PresentError> {
+) -> Result<Presented, PresentError> {
     let credential = presenting.view.credential();
     let sd_jwt = issued(credential)?;
     let has_key = sd_jwt.claims().get("cnf").is_some();
@@ -56,7 +59,7 @@ pub(crate) fn present<H: Has<dyn Haip> + Has<dyn Platform>>(
                 };
                 return Err(fault(credential, why).into());
             }
-            Ok(Presentation::text(selected.as_str()))
+            Ok(Presented::Ready(Presentation::text(selected.as_str())))
         }
         Holder::Bound => {
             let extra = members(&presenting)?;
@@ -74,14 +77,20 @@ pub(crate) fn present<H: Has<dyn Haip> + Has<dyn Platform>>(
                     extra,
                 )
                 .map_err(|e| fault(credential, PresentFault::KeyBinding(e)))?;
-            let signature = host
-                .get::<dyn Haip>()
-                .sign(&credential.id, binding.signing_input().as_bytes())?;
-            Ok(Presentation::text(
-                binding
-                    .assemble(KbSignature::new(&signature.into_bytes()))
-                    .as_str(),
-            ))
+            let algorithm = SigningAlgorithm::parse(key_alg.as_str())
+                .ok_or_else(|| fault(credential, PresentFault::KeyAlg))?;
+            let ask = SignAsk::new(
+                &credential.id,
+                algorithm,
+                binding.signing_input().as_bytes().to_vec(),
+            );
+            Ok(Presented::Unsigned(Unsigned::new(ask, move |signature| {
+                Ok(Presentation::text(
+                    binding
+                        .assemble(KbSignature::new(&signature.into_bytes()))
+                        .as_str(),
+                ))
+            })))
         }
     }
 }

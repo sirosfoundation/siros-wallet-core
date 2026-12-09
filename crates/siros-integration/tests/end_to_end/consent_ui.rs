@@ -213,7 +213,9 @@ fn plain_matcher_to_styled_wallet_ui_handoff_preserves_record_ids_and_answers_ph
         .collect();
     let built = Prepared::prepare(&styled_auth, &ids, &wallet, &reg, &env, styled_ctx, &host)
         .and_then(|prepared| {
-            prepared.respond(|resource| Published::default().answer(resource), &host)
+            prepared
+                .respond(|resource| Published::default().answer(resource), &host)
+                .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), &host))
         })
         .expect("phase 2 response");
     assert!(matches!(built.delivery(), Delivery::DcApi(_)));

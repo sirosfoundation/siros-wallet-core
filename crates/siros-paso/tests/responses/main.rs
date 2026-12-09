@@ -184,6 +184,7 @@ fn answer<H: CoreHost>(
         host,
     )
     .and_then(|prepared| prepared.respond(|resource| published.answer(resource), host))
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), host))
     .map(|built| built.response().vp_token().json())
 }
 

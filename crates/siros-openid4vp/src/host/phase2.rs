@@ -5,7 +5,8 @@
 use siros_explain::Explain;
 use siros_syntax::AllOf;
 
-use super::{Authentication, AuthenticationNeed, Presentation, SignFailed, Usable};
+use super::{Authentication, AuthenticationNeed, Presentation, SignFailed, Signature, Usable};
+use crate::ids::CredentialId;
 use crate::plugins::{
     Answered, Fault, FetchedRecord, FindingData, Format, FormatQuery, Member, Members, OptionIndex,
     Profile,
@@ -114,7 +115,7 @@ pub trait AnsweredOption<H> {
     ) -> Result<Option<Box<dyn FindingData>>, Fault>;
 
     /// The presentation of the option's items, its proof holding `members` beside the format's
-    /// own.
+    /// own; a proof that the credential's key signs waits on that signature ([`Unsigned`]).
     ///
     /// # Errors
     ///
@@ -124,7 +125,127 @@ pub trait AnsweredOption<H> {
         members: &Members,
         session: &Session<'_>,
         host: &H,
-    ) -> Result<Presentation, PresentError>;
+    ) -> Result<Presented, PresentError>;
+}
+
+/// What a format's [`AnsweredOption::present`] writes: the presentation, or a presentation whose
+/// proof waits on the credential's signature.
+#[derive(Debug)]
+pub enum Presented {
+    /// The presentation.
+    Ready(Presentation),
+    /// The presentation once the credential's key signs.
+    Unsigned(Unsigned),
+}
+
+/// The JWS algorithm a signature takes (RFC 7518 §3.1), or a COSE algorithm's JOSE name (RFC 9053
+/// §2.1): non-empty printable ASCII without space or `"`, and no `none` (RFC 8725 §3.2).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SigningAlgorithm(String);
+
+impl SigningAlgorithm {
+    /// The algorithm named `name`; `None` for a name the rule refuses.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        let printable = name
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b'"');
+        (!name.is_empty() && printable && name != "none").then(|| Self(name.to_owned()))
+    }
+
+    /// The name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A signature phase 2 asks its caller for (design decision D2): the input the credential's key
+/// signs under the algorithm its presentation names. The caller signs with whatever keystore holds
+/// the key, synchronously or later, and answers with the signature's bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignAsk {
+    credential: CredentialId<'static>,
+    algorithm: SigningAlgorithm,
+    input: Vec<u8>,
+}
+
+impl SignAsk {
+    /// The ask for the credential's signature over `input`.
+    #[must_use]
+    pub fn new(credential: &CredentialId<'_>, algorithm: SigningAlgorithm, input: Vec<u8>) -> Self {
+        Self {
+            credential: credential.clone().into_owned(),
+            algorithm,
+            input,
+        }
+    }
+
+    /// The credential whose key signs.
+    #[must_use]
+    pub const fn credential(&self) -> &CredentialId<'static> {
+        &self.credential
+    }
+
+    /// The algorithm.
+    #[must_use]
+    pub const fn algorithm(&self) -> &SigningAlgorithm {
+        &self.algorithm
+    }
+
+    /// The bytes the key signs.
+    #[must_use]
+    pub fn input(&self) -> &[u8] {
+        &self.input
+    }
+}
+
+/// The step that writes a presentation from its signature. It owns what it writes, so the caller
+/// can hold it while it obtains the signature.
+type Finish = Box<dyn FnOnce(Signature) -> Result<Presentation, PresentError> + Send>;
+
+/// A presentation whose proof waits on one signature: the ask, and the format's step that writes
+/// the presentation from the signature. Only a format's [`AnsweredOption::present`] makes one.
+pub struct Unsigned {
+    ask: SignAsk,
+    finish: Finish,
+}
+
+impl Unsigned {
+    /// The presentation `finish` writes once the key signs `ask`.
+    #[must_use]
+    pub fn new(
+        ask: SignAsk,
+        finish: impl FnOnce(Signature) -> Result<Presentation, PresentError> + Send + 'static,
+    ) -> Self {
+        Self {
+            ask,
+            finish: Box::new(finish),
+        }
+    }
+
+    /// The signature the presentation waits on.
+    #[must_use]
+    pub const fn ask(&self) -> &SignAsk {
+        &self.ask
+    }
+
+    /// The presentation with the signature, written by the format's step.
+    ///
+    /// # Errors
+    ///
+    /// The format's contract broken, or a step that failed with its reason.
+    pub fn finish(self, signature: Signature) -> Result<Presentation, PresentError> {
+        (self.finish)(signature)
+    }
+}
+
+impl std::fmt::Debug for Unsigned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Unsigned")
+            .field("ask", &self.ask)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a format made no presentation: its contract broken, or a step that failed without a bug,

@@ -289,7 +289,7 @@ plays `FromRef`.
 
 | Owner | Owns |
 | :-- | :-- |
-| siros-openid4vp (core) | What OpenID4VP fixes, and the invariants no extension can break: every answer reaches the authenticated endpoint; a signature verifies under the key the prefix bound; phase 2 answers only records phase 1 derived; a record commits to the request as received. The host's access traits (`Has`, `MayHave`), the module it calls with no extension registered (`Platform`), and the modules its registrations bound (`Haip`, `RequestDecryption`). Arrival: DC API `data`, the Authorization Request URI, the Request Object's fetch step; `Received` and its digest; JOSE structure (compact and JSON JWS, JWT times, the JWE Request Object); the `Envelope`; routing over the registered response types and modes; request content (DCQL, `nonce`, `scope` through the registered scope queries); the Client Identifier's classification and dispatch to the registered prefix; the signature check under the bound key, by the module's stated algorithms; the effect types; the route, which binds the endpoint and the mode's encryption, the sealing of every encrypted answer, A.4's DC API error, and the session's binding facts; error responses, their `Route` and `ErrorRoute`; `Delivery`; the Response URI's `redirect_uri`; `wallet_metadata`'s and the POST's composition; phase 2 over an authenticated request. Every extension point's trait, its registration and the conflicts it refuses (section 4.12). As peers behind features: `vp_token`, OpenID4VP's modes, the SHA-2 hash algorithms, the POST of `wallet_metadata` (`RequestPost`), encrypted Request Objects (`EncryptedRequests`) with `RequestDecryption`, the `cbor` module, W3C SRI and the claims kit. |
+| siros-openid4vp (core) | What OpenID4VP fixes, and the invariants no extension can break: every answer reaches the authenticated endpoint; a signature verifies under the key the prefix bound; phase 2 answers only records phase 1 derived; a record commits to the request as received. The host's access traits (`Has`, `MayHave`), the module it calls with no extension registered (`Platform`), and the modules its registrations bound (`Haip`, `RequestDecryption`). Arrival: DC API `data`, the Authorization Request URI, the Request Object's fetch step; `Received` and its digest; JOSE structure (compact and JSON JWS, JWT times, the JWE Request Object); the `Envelope`; routing over the registered response types and modes; request content (DCQL, `nonce`, `scope` through the registered scope queries); the Client Identifier's classification and dispatch to the registered prefix; the signature check under the bound key, by the module's stated algorithms; the effect types; the route, which binds the endpoint and the mode's encryption, the sealing of every encrypted answer, A.4's DC API error, and the session's binding facts; error responses, their `Route` and `ErrorRoute`; `Delivery`; the Response URI's `redirect_uri`; `wallet_metadata`'s and the POST's composition; phase 2 over an authenticated request, whose presentations ask the caller for each signature the credential's key makes (`SignAsk`) and resume once it answers (`Signing`, the owner's ruling D2). Every extension point's trait, its registration and the conflicts it refuses (section 4.12). As peers behind features: `vp_token`, OpenID4VP's modes, the SHA-2 hash algorithms, the POST of `wallet_metadata` (`RequestPost`), encrypted Request Objects (`EncryptedRequests`) with `RequestDecryption`, the `cbor` module, W3C SRI and the claims kit. |
 | siros-x509 (new) | `x509_hash`, `x509_san_dns` and `x509_san_uri`: the `x5c` chain, the leaf's hash, dNSName and uniformResourceIdentifier entries and key as a public JWK, the trust question with `verifier_info` and the DCQL query in its context, the endpoints the decision lists, the facts it states, `x509_san_dns`'s host rule. |
 | siros-did (new) | `decentralized_identifier`: the DID and the `kid` as a DID URL of it, the DID's resolution and the trust question as effects, the `kid`'s verification method in the resolved document, the endpoints the decision lists, the facts it states. Under `mls`: `did:mls` under its `x5c` leaf, and the drafts' `did` prefix. |
 | siros-federation (new) | `openid_federation`: its declaration in every build; the Entity Identifier, `trust_chain` and `kid`, the Entity's resolution and the trust question as effects, the key of the resolved metadata's `jwks`, that metadata in place of `client_metadata`, the `request_uris` and `response_uris` endpoint rules. |
@@ -1621,12 +1621,12 @@ pub trait Platform {
     fn authenticate(&self, need: AuthenticationNeed) -> Option<Authentication>;
 }
 
-/// HAIP's cryptography (HAIP §5, §7), one family (decision 13); the credentials' keys sit in the
-/// platform's keystore. The module states what it implements, and the core accepts exactly that.
-/// A plug-in that calls it bounds `Has<dyn Haip>`: a format that signs, and the registrations of
-/// a prefix and of a JWE mode, which keep the accessor for the core's own calls. A module without
-/// a capability states none (`JwsAlgorithms::NONE`, `Agreements::NONE`), and the core never
-/// calls the method that would serve it.
+/// HAIP's cryptography (HAIP §5, §7), one family (decision 13). The module states what it
+/// implements, and the core accepts exactly that. A plug-in that calls it bounds `Has<dyn Haip>`:
+/// the registrations of a prefix and of a JWE mode keep the accessor for the core's own calls. A
+/// module without a capability states none (`JwsAlgorithms::NONE`, `Agreements::NONE`), and the
+/// core never calls the method that would serve it. A credential's signature is no method of it:
+/// phase 2 asks the caller (`SignAsk`), so a keystore that answers later serves it too (D2).
 pub trait Haip {
     /// The JWS algorithms `verify` verifies; HAIP's module states ES256 (§7).
     fn verifies(&self) -> JwsAlgorithms;
@@ -1634,8 +1634,6 @@ pub trait Haip {
     /// a stated `alg` alone; a key that does not fit the `alg`, a point off its curve included, is
     /// `SignatureInvalid`.
     fn verify(&self, key: &VerificationKey, signed: &Signed<'_>) -> Result<(), SignatureInvalid>;
-    /// A signature with the credential's key.
-    fn sign(&self, credential: &CredentialId<'_>, data: &[u8]) -> Result<Signature, SignFailed>;
     /// The curves, key agreements and content encryptions `encrypt_jwe` implements, in the
     /// module's order of preference; HAIP's module states ECDH-ES on P-256 with A256GCM and
     /// A128GCM (§5). Each JWE mode's key rule reads it, and the core checks a route against it.
@@ -1652,7 +1650,7 @@ pub trait Haip {
 /// unique member names. It serializes as its text.
 pub struct SealedJwe(String);
 
-/// Why the credential's key made no signature.
+/// Why the credential's key made no signature: the caller's answer to a `SignAsk`.
 #[derive(Debug, thiserror::Error, siros_explain::Explain)]
 pub enum SignFailed {
     /// The End-User cancelled the key prompt.
@@ -1747,8 +1745,30 @@ pub trait AnsweredOption<H> {
     /// longer holds, such as a module the presentation needs that the build lacks.
     fn revalidate(&self, session: &Session<'_>, host: &H)
         -> Result<Option<Box<dyn FindingData>>, Fault>;
+    /// The presentation, or one whose proof waits on the credential's signature.
     fn present(&self, members: &Members, session: &Session<'_>, host: &H)
-        -> Result<Presentation, PresentError>;
+        -> Result<Presented, PresentError>;
+}
+
+/// D2: a credential's signature is an effect of phase 2. The format writes its proof up to the
+/// signature and keeps the step that finishes it; the caller signs with whatever keystore holds
+/// the key, at once or later, and the core resumes.
+pub enum Presented { Ready(Presentation), Unsigned(Unsigned) }
+/// The JWS algorithm a signature takes (RFC 7518 §3.1), or a COSE algorithm's JOSE name.
+pub struct SigningAlgorithm(String);
+/// The credential, the algorithm, and the bytes its key signs.
+pub struct SignAsk { credential: CredentialId<'static>, algorithm: SigningAlgorithm,
+                     input: Vec<u8> }
+/// The ask and the format's step that writes the presentation from the signature; the step owns
+/// what it writes (`Send + 'static`), so the caller can hold it across its own wait.
+pub struct Unsigned { ask: SignAsk,
+                      finish: Box<dyn FnOnce(Signature) -> Result<Presentation, PresentError>
+                                  + Send> }
+impl Unsigned {
+    pub fn new(ask: SignAsk, finish: impl FnOnce(Signature) -> Result<Presentation, PresentError>
+                                         + Send + 'static) -> Self;
+    pub fn ask(&self) -> &SignAsk;
+    pub fn finish(self, signature: Signature) -> Result<Presentation, PresentError>;
 }
 
 /// The matcher's build: a registry of phase 1's plug-ins, without a host.
@@ -1860,9 +1880,23 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
     /// its own resources and each record's `AnsweredOption` revalidates; a finding ends phase 2
     /// as `Outcome::Fallback`. Then `Platform::authenticate` with the strongest need of the
     /// records' profiles, an `Authentication` weaker than it refused
-    /// (`Outcome::AuthenticationTooWeak`); the presentations bound to the session; the registered
-    /// response parameters' members (`ParameterBreach`); the delivery.
+    /// (`Outcome::AuthenticationTooWeak`); the presentations bound to the session, each a proof
+    /// to sign waiting in `Signing`; the registered response parameters' members
+    /// (`ParameterBreach`).
     pub fn respond(self, fetch: impl FnMut(&Resource) -> Fetch, host: &H)
+        -> Result<Signing<'p, H>, Outcome>;
+}
+
+/// Phase 2 once its presentations are written; only `respond` makes one. The caller may hold it
+/// while it obtains the signatures.
+pub struct Signing<'p, H: CoreHost> { route: Route<'p, H>, request: Request<'p>,
+                                      written: Vec<(QueryIndex, Presented)>, .. }
+impl<'p, H: CoreHost> Signing<'p, H> {
+    /// The signatures the presentations wait on, in the response's order.
+    pub fn asks(&self) -> impl Iterator<Item = &SignAsk>;
+    /// `answer` signs each ask once, in order; each presentation takes its signature, a
+    /// cancelled one `Outcome::NotPresented`; then the delivery through `AnswerRoute::answer`.
+    pub fn sign(self, answer: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>, host: &H)
         -> Result<Built<'p>, Outcome>;
 }
 ```
@@ -1872,12 +1906,12 @@ The modules, by family:
 | Module | Family | Methods | Given as | Defined in | Required by | Used when the build holds it by |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
 | `Platform` | the wallet app | `now`, `usable`, `authenticate(need)` | a handle | core | core; siros-sdjwt, siros-paso, siros-ts12 | |
-| `Haip` | HAIP §5, §7 | `verifies`, `verify`, `sign`, `agreements`, `encrypt_jwe` | zero-sized | core, `resolve` | the registrations `client_prefix` and `jwe_mode` (through `JweHost`); siros-sdjwt, siros-mdoc, siros-paso | |
+| `Haip` | HAIP §5, §7 | `verifies`, `verify`, `agreements`, `encrypt_jwe` | zero-sized | core, `resolve` | the registrations `client_prefix` and `jwe_mode` (through `JweHost`); siros-paso | |
 | `RequestDecryption` | §5.10, RFC 9101 §6.1 | `decrypts`, `ephemeral_key`, `decrypt` | a handle (the module keeps the secrets) | core, `request-decryption` | the registration `request_encryption` | |
 | `RandomIds` | RFC 9562 | `random_id` | a handle (the platform's RNG) | siros-paso | siros-paso, siros-ts12 | |
 | `IssuerTrust` | the wallet's trust store of credential issuers: an ad-hoc metadata JWT's `x5c` chain (Proof Metadata §5.3 step 3) | `anchor(&X5c, Timestamp) -> Option<RootCertificate>` | a handle (the app's store; siros-trust's `TrustStore::anchor`) | siros-paso, `resolve` | siros-paso | |
 | `CoseEncrypt` | RFC 9052's `COSE_Encrypt`: PaSO's sealed signals (Risk Signals §7.6) | `encryptions`, `encrypt_cose` | zero-sized | siros-paso, every `resolve` build | | siros-paso, bounded in every build, called under `sealed-signals` |
-| `DeviceMac` | ISO/IEC 18013-5 §9.1.3.5 | `mac` | zero-sized | siros-mdoc | | siros-mdoc; else `Haip::sign` |
+| `DeviceMac` | ISO/IEC 18013-5 §9.1.3.5 | `mac` | zero-sized | siros-mdoc | | siros-mdoc; else a `SignAsk` |
 | `Paso` | PaSO Core §6.1, Risk Signals | `version`, `measure` | a handle (the app keeps the measurements) | siros-paso | siros-paso | |
 
 `CoreHost` names the module the core calls with no extension registered: `Platform`, for the
@@ -6927,7 +6961,8 @@ want you to ensure you understand and apply the general principle properly". It 
 
 Kept fixed, each by a ruling or by the principle: effects stay sealed to trust evaluations and
 resource fetches, the caller's protocol, each plug-in's content within them its own; `Haip`
-groups `verify`, `sign` and `encrypt_jwe` (decision 13's family grouping); DCQL stays in the core
+groups `verify` and `encrypt_jwe` (decision 13's family grouping), and a credential's signature is
+an effect of phase 2 (the owner's ruling D2); DCQL stays in the core
 (owner ruling); `trusted_authorities` matches the facts the app registers per type; the DC API
 protocols are A.1's three, the app's registration picking among them; a response type carries the
 VP Token in the Authorization Response (§8), so `code`, whose VP Token travels in a Token Response,
@@ -7181,7 +7216,7 @@ the signature's bytes held as text. Milestone 6 carries over the issued SD-JWT's
 | `tree`: `Object`, `Claim`, `ClaimValue`, `Element`, `DisclosureId` (S2: issued array positions, withheld elements) | Carried over with S1. |
 | `node::Node`, the pointer walk (Q4) | The core's `claims` pointer walk over the view, which keeps S2's positions. |
 | `select` (S3: each node on a path with its parents and descendants) | Carried over: phase 2 selects the option's disclosures from the document. |
-| `key_binding`: `Presentation`, `KeyBinding`, `NumericDate`, `Audience`, `KbNonce`, `BeforeEpoch`, `KeyBindingError` (S4) | Carried over; `NumericDate` comes from the core's `Timestamp`, which holds no time before the epoch, so `BeforeEpoch` goes. The Key Binding JWT holds `sd_hash` over the presentation as sent and its signature from `Haip::sign`, in compact serialization; `Presentation::text` carries it (§8.1). |
+| `key_binding`: `Presentation`, `KeyBinding`, `NumericDate`, `Audience`, `KbNonce`, `BeforeEpoch`, `KeyBindingError` (S4) | Carried over; `NumericDate` comes from the core's `Timestamp`, which holds no time before the epoch, so `BeforeEpoch` goes. The Key Binding JWT holds `sd_hash` over the presentation as sent and its signature from the caller's answer to its `SignAsk`, in compact serialization; `Presentation::text` carries it (§8.1). |
 | `alg::Digest` | Carried over with S1. |
 | `SdJwt::x5c` | The issuer chain siros-trust reads at registration. |
 | RFC 9901's examples A.1 to A.4 and §5 (`tests/sd_jwt/rfc9901`) | Carried over as known answers. |
@@ -7413,7 +7448,7 @@ SIROS crate.
 | `Offers`, `Offer`, `Member`, `Addition`, `Selection`, `Subset`, `MAX_OFFERS`, `MAX_ADDITIONS`, `MAX_EXAMINED` (A3) | The core's consent plans, their slots and options, and siros-credman's `display`. |
 | `Transactions`, `BoundEntry`, `RequestEntries`, `TransactionSource`, `NoOffer` (T4) | Each profile's binding; the core's C3 and C4. |
 | `ConsentView::digest`, `PlanDigest`, `Planned::choose`, `Chosen` (A4) | The records (`matching::record`), which commit to the request's digest. Phase 2 derives them again with the matcher's code. |
-| `Chosen::prepare`, `Sign`, `Prepared::finish` (A5) | `Haip::sign`. |
+| `Chosen::prepare`, `Sign`, `Prepared::finish` (A5) | The `SignAsk` of `Signing::asks`, answered through `Signing::sign`. |
 | The SD-JWT `aud` (A6); the SessionTranscript (A7) | The session's audience (KA18); siros-mdoc. |
 | One `vp_token`, `access_denied` on a decline, the record of the instances used (A8) | `AuthorizationResponse`; the recourse's `access_denied`; siros-wallet-state's `PresentationRecord`. |
 | `WalletDisplay::of`, `Fulfilment` (A9), `WalletDisplayNeeded`, and the picker's delegation (K4) | Carried over into siros-credman. `SetFacts::of` reads a field's length through a text function, and `Fulfilment::check` refuses a background fulfilment of a set that needs the wallet's display with `WalletDisplayNeeded`, whose `code` is `access_denied`. A Credential Manager set takes `Full` delegation when its entries need no wallet display, read from the consent entries and the credentials the app declares presentable in the background. |
@@ -7477,13 +7512,13 @@ names):
 | `dcql::requested_credential_types` (`dcql.rs:184`) | The credential types a query names | Phase 1's `Refused` and `NoCandidate`, as messages (decision 18) | The progress event, carrying the core's message |
 | `dcql::sanitize_endpoint_url` (`dcql.rs:251`) | An https or http endpoint rebuilt from its parts | `ResponseUri::parse`: an absolute https URI with a host (A13) | Its address policy: public addresses alone (HTTP-U1) |
 | `transaction_data::validate_transaction_data` (`transaction_data.rs:18`), `reject_null` (`:89`) | base64url JSON entries, `type` allow-listed, `credential_ids` naming queries, `null` refused | C0; C1, a type no registered profile answers; C2 | |
-| The host's `request_match` and `request_vp` (`mod.rs:263`) | Matching and the presentation in the host | Phase 1 (`Accepted`, the consent) and phase 2 (`Prepared::respond`) | The registrations its host holds, the consent's display, `Haip::sign` through `request_sign`, `Platform` |
+| The host's `request_match` and `request_vp` (`mod.rs:263`) | Matching and the presentation in the host | Phase 1 (`Accepted`, the consent) and phase 2 (`Prepared::respond`) | The registrations its host holds, the consent's display, each `SignAsk` through `request_sign`, `Platform` |
 | `Oid4vpFlow` (`mod.rs:25`) | | | The `FlowHandler`, its progress events and its sub-flows, over the core's steps |
 | `request::percent_decode` (`request.rs:93`), `decode_base64` (`:370`), `decode_base64url` (`:401`); `trust::percent_decode` (`trust.rs:402`); `transaction_data::decode_base64url` (`transaction_data.rs:97`); `test_util`'s base64url and percent decoding | The encodings of the request's parameters: percent-encoding (RFC 3986 §2.1), base64 and base64url (RFC 4648 §4, §5) | The base64 crate; serde_urlencoded in `AuthorizationUri::parse`; the core's `FormBody` | |
 
 The engine implements the core's modules over its ports. `Platform::now` reads the `Clock` port;
 `usable` and `authenticate` ask its host. `Haip` verifies and encrypts over
-jose-rs and kryptering and signs through the host's `request_sign`.
+jose-rs and kryptering. The host's `request_sign` answers each `SignAsk`.
 
 **engine-ports.** Its contracts follow the core:
 
@@ -7495,7 +7530,7 @@ jose-rs and kryptering and signs through the host's `request_sign`.
 | `Host::request_match`, `MatchParams`, `MatchResult`, `VpSelection` | The host supplies the core's `Wallet` and the wallet's `Context`, and shows its consent entries; the chosen ids come back. |
 | `Host::request_consent`, `ConsentParams` | It carries the consent entries and their resolved `Text`s (decision 21). |
 | `Host::request_vp`, `VpParams`, `VpResult` | It leaves: phase 2 builds the presentations. |
-| `Host::request_sign` | It answers `Haip::sign` for the credential's key. |
+| `Host::request_sign` | It answers a `SignAsk` for the credential's key. |
 
 engine-adapter-sdk, engine-adapter-server, engine-adapter-wasm and engine-conformance implement
 the changed ports, and `bindings/` regenerates.
@@ -7508,14 +7543,15 @@ the same inputs give the same outputs). It runs phase 1 and phase 2 with the sam
 back the `Delivery`. The engine posts it.
 
 **Synchronous modules over asynchronous ports.** The core's host modules return synchronously,
-and the engine's ports are async. The native engines run the core's steps on a blocking worker,
-whose module implementations wait on the ports. The browser engine runs on one thread, so its
-modules answer from data it holds. Its `Haip::sign` signs with a key in WASM memory, as the mini
-host's kryptering signer does. Its `Platform::authenticate` returns the authentication the page
-completed before `respond`. The page needs the authentication's strength first: `Prepared::need` states
-it. A key that only an asynchronous browser API
-reaches, WebCrypto or WebAuthn, needs signing as an effect. Decision 13 keeps signing in `Haip`,
-so that trade is the owner's.
+and the engine's ports are async. The engine asks every port before the step that reads its
+answer, and each module answers from data the engine holds:
+- the trust questions of `Pending::questions` before `Pending::authenticate`;
+- the End-User's authentication at `Prepared::need` before `respond`;
+- each `Signing::asks` through the host's `request_sign` before `Signing::sign`.
+
+So no module waits on a port, and no engine runs a blocking worker. A key that only an
+asynchronous API reaches, WebCrypto or WebAuthn in a browser, signs through the same ask (the
+owner's ruling D2).
 
 **Its vectors and documents.** engine-vectors holds 4 presentation scenarios that encode the Go
 engine's behaviour: `vp.decline.plain-post.001`, `vp.jarm.enc-default.001`,

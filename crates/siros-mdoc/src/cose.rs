@@ -126,6 +126,28 @@ impl SignatureAlgorithm {
         Self::ALL.into_iter().find(|alg| alg.value() == value)
     }
 
+    /// The name IANA's COSE Algorithms registry gives it, which is its JOSE name (RFC 9053 §2.1,
+    /// RFC 9864 §2): what a device signature's ask names (feature `resolve`).
+    #[cfg(feature = "resolve")]
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Es256 => "ES256",
+            Self::Es384 => "ES384",
+            Self::Es512 => "ES512",
+            Self::EdDsa => "EdDSA",
+            Self::Esp256 => "ESP256",
+            Self::Esp384 => "ESP384",
+            Self::Esp512 => "ESP512",
+            Self::Esb256 => "ESB256",
+            Self::Esb320 => "ESB320",
+            Self::Esb384 => "ESB384",
+            Self::Esb512 => "ESB512",
+            Self::Ed25519 => "Ed25519",
+            Self::Ed448 => "Ed448",
+        }
+    }
+
     /// The COSE identifier.
     #[must_use]
     pub const fn value(self) -> i64 {
@@ -282,7 +304,7 @@ impl Signer {
 #[cfg(feature = "resolve")]
 use siros_openid4vp::cbor::cose::coset::{
     CoseMac0, CoseMac0Builder, CoseSign1, CoseSign1Builder, HeaderBuilder, MacContext,
-    ProtectedHeader, iana, mac_structure_data,
+    ProtectedHeader, SignatureContext, iana, mac_structure_data, sig_structure_data,
 };
 #[cfg(feature = "resolve")]
 use siros_openid4vp::plugins::Fault;
@@ -308,18 +330,22 @@ pub(crate) const fn registered(alg: SignatureAlgorithm) -> iana::Algorithm {
 }
 
 #[cfg(feature = "resolve")]
-/// DeviceSignature (ISO/IEC 18013-5 §9.1.3.6): a COSE_Sign1 with the device key's `alg`
-/// protected, nothing unprotected and the payload detached (nil); the signature over RFC 9052
-/// §4.4's Sig_structure of DeviceAuthenticationBytes with an empty external_aad.
-pub(crate) fn device_signature<E>(
-    alg: iana::Algorithm,
-    detached: &[u8],
-    sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
-) -> Result<CoseSign1, E> {
-    CoseSign1Builder::new()
-        .protected(HeaderBuilder::new().algorithm(alg).build())
-        .try_create_detached_signature(detached, b"", sign)
-        .map(CoseSign1Builder::build)
+/// DeviceSignature (ISO/IEC 18013-5 §9.1.3.6) before its signature: a COSE_Sign1 with the device
+/// key's `alg` protected, nothing unprotected, the payload detached (nil) and no signature yet;
+/// and what the key signs, RFC 9052 §4.4's Sig_structure of DeviceAuthenticationBytes with an
+/// empty external_aad.
+pub(crate) fn device_signature(alg: SignatureAlgorithm, detached: &[u8]) -> (CoseSign1, Vec<u8>) {
+    let sign1 = CoseSign1Builder::new()
+        .protected(HeaderBuilder::new().algorithm(registered(alg)).build())
+        .build();
+    let input = sig_structure_data(
+        SignatureContext::CoseSign1,
+        sign1.protected.clone(),
+        None,
+        b"",
+        detached,
+    );
+    (sign1, input)
 }
 
 #[cfg(feature = "resolve")]

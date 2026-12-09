@@ -248,6 +248,7 @@ pub fn check(
         host,
     )
     .and_then(|prepared| prepared.respond(|resource| published.answer(resource), host))
+    .and_then(|signing| signing.sign(|ask| siros_testkit::TestHaip.sign(ask), host))
     {
         Err(Outcome::Fallback(findings)) => {
             let mut got: Vec<(usize, Found)> = findings
