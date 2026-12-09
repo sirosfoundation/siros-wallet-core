@@ -333,12 +333,29 @@ async fn get_healthz() -> &'static str {
     "ok"
 }
 
-/// `GET /readyz` — readiness: the session store answers.
+/// `GET /readyz` — readiness: the session store answers a read (issue
+/// #229). The probe is a `list`, not the `get` it was: `get` answers an
+/// `Option` that flattens "no such session" — the probe id was never
+/// created, so `None` was the HEALTHY answer too — and "the backend is
+/// dead" into the same `None`, and no 503 could come of it. `list`
+/// answers a `Result`: a poisoned lock, the file store's IO, a valkey
+/// connection all surface as `Err`. The Kubernetes probe contract
+/// (Container Probes: readiness gates traffic, liveness does not):
+/// `Ok` answers the `200` that routes requests to this replica, `Err`
+/// the `503` that drains it — `/healthz` stays the process's own
+/// answer.
 async fn get_readyz(State(server): State<Arc<EngineServer>>) -> Response {
     // The store answers a read: a poisoned lock or a dead backend surfaces
     // here, not in a client's flow.
-    let _probe = wmp_core::session::SessionStore::get(&*server.store, "readyz-probe");
-    (StatusCode::OK, "ready").into_response()
+    let now = crate::handler::system_clock()();
+    match wmp_core::session::SessionStore::list(&*server.store, now) {
+        Ok(_) => (StatusCode::OK, "ready").into_response(),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "not ready: the session store does not answer",
+        )
+            .into_response(),
+    }
 }
 
 /// `GET /.well-known/wmp-configuration` (CS-15 §7.2): the discovery

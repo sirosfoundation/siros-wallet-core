@@ -431,7 +431,9 @@ fn build_peer(
     );
     let peer = wmp_core::peer::PeerBuilder::new(handler)
         .session_store(store.clone())
-        .transport(Arc::new(crate::outbox::OutboxTransport::new(outbox)))
+        .transport(Arc::new(crate::outbox::OutboxTransport::new(
+            outbox.clone(),
+        )))
         .max_message_size(config.max_message_size)
         // #48: the flow-start capability gate's session-expiry check —
         // a start naming an expired session answers -31001 instead of
@@ -444,9 +446,16 @@ fn build_peer(
         // #104: the gate carries the peer's clock — the expired-session
         // pre-check answers -31001, the same one time source every
         // session-bound gate reads.
+        // #236: the debug tools read the live state — the store, the
+        // outbox, the config this builder holds.
         .profile(Arc::new(
             crate::mcp_tools::McpToolProfile::new(config.mcp_tools)
-                .with_clock(handler::system_clock()),
+                .with_clock(handler::system_clock())
+                .with_state(crate::mcp_tools::DebugState {
+                    store: store.clone(),
+                    outbox: outbox.clone(),
+                    config: config.clone(),
+                }),
         ))
         .unwrap_or_else(|err| {
             eprintln!("engine-server: register the mcp tool surface: {err}");

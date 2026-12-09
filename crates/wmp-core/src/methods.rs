@@ -244,6 +244,13 @@ pub struct MessageDeliverParams {
     /// The recipients.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to: Vec<String>,
+    /// The sender's own message id. Empty (the default) means the
+    /// engine derives one (`msg-` + a UUID v4, issue #232 — the
+    /// millisecond clock it derived from collided on same-millisecond
+    /// deliveries); a carried id is honoured verbatim, whatever its
+    /// shape — the sender's dedupe key, not the engine's to mint.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message_id: String,
     /// The content type of the body.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content_type: String,
