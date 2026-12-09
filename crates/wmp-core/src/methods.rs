@@ -123,16 +123,19 @@ pub struct ResponderAuth {
 
 /// The payload the §4.4.3 `signed_challenge` signature covers, and the
 /// §4.4.5 responder authentication reuses (core §4.4.3, PR #61): the
-/// JCS-canonicalized form is the field order below.
+/// JCS-canonicalized form (RFC 8785 §3.2.3 sorts members by UTF-16
+/// code units) is the field order below — `ProofPayload`'s convention
+/// (crates/wmp-core/src/proof.rs): the declaration order IS the
+/// canonical member order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChallengeSignaturePayload {
     /// The challenge signed: the responder's challenge for §4.4.3, the
     /// initiator's nonce for §4.4.5.
     pub challenge: String,
-    /// The session the signed challenge binds to (the replay guard).
-    pub session_id: String,
     /// The signer's WMP identity.
     pub sender: String,
+    /// The session the signed challenge binds to (the replay guard).
+    pub session_id: String,
     /// When the signature was made, RFC 3339.
     pub timestamp: String,
 }
@@ -141,6 +144,13 @@ impl ChallengeSignaturePayload {
     /// The JCS-canonicalized JSON bytes of the payload (§4.4.3: the
     /// UTF-8 encoding of the canonicalized object, the detached JWS's
     /// payload).
+    ///
+    /// The field order above is load-bearing: RFC 8785 §3.2.3 sorts
+    /// members by their UTF-16 code units — `challenge`, `sender`,
+    /// `session_id`, `timestamp` — and serde emits struct fields in
+    /// declaration order, so a field added out of order silently
+    /// breaks the canonical bytes every signer and verifier share.
+    /// Keep the declaration sorted.
     ///
     /// # Errors
     ///
