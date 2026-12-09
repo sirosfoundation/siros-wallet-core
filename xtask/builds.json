@@ -57,7 +57,12 @@
         "sponge-cursor",
         "der_derive",
         "flagset",
-        "inventory"
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core"
       ],
       "exact": [
         {
@@ -168,7 +173,12 @@
         "sponge-cursor",
         "der_derive",
         "flagset",
-        "inventory"
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core"
       ],
       "exact": [
         {
@@ -280,7 +290,12 @@
         "zerocopy",
         "zerocopy-derive",
         "sponge-cursor",
-        "inventory"
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core"
       ],
       "exact": [
         {
@@ -405,7 +420,12 @@
         "percent-encoding",
         "ryu",
         "sponge-cursor",
-        "inventory"
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core"
       ],
       "exact": [
         {
@@ -527,7 +547,12 @@
         "k12",
         "uuid",
         "sponge-cursor",
-        "inventory"
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core"
       ],
       "exact": [
         {
@@ -669,7 +694,12 @@
         "zerocopy",
         "zerocopy-derive",
         "sponge-cursor",
-        "inventory"
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "wmp-core"
       ],
       "exact": [
         {
@@ -756,6 +786,20 @@
           "features": []
         }
       ]
+    },
+    {
+      "name": "engine-oid4vp",
+      "crates": [
+        {
+          "name": "engine-oid4vp",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "siros-testkit",
+        "siros-integration"
+      ],
+      "exact": []
     }
   ],
   "alone": [

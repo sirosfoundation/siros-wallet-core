@@ -1,0 +1,67 @@
+[package]
+name = "engine-oid4vp"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The engine's OpenID4VP flow over the presentation core: the dispatcher between the core path and main's flow, the core path's host modules, and the hold point every reply passes"
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+engine-ports = { path = "../engine-ports" }
+# main's flow: the path of a host that answers no core port, and of a request the core refuses
+# under a width rule. Only src/dispatch.rs names it.
+engine-oid4vp-legacy = { path = "../engine-oid4vp-legacy" }
+wmp-core = { path = "../wmp-core" }
+siros-openid4vp = { workspace = true, features = [
+    "resolve",
+    "dc-api",
+    "uri",
+    "signed",
+    "request-decryption",
+    "cbor",
+    "transaction-data",
+    "claims",
+] }
+siros-sdjwt = { workspace = true }
+siros-mdoc = { workspace = true }
+siros-x509 = { workspace = true }
+siros-did = { workspace = true }
+siros-paso = { path = "../siros-paso" }
+siros-ts12 = { workspace = true }
+siros-trust = { workspace = true }
+siros-consent-ui = { workspace = true }
+# The wallet's context: its MessageFormat 2 sources, with the formatters and schemas they call.
+siros-i18n = { workspace = true, features = ["derive", "write"] }
+siros-i18n-formats = { workspace = true, features = ["write"] }
+siros-syntax = { workspace = true, features = ["write"] }
+siros-explain = { workspace = true }
+# The host modules: ECDH-ES JWEs to the Verifier (RFC 7518 §4.6) through jose-rs; ES256 (RFC 7518
+# §3.4) through p256's ECDSA. jose-rs refuses a `zip` that RFC 7516 §4.1.3 makes the Request
+# Object's decrypter process, so the module decrypts with p256's ECDH, sha2's Concat KDF,
+# aes-gcm and miniz_oxide's DEFLATE (RFC 1951).
+jose-rs = { version = "0.13.1", default-features = false }
+p256 = { workspace = true, features = ["ecdsa", "ecdh"] }
+sha2 = { workspace = true }
+aes-gcm = { workspace = true }
+miniz_oxide = { workspace = true }
+# The module's randomness: ChaCha20 seeded with 32 bytes of the engine's `Rng` port, which the
+# ephemeral keys and PaSO's `jti` draw from.
+rand_chacha = { workspace = true }
+base64 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+async-trait = "0.1"
+parking_lot = "0.12"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+siros-testkit = { workspace = true, features = ["paso"] }
+serde_urlencoded = { workspace = true }
+
+[lints]
+workspace = true
