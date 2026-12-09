@@ -5162,8 +5162,8 @@ dependencies = [
 
 [[package]]
 name = "siros-wscd-manager"
-version = "0.14.2"
-source = "git+https://github.com/sirosfoundation/siros-wscd-manager?branch=main#f965ebf352715a4ac47e7d9ec75033a5b18dbd11"
+version = "0.15.0"
+source = "git+https://github.com/sirosfoundation/siros-wscd-manager?tag=v0.15.0#6e5bfbaa152969e41b6d8778c132fa5a2d77c36c"
 dependencies = [
  "async-trait",
  "base64ct",
@@ -5171,6 +5171,7 @@ dependencies = [
  "getrandom 0.4.3",
  "log",
  "p256 0.14.0",
+ "p384 0.14.0",
  "rand 0.10.4",
  "serde",
  "serde_json",
