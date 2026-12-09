@@ -799,9 +799,20 @@ fn os_entropy() -> wmp_core::sessionservice::EntropyFn {
 /// the millisecond clock did.
 fn uuid_v4() -> String {
     let mut bytes = [0u8; 16];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+    // The entropy read is named when it fails (issue #237's `let _ =`
+    // family): the id would mint from zero bytes — constant, so every
+    // failed read after the first collides. The caller still gets its
+    // id (the message id is not a security boundary); the operator
+    // sees the broken entropy source.
+    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| {
         use std::io::Read;
-        let _ = f.read_exact(&mut bytes);
+        f.read_exact(&mut bytes)
+    });
+    if let Err(err) = read {
+        eprintln!(
+            "engine-server: /dev/urandom does not answer ({err}); the minted message id \
+             rides zero bytes"
+        );
     }
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
