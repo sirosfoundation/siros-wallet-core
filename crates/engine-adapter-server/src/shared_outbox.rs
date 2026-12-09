@@ -35,7 +35,12 @@ use std::sync::Arc;
 
 /// One logged outbound event — the outbox's own type (one type, one truth:
 /// the in-memory and shared implementations log the same events).
-pub use crate::outbox::{LoggedEvent, ReplayGap};
+pub use crate::outbox::{LoggedEvent, ReplayError};
+
+/// The backend failure the outbox's own seams answer: the workspace's
+/// store error, whose [`Backend`](wmp_core::session::StoreError::Backend)
+/// variant carries the backend's own message (#227).
+pub type OutboxStoreError = wmp_core::session::StoreError;
 
 /// The engine's outbound event log: every session's events, written by the
 /// transport, read by the SSE route's replay and the resume result's
@@ -45,30 +50,44 @@ pub use crate::outbox::{LoggedEvent, ReplayGap};
 /// replay them oldest-first, and broadcast live events to the session's
 /// subscribers. The [`redact`](super::outbox::redact) filter runs before
 /// the log — the store never sees the withheld members.
+///
+/// **The failure model (#227):** a backend that cannot answer is never an
+/// answer: a failed write reports the failure (never a fabricated event
+/// id), a failed read is [`ReplayError::Store`] (never an empty log —
+/// the client would miss the events it never saw), and both the gap and
+/// the failure count as missed messages (the resume answer says the
+/// client is behind, never that it is caught up).
 pub trait SharedOutbox: Send + Sync {
     /// Logs one outbound message under its session (`wmp.session_id` its
     /// params carry, the empty key when none does), broadcasting it to the
     /// live subscribers. The message arrives **already redacted**.
-    fn write(&self, session: &str, data: &[u8]) -> LoggedEvent;
+    ///
+    /// A backend failure reports itself: the write never answers a
+    /// fabricated event — the caller fails the send visibly (#227).
+    fn write(&self, session: &str, data: &[u8]) -> Result<LoggedEvent, OutboxStoreError>;
 
     /// The events after `last_id` the session still retains, oldest first.
     /// A client at 0 — a fresh connect, no `Last-Event-ID` — **replays the
     /// whole retained window** (issue #72): a stream that never delivered a
     /// byte carries no `lastEventId` to name what it missed. A client past
     /// 0 replays its gap; a `last_id` below the retained window answers
-    /// [`ReplayGap`].
-    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayGap>;
+    /// [`ReplayError::Gap`], and a store that cannot answer
+    /// [`ReplayError::Store`] — the log may hold every event the cursor
+    /// names, and the route tells the client to retry, not to resume.
+    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError>;
 
     /// How many events the session sent after `last_id` — the
     /// `wmp.session.resume` result's `missed_messages`. A gap counts as
-    /// missed (the answer tells the client it is behind, never caught up).
+    /// missed (the answer tells the client it is behind, never caught up),
+    /// and so does a store failure: 0 over an outage would tell the
+    /// client it missed nothing.
     fn missed_since(&self, session: &str, last_id: &str) -> i64 {
         let Ok(last) = last_id.parse::<u64>() else {
             return 0;
         };
         match self.replay(session, last) {
             Ok(events) => i64::try_from(events.len()).unwrap_or(i64::MAX),
-            Err(ReplayGap) => i64::MAX,
+            Err(_) => i64::MAX,
         }
     }
 

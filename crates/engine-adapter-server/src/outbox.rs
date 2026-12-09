@@ -133,13 +133,13 @@ impl Outbox {
     /// pre-authorized code lost its attestation ask this way (the request
     /// went out without the client attestation, the issuer refused, the
     /// single-use code burnt). A client past 0 replays its gap; a
-    /// `last_id` below the retained window answers [`ReplayGap`] — the SSE
+    /// `last_id` below the retained window answers [`ReplayError::Gap`] — the SSE
     /// binding's `410 Gone`, and the client must resume the session.
     ///
     /// The redaction (the log's [`redact`], go-wmp's #163) already guards
     /// the replayable events; the client dedupes by event id (the SDK's
     /// `seenEventIds`), so a redelivered overlap is dropped, not doubled.
-    pub fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayGap> {
+    pub fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError> {
         let logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
         let Some(log) = logs.get(session) else {
             // No log: nothing was ever sent. A client past 0 claims to have
@@ -148,20 +148,20 @@ impl Outbox {
             if last_id == 0 {
                 return Ok(Vec::new());
             }
-            return Err(ReplayGap);
+            return Err(ReplayError::Gap);
         };
         let Some(oldest) = log.oldest() else {
             // An empty log: the same rule as no log.
             if last_id == 0 {
                 return Ok(Vec::new());
             }
-            return Err(ReplayGap);
+            return Err(ReplayError::Gap);
         };
         // A cursor at u64::MAX is past the newest event, not an addition
         // that wraps to a false gap (wmp-transport §4.3.3: past the
         // newest, nothing is replayed; #230).
         if last_id.checked_add(1).is_some_and(|next| next < oldest) {
-            return Err(ReplayGap);
+            return Err(ReplayError::Gap);
         }
         // A client at 0 replays from the OLDEST RETAINED event (the whole
         // window): the black-holed first stream never named what it missed
@@ -189,8 +189,10 @@ impl Outbox {
         match self.replay(session, last) {
             Ok(events) => i64::try_from(events.len()).unwrap_or(i64::MAX),
             // A gap counts as missed: the resume answer tells the client
-            // it is behind, never that it is caught up.
-            Err(ReplayGap) => i64::MAX,
+            // it is behind, never that it is caught up. So does a store
+            // failure — answering 0 over an outage would tell the client
+            // it missed nothing (#227).
+            Err(_) => i64::MAX,
         }
     }
 
@@ -229,10 +231,19 @@ impl Outbox {
     }
 }
 
-/// The log cannot replay from `Last-Event-ID`: the events were dropped by
-/// the retention window, or no log exists.
+/// Why a replay could not be served — the two answers a reconnecting
+/// client must tell apart (wmp-transport §4.3.4's `410` is not a
+/// transport failure to be retried; a dead store is exactly that).
 #[derive(Debug, PartialEq, Eq)]
-pub struct ReplayGap;
+pub enum ReplayError {
+    /// The retention window passed the cursor, or no log exists for the
+    /// client's id: `410 Gone`, and the client must resume the session.
+    Gap,
+    /// The store backend failed to answer: `503`, and the client retries
+    /// the stream — the log may hold every event the cursor names
+    /// (#227: a failed read must not answer as an empty log).
+    Store(wmp_core::session::StoreError),
+}
 
 /// The outbox as a [`Transport`]: the peer's outbound messages land in the
 /// log, and the SSE route reads them. Inbound never travels through here —
@@ -318,15 +329,19 @@ fn redact(message: &[u8]) -> Vec<u8> {
 /// [`Outbox::write`] derives the session from the message, so the adapter
 /// re-derives and writes the redacted bytes directly.
 impl crate::shared_outbox::SharedOutbox for Outbox {
-    fn write(&self, session: &str, data: &[u8]) -> LoggedEvent {
+    fn write(
+        &self,
+        session: &str,
+        data: &[u8],
+    ) -> Result<LoggedEvent, wmp_core::session::StoreError> {
         let mut logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
         let log = logs
             .entry(session.to_owned())
             .or_insert_with(SessionLog::new);
-        log.push(data.to_vec())
+        Ok(log.push(data.to_vec()))
     }
 
-    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayGap> {
+    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError> {
         Outbox::replay(self, session, last_id)
     }
 

@@ -40,7 +40,10 @@ fn write(backend: &dyn SharedOutbox, session: &str, method: &str) -> u64 {
             "result": {},
         }
     });
-    backend.write(session, message.to_string().as_bytes()).id
+    backend
+        .write(session, message.to_string().as_bytes())
+        .expect("the backend writes")
+        .id
 }
 
 #[test]
@@ -136,4 +139,71 @@ fn a_cursor_past_the_newest_event_replays_nothing() {
             .unwrap_or_else(|_| panic!("{name}: past-the-newest is not a gap"));
         assert!(replayed.is_empty(), "{name}: nothing is replayed");
     }
+}
+
+/// A backend that cannot answer is never an answer: a failed write
+/// reports itself (never a fabricated event id the caller would stream),
+/// a failed read answers [`ReplayError::Store`] — never an empty log the
+/// client would read as "nothing missed" — and both count as missed
+/// messages: the resume answer says the client is behind, never that it
+/// is caught up (#227, wmp-transport §4.3.3's "each exactly once").
+struct DeadOutbox;
+
+impl SharedOutbox for DeadOutbox {
+    fn write(
+        &self,
+        _session: &str,
+        _data: &[u8],
+    ) -> Result<engine_adapter_server::outbox::LoggedEvent, wmp_core::session::StoreError> {
+        Err(wmp_core::session::StoreError::Backend(
+            "the store is down".to_owned(),
+        ))
+    }
+
+    fn replay(
+        &self,
+        _session: &str,
+        _last_id: u64,
+    ) -> Result<
+        Vec<engine_adapter_server::outbox::LoggedEvent>,
+        engine_adapter_server::outbox::ReplayError,
+    > {
+        Err(engine_adapter_server::outbox::ReplayError::Store(
+            wmp_core::session::StoreError::Backend("the store is down".to_owned()),
+        ))
+    }
+
+    fn subscribe(
+        &self,
+        _session: &str,
+    ) -> tokio::sync::broadcast::Receiver<engine_adapter_server::outbox::LoggedEvent> {
+        let (sender, receiver) = tokio::sync::broadcast::channel(1);
+        drop(sender);
+        receiver
+    }
+
+    fn subscriber_count(&self, _session: &str) -> usize {
+        0
+    }
+}
+
+/// The failure model through the trait: a store failure is never a
+/// fabricated write, never an empty replay, and never a caught-up count
+/// (#227).
+#[test]
+fn a_backend_failure_is_never_an_answer() {
+    let outbox: std::sync::Arc<dyn SharedOutbox> = std::sync::Arc::new(DeadOutbox);
+
+    // The write reports the failure — no fabricated event id 1.
+    assert!(outbox.write("ses-dead", b"{}").is_err());
+
+    // The read answers the store's failure, distinct from the gap the
+    // route turns into 410.
+    assert!(matches!(
+        outbox.replay("ses-dead", 1),
+        Err(engine_adapter_server::outbox::ReplayError::Store(_))
+    ));
+
+    // The missed count never says "caught up" over an outage.
+    assert_eq!(outbox.missed_since("ses-dead", "1"), i64::MAX);
 }

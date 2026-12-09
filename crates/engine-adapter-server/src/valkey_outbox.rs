@@ -21,7 +21,7 @@ use fred::prelude::*;
 use tokio::sync::broadcast;
 
 use crate::outbox::{LoggedEvent, RETAIN};
-use crate::shared_outbox::{ReplayGap, SharedOutbox};
+use crate::shared_outbox::{OutboxStoreError, ReplayError, SharedOutbox};
 
 /// The Valkey-backed shared outbox.
 pub struct ValkeyOutbox {
@@ -166,11 +166,15 @@ fn key_channel(session: &str) -> String {
 }
 
 impl SharedOutbox for ValkeyOutbox {
-    fn write(&self, session: &str, data: &[u8]) -> LoggedEvent {
+    fn write(&self, session: &str, data: &[u8]) -> Result<LoggedEvent, OutboxStoreError> {
         let client = self.client.clone();
         // INCR (the id), RPUSH (the entry), LTRIM (the window), PUBLISH
         // (the live tail): one task, atomic-enough at the store (the id
         // sequence serializes the concurrent appends).
+        //
+        // A failed write reports itself — never a fabricated event id 1
+        // the caller would stream as truth (#227): the send fails
+        // visibly and the client's cursor never moves on a lie.
         let id: u64 = self
             .runtime
             .block_on(async {
@@ -190,25 +194,42 @@ impl SharedOutbox for ValkeyOutbox {
                     .await?;
                 Ok::<u64, fred::error::Error>(id)
             })
-            .unwrap_or_else(|err| {
-                // Issue #65's diagnostics: the store failure rides the
-                // log (never the message content).
-                eprintln!("engine: valkey outbox write for {session} failed: {err}");
-                1
-            });
-        LoggedEvent {
+            .map_err(|err| {
+                wmp_core::session::StoreError::Backend(format!(
+                    "the valkey outbox write for {session} failed: {err}"
+                ))
+            })?;
+        Ok(LoggedEvent {
             id,
             data: data.to_vec(),
-        }
+        })
     }
 
-    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayGap> {
+    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError> {
         let client = self.client.clone();
+        // A read that fails answers the store's failure — never an empty
+        // log: the client would see no gap and miss every event (#227);
+        // the route answers 503 and the client retries the stream.
         let entries: Vec<Vec<u8>> = self
             .runtime
             .block_on(async { client.lrange::<_, _>(&key_log(session), 0, -1).await })
-            .unwrap_or_default();
-        let events: Vec<LoggedEvent> = entries.iter().filter_map(|e| decode_published(e)).collect();
+            .map_err(|err| {
+                ReplayError::Store(wmp_core::session::StoreError::Backend(format!(
+                    "the valkey outbox read for {session} failed: {err}"
+                )))
+            })?;
+        let mut events = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            // An entry that does not decode is corruption, not a
+            // skip: silently dropping it would hide an event the
+            // client's cursor names (#227).
+            let event = decode_published(entry).ok_or_else(|| {
+                ReplayError::Store(wmp_core::session::StoreError::Backend(
+                    "the retained log holds an undecodable entry".to_owned(),
+                ))
+            })?;
+            events.push(event);
+        }
         let Some(oldest) = events.first().map(|event| event.id) else {
             // An empty log: a client past 0 claims to have seen something
             // behind it — a gap; a client at 0 missed nothing (the empty
@@ -216,14 +237,14 @@ impl SharedOutbox for ValkeyOutbox {
             if last_id == 0 {
                 return Ok(Vec::new());
             }
-            return Err(ReplayGap);
+            return Err(ReplayError::Gap);
         };
         // A cursor at u64::MAX is past the newest event, not an addition
         // that wraps to a false gap (wmp-transport §4.3.3: past the
         // newest, nothing is replayed; #230).
         if last_id != 0 && last_id.checked_add(1).is_some_and(|next| next < oldest) {
             // Below the retained window: the client must resume the session.
-            return Err(ReplayGap);
+            return Err(ReplayError::Gap);
         }
         // A client at 0 replays the whole retained window (issue #72);
         // past 0, its gap.

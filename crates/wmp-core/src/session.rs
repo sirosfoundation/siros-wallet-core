@@ -11,7 +11,7 @@ use crate::types::{Capabilities, SecurityMode};
 
 /// Why a store operation failed — the analogue of go-wmp's sentinel errors,
 /// distinct from the numeric JSON-RPC codes.
-#[derive(Debug, thiserror::Error, PartialEq)]
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum StoreError {
     /// The session does not exist or has expired.
     #[error("wmp: no such session")]

@@ -30,6 +30,7 @@ use axum::Router;
 
 use tokio_stream::StreamExt;
 
+use crate::shared_outbox::ReplayError;
 use crate::EngineServer;
 use wmp_core::context::RequestContext;
 
@@ -385,13 +386,24 @@ async fn get_events(
 
     // The replayed gap, oldest first. A gap the log cannot fill is `410
     // Gone`: the client is behind the retention window and must resume the
-    // session (the resumption token carries the state forward).
+    // session (the resumption token carries the state forward). A store
+    // that cannot answer is `503`: the log may hold every event the
+    // cursor names, and the client retries the stream with the same
+    // cursor — the recovery wmp-transport §4.3.4 keeps distinct from
+    // the 410 it MUST NOT retry (#227).
     let replayed = match server.outbox.replay(&session, last_id) {
         Ok(events) => events,
-        Err(_) => {
+        Err(ReplayError::Gap) => {
             return (
                 StatusCode::GONE,
                 "the event log cannot replay from the last event id; resume the session",
+            )
+                .into_response();
+        }
+        Err(ReplayError::Store(_)) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the event log cannot answer; retry the stream",
             )
                 .into_response();
         }
