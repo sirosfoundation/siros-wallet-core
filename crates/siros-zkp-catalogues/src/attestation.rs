@@ -24,6 +24,8 @@ use crate::date::Date;
 use crate::layout::{Attested, DecoyFault, DecoyMdoc, ItemFault, ItemMdoc, Layout};
 use crate::mdoc::{self, FormError, Reading};
 use crate::outcome::CredentialCode;
+use crate::pattern::receipt;
+use crate::rulebook::NymAuthRulebook;
 use crate::system::NymAuthSystem;
 use crate::verifier_id::{aes128, aes128_decrypt, halves, sha256};
 
@@ -509,6 +511,27 @@ impl OpenedSeed {
     /// What the seed opened.
     pub fn opening(&self) -> &Opening {
         &self.opening
+    }
+}
+
+/// Whether `secret_seed` opens the commitment of `mdoc`'s nym_auth attestation: the
+/// receipt-time check of a delivered seed.
+///
+/// - The decoy-digest layout opens `bsc` by [`OpenedSeed::open`]'s rule (nym_auth 0.7,
+///   "Issuance of the seeds").
+/// - The v1 items read `ssc` through the rulebook's seed path
+///   ([`receipt::seed_commits`]).
+///
+/// `None` when the check cannot judge the mdoc: another `docType`, a form its reader refuses, or
+/// the item layout, which no system reads.
+#[must_use]
+pub fn seed_opens(mdoc: &StoredMdoc, secret_seed: &SecretSeed) -> Option<bool> {
+    match Layout::of(mdoc)? {
+        Layout::DecoyDigest => DecoyMdoc::read(mdoc)
+            .ok()
+            .map(|decoy| open_bsc(&secret_seed.0, decoy.bsc()).is_ok()),
+        Layout::V1Items => receipt::seed_commits::<NymAuthRulebook>(mdoc, &secret_seed.0),
+        Layout::Item => None,
     }
 }
 

@@ -90,10 +90,11 @@ export type PresenterRefusalCause =
    *  an old record from before the seed metadata, or a plain delivery;
    *  reset-and-receive is the remedy. */
   | "record-seed-missing"
-  /** The record's seed does not commit to its own ssc (#167) — a stale
-   *  seed reaching the proving path (an engine state from a replaced
-   *  record) would build an INVALID proof and the verifier answers
-   *  'invalid response'; the honest answer is the refusal. */
+  /** The record's seed does not open its own commitment (#167): the v1
+   *  items' ssc, or nym_auth 0.7's bsc. A stale seed reaching the proving
+   *  path (an engine state from a replaced record) would build an INVALID
+   *  proof and the verifier answers 'invalid response'; the honest answer
+   *  is the refusal. */
   | "record-seed-mismatch"
   /** The engine could not verify the request (no certificate-authenticated
    *  client_id) — binding a proof to an unverified verifier would let a
@@ -792,7 +793,8 @@ export class ZkpPresenterPort {
     // document whose ssc does not parse fails OPEN (exactly as the
     // usable filter does) and the proving step validates the document
     // itself; a READABLE ssc the seed does not commit to refuses.
-    if ((await seedCommitsToRecordSsc(seed, credential)) === false) {
+    const walked = await seedCommitsToRecordSsc(seed, credential);
+    if (walked === false) {
       return this.#refusal(
         "record-seed-mismatch",
         "the record's seed does not commit to its own ssc — a stale seed from an earlier record; reset-and-receive is the remedy",
@@ -837,6 +839,15 @@ export class ZkpPresenterPort {
     }
     if (!loaded) {
       return this.#refusal("presenter-load-failed", "the proving assets did not load, even after the cache-busted retry — the page reload is the remedy");
+    }
+    // The walk reads the v1 items' `ssc` alone. A decoy-digest credential holds `bsc` in its
+    // MSO, and the presenter's seedCommits judges its opening (nym_auth 0.7, "Issuance of
+    // the seeds").
+    if (walked === null && loaded.module.ZkpPresenter.seedCommits?.(credential, seed)?.commits === false) {
+      return this.#refusal(
+        "record-seed-mismatch",
+        "the record's seed does not open its own commitment — a stale seed from an earlier record; reset-and-receive is the remedy",
+      );
     }
 
     try {

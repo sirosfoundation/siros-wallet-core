@@ -437,17 +437,19 @@ struct UsableAnswer {
     code: String,
 }
 
-/// Whether the delivered `seed` commits to the credential's own seed
-/// commitment — the receipt-time check (#186's class), read through the
-/// rulebook's declared seed-path (G8, #198): the claim the check walks is
-/// the rulebook's own table row, not a hardwired name. Answers
-/// `{commits: true}` or `{commits: false}` — the auxiliary-data shape's
-/// relation (privatedata v0.1 §7), `SHA-256(seed)` against the row's
-/// 32-byte value — or `null` when the check cannot judge: the credential
-/// is not the rulebook's doctype, its form breaks a reading rule, or the
-/// seed is not 16 bytes. The seam's fail-open is the caller's to interpret
-/// (the store takes the record as delivered; the proving step validates
-/// the document itself).
+/// Whether the delivered `seed` opens the credential's own commitment: the
+/// receipt-time check (#186's class) of `attestation::seed_opens`.
+///
+/// - A decoy-digest credential: the seed opens `bsc` (nym_auth 0.7,
+///   "Issuance of the seeds").
+/// - The v1 items: `SHA-256(seed)` equals the `ssc` row of the rulebook's
+///   declared seed-path (G8, #198; privatedata v0.1 §7).
+///
+/// Answers `{commits: true}` or `{commits: false}`, or `null` when the check
+/// cannot judge: the credential is no nym_auth attestation, its form breaks a
+/// reading rule, or the seed is not 16 bytes. The caller interprets the
+/// `null`: the store takes the record as delivered, and the proving step
+/// validates the document itself.
 #[wasm_bindgen(js_name = seedCommits)]
 pub fn seed_commits(credential_b64: &str, seed: Vec<u8>) -> JsValue {
     let Ok(seed) = <[u8; 16]>::try_from(seed) else {
@@ -456,9 +458,8 @@ pub fn seed_commits(credential_b64: &str, seed: Vec<u8>) -> JsValue {
     let Ok(mdoc) = StoredMdoc::parse(credential_b64) else {
         return JsValue::NULL;
     };
-    let Some(commits) = siros_zkp_catalogues::pattern::receipt::seed_commits::<
-        siros_zkp_catalogues::rulebook::NymAuthRulebook,
-    >(&mdoc, &seed) else {
+    let seed = SecretSeed::new(Zeroizing::new(seed));
+    let Some(commits) = siros_zkp_catalogues::attestation::seed_opens(&mdoc, &seed) else {
         return JsValue::NULL;
     };
     serde_wasm_bindgen::to_value(&SeedCommitsAnswer { commits }).unwrap_or(JsValue::NULL)
