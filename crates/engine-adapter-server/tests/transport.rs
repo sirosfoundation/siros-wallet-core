@@ -1291,6 +1291,54 @@ async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
     );
 }
 
+/// The invitation route's body gate (issue #237): a body that is not a
+/// JSON object refuses with `-32602` — it used to mint with the default
+/// TTL and the `session` purpose, answering a malformed request as if it
+/// were spelled. One fixture per malformed shape.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_body_that_is_not_a_json_object_refuses_32602() {
+    let server = Arc::new(EngineServer::new(Config {
+        listen_addr: "127.0.0.1:0".to_owned(),
+        public_url: "https://wallet.example.com".to_owned(),
+        ..Config::default()
+    }));
+    let app = engine_adapter_server::transport::router(server.clone());
+    for body in ["not json {", "[1,2,3]", "\"a string\"", "5"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/wmp/invitation")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer e2e-inviter")
+                    .body(Body::from(body))
+                    .expect("build request"),
+            )
+            .await
+            .expect("serve");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("read body");
+        let answer: serde_json::Value = serde_json::from_slice(&bytes)
+            .expect("the refusal is a JSON error object");
+        assert_eq!(
+            status, StatusCode::BAD_REQUEST,
+            "{body:?}: the refusal answers 400"
+        );
+        assert_eq!(
+            answer.pointer("/error/code").and_then(serde_json::Value::as_i64),
+            Some(-32602),
+            "{body:?}: the invalid-params code (JSON-RPC 2.0 §5.1): {answer}"
+        );
+        assert!(
+            answer.get("invitation").is_none(),
+            "{body:?}: nothing was minted: {answer}"
+        );
+    }
+}
+
 /// The relative-path shape: no `public_url`, the endpoints name the
 /// engine's own routes (a local dial answers them on the listen address).
 #[tokio::test(flavor = "multi_thread")]

@@ -637,11 +637,26 @@ async fn post_invitation(
         );
     };
 
+    // The request body: one JSON object (the caller's `ttl_secs`,
+    // `purpose`, `session_id`, `group_name` members). A body that is
+    // not JSON — or not an object — refuses with `-32602` (issue #237:
+    // it used to mint with the default TTL and the `session` purpose,
+    // answering a malformed request as if it were spelled).
+    let body_value: serde_json::Value = match serde_json::from_slice::<serde_json::Value>(&body) {
+        Ok(value) if value.is_object() => value,
+        _ => {
+            return error_response(
+                wmp_core::error::ERR_INVALID_PARAMS as i64,
+                "the invitation body is not a JSON object",
+            )
+        }
+    };
+
     // The caller's ttl, else the default, capped.
     let default_ttl = server.config.invitation_ttl_secs;
-    let ttl_secs = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| value.get("ttl_secs").and_then(serde_json::Value::as_i64))
+    let ttl_secs = body_value
+        .get("ttl_secs")
+        .and_then(serde_json::Value::as_i64)
         .filter(|ttl| *ttl > 0)
         .map(|ttl| ttl.min(default_ttl))
         .unwrap_or(default_ttl);
@@ -693,8 +708,6 @@ async fn post_invitation(
     // purpose defaults to `session` (the 1:1 shape); anything else the
     // core names is refused (`-32602`) — an unknown purpose is a client
     // error, never a silent session invitation.
-    let body_value =
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
     let purpose = body_value
         .get("purpose")
         .and_then(serde_json::Value::as_str)
@@ -766,7 +779,18 @@ async fn post_invitation(
         }
     };
 
-    let invitation_json = serde_json::to_value(&invitation).unwrap_or(serde_json::Value::Null);
+    // The minted invitation in the answer (issue #237): a serialisation
+    // failure refuses — `"invitation": null` would hand the caller a
+    // minted, stored invitation it cannot see.
+    let invitation_json = match serde_json::to_value(&invitation) {
+        Ok(value) => value,
+        Err(err) => {
+            return error_response(
+                wmp_core::error::ERR_INTERNAL_ERROR as i64,
+                &format!("the minted invitation does not serialize: {err}"),
+            )
+        }
+    };
     let json = serde_json::json!({
         "invitation": invitation_json,
         "uri": uri,
