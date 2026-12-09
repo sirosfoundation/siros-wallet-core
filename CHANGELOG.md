@@ -22,6 +22,15 @@ All notable changes to this workspace. The format follows
 
 ### Added
 
+- nym_auth 0.7 beside the v1 systems (milestone 9, Z2 to Z6):
+  - a host obtains circuit artifacts through `CircuitSource`, and only a `Pinned` file reaches a
+    loader;
+  - the Longfellow backend reads the LFA2 archive and checks it against
+    `systems/longfellow-nym_auth-0.7.md` §8;
+  - the decoy-digest system `urn:circuits:sha256:218a72…` proves and verifies, with the `aes-128`
+    pseudonym and the opening of `bsc`;
+  - the attestation's layout selects the system;
+  - the item layout's wallet side records its private positions, behind its unpublished pin.
 - siros-zkp-catalogues carries `main`'s zkp_req work on the core's crates:
   - the rulebook registry, the standard pattern and the nym_auth rulebook as config (#198);
   - the rulebook-declared features (G1), the generic `Prover<R>` and `ProofVerifier<S>` (G4),
