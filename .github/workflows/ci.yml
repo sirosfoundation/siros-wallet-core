@@ -25,8 +25,18 @@ jobs:
         # The conformance runner loads the vectors from the sibling
         # checkout (docs/runner-contract.md): with it present, the
         # repository's scenarios run in CI, not just the self-tests.
-        # The vectors repository is public — the clone needs no token.
-        run: git clone --depth 1 https://github.com/sirosfoundation/engine-vectors.git "$(dirname "$GITHUB_WORKSPACE")/engine-vectors"
+        # The vectors repository is public — the fetch needs no token.
+        # CI runs the revision the engine was last checked against: a
+        # vector the vectors repository adds or revises reaches CI with
+        # the change that moves this pin.
+        env:
+          ENGINE_VECTORS_REV: 06b3d42790a689b8be928b984cff589789a5ca24
+        run: |
+          set -euo pipefail
+          dir="$(dirname "$GITHUB_WORKSPACE")/engine-vectors"
+          git init -q "$dir"
+          git -C "$dir" fetch -q --depth 1 https://github.com/sirosfoundation/engine-vectors.git "$ENGINE_VECTORS_REV"
+          git -C "$dir" checkout -q FETCH_HEAD
       - name: Checkout wmp (sibling checkout)
         # wmp-core's conformance harness loads the wmp repository's
         # vectors from the sibling checkout the same way
