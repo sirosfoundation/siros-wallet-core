@@ -16,12 +16,12 @@ use std::sync::Arc;
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use engine_adapter_headless::host::{parse_amr_factors, HeadlessHost};
+use engine_adapter_headless::host::{parse_amr_factors, Amr, HeadlessHost};
 use engine_adapter_headless::store::{SealedStore, StoredRecord};
 use engine_adapter_headless::wscd::Wscd;
 use engine_adapter_headless::JweSeal;
 use engine_ports::{Host as _, VpParams, VpResult, VpSelection, VpVerifiedRequest};
-use siros_transaction_data::{Amr, Factor, Inherence, Knowledge, Possession};
+use siros_ts12::AmrMethod;
 
 /// The SCA Attestation query the verifier's TS12 deployment arms (EC
 /// TS12 v1.0.1 §1.2: this version covers SD-JWT VC), with a second
@@ -231,6 +231,24 @@ async fn a_ts12_entry_binds_its_digest_and_the_section_3_6_claims() {
         categories[0] != categories[1],
         "two different authentication categories (PSD2)"
     );
+    // RFC 9901 §4.3, RFC 7515 §5.2: the KB-JWT verifies under the key the credential's cnf names.
+    assert!(
+        kb_verifies(&vp),
+        "the KB-JWT verifies under the holder's key"
+    );
+}
+
+/// Whether the presented token's KB-JWT verifies under the `cnf.jwk` of its Issuer-signed JWT,
+/// as the Verifier checks it (RFC 9901 §7.3), through jose-rs.
+fn kb_verifies(vp: &VpResult) -> bool {
+    let issuer_jwt = vp.vp_token.split('~').next().unwrap_or_default();
+    let payload = issuer_jwt.split('.').nth(1).unwrap_or_default();
+    let decoded = jose_rs::base64url::decode(payload).expect("the issuer payload decodes");
+    let claims: Value = serde_json::from_slice(&decoded).expect("the issuer claims are JSON");
+    let holder = jose_rs::jwk::Jwk::from_json(&claims["cnf"]["jwk"].to_string())
+        .expect("the cnf key parses");
+    let kb = vp.vp_token.rsplit('~').next().unwrap_or_default();
+    jose_rs::jws::compact::verify_with_jwk(&holder, kb).is_ok()
 }
 
 /// The generic rulebook binds the digest and nothing else: an
@@ -355,10 +373,7 @@ fn the_standing_amr_policy_parses_at_load() {
         .expect("configured");
     assert_eq!(
         policy.factors(),
-        &[
-            Factor::Possession(Possession::KeyInRemoteWscd),
-            Factor::Knowledge(Knowledge::Pin6OrMoreDigits),
-        ],
+        &[AmrMethod::KeyInRemoteWscd, AmrMethod::Pin6OrMoreDigits],
         "the factors in the text's order"
     );
     assert_eq!(
@@ -391,9 +406,6 @@ fn the_standing_amr_policy_parses_at_load() {
         .expect("configured");
     assert_eq!(
         inherence.factors(),
-        &[
-            Factor::Inherence(Inherence::FaceDevice),
-            Factor::Knowledge(Knowledge::Other),
-        ],
+        &[AmrMethod::FaceDevice, AmrMethod::OtherKnowledge],
     );
 }

@@ -730,6 +730,9 @@ All notable changes to this workspace. The format follows
 
 ### Changed
 
+- engine-adapter-headless presents through siros-openid4vp, siros-sdjwt and siros-ts12, and links
+  no legacy crate. It keeps `main`'s presentations and refusals. `host::Amr` holds siros-ts12's
+  `AmrMethod`s. `/keys/sign` reads and writes base64url through the base64 crate.
 - siros-openid4vp signs as an effect of phase 2 (decision D2): `Prepared::respond` gives
   `Signing`, whose `asks` the host answers, asynchronously if it must, before `Signing::sign`
   builds the delivery. A profile's `present` gives `Presented::Unsigned` with its `SignAsk`.

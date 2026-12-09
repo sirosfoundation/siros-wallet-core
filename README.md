@@ -130,7 +130,8 @@ presenter (`siros-zkp-req-wasm`) — with its own 1.95 floor; see
 | `engine-adapter-headless` | The headless holder: the engine with policy and a WSCD in place of a screen (`docs/siros-wallet-headless-design.md`) |
 | `engine-host-match` | The match half of the engine's `Host` port for the adapter hosts: `MatchParams` in, `MatchResult` out |
 
-These two crates run on `main`'s presentation crates. `crates/legacy/` holds those crates
+The headless holder presents through siros-openid4vp, siros-sdjwt and siros-ts12.
+engine-host-match runs on `main`'s presentation crates. `crates/legacy/` holds those crates
 with `main`'s code, each as the package `legacy-<name>` whose library keeps its name:
 `siros-codec`, `siros-credential`, `siros-dcql`, `siros-display`, `siros-mdoc`, `siros-oid4vp`,
 `siros-presentation`, `siros-sdjwt`, `siros-transaction-data`, `siros-trust`,

@@ -7141,7 +7141,7 @@ engine-adapter-server, engine-adapter-wasm, engine-conformance     the colleague
 engine-oid4vp         the engine's OpenID4VP flow over the core, and its dispatcher
 └── engine-oid4vp-legacy   the colleague's: the engine's own OpenID4VP flow (section 10.4)
 engine-adapter-headless, engine-host-match    the colleague's: the headless holder and the hosts' match
-crates/legacy/        the colleague's presentation crates, for the two crates above
+crates/legacy/        the colleague's presentation crates, for engine-host-match
 proving/              the colleague's: the proof backends and the browser presenter
 ```
 
@@ -7189,7 +7189,8 @@ proving/              the colleague's: the proof backends and the browser presen
 | engine-oid4vp-legacy | its own | engine-core, engine-ports, wmp-core; siros-openid4vp (`uri`) |
 | engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
 | engine-adapter-server | its own | the engine crates; siros-trust and siros-openid4vp, for the RFC 5280 path of a DPoP proof's `x5c` chain (wmp-core §4.4.8) |
-| engine-adapter-headless, engine-host-match | their own | the engine crates; the legacy crates |
+| engine-adapter-headless | its own | the engine crates; siros-openid4vp (`claims`, `transaction-data`), siros-sdjwt and siros-ts12, for the legacy port's presenter |
+| engine-host-match | its own | the engine crates; the legacy crates |
 | `proving/`: siros-zkp-backend-longfellow, siros-zkp-backend-vega, siros-zkp-req-wasm, e2e | their own | siros-openid4vp, siros-zkp-req, siros-zkp-catalogues, siros-trust, siros-mdoc |
 
 The plan's crate table names siros-zkp-req as "zkp_req's existing format, until the zkp_req
@@ -7203,7 +7204,7 @@ siros-presentation, siros-transaction-data, and the base's siros-mdoc and siros-
 pass to the plan's crates. siros-matcher stays in siros-dc-matcher.
 
 **Legacy.** `crates/legacy/` holds `main`'s presentation crates at 87c08842, for
-engine-adapter-headless and engine-host-match:
+engine-host-match:
 - the seven crates above, and `main`'s siros-mdoc, siros-sdjwt, siros-trust, siros-wallet-state,
   siros-zkp-req and siros-zkp-catalogues;
 - each as the package `legacy-<name>`, whose library keeps the name its code uses;

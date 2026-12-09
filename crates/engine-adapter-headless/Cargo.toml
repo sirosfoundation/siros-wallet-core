@@ -13,15 +13,12 @@ engine-core = { path = "../engine-core" }
 engine-ports = { path = "../engine-ports" }
 engine-adapter-server = { path = "../engine-adapter-server" }
 wmp-core = { path = "../wmp-core" }
-siros-sdjwt = { package = "legacy-siros-sdjwt", path = "../legacy/siros-sdjwt" }
-siros-dcql = { package = "legacy-siros-dcql", path = "../legacy/siros-dcql" }
-# The transaction-data binding rule (T7; EC TS12 v1.0.1 §3.6): the entry
-# parse, the rulebook and the KB-JWT claims the presenter binds — the
-# rule's only implementation, linked, never copied. The workspace pins it
-# without the default features: the presenter needs no wallet selection.
-siros-transaction-data = { package = "legacy-siros-transaction-data", path = "../legacy/siros-transaction-data", default-features = false }
-# The binding rule's wire types (the raw entry item, the response mode).
-siros-oid4vp = { package = "legacy-siros-oid4vp", path = "../legacy/siros-oid4vp" }
+# The presenter: claims paths, the DCQL query's reading, rule C0 and SHA-2 of the core; the
+# SD-JWT's parse, selection and Key Binding JWT of siros-sdjwt; TS12 §3.6's amr methods of
+# siros-ts12.
+siros-openid4vp = { workspace = true, features = ["claims", "transaction-data"] }
+siros-sdjwt = { workspace = true }
+siros-ts12 = { workspace = true }
 # plugin-softkey-PURE, not plugin-softkey: the full feature pulls josekit,
 # whose serde_json/preserve_order unifies across the whole workspace and
 # flips every JSON object's iteration order (the display known-answer
@@ -33,13 +30,13 @@ axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 async-trait = "0.1"
 jose-rs = { version = "0.13.1", default-features = false }
-# `/keys/sign` reads and writes base64url without padding (RFC 4648 §5): the base64 crate's
-# `URL_SAFE_NO_PAD` refuses padding, trailing bits and the standard alphabet.
+# base64url without padding (RFC 4648 §5): `/keys/sign`'s data and signature, a
+# `transaction_data` entry's canonical form and its hash. `URL_SAFE_NO_PAD` refuses padding,
+# trailing bits and the standard alphabet.
 base64 = { workspace = true }
-siros-codec = { package = "legacy-siros-codec", path = "../legacy/siros-codec" }
 thiserror = "2"
 
 [dev-dependencies]
