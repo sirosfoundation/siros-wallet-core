@@ -9,7 +9,9 @@ use std::sync::Mutex;
 use base64::Engine as _;
 use engine_oid4vp_legacy::attestation::AttestationRefusal;
 use engine_oid4vp_legacy::request::parse_request;
-use engine_oid4vp_legacy::trust::{build_verifier_info, evaluate_verifier_trust, TrustError};
+use engine_oid4vp_legacy::trust::{
+    build_verifier_info, evaluate_verifier_trust, DidRefusal, TrustError,
+};
 use engine_oid4vp_legacy::types::RequestError;
 use engine_ports::{
     EvaluationRequest, EvaluationResponse, HttpClient, HttpError, HttpRequest, HttpResponse, Pdp,
@@ -124,6 +126,34 @@ fn rows() -> Vec<Row> {
             oracle: "OpenID4VP 1.0 §5.9.3, verifier_attestation: \"The Wallet MUST validate the \
                      signature on the Verifier attestation JWT.\"",
             check: || Box::pin(attestation_issuer_key_absent()),
+        },
+        Row {
+            rule: "L5 (#335): a DID request whose header holds no kid",
+            oracle: "OpenID4VP 1.0 §5.9.3, decentralized_identifier: \"a particular public key \
+                     used to sign the request in question MUST be identified by the kid in the \
+                     JOSE Header.\"",
+            check: || Box::pin(did_without_kid()),
+        },
+        Row {
+            rule: "L5 (#335): a DID request whose kid names no verification method",
+            oracle: "OpenID4VP 1.0 §5.9.3, decentralized_identifier: \"A public key to verify \
+                     the signature MUST be obtained from the verificationMethod property of a \
+                     DID Document.\"",
+            check: || Box::pin(did_kid_names_no_method()),
+        },
+        Row {
+            rule: "L5 (#335): a DID request signed by a key other than the one its kid names",
+            oracle: "OpenID4VP 1.0 §5.9.3, decentralized_identifier: \"a particular public key \
+                     used to sign the request in question MUST be identified by the kid in the \
+                     JOSE Header.\"",
+            check: || Box::pin(did_signed_by_another_key()),
+        },
+        Row {
+            rule: "L5 (#335): a DID request whose kid names a keyAgreement key",
+            oracle: "W3C DID Core 1.0 §5.3: \"Verification methods that are not associated \
+                     with a particular verification relationship cannot be used for that \
+                     verification relationship.\"",
+            check: || Box::pin(did_key_agreement()),
         },
     ]
 }
@@ -461,6 +491,123 @@ async fn attestation_issuer_key_absent() -> Result<(), String> {
     .await
 }
 
+// ─── L5 ──────────────────────────────────────────────────────────────────
+
+/// The params of a request of `did:web:verifier.example`, signed by `key`
+/// under the header's `kid` when there is one.
+fn did_request(key: &Key, kid: Option<&str>) -> Value {
+    let mut header = json!({ "typ": "oauth-authz-req+jwt", "alg": "ES256" });
+    if let (Some(kid), Some(header)) = (kid, header.as_object_mut()) {
+        header.insert("kid".to_owned(), json!(kid));
+    }
+    let request = key.sign(
+        &header,
+        &json!({
+            "client_id": "decentralized_identifier:did:web:verifier.example",
+            "nonce": "nonce-1",
+            "response_uri": "https://verifier.example/response",
+            "response_mode": "direct_post",
+        }),
+    );
+    json!({ "request": request })
+}
+
+/// The DID document of `did:web:verifier.example` with `methods`, each a
+/// fragment and its key, and the relationships `property` references by
+/// fragment.
+fn did_document(methods: &[(&str, &Key)], property: &str, referenced: &[&str]) -> Resolution {
+    let did = "did:web:verifier.example";
+    let methods: Vec<Value> = methods
+        .iter()
+        .map(|(fragment, key)| {
+            json!({
+                "id": format!("{did}#{fragment}"),
+                "type": "JsonWebKey",
+                "controller": did,
+                "publicKeyJwk": key.public(),
+            })
+        })
+        .collect();
+    let referenced: Vec<String> = referenced
+        .iter()
+        .map(|fragment| format!("{did}#{fragment}"))
+        .collect();
+    Resolution::Document(
+        json!({ "id": did, "verificationMethod": methods, property: referenced })
+            .to_string()
+            .into_bytes(),
+    )
+}
+
+async fn did_without_kid() -> Result<(), String> {
+    let key = Key::generate();
+    let resolution = did_document(&[("key-1", &key)], "authentication", &["key-1"]);
+    refused(
+        did_request(&key, None),
+        ScriptedPdp::new(resolution),
+        |refusal| {
+            matches!(
+                refusal,
+                Refusal::Trust(TrustError::Did(DidRefusal::Kid { .. }))
+            )
+        },
+    )
+    .await
+}
+
+async fn did_kid_names_no_method() -> Result<(), String> {
+    let key = Key::generate();
+    let resolution = did_document(&[("key-1", &key)], "authentication", &["key-1"]);
+    refused(
+        did_request(&key, Some("did:web:verifier.example#key-9")),
+        ScriptedPdp::new(resolution),
+        |refusal| {
+            matches!(
+                refusal,
+                Refusal::Trust(TrustError::Did(DidRefusal::Method { .. }))
+            )
+        },
+    )
+    .await
+}
+
+async fn did_signed_by_another_key() -> Result<(), String> {
+    let named = Key::generate();
+    let signer = Key::generate();
+    let resolution = did_document(
+        &[("key-1", &named), ("key-2", &signer)],
+        "authentication",
+        &["key-1", "key-2"],
+    );
+    refused(
+        did_request(&signer, Some("did:web:verifier.example#key-1")),
+        ScriptedPdp::new(resolution),
+        |refusal| {
+            matches!(
+                refusal,
+                Refusal::Trust(TrustError::Did(DidRefusal::Signature { .. }))
+            )
+        },
+    )
+    .await
+}
+
+async fn did_key_agreement() -> Result<(), String> {
+    let key = Key::generate();
+    let resolution = did_document(&[("key-1", &key)], "keyAgreement", &["key-1"]);
+    refused(
+        did_request(&key, Some("did:web:verifier.example#key-1")),
+        ScriptedPdp::new(resolution),
+        |refusal| {
+            matches!(
+                refusal,
+                Refusal::Trust(TrustError::Did(DidRefusal::Unauthorized { .. }))
+            )
+        },
+    )
+    .await
+}
+
 // ─── The doubles ─────────────────────────────────────────────────────────
 
 /// Why the flow refused before the End-User was asked.
@@ -525,6 +672,8 @@ impl HttpClient for NoHttp {
 enum Resolution {
     #[default]
     NotImplemented,
+    /// The resolved document, as the port returns it.
+    Document(Vec<u8>),
 }
 
 /// What the PDP answers to the trust question on an attestation's issuer.
@@ -601,6 +750,10 @@ impl Pdp for ScriptedPdp {
     async fn resolve(&self, _request: ResolveRequest) -> Result<ResolveResponse, PdpError> {
         match &self.resolution {
             Resolution::NotImplemented => Err(PdpError::NotImplemented),
+            Resolution::Document(document) => Ok(ResolveResponse {
+                metadata: document.clone(),
+                trust_info: None,
+            }),
         }
     }
 }

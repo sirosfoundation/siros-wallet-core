@@ -124,6 +124,10 @@ pub enum TrustError {
     /// §5.9.3: its validity, its issuer's trust, or its signature.
     #[error("{0}")]
     Attestation(#[from] AttestationRefusal),
+    /// The DID-schemed request's `kid`, or the key it names, breaks a rule
+    /// of OpenID4VP 1.0 §5.9.3 or W3C DID Core.
+    #[error("{0}")]
+    Did(#[from] DidRefusal),
     /// The PDP answered untrusted; the flow refuses.
     #[error("oid4vp: untrusted verifier {verifier}: {reason}")]
     Untrusted {
@@ -131,6 +135,61 @@ pub enum TrustError {
         verifier: String,
         /// The PDP's reason.
         reason: String,
+    },
+}
+
+/// Why a DID-schemed request's `kid` or the key it names breaks a rule of
+/// OpenID4VP 1.0 §5.9.3 or W3C DID Core 1.0.
+#[derive(Debug, thiserror::Error)]
+pub enum DidRefusal {
+    /// The protected header's `kid` is absent, or no DID URL of the DID:
+    /// the DID, `#`, and a fragment (DID Core §3.2). §5.9.3: "a particular
+    /// public key used to sign the request in question MUST be identified
+    /// by the kid in the JOSE Header."
+    #[error("oid4vp: the kid {kid:?} is no DID URL of {did}")]
+    Kid {
+        /// The `kid`, when the header holds a string one.
+        kid: Option<String>,
+        /// The DID the client_id names.
+        did: String,
+    },
+    /// The resolved document is no JSON object with a `verificationMethod`
+    /// array (DID Core §5.2).
+    #[error("oid4vp: the DID document of {did} holds no verificationMethod array")]
+    Document {
+        /// The DID.
+        did: String,
+    },
+    /// No single verification method has the `kid` as its `id`. §5.9.3:
+    /// "A public key to verify the signature MUST be obtained from the
+    /// verificationMethod property of a DID Document", and the `kid`
+    /// identifies "a particular public key".
+    #[error("oid4vp: the DID document holds no single verification method {kid}")]
+    Method {
+        /// The `kid`.
+        kid: String,
+    },
+    /// Neither `authentication` nor `assertionMethod` references the
+    /// `kid`'s method. DID Core §5.3: "Verification methods that are not
+    /// associated with a particular verification relationship cannot be
+    /// used for that verification relationship."
+    #[error("oid4vp: neither authentication nor assertionMethod references {kid}")]
+    Unauthorized {
+        /// The `kid`.
+        kid: String,
+    },
+    /// The `kid`'s method holds no `publicKeyJwk` (DID Core §5.2.1), the
+    /// key form a JWS verifies under.
+    #[error("oid4vp: the verification method {kid} holds no publicKeyJwk")]
+    Jwk {
+        /// The `kid`.
+        kid: String,
+    },
+    /// The request does not verify under the key the `kid` names (§5.9.3).
+    #[error("oid4vp: the request does not verify under the key of {kid}")]
+    Signature {
+        /// The `kid`.
+        kid: String,
     },
 }
 
@@ -369,9 +428,8 @@ fn did_of(client_id: &str) -> Option<String> {
 /// The DID-schemed verifier's key material (gap A2, the recorded
 /// architecture): the engine resolves the DID document behind the
 /// Pdp `resolve` port — the raw document, exactly as the port answers
-/// it — and verifies the request JWT against the document's
-/// verification methods itself, the matched key being what the PDP
-/// evaluates.
+/// it — and verifies the request JWT under the key its `kid` names
+/// (OpenID4VP 1.0 §5.9.3). That key is what the PDP evaluates.
 ///
 /// A PDP that answers `NotImplemented` resolves no document, so no key of
 /// the DID verifies the request: the request is refused (OpenID4VP 1.0
@@ -417,6 +475,10 @@ async fn did_key_material(
     if did.strip_prefix("did:mls:").is_some() {
         return scheme_key_material(auth_req, None);
     }
+    // OpenID4VP 1.0 §5.9.3: "a particular public key used to sign the
+    // request in question MUST be identified by the kid in the JOSE
+    // Header."
+    let kid = did_kid(jwt, &did)?;
     match pdp
         .resolve(ResolveRequest {
             uri: did.clone(),
@@ -435,12 +497,11 @@ async fn did_key_material(
         .await
     {
         // The raw document (the recorded decision: the port returns
-        // the document, the engine verifies) — the request JWT must
-        // verify against at least one verification method.
-        Ok(response) => {
-            let matched = verify_request_against_did(jwt, &response.metadata)?;
-            Ok(matched.to_string().into_bytes())
-        }
+        // the document, the engine verifies): the request JWT verifies
+        // under the key of the kid's verification method.
+        Ok(response) => Ok(kid_key(jwt, &did, &kid, &response.metadata)?
+            .to_string()
+            .into_bytes()),
         // No document, no key of the DID: OpenID4VP 1.0 §5.9.3 requires
         // the signature under one.
         Err(PdpError::NotImplemented) => Err(TrustError::DidResolutionUnavailable { did }),
@@ -450,39 +511,99 @@ async fn did_key_material(
     }
 }
 
-/// Verifies the request JWT against a resolved DID document's
-/// verification methods (W3C DID Core §5.3): the first `publicKeyJwk`
-/// whose verification succeeds is the matched key the PDP evaluates.
-/// No method, no readable document, or no verifying key is a refusal
-/// — the Go engine's `resolved but contains no verification method
-/// keys` and `DID request JWT verification failed`.
-fn verify_request_against_did(jwt: &str, document: &[u8]) -> Result<serde_json::Value, TrustError> {
-    let malformed = |reason: &str| {
-        TrustError::DidVerification(format!("the DID document is unusable: {reason}"))
+/// The verification relationships under which a method signs a Request
+/// Object: authentication (DID Core §5.3.1) and assertion (§5.3.2).
+const RELATIONSHIPS: [&str; 2] = ["authentication", "assertionMethod"];
+
+/// The request's `kid`, when it is a DID URL of `did`: the DID, `#`, and a
+/// non-empty fragment (DID Core §3.2).
+fn did_kid(jwt: &str, did: &str) -> Result<String, DidRefusal> {
+    let kid = jwt_header(jwt).and_then(|header| {
+        header
+            .get("kid")
+            .and_then(|kid| kid.as_str().map(str::to_owned))
+    });
+    let names_did = kid.as_deref().is_some_and(|kid| {
+        kid.strip_prefix(did)
+            .and_then(|rest| rest.strip_prefix('#'))
+            .is_some_and(|fragment| !fragment.is_empty())
+    });
+    match kid {
+        Some(kid) if names_did => Ok(kid),
+        kid => Err(DidRefusal::Kid {
+            kid,
+            did: did.to_owned(),
+        }),
+    }
+}
+
+/// Whether a verification method's `id`, or a relationship's reference,
+/// names `kid`: written in full, or relative as `#` and the fragment,
+/// which resolves against the DID (DID Core §3.2.2).
+fn names(reference: &str, kid: &str) -> bool {
+    reference == kid
+        || reference
+            .strip_prefix('#')
+            .zip(kid.split_once('#'))
+            .is_some_and(|(fragment, (_, kid_fragment))| fragment == kid_fragment)
+}
+
+/// The key of the verification method the request's `kid` names, once
+/// the request verifies under it. The method is the one whose `id` is the
+/// `kid`, and `authentication` or `assertionMethod` references it (DID
+/// Core §5.3). No other key of the document is tried (§5.9.3).
+fn kid_key(
+    jwt: &str,
+    did: &str,
+    kid: &str,
+    document: &[u8],
+) -> Result<serde_json::Value, DidRefusal> {
+    let unusable = || DidRefusal::Document {
+        did: did.to_owned(),
     };
-    let document: serde_json::Value =
-        serde_json::from_slice(document).map_err(|_| malformed("not JSON"))?;
+    let document: serde_json::Value = serde_json::from_slice(document).map_err(|_| unusable())?;
     let methods = document
         .get("verificationMethod")
         .and_then(|value| value.as_array())
-        .ok_or_else(|| malformed("no verificationMethod array"))?;
-    for method in methods {
-        // A verification method's key: the `publicKeyJwk` (RFC 7515's
-        // JWK form). The other key forms (multibase and the like) are
-        // not JWS keys; a method without a JWK cannot verify.
-        let Some(jwk) = method.get("publicKeyJwk") else {
-            continue;
-        };
-        let jwk: jose_rs::jwk::Jwk = serde_json::from_value(jwk.clone())
-            .map_err(|_| malformed("a publicKeyJwk is not a JWK"))?;
-        if jose_rs::jws::compact::verify_with_jwk(&jwk, jwt).is_ok() {
-            return serde_json::to_value(&jwk)
-                .map_err(|_| malformed("the matched key does not serialize"));
-        }
+        .ok_or_else(unusable)?;
+    let mut named = methods.iter().filter(|method| {
+        method
+            .get("id")
+            .and_then(|id| id.as_str())
+            .is_some_and(|id| names(id, kid))
+    });
+    let (Some(method), None) = (named.next(), named.next()) else {
+        return Err(DidRefusal::Method {
+            kid: kid.to_owned(),
+        });
+    };
+    let authorized = RELATIONSHIPS.iter().any(|relationship| {
+        document
+            .get(relationship)
+            .and_then(|value| value.as_array())
+            .is_some_and(|references| {
+                references
+                    .iter()
+                    .any(|reference| reference.as_str().is_some_and(|text| names(text, kid)))
+            })
+    });
+    if !authorized {
+        return Err(DidRefusal::Unauthorized {
+            kid: kid.to_owned(),
+        });
     }
-    Err(TrustError::DidVerification(
-        "no resolved key verifies the request signature".to_owned(),
-    ))
+    let jwk: jose_rs::jwk::Jwk = method
+        .get("publicKeyJwk")
+        .and_then(|jwk| serde_json::from_value(jwk.clone()).ok())
+        .ok_or_else(|| DidRefusal::Jwk {
+            kid: kid.to_owned(),
+        })?;
+    jose_rs::jws::compact::verify_with_jwk(&jwk, jwt).map_err(|_| DidRefusal::Signature {
+        kid: kid.to_owned(),
+    })?;
+    serde_json::to_value(&jwk).map_err(|_| DidRefusal::Jwk {
+        kid: kid.to_owned(),
+    })
 }
 
 /// The key material of the x.509 schemes, did:mls and the schemes without

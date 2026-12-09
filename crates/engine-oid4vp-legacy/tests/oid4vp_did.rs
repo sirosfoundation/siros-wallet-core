@@ -13,7 +13,7 @@ use std::sync::Mutex;
 
 use base64::Engine as _;
 
-use engine_oid4vp_legacy::trust::{evaluate_verifier_trust, TrustError};
+use engine_oid4vp_legacy::trust::{evaluate_verifier_trust, DidRefusal, TrustError};
 use engine_oid4vp_legacy::types::{AuthorizationRequest, ClientIdScheme, ResponseMode};
 use engine_ports::{
     EntitlementDecision, EvaluationRequest, EvaluationResponse, Pdp, PdpError, ResolveRequest,
@@ -98,10 +98,16 @@ fn did_request(client_id: &str, request_jwt: Option<String>) -> AuthorizationReq
     }
 }
 
-/// Signs a request-object JWT over `payload` with a fresh EC key,
-/// returning (the compact JWT, the key's public JWK for the DID
-/// document).
+/// Signs a request-object JWT over `payload` with a fresh EC key, its
+/// `kid` the verifier's `#key-1` (OpenID4VP 1.0 §5.9.3), returning (the
+/// compact JWT, the key's public JWK for the DID document).
 fn sign_request_object(payload: &serde_json::Value) -> (String, serde_json::Value) {
+    sign_request_object_as(payload, "did:web:verifier.example#key-1")
+}
+
+/// Signs a request-object JWT over `payload` with a fresh EC key under the
+/// header's `kid`, returning (the compact JWT, the key's public JWK).
+fn sign_request_object_as(payload: &serde_json::Value, kid: &str) -> (String, serde_json::Value) {
     let private = jose_rs::jwk::generate::generate_ec("P-256").expect("key");
     let public: serde_json::Value = serde_json::from_str(
         &private
@@ -112,6 +118,7 @@ fn sign_request_object(payload: &serde_json::Value) -> (String, serde_json::Valu
     .expect("the public JWK is JSON");
     let mut header = jose_rs::header::JoseHeader::new("ES256");
     header.typ = Some("oauth-authz-req+jwt".to_owned());
+    header.kid = Some(kid.to_owned());
     let body = serde_json::to_vec(payload).expect("the payload serializes");
     let mut signing = private.clone();
     signing.alg = Some("ES256".to_owned());
@@ -122,13 +129,15 @@ fn sign_request_object(payload: &serde_json::Value) -> (String, serde_json::Valu
     (jwt, public)
 }
 
-/// A DID document whose verification method carries the JWK.
+/// A DID document whose verification method `#key-1` carries the JWK
+/// and serves `authentication` (DID Core §5.3.1).
 fn did_document(jwk: &serde_json::Value) -> Vec<u8> {
     json!({
         "id": "did:web:verifier.example",
         "verificationMethod": [
             {"id": "did:web:verifier.example#key-1", "type": "JsonWebKey", "publicKeyJwk": jwk}
-        ]
+        ],
+        "authentication": ["did:web:verifier.example#key-1"]
     })
     .to_string()
     .into_bytes()
@@ -197,9 +206,10 @@ async fn the_did_request_verifies_against_the_resolved_document() {
     );
 }
 
-/// The request's signature must verify against a resolved key: a
-/// tampered payload (or a document of other keys) is a refusal, and
-/// nothing is evaluated (the Go `DID request JWT verification failed`).
+/// The request's signature must verify under the key its `kid` names: a
+/// document whose `#key-1` is another key is a refusal, and nothing is
+/// evaluated. OpenID4VP 1.0 §5.9.3: "a particular public key used to
+/// sign the request in question MUST be identified by the kid".
 #[tokio::test]
 async fn a_did_request_no_resolved_key_verifies_refuses() {
     let (jwt, _) = sign_request_object(&json!({
@@ -221,7 +231,7 @@ async fn a_did_request_no_resolved_key_verifies_refuses() {
 
     let refusal = run(&pdp, &request).await.expect_err("no key verifies");
     assert!(
-        matches!(refusal, TrustError::DidVerification(_)),
+        matches!(refusal, TrustError::Did(DidRefusal::Signature { .. })),
         "{refusal:?}"
     );
     // Nothing was evaluated: the verification precedes the decision.
@@ -536,7 +546,7 @@ async fn a_non_mls_did_method_still_resolves() {
         "response_uri": "https://verifier.example/response",
         "nonce": "nonce-1",
     });
-    let (jwt, jwk) = sign_request_object(&payload);
+    let (jwt, jwk) = sign_request_object_as(&payload, "did:key:z6Mk_someMethod#key-1");
     let request = did_request("did:key:z6Mk_someMethod", Some(jwt));
     let mut verifier = VerifierInfo {
         name: request.client_id.clone(),
