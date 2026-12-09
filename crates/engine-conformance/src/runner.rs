@@ -28,6 +28,10 @@ pub enum Verdict {
     Fail(String),
     /// The vector was skipped, with the reason.
     Skip(String),
+    /// The vector requires capabilities the runner does not support;
+    /// it did not run. Carries the missing capabilities, in the order
+    /// the vector lists them.
+    Unsupported(Vec<String>),
 }
 
 /// The summary of a whole run.
@@ -39,6 +43,9 @@ pub struct Report {
     pub failed: Vec<(String, String)>,
     /// The vectors skipped, with the reasons.
     pub skipped: Vec<(String, String)>,
+    /// The vectors not run because the runner lacks a capability they
+    /// require, with the missing capabilities.
+    pub unsupported: Vec<(String, Vec<String>)>,
     /// The counts by provenance.
     pub by_provenance: Vec<(String, usize)>,
 }
@@ -54,7 +61,28 @@ impl Report {
             Verdict::Pass => self.passed.push(id.to_owned()),
             Verdict::Fail(reason) => self.failed.push((id.to_owned(), reason)),
             Verdict::Skip(reason) => self.skipped.push((id.to_owned(), reason)),
+            Verdict::Unsupported(missing) => self.unsupported.push((id.to_owned(), missing)),
         }
+    }
+
+    /// One line per outcome class with its count, then one line per
+    /// vector not run for a missing capability, naming the capabilities.
+    pub fn summary(&self) -> String {
+        let mut out = format!(
+            "engine-vectors: {} passed, {} failed, {} skipped, {} not run for missing capabilities (runner supports: {})",
+            self.passed.len(),
+            self.failed.len(),
+            self.skipped.len(),
+            self.unsupported.len(),
+            crate::capabilities::SUPPORTED.join(", "),
+        );
+        for (id, missing) in &self.unsupported {
+            out.push_str(&format!(
+                "\n  not run: {id} requires {}",
+                missing.join(", ")
+            ));
+        }
+        out
     }
 }
 
@@ -62,6 +90,19 @@ impl Report {
 /// service configured to grant the `flows` capability, the runtime
 /// with both flow families registered, and the scripted world's ports.
 pub fn run_vector(vector: &VectorFile) -> Verdict {
+    // The capability gate: a vector that requires what the runner does
+    // not support is reported, never run and never passed. A vector
+    // without `requires` always runs.
+    let missing = crate::capabilities::missing(&vector.requires);
+    if !missing.is_empty() {
+        return Verdict::Unsupported(
+            missing
+                .iter()
+                .map(|capability| capability.as_str().to_owned())
+                .collect(),
+        );
+    }
+
     // The go-observed sunset: a vector past its review date refuses to
     // gate unless it carries a written reason.
     if vector.provenance == "go-observed" {
