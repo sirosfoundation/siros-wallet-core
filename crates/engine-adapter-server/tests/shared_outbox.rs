@@ -174,3 +174,87 @@ fn the_valkey_outbox_keeps_the_contract() {
     the_missed_count_counts_the_gap(&outbox, &run);
     a_subscriber_receives_the_live_tail(&outbox, &run);
 }
+
+/// Drops every client connection of the store at `url` but its own, as a
+/// store restart does: `CLIENT KILL TYPE normal`, then `TYPE pubsub`. Each
+/// must close at least one connection: the writer's, then the listener's.
+#[cfg(feature = "valkey")]
+fn drop_every_connection(url: &str) {
+    use std::io::{BufRead as _, Write as _};
+    let authority = url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest)
+        .split('/')
+        .next()
+        .expect("the url names a host");
+    let address = authority.rsplit('@').next().expect("the url names a host");
+    let mut stream = std::net::TcpStream::connect(address).expect("the store accepts a connection");
+    stream
+        .write_all(b"CLIENT KILL TYPE normal\r\nCLIENT KILL TYPE pubsub\r\n")
+        .expect("the store reads the commands");
+    let mut replies = std::io::BufReader::new(stream).lines();
+    for kind in ["normal", "pubsub"] {
+        let reply = replies
+            .next()
+            .expect("the store answers")
+            .expect("the answer reads");
+        let killed: u64 = reply
+            .strip_prefix(':')
+            .and_then(|count| count.parse().ok())
+            .unwrap_or_else(|| panic!("CLIENT KILL TYPE {kind} answered {reply:?}"));
+        assert!(killed >= 1, "CLIENT KILL TYPE {kind} closed no connection");
+    }
+}
+
+/// The outbox serves again after the store drops its connections. Each
+/// write after the drop answers within 10 s, and a write that fails is
+/// not replayed, so the ids run on without a gap. The listener subscribes
+/// again, so the live tail resumes.
+#[cfg(feature = "valkey")]
+#[test]
+#[ignore = "needs the Valkey store that VALKEY_URL names"]
+fn the_valkey_outbox_serves_again_after_a_dropped_connection() {
+    let url = std::env::var("VALKEY_URL").expect("VALKEY_URL names the store this test needs");
+    let outbox = std::sync::Arc::new(
+        engine_adapter_server::valkey_outbox::ValkeyOutbox::new(&url)
+            .unwrap_or_else(|err| panic!("the store at VALKEY_URL answers: {err}")),
+    );
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is past the epoch")
+        .as_nanos();
+    let run = format!("valkey-drop-{}-{started}", std::process::id());
+    a_subscriber_receives_the_live_tail(&*outbox, &format!("{run}-before"));
+    let session = format!("{run}-ids");
+    assert_eq!(write(&*outbox, &session, "wmp.flow.progress"), 1);
+
+    drop_every_connection(&url);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let written = loop {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let attempt = outbox.clone();
+        let attempted = session.clone();
+        std::thread::spawn(move || {
+            let answer = attempt.write(&attempted, b"{}").map(|event| event.id);
+            sender.send(answer).expect("the test waits for the answer");
+        });
+        match receiver.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(Ok(id)) => break id,
+            Ok(Err(_)) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Ok(Err(err)) => panic!("no write succeeded after the drop: {err}"),
+            Err(_) => panic!("a write after the drop did not answer within 10 s"),
+        }
+    };
+    assert_eq!(written, 2, "a failed write takes no id");
+    let replayed: Vec<u64> = outbox
+        .replay(&session, 0)
+        .expect("the replay answers")
+        .iter()
+        .map(|event| event.id)
+        .collect();
+    assert_eq!(replayed, [1, 2], "each write logged once");
+    a_subscriber_receives_the_live_tail(&*outbox, &format!("{run}-after"));
+}

@@ -53,20 +53,23 @@ impl ValkeyOutbox {
 
     /// The pub/sub listener: feeds every session's broadcaster from the
     /// store's channel. One pattern subscription (`wmp:outbox:*:ch`) serves
-    /// every session. A listener failure silences the live tail, and the
-    /// replay still holds every event; the failure goes to the log.
+    /// every session, and the client subscribes again after each reconnect.
+    /// A listener failure silences the live tail, and the replay still
+    /// holds every event; the failure goes to the log.
     fn listen(&self) {
         // A dedicated client: a subscribed connection refuses every other
         // command, so the listener never shares the writer's.
-        let client = Client::new(self.valkey.config.clone(), None, None, None);
+        let client = self.valkey.subscriber();
         let channels = self.channels.clone();
         self.valkey.handle().spawn(async move {
             if let Err(err) = client.init().await {
                 eprintln!("engine: the valkey outbox listener cannot connect: {err}");
                 return;
             }
+            let resubscriber = client.manage_subscriptions();
             if let Err(err) = client.psubscribe("wmp:outbox:*:ch").await {
                 eprintln!("engine: the valkey outbox listener cannot subscribe: {err}");
+                resubscriber.abort();
                 return;
             }
             let mut rx = client.message_rx();
@@ -75,6 +78,7 @@ impl ValkeyOutbox {
                     Ok(message) => message,
                     Err(err) => {
                         eprintln!("engine: the valkey outbox listener stopped: {err}");
+                        resubscriber.abort();
                         return;
                     }
                 };
