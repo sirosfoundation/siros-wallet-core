@@ -150,3 +150,96 @@ fn a_credential_is_zk_eligible_only_for_a_catalogued_pair() {
         assert_eq!(config, expected, "config, {algorithm}");
     }
 }
+
+/// A catalog entry carrying the top-level `issuerAlg`/`deviceAlg` of go-zk-circuits#49.
+fn entry(algs: Value, params: Value) -> Map<String, Value> {
+    let mut entry = params_of(algs);
+    if let Some(object) = params.as_object() {
+        entry.insert("params".into(), Value::Object(object.clone()));
+    }
+    entry
+}
+
+fn params_of(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+/// The top-level fully-specified algorithms (RFC 9864) name the pair; a mixed pair is
+/// refused by the catalog's own consumer rule (go-zk-circuits docs/algorithms.md).
+#[test]
+fn an_entry_names_its_pair_by_fully_specified_algorithms() {
+    let cases = [
+        (
+            "ESP256 for both",
+            json!({"issuerAlg": "ESP256", "deviceAlg": "ESP256"}),
+            Ok(P256),
+        ),
+        (
+            "ESP384 for both",
+            json!({"issuerAlg": "ESP384", "deviceAlg": "ESP384"}),
+            Ok(CircuitCurves {
+                issuer: Curve::P384,
+                device: Curve::P384,
+            }),
+        ),
+        (
+            "a mixed pair is refused",
+            json!({"issuerAlg": "ESP384", "deviceAlg": "ESP256"}),
+            Err(CatalogCurveError::MixedPair {
+                issuer: "ESP384".into(),
+                device: "ESP256".into(),
+            }),
+        ),
+        (
+            "ESP512 names a curve this crate does not model",
+            json!({"issuerAlg": "ESP512", "deviceAlg": "ESP512"}),
+            Err(CatalogCurveError::AlgorithmUnknown(
+                "issuerAlg",
+                "ESP512".into(),
+            )),
+        ),
+        (
+            "the Brainpool family names no curve this crate models",
+            json!({"issuerAlg": "ESB256", "deviceAlg": "ESB256"}),
+            Err(CatalogCurveError::AlgorithmUnknown(
+                "issuerAlg",
+                "ESB256".into(),
+            )),
+        ),
+        (
+            "an algorithm that is no string",
+            json!({"issuerAlg": -9, "deviceAlg": "ESP256"}),
+            Err(CatalogCurveError::NotText("issuerAlg")),
+        ),
+        (
+            "issuerAlg without deviceAlg",
+            json!({"issuerAlg": "ESP256"}),
+            Err(CatalogCurveError::Unpaired("issuerAlg")),
+        ),
+        (
+            "deviceAlg without issuerAlg",
+            json!({"deviceAlg": "ESP384"}),
+            Err(CatalogCurveError::Unpaired("deviceAlg")),
+        ),
+    ];
+    for (name, algs, expected) in cases {
+        let entry = entry(algs, json!({}));
+        assert_eq!(CircuitCurves::of_entry(&entry), expected, "{name}");
+    }
+}
+
+/// An entry without the algorithm members falls back to its `params`, and to P-256 when
+/// they name nothing either — the entries the catalog wrote before go-zk-circuits#49.
+#[test]
+fn an_entry_without_the_algorithm_members_falls_back_to_its_params() {
+    let with_curve = entry(json!({"published": true}), json!({"curve": "P-384"}));
+    assert_eq!(
+        CircuitCurves::of_entry(&with_curve),
+        Ok(CircuitCurves {
+            issuer: Curve::P384,
+            device: Curve::P384,
+        }),
+    );
+    let without = entry(json!({"published": true}), json!({}));
+    assert_eq!(CircuitCurves::of_entry(&without), Ok(P256));
+}
