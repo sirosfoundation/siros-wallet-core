@@ -54,18 +54,7 @@ impl<'q> NymAuthOption<'q> {
         d: Date,
     ) -> Result<UsablePair<'q>, PairRefusal<Unsupported>> {
         let bounds = self.query.option_bounds(self.option, d);
-        let items = self.query.option_items(self.option).map(|(_, item)| item);
-        let backend = usable_backend(
-            formats,
-            self.query.query().credential_type(),
-            &system,
-            |s| s.supports(items, &bounds),
-        )?;
-        // Every system supports only options with a `pseudonym`.
-        let pseudonym = self
-            .query
-            .option_pseudonym(self.option)
-            .ok_or(PairRefusal::Unsupported(Unsupported::NoPseudonym))?;
+        let (backend, pseudonym) = self.paired(formats, system, &bounds)?;
         Ok(UsablePair {
             option: self,
             system,
@@ -74,6 +63,44 @@ impl<'q> NymAuthOption<'q> {
             bounds,
             pseudonym,
         })
+    }
+
+    /// Whether `system` forms a usable pair for this option at a proof date yet unknown: the rules
+    /// of [`NymAuthOption::pair`] but E and C. The proof date D gives E and C (`age_check`), and
+    /// the system encodes them within its window (system rulebooks, Section 2). Phase 1 of the
+    /// core's flows holds no clock. Phase 2 forms the pair at the platform's clock.
+    ///
+    /// # Errors
+    ///
+    /// [`PairRefusal`]: the first rule of Section 1.3 that fails.
+    pub fn pairs_with(
+        self,
+        formats: &ZkpFormats,
+        system: NymAuthSystem,
+    ) -> Result<(), PairRefusal<Unsupported>> {
+        self.paired(formats, system, &Bounds::WIDEST).map(drop)
+    }
+
+    /// The proof backend of the pair under `bounds`, and the option's `pseudonym` item.
+    fn paired<'f>(
+        self,
+        formats: &'f ZkpFormats,
+        system: NymAuthSystem,
+        bounds: &Bounds,
+    ) -> Result<(&'f ProofBackend, PseudonymItem<'q>), PairRefusal<Unsupported>> {
+        let items = self.query.option_items(self.option).map(|(_, item)| item);
+        let backend = usable_backend(
+            formats,
+            self.query.query().credential_type(),
+            &system,
+            |s| s.supports(items, bounds),
+        )?;
+        // Every system supports only options with a `pseudonym`.
+        let pseudonym = self
+            .query
+            .option_pseudonym(self.option)
+            .ok_or(PairRefusal::Unsupported(Unsupported::NoPseudonym))?;
+        Ok((backend, pseudonym))
     }
 }
 

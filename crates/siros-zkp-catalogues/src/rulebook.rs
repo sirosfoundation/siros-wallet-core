@@ -21,6 +21,7 @@ use siros_zkp_req::{CredentialType, InputName, ProofBackend, SystemId};
 #[cfg(feature = "request")]
 use zeroize::Zeroizing;
 
+use crate::artifact::{ArtifactPin, CircuitArtifact};
 #[cfg(feature = "request")]
 use crate::attestation::OpenedSeed;
 use crate::catalogue::{
@@ -28,6 +29,7 @@ use crate::catalogue::{
     MDOC_DOCTYPE,
 };
 use crate::curve::CircuitCurves;
+use crate::layout::Attested;
 use crate::mdoc::{FormError, NymAuthMdoc};
 use crate::pattern::features::Feature;
 use crate::pattern::grammar::{ConfigFault, GrammarFault, Pseudonym};
@@ -37,7 +39,7 @@ use crate::pattern::Rulebook;
 #[cfg(feature = "request")]
 use crate::prover::{ProofJob, Statement};
 use crate::prover::{ISSUER_KEY_SET, PROOF_TIME};
-use crate::system::{ArtifactPin, CircuitArtifact, NymAuthSystem, Unsupported};
+use crate::system::{NymAuthSystem, Unsupported};
 use crate::verifier_id::{
     pseudonym_sha256, verifier_input, ProverInput, PseudonymValue, VerifierId, VerifierInput,
 };
@@ -150,7 +152,7 @@ static SYSTEMS: [SystemSpec<NymAuthSystem>; 2] = [
 impl Rulebook for NymAuthRulebook {
     type Form = Form;
     type FormError = FormError;
-    type Attestation = NymAuthMdoc;
+    type Attestation = Attested;
     type Rule = CatalogueRule;
     type System = NymAuthSystem;
 
@@ -177,9 +179,9 @@ impl Rulebook for NymAuthRulebook {
         }
     }
 
-    fn attestation_of(parts: &MdocParts, claims: &Claims) -> Result<NymAuthMdoc, FormError> {
+    fn attestation_of(parts: &MdocParts, claims: &Claims) -> Result<Attested, FormError> {
         match (claims.date(BIRTH_DATE), claims.commitment(SEED)) {
-            (Some(birth_date), Some(ssc)) => Ok(NymAuthMdoc::from_parts(
+            (Some(birth_date), Some(ssc)) => Ok(Attested::V1(Box::new(NymAuthMdoc::from_parts(
                 parts.issuer_signed.clone(),
                 parts.sig_structure.clone(),
                 parts.issuer_signature.clone(),
@@ -191,7 +193,7 @@ impl Rulebook for NymAuthRulebook {
                 claims
                     .commitment(PSC)
                     .map(|psc| (psc.value, psc.bytes.clone())),
-            )),
+            )))),
             // Unreachable: the table declares both rows required, and the reading
             // checked them.
             _ => Err(FormError::NameSpace),
@@ -267,19 +269,11 @@ impl Rulebook for NymAuthRulebook {
     }
 
     fn prf_of(text: &str) -> Option<Prf> {
-        match text {
-            "sha-256" => Some(Prf::Sha256),
-            "hashdh-bls12381g1" => Some(Prf::HashdhBls12381G1),
-            _ => None,
-        }
+        Prf::parse(text)
     }
 
     fn prf_defined_for(prf: Prf, form: Form, config: &Config) -> bool {
-        match (prf, form) {
-            (Prf::Sha256, Form::Mdoc) => true,
-            (Prf::HashdhBls12381G1, Form::BbsCd) => *config == Config::KnownOffenderMatchingSsc,
-            (Prf::Sha256, Form::BbsCd) | (Prf::HashdhBls12381G1, Form::Mdoc) => false,
-        }
+        prf.defined_for(form, config)
     }
 
     fn systems() -> &'static [SystemSpec<NymAuthSystem>] {
@@ -318,13 +312,13 @@ impl Rulebook for NymAuthRulebook {
 
     /// The credential's `IssuerSigned`, as issued: the typed attestation's public form —
     /// the witness half of the prover's job.
-    fn issuer_signed(attestation: &NymAuthMdoc) -> &[u8] {
+    fn issuer_signed(attestation: &Attested) -> &[u8] {
         attestation.issuer_signed()
     }
 
     #[cfg(feature = "request")]
     fn job(
-        attestation: &NymAuthMdoc,
+        attestation: &Attested,
         seed: &[u8; 16],
         statement: Statement<NymAuthSystem>,
         device_signature: Signature,

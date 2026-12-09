@@ -88,11 +88,12 @@ mod key_authorizations;
 mod mdoc;
 mod mso;
 mod names;
+mod positions;
 mod signature;
 
 pub use crate::cose::{Curve, SignatureAlgorithm};
 pub use crate::device_authentication::{DeviceNameSpaces, device_signing_input};
-pub use device_key::{DeviceKey, P256Key, PointError};
+pub use device_key::{CompressedP256, DeviceKey, P256Key, PointError};
 pub use error::{
     AlgorithmFault, ArrayIndex, CborError, CoseFault, DeviceKeyFault, DocTypeFault, EnvelopeFault,
     IssuerAuthFault, ItemFault, ItemMember, KeyAuthorizationsFault, MdocError, MemberFault,
@@ -104,4 +105,5 @@ pub use key_authorizations::{DataElements, KeyAuthorizations};
 pub use mdoc::{IssuerNameSpace, IssuerSignedItem, StoredMdoc};
 pub use mso::{DigestAlgorithm, ItemDigest, Mso, Validity};
 pub use names::{DigestId, DocType, ElementIdentifier, NameSpace};
+pub use positions::{ItemPositions, PositionFault};
 pub use signature::{CoseAlgorithm, IssuerSignature, MessageDigest, SigStructure};

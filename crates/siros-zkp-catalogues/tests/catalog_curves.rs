@@ -19,6 +19,12 @@ fn params(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
 }
 
+/// The curves `systems/longfellow-nym_auth-0.7.md` states, in the catalog's members: a P-256
+/// Document Signer key (Section 6) and a P-256 device key (Section 2).
+fn longfellow_mdoc_v07() -> Map<String, Value> {
+    params(json!({"issuer_curve": "P-256", "device_curve": "P-256"}))
+}
+
 /// `nymauth-longfellow-mdoc-v1`.
 fn longfellow_mdoc_v1() -> Map<String, Value> {
     params(json!({
@@ -101,6 +107,7 @@ fn each_system_has_its_catalog_entrys_curves() {
     let entry = |system: NymAuthSystem| match system {
         NymAuthSystem::LongfellowV1 => longfellow_mdoc_v1(),
         NymAuthSystem::VegaV1 => vega_mdoc_v1(),
+        NymAuthSystem::LongfellowV07 => longfellow_mdoc_v07(),
     };
     for system in NymAuthSystem::ALL {
         let catalogued = CircuitCurves::from_catalog(&entry(system)).unwrap();

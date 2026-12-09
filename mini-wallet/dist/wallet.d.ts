@@ -60,8 +60,8 @@ export interface MiniWalletOptions {
     /** The engine module (see EngineModule): the page loads the published
      *  wasm its own way and hands it over. */
     engine?: EngineModule;
-    /** The zkp presenter: the browser presenter wasm + the circuits
-     *  artifact the page serves. When set, the wallet answers the
+    /** The zkp presenter: the browser presenter wasm and the sources of
+     *  its circuit artifacts. When set, the wallet answers the
      *  engine's `vp` ask itself (the page's `ui.consent` still gates
      *  every presentation; a page's own `ui.vp` replaces this seam) and
      *  defaults the `match` ask when the page provides none. */

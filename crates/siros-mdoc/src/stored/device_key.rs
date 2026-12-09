@@ -9,7 +9,8 @@ use crate::cose::{Curve, SignatureAlgorithm};
 
 use super::error::DeviceKeyFault;
 
-/// The device key: its curve, the algorithm it signs with, and its point on P-256.
+/// The device key: its curve, the algorithm it signs with, and its point on P-256, which may be
+/// in compressed form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DeviceKey {
     point: DevicePoint,
@@ -19,6 +20,7 @@ pub struct DeviceKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum DevicePoint {
     P256(P256Key),
+    P256Compressed(CompressedP256),
     Other(Curve),
 }
 
@@ -27,8 +29,9 @@ const EC2: i64 = 2;
 const OKP: i64 = 1;
 
 impl DeviceKey {
-    /// `COSE_Key` of a Table 22 curve: `{1: kty, -1: crv, ? 3: alg, ...}`, with the 32-byte `x` and
-    /// `y` of a P-256 key. `alg` restricts the key (RFC 9052 §7.1): one of no signature algorithm
+    /// `COSE_Key` of a Table 22 curve: `{1: kty, -1: crv, ? 3: alg, ...}`, with the 32-byte `x` of
+    /// a P-256 key and its `y`: 32 bytes, or the sign bit as a boolean (RFC 9053 §7.1.1).
+    /// ISO/IEC 18013-5 §9.1.2.4 defines `deviceKey` as an RFC 8152 `COSE_Key`, which admits both. `alg` restricts the key (RFC 9052 §7.1): one of no signature algorithm
     /// leaves it signing nothing, and a signature algorithm its curve does not make is refused
     /// ([`SignatureAlgorithm::made_on`]). Without it the curve's signature algorithm holds, and
     /// X25519 and X448 sign nothing (RFC 9053 §7.1).
@@ -53,7 +56,13 @@ impl DeviceKey {
             return Err(DeviceKeyFault::KeyType);
         }
         let point = if curve == Curve::P256 {
-            DevicePoint::P256(P256Key::read(key)?)
+            match key.get_int(-3) {
+                Some(Value::Bool(y_odd)) => DevicePoint::P256Compressed(CompressedP256 {
+                    x: P256Key::coordinate(key, -2)?,
+                    y_odd: *y_odd,
+                }),
+                _ => DevicePoint::P256(P256Key::read(key)?),
+            }
         } else {
             DevicePoint::Other(curve)
         };
@@ -67,12 +76,21 @@ impl DeviceKey {
         Ok(Self { point, alg })
     }
 
-    /// The point, on P-256.
+    /// The point, on P-256 with both coordinates.
     #[must_use]
     pub fn p256(&self) -> Option<&P256Key> {
         match &self.point {
             DevicePoint::P256(key) => Some(key),
-            DevicePoint::Other(_) => None,
+            DevicePoint::P256Compressed(_) | DevicePoint::Other(_) => None,
+        }
+    }
+
+    /// The point, on P-256 in compressed form.
+    #[must_use]
+    pub fn p256_compressed(&self) -> Option<&CompressedP256> {
+        match &self.point {
+            DevicePoint::P256Compressed(key) => Some(key),
+            DevicePoint::P256(_) | DevicePoint::Other(_) => None,
         }
     }
 
@@ -80,7 +98,7 @@ impl DeviceKey {
     #[must_use]
     pub fn curve(&self) -> Curve {
         match self.point {
-            DevicePoint::P256(_) => Curve::P256,
+            DevicePoint::P256(_) | DevicePoint::P256Compressed(_) => Curve::P256,
             DevicePoint::Other(curve) => curve,
         }
     }
@@ -179,15 +197,49 @@ impl P256Key {
 
     /// The coordinates of a `COSE_Key`: `{-2: x, -3: y}`.
     fn read(key: &Value) -> Result<Self, DeviceKeyFault> {
-        let coordinate = |label: i64| -> Result<[u8; 32], DeviceKeyFault> {
-            key.get_int(label)
-                .and_then(|v| v.bytes())
-                .and_then(|c| <[u8; 32]>::try_from(c).ok())
-                .ok_or(DeviceKeyFault::Coordinate)
-        };
         Ok(Self {
-            x: coordinate(-2)?,
-            y: coordinate(-3)?,
+            x: Self::coordinate(key, -2)?,
+            y: Self::coordinate(key, -3)?,
         })
+    }
+
+    /// The 32-byte coordinate of a `COSE_Key` under `label`.
+    fn coordinate(key: &Value, label: i64) -> Result<[u8; 32], DeviceKeyFault> {
+        key.get_int(label)
+            .and_then(|v| v.bytes())
+            .and_then(|c| <[u8; 32]>::try_from(c).ok())
+            .ok_or(DeviceKeyFault::Coordinate)
+    }
+}
+
+/// A P-256 public key in compressed form (RFC 9053 §7.1.1): x, big-endian, and the sign bit of
+/// y. The x of a valid key is that of a point on the curve; a reader decompresses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CompressedP256 {
+    x: [u8; 32],
+    y_odd: bool,
+}
+
+impl CompressedP256 {
+    /// The x-coordinate.
+    #[must_use]
+    pub fn x(&self) -> &[u8; 32] {
+        &self.x
+    }
+
+    /// Whether y is odd: `-3` is `true`.
+    #[must_use]
+    pub fn y_odd(&self) -> bool {
+        self.y_odd
+    }
+
+    /// The compressed SEC 1 point: `0x03` for an odd y, else `0x02`, then x.
+    #[must_use]
+    pub fn sec1(&self) -> [u8; 33] {
+        let mut point = [if self.y_odd { 0x03 } else { 0x02 }; 33];
+        for (to, from) in point.iter_mut().skip(1).zip(self.x.iter()) {
+            *to = *from;
+        }
+        point
     }
 }

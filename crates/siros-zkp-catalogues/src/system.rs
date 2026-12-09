@@ -1,5 +1,6 @@
 //! The nym_auth systems of the rulebook and the requests each supports (system rulebooks,
-//! Sections 1 to 3).
+//! Sections 1 to 3): the v1 systems over the v1 items, and the 0.7 system over the decoy-digest
+//! layout (`systems/longfellow-nym_auth-0.7.md`).
 //!
 //! `urn:mms:bbs-cd:nym_auth:v1` is not listed: no Wallet proves it yet.
 
@@ -7,15 +8,20 @@ use crate::date::Date;
 use siros_zkp_req::{CredentialType, PairRefusal, ProofBackend, SystemId, ZkProof};
 
 use crate::age::Bounds;
+use crate::artifact::{ArtifactPin, CircuitArtifact};
 use crate::catalogue::{Config, Form, Item, Prf, MDOC_DOCTYPE};
 use crate::curve::{CircuitCurves, Curve};
-use crate::verifier_id::sha256;
 
 /// The largest `zk_proof` the proof backends read (`longfellow-libzk-v1`, `vega-v1`).
 pub const MAX_ZK_PROOF: usize = 1 << 20;
 
 const LONGFELLOW_ID: SystemId = SystemId::from_static("urn:circuits:longfellow:nym_auth:v1");
 const VEGA_ID: SystemId = SystemId::from_static("urn:circuits:vega:nym_auth:v1");
+/// `zkp_req`, Section 4.3: `urn:circuits:sha256:` and the SHA-256 of the artifact as
+/// distributed ([`V07_ARTIFACT`]).
+const V07_ID: SystemId = SystemId::from_static(
+    "urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd",
+);
 const LONGFELLOW_BACKENDS: &[ProofBackend] = &[ProofBackend::from_static("longfellow-libzk-v1")];
 const VEGA_BACKENDS: &[ProofBackend] = &[ProofBackend::from_static("vega-v1")];
 
@@ -26,6 +32,9 @@ pub enum NymAuthSystem {
     LongfellowV1,
     /// `urn:circuits:vega:nym_auth:v1` on `vega-v1`.
     VegaV1,
+    /// `urn:circuits:sha256:218a72…` on `longfellow-libzk-v1`: nym_auth 0.7's decoy-digest
+    /// layout (`systems/longfellow-nym_auth-0.7.md`).
+    LongfellowV07,
 }
 
 /// Why a system answers `unsupported` for an option (system rulebooks, Section 2).
@@ -36,7 +45,8 @@ pub enum Unsupported {
     NoPseudonym,
     /// `pseudonym.config` is another configuration than `known-offender-matching-ssc`.
     Config,
-    /// `pseudonym.prf` is another PRF than `sha-256`.
+    /// `pseudonym.prf` is another PRF than the system's: `sha-256` for the v1 systems,
+    /// `aes-128` for the 0.7 system.
     Prf,
     /// E or C lies outside the dates the system encodes.
     AgeBounds,
@@ -64,35 +74,7 @@ pub fn pair_code(refusal: &PairRefusal<Unsupported>) -> &'static str {
     }
 }
 
-/// A file a system rulebook pins in its Section 8.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ArtifactPin {
-    /// The file name the rulebook gives.
-    pub name: &'static str,
-    /// Its length in bytes.
-    pub len: usize,
-    /// Its SHA-256.
-    pub sha256: [u8; 32],
-}
-
-impl ArtifactPin {
-    /// Whether `bytes` are this file.
-    pub fn matches(&self, bytes: &[u8]) -> bool {
-        bytes.len() == self.len && sha256(bytes) == self.sha256
-    }
-}
-
-/// The circuit artifact of a system (Section 8): the file as distributed, one zstd frame, and
-/// its decompressed content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CircuitArtifact {
-    /// `circuits.zst` or `shapes.zst`.
-    pub compressed: ArtifactPin,
-    /// The decompressed content.
-    pub content: ArtifactPin,
-}
-
-const LONGFELLOW_ARTIFACT: CircuitArtifact = CircuitArtifact {
+static LONGFELLOW_ARTIFACT: CircuitArtifact = CircuitArtifact {
     compressed: ArtifactPin {
         name: "circuits.zst",
         len: 395_608,
@@ -113,7 +95,7 @@ const LONGFELLOW_ARTIFACT: CircuitArtifact = CircuitArtifact {
     },
 };
 
-const VEGA_ARTIFACT: CircuitArtifact = CircuitArtifact {
+static VEGA_ARTIFACT: CircuitArtifact = CircuitArtifact {
     compressed: ArtifactPin {
         name: "shapes.zst",
         len: 361_395,
@@ -134,9 +116,33 @@ const VEGA_ARTIFACT: CircuitArtifact = CircuitArtifact {
     },
 };
 
+/// The artifact of `systems/longfellow-nym_auth-0.7.md`, Section 8:
+/// `nym_auth_mdoc_v07.lfa2.zst`, one zstd frame of the LFA2 archive of the decoy-digest
+/// circuits, and the archive it decompresses to.
+pub static V07_ARTIFACT: CircuitArtifact = CircuitArtifact {
+    compressed: ArtifactPin {
+        name: "nym_auth_mdoc_v07.lfa2.zst",
+        len: 152_142,
+        sha256: [
+            0x21, 0x8a, 0x72, 0xde, 0xa3, 0x17, 0xcf, 0xcd, 0xe2, 0xe7, 0x15, 0x86, 0x0e, 0x6b,
+            0x3a, 0x5d, 0xda, 0x2c, 0x67, 0x26, 0x0f, 0x4c, 0xf9, 0xe8, 0x31, 0x1c, 0x62, 0xef,
+            0x90, 0x0c, 0x34, 0xbd,
+        ],
+    },
+    content: ArtifactPin {
+        name: "nym_auth_mdoc_v07.lfa2.zst, decompressed",
+        len: 564_732,
+        sha256: [
+            0x77, 0x4c, 0x68, 0x84, 0x21, 0x01, 0x7c, 0x64, 0xcf, 0x47, 0x37, 0x1b, 0x5a, 0x6e,
+            0x59, 0xb0, 0x55, 0xbb, 0xc1, 0x02, 0x7d, 0xf4, 0x9a, 0xc4, 0x1c, 0x1a, 0x00, 0x2d,
+            0x18, 0x83, 0xf3, 0x29,
+        ],
+    },
+};
+
 impl NymAuthSystem {
     /// Every system of this crate.
-    pub const ALL: [Self; 2] = [Self::LongfellowV1, Self::VegaV1];
+    pub const ALL: [Self; 3] = [Self::LongfellowV1, Self::VegaV1, Self::LongfellowV07];
 
     /// The system identifier.
     #[must_use]
@@ -144,6 +150,7 @@ impl NymAuthSystem {
         match self {
             Self::LongfellowV1 => LONGFELLOW_ID,
             Self::VegaV1 => VEGA_ID,
+            Self::LongfellowV07 => V07_ID,
         }
     }
 
@@ -157,7 +164,7 @@ impl NymAuthSystem {
     #[must_use]
     pub fn backends(self) -> &'static [ProofBackend] {
         match self {
-            Self::LongfellowV1 => LONGFELLOW_BACKENDS,
+            Self::LongfellowV1 | Self::LongfellowV07 => LONGFELLOW_BACKENDS,
             Self::VegaV1 => VEGA_BACKENDS,
         }
     }
@@ -179,7 +186,7 @@ impl NymAuthSystem {
     #[must_use]
     pub const fn curves(self) -> CircuitCurves {
         match self {
-            Self::LongfellowV1 | Self::VegaV1 => CircuitCurves::P256,
+            Self::LongfellowV1 | Self::VegaV1 | Self::LongfellowV07 => CircuitCurves::P256,
         }
     }
 
@@ -207,18 +214,28 @@ impl NymAuthSystem {
         curves
     }
 
-    /// The dates E and C may take (Section 2): 0000-01-01 to 9999-12-31 for both systems.
+    /// The dates E and C may take (Section 2): 0000-01-01 to 9999-12-31 for every system.
     pub fn bound_window(self) -> (Date, Date) {
         match self {
-            Self::LongfellowV1 | Self::VegaV1 => (Date::FIRST, Date::LAST),
+            Self::LongfellowV1 | Self::VegaV1 | Self::LongfellowV07 => (Date::FIRST, Date::LAST),
+        }
+    }
+
+    /// The PRF the system's `pseudonym` takes (Section 2).
+    #[must_use]
+    pub fn prf(self) -> Prf {
+        match self {
+            Self::LongfellowV1 | Self::VegaV1 => Prf::Sha256,
+            Self::LongfellowV07 => Prf::Aes128,
         }
     }
 
     /// The circuit artifact the system rulebook pins (Section 8).
-    pub fn circuit_artifact(self) -> CircuitArtifact {
+    pub fn circuit_artifact(self) -> &'static CircuitArtifact {
         match self {
-            Self::LongfellowV1 => LONGFELLOW_ARTIFACT,
-            Self::VegaV1 => VEGA_ARTIFACT,
+            Self::LongfellowV1 => &LONGFELLOW_ARTIFACT,
+            Self::VegaV1 => &VEGA_ARTIFACT,
+            Self::LongfellowV07 => &V07_ARTIFACT,
         }
     }
 
@@ -226,7 +243,7 @@ impl NymAuthSystem {
     #[must_use]
     pub fn zk_proof_len(self) -> Option<usize> {
         match self {
-            Self::LongfellowV1 => None,
+            Self::LongfellowV1 | Self::LongfellowV07 => None,
             Self::VegaV1 => Some(96_079),
         }
     }
@@ -257,7 +274,7 @@ impl NymAuthSystem {
         if *pseudonym.config() != Config::KnownOffenderMatchingSsc {
             return Err(Unsupported::Config);
         }
-        if pseudonym.prf() != Prf::Sha256 {
+        if pseudonym.prf() != self.prf() {
             return Err(Unsupported::Prf);
         }
         let (min, max) = self.bound_window();

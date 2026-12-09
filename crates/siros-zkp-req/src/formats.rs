@@ -2,9 +2,10 @@
 
 use crate::member::MemberFault;
 use serde_json::Value;
+use siros_openid4vp::json::Node;
 
 use crate::ids::{ProofBackend, SystemId};
-use crate::json::non_empty_strings;
+use crate::json::{non_empty_strings, Json};
 use crate::outcome::RequestRule;
 
 /// What the Verifier says it can verify.
@@ -33,22 +34,49 @@ impl ZkpFormats {
             Some(Value::Object(entry)) => entry,
             Some(_) => return Err(RequestRule::FormatsMissing(MemberFault::WrongType)),
         };
+        // The deployed verifier's config schema names the member
+        // proof_system_values (the draft-era spelling); the rulebook
+        // (docs/zkp_req_request.md §1.2) says proof_backend_values.
+        // Accept both — the spec spelling wins when both are present.
+        // (wallet-core #124: the verifier-core maps its config to the
+        // advertised metadata verbatim, so the draft spelling rides the
+        // wire until the verifier-core aligns.)
+        Self::of(
+            entry
+                .get("proof_backend_values")
+                .or_else(|| entry.get("proof_system_values")),
+            entry.get("system_id_values"),
+        )
+    }
+
+    /// Reads the `zkp_req` member of the Verifier's `vp_formats_supported` as the core reads it:
+    /// the format's value of `QueryContext::supported`, `None` when the Verifier states none. It
+    /// takes `proof_system_values` beside `proof_backend_values`, as
+    /// [`ZkpFormats::from_client_metadata`] does.
+    ///
+    /// # Errors
+    ///
+    /// The rules of [`ZkpFormats::from_client_metadata`].
+    pub fn from_member(member: Option<&Node<'_>>) -> Result<Self, RequestRule> {
+        let entry = match member {
+            None => return Err(RequestRule::FormatsMissing(MemberFault::Absent)),
+            Some(Node::Object(entry)) => entry,
+            Some(_) => return Err(RequestRule::FormatsMissing(MemberFault::WrongType)),
+        };
+        Self::of(
+            entry
+                .get("proof_backend_values")
+                .or_else(|| entry.get("proof_system_values")),
+            entry.get("system_id_values"),
+        )
+    }
+
+    /// The lists of `proof_backends` and `systems`, each a non-empty array of strings.
+    fn of<J: Json>(proof_backends: Option<&J>, systems: Option<&J>) -> Result<Self, RequestRule> {
         Ok(Self {
-            // The deployed verifier's config schema names the member
-            // proof_system_values (the draft-era spelling); the rulebook
-            // (docs/zkp_req_request.md §1.2) says proof_backend_values.
-            // Accept both — the spec spelling wins when both are present.
-            // (wallet-core #124: the verifier-core maps its config to the
-            // advertised metadata verbatim, so the draft spelling rides the
-            // wire until the verifier-core aligns.)
-            proof_backends: non_empty_strings(
-                entry
-                    .get("proof_backend_values")
-                    .or_else(|| entry.get("proof_system_values")),
-                ProofBackend::new,
-            )
-            .map_err(RequestRule::ProofBackendValuesInvalid)?,
-            systems: non_empty_strings(entry.get("system_id_values"), SystemId::new)
+            proof_backends: non_empty_strings(proof_backends, ProofBackend::new)
+                .map_err(RequestRule::ProofBackendValuesInvalid)?,
+            systems: non_empty_strings(systems, SystemId::new)
                 .map_err(RequestRule::SystemIdValuesInvalid)?,
         })
     }

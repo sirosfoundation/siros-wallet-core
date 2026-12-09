@@ -251,6 +251,34 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureStr
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_DOWNLOAD_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_DOWNLOAD_METHOD0
+typedef void (*UniffiCallbackInterfaceCircuitDownloadMethod0)(uint64_t, RustBuffer, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD0
+typedef void (*UniffiCallbackInterfaceCircuitFilesMethod0)(uint64_t, RustBuffer, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD1
+typedef void (*UniffiCallbackInterfaceCircuitFilesMethod1)(uint64_t, RustBuffer, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CIRCUIT_FILES_METHOD2
+typedef void (*UniffiCallbackInterfaceCircuitFilesMethod2)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_HOST_METHOD0
 typedef void (*UniffiCallbackInterfaceHostMethod0)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
@@ -376,6 +404,24 @@ typedef void (*UniffiCallbackInterfacePresentationHostMethod2)(uint64_t, RustBuf
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PRESENTATION_HOST_METHOD3
 typedef void (*UniffiCallbackInterfacePresentationHostMethod3)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
     );
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CIRCUIT_DOWNLOAD
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CIRCUIT_DOWNLOAD
+typedef struct UniffiVTableCallbackInterfaceCircuitDownload {
+    UniffiCallbackInterfaceCircuitDownloadMethod0 _Nonnull download;
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+} UniffiVTableCallbackInterfaceCircuitDownload;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CIRCUIT_FILES
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CIRCUIT_FILES
+typedef struct UniffiVTableCallbackInterfaceCircuitFiles {
+    UniffiCallbackInterfaceCircuitFilesMethod0 _Nonnull read;
+    UniffiCallbackInterfaceCircuitFilesMethod1 _Nonnull keep;
+    UniffiCallbackInterfaceCircuitFilesMethod2 _Nonnull evict;
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+} UniffiVTableCallbackInterfaceCircuitFiles;
 
 #endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_HOST
@@ -527,6 +573,16 @@ RustBuffer uniffi_engine_adapter_sdk_fn_method_wmpmls_remove_member(void*_Nonnul
 RustBuffer uniffi_engine_adapter_sdk_fn_method_wmpmls_self_update(void*_Nonnull ptr, RustBuffer group_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_CIRCUITDOWNLOAD
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_CIRCUITDOWNLOAD
+void uniffi_engine_adapter_sdk_fn_init_callback_vtable_circuitdownload(UniffiVTableCallbackInterfaceCircuitDownload* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_CIRCUITFILES
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_CIRCUITFILES
+void uniffi_engine_adapter_sdk_fn_init_callback_vtable_circuitfiles(UniffiVTableCallbackInterfaceCircuitFiles* _Nonnull vtable
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_HOST
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_HOST
 void uniffi_engine_adapter_sdk_fn_init_callback_vtable_host(UniffiVTableCallbackInterfaceHost* _Nonnull vtable
@@ -545,6 +601,11 @@ void uniffi_engine_adapter_sdk_fn_init_callback_vtable_pdp(UniffiVTableCallbackI
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PRESENTATIONHOST
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PRESENTATIONHOST
 void uniffi_engine_adapter_sdk_fn_init_callback_vtable_presentationhost(UniffiVTableCallbackInterfacePresentationHost* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CIRCUIT_ARTIFACT
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CIRCUIT_ARTIFACT
+RustBuffer uniffi_engine_adapter_sdk_fn_func_circuit_artifact(RustBuffer system_id, RustBuffer files, RustBuffer download, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE
@@ -848,6 +909,12 @@ void ffi_engine_adapter_sdk_rust_future_free_void(uint64_t handle
 void ffi_engine_adapter_sdk_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CIRCUIT_ARTIFACT
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CIRCUIT_ARTIFACT
+uint16_t uniffi_engine_adapter_sdk_checksum_func_circuit_artifact(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CREATE_ENGINE
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CREATE_ENGINE
 uint16_t uniffi_engine_adapter_sdk_checksum_func_create_engine(void
@@ -965,6 +1032,30 @@ uint16_t uniffi_engine_adapter_sdk_checksum_method_wmpmls_self_update(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_CONSTRUCTOR_WMPMLS_NEW
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_CONSTRUCTOR_WMPMLS_NEW
 uint16_t uniffi_engine_adapter_sdk_checksum_constructor_wmpmls_new(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITDOWNLOAD_DOWNLOAD
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITDOWNLOAD_DOWNLOAD
+uint16_t uniffi_engine_adapter_sdk_checksum_method_circuitdownload_download(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_READ
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_READ
+uint16_t uniffi_engine_adapter_sdk_checksum_method_circuitfiles_read(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_KEEP
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_KEEP
+uint16_t uniffi_engine_adapter_sdk_checksum_method_circuitfiles_keep(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_EVICT
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_CIRCUITFILES_EVICT
+uint16_t uniffi_engine_adapter_sdk_checksum_method_circuitfiles_evict(void
     
 );
 #endif

@@ -52,7 +52,24 @@ All notable changes to this workspace. The format follows
 - siros-openid4vp: `Prepared::need` states the authentication strength phase 2 needs;
   `RedirectTarget::response_code` reads §13.3's code; `Rejected::refusal` answers a rejection
   with `access_denied`.
-
+- nym_auth 0.7 beside the v1 systems (milestone 9, Z2 to Z6):
+  - a host obtains circuit artifacts through `CircuitSource`, and only a `Pinned` file reaches a
+    loader;
+  - the Longfellow backend reads the LFA2 archive and checks it against
+    `systems/longfellow-nym_auth-0.7.md` §8;
+  - the decoy-digest system `urn:circuits:sha256:218a72…` proves and verifies, with the `aes-128`
+    pseudonym and the opening of `bsc`;
+  - the attestation's layout selects the system;
+  - the item layout's wallet side records its private positions, behind its unpublished pin.
+- `siros-openid4vp::host::AnsweredContext::verifier` gives a format's phase 2 the Verifier the core
+  authenticated: its id and the trust decision's facts.
+- siros-zkp-catalogues' feature `plugin` is the `zkp_req` format plug-in of the core's flows:
+  - phase 1 reads the query by zkp_req's, the catalogue's and nym_auth's rules, selects the system
+    by the credential's layout, and draws the card;
+  - phase 2 derives nym_auth's `verifier_id` from the authenticated Verifier, revalidates at the
+    platform's clock, and asks for the device key's signature (D2). The signature resumes the
+    step that proves through the prover `NymProver` shares, and gives a `ZkpPresentation`;
+  - `NymSecrets` gives the seeds; `plugin::Registered` holds a nym_auth credential under `zkp_req`.
 - siros-zkp-catalogues carries `main`'s zkp_req work on the core's crates:
   - the rulebook registry, the standard pattern and the nym_auth rulebook as config (#198);
   - the rulebook-declared features (G1), the generic `Prover<R>` and `ProofVerifier<S>` (G4),
@@ -62,6 +79,17 @@ All notable changes to this workspace. The format follows
   - `age_check`'s bound form (`ge`, `le`) and `proof_system_values` beside `proof_backend_values`.
 - siros-zkp-req-wasm exposes the presenter chain to JS (`ZkpPresenter`, #45), with the prover's
   pin-retry contract.
+- Each host that proves obtains its circuit artifacts through `CircuitSource`, and only a
+  `Pinned` file reaches a loader (`systems/longfellow-nym_auth-0.7.md` §8):
+  - siros-zkp-req-wasm's `obtainProver` reads a Cache Storage cache, then the page's mirrors.
+    `ZkpProvers.add` holds its answer, and `ZkpPresenter.system()` names the selected system;
+  - engine-adapter-sdk's `circuit_artifact` reads the app's `CircuitFiles` callbacks, then its
+    `CircuitDownload`;
+  - engine-adapter-server's `circuits::CircuitFiles` keeps the files in a directory.
+- The mini-wallet's presenter takes `mirrors`, `cacheName` and `systems`. It obtains the prover
+  of the system that `prepare` selects, and `circuitsUrl` locates the v1 Longfellow file.
+- The wasm `seedCommits` judges a decoy-digest credential: the seed must open `bsc` (nym_auth
+  0.7, "Issuance of the seeds").
 - siros-mdoc's `SigStructure::digest_for` gives SHA-384 for ES384.
 - `siros-openid4vp::cbor::Written` reads a data item by `decode`'s rules and keeps each part's
   encoding as written (`Written::encoding`, `Content`). `distinct_map` takes its pairs too.
@@ -954,6 +982,11 @@ All notable changes to this workspace. The format follows
 
 ### Fixed
 
+- The mini-wallet reads `seedCommits` and `credentialUsable` from the presenter wasm's module.
+  It looked for them on `ZkpPresenter`, so the receipt check and the expiry filter never ran the
+  wasm's check.
+- The realeyes example's presenter wasm is rebuilt. Its `prepare` required `system`, which the
+  mini-wallet leaves to the wasm's selection.
 - The Valkey stores work inside a Tokio runtime of either flavour. They run each command through
   `Valkey::run`.
 - The engine server sweeps the expired sessions and nonces every `sweep_interval_secs`

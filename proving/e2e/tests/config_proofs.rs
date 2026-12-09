@@ -25,6 +25,7 @@ use siros_openid4vp::wallet::DerCertificate;
 use siros_trust::{AdmittedIssuer, Certificate, IssuerChain, TrustStore, Unadmitted};
 use siros_zkp_backend_longfellow::{LongfellowProver, LongfellowVerifier};
 use siros_zkp_backend_vega::VegaNymAuth;
+use siros_zkp_catalogues::artifact::Pinned;
 use siros_zkp_catalogues::attestation::{SecretSeed, TestedAttestation};
 use siros_zkp_catalogues::catalogue::{Catalogued, NymAuthQuery};
 use siros_zkp_catalogues::date::DateTime;
@@ -46,16 +47,18 @@ use siros_zkp_catalogues::verify::{verify, Tolerance, VerifyInput};
 use siros_zkp_req::{ZkpFormats, ZkpReqQuery};
 use zeroize::Zeroizing;
 
-fn artifact(path: &str) -> Vec<u8> {
+/// The fetched artifact at `path`, checked against `system`'s pin.
+fn pinned(system: NymAuthSystem, path: &str) -> Pinned {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../artifacts")
         .join(path);
-    std::fs::read(&file).unwrap_or_else(|e| {
+    let bytes = std::fs::read(&file).unwrap_or_else(|e| {
         panic!(
             "{}: {e}; run proving/scripts/fetch-artifacts.sh",
             file.display()
         )
-    })
+    });
+    Pinned::check(&system.circuit_artifact().compressed, bytes).unwrap()
 }
 
 /// The admission of the fixture credential's issuer for the query, at `now`.
@@ -208,7 +211,7 @@ fn run(
 #[test]
 #[ignore = "real proofs: run with --release after proving/scripts/fetch-artifacts.sh"]
 fn longfellow_config_composed() {
-    let circuits = artifact("longfellow/circuits.zst");
+    let circuits = pinned(NymAuthSystem::LongfellowV1, "longfellow/circuits.zst");
     let prover = LongfellowProver::load(&circuits).unwrap();
     let verifier = LongfellowVerifier::load(&circuits).unwrap();
     run(NymAuthSystem::LongfellowV1, &prover, &verifier);
@@ -218,6 +221,6 @@ fn longfellow_config_composed() {
 #[test]
 #[ignore = "real proofs: run with --release after proving/scripts/fetch-artifacts.sh"]
 fn vega_config_composed() {
-    let keys = VegaNymAuth::load(&artifact("vega/shapes.zst")).unwrap();
+    let keys = VegaNymAuth::load(&pinned(NymAuthSystem::VegaV1, "vega/shapes.zst")).unwrap();
     run(NymAuthSystem::VegaV1, &keys, &keys);
 }

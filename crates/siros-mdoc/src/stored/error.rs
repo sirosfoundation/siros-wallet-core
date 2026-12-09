@@ -335,7 +335,9 @@ pub enum DeviceKeyFault {
     #[explain(id = "stored.device_key_fault.curve")]
     Curve,
     /// A P-256 key's `x` (label -2) or `y` (label -3) is not a 32-byte string.
-    #[error("a P-256 key's `x` (label -2) or `y` (label -3) is not a 32-byte string")]
+    #[error(
+        "a P-256 key's `x` (label -2) is not a 32-byte string, or its `y` (label -3) neither one nor a boolean"
+    )]
     #[explain(id = "stored.device_key_fault.coordinate")]
     Coordinate,
     /// `alg` (label 3) is a signature algorithm the curve does not make (RFC 9052 §7.1; RFC 9053

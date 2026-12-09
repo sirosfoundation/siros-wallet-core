@@ -4,7 +4,18 @@
 layer and of the nym_auth function catalogue, for the matcher, the wallet hosts and the verifier.
 They implement the draft of the nym_auth rulebook repository at commit `e65861c`:
 `zkp_req.md` (0.1), `nym_auth_rulebook.md` (0.5), `systems/longfellow-nym_auth-v1.md` and
-`systems/vega-nym_auth-v1.md`. The BBS-CD system is outside this version.
+`systems/vega-nym_auth-v1.md`. They also implement nym_auth 0.7 at commit `8fafd9c`:
+`nym_auth_rulebook.md` and `systems/longfellow-nym_auth-0.7.md`. The item layout follows
+`systems/longfellow-nym_auth-0.7-item.md`, whose artifact is not published yet. The BBS-CD
+system is outside this version.
+
+The attestation's layout selects the system (nym_auth 0.7, "Systems"):
+
+| Layout | Attestation | Systems |
+| :-- | :-- | :-- |
+| v1 items | `birth_date`, `ssc` and `psc` under the nym_auth `docType`'s namespace | `urn:circuits:longfellow:nym_auth:v1`, `urn:circuits:vega:nym_auth:v1` |
+| decoy-digest | `bsc` and `psc` as the MSO's digests under `eu.nym_auth.v1`, in the compact profile | `urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd` |
+| item | `bsc` and `psc` items of `eu.nym_auth.v1`, in a credential of any `docType` | none until its artifact is published: `credential_form` |
 
 `siros-zkp-req` holds no prover. The zk-cred repositories hold the provers and the witness
 builders; `proving/siros-zkp-backend-longfellow` and `proving/siros-zkp-backend-vega` put them
@@ -18,7 +29,7 @@ behind the nym_auth prover interface and the rulebooks' artifact pins.
 | `siros-zkp-catalogues` | The catalogue (`pseudonym`, `age_check` with E and C), `verifier_id`, the Longfellow and Vega systems, the session binding, the request policy. With the default feature `credential`: the nym_auth form of an mdoc, the Wallet's credential tests, the prover interface and the verifier (`siros-mdoc`'s stored mdoc, `siros-trust`, `zeroize`). With `request`: the nym_auth request of the core's authenticated request, the answer of an option and its presentation. With `test-fixtures`: a test issuer, signed requests through the core and `siros-x509`, and a test host. | 1.89 |
 | `siros-dc-matcher-core` | The matcher. It plans `zkp_req` with the two crates above, without `credential`. | 1.82 |
 | `siros-dc-matcher-ffi` | Module `zkp_req`: the session, the `vp_token` and the verifier for Kotlin and Swift (UniFFI), around a host's proof verifier. | 1.88 |
-| `siros-zkp-backend-longfellow` | `urn:circuits:longfellow:nym_auth:v1` on `longfellow-libzk-v1`: `LongfellowProver` and `LongfellowVerifier` over zk-cred-longfellow. | 1.95 |
+| `siros-zkp-backend-longfellow` | `urn:circuits:longfellow:nym_auth:v1` on `longfellow-libzk-v1`: `LongfellowProver` and `LongfellowVerifier` over zk-cred-longfellow. nym_auth 0.7's decoy-digest system: `v07::V07Prover` and `v07::V07Verifier` over google/longfellow-zk's runtime, with the public reference's witness program. | 1.95 |
 | `siros-zkp-backend-vega` | `urn:circuits:vega:nym_auth:v1` on `vega-v1`: `VegaNymAuth` over zk-cred-vega. | 1.95 |
 | `siros-zkp-req-wasm` | The browser's provers over both backends and the `vp_token` (`wasm-bindgen`). | 1.95 |
 
@@ -124,15 +135,32 @@ credential lies outside the form of Section 2), `Cancelled`, `Unavailable`, `Fai
 
 Every other error is `ProverFailure::Failed` or `ProofFailure::Internal`.
 
-The host fetches the circuit artifact. Each backend checks it against the pin of its system
-rulebook's Section 8 (`NymAuthSystem::circuit_artifact`) before it decompresses it; zk-cred then
-checks the content against its own pin. `proving/scripts/fetch-artifacts.sh` downloads both
-artifacts from their reference copies.
+Each host obtains a system's circuit artifact through `CircuitSource`
+(`siros_zkp_catalogues::artifact`). `Sources` asks the host's store first, then each mirror in
+order. `Pinned::check` compares the size, then the SHA-256, with the pin of the system
+rulebook's Section 8 (`NymAuthSystem::circuit_artifact`). A stored copy that fails it is
+evicted, and a mirror's copy that passes is kept. Only a `Pinned` file reaches a backend, which
+checks the decompressed content against its own pin.
+
+| Host | Entry | Store | Mirrors |
+| :-- | :-- | :-- | :-- |
+| Browser | siros-zkp-req-wasm's `obtainProver` | a Cache Storage cache | the page's `fetch`: the v1 Longfellow file's URL, then base URLs |
+| Mobile | engine-adapter-sdk's `circuit_artifact` | the app's bundle or storage (`CircuitFiles`) | the app's `CircuitDownload` |
+| Server and headless | engine-adapter-server's `circuits::CircuitFiles` | a directory | none |
+
+No host in this repository proves natively. A native prover of the server or the headless
+holder obtains its file from `Sources` over `CircuitFiles`, and hands the `Pinned` file to its
+loader. `proving/scripts/fetch-artifacts.sh` downloads every artifact from its reference copy.
 
 | System | Artifact | Bytes | SHA-256 |
 | :-- | :-- | --: | :-- |
-| Longfellow | `circuits.zst` | 395,608 | `6c4b96ed…5c3b` |
-| Vega | `shapes.zst` | 361,395 | `b457ba53…b4df` |
+| Longfellow v1 | `circuits.zst` | 395,608 | `6c4b96ed…5c3b` |
+| Vega v1 | `shapes.zst` | 361,395 | `b457ba53…b4df` |
+| Longfellow 0.7, decoy-digest | `nym_auth_mdoc_v07.lfa2.zst` | 152,142 | `218a72de…34bd` |
+
+The 0.7 artifact is one zstd frame of an LFA2 archive of two LFC2 circuits. The Longfellow
+backend reads the archive and checks each entry's offset, field, circuit id, size and SHA-256
+against the system rulebook's table (`v07::ARCHIVE`). The circuit reader recomputes each id.
 
 ## API
 
@@ -149,8 +177,11 @@ artifacts from their reference copies.
   item. `Unusable` carries the Section 9 codes of the failed tests.
 * `attestation::UsableAttestation::new(tested, admitted, query)` takes the `AdmittedIssuer`
   (`siros-trust`) of the same Document Signer for the same query (N3), or gives `OtherIssuer`.
-* `attestation::OpenedSeed::open(credential, &SecretSeed)` requires `SHA-256(secret_seed) = ssc`;
-  `Answer::new` opens it again for each answer.
+* `attestation::OpenedSeed::open(credential, &SecretSeed)` requires `SHA-256(secret_seed) = ssc`
+  for the v1 items. For nym_auth 0.7 the seed must open `bsc`, which gives the committed
+  `birth_date`. `Answer::new` opens it again for each answer.
+* `registry::select(mdoc, formats)` gives the first of the Verifier's systems that reads the
+  attestation's layout (`layout::Layout`).
 * `request::NymAuthRequest::new(&Authenticated, VerifierIdForm, &Registry)` (feature `request`)
   gives the `Session` of a verified request, or the `RequestRefusal`. The request is signed
   (`openid4vp-v1-signed` over the DC API), trusted, and answered in a Response Mode that

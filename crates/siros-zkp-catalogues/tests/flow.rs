@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use siros_openid4vp::cbor::Value as Cbor;
 use siros_trust::Certificate;
 use siros_zkp_catalogues::date::DateTime;
+use siros_zkp_catalogues::layout::Layout;
 use siros_zkp_catalogues::prover::ProofFailure;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::verify::{verify, Rejection, Tolerance, VerifyInput};
@@ -132,7 +133,7 @@ fn honest_path_per_system() {
     let query = two_option_query();
     let ds = Issuer::root(0x11, "Test Document Signer");
     let trust_anchors = vec![Certificate::parse(&ds.der).unwrap()];
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         let presented = present_with(system, &query, &ds);
         assert_eq!(presented.req_set, Some(ReqSetIndex::new(0)));
         assert_eq!(presented.system_id, system.id());
@@ -291,7 +292,7 @@ fn tampering_is_refused_by_the_proof() {
     let query = two_option_query();
     let ds = Issuer::root(0x11, "Test Document Signer");
     let trust_anchors = vec![Certificate::parse(&ds.der).unwrap()];
-    for system in NymAuthSystem::ALL {
+    for &system in Layout::V1Items.systems() {
         let honest = present_with(system, &query, &ds).encode().unwrap();
         let cases = [
             ("proof_time", edited(&honest, later_proof_time), NONCE),

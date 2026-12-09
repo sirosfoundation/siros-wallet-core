@@ -8,8 +8,10 @@
 | `session.json` | the `SessionTranscript` of both channels and e2 | `tests/known_answers.rs` |
 | `pseudonym.json` | `verifier_input` and the `sha-256` pseudonym | `tests/known_answers.rs` |
 | `readdit.json` | readdit's values for a credential, a session and a v0.4 presentation | `tests/readdit.rs` |
+| `nym_auth_v0.7_item/` | nym_auth 0.7's item layout: three honest credentials, one with longer heads, and the reference statement's instances (`statements.json`) | `tests/item_layout.rs`; `tests/selection.rs` |
 
-The rulebook is the nym_auth rulebook repository at commit `e65861c`. `scripts/vectors_digest.sh`
+The rulebook is the nym_auth rulebook repository at commit `e65861c`. The item-layout vectors
+are those of its item-layout branch at commit `8063cca`. `scripts/vectors_digest.sh`
 prints the digest of the whole set, with the protocol's request vectors.
 
 ## `request/`

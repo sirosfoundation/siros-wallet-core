@@ -72,8 +72,9 @@ use crate::{from_js, host, JsProofJob, JsProofOutput};
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JsPrepareInput {
-    /// The system to prove with (`urn:circuits:longfellow:nym_auth:v1`).
-    system: String,
+    /// The system to prove with. Absent: the first of the request's `system_id_values` that
+    /// reads the credential's layout (nym_auth 0.7, "Systems").
+    system: Option<String>,
     /// The rulebook registry entry to compose through: `"config nym_auth"` (the default,
     /// also what an absent member selects) or `"native nym_auth"` — the native plugin (the
     /// hand-written chain). #198's registry: both shapes behind one entry.
@@ -172,9 +173,15 @@ impl ZkpPresenter {
         // The registry's composition: the selected chain's system lookup,
         // query read, pair, credential tests, admission check, answer and
         // statement — one refusal shape for every phase.
+        let system = match &input.system {
+            Some(system) => SystemId::new(system),
+            None => registry::select(&mdoc, &formats)
+                .map_err(|e| host(e.code()))?
+                .id(),
+        };
         let prepared = registry::present(
             rulebook,
-            &SystemId::new(&input.system),
+            &system,
             &zkp_query,
             &formats,
             &mdoc,
@@ -199,6 +206,14 @@ impl ZkpPresenter {
     #[wasm_bindgen(js_name = prepareComposed)]
     pub fn prepare_composed(input: JsValue) -> Result<ZkpPresenter, JsValue> {
         Self::prepare(input)
+    }
+
+    /// The identifier of the system the statement proves with: the input's `system`, or the one
+    /// `prepare` selected by the credential's layout (nym_auth 0.7, "Systems"). The host loads
+    /// this system's prover before [`crate::ZkpProvers::prove_job`].
+    #[wasm_bindgen(js_name = system)]
+    pub fn system(&self) -> String {
+        self.prepared.statement().system.id().as_str().to_owned()
     }
 
     /// The bytes the device key signs — ES256 over these, host-side (the
@@ -430,17 +445,19 @@ struct UsableAnswer {
     code: String,
 }
 
-/// Whether the delivered `seed` commits to the credential's own seed
-/// commitment — the receipt-time check (#186's class), read through the
-/// rulebook's declared seed-path (G8, #198): the claim the check walks is
-/// the rulebook's own table row, not a hardwired name. Answers
-/// `{commits: true}` or `{commits: false}` — the auxiliary-data shape's
-/// relation (privatedata v0.1 §7), `SHA-256(seed)` against the row's
-/// 32-byte value — or `null` when the check cannot judge: the credential
-/// is not the rulebook's doctype, its form breaks a reading rule, or the
-/// seed is not 16 bytes. The seam's fail-open is the caller's to interpret
-/// (the store takes the record as delivered; the proving step validates
-/// the document itself).
+/// Whether the delivered `seed` opens the credential's own commitment: the
+/// receipt-time check (#186's class) of `attestation::seed_opens`.
+///
+/// - A decoy-digest credential: the seed opens `bsc` (nym_auth 0.7,
+///   "Issuance of the seeds").
+/// - The v1 items: `SHA-256(seed)` equals the `ssc` row of the rulebook's
+///   declared seed-path (G8, #198; privatedata v0.1 §7).
+///
+/// Answers `{commits: true}` or `{commits: false}`, or `null` when the check
+/// cannot judge: the credential is no nym_auth attestation, its form breaks a
+/// reading rule, or the seed is not 16 bytes. The caller interprets the
+/// `null`: the store takes the record as delivered, and the proving step
+/// validates the document itself.
 #[wasm_bindgen(js_name = seedCommits)]
 pub fn seed_commits(credential_b64: &str, seed: Vec<u8>) -> JsValue {
     let Ok(seed) = <[u8; 16]>::try_from(seed) else {
@@ -449,9 +466,8 @@ pub fn seed_commits(credential_b64: &str, seed: Vec<u8>) -> JsValue {
     let Ok(mdoc) = StoredMdoc::parse(credential_b64) else {
         return JsValue::NULL;
     };
-    let Some(commits) = siros_zkp_catalogues::pattern::receipt::seed_commits::<
-        siros_zkp_catalogues::rulebook::NymAuthRulebook,
-    >(&mdoc, &seed) else {
+    let seed = SecretSeed::new(Zeroizing::new(seed));
+    let Some(commits) = siros_zkp_catalogues::attestation::seed_opens(&mdoc, &seed) else {
         return JsValue::NULL;
     };
     serde_wasm_bindgen::to_value(&SeedCommitsAnswer { commits }).unwrap_or(JsValue::NULL)

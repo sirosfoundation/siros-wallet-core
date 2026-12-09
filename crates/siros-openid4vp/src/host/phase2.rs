@@ -63,9 +63,11 @@ pub trait ProfileHost<H>: Profile {
 }
 
 /// A format's phase 2 over the build's host: each query read again under the response mode the
-/// request's rules accepted. Only that reading has phase-2 methods.
+/// request's rules accepted, with the Verifier the core authenticated. Only that reading has
+/// phase-2 methods.
 pub trait FormatHost<H>: Format {
-    /// The query read for phase 2, with the rules phase 1 read it with; refused with the format's
+    /// The query read for phase 2, with the rules phase 1 read it with and the format's rules that
+    /// read the authenticated Verifier ([`AnsweredContext::verifier`]); refused with the format's
     /// request rules it breaks, as [`Format::query`] refuses it.
     ///
     /// # Errors

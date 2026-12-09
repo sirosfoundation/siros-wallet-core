@@ -266,6 +266,70 @@ pub fn pseudonym_sha256(
     PseudonymValue(hash.finalize().into())
 }
 
+/// H of the `aes-128` PRF: `SHA-256(DST ‖ prover_input ‖ verifier_input)` with
+/// `DST = "nym_auth/v1/aes-128/" ‖ <config>` for `ver` 1 (nym_auth 0.7, "PRF `aes-128`"). Both
+/// sides compute it; it is a public value of the statement.
+#[must_use]
+pub fn aes_block(
+    config: &Config,
+    prover_input: &ProverInput,
+    verifier_input: &VerifierInput,
+) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"nym_auth/v1/aes-128/");
+    hash.update(config.as_str().as_bytes());
+    hash.update(prover_input.0);
+    hash.update(verifier_input.0);
+    hash.finalize().into()
+}
+
+/// `pseudonym = AES-128-Enc(seed, H[0..16]) ‖ AES-128-Enc(seed, H[16..32])`, the `aes-128` PRF
+/// of `ver` 1 with H from [`aes_block`] (nym_auth 0.7, "PRF `aes-128`").
+#[cfg(feature = "credential")]
+#[must_use]
+pub fn pseudonym_aes128(seed: &[u8; 16], block: &[u8; 32]) -> PseudonymValue {
+    let [first, second] = halves(block);
+    let mut value = [0; 32];
+    for (to, from) in value
+        .iter_mut()
+        .zip(aes128(seed, &first).iter().chain(&aes128(seed, &second)))
+    {
+        *to = *from;
+    }
+    PseudonymValue(value)
+}
+
+/// The two 16-byte halves of 32 bytes.
+#[cfg(feature = "credential")]
+#[must_use]
+pub fn halves(bytes: &[u8; 32]) -> [[u8; 16]; 2] {
+    let mut halves = [[0; 16]; 2];
+    for (to, from) in halves.iter_mut().flatten().zip(bytes) {
+        *to = *from;
+    }
+    halves
+}
+
+/// `AES-128-Enc(key, block)`: the block cipher of FIPS 197 on one block, without a mode.
+#[cfg(feature = "credential")]
+#[must_use]
+pub fn aes128(key: &[u8; 16], block: &[u8; 16]) -> [u8; 16] {
+    use aes::cipher::{BlockEncrypt, KeyInit};
+    let mut out = aes::Block::from(*block);
+    aes::Aes128::new(key.into()).encrypt_block(&mut out);
+    out.into()
+}
+
+/// `AES-128-Dec(key, block)`: the inverse of [`aes128`].
+#[cfg(feature = "credential")]
+#[must_use]
+pub fn aes128_decrypt(key: &[u8; 16], block: &[u8; 16]) -> [u8; 16] {
+    use aes::cipher::{BlockDecrypt, KeyInit};
+    let mut out = aes::Block::from(*block);
+    aes::Aes128::new(key.into()).decrypt_block(&mut out);
+    out.into()
+}
+
 /// SHA-256.
 #[must_use]
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {

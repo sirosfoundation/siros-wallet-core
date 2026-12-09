@@ -818,11 +818,10 @@ test("the port's receipt check delegates to the presenter's seedCommits when the
   const seed = Buffer.alloc(16, 7);
   const credential = await buildMdocWithSsc(seed); // the walk's answer for THIS seed is true
   const moduleText = `export default async () => {};
-export const ZkpPresenter = {
-  prepare() {},
-  seedCommits(_credential, _seed) { return { commits: false }; },
-};
-export class ZkpProvers { loadLongfellow() {} }
+export const ZkpPresenter = { prepare() {} };
+export const seedCommits = (_credential, _seed) => ({ commits: false });
+export class ZkpProvers { add() {} systems() { return []; } }
+export const obtainProver = async (input) => ({ system: () => input.system });
 export const vpTokenJson = () => "{}";`;
   const port = new ZkpPresenterPort(
     {
@@ -840,7 +839,8 @@ test("an old-build presenter (no seedCommits) falls back to the walk — the ans
   const credential = await buildMdocWithSsc(seed);
   const moduleText = `export default async () => {};
 export const ZkpPresenter = { prepare() {} };
-export class ZkpProvers { loadLongfellow() {} }
+export class ZkpProvers { add() {} systems() { return []; } }
+export const obtainProver = async (input) => ({ system: () => input.system });
 export const vpTokenJson = () => "{}";`;
   const port = new ZkpPresenterPort(
     {

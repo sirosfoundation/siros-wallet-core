@@ -133,7 +133,7 @@ fn a_screen_carries_each_field_of_the_schema() {
 
 /// The test app's English, the wallet's labels and the profile's hint in styled markup.
 fn styled() -> Context<'static> {
-    let [cldr, openid4vp, paso, qes, testkit] = Language::English.sources();
+    let [cldr, openid4vp, paso, qes, zkp, testkit] = Language::English.sources();
     let openid4vp = openid4vp
         .replace("share = Share", "share = 🔒 {#strong}Share now{/strong}!")
         .replace(
@@ -144,7 +144,8 @@ fn styled() -> Context<'static> {
         "hint = hint {$reference}",
         "hint = {#strong}Check{/strong} {$reference}",
     );
-    render::loaded(Bidi::None, [cldr, &openid4vp, paso, qes, &testkit]).expect("the styled app")
+    render::loaded(Bidi::None, [cldr, &openid4vp, paso, qes, zkp, &testkit])
+        .expect("the styled app")
 }
 
 #[test]

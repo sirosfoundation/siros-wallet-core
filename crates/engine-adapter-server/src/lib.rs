@@ -25,6 +25,7 @@
     )
 )]
 
+pub mod circuits;
 pub mod config;
 mod dpop;
 pub mod groups;

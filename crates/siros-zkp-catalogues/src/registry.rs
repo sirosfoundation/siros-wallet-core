@@ -55,6 +55,7 @@ use siros_zkp_req::{PairRefusal, SystemId, ZkpFormats, ZkpReqQuery};
 
 use crate::attestation::{self, TestedAttestation, UsableAttestation};
 use crate::catalogue::{CatalogueRule, Catalogued, NymAuthQuery};
+use crate::layout::{Layout, Selection};
 use crate::outcome::CredentialCode;
 use crate::pair::NymAuthOption;
 use crate::pattern::answer::Answer as ConfigAnswer;
@@ -155,6 +156,9 @@ pub enum Refusal {
     Unanswerable(#[from] presenter::Unanswerable),
     /// The statement does not prepare in the session: the prove error's own code.
     Prove(#[from] ProveError),
+    /// No system reads the credential's layout for the Verifier: the selection's own code
+    /// (`credential_form`, or `system_not_listed`).
+    Selection(#[from] Selection),
 }
 
 impl Refusal {
@@ -174,6 +178,7 @@ impl Refusal {
             Self::Issuer(issuer) => issuer.code(),
             Self::Unanswerable(unanswerable) => unanswerable.code(),
             Self::Prove(prove) => prove.code(),
+            Self::Selection(selection) => selection.code(),
         }
     }
 }
@@ -360,7 +365,7 @@ pub fn present(
     session: &Session,
     now: DateTime,
 ) -> Result<Prepared, Refusal> {
-    match shape {
+    match chain(shape, credential) {
         Shape::Config => {
             let spec = SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(system)
                 .ok_or(Refusal::UnknownSystem)?;
@@ -416,7 +421,7 @@ pub fn prepare(
     session: &Session,
     now: DateTime,
 ) -> Result<Prepared, Refusal> {
-    match shape {
+    match chain(shape, credential) {
         Shape::Config => {
             let spec = SystemSpec::<NymAuthSystem>::find::<NymAuthRulebook>(&system.id())
                 .ok_or(Refusal::UnknownSystem)?;
@@ -440,6 +445,28 @@ pub fn prepare(
             Ok(Prepared::Native(Box::new(prepared)))
         }
     }
+}
+
+/// The chain that composes `credential`: the selected shape for the v1 items, and the native
+/// chain for nym_auth 0.7's layouts, which only it reads.
+fn chain(selected: Shape, credential: &Mdoc) -> Shape {
+    match Layout::of(credential) {
+        Some(Layout::DecoyDigest | Layout::Item) => Shape::Native,
+        Some(Layout::V1Items) | None => selected,
+    }
+}
+
+/// The system that proves over `credential` for the Verifier of `formats`: the first listed
+/// system that reads the credential's layout (nym_auth 0.7, "Systems"). The v1 items select
+/// the v1 systems, the decoy-digest layout the 0.7 system.
+///
+/// # Errors
+///
+/// [`Refusal::Unusable`] with `other_doc_type` for an mdoc that holds no nym_auth attestation,
+/// and [`Refusal::Selection`] when no listed system reads its layout.
+pub fn select(credential: &Mdoc, formats: &ZkpFormats) -> Result<NymAuthSystem, Refusal> {
+    let layout = Layout::of(credential).ok_or(Refusal::Unusable(Unusable::OtherDocType))?;
+    Ok(layout.select(formats)?)
 }
 
 /// The query as the config-driven chain reads it.

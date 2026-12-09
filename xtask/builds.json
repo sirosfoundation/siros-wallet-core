@@ -800,6 +800,78 @@
         "siros-integration"
       ],
       "exact": []
+    },
+    {
+      "name": "the zkp_req plug-in",
+      "crates": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": [
+            "plugin"
+          ]
+        }
+      ],
+      "forbid": [
+        "siros-testkit",
+        "siros-x509",
+        "engine-core",
+        "engine-ports",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy",
+        "engine-trust-map"
+      ],
+      "exact": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": [
+            "credential",
+            "plugin",
+            "request"
+          ]
+        },
+        {
+          "name": "siros-i18n",
+          "features": [
+            "derive"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the native hosts' circuit files",
+      "crates": [
+        {
+          "name": "engine-adapter-server",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "siros-zkp-catalogues/credential"
+      ],
+      "exact": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": []
+        }
+      ]
+    },
+    {
+      "name": "the mobile SDK's circuit sources",
+      "crates": [
+        {
+          "name": "engine-adapter-sdk",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "siros-zkp-catalogues/credential"
+      ],
+      "exact": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": []
+        }
+      ]
     }
   ],
   "alone": [

@@ -59,12 +59,12 @@ export class MiniWallet {
             })
             : null;
         // The SDKs' optimization, web-side: START THE PROVING LOAD EARLY.
-        // The presenter's wasm and the pinned circuits load while the person
-        // reads the page, so the first presentation pays neither the load
-        // time in-flow (seconds on a phone's network) nor the in-flow
-        // exposure to a load blip — a page-load failure retries here, long
-        // before any flow needs the prover. Fire-and-forget: ready() never
-        // rejects (its catch answers null and re-arms the retry).
+        // The presenter's wasm and the provers of its preloaded systems load
+        // while the person reads the page, so the first presentation pays
+        // neither the load time in-flow (seconds on a phone's network) nor the
+        // in-flow exposure to a load blip — a page-load failure retries here,
+        // long before any flow needs the prover. Fire-and-forget: ready()
+        // never rejects (its catch answers null and re-arms the retry).
         if (options.presenter?.wasmUrl) {
             void this.#presenter?.ready();
         }

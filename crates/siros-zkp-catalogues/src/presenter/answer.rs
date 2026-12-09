@@ -24,6 +24,9 @@ pub enum Unanswerable {
     OtherQuery,
     /// The attestation was tested at another date than the pair's proof date.
     ProofDate,
+    /// The pair's system reads another layout than the attestation's (nym_auth 0.7,
+    /// "Systems"): `credential_form`.
+    Layout,
     /// Items of the option fail for the attestation: an assertion, or the `pseudonym`'s seed.
     Failed(Vec<ZkpError>),
 }
@@ -35,6 +38,7 @@ impl Unanswerable {
         match self {
             Self::OtherQuery => "other_query",
             Self::ProofDate => "proof_date",
+            Self::Layout => "credential_form",
             Self::Failed(_) => "credential",
         }
     }
@@ -64,6 +68,15 @@ impl<'q> Answer<'q> {
         }
         if attestation.proof_time().date() != pair.date() {
             return Err(Unanswerable::ProofDate);
+        }
+        if !attestation
+            .credential()
+            .attested()
+            .layout()
+            .systems()
+            .contains(&pair.system())
+        {
+            return Err(Unanswerable::Layout);
         }
         let seed = opened_seed(&pair, attestation.credential(), secret_seed)
             .map_err(Unanswerable::Failed)?;
@@ -101,10 +114,17 @@ fn opened_seed(
     secret_seed: &SecretSeed,
 ) -> Result<OpenedSeed, Vec<ZkpError>> {
     let option = pair.option();
-    let birth_date = *credential.mdoc().birth_date().value();
-    let assertions = failed_assertions(option.query(), option.option(), pair.bounds(), birth_date);
-    match OpenedSeed::open(credential, secret_seed) {
-        Ok(seed) if assertions.is_empty() => Ok(seed),
+    let opened = OpenedSeed::open(credential, secret_seed);
+    // A seed that opens no `bsc` reveals no birth date: only the seed's error is known.
+    let birth_date = match &opened {
+        Ok((_, birth_date)) => Some(*birth_date),
+        Err(SeedMismatch) => credential.attested().stated_birth_date(),
+    };
+    let assertions = birth_date.map_or_else(Vec::new, |birth_date| {
+        failed_assertions(option.query(), option.option(), pair.bounds(), birth_date)
+    });
+    match opened {
+        Ok((seed, _)) if assertions.is_empty() => Ok(seed),
         Ok(_) => Err(assertions),
         Err(SeedMismatch) => {
             let seed = ZkpError::Item {

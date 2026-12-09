@@ -306,6 +306,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "compile-algebra"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "core-algebra",
+ "num-bigint 0.4.8",
+ "num-traits",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -322,6 +332,22 @@ name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
+
+[[package]]
+name = "core-algebra"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+
+[[package]]
+name = "core-proto"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "compile-algebra",
+ "core-algebra",
+ "sha2 0.10.9",
+ "util",
+]
 
 [[package]]
 name = "coset"
@@ -1288,6 +1314,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "nym-auth-zk-v07"
+version = "0.1.0"
+source = "git+https://github.com/AltmannPeter/readdit-demo?rev=ee003eebbf9b49e475a697290cbd9798bf250dc7#ee003eebbf9b49e475a697290cbd9798bf250dc7"
+dependencies = [
+ "core-algebra",
+ "core-proto",
+ "p256 0.13.2",
+ "runtime-algebra",
+ "runtime-ligero",
+ "runtime-merkle",
+ "runtime-proto",
+ "runtime-random",
+ "runtime-sumcheck",
+ "runtime-zk",
+ "sha2 0.10.9",
+ "zstd",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1659,6 +1704,87 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtime-algebra"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "core-algebra",
+]
+
+[[package]]
+name = "runtime-ligero"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "core-algebra",
+ "runtime-algebra",
+ "runtime-merkle",
+ "runtime-proto",
+ "runtime-random",
+ "sha2 0.10.9",
+ "util",
+]
+
+[[package]]
+name = "runtime-merkle"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "runtime-proto",
+ "runtime-random",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "runtime-proto"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "core-algebra",
+ "core-proto",
+ "runtime-algebra",
+ "util",
+]
+
+[[package]]
+name = "runtime-random"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "aes 0.8.4",
+ "core-algebra",
+ "getrandom 0.3.4",
+ "runtime-algebra",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "runtime-sumcheck"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "core-algebra",
+ "core-proto",
+ "runtime-algebra",
+ "runtime-proto",
+ "runtime-random",
+]
+
+[[package]]
+name = "runtime-zk"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "core-algebra",
+ "core-proto",
+ "runtime-algebra",
+ "runtime-ligero",
+ "runtime-proto",
+ "runtime-random",
+ "runtime-sumcheck",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1818,6 +1944,7 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
+ "sha2-asm",
 ]
 
 [[package]]
@@ -1829,6 +1956,15 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "sha2-asm"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -2068,6 +2204,14 @@ dependencies = [
 name = "siros-zkp-backend-longfellow"
 version = "0.11.0"
 dependencies = [
+ "core-algebra",
+ "core-proto",
+ "nym-auth-zk-v07",
+ "runtime-algebra",
+ "runtime-ligero",
+ "runtime-proto",
+ "runtime-random",
+ "runtime-zk",
  "sha2 0.10.9",
  "siros-zkp-catalogues",
  "siros-zkp-req",
@@ -2091,6 +2235,7 @@ dependencies = [
 name = "siros-zkp-catalogues"
 version = "0.11.0"
 dependencies = [
+ "aes 0.8.4",
  "base64",
  "der 0.7.10",
  "p256 0.13.2",
@@ -2114,6 +2259,7 @@ dependencies = [
 name = "siros-zkp-proving-e2e"
 version = "0.0.0"
 dependencies = [
+ "nym-auth-zk-v07",
  "serde_json",
  "siros-mdoc",
  "siros-openid4vp",
@@ -2146,6 +2292,7 @@ dependencies = [
  "serde-wasm-bindgen",
  "serde_bytes",
  "serde_json",
+ "sha2 0.10.9",
  "siros-mdoc",
  "siros-openid4vp",
  "siros-trust",
@@ -2154,7 +2301,9 @@ dependencies = [
  "siros-zkp-catalogues",
  "siros-zkp-req",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "web-sys",
  "zeroize",
 ]
 
@@ -2489,6 +2638,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
+name = "util"
+version = "0.1.0"
+source = "git+https://github.com/google/longfellow-zk?rev=61a8a735964d1b22bccf79bf14ef6767249cdf92#61a8a735964d1b22bccf79bf14ef6767249cdf92"
+dependencies = [
+ "rustc-hash",
+]
+
+[[package]]
 name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2654,6 +2811,16 @@ name = "wasm-bindgen-test-shared"
 version = "0.2.129"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f692aa943ccd88363733b77063f32cfed5bc6cbea8e6e8b251b302f881606fe"
+
+[[package]]
+name = "web-sys"
+version = "0.3.106"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88261b9deccee56594c11a3460c462c41f58d148598fe70ad77070126a68aba4"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "web-time"

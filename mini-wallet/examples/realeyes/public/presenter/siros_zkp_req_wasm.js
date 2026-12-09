@@ -70,9 +70,56 @@ export class JsProofOutput {
 if (Symbol.dispose) JsProofOutput.prototype[Symbol.dispose] = JsProofOutput.prototype.free;
 
 /**
- * The presenter chain's prepared state, held for the host between calls:
- * the query's selected pair, the attestation the seed opens, the prepared
- * statement. Opaque to JavaScript.
+ * A system's prover, loaded from its pinned artifact: the value [`ZkpProvers::add`] takes.
+ */
+export class SystemProver {
+    static __wrap(ptr) {
+        const obj = Object.create(SystemProver.prototype);
+        obj.__wbg_ptr = ptr;
+        SystemProverFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        SystemProverFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_systemprover_free(ptr, 0);
+    }
+    /**
+     * The system identifier.
+     * @returns {string}
+     */
+    system() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.systemprover_system(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) SystemProver.prototype[Symbol.dispose] = SystemProver.prototype.free;
+
+/**
+ * The presenter chain's prepared state, held for the host between calls: the query's
+ * selected pair, the attestation the seed opens, the prepared statement. Opaque to
+ * JavaScript.
+ *
+ * The composition the registry selected (#198): the rulebook entry the `prepare` input's
+ * `rulebook` member names — `config nym_auth` (the standard pattern driven by the
+ * rulebook's config; the default, what an absent member selects, and the entry the live
+ * validation drove as the default at v0.12.0) or `native nym_auth` (the hand-written
+ * chain, the example native plugin). The hand-written modules stay in the catalogues —
+ * the `native nym_auth` entry, and the oracle the equivalence tests check the
+ * config-composed chain against.
  */
 export class ZkpPresenter {
     static __wrap(ptr) {
@@ -154,9 +201,34 @@ export class ZkpPresenter {
         return JsProofJob.__wrap(ret[0]);
     }
     /**
+     * The same chain, the same default — the name the validation harness
+     * drove live at realeyes through the #198 cutover, and the entry the
+     * hosts that name it keep calling. It delegates to
+     * [`Self::prepare`]: the two entries are the one path, and both take
+     * the same `rulebook` member.
+     *
+     * # Errors
+     *
+     * Throws the same refusal shape as [`Self::prepare`].
+     * @param {any} input
+     * @returns {ZkpPresenter}
+     */
+    static prepareComposed(input) {
+        const ret = wasm.zkppresenter_prepareComposed(input);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ZkpPresenter.__wrap(ret[0]);
+    }
+    /**
      * Prepares the credential's answer in the request's session: the
      * first query option with a usable pair for `system`, the attestation
-     * the `seed` opens, the statement in the session. The next steps:
+     * the `seed` opens, the statement in the session — composed by the
+     * rulebook registry (#198) from the entry the input's `rulebook`
+     * member names, `config nym_auth` by default: the config-composed
+     * chain (the standard pattern over the rulebook's config — the
+     * validated default) or the native plugin (the hand-written chain).
+     * Both shapes give byte-identical presentations. The next steps:
      * [`Self::data_to_sign`], the host's ES256 signature,
      * [`Self::job`], [`crate::ZkpProvers::prove_job`],
      * [`Self::assemble`].
@@ -166,8 +238,9 @@ export class ZkpPresenter {
      * Throws the crate's refusal shape (`{error_code, kind, code}`): the
      * §5 `access_denied` for data-dependent failures — a seed that does
      * not open `ssc`, an issuer the query's `trusted_authorities` do not
-     * admit, no usable pair for the system — and the host-kind codes for
-     * inputs that do not parse.
+     * admit, no usable pair for the system, a `rulebook` member the
+     * registry does not carry — and the host-kind codes for inputs that
+     * do not parse.
      * @param {any} input
      * @returns {ZkpPresenter}
      */
@@ -177,6 +250,24 @@ export class ZkpPresenter {
             throw takeFromExternrefTable0(ret[1]);
         }
         return ZkpPresenter.__wrap(ret[0]);
+    }
+    /**
+     * The identifier of the system the statement proves with: the input's `system`, or the one
+     * `prepare` selected by the credential's layout (nym_auth 0.7, "Systems"). The host loads
+     * this system's prover before [`crate::ZkpProvers::prove_job`].
+     * @returns {string}
+     */
+    system() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.zkppresenter_system(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
     }
 }
 if (Symbol.dispose) ZkpPresenter.prototype[Symbol.dispose] = ZkpPresenter.prototype.free;
@@ -196,12 +287,40 @@ export class ZkpProvers {
         wasm.__wbg_zkpprovers_free(ptr, 0);
     }
     /**
+     * Holds `prover` for its system, in place of any prover of that system.
+     * @param {SystemProver} prover
+     */
+    add(prover) {
+        _assertClass(prover, SystemProver);
+        var ptr0 = prover.__destroy_into_raw();
+        wasm.zkpprovers_add(this.__wbg_ptr, ptr0);
+    }
+    /**
+     * Loads nym_auth 0.7's decoy-digest system from `nym_auth_mdoc_v07.lfa2.zst`
+     * (`systems/longfellow-nym_auth-0.7.md`, Section 8).
+     *
+     * # Errors
+     *
+     * Throws `{kind: "host"}` with `artifact_size` or `artifact_pin` for bytes that are not the
+     * pinned artifact, `artifact_decompress`, `artifact_content`, `artifact_archive`,
+     * `artifact_table`, or `artifact_refused`.
+     * @param {Uint8Array} archive
+     */
+    loadLongfellowV07(archive) {
+        const ptr0 = passArray8ToWasm0(archive, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.zkpprovers_loadLongfellowV07(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Loads `urn:circuits:longfellow:nym_auth:v1` from `circuits.zst`.
      *
      * # Errors
      *
-     * Throws `{kind: "host"}` with `artifact_pin` for bytes that are not the pinned artifact,
-     * `artifact_decompress`, or `artifact_refused`.
+     * Throws `{kind: "host"}` with `artifact_size` or `artifact_pin` for bytes that are not the
+     * pinned artifact, `artifact_decompress`, `artifact_content`, or `artifact_refused`.
      * @param {Uint8Array} circuits_zst
      */
     loadLongfellow(circuits_zst) {
@@ -217,8 +336,8 @@ export class ZkpProvers {
      *
      * # Errors
      *
-     * Throws `{kind: "host"}` with `artifact_pin` for bytes that are not the pinned artifact,
-     * `artifact_decompress`, or `artifact_refused`.
+     * Throws `{kind: "host"}` with `artifact_size` or `artifact_pin` for bytes that are not the
+     * pinned artifact, `artifact_decompress`, `artifact_content`, or `artifact_refused`.
      * @param {Uint8Array} shapes_zst
      */
     loadVega(shapes_zst) {
@@ -270,6 +389,73 @@ export class ZkpProvers {
     }
 }
 if (Symbol.dispose) ZkpProvers.prototype[Symbol.dispose] = ZkpProvers.prototype.free;
+
+/**
+ * Whether a credential can present at the current time (#161): the
+ * match's filter, so an expired credential never reaches the consent
+ * (the SDK's #451 parity). The same credential half `prepare` runs —
+ * the form, the issuer signature, the validity — without a query or a
+ * seed. Answers `{usable: true}` or `{usable: false, code}` with the
+ * refusal's stable code (`credential`, the failed test's class); an
+ * mdoc this crate cannot parse answers `code: "credential_form"` —
+ * fail-closed for the mdoc path (the presenter could never prove it),
+ * while the SEAM offers what it cannot judge (its rule, not this one).
+ * @param {string} credential_b64
+ * @returns {any}
+ */
+export function credentialUsable(credential_b64) {
+    const ptr0 = passStringToWasm0(credential_b64, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.credentialUsable(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Obtains a system's circuit artifact and loads its prover. The input is `{system, cache?,
+ * url?, mirrors?}`: the cache's copy comes first, then `url`, then each mirror. Pass the
+ * answer to [`crate::ZkpProvers::add`].
+ *
+ * # Errors
+ *
+ * Throws `{kind: "host"}` with:
+ *
+ * - `unknown_system`, `mirror_base` or `cache_unavailable` for the input;
+ * - the code of `Unobtained` when no source gives the pinned file, with its `detail`;
+ * - the loader's code for a pinned file it refuses.
+ * @param {any} input
+ * @returns {Promise<SystemProver>}
+ */
+export function obtainProver(input) {
+    const ret = wasm.obtainProver(input);
+    return ret;
+}
+
+/**
+ * Whether the delivered `seed` opens the credential's own commitment: the
+ * receipt-time check (#186's class) of `attestation::seed_opens`.
+ *
+ * - A decoy-digest credential: the seed opens `bsc` (nym_auth 0.7,
+ *   "Issuance of the seeds").
+ * - The v1 items: `SHA-256(seed)` equals the `ssc` row of the rulebook's
+ *   declared seed-path (G8, #198; privatedata v0.1 §7).
+ *
+ * Answers `{commits: true}` or `{commits: false}`, or `null` when the check
+ * cannot judge: the credential is no nym_auth attestation, its form breaks a
+ * reading rule, or the seed is not 16 bytes. The caller interprets the
+ * `null`: the store takes the record as delivered, and the proving step
+ * validates the document itself.
+ * @param {string} credential_b64
+ * @param {Uint8Array} seed
+ * @returns {any}
+ */
+export function seedCommits(credential_b64, seed) {
+    const ptr0 = passStringToWasm0(credential_b64, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArray8ToWasm0(seed, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.seedCommits(ptr0, len0, ptr1, len1);
+    return ret;
+}
 
 /**
  * The `vp_token` of JSON Response Modes (`zkp_req`, Section 6.1), from `[{query_id,
@@ -371,6 +557,13 @@ function __wbg_get_imports() {
         __wbg___wbindgen_throw_41e9ee4f547fc59a: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
+        __wbg__wbg_cb_unref_dcc1a90847f04c41: function(arg0) {
+            arg0._wbg_cb_unref();
+        },
+        __wbg_body_4e088733babc630d: function(arg0) {
+            const ret = arg0.body;
+            return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
+        },
         __wbg_call_187d372bd5fdd4aa: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.call(arg1, arg2);
             return ret;
@@ -379,26 +572,50 @@ function __wbg_get_imports() {
             const ret = arg0.call(arg1);
             return ret;
         }, arguments); },
+        __wbg_cancel_7c2a08c8db4c73f3: function(arg0) {
+            const ret = arg0.cancel();
+            return ret;
+        },
         __wbg_crypto_38df2bab126b63dc: function(arg0) {
             const ret = arg0.crypto;
+            return ret;
+        },
+        __wbg_delete_b905efa10954af1c: function(arg0, arg1, arg2) {
+            const ret = arg0.delete(getStringFromWasm0(arg1, arg2));
             return ret;
         },
         __wbg_done_b41a1d26cdb37fb6: function(arg0) {
             const ret = arg0.done;
             return ret;
         },
+        __wbg_fetch_b6afa7121ba7f8c4: function() { return handleError(function (arg0, arg1) {
+            const ret = fetch(getStringFromWasm0(arg0, arg1));
+            return ret;
+        }, arguments); },
         __wbg_getRandomValues_a608c4436c19407a: function() { return handleError(function (arg0, arg1) {
             globalThis.crypto.getRandomValues(getArrayU8FromWasm0(arg0, arg1));
         }, arguments); },
         __wbg_getRandomValues_c44a50d8cfdaebeb: function() { return handleError(function (arg0, arg1) {
             arg0.getRandomValues(arg1);
         }, arguments); },
+        __wbg_get_31af05bd4842a84f: function() { return handleError(function (arg0, arg1) {
+            const ret = Reflect.get(arg0, arg1);
+            return ret;
+        }, arguments); },
         __wbg_get_658f6698067d9515: function() { return handleError(function (arg0, arg1) {
             const ret = Reflect.get(arg0, arg1);
             return ret;
         }, arguments); },
+        __wbg_get_done_7020b91c987365c7: function(arg0) {
+            const ret = arg0.done;
+            return isLikeNone(ret) ? 0xFFFFFF : ret ? 1 : 0;
+        },
         __wbg_get_unchecked_288889d017702237: function(arg0, arg1) {
             const ret = arg0[arg1 >>> 0];
+            return ret;
+        },
+        __wbg_get_value_87fbd6ad1283f2e7: function(arg0) {
+            const ret = arg0.value;
             return ret;
         },
         __wbg_get_with_ref_key_6412cf3094599694: function(arg0, arg1) {
@@ -409,6 +626,36 @@ function __wbg_get_imports() {
             let result;
             try {
                 result = arg0 instanceof ArrayBuffer;
+            } catch (_) {
+                result = false;
+            }
+            const ret = result;
+            return ret;
+        },
+        __wbg_instanceof_CacheStorage_b9fc5dfc731980f7: function(arg0) {
+            let result;
+            try {
+                result = arg0 instanceof CacheStorage;
+            } catch (_) {
+                result = false;
+            }
+            const ret = result;
+            return ret;
+        },
+        __wbg_instanceof_Cache_4309cd934acb7284: function(arg0) {
+            let result;
+            try {
+                result = arg0 instanceof Cache;
+            } catch (_) {
+                result = false;
+            }
+            const ret = result;
+            return ret;
+        },
+        __wbg_instanceof_Response_b8758567269c30b2: function(arg0) {
+            let result;
+            try {
+                result = arg0 instanceof Response;
             } catch (_) {
                 result = false;
             }
@@ -445,10 +692,18 @@ function __wbg_get_imports() {
             const ret = arg0.length;
             return ret;
         },
+        __wbg_match_c9682c7274131c0d: function(arg0, arg1, arg2) {
+            const ret = arg0.match(getStringFromWasm0(arg1, arg2));
+            return ret;
+        },
         __wbg_msCrypto_bd5a034af96bcba6: function(arg0) {
             const ret = arg0.msCrypto;
             return ret;
         },
+        __wbg_new_16797ab29a2ac227: function() { return handleError(function (arg0) {
+            const ret = new ReadableStreamDefaultReader(arg0);
+            return ret;
+        }, arguments); },
         __wbg_new_1dbf7428bba60a42: function(arg0) {
             const ret = new Uint8Array(arg0);
             return ret;
@@ -457,10 +712,36 @@ function __wbg_get_imports() {
             const ret = new Object();
             return ret;
         },
+        __wbg_new_from_slice_9a868026ffa4208a: function(arg0, arg1) {
+            const ret = new Uint8Array(getArrayU8FromWasm0(arg0, arg1));
+            return ret;
+        },
+        __wbg_new_typed_b01cb72a8af741a3: function(arg0, arg1) {
+            try {
+                var state0 = {a: arg0, b: arg1};
+                var cb0 = (arg0, arg1) => {
+                    const a = state0.a;
+                    state0.a = 0;
+                    try {
+                        return wasm_bindgen_cb391a3e032f37a7___convert__closures_____invoke___js_sys_2c0234b0fce240e5___Function_fn_wasm_bindgen_cb391a3e032f37a7___JsValue_____wasm_bindgen_cb391a3e032f37a7___sys__Undefined___js_sys_2c0234b0fce240e5___Function_fn_wasm_bindgen_cb391a3e032f37a7___JsValue_____wasm_bindgen_cb391a3e032f37a7___sys__Undefined_______true_(a, state0.b, arg0, arg1);
+                    } finally {
+                        state0.a = a;
+                    }
+                };
+                const ret = new Promise(cb0);
+                return ret;
+            } finally {
+                state0.a = 0;
+            }
+        },
         __wbg_new_with_length_3da0ad195f6f63ba: function(arg0) {
             const ret = new Uint8Array(arg0 >>> 0);
             return ret;
         },
+        __wbg_new_with_opt_buffer_source_e803364cc9dbd879: function() { return handleError(function (arg0) {
+            const ret = new Response(arg0);
+            return ret;
+        }, arguments); },
         __wbg_next_33784799010f1bbe: function(arg0) {
             const ret = arg0.next;
             return ret;
@@ -481,6 +762,14 @@ function __wbg_get_imports() {
             const ret = arg0.now();
             return ret;
         },
+        __wbg_ok_125878a7db256ecb: function(arg0) {
+            const ret = arg0.ok;
+            return ret;
+        },
+        __wbg_open_c35e93b027257492: function(arg0, arg1, arg2) {
+            const ret = arg0.open(getStringFromWasm0(arg1, arg2));
+            return ret;
+        },
         __wbg_performance_3fcf6e32a7e1ed0a: function(arg0) {
             const ret = arg0.performance;
             return ret;
@@ -492,13 +781,32 @@ function __wbg_get_imports() {
         __wbg_prototypesetcall_bc27214492979395: function(arg0, arg1, arg2) {
             Uint8Array.prototype.set.call(getArrayU8FromWasm0(arg0, arg1), arg2);
         },
+        __wbg_put_bbca42771defa466: function(arg0, arg1, arg2, arg3) {
+            const ret = arg0.put(getStringFromWasm0(arg1, arg2), arg3);
+            return ret;
+        },
+        __wbg_queueMicrotask_9833f9a49df95a49: function(arg0) {
+            const ret = arg0.queueMicrotask;
+            return ret;
+        },
+        __wbg_queueMicrotask_a72f977e97f23c5f: function(arg0) {
+            queueMicrotask(arg0);
+        },
         __wbg_randomFillSync_6c25eac9869eb53c: function() { return handleError(function (arg0, arg1) {
             arg0.randomFillSync(arg1);
         }, arguments); },
+        __wbg_read_2a943774344c9728: function(arg0) {
+            const ret = arg0.read();
+            return ret;
+        },
         __wbg_require_b4edbdcf3e2a1ef0: function() { return handleError(function () {
             const ret = module.require;
             return ret;
         }, arguments); },
+        __wbg_resolve_0076e10020304ede: function(arg0) {
+            const ret = Promise.resolve(arg0);
+            return ret;
+        },
         __wbg_set_6be42768c690e380: function(arg0, arg1, arg2) {
             arg0[arg1] = arg2;
         },
@@ -518,8 +826,24 @@ function __wbg_get_imports() {
             const ret = typeof window === 'undefined' ? null : window;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
+        __wbg_status_ce0a98d3c57125f3: function(arg0) {
+            const ret = arg0.status;
+            return ret;
+        },
         __wbg_subarray_002b94d5e13d1411: function(arg0, arg1, arg2) {
             const ret = arg0.subarray(arg1 >>> 0, arg2 >>> 0);
+            return ret;
+        },
+        __wbg_systemprover_new: function(arg0) {
+            const ret = SystemProver.__wrap(arg0);
+            return ret;
+        },
+        __wbg_then_c949d5a25a4e78f8: function(arg0, arg1, arg2) {
+            const ret = arg0.then(arg1, arg2);
+            return ret;
+        },
+        __wbg_then_e71170d78fcf8954: function(arg0, arg1) {
+            const ret = arg0.then(arg1);
             return ret;
         },
         __wbg_value_f3c585ee8f5ba40c: function(arg0) {
@@ -531,11 +855,16 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 820, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_cb391a3e032f37a7___convert__closures_____invoke___wasm_bindgen_cb391a3e032f37a7___JsValue__core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_cb391a3e032f37a7___JsError___true_);
+            return ret;
+        },
+        __wbindgen_generic_0000000000000002: function(arg0, arg1) {
             // Cast intrinsic for `Ref(Slice(U8)) -> NamedExternref("Uint8Array")`.
             const ret = getArrayU8FromWasm0(arg0, arg1);
             return ret;
         },
-        __wbindgen_generic_0000000000000002: function(arg0, arg1) {
+        __wbindgen_generic_0000000000000003: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
             return ret;
@@ -556,12 +885,26 @@ function __wbg_get_imports() {
     };
 }
 
+function wasm_bindgen_cb391a3e032f37a7___convert__closures_____invoke___wasm_bindgen_cb391a3e032f37a7___JsValue__core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_cb391a3e032f37a7___JsError___true_(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen_cb391a3e032f37a7___convert__closures_____invoke___wasm_bindgen_cb391a3e032f37a7___JsValue__core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_cb391a3e032f37a7___JsError___true_(arg0, arg1, arg2);
+    if (ret[1]) {
+        throw takeFromExternrefTable0(ret[0]);
+    }
+}
+
+function wasm_bindgen_cb391a3e032f37a7___convert__closures_____invoke___js_sys_2c0234b0fce240e5___Function_fn_wasm_bindgen_cb391a3e032f37a7___JsValue_____wasm_bindgen_cb391a3e032f37a7___sys__Undefined___js_sys_2c0234b0fce240e5___Function_fn_wasm_bindgen_cb391a3e032f37a7___JsValue_____wasm_bindgen_cb391a3e032f37a7___sys__Undefined_______true_(arg0, arg1, arg2, arg3) {
+    wasm.wasm_bindgen_cb391a3e032f37a7___convert__closures_____invoke___js_sys_2c0234b0fce240e5___Function_fn_wasm_bindgen_cb391a3e032f37a7___JsValue_____wasm_bindgen_cb391a3e032f37a7___sys__Undefined___js_sys_2c0234b0fce240e5___Function_fn_wasm_bindgen_cb391a3e032f37a7___JsValue_____wasm_bindgen_cb391a3e032f37a7___sys__Undefined_______true_(arg0, arg1, arg2, arg3);
+}
+
 const JsProofJobFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_jsproofjob_free(ptr, 1));
 const JsProofOutputFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_jsproofoutput_free(ptr, 1));
+const SystemProverFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_systemprover_free(ptr, 1));
 const ZkpPresenterFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_zkppresenter_free(ptr, 1));
@@ -580,6 +923,10 @@ function _assertClass(instance, klass) {
         throw new Error(`expected instance of ${klass.name}`);
     }
 }
+
+const CLOSURE_DTORS = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(state => wasm.__wbindgen_destroy_closure(state.a, state.b));
 
 function debugString(val) {
     // primitive types
@@ -693,6 +1040,34 @@ function handleError(f, args) {
 
 function isLikeNone(x) {
     return x === undefined || x === null;
+}
+
+function makeMutClosure(arg0, arg1, f) {
+    const state = { a: arg0, b: arg1, cnt: 1 };
+    const real = (...args) => {
+
+        // First up with a closure we increment the internal reference
+        // count. This ensures that the Rust closure environment won't
+        // be deallocated while we're invoking it.
+        state.cnt++;
+        const a = state.a;
+        state.a = 0;
+        try {
+            return f(a, state.b, ...args);
+        } finally {
+            state.a = a;
+            real._wbg_cb_unref();
+        }
+    };
+    real._wbg_cb_unref = () => {
+        if (--state.cnt === 0) {
+            wasm.__wbindgen_destroy_closure(state.a, state.b);
+            state.a = 0;
+            CLOSURE_DTORS.unregister(state);
+        }
+    };
+    CLOSURE_DTORS.register(real, state, state);
+    return real;
 }
 
 function passArray8ToWasm0(arg, malloc) {
