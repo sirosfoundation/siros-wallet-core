@@ -41,6 +41,7 @@ fn vp_params(credential_id: &str, claims: &[&str]) -> VpParams {
         verifier_jwk_thumbprint: String::new(),
         verifier_session_id: String::new(),
         transaction_data: Vec::new(),
+        dcql_query: None,
         // The redirect channel: no expected origin.
         origin: String::new(),
         // The mini host has no transport handle.
