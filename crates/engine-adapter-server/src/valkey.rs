@@ -32,11 +32,14 @@ impl Valkey {
     /// `redis://`).
     ///
     /// The runtime is never dropped. The engine server is a daemon, and a
-    /// drop would strand a listener that runs on it.
+    /// drop would strand a listener that runs on it. Its one worker drives
+    /// the client's socket tasks and the listener, which wait on I/O. Each
+    /// command's caller waits on its own thread.
     pub(crate) fn connect(url: &str) -> Result<Self, String> {
         let config =
             Config::from_url(url).map_err(|err| format!("the valkey url does not parse: {err}"))?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
             .enable_all()
             .build()
             .map_err(|err| format!("the valkey runtime failed: {err}"))?;
