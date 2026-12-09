@@ -253,7 +253,7 @@ prover did not preload.
 presenter: {
   wasmUrl: "/pkg/siros_zkp_req_wasm.js",
   mirrors: ["/circuits/"],
-  cacheName: "nym-auth-circuits",
+  cacheName: "zkp-artifacts",
   systems: ["urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd"],
 }
 ```
