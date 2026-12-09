@@ -16,7 +16,7 @@ use serde_json::Value;
 use siros_codec::date::Date;
 #[cfg(feature = "request")]
 use siros_codec::signature::Es256Signature;
-use siros_mdoc::{CoseAlgorithm, DigestAlgorithm};
+use siros_mdoc::DigestAlgorithm;
 use siros_zkp_req::{CredentialType, InputName, ProofBackend, SystemId};
 #[cfg(feature = "request")]
 use zeroize::Zeroizing;
@@ -27,6 +27,7 @@ use crate::catalogue::{
     CatalogueRule, Config, ContextFault, Form, ParamFault, Prf, VerifierContext, BBS_SCHEMA_ID,
     MDOC_DOCTYPE,
 };
+use crate::curve::CircuitCurves;
 use crate::mdoc::{FormError, NymAuthMdoc};
 use crate::pattern::features::Feature;
 use crate::pattern::grammar::{ConfigFault, GrammarFault, Pseudonym};
@@ -154,6 +155,7 @@ static SYSTEMS: [SystemSpec<NymAuthSystem>; 2] = [
         id: SystemId::from_static("urn:circuits:longfellow:nym_auth:v1"),
         backends: &[ProofBackend::from_static("longfellow-libzk-v1")],
         artifact: LONGFELLOW_ARTIFACT,
+        curves: CircuitCurves::P256,
         zk_proof_len: None,
         window: (Date::FIRST, Date::LAST),
     },
@@ -162,6 +164,7 @@ static SYSTEMS: [SystemSpec<NymAuthSystem>; 2] = [
         id: SystemId::from_static("urn:circuits:vega:nym_auth:v1"),
         backends: &[ProofBackend::from_static("vega-v1")],
         artifact: VEGA_ARTIFACT,
+        curves: CircuitCurves::P256,
         zk_proof_len: Some(96_079),
         window: (Date::FIRST, Date::LAST),
     },
@@ -175,8 +178,6 @@ impl Rulebook for NymAuthRulebook {
     type System = NymAuthSystem;
 
     const DOCTYPE: &'static str = MDOC_DOCTYPE;
-
-    const ISSUER_ALGORITHM: CoseAlgorithm = CoseAlgorithm::ES256;
 
     const DIGEST_ALGORITHM: DigestAlgorithm = DigestAlgorithm::Sha256;
 

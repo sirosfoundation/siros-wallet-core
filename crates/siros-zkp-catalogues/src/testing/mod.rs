@@ -139,6 +139,9 @@ pub struct Spec {
     pub wrong_ssc_digest: bool,
     /// The signature is of another message.
     pub wrong_signature: bool,
+    /// The COSE algorithm the protected header names (RFC 9053); the issuer signs ES256
+    /// whatever it names.
+    pub issuer_algorithm: i64,
 }
 
 impl Default for Spec {
@@ -152,6 +155,7 @@ impl Default for Spec {
             device: 0x33,
             wrong_ssc_digest: false,
             wrong_signature: false,
+            issuer_algorithm: -7,
         }
     }
 }
@@ -235,7 +239,11 @@ pub fn issue(issuer: &Issuer, spec: &Spec) -> String {
         ),
     ]);
     let payload = Cbor::Tag(24, Box::new(Cbor::Bytes(mso.encode()))).encode();
-    let protected = Cbor::Map(vec![(Cbor::Unsigned(1), Cbor::Negative(6))]).encode();
+    let protected = Cbor::Map(vec![(
+        Cbor::Unsigned(1),
+        Cbor::Negative(spec.issuer_algorithm.unsigned_abs() - 1),
+    )])
+    .encode();
     let sig_structure = Cbor::Array(vec![
         text("Signature1"),
         Cbor::Bytes(protected.clone()),

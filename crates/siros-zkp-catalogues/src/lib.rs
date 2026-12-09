@@ -10,6 +10,7 @@
 //! | [`age`] | `range`, E and C | `age_check` |
 //! | [`verifier_id`] | `verifier_id`, `verifier_input`, the `sha-256` pseudonym | `pseudonym` |
 //! | [`system`] | The systems and the options each supports | System rulebooks, Sections 1 to 3 |
+//! | [`curve`] | The issuer and device curves of a circuit, as the circuit catalog records them | go-zk-circuits `catalog/manifest.json` |
 //! | [`policy`] | The rules of signed requests and encrypted responses | Binding, Response confidentiality |
 //! | [`pair`] | The options of a query and the usable pair of a system for one | `zkp_req`, Section 1.3 |
 #![cfg_attr(
@@ -67,6 +68,7 @@ the rulebook (G4, #198); nym_auth's instantiation is `Prover<rulebook::NymAuthRu
 
 pub mod age;
 pub mod catalogue;
+pub mod curve;
 pub mod outcome;
 pub mod pair;
 pub mod policy;

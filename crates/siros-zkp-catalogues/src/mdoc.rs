@@ -12,6 +12,8 @@ use siros_mdoc::{
 };
 
 use crate::catalogue::MDOC_DOCTYPE;
+use crate::curve::{CircuitCurves, Curve};
+use crate::system::NymAuthSystem;
 
 /// Why an element of the nym_auth namespace is refused: `F` is why its value has another form
 /// than the catalogue gives it.
@@ -54,7 +56,8 @@ pub enum CommitmentFault {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("nym_auth mdoc: {}", self.code())]
 pub enum FormError {
-    /// The issuer signs with this algorithm, where the form takes ES256 (`{1: -7}`).
+    /// The issuer signs with this algorithm, and no system has a circuit for its curve with
+    /// the device key's.
     Algorithm(CoseAlgorithm),
     /// The issuer's signature is no ES256 signature.
     Signature(#[source] SignatureLength),
@@ -272,7 +275,12 @@ pub fn read_mdoc(mdoc: &Mdoc) -> Result<Reading, FormError> {
         return Ok(Reading::OtherDocType);
     }
     let auth = mdoc.issuer_auth();
-    if auth.algorithm() != CoseAlgorithm::ES256 {
+    // The MSO holds a P-256 device key: siros-mdoc reads no other.
+    let curves = Curve::of_cose_algorithm(auth.algorithm().value()).map(|issuer| CircuitCurves {
+        issuer,
+        device: Curve::P256,
+    });
+    if !curves.is_some_and(NymAuthSystem::any_has_circuit) {
         return Err(FormError::Algorithm(auth.algorithm()));
     }
     let issuer_signature = Es256Signature::parse(auth.signature()).map_err(FormError::Signature)?;
