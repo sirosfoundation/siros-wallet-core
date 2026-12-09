@@ -48,6 +48,17 @@ All notable changes to this workspace. The format follows
   - `age_check`'s bound form (`ge`, `le`) and `proof_system_values` beside `proof_backend_values`.
 - siros-zkp-req-wasm exposes the presenter chain to JS (`ZkpPresenter`, #45), with the prover's
   pin-retry contract.
+- Each host that proves obtains its circuit artifacts through `CircuitSource`, and only a
+  `Pinned` file reaches a loader (`systems/longfellow-nym_auth-0.7.md` §8):
+  - siros-zkp-req-wasm's `obtainProver` reads a Cache Storage cache, then the page's mirrors.
+    `ZkpProvers.add` holds its answer, and `ZkpPresenter.system()` names the selected system;
+  - engine-adapter-sdk's `circuit_artifact` reads the app's `CircuitFiles` callbacks, then its
+    `CircuitDownload`;
+  - engine-adapter-server's `circuits::CircuitFiles` keeps the files in a directory.
+- The mini-wallet's presenter takes `mirrors`, `cacheName` and `systems`. It obtains the prover
+  of the system that `prepare` selects, and `circuitsUrl` locates the v1 Longfellow file.
+- The wasm `seedCommits` judges a decoy-digest credential: the seed must open `bsc` (nym_auth
+  0.7, "Issuance of the seeds").
 - siros-mdoc's `SigStructure::digest_for` gives SHA-384 for ES384.
 - `siros-openid4vp::cbor::Written` reads a data item by `decode`'s rules and keeps each part's
   encoding as written (`Written::encoding`, `Content`). `distinct_map` takes its pairs too.
@@ -930,6 +941,11 @@ All notable changes to this workspace. The format follows
 
 ### Fixed
 
+- The mini-wallet reads `seedCommits` and `credentialUsable` from the presenter wasm's module.
+  It looked for them on `ZkpPresenter`, so the receipt check and the expiry filter never ran the
+  wasm's check.
+- The realeyes example's presenter wasm is rebuilt. Its `prepare` required `system`, which the
+  mini-wallet leaves to the wasm's selection.
 - The Valkey stores work inside a Tokio runtime of either flavour. They run each command through
   `Valkey::run`.
 - The engine server sweeps the expired sessions and nonces every `sweep_interval_secs`

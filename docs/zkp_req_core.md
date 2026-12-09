@@ -135,12 +135,22 @@ credential lies outside the form of Section 2), `Cancelled`, `Unavailable`, `Fai
 
 Every other error is `ProverFailure::Failed` or `ProofFailure::Internal`.
 
-A host obtains each circuit artifact through `artifact::CircuitSource`: its store first, then
-each mirror in order (`artifact::Sources`). `Pinned::check` compares the length and the
-SHA-256 with the pin of the system rulebook's Section 8 (`NymAuthSystem::circuit_artifact`). A
-stored copy that fails the check is evicted. Each loader takes a `Pinned` file and checks the
-decompressed content against its own pin. `proving/scripts/fetch-artifacts.sh` downloads every
-artifact from its reference copy.
+Each host obtains a system's circuit artifact through `CircuitSource`
+(`siros_zkp_catalogues::artifact`). `Sources` asks the host's store first, then each mirror in
+order. `Pinned::check` compares the size, then the SHA-256, with the pin of the system
+rulebook's Section 8 (`NymAuthSystem::circuit_artifact`). A stored copy that fails it is
+evicted, and a mirror's copy that passes is kept. Only a `Pinned` file reaches a backend, which
+checks the decompressed content against its own pin.
+
+| Host | Entry | Store | Mirrors |
+| :-- | :-- | :-- | :-- |
+| Browser | siros-zkp-req-wasm's `obtainProver` | a Cache Storage cache | the page's `fetch`: the v1 Longfellow file's URL, then base URLs |
+| Mobile | engine-adapter-sdk's `circuit_artifact` | the app's bundle or storage (`CircuitFiles`) | the app's `CircuitDownload` |
+| Server and headless | engine-adapter-server's `circuits::CircuitFiles` | a directory | none |
+
+No host in this repository proves natively. A native prover of the server or the headless
+holder obtains its file from `Sources` over `CircuitFiles`, and hands the `Pinned` file to its
+loader. `proving/scripts/fetch-artifacts.sh` downloads every artifact from its reference copy.
 
 | System | Artifact | Bytes | SHA-256 |
 | :-- | :-- | --: | :-- |
