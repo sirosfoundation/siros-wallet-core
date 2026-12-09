@@ -792,6 +792,24 @@
           ]
         }
       ]
+    },
+    {
+      "name": "the native hosts' circuit files",
+      "crates": [
+        {
+          "name": "engine-adapter-server",
+          "features": []
+        }
+      ],
+      "forbid": [
+        "siros-zkp-catalogues/credential"
+      ],
+      "exact": [
+        {
+          "name": "siros-zkp-catalogues",
+          "features": []
+        }
+      ]
     }
   ],
   "alone": [

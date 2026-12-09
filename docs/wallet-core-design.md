@@ -4289,6 +4289,9 @@ compiles siros-mdoc with no feature, for the `DocType` siros-zkp-req names. It c
 siros-trust nor zeroize. The row "the zkp_req plug-in" is the wallet's link of the plug-in: it
 compiles `plugin` with `credential` and `request`, and none of siros-testkit and siros-x509.
 
+The row "the native hosts' circuit files" is engine-adapter-server's link of siros-zkp-catalogues.
+The server and headless hosts take the pins and `Sources` from it, without `credential`.
+
 Gates: I25, I39.
 
 ### 4.12 Documentation

@@ -37,6 +37,8 @@ jobs:
         run: git clone --depth 1 https://github.com/sirosfoundation/wmp.git "$(dirname "$GITHUB_WORKSPACE")/wmp"
       - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The circuit stores' tests read the pinned artifacts. The script checks each pin.
+      - run: proving/scripts/fetch-artifacts.sh
       - run: cargo test --locked --workspace --all-features
       - name: PaSO and TS12 as the matcher renders them, without styled texts
         run: cargo test --locked -p siros-paso -p siros-ts12 --no-default-features
