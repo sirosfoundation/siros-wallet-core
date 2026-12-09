@@ -15,9 +15,9 @@ pub(crate) const MAX_REPLY_BYTES: usize = 64 << 10;
 /// The P0.6-verified behaviour:
 /// - `direct_post`: a plain `application/x-www-form-urlencoded` POST with
 ///   `vp_token` and `state` to the response URI.
-/// - `direct_post.jwt`: a JWE-encrypted JWT POST; the verifier is NOT
-///   contacted for most errors (transaction data, encryption contract) —
-///   the verifier times out.
+/// - `direct_post.jwt`: a JWE-encrypted JWT POST. A response the engine
+///   cannot seal is refused, and the verifier gets §8.2's plain
+///   `invalid_request` (OpenID4VP 1.0 §8.3.1).
 /// - `fragment`: a redirect with the response in the fragment.
 /// - `query`: a redirect with the response in the query string.
 pub async fn submit_response(
@@ -56,7 +56,7 @@ pub async fn submit_response(
             // The Clock port supplies `now_unix` — the core never reads
             // a clock itself. Unusable jwks entries are skipped at the
             // key selection (RFC 7517 §5); an encryption contract no
-            // key can meet is not sent (the verifier times out).
+            // key can meet gets the plain error (§8.3.1).
             super::jarm::submit_jarm_response(http, auth_req, vp_token, None, now_unix).await
         }
         ResponseMode::Fragment => Ok(build_fragment_redirect(&endpoint, auth_req, vp_token)),
@@ -73,8 +73,8 @@ pub async fn submit_response(
 /// - **`direct_post.jwt`**: the error as a JARM response — the error
 ///   claims (`iss`, `aud`, `exp`, `error`, `error_description`,
 ///   `state`) encrypted with the same key selection the success path
-///   uses, POSTed as `response=<jwe>`. A plain form would be rejected
-///   by the mode's verifier, so its session would never end.
+///   uses, POSTed as `response=<jwe>`. Without a key or algorithm that
+///   seals it, the plain form (§8.3.1).
 /// - **`query` / `fragment`**: the error redirect — the error
 ///   parameters in the URL's query or fragment.
 /// - **`direct_post`** (and the default): the plain form POST — the
@@ -132,8 +132,9 @@ pub async fn submit_error_response(
 }
 
 /// The plain-form error POST: `error`, `error_description`, `state` —
-/// the direct_post mode's error shape.
-async fn submit_plain_error(
+/// the direct_post mode's error shape (§8.2), which direct_post.jwt also
+/// takes when it cannot seal (§8.3.1).
+pub(super) async fn submit_plain_error(
     http: &dyn HttpClient,
     endpoint: &str,
     auth_req: &AuthorizationRequest,

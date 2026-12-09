@@ -19,10 +19,12 @@
 //!   broader real-world interop.
 //! - The key comes from `client_metadata.jwks` — prefer `use: "enc"`,
 //!   else the first parseable key.
-//! - Most refusals around direct_post.jwt are NOT sent to the verifier
-//!   (P0.6): a request that cannot be answered encrypted leaves the
-//!   verifier to time out; the engine reports the flow error to the
-//!   host.
+//! - A response the engine cannot seal goes as §8.2's plain error form.
+//!   OpenID4VP 1.0 §8.3.1: "If a Wallet is unable to generate an
+//!   encrypted response, it MAY send an error response without
+//!   encryption as per Section 8.2." A presentation becomes the plain
+//!   `invalid_request`, and the host gets the flow error. An error
+//!   response keeps its code.
 
 use jose_rs::algorithm::{JweAlgorithm, JweEncryption};
 use jose_rs::header::JoseHeader;
@@ -157,11 +159,9 @@ pub fn build_jarm_error_claims(
 
 /// Submits the JARM **error** response (#441): the error claims, encrypted
 /// with the same key selection the success path uses, POSTed as
-/// `response=<jwe>` — the direct_post.jwt mode's only acceptable error
-/// shape. A key that cannot be selected or an encryption that cannot be
-/// built is **not sent** (the same rule as the success path): a
-/// direct_post.jwt verifier rejects the plain form, so sending it would
-/// not end the session either.
+/// `response=<jwe>`. When no key or algorithm of the request seals it, the
+/// error goes as §8.2's plain form (§8.3.1: "it MAY send an error response
+/// without encryption as per Section 8.2").
 pub async fn submit_jarm_error_response(
     http: &dyn engine_ports::HttpClient,
     auth_req: &AuthorizationRequest,
@@ -177,14 +177,6 @@ pub async fn submit_jarm_error_response(
         return Err(ResponseError::NoEndpoint);
     };
 
-    let metadata = auth_req.client_metadata.clone();
-    let Some(metadata) = metadata else {
-        return Err(ResponseError::Jarm(JarmError::NoEncryptionKey(
-            "no client_metadata for the direct_post.jwt error response".to_owned(),
-        )));
-    };
-    let jwk = select_verifier_jwk(&metadata).map_err(ResponseError::Jarm)?;
-    let (alg, enc) = resolve_algorithms(Some(&metadata), &jwk).map_err(ResponseError::Jarm)?;
     let claims = build_jarm_error_claims(
         error_code,
         error_description,
@@ -192,7 +184,19 @@ pub async fn submit_jarm_error_response(
         &auth_req.state,
         now_unix,
     );
-    let jwe = encrypt_jarm_response(&claims, &jwk, alg, enc).map_err(ResponseError::Jarm)?;
+    let jwe = match seal(auth_req.client_metadata.as_ref(), &claims) {
+        Ok(jwe) => jwe,
+        Err(_unsealable) => {
+            return super::response::submit_plain_error(
+                http,
+                &endpoint,
+                auth_req,
+                error_code,
+                error_description,
+            )
+            .await;
+        }
+    };
 
     // POST response=<jwe>, the same §6.2 shape as the success path.
     let form = format!("response={}", super::response::url_encode(&jwe));
@@ -399,6 +403,18 @@ pub fn encrypt_jarm_response(
         .map_err(|err| JarmError::Encrypt(err.to_string()))
 }
 
+/// Seals `claims` to the verifier's key in `client_metadata` (§8.3): the
+/// key [`select_verifier_jwk`] selects, under the algorithms
+/// [`resolve_algorithms`] resolves.
+fn seal(client_metadata: Option<&Value>, claims: &Value) -> Result<String, JarmError> {
+    let metadata = client_metadata.ok_or_else(|| {
+        JarmError::NoEncryptionKey("no client_metadata for direct_post.jwt".to_owned())
+    })?;
+    let jwk = select_verifier_jwk(metadata)?;
+    let (alg, enc) = resolve_algorithms(Some(metadata), &jwk)?;
+    encrypt_jarm_response(claims, &jwk, alg, enc)
+}
+
 /// Builds the JWE-encrypted response for the Digital Credentials API
 /// channel (`dc_api.jwt`, OpenID4VP 1.0 §8.4): the same claims and key
 /// selection as the direct_post submission, but no POST — the host
@@ -428,6 +444,11 @@ pub fn build_dc_api_jwe_response(
 /// `now_unix` comes from the Clock port. The client metadata may be the
 /// inline `client_metadata` or the fetched document — the JARM
 /// parameters are read from either.
+///
+/// A response no key or algorithm of the request seals is refused: the
+/// Verifier gets §8.2's plain `error=invalid_request`, and the caller the
+/// reason (§8.3.1: "it MAY send an error response without encryption as
+/// per Section 8.2").
 pub async fn submit_jarm_response(
     http: &dyn engine_ports::HttpClient,
     auth_req: &AuthorizationRequest,
@@ -445,22 +466,16 @@ pub async fn submit_jarm_response(
 
     // The client metadata: the caller's resolved copy, else the inline
     // one from the request.
-    let metadata = client_metadata
-        .cloned()
-        .or_else(|| auth_req.client_metadata.clone());
-
-    let Some(metadata) = metadata else {
-        // P0.6: an encryption contract that cannot be met is not sent;
-        // the verifier times out. The flow error is the host's.
-        return Err(ResponseError::Jarm(JarmError::NoEncryptionKey(
-            "no client_metadata for direct_post.jwt".to_owned(),
-        )));
-    };
-
-    let jwk = select_verifier_jwk(&metadata).map_err(ResponseError::Jarm)?;
-    let (alg, enc) = resolve_algorithms(Some(&metadata), &jwk).map_err(ResponseError::Jarm)?;
+    let metadata = client_metadata.or(auth_req.client_metadata.as_ref());
     let claims = build_jarm_claims(vp_token, &auth_req.client_id, &auth_req.state, now_unix);
-    let jwe = encrypt_jarm_response(&claims, &jwk, alg, enc).map_err(ResponseError::Jarm)?;
+    let jwe = match seal(metadata, &claims) {
+        Ok(jwe) => jwe,
+        Err(unsealable) => {
+            super::response::submit_plain_error(http, &endpoint, auth_req, "invalid_request", "")
+                .await?;
+            return Err(unsealable.into());
+        }
+    };
 
     // POST response=<jwe> per §6.2.
     let form = format!("response={}", super::response::url_encode(&jwe));

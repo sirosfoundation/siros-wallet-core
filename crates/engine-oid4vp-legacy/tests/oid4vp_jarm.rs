@@ -273,8 +273,12 @@ async fn a_redirect_answer_takes_the_location_header() {
     assert_eq!(redirect, "https://verifier.example/cb");
 }
 
+/// A response no key seals is refused, and the Verifier gets §8.2's plain
+/// error form. OpenID4VP 1.0 §8.3.1: "If a Wallet is unable to generate an
+/// encrypted response, it MAY send an error response without encryption
+/// as per Section 8.2."
 #[tokio::test]
-async fn without_client_metadata_the_response_is_not_sent() {
+async fn without_client_metadata_the_plain_error_is_sent() {
     let http = FakeHttp {
         status: 200,
         body: Vec::new(),
@@ -283,6 +287,12 @@ async fn without_client_metadata_the_response_is_not_sent() {
     };
     let result = submit_jarm_response(&http, &jarm_request(), "vp-1", None, 1_000).await;
     assert!(matches!(result, Err(ResponseError::Jarm(_))));
-    // Nothing was POSTed: the refusal is not sent (P0.6).
-    assert!(http.posts.lock().expect("lock").is_empty());
+    let posts = http.posts.lock().expect("lock");
+    assert_eq!(
+        *posts,
+        vec![(
+            "https://verifier.example/response".to_owned(),
+            b"error=invalid_request&state=state-1".to_vec()
+        )]
+    );
 }

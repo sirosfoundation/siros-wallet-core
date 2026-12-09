@@ -439,8 +439,9 @@ impl FlowHandler for Oid4vpFlow {
         if !consent.consented {
             // The decline: the Digital Credentials API channel answers
             // through the browser (the error data rides the
-            // completion, §8.4); the redirect channel's is a plain
-            // form POST, never encrypted (P0.6).
+            // completion, §8.4). The response modes answer in their own
+            // shape: direct_post.jwt seals it to the verifier's key, or
+            // sends the plain form when no key seals it (§8.3.1).
             if auth_req.response_mode.is_dc_api() {
                 let _ = ctx
                     .complete(&serde_json::json!({
