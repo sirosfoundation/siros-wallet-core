@@ -536,9 +536,40 @@ async fn get_wmp_configuration(
             format!("{base}{path}")
         }
     };
-    let capabilities = crate::handler::supported_capabilities(&server.config)
-        .ok()
-        .and_then(|supported| serde_json::to_value(&supported.0).ok());
+    // The capabilities the session create negotiates (core §10.3): the
+    // advertisement must match what the session create enforces — one
+    // truth, the same supported_capabilities the session service is
+    // built from. A build that cannot produce them refuses (issue
+    // #237's .ok() family): a silently capability-less document is a
+    // lie a wallet plans its session create against, and the startup
+    // path exits on the same condition.
+    let capabilities = match crate::handler::supported_capabilities(&server.config) {
+        Ok(supported) => match serde_json::to_value(&supported.0) {
+            Ok(value) => Some(value),
+            Err(err) => {
+                eprintln!(
+                    "engine-server: the capabilities do not serialize ({err}); the \
+                     well-known configuration is not served"
+                );
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the configuration's capabilities do not hold together",
+                )
+                    .into_response();
+            }
+        },
+        Err(err) => {
+            eprintln!(
+                "engine-server: the capabilities do not hold together ({err}); the \
+                 well-known configuration is not served"
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the configuration's capabilities do not hold together",
+            )
+                .into_response();
+        }
+    };
     let config = wmp_core::discovery::WellKnownConfig {
         supported_versions: wmp_core::version::SUPPORTED_VERSIONS.to_vec(),
         participant_id: server.config.participant_id.clone(),
