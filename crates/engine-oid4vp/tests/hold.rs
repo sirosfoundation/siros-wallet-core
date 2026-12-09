@@ -3,7 +3,8 @@
 //! the same calls and no reply. After it, a dismissal sends nothing, and "return" sends one POST to
 //! the route's target. The oracle is OpenID4VP 1.0 §15.4.1: "some form of End-User interaction"
 //! before a response, "even if no response can be sent by the Wallet due to a values mismatch".
-//! The test counts requests; it measures no clock.
+//! The test counts requests; it measures no clock. It runs on both paths: `main`'s path takes a
+//! host that gives no wallet.
 
 mod common;
 
@@ -14,6 +15,7 @@ use common::{
     Legacy, Log, Sink, Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
+use engine_oid4vp::Oid4vpFlow;
 use serde_json::json;
 
 /// What a world's flow left: its log and the Verifier-bound POSTs at each End-User ask.
@@ -22,8 +24,15 @@ struct World {
     asks: Vec<(String, usize)>,
 }
 
-/// The core path for a wallet whose PID holds `birthdate`, the End-User acting as `acts`.
-async fn world(birthdate: &str, acts: Acts) -> World {
+/// The path a flow takes.
+#[derive(Clone, Copy, Debug)]
+enum Path {
+    Core,
+    Legacy,
+}
+
+/// The flow on `path` for a wallet whose PID holds `birthdate`, the End-User acting as `acts`.
+async fn world(path: Path, birthdate: &str, acts: Acts) -> World {
     let log = Arc::new(Log::default());
     let dcql = json!({"credentials": [{"id": "pid", "format": "dc+sd-jwt",
         "meta": {"vct_values": ["urn:eudi:pid:1"]},
@@ -39,20 +48,24 @@ async fn world(birthdate: &str, acts: Acts) -> World {
             (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
         ],
     ));
-    let host = Arc::new(WalletHost::new(
-        Arc::clone(&log),
-        Some(wallet(&[pid(birthdate)])),
-        acts,
-    ));
+    let host = Arc::new(match path {
+        Path::Core => WalletHost::new(Arc::clone(&log), Some(wallet(&[pid(birthdate)])), acts),
+        Path::Legacy => WalletHost::legacy(Arc::clone(&log), birthdate, acts),
+    });
     let sink = Arc::new(Sink::default());
     let ctx = context(Arc::clone(&host), http, sink);
-    flow(
-        Arc::new(Trust::permitting(Arc::clone(&log))),
-        Arc::new(Legacy::default()),
-    )
-    .start_flow(&ctx, &start(json!(link(SAN))))
-    .await
-    .expect("the flow ends");
+    let trust = Arc::new(Trust::permitting(Arc::clone(&log)));
+    let start = start(json!(link(SAN)));
+    match path {
+        Path::Core => flow(trust, Arc::new(Legacy::default()))
+            .start_flow(&ctx, &start)
+            .await
+            .expect("the flow ends"),
+        Path::Legacy => Oid4vpFlow::new(Some(trust))
+            .start_flow(&ctx, &start)
+            .await
+            .expect("the flow ends"),
+    };
     let asks = host.posts_at_ask.lock().expect("asks").clone();
     World {
         log: log.lines(),
@@ -77,32 +90,36 @@ fn posts(log: &[String]) -> usize {
 
 #[tokio::test]
 async fn a_values_mismatch_waits_for_the_end_user_as_a_match_does() {
-    let matching = world("1990-01-01", Acts::Dismiss).await;
-    let missing = world("1985-05-05", Acts::Dismiss).await;
-    // The End-User's first ask: the consent in one world, the act on the held error in the
-    // other; neither world has sent the Verifier anything.
-    assert_eq!(
-        matching
-            .asks
-            .first()
-            .map(|(kind, posts)| (kind.as_str(), *posts)),
-        Some(("consent", 0))
-    );
-    assert_eq!(
-        missing
-            .asks
-            .first()
-            .map(|(kind, posts)| (kind.as_str(), *posts)),
-        Some(("act access_denied", 0))
-    );
-    assert_eq!(
-        before_the_ask(&matching.log),
-        before_the_ask(&missing.log),
-        "the same calls until the End-User's ask"
-    );
-    // A dismissal sends nothing.
-    assert_eq!(posts(&missing.log), 0, "{:?}", missing.log);
-    // "Return" sends the error once, to the route's target.
-    let returned = world("1985-05-05", Acts::Return).await;
-    assert_eq!(posts(&returned.log), 1, "{:?}", returned.log);
+    for path in [Path::Core, Path::Legacy] {
+        let matching = world(path, "1990-01-01", Acts::Dismiss).await;
+        let missing = world(path, "1985-05-05", Acts::Dismiss).await;
+        // The End-User's first ask: the consent in one world, the act on the held error in the
+        // other; neither world has sent the Verifier anything.
+        let first = |world: &World| {
+            world
+                .asks
+                .first()
+                .map(|(kind, posts)| (kind.clone(), *posts))
+        };
+        assert_eq!(
+            first(&matching),
+            Some(("consent".to_owned(), 0)),
+            "{path:?}"
+        );
+        assert_eq!(
+            first(&missing),
+            Some(("act access_denied".to_owned(), 0)),
+            "{path:?}"
+        );
+        assert_eq!(
+            before_the_ask(&matching.log),
+            before_the_ask(&missing.log),
+            "{path:?}: the same calls until the End-User's ask"
+        );
+        // A dismissal sends nothing.
+        assert_eq!(posts(&missing.log), 0, "{path:?}: {:?}", missing.log);
+        // "Return" sends the error once, to the route's target.
+        let returned = world(path, "1985-05-05", Acts::Return).await;
+        assert_eq!(posts(&returned.log), 1, "{path:?}: {:?}", returned.log);
+    }
 }

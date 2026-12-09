@@ -142,6 +142,8 @@ pub struct WalletHost {
     /// The POSTs to the Response URI when each End-User ask arrived.
     pub posts_at_ask: Mutex<Vec<(String, usize)>>,
     pub opened: Mutex<Vec<String>>,
+    /// The `birthdate` of the PID `main`'s match finds, for a host on `main`'s path.
+    pub legacy_birthdate: Option<String>,
 }
 
 impl WalletHost {
@@ -152,6 +154,16 @@ impl WalletHost {
             acts,
             posts_at_ask: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
+            legacy_birthdate: None,
+        }
+    }
+
+    /// A host on `main`'s path: it gives no wallet, and its match finds a PID that holds
+    /// `birthdate`.
+    pub fn legacy(log: Arc<Log>, birthdate: &str, acts: Acts) -> Self {
+        Self {
+            legacy_birthdate: Some(birthdate.to_owned()),
+            ..Self::new(log, None, acts)
         }
     }
 
@@ -178,14 +190,53 @@ impl Host for WalletHost {
         })
     }
 
-    async fn request_match(&self, _params: MatchParams) -> Result<MatchResult, HostError> {
-        Err(HostError::Cannot("the core path asks no match".to_owned()))
+    /// DCQL's claim `values` (OpenID4VP 1.0 §6.3): the PID matches each query whose
+    /// `birthdate` claim lists the held value.
+    async fn request_match(&self, params: MatchParams) -> Result<MatchResult, HostError> {
+        let Some(birthdate) = &self.legacy_birthdate else {
+            return Err(HostError::Cannot("the core path asks no match".to_owned()));
+        };
+        self.log.push("match".to_owned());
+        let query = params.dcql_query.unwrap_or(Value::Null);
+        let selections = query["credentials"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|credential| {
+                credential["claims"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .all(|claim| {
+                        claim["path"] != json!(["birthdate"])
+                            || claim["values"]
+                                .as_array()
+                                .is_some_and(|values| values.contains(&json!(birthdate)))
+                    })
+            })
+            .map(|credential| engine_ports::VpSelection {
+                credential_query_id: credential["id"].as_str().unwrap_or_default().to_owned(),
+                credential_id: "pid".to_owned(),
+                disclosed_claims: vec!["birthdate".to_owned()],
+            })
+            .collect();
+        Ok(MatchResult {
+            selections,
+            handle: None,
+        })
     }
 
+    /// `main`'s consent: the End-User consents when acting as "return".
     async fn request_consent(&self, _params: ConsentParams) -> Result<ConsentResult, HostError> {
-        Err(HostError::Cannot(
-            "the core path asks no legacy consent".to_owned(),
-        ))
+        if self.legacy_birthdate.is_none() {
+            return Err(HostError::Cannot(
+                "the core path asks no legacy consent".to_owned(),
+            ));
+        }
+        self.ask("consent");
+        Ok(ConsentResult {
+            consented: matches!(self.acts, Acts::Return),
+        })
     }
 
     async fn request_tx_code(&self, _flow_id: &str) -> Result<String, HostError> {
@@ -413,12 +464,18 @@ impl Rng for Counter {
     }
 }
 
-struct NoPdp;
+/// `main`'s PDP: it trusts every subject and resolves nothing. The core path asks the trust
+/// service.
+struct Permitting;
 
 #[async_trait::async_trait]
-impl Pdp for NoPdp {
+impl Pdp for Permitting {
     async fn evaluate(&self, _request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
-        Err(PdpError::NotImplemented)
+        Ok(EvaluationResponse {
+            trusted: true,
+            decision: None,
+            context: None,
+        })
     }
     async fn resolve(&self, _request: ResolveRequest) -> Result<ResolveResponse, PdpError> {
         Err(PdpError::NotImplemented)
@@ -474,7 +531,7 @@ pub fn context(host: Arc<WalletHost>, http: Arc<Http>, sink: Arc<Sink>) -> FlowC
             clock: Arc::new(Clock),
             rng: Arc::new(Counter),
             host,
-            pdp: Arc::new(NoPdp),
+            pdp: Arc::new(Permitting),
             kv: Arc::new(NoKv),
             telemetry: Arc::new(NoTelemetry),
             consent_check: engine_ports::ConsentCheckMode::Warn,

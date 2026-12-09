@@ -23,6 +23,7 @@
 pub mod attestation;
 pub mod consent;
 pub mod dcql;
+mod hold;
 pub mod jarm;
 pub mod registration;
 pub mod request;
@@ -197,6 +198,32 @@ impl FlowHandler for Oid4vpFlow {
         // a decline or an empty wallet — and the flow ends with the
         // finding's code as its reason class.
         if let Some(finding) = registration_refusal {
+            // The refusal waits for the End-User's act (issue #336).
+            let held = hold::act(
+                ctx,
+                hold::Target::of(
+                    auth_req.response_mode.is_dc_api(),
+                    &auth_req.response_uri,
+                    &auth_req.redirect_uri,
+                ),
+                verifier.trusted,
+                "access_denied",
+            )
+            .await
+            .map_err(|err| flow_error(err.to_string()))?;
+            if let hold::Held::Dismissed = held {
+                ctx.complete(&serde_json::json!({
+                    "refused": true,
+                    "reason": finding.code.as_str(),
+                    "dismissed": true,
+                }))
+                .await?;
+                return Ok(FlowStartResult {
+                    wmp: wmp_core::types::Metadata::default(),
+                    flow_id: params.flow_id.clone(),
+                    flow_type: params.flow_type.clone(),
+                });
+            }
             if auth_req.response_mode.is_dc_api() {
                 // The Digital Credentials API channel: the error
                 // returns through the browser (the error data rides
@@ -310,6 +337,32 @@ impl FlowHandler for Oid4vpFlow {
                 .await;
             let mut error_redirect: Option<String> = None;
             if !unsatisfied.is_empty() || auth_req.dcql_query.is_some() {
+                // The refusal waits for the End-User's act (issue #336).
+                let held = hold::act(
+                    ctx,
+                    hold::Target::of(
+                        auth_req.response_mode.is_dc_api(),
+                        &auth_req.response_uri,
+                        &auth_req.redirect_uri,
+                    ),
+                    verifier.trusted,
+                    "access_denied",
+                )
+                .await
+                .map_err(|err| flow_error(err.to_string()))?;
+                if let hold::Held::Dismissed = held {
+                    ctx.complete(&serde_json::json!({
+                        "matched": false,
+                        "refused": true,
+                        "dismissed": true,
+                    }))
+                    .await?;
+                    return Ok(FlowStartResult {
+                        wmp: wmp_core::types::Metadata::default(),
+                        flow_id: params.flow_id.clone(),
+                        flow_type: params.flow_type.clone(),
+                    });
+                }
                 // The Digital Credentials API channel: the error
                 // returns through the browser like the success answer —
                 // the completion carries the DigitalCredential's error
@@ -396,6 +449,32 @@ impl FlowHandler for Oid4vpFlow {
         if let Some(violation) =
             consent::vet(ctx, auth_req.dcql_query.as_ref(), &match_result.selections).await
         {
+            // The refusal waits for the End-User's act (issue #336).
+            let held = hold::act(
+                ctx,
+                hold::Target::of(
+                    auth_req.response_mode.is_dc_api(),
+                    &auth_req.response_uri,
+                    &auth_req.redirect_uri,
+                ),
+                verifier.trusted,
+                "access_denied",
+            )
+            .await
+            .map_err(|err| flow_error(err.to_string()))?;
+            if let hold::Held::Dismissed = held {
+                ctx.complete(&serde_json::json!({
+                    "refused": true,
+                    "reason": violation.reason.class(),
+                    "dismissed": true,
+                }))
+                .await?;
+                return Ok(FlowStartResult {
+                    wmp: wmp_core::types::Metadata::default(),
+                    flow_id: params.flow_id.clone(),
+                    flow_type: params.flow_type.clone(),
+                });
+            }
             let _ = response::submit_error_response(
                 ctx.http().as_ref(),
                 &auth_req,
