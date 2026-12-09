@@ -319,6 +319,17 @@ impl Catalogued {
 }
 
 impl NymAuthQuery {
+    /// The query's `doctype_value` (OpenID4VP 1.0, B.2.3): the `docType` the device signature
+    /// binds in `DeviceAuthentication` (nym_auth 0.7, "Binding"). `None` for the `bbs_cd`
+    /// form.
+    #[must_use]
+    pub fn doc_type(&self) -> Option<DocType> {
+        match self.query().credential_type() {
+            CredentialType::MsoMdoc { doctype } => Some(doctype.clone()),
+            _ => None,
+        }
+    }
+
     /// Reads `query` against the catalogue. A query for another credential type comes back as
     /// [`Catalogued::OtherType`].
     ///

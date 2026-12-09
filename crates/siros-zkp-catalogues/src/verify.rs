@@ -24,7 +24,7 @@ use siros_zkp_req::{
 
 use crate::age::{Bounds, Unencodable};
 use crate::attestation::{DocumentSigner, DocumentSignerError};
-use crate::catalogue::{has_result, nym_auth_doc_type, NymAuthQuery, PseudonymItem};
+use crate::catalogue::{has_result, NymAuthQuery, PseudonymItem};
 use crate::outcome::InvalidRequest;
 use crate::presenter::Session;
 use crate::prover::{ProofFailure, ProofVerifier, Statement, ISSUER_KEY_SET, PROOF_TIME};
@@ -301,7 +301,10 @@ pub fn verify(
     let session_transcript = input.session.transcript.clone();
     let challenge_digest = device_signing_input(
         &session_transcript,
-        &nym_auth_doc_type(),
+        &checked
+            .query
+            .doc_type()
+            .ok_or(Rejection::Request(OwnQueryFault::OtherType))?,
         &DeviceNameSpaces::empty(),
     )
     .map_err(|_| Rejection::Transcript)?

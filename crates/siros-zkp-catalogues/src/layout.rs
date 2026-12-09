@@ -9,7 +9,7 @@
 
 use std::fmt;
 
-use siros_mdoc::stored::StoredMdoc;
+use siros_mdoc::stored::{ItemPositions, NameSpace, PositionFault, StoredMdoc};
 
 use crate::catalogue::MDOC_DOCTYPE;
 use crate::date::DateTime;
@@ -378,6 +378,214 @@ fn decompress(x: &[u8; 32], y_odd: bool) -> Option<PublicKey> {
         .map(PublicKey::from)
 }
 
+/// Why an mdoc is out of the item layout's form (`systems/longfellow-nym_auth-0.7-item.md`,
+/// Section 2; nym_auth 0.7, "Item layout").
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("item layout: {}", self.code())]
+pub enum ItemFault {
+    /// `issuerAuth` signs with another algorithm than ES256.
+    Algorithm,
+    /// [`V07_NAMESPACE`] lacks this element.
+    Element(&'static str),
+    /// This element's value is no 32-byte string.
+    Commitment(&'static str),
+    /// The device key is no P-256 key.
+    DeviceKey,
+    /// The positions of Section 4.1 could not be recorded, or a head is not the shortest.
+    Positions(#[source] PositionFault),
+    /// A validity field is no date-time `YYYY-MM-DDThh:mm:ssZ`.
+    Validity,
+    /// The issuer's signature has another length than ES256's.
+    Signature,
+}
+
+impl ItemFault {
+    /// A stable identifier.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Algorithm => "issuer_algorithm",
+            Self::Element(_) => "nym_auth_element",
+            Self::Commitment(_) => "commitment",
+            Self::DeviceKey => "device_key_curve",
+            Self::Positions(PositionFault::Heads) => "shortest_heads",
+            Self::Positions(_) => "item_layout",
+            Self::Validity => "validity",
+            Self::Signature => "issuer_signature_length",
+        }
+    }
+}
+
+/// A nym_auth 0.7 attestation in the item layout: a credential of any `docType` whose
+/// [`V07_NAMESPACE`] holds the `bsc` and `psc` items.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ItemMdoc {
+    issuer_signed: Vec<u8>,
+    doc_type: String,
+    sig_structure: Vec<u8>,
+    issuer_signature: Signature,
+    device_key: PublicKey,
+    valid_from: DateTime,
+    valid_until: DateTime,
+    bsc: [u8; 32],
+    bsc_item: Vec<u8>,
+    psc_item: Vec<u8>,
+    positions: ItemPositions,
+}
+
+impl ItemMdoc {
+    /// Reads `mdoc` in the item layout, as Section 2 gives its form: `issuerAuth` in ES256, a
+    /// P-256 device key, the `bsc` and `psc` items, every data item of the MSO and of both
+    /// items with the shortest head, and the validity fields as date-times. It records the
+    /// positions of Section 4.1 where the issuer's bytes hold the values.
+    ///
+    /// # Errors
+    ///
+    /// [`ItemFault`]: the first rule the mdoc breaks.
+    pub fn read(mdoc: &StoredMdoc) -> Result<Self, ItemFault> {
+        let auth = mdoc.issuer_auth();
+        if auth.algorithm().value() != SignatureAlgorithm::Es256.cose_value() {
+            return Err(ItemFault::Algorithm);
+        }
+        let namespace = NameSpace::new(V07_NAMESPACE);
+        let item = |name: &'static str| {
+            mdoc.name_spaces()
+                .iter()
+                .filter(|space| *space.name() == namespace)
+                .flat_map(|space| space.items())
+                .find(|item| *item.identifier() == name)
+                .ok_or(ItemFault::Element(name))
+        };
+        let (bsc_item, psc_item) = (item("bsc")?, item("psc")?);
+        let bsc = commitment(bsc_item.value()).ok_or(ItemFault::Commitment("bsc"))?;
+        commitment(psc_item.value()).ok_or(ItemFault::Commitment("psc"))?;
+        let positions = mdoc
+            .item_positions(&namespace, bsc_item, psc_item)
+            .map_err(ItemFault::Positions)?;
+        let device = mdoc.mso().device_key();
+        let device_key = match (device.p256(), device.p256_compressed()) {
+            (Some(key), _) => EcKey::from_sec1(EcCurve::P256, &key.sec1())
+                .ok()
+                .map(PublicKey::from),
+            (None, Some(key)) => decompress(key.x(), key.y_odd()),
+            (None, None) => None,
+        }
+        .ok_or(ItemFault::DeviceKey)?;
+        let sig_structure = auth.sig_structure().as_bytes();
+        let time = |at: usize| {
+            sig_structure
+                .get(at..at + 20)
+                .and_then(|text| std::str::from_utf8(text).ok())
+                .and_then(DateTime::parse)
+                .ok_or(ItemFault::Validity)
+        };
+        Ok(Self {
+            issuer_signed: mdoc.issuer_signed().to_vec(),
+            doc_type: mdoc.doc_type().as_str().to_owned(),
+            sig_structure: sig_structure.to_vec(),
+            issuer_signature: Signature::parse(
+                SignatureAlgorithm::Es256,
+                auth.signature().as_bytes(),
+            )
+            .map_err(|_| ItemFault::Signature)?,
+            device_key,
+            valid_from: time(positions.valid_from())?,
+            valid_until: time(positions.valid_until())?,
+            bsc,
+            bsc_item: bsc_item.bytes().to_vec(),
+            psc_item: psc_item.bytes().to_vec(),
+            positions,
+        })
+    }
+
+    /// The `IssuerSigned` structure, as issued.
+    #[must_use]
+    pub fn issuer_signed(&self) -> &[u8] {
+        &self.issuer_signed
+    }
+
+    /// The credential's `docType`.
+    #[must_use]
+    pub fn doc_type(&self) -> &str {
+        &self.doc_type
+    }
+
+    /// S, the issuer's `Sig_structure`.
+    #[must_use]
+    pub fn sig_structure(&self) -> &[u8] {
+        &self.sig_structure
+    }
+
+    /// The issuer's ES256 signature.
+    #[must_use]
+    pub fn issuer_signature(&self) -> &Signature {
+        &self.issuer_signature
+    }
+
+    /// The device key.
+    #[must_use]
+    pub fn device_key(&self) -> &PublicKey {
+        &self.device_key
+    }
+
+    /// `validityInfo.validFrom`.
+    #[must_use]
+    pub fn valid_from(&self) -> DateTime {
+        self.valid_from
+    }
+
+    /// `validityInfo.validUntil`.
+    #[must_use]
+    pub fn valid_until(&self) -> DateTime {
+        self.valid_until
+    }
+
+    /// `bsc`.
+    #[must_use]
+    pub fn bsc(&self) -> &[u8; 32] {
+        &self.bsc
+    }
+
+    /// I_b, the `IssuerSignedItemBytes` of `bsc`, a private input of the hash circuit.
+    #[must_use]
+    pub fn bsc_item(&self) -> &[u8] {
+        &self.bsc_item
+    }
+
+    /// I_p, the `IssuerSignedItemBytes` of `psc`, a private input of the hash circuit.
+    #[must_use]
+    pub fn psc_item(&self) -> &[u8] {
+        &self.psc_item
+    }
+
+    /// The positions of Section 4.1, private inputs of the hash circuit.
+    #[must_use]
+    pub fn positions(&self) -> &ItemPositions {
+        &self.positions
+    }
+}
+
+/// Shows the `docType`, the device key and the validity: the commitments, the items and the
+/// positions stay private.
+impl fmt::Debug for ItemMdoc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ItemMdoc")
+            .field("doc_type", &self.doc_type)
+            .field("device_key", &self.device_key)
+            .field("valid_from", &self.valid_from)
+            .field("valid_until", &self.valid_until)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A 32-byte string.
+fn commitment(value: &siros_openid4vp::cbor::Value) -> Option<[u8; 32]> {
+    match value {
+        siros_openid4vp::cbor::Value::Bytes(bytes) => bytes.as_slice().try_into().ok(),
+        _ => None,
+    }
+}
+
 /// A nym_auth attestation in one of its layouts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Attested {
@@ -385,6 +593,8 @@ pub enum Attested {
     V1(Box<NymAuthMdoc>),
     /// The decoy-digest layout.
     Decoy(Box<DecoyMdoc>),
+    /// The item layout.
+    Item(Box<ItemMdoc>),
 }
 
 impl Attested {
@@ -394,6 +604,7 @@ impl Attested {
         match self {
             Self::V1(_) => Layout::V1Items,
             Self::Decoy(_) => Layout::DecoyDigest,
+            Self::Item(_) => Layout::Item,
         }
     }
 
@@ -403,6 +614,7 @@ impl Attested {
         match self {
             Self::V1(mdoc) => mdoc.issuer_signed(),
             Self::Decoy(mdoc) => mdoc.issuer_signed(),
+            Self::Item(mdoc) => mdoc.issuer_signed(),
         }
     }
 
@@ -412,6 +624,7 @@ impl Attested {
         match self {
             Self::V1(mdoc) => mdoc.sig_structure().as_bytes(),
             Self::Decoy(mdoc) => mdoc.sig_structure(),
+            Self::Item(mdoc) => mdoc.sig_structure(),
         }
     }
 
@@ -421,6 +634,7 @@ impl Attested {
         match self {
             Self::V1(mdoc) => mdoc.issuer_signature(),
             Self::Decoy(mdoc) => mdoc.issuer_signature(),
+            Self::Item(mdoc) => mdoc.issuer_signature(),
         }
     }
 
@@ -430,6 +644,7 @@ impl Attested {
         match self {
             Self::V1(mdoc) => mdoc.device_key(),
             Self::Decoy(mdoc) => mdoc.device_key(),
+            Self::Item(mdoc) => mdoc.device_key(),
         }
     }
 
@@ -439,7 +654,7 @@ impl Attested {
     pub fn stated_birth_date(&self) -> Option<crate::date::Date> {
         match self {
             Self::V1(mdoc) => Some(*mdoc.birth_date().value()),
-            Self::Decoy(_) => None,
+            Self::Decoy(_) | Self::Item(_) => None,
         }
     }
 
@@ -450,6 +665,7 @@ impl Attested {
         match self {
             Self::V1(mdoc) => mdoc.valid_from() <= t && t < mdoc.valid_until(),
             Self::Decoy(mdoc) => mdoc.valid_from() <= t && t <= mdoc.valid_until(),
+            Self::Item(mdoc) => mdoc.valid_from() <= t && t <= mdoc.valid_until(),
         }
     }
 }

@@ -14,7 +14,7 @@ use super::answer::{Answer, Unanswerable};
 use super::Session;
 use crate::age::Unencodable;
 use crate::attestation::{OpenedSeed, UsableAttestation};
-use crate::catalogue::{nym_auth_doc_type, Item, NymAuthQuery};
+use crate::catalogue::{Item, NymAuthQuery};
 use crate::catalogue::{Prf, Pseudonym};
 use crate::outcome::{CredentialCode, ZkpError};
 use crate::prover::{
@@ -137,7 +137,11 @@ fn build(answer: Answer<'_>, session: &Session) -> Result<Prepared, ProveError> 
     let session_transcript = session.transcript.clone();
     let data_to_sign = device_signing_input(
         &session_transcript,
-        &nym_auth_doc_type(),
+        &pair
+            .option()
+            .query()
+            .doc_type()
+            .ok_or(ProveError::NotUsable(PairRefusal::CredentialType))?,
         &DeviceNameSpaces::empty(),
     )
     .map_err(|_| ProveError::Encoding)?;

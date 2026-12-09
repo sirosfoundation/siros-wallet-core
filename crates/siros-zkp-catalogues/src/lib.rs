@@ -5,7 +5,8 @@
 //! and `systems/vega-nym_auth-v1.md` of the nym_auth rulebook repository at commit `e65861c`.
 //! nym_auth 0.7's `nym_auth_rulebook.md` and `systems/longfellow-nym_auth-0.7.md` are those of
 //! commit `8fafd9c`, branch `zkp-req-split`: the `aes-128` PRF, the opening of `bsc`, and the
-//! decoy-digest layout ([`layout`]).
+//! decoy-digest layout ([`layout`]). The item layout follows
+//! `systems/longfellow-nym_auth-0.7-item.md` of the item-layout branch, commit `8063cca`.
 //!
 //! | Module | Defines | Source |
 //! | --- | --- | --- |

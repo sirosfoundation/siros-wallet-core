@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::catalogue::NymAuthQuery;
 use crate::curve::Curve;
 use crate::date::Date;
-use crate::layout::{Attested, DecoyFault, DecoyMdoc, Layout};
+use crate::layout::{Attested, DecoyFault, DecoyMdoc, ItemFault, ItemMdoc, Layout};
 use crate::mdoc::{self, FormError, Reading};
 use crate::outcome::CredentialCode;
 use crate::system::NymAuthSystem;
@@ -145,8 +145,8 @@ pub enum Unreadable {
     Form(#[source] FormError),
     /// The mdoc, read in the decoy-digest layout.
     Decoy(#[source] DecoyFault),
-    /// The mdoc is in a layout no registered system reads.
-    Layout(Layout),
+    /// The mdoc, read in the item layout.
+    Item(#[source] ItemFault),
     /// The Document Signer.
     Signer(#[source] DocumentSignerError),
 }
@@ -157,7 +157,7 @@ impl Unreadable {
         match self {
             Self::Form(e) => e.code(),
             Self::Decoy(e) => e.code(),
-            Self::Layout(_) => "layout_unsupported",
+            Self::Item(e) => e.code(),
             Self::Signer(e) => e.code(),
         }
     }
@@ -252,9 +252,9 @@ impl TestedAttestation {
             Some(Layout::DecoyDigest) => Attested::Decoy(Box::new(
                 DecoyMdoc::read(mdoc).map_err(|e| Unusable::Unreadable(Unreadable::Decoy(e)))?,
             )),
-            Some(Layout::Item) => {
-                return Err(Unusable::Unreadable(Unreadable::Layout(Layout::Item)))
-            }
+            Some(Layout::Item) => Attested::Item(Box::new(
+                ItemMdoc::read(mdoc).map_err(|e| Unusable::Unreadable(Unreadable::Item(e)))?,
+            )),
         };
         let signer = DocumentSigner::parse(document_signer.as_bytes())
             .map_err(|e| Unusable::Unreadable(Unreadable::Signer(e)))?;
@@ -484,6 +484,11 @@ impl OpenedSeed {
                 (Opening::Ssc, *mdoc.birth_date().value())
             }
             Attested::Decoy(mdoc) => {
+                let birth_date = open_bsc(&secret_seed.0, mdoc.bsc())?;
+                let date = birth_date.date();
+                (Opening::Bsc(birth_date), date)
+            }
+            Attested::Item(mdoc) => {
                 let birth_date = open_bsc(&secret_seed.0, mdoc.bsc())?;
                 let date = birth_date.date();
                 (Opening::Bsc(birth_date), date)

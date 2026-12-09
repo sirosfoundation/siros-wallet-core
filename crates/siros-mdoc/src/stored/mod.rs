@@ -88,6 +88,7 @@ mod key_authorizations;
 mod mdoc;
 mod mso;
 mod names;
+mod positions;
 mod signature;
 
 pub use crate::cose::{Curve, SignatureAlgorithm};
@@ -104,4 +105,5 @@ pub use key_authorizations::{DataElements, KeyAuthorizations};
 pub use mdoc::{IssuerNameSpace, IssuerSignedItem, StoredMdoc};
 pub use mso::{DigestAlgorithm, ItemDigest, Mso, Validity};
 pub use names::{DigestId, DocType, ElementIdentifier, NameSpace};
+pub use positions::{ItemPositions, PositionFault};
 pub use signature::{CoseAlgorithm, IssuerSignature, MessageDigest, SigStructure};
