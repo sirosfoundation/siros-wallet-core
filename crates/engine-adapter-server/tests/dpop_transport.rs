@@ -202,6 +202,7 @@ async fn a_wmp_proof_creates_a_session_owned_by_the_certificate_s_san() {
     // The session's stored owner IS the SAN URI's principal — the
     // identity the #274 stub invented instead of reading.
     let stored = wmp_core::session::SessionStore::get(&*server.store, &session_id)
+        .expect("the store answers")
         .expect("the session is in the store");
     let san_principal = wmp_core::principal::Principal::new(&alice.subject, "")
         .in_mode(server.config.principal_mode);

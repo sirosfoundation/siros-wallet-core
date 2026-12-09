@@ -285,9 +285,11 @@ impl Api {
     /// through the peer's own entry (`handle_request_sync`, the same one
     /// the conformance harness uses), never a hand-rolled session record.
     async fn engine_session(&self) -> Result<Session, ApiError> {
-        // The cached id first: the common path is one store read.
+        // The cached id first: the common path is one store read. A store
+        // that cannot answer falls through to a fresh create, which the
+        // same store answers loudly.
         if let Some(id) = self.session_id.lock().await.clone() {
-            if let Some(session) = SessionStore::get(&*self.server.store, &id) {
+            if let Ok(Some(session)) = SessionStore::get(&*self.server.store, &id) {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
@@ -346,7 +348,12 @@ impl Api {
             })?
             .to_owned();
         *self.session_id.lock().await = Some(id.clone());
+        // A record the store cannot read back — absent or unreadable — is
+        // the create's own failure: both answer the internal error, never
+        // a half-created session.
         SessionStore::get(&*self.server.store, &id)
+            .ok()
+            .flatten()
             .ok_or_else(|| internal("the internal session did not persist".to_owned()))
     }
 }

@@ -117,12 +117,21 @@ fn the_nonce_store_consumes_once_and_cleans_up() {
     let inv = new_invitation("p", "s", 60, 1_730_000_000, &entropy()).expect("invitation");
     store.put(&inv.nonce, &inv).expect("put");
     assert!(store.put(&inv.nonce, &inv).is_err());
-    assert!(store.consume(1_730_000_010, &inv.nonce).is_some());
-    assert!(store.consume(1_730_000_010, &inv.nonce).is_none());
+    assert!(store
+        .consume(1_730_000_010, &inv.nonce)
+        .expect("the store answers")
+        .is_some());
+    assert!(store
+        .consume(1_730_000_010, &inv.nonce)
+        .expect("the store answers")
+        .is_none());
 
     let expired = new_invitation("p", "s", 1, 1_730_000_000, &entropy()).expect("invitation");
     store.put(&expired.nonce, &expired).expect("put");
-    assert!(store.consume(1_730_000_100, &expired.nonce).is_none());
+    assert!(store
+        .consume(1_730_000_100, &expired.nonce)
+        .expect("the store answers")
+        .is_none());
     assert_eq!(store.cleanup(1_730_000_100).expect("cleanup"), 0);
 }
 

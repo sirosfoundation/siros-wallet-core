@@ -46,7 +46,7 @@ fn answer_the_ts_key_package_with_a_welcome_and_ciphertext() {
     // A adds the TS member's package; the Welcome it answers rides the
     // TS side's own keys (the join answers).
     let a = OpenMlsProvider::for_identity("wallet-a").expect("A's provider");
-    let (group_id, _) = a.create_group(0x0001, &[]).expect("the create");
+    let (group_id, _) = a.create_group(0x0001, "", &[]).expect("the create");
     let (_commit, welcome) = a.add_member(&group_id, &key_package).expect("the add");
 
     // One ciphertext for the group (the TS side decrypts).

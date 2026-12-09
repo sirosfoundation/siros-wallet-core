@@ -551,11 +551,20 @@ async fn get_events(
     // different principal MUST be indistinguishable to the caller:
     // same HTTP status (404 for a GET of the event stream), same
     // body". The store answers both arms of that disjunction with the
-    // same words.
-    let owned = wmp_core::session::SessionStore::get(&*server.store, &session)
-        .filter(|session| session.owned_by(&principal.key()));
-    if owned.is_none() {
-        return (StatusCode::NOT_FOUND, "no such session").into_response();
+    // same words. A store that cannot answer is not "no such session"
+    // — the client would discard a live session id over a backend
+    // outage (#228); the stream answers the store's own failure and
+    // the client retries.
+    match wmp_core::session::owned_session(&*server.store, &principal, &session) {
+        Ok(Some(_)) => {}
+        Ok(None) => return (StatusCode::NOT_FOUND, "no such session").into_response(),
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the session store cannot answer",
+            )
+                .into_response()
+        }
     }
 
     // The client's last received event id: the `Last-Event-ID` header
@@ -568,7 +577,11 @@ async fn get_events(
 
     // The replayed gap, oldest first. A gap the log cannot fill is `410
     // Gone`: the client is behind the retention window and must resume the
-    // session (the resumption token carries the state forward).
+    // session (the resumption token carries the state forward). A store
+    // that cannot answer is `503`: the log may hold every event the
+    // cursor names, and the client retries the stream with the same
+    // cursor — the recovery wmp-transport §4.3.4 keeps distinct from
+    // the 410 it MUST NOT retry (#227).
     let replayed = match server.outbox.replay(&session, last_id) {
         Ok(events) => events,
         Err(crate::outbox::ReplayError::Gap) => {
@@ -585,6 +598,13 @@ async fn get_events(
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the event log cannot be read; retry",
+            )
+                .into_response();
+        }
+        Err(crate::outbox::ReplayError::Store(_)) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the event log cannot answer; retry the stream",
             )
                 .into_response();
         }
@@ -837,6 +857,10 @@ async fn get_invitation_jwks(State(server): State<Arc<EngineServer>>) -> Respons
 /// JWS, the `signature` field). The store: `put` (the consume path's
 /// single-use source).
 ///
+/// The rate limit (#283, wmp-core §8.6): the per-principal cap of the
+/// config's `invitation_mint_limit` mints per 60-second window; past the
+/// cap the route answers HTTP `429` with `-31007` (§3.8).
+///
 /// The answer: `{ invitation, uri }` — the `wmp://invite?data=` form
 /// (the QR/deep-link), the invitation itself for the caller's records.
 /// The HTTPS fallback form is derivable (`invitation.https_uri()`).
@@ -933,6 +957,16 @@ async fn invitation_route(
             )
         }
     };
+
+    // #283: the per-principal mint cap (wmp-core §8.6: "Implementations
+    // SHOULD enforce rate limits per participant") — a bounded counter
+    // per principal; past the cap the mint refuses with `-31007`
+    // (§3.8's rate-limit code) over HTTP `429`. The window the limiter
+    // counts in is keyed on this `now`, and the invitation's own expiry
+    // is minted from it.
+    if !server.mint_limiter.allow(now, &principal.key()) {
+        return rate_limited_response(server.mint_limiter.retry_after(now, &principal.key()));
+    }
     // The engine's own OS RNG port (ports::OsRng): the same source the
     // flows' random choices use, wrapped in the entropy closure the
     // invitation nonce wants.
@@ -989,10 +1023,17 @@ async fn invitation_route(
         }
     }
     if purpose == wmp_core::invitation::INVITATION_PURPOSE_JOIN {
-        // The group the invitation joins its consumer into: a session the
-        // store must hold (the inviter's own group session), named by the
-        // caller. Unnamed or unknown: `-32602` — the invitation names a
-        // bootstrap target, never a guess.
+        // The group the invitation joins its consumer into: named by the
+        // caller, and it must be the CALLER'S OWN session (#277) — the
+        // mint is the group owner's act, the invitation speaks for them
+        // (its `sender` is the principal's key), and no one may invite
+        // into a group they do not hold. The refusal is ONE arm for the
+        // session the store does not hold and the session another
+        // principal owns, the same message byte for byte: the mint must
+        // not double as a session-id enumeration oracle (wmp-transport
+        // §4.3.1: "A server MUST NOT reveal that a session ID exists to
+        // a principal that does not own it", wmp-core §8.7.1's "refused
+        // as for an unknown session" — the plain-HTTP form of the gate).
         let session_id = body_value
             .get("session_id")
             .and_then(serde_json::Value::as_str)
@@ -1005,12 +1046,29 @@ async fn invitation_route(
                 StatusCode::BAD_REQUEST,
             );
         }
-        if server.store.get(&session_id).is_none() {
-            return error_response(
-                wmp_core::error::ERR_INVALID_PARAMS as i64,
-                "the join invitation names an unknown session",
-                StatusCode::BAD_REQUEST,
-            );
+        // The honest store read under the gate (#228): a backend that
+        // cannot answer is not an unknown session — the invitation is
+        // refused with the store's own failure, never burnt on a
+        // false answer. The pre-#277 mint's unknown/foreign
+        // distinction does not survive the gate: §4.3.1's
+        // anti-enumeration MUST answers both with the one refusal
+        // above, byte for byte.
+        match wmp_core::session::owned_session(&*server.store, &principal, &session_id) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return error_response(
+                    wmp_core::error::ERR_INVALID_PARAMS as i64,
+                    "the join invitation names an unknown session",
+                    StatusCode::BAD_REQUEST,
+                );
+            }
+            Err(_) => {
+                return error_response(
+                    wmp_core::error::ERR_INTERNAL_ERROR as i64,
+                    "the session store cannot answer",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                );
+            }
         }
         invitation.session_id = session_id;
         // The group's display name (the front's `group_name`, wmp-mcp's
@@ -1149,6 +1207,29 @@ fn unauthorized_response(refusal: Option<Refusal>, body: serde_json::Value) -> R
         axum::Json(body),
     )
         .into_response()
+}
+
+/// The mint rate-limit refusal (#283): HTTP `429` carrying the
+/// JSON-RPC error object of `-31007` Rate limited (wmp-core §3.8 —
+/// §8.6's signalled code), with the window reset as `Retry-After`
+/// seconds so a well-behaved caller waits instead of hammering.
+fn rate_limited_response(retry_after_secs: i64) -> Response {
+    let json = serde_json::json!({
+        "error": {
+            "code": wmp_core::error::ERR_RATE_LIMITED as i64,
+            "message": wmp_core::error::error_message(wmp_core::error::ERR_RATE_LIMITED),
+        },
+    });
+    let retry_after = retry_after_secs.max(1).to_string();
+    match header::HeaderValue::from_str(&retry_after) {
+        Ok(value) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, value)],
+            axum::Json(json),
+        )
+            .into_response(),
+        Err(_) => (StatusCode::TOO_MANY_REQUESTS, axum::Json(json)).into_response(),
+    }
 }
 
 /// What the `Authorization` header established for a request

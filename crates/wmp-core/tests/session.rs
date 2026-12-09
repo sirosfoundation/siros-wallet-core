@@ -98,5 +98,8 @@ fn listing_and_cleanup_respect_expiry() {
     assert_eq!(store.list(50).expect("list").len(), 1);
     assert_eq!(store.list_expired(50).expect("list").len(), 1);
     assert_eq!(store.cleanup(50).expect("cleanup"), 1);
-    assert!(store.get("ses-dead").is_none());
+    assert!(
+        store.get("ses-dead").expect("the store answers").is_none(),
+        "the swept session is gone"
+    );
 }

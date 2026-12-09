@@ -83,7 +83,12 @@ async fn the_session_lifecycle_over_http() {
     );
 
     // ── A flow start answers -31005 (the capability gate) ───────────────
-    let flow_body = r#"{"jsonrpc":"2.0","id":"dep-2","method":"wmp.flow.start","params":{"wmp":{"version":"0.1","session_id":"ses-any"},"flow_type":"oid4vci","flow_id":"flow-test"}}"#;
+    // The start names the session the test created (the caller's own —
+    // #276's ownership gate lets it through) that negotiated no `flows`
+    // capability, so the refusal it meets is the genuine capability one.
+    let flow_body = format!(
+        r#"{{"jsonrpc":"2.0","id":"dep-2","method":"wmp.flow.start","params":{{"wmp":{{"version":"0.1","session_id":"{session_id}"}},"flow_type":"oid4vci","flow_id":"flow-test"}}}}"#
+    );
     let response = app_for_test
         .clone()
         .oneshot(

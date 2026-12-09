@@ -214,7 +214,10 @@ impl Dispatcher {
             .and_then(|id| id.as_str())
         {
             if !session_id.is_empty() {
-                if let Some(session) = self.store.get(session_id) {
+                // A store failure leaves the context session-free and the
+                // capability gate refuses downstream; this store is
+                // in-process, so its failure is the process's own.
+                if let Ok(Some(session)) = self.store.get(session_id) {
                     ctx.session = Some(session);
                 }
             }

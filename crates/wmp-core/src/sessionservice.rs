@@ -337,9 +337,14 @@ impl SessionService {
             .ok_or_else(|| RpcError::code(ERR_NOT_AUTHORIZED))?;
         let offered = offered_version(&p.wmp.version)?;
         let negotiated = negotiate_version(offered, &self.cfg.versions)?;
+        // A session the store cannot answer for is NOT a session that does
+        // not exist: `-31000` tells the client to drop its session state
+        // (§4.5.4), which a store outage must never cause, so the outage
+        // answers `-32603` (wmp-core §3.8, #228).
         let session = match self.cfg.store.get(&p.session_id) {
-            Some(session) if session.owned_by(&principal.key()) => session,
-            _ => return Err(RpcError::code(ERR_SESSION_NOT_FOUND).into()),
+            Ok(Some(session)) if session.owned_by(&principal.key()) => session,
+            Ok(_) => return Err(RpcError::code(ERR_SESSION_NOT_FOUND).into()),
+            Err(_) => return Err(RpcError::code(ERR_INTERNAL_ERROR).into()),
         };
         if session.is_expired(now) {
             self.expire(now, &session);
@@ -404,7 +409,10 @@ impl SessionService {
         let Ok(_guard) = self.lock_for(&p.wmp.session_id) else {
             return;
         };
-        let Some(session) = self.cfg.store.get(&p.wmp.session_id) else {
+        // A store failure leaves the record standing: a close is fail-closed
+        // (a session that cannot be read cannot be owned-checked or
+        // deleted), and the client's next read answers loudly.
+        let Some(session) = self.cfg.store.get(&p.wmp.session_id).ok().flatten() else {
             return;
         };
         if !session.owned_by(&principal.key()) {
@@ -459,7 +467,9 @@ impl SessionService {
             let Ok(_guard) = self.lock_for(&session.id) else {
                 return false;
             };
-            let Some(current) = self.cfg.store.get(&session.id) else {
+            // A store failure keeps the record and runs no hooks: the next
+            // sweep retries, and nothing is reported removed that is not.
+            let Some(current) = self.cfg.store.get(&session.id).ok().flatten() else {
                 return false;
             };
             if !current.is_expired(now) {
@@ -487,8 +497,12 @@ impl SessionService {
         principal: &crate::principal::Principal,
         id: &str,
     ) -> HandlerError {
-        let Some(session) = self.cfg.store.get(id) else {
-            return RpcError::code(ERR_SESSION_NOT_FOUND).into();
+        // The same distinction as the resume itself: a session the store
+        // cannot answer for is not a missing session (#228).
+        let session = match self.cfg.store.get(id) {
+            Ok(Some(session)) => session,
+            Ok(None) => return RpcError::code(ERR_SESSION_NOT_FOUND).into(),
+            Err(_) => return RpcError::code(ERR_INTERNAL_ERROR).into(),
         };
         if !session.owned_by(&principal.key()) || !session.is_expired(now) {
             return RpcError::code(ERR_SESSION_NOT_FOUND).into();
@@ -535,8 +549,13 @@ impl SessionService {
         let Ok(_guard) = self.lock_for(&session.id) else {
             return Err(StoreError::Unsupported);
         };
-        if self.cfg.store.get(&session.id).is_some() {
-            return Err(StoreError::SessionExists);
+        // The fallback reads the store once: a record the store cannot
+        // answer for is NOT an absent record — creating over an unreadable
+        // store would silently replace another session (#228).
+        match self.cfg.store.get(&session.id) {
+            Ok(Some(_)) => return Err(StoreError::SessionExists),
+            Ok(None) => {}
+            Err(err) => return Err(err),
         }
         self.cfg.store.create(session)
     }
@@ -563,7 +582,15 @@ impl SessionService {
         let Ok(_guard) = self.lock_for(id) else {
             return Err(StoreError::Unsupported);
         };
-        let session = self.cfg.store.get(id).ok_or(StoreError::NoSuchSession)?;
+        // The fallback reads the session: a session the store cannot answer
+        // for is not a missing one, and its token is not mismatched — the
+        // store's own error propagates and the resume answers `-32603`,
+        // never `-31000` (#228).
+        let session = match self.cfg.store.get(id) {
+            Ok(Some(session)) => session,
+            Ok(None) => return Err(StoreError::NoSuchSession),
+            Err(err) => return Err(err),
+        };
         if session.is_expired(now) {
             return Err(StoreError::NoSuchSession);
         }

@@ -4,6 +4,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The default per-principal invitation mint cap per 60-second window
+/// (#283): ten — a principal bootstrapping sessions mints a handful;
+/// a script minting without bound is the flood the cap exists for.
+pub const DEFAULT_INVITATION_MINT_LIMIT: usize = 10;
+
 /// The engine server's configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -128,6 +133,13 @@ pub struct Config {
     /// The invitation TTL in seconds when a create carries none
     /// (`ENGINE_INVITATION_TTL_SECS`, issue #77). Default 900.
     pub invitation_ttl_secs: i64,
+    /// The per-principal cap on invitation mints per 60-second window
+    /// (`ENGINE_INVITATION_MINT_LIMIT`, #283): `POST /wmp/invitation`
+    /// refuses past the cap with `-31007` Rate limited (wmp-core §3.8)
+    /// over HTTP `429` — §8.6's "Implementations SHOULD enforce rate
+    /// limits per participant". Default 10; zero or less keeps the
+    /// default (a misconfigured scaler's pod mints, it does not brick).
+    pub invitation_mint_limit: usize,
     /// The persistence path (`ENGINE_PERSISTENCE_PATH`): when non-empty,
     /// the session and invitation stores persist as JSON files under this
     /// directory (`sessions.json` and `invitations.json`), surviving
@@ -185,6 +197,7 @@ impl Default for Config {
             pkcs11_key_label: String::new(),
             pkcs11_alg: "ES256".to_owned(),
             invitation_ttl_secs: 900,
+            invitation_mint_limit: DEFAULT_INVITATION_MINT_LIMIT,
             persistence_path: String::new(),
             mcp_tools: true,
             relay_mode: false,
@@ -304,6 +317,16 @@ impl Config {
         if let Some(value) = text("ENGINE_INVITATION_TTL_SECS") {
             if let Ok(parsed) = value.trim().parse() {
                 config.invitation_ttl_secs = parsed;
+            }
+        }
+        if let Some(value) = text("ENGINE_INVITATION_MINT_LIMIT") {
+            if let Ok(parsed) = value.trim().parse::<i64>() {
+                // Zero or negative keeps the default — the cap is a
+                // limit, never an off switch.
+                config.invitation_mint_limit = usize::try_from(parsed)
+                    .ok()
+                    .filter(|limit| *limit > 0)
+                    .unwrap_or(DEFAULT_INVITATION_MINT_LIMIT);
             }
         }
         if let Some(value) = text("ENGINE_PERSISTENCE_PATH") {

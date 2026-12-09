@@ -139,7 +139,8 @@ impl Outbox {
     /// `last_id` below the retained window answers
     /// [`ReplayError::Gap`] — the SSE binding's `410 Gone`, and the
     /// client must resume the session; a poisoned log answers
-    /// [`ReplayError::Poisoned`] (issue #237 — never half-written).
+    /// [`ReplayError::Poisoned`] (issue #237 — never half-written);
+    /// a dead store [`ReplayError::Store`] (#227 — never an empty log).
     ///
     /// The redaction (the log's [`redact`], go-wmp's #163) already guards
     /// the replayable events; the client dedupes by event id (the SDK's
@@ -164,7 +165,10 @@ impl Outbox {
             }
             return Err(ReplayError::Gap);
         };
-        if last_id + 1 < oldest {
+        // A cursor at u64::MAX is past the newest event, not an addition
+        // that wraps to a false gap (wmp-transport §4.3.3: past the
+        // newest, nothing is replayed; #230).
+        if last_id.checked_add(1).is_some_and(|next| next < oldest) {
             return Err(ReplayError::Gap);
         }
         // A client at 0 replays from the OLDEST RETAINED event (the whole
@@ -197,9 +201,9 @@ impl Outbox {
         match self.replay(session, last) {
             Ok(events) => i64::try_from(events.len()).unwrap_or(i64::MAX),
             // A gap counts as missed: the resume answer tells the client
-            // it is behind, never that it is caught up. A poison counts
-            // the same way — the explicit swallow the infallible trait
-            // leaves room for (issue #237).
+            // it is behind, never that it is caught up. So does a store
+            // failure — answering 0 over an outage would tell the client
+            // it missed nothing (#227) — and a poison (issue #237).
             Err(ReplayError::Gap) => i64::MAX,
             Err(ReplayError::Poisoned) => {
                 eprintln!(
@@ -208,6 +212,7 @@ impl Outbox {
                 );
                 i64::MAX
             }
+            Err(ReplayError::Store(_)) => i64::MAX,
         }
     }
 
@@ -253,10 +258,38 @@ impl Outbox {
             retained_events: logs.values().map(|log| log.events.len()).sum(),
         })
     }
+
+    /// Releases the session's log (#282): the session has ended — closed
+    /// (§4.3) or expired (§4.5) — and the 1,024-slot preallocation plus
+    /// its retained events go with it. The live broadcast channel closes
+    /// under the subscribers (the sender drops with the log), which is
+    /// the honest end: the SSE route refuses a reconnect for a session
+    /// the store no longer holds, and `wmp.session.resume` answers
+    /// `-31001`.
+    ///
+    /// The empty key — messages outside any session — is never released:
+    /// it belongs to no session that could end.
+    pub fn release_session(&self, session: &str) -> bool {
+        if session.is_empty() {
+            return false;
+        }
+        let mut logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        logs.remove(session).is_some()
+    }
+
+    /// The session ids that hold a log (the retention sweep's candidate
+    /// set, #282), the empty key included: the sweep skips it, the
+    /// callers see the whole truth.
+    pub fn session_ids(&self) -> Vec<String> {
+        let logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        logs.keys().cloned().collect()
+    }
 }
 
-/// Why the log cannot serve a replay (wmp-transport.md §4.3, issue #237).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a replay could not be served — the three answers a reconnecting
+/// client must tell apart (wmp-transport §4.3.4's `410` is not a
+/// transport failure to be retried; a poisoned or dead store is).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayError {
     /// The retention window passed the client's `Last-Event-ID`, or the
     /// session was never written: the client must resume the session
@@ -266,6 +299,10 @@ pub enum ReplayError {
     /// log cannot be read without serving half-written state (issue
     /// #237: never stale, never silent).
     Poisoned,
+    /// The store backend failed to answer: `503`, and the client retries
+    /// the stream — the log may hold every event the cursor names
+    /// (#227: a failed read must not answer as an empty log).
+    Store(wmp_core::session::StoreError),
 }
 
 /// The outbox as a [`Transport`]: the peer's outbound messages land in the

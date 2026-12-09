@@ -63,6 +63,10 @@ path = "src/main.rs"
 # The well-known signed-form tests (issue #100): real self-signed
 # participant certificates to sign the document under.
 rcgen = "0.14"
+# The lifecycle sweep tests (#283): tokio's paused clock — the tick is
+# driven by `advance`, never a slept wall clock (test-util gates
+# `tokio::time::pause`/`advance` and `#[tokio::test(start_paused)]`).
+tokio = { version = "1", features = ["test-util", "macros"] }
 
 [features]
 # The Valkey-backed shared outbox (issue #65): a multi-replica deployment

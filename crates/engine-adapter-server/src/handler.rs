@@ -41,10 +41,11 @@ pub struct EngineHandler {
     /// carrying an `invitation_nonce` consumes it single-use here.
     invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
     invitation_verifier: Option<Arc<dyn wmp_core::invitation::InvitationVerifier>>,
-    /// The group registry (issue #77's `join` purpose): the sessions that
-    /// joined a group session by consuming its invitation. The mailbox's
-    /// fan-out source.
-    groups: Arc<crate::groups::GroupRegistry>,
+    /// The retention (#282): the per-session release paths — the mailbox
+    /// the message methods read, the group registry the fan-out reads,
+    /// and the expire hook the session service runs for each expired
+    /// session.
+    retention: Arc<crate::retention::Retention>,
     /// The session store (the join validation's lookup: a `join`
     /// invitation names a session the store must still hold).
     session_store: Arc<dyn wmp_core::session::SessionStore>,
@@ -52,9 +53,6 @@ pub struct EngineHandler {
     /// invitation-bypass stamps its principal in this mode so the
     /// session's ownership matches the deployment's.
     principal_mode: wmp_core::principal::PrincipalMode,
-    /// The message mailbox (issue #77): the `wmp.message.deliver` target
-    /// store, the `wmp.message.poll` source.
-    mailbox: Arc<crate::mailbox::Mailbox>,
     /// The outbound event log (issue #77's deliver pushes through it): the
     /// recipient session's SSE stream delivers the message live, the
     /// replay serves the reconnect.
@@ -73,6 +71,18 @@ impl EngineHandler {
         outbox: Arc<Outbox>,
         flows: Arc<crate::host_bridge::FlowSessions>,
     ) -> Arc<Self> {
+        // The retention (#282): the per-session release paths — the
+        // mailbox, the outbox's session logs, the group registry — built
+        // before the session service so the service can register it as
+        // its expire hook: an expired session's state releases the
+        // moment the sweep (or a resume attempt, core §4.5) removes the
+        // record.
+        let retention = Arc::new(crate::retention::Retention::new(
+            store.clone(),
+            Arc::new(crate::mailbox::Mailbox::new()),
+            outbox.clone(),
+            Arc::new(crate::groups::GroupRegistry::new()),
+        ));
         let service = Arc::new(
             SessionService::new(SessionServiceConfig {
                 store: Some(store.clone()),
@@ -81,6 +91,11 @@ impl EngineHandler {
                 replay: Some(Arc::new(OutboxReplayer {
                     outbox: outbox.clone(),
                 })),
+                // #282: the expire hook — the ended session's mailbox
+                // box, outbox log and group memberships release with
+                // the record.
+                expire_hooks: vec![retention.clone()
+                    as std::sync::Arc<dyn wmp_core::sessionservice::SessionExpirer>],
                 // The flows capability the engine's families gate on
                 // (core §10.3): the session create advertises it, so a
                 // client that did not offer it refuses at the session,
@@ -114,10 +129,9 @@ impl EngineHandler {
             // a create carrying a nonce answers -31002 (nobody issued it).
             invitations: Arc::new(wmp_core::invitation::MemoryInvitationStore::new()),
             invitation_verifier: None,
-            groups: Arc::new(crate::groups::GroupRegistry::new()),
+            retention,
             session_store: store.clone(),
             principal_mode: config.principal_mode,
-            mailbox: Arc::new(crate::mailbox::Mailbox::new()),
             outbox,
         })
     }
@@ -160,15 +174,32 @@ impl EngineHandler {
 
     /// The message mailbox (issue #77): `wmp.message.deliver` writes,
     /// `wmp.message.poll` reads. The builder's setter (the peer's
-    /// constructor path keeps the default).
+    /// constructor path keeps the default). The swap reaches the
+    /// retention slot, so the expire-hook release and the reads address
+    /// the new box (#282: a swapped-in mailbox that outlives its
+    /// sessions would re-grow the leak the release exists to close).
     #[must_use]
     pub fn with_mailbox(mut self: Arc<Self>, mailbox: Arc<crate::mailbox::Mailbox>) -> Arc<Self> {
         let handler = Arc::get_mut(&mut self).unwrap_or_else(|| {
             eprintln!("engine-server: the mailbox cannot be set under shares");
             std::process::exit(1);
         });
-        handler.mailbox = mailbox;
+        handler.retention.set_mailbox(mailbox);
         self
+    }
+
+    /// The session service the session methods run on (#283: the
+    /// lifecycle sweep's target — `SessionService::sweep` removes the
+    /// expired sessions and runs the expire hooks, the retention's
+    /// release).
+    pub fn session_service(&self) -> &Arc<SessionService> {
+        self.session.service()
+    }
+
+    /// The retention (#282): the per-session release paths and the state
+    /// they release — the mailbox, the outbox, the group registry.
+    pub fn retention(&self) -> &Arc<crate::retention::Retention> {
+        &self.retention
     }
 
     /// Overrides the #319 lifecycle gate (the backend adapter's
@@ -183,6 +214,99 @@ impl EngineHandler {
         });
         handler.gate = gate;
         self
+    }
+
+    // ── The session-ownership gate (#275, #276, #277) ────────────────────
+    //
+    // One gate, answered by every session-scoped method: the request's
+    // authenticated principal must own the session the request names
+    // (wmp-core §8.7.1 — "a credential for a different principal is
+    // refused as for an unknown session"). The two arms never differ in
+    // what they reveal: unknown and foreign answer the same refusal, so
+    // no method doubles as a session-id enumeration oracle
+    // (wmp-transport §4.3.1: "A server MUST NOT reveal that a session ID
+    // exists to a principal that does not own it").
+
+    /// The session `session_id` names when the request's authenticated
+    /// principal owns it: `Ok(None)` for everything else — an anonymous
+    /// request (which owns nothing, answered before the store is
+    /// touched, so the no-credential refusal reveals nothing), an
+    /// unknown session, a session owned by another principal. A
+    /// notification maps the `None` to the silent drop; a request
+    /// method maps it through [`Self::ownership_refusal`].
+    ///
+    /// `Err` is only the store that cannot answer (#228, wmp-core
+    /// §3.8): the internal error `-32603`, never the ownership refusal
+    /// — a backend outage must not read as a session the caller does
+    /// not own, or the client's §4.5.4 session-loss recovery re-creates
+    /// its live session over the outage.
+    fn callers_session(
+        &self,
+        ctx: &RequestContext,
+        session_id: &str,
+    ) -> Result<Option<wmp_core::session::Session>, HandlerError> {
+        let principal = ctx
+            .principal
+            .as_ref()
+            .filter(|principal| principal.is_authenticated());
+        // The anonymous caller owns nothing: `Ok(None)` before the
+        // store is touched, so the refusal the caller maps it to is
+        // answered without a single store read (#275's no-oracle rule).
+        let Some(principal) = principal else {
+            return Ok(None);
+        };
+        wmp_core::session::owned_session(&*self.session_store, principal, session_id)
+            .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))
+    }
+
+    /// The request-method refusal for a session the caller does not own
+    /// (or is not authenticated to own): `-31002` for the anonymous
+    /// caller — the no-credential answer of every session method, given
+    /// before the store is touched, so it reveals nothing — and the same
+    /// `-31000` (Session not found) for the unknown and the foreign
+    /// session alike, byte for byte.
+    fn ownership_refusal(&self, ctx: &RequestContext) -> HandlerError {
+        let authenticated = ctx
+            .principal
+            .as_ref()
+            .is_some_and(|principal| principal.is_authenticated());
+        let code = if authenticated {
+            wmp_core::error::ERR_SESSION_NOT_FOUND
+        } else {
+            wmp_core::error::ERR_NOT_AUTHORIZED
+        };
+        RpcError::code(code).into()
+    }
+
+    /// The flow→session binding of `wmp.flow.action` and
+    /// `wmp.flow.cancel` (#276): a flow belongs to the session it started
+    /// in — the note the start wrote — and only a caller who owns that
+    /// session may act on it or cancel it. A flow of another principal's
+    /// session is answered exactly as a flow that does not exist, byte
+    /// for byte: the runtime's own unknown-flow error, constructed here
+    /// identically, so neither the action nor the cancel reveals that
+    /// the flow exists (wmp-transport §4.3.1's anti-enumeration MUST,
+    /// the flow-scope twin of the session gate of wmp-core §8.7.1). A
+    /// flow the server started with no session (the in-process shape)
+    /// binds to nothing and keeps the runtime's own answer.
+    fn flows_owned_session(&self, ctx: &RequestContext, flow_id: &str) -> Result<(), HandlerError> {
+        // A poisoned note map answers as no session bound (#237): the
+        // gate treats it as nothing, so the flow keeps the runtime's own
+        // answer — a poison never widens into an ownership oracle.
+        let Some(session) = self
+            .flows
+            .session_of(flow_id)
+            .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?
+        else {
+            return Ok(());
+        };
+        if session.is_empty() {
+            return Ok(());
+        }
+        if self.callers_session(ctx, &session)?.is_some() {
+            return Ok(());
+        }
+        Err(flow_not_found(flow_id))
     }
 }
 
@@ -254,14 +378,31 @@ impl Handler for EngineHandler {
                     )
                     .into());
                 }
-                if self.session_store.get(&group).is_none() {
-                    return Err(RpcError::new(
-                        wmp_core::error::ERR_NOT_AUTHORIZED,
-                        Some(serde_json::json!({
-                            "reason": "the join invitation names an unknown session",
-                        })),
-                    )
-                    .into());
+                // The group session the invitation names must genuinely
+                // exist. A store that cannot answer is not "unknown
+                // session" (`-31002`) — the join would fail over a
+                // backend outage on a false answer (#228) — it is the
+                // engine's own internal error.
+                match self.session_store.get(&group) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        return Err(RpcError::new(
+                            wmp_core::error::ERR_NOT_AUTHORIZED,
+                            Some(serde_json::json!({
+                                "reason": "the join invitation names an unknown session",
+                            })),
+                        )
+                        .into());
+                    }
+                    Err(_) => {
+                        return Err(RpcError::new(
+                            wmp_core::error::ERR_INTERNAL_ERROR,
+                            Some(serde_json::json!({
+                                "reason": "the session store cannot answer",
+                            })),
+                        )
+                        .into());
+                    }
                 }
                 joined_group = Some(group);
             }
@@ -272,7 +413,9 @@ impl Handler for EngineHandler {
             // not refuse the create (the session exists — a client retry
             // would mint a second one), so the dropped membership is
             // named in the log (issue #237) and the operator re-joins.
-            if let Err(crate::PoisonedLock) = self.groups.join(&group, &result.wmp.session_id) {
+            if let Err(crate::PoisonedLock) =
+                self.retention.groups().join(&group, &result.wmp.session_id)
+            {
                 eprintln!(
                     "engine-server: the group registry is poisoned; session {} was not \
                      registered into group {} — its group deliveries are lost until the \
@@ -292,31 +435,33 @@ impl Handler for EngineHandler {
         self.session.session_resume(ctx, params)
     }
 
-    /// `wmp.session.close` (core §4.3): the close runs first, the group
-    /// eviction only on its success (issue #278). A notification has no
-    /// response, so the session service's refusal — no principal, an
+    /// `wmp.session.close` (core §4.3): the close runs first, the
+    /// release only on its success (issue #278, #282). A notification has
+    /// no response, so the session service's refusal — no principal, an
     /// unknown session, a caller that does not own the session — surfaces
     /// only as the session left standing in the store; the deletion is
     /// the close's one success report. The handler reads that report from
     /// the store it shares with the service (the peer's `forget_version`
-    /// discipline): a refused close keeps every group membership
+    /// discipline): a refused close keeps every piece of session state
     /// (wmp-invitation §5.3's join is consumed once, never re-learned),
-    /// and only a close that happened stops the closing member's
-    /// deliveries (issue #77).
+    /// and only a close that happened releases the closing member's
+    /// mailbox box, outbox log, group memberships and any group it owned
+    /// (#282 — the close is a session end; under every #269 option the
+    /// state goes with it).
     fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
         self.session.session_close(ctx, params);
-        if self.session_store.get(&params.wmp.session_id).is_none() {
-            // The eviction after a close that happened: a poison names the
-            // leftover memberships (issue #237) — the close itself is
-            // done, and a notification carries no refusal.
-            if let Err(crate::PoisonedLock) = self.groups.leave(&params.wmp.session_id) {
-                eprintln!(
-                    "engine-server: the group registry is poisoned; session {}'s group \
-                     memberships were not dropped — its group deliveries continue until \
-                     the registry recovers",
-                    params.wmp.session_id
-                );
-            }
+        // The close's success report is read from the store the service
+        // shares (the peer's `forget_version` discipline): the release
+        // runs only when the record is GONE. A store failure keeps the
+        // state — the record's state is unknown, and releasing on a
+        // read failure would drop a live group's state (fail-closed,
+        // #228; the next read answers loudly). When it is gone: the
+        // whole per-session state is released (#282) — the box, the
+        // log, the memberships, the group entry — and a poison in any
+        // piece names the leftover in the log (issue #237): the close
+        // itself is done, and a notification carries no refusal.
+        if let Ok(None) = self.session_store.get(&params.wmp.session_id) {
+            self.retention.release_session(&params.wmp.session_id);
         }
     }
 
@@ -335,6 +480,30 @@ impl Handler for EngineHandler {
     /// recipient session's mailbox AND on its outbox — the SSE stream
     /// delivers it live, the replay serves the reconnect, the poll pulls.
     ///
+    /// **The ownership gate (#275, wmp-core §8.7.1):** the deliver rides
+    /// the session its envelope names, and a message on session `S` "is
+    /// accepted only if it arrives on a transport connection
+    /// authenticated as the sender identity recorded for that session" —
+    /// for the HTTPS binding that principal is the session's owner, so a
+    /// deliver naming a session the caller does not own (and one naming
+    /// no session at all, which owns nothing) is dropped. It is a
+    /// notification: the refusal is the drop, answered to nobody. The
+    /// `to` recipients are the delivery targets by design (W2W: a
+    /// deliver to another participant's session is the feature); who may
+    /// be NAMED there awaits the spec's Q7 answer and is not decided
+    /// here.
+    ///
+    /// **The sender claim (#286, same invariant):** the claimed
+    /// `wmp.sender` is stored and forwarded only when it is the identity
+    /// the session recorded at its create — the owner's own declaration,
+    /// so the attribution the mailbox carries is the one the
+    /// authenticated principal established. A deliver claiming no sender
+    /// rides the transport binding alone (§8.10.1: "The recipient can
+    /// trust that the `wmp.sender` is authentic because the transport
+    /// binding was established during session creation"); a claim the
+    /// session never recorded — a different identity, or any at all on a
+    /// session that recorded none — backs nothing and is dropped.
+    ///
     /// The message id: the params' own `message_id` when carried, else
     /// derived — `msg-` + a UUID v4 (issue #232: the id was the
     /// millisecond clock, and two delivers in the same millisecond
@@ -342,8 +511,43 @@ impl Handler for EngineHandler {
     /// §4.4's 122 random bits cannot). The recipients: `to`'s session
     /// ids; empty is a refusal (`-32602`) — a delivery to nobody is
     /// not a delivery.
-    fn message_deliver(&self, _ctx: &RequestContext, params: &MessageDeliverParams) {
+    fn message_deliver(&self, ctx: &RequestContext, params: &MessageDeliverParams) {
         use wmp_core::methods::METHOD_MESSAGE_DELIVER;
+        // The ownership gate: the session the envelope names must be the
+        // caller's own, and the claimed sender must be the identity that
+        // session recorded. A notification can never deliver a JSON-RPC
+        // error back (the peer discards the dispatch error once
+        // [`RequestContext::is_notification`] is true), so the refusal is
+        // the return: nothing is stored, nothing is pushed.
+        let owned = match self.callers_session(ctx, &params.wmp.session_id) {
+            Ok(session) => session,
+            // A notification has no response to carry the store
+            // failure's `-32603` on (#228): the deliver is dropped, and
+            // the drop is named (issue #237's discipline) — the
+            // sender's message reads undelivered until the store
+            // answers again.
+            Err(_) => {
+                eprintln!(
+                    "engine-server: the session store cannot answer; a deliver for session {} \
+                     from '{}' to {} recipient(s) was dropped",
+                    params.wmp.session_id,
+                    params.wmp.sender,
+                    params.to.len()
+                );
+                return;
+            }
+        };
+        let Some(session) = owned else {
+            return;
+        };
+        if !params.wmp.sender.is_empty()
+            && session
+                .metadata
+                .get(wmp_core::sessionservice::METADATA_KEY_SENDER)
+                .is_none_or(|recorded| recorded != &params.wmp.sender)
+        {
+            return;
+        }
         // The body (or the ciphertext) rides the envelope verbatim — an
         // absent body is legal (the ciphertext member may carry it).
         let message_id = if params.message_id.is_empty() {
@@ -417,7 +621,7 @@ impl Handler for EngineHandler {
                 if !to.contains(recipient) {
                     to.push(recipient.clone());
                 }
-                let members = match self.groups.members(recipient) {
+                let members = match self.retention.groups().members(recipient) {
                     Ok(members) => members,
                     Err(crate::PoisonedLock) => {
                         eprintln!(
@@ -435,7 +639,11 @@ impl Handler for EngineHandler {
             }
             let mut expanded = params.clone();
             expanded.to = to;
-            match self.mailbox.deliver(&expanded, &message_id, &message, now) {
+            match self
+                .retention
+                .mailbox()
+                .deliver(&expanded, &message_id, &message, now)
+            {
                 Ok(entries) => entries,
                 Err(crate::PoisonedLock) => {
                     // Nothing was written (the lock refused before the
@@ -483,18 +691,47 @@ impl Handler for EngineHandler {
         }
     }
 
-    /// `wmp.message.ack` (notification): mark the caller's entries.
+    /// `wmp.message.ack` (notification): mark the caller's entries. The
+    /// first mark stamps the entry's acknowledgment time — #269's
+    /// retention clock, which an acknowledged-entry release (once the
+    /// spec's retention semantics land) reads.
+    ///
+    /// The ownership gate (#275, wmp-core §8.7.1): the box the ack marks
+    /// belongs to the session the envelope names, and only its owner may
+    /// mark it. Anything else — no principal, an unknown session, a
+    /// session owned by another principal — is silently ignored, as a
+    /// notification has no response (the same refusal shape
+    /// `wmp.session.close` answers with).
     fn message_ack(&self, ctx: &RequestContext, params: &MessageAckParams) {
         let session = &params.wmp.session_id;
-        if session.is_empty() {
+        let owned = match self.callers_session(ctx, session) {
+            Ok(session) => session,
+            // A notification has no response to carry the store
+            // failure's `-32603` on (#228): the mark is dropped, and
+            // the drop is named (issue #237's discipline, the store's
+            // twin of the poisoned-mailbox drop below) — the sender's
+            // message reads undelivered until the store answers again.
+            Err(_) => {
+                eprintln!(
+                    "engine-server: the session store cannot answer; the '{}' ack of {} \
+                     message id(s) for session {session} was dropped",
+                    params.status,
+                    params.message_ids.len()
+                );
+                return;
+            }
+        };
+        if owned.is_none() {
             return;
         }
+        let now = system_clock()();
         // A poisoned mailbox refuses the marks (issue #237): the drop is
         // named — a mark that silently did not happen leaves the
         // sender's message reading undelivered forever.
         if let Err(crate::PoisonedLock) =
-            self.mailbox
-                .ack(session, &params.message_ids, &params.status)
+            self.retention
+                .mailbox()
+                .ack(now, session, &params.message_ids, &params.status)
         {
             eprintln!(
                 "engine-server: the mailbox is poisoned; the '{}' ack of {} message id(s) \
@@ -503,7 +740,6 @@ impl Handler for EngineHandler {
                 params.message_ids.len()
             );
         }
-        let _ = ctx;
     }
 
     /// `wmp.message.status` (notification): the status report — the
@@ -513,21 +749,34 @@ impl Handler for EngineHandler {
 
     /// `wmp.message.poll`: the caller's entries after `since`, up to
     /// `limit`, oldest first.
+    ///
+    /// The ownership gate (#275, wmp-core §8.7.1): the box is the session
+    /// the envelope names, and only its owner may read it. An
+    /// unauthenticated caller answers `-31002` (the no-credential answer
+    /// of every session method); an unknown session and one owned by
+    /// another principal answer the same `-31000` (Session not found) —
+    /// indistinguishable by design (wmp-transport §4.3.1: "A server MUST
+    /// NOT reveal that a session ID exists to a principal that does not
+    /// own it"), so the poll is not an enumeration oracle.
     fn message_poll(
         &self,
-        _ctx: &RequestContext,
+        ctx: &RequestContext,
         params: &MessagePollParams,
     ) -> Result<MessagePollResult, HandlerError> {
         let session = &params.wmp.session_id;
         if session.is_empty() {
             return Err(RpcError::code(ERR_INVALID_PARAMS).into());
         }
+        let Some(session) = self.callers_session(ctx, session)? else {
+            return Err(self.ownership_refusal(ctx));
+        };
         // A poisoned mailbox answers -32603 (issue #237: as the session
         // service answers a poisoned store) — the half-written box is
         // never served as a consistent, even empty, one.
         let entries = self
-            .mailbox
-            .poll(session, &params.since, params.limit)
+            .retention
+            .mailbox()
+            .poll(&session.id, &params.since, params.limit)
             .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?;
         // The entries' envelopes are JSON the deliver serialized — and
         // the deliver now refuses an unserializable envelope, so one
@@ -540,9 +789,9 @@ impl Handler for EngineHandler {
                 serde_json::from_slice::<Box<serde_json::value::RawValue>>(&entry.message)
                     .map_err(|err| {
                         eprintln!(
-                            "engine-server: mailbox entry {} of session {session} does not \
+                            "engine-server: mailbox entry {} of session {} does not \
                              parse back ({err}); the entry is skipped",
-                            entry.id
+                            entry.id, session.id
                         );
                         err
                     })
@@ -673,12 +922,35 @@ impl Handler for EngineHandler {
             }
         }
 
+        // The session-ownership gate (#276, wmp-core §8.7.1): a start
+        // naming a session runs in that session — its asks ride it, its
+        // events stream on it — so the session must be the caller's own.
+        // An unknown session and one owned by another principal answer
+        // the same bare `-31000` (Session not found), indistinguishable
+        // (wmp-transport §4.3.1: "A server MUST NOT reveal that a session
+        // ID exists to a principal that does not own it"): the start is
+        // not an enumeration oracle either. A start naming no session is
+        // the in-process shape (the wasm and headless adapters drive the
+        // runtime directly, without this handler) and keeps its answer
+        // from the capability gates below.
+        if !params.wmp.session_id.is_empty()
+            && self.callers_session(ctx, &params.wmp.session_id)?.is_none()
+        {
+            return Err(self.ownership_refusal(ctx));
+        }
+
         // The flow's session: the host bridge starts this flow's asks
         // under it (the child flows' wmp envelopes name the same
         // session, so the client's answers route back). A poisoned note
         // map refuses the start BEFORE the runtime runs (issues #237
         // and #295): a flow whose asks cannot route never starts, and
-        // the client learns it, not the first ask.
+        // the client learns it, not the first ask. The note is written
+        // BEFORE the runtime runs — a start that awaits its wallet asks
+        // (the OID4x authorization handoff) routes those asks through it
+        // while the start is still in flight — but AFTER the ownership
+        // gate above: a start the caller's session does not own notes
+        // nothing (#276). What the note must not survive is a start the
+        // runtime refused, and that one is rolled back below.
         self.flows
             .note(&params.flow_id, &params.wmp.session_id)
             .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?;
@@ -686,13 +958,30 @@ impl Handler for EngineHandler {
         // Bridge through the current runtime: block_in_place tells the
         // multi-threaded runtime this thread is going to block, so it can
         // schedule other workers. (The server always runs multi-threaded.)
-        tokio::task::block_in_place(|| {
+        let result = tokio::task::block_in_place(|| {
             let runtime = self.runtime.clone();
             let ctx = ctx.clone();
             let params = params.clone();
             tokio::runtime::Handle::current()
                 .block_on(async move { runtime.start_flow(&ctx, &params).await })
-        })
+        });
+        if result.is_err() {
+            // The runtime refused the start: the note goes with the
+            // refusal. A note written before acceptance is the leftover
+            // the review flagged — a flow id pre-bound to a session for
+            // a start that never ran, which the next action would be
+            // gated against and the host asks would route under. A
+            // poison names the leftover note (issue #295): the start
+            // refusal itself stands.
+            if let Err(crate::PoisonedLock) = self.flows.forget(&params.flow_id) {
+                eprintln!(
+                    "engine-server: the flow session notes are poisoned; the refused start \
+                     of flow {} left its note behind",
+                    params.flow_id
+                );
+            }
+        }
+        result
     }
 
     fn flow_action(
@@ -700,6 +989,8 @@ impl Handler for EngineHandler {
         ctx: &RequestContext,
         params: &FlowActionParams,
     ) -> Result<FlowActionResult, HandlerError> {
+        // The ownership gate before the runtime resolves anything (#276).
+        self.flows_owned_session(ctx, &params.flow_id)?;
         // The OpenID4x action translation (3.1.2/3.2.2): the client's
         // user-response actions arrive under their OpenID4x names; the
         // engine's flow families answer the engine names. Translated
@@ -721,6 +1012,13 @@ impl Handler for EngineHandler {
         ctx: &RequestContext,
         params: &FlowCancelParams,
     ) -> Result<FlowCancelResult, HandlerError> {
+        // The ownership gate before any side effect (#276): the note is
+        // the flow's session binding — erasing it unbinds the flow's
+        // asks, the same side-effect-before-authorization order #278
+        // removed from the close path — so a non-owner's cancel must not
+        // reach it. The gate's refusal is byte-identical to the runtime's
+        // unknown-flow error, so the cancel reveals nothing either.
+        self.flows_owned_session(ctx, &params.flow_id)?;
         // The flow is off: its session note goes with it — a poison
         // names the leftover note (issues #237 and #295: a leak, not a
         // broken flow) and the cancel still runs: the runtime's cancel
@@ -733,13 +1031,24 @@ impl Handler for EngineHandler {
                 params.flow_id
             );
         }
-        tokio::task::block_in_place(|| {
+        let result = tokio::task::block_in_place(|| {
             let runtime = self.runtime.clone();
             let ctx = ctx.clone();
             let params = params.clone();
             tokio::runtime::Handle::current()
                 .block_on(async move { runtime.handle_cancel(&ctx, &params).await })
-        })
+        })?;
+        // The flow is off: its session note goes with it, now that the
+        // cancel actually ran. A poison names the leftover note (issues
+        // #295, #237: a leak, not a broken cancel) — the cancel stands.
+        if let Err(crate::PoisonedLock) = self.flows.forget(&params.flow_id) {
+            eprintln!(
+                "engine-server: the flow session notes are poisoned; flow {}'s note was \
+                 not forgotten after its cancel",
+                params.flow_id
+            );
+        }
+        Ok(result)
     }
 
     // ── Everything else: the SessionHandler's defaults (which answer
@@ -920,6 +1229,24 @@ fn flow_not_authorized(reason: &str) -> HandlerError {
     HandlerError::Rpc(RpcError::new(
         wmp_core::error::ERR_NOT_AUTHORIZED,
         Some(serde_json::json!({ "reason": reason })),
+    ))
+}
+
+/// The flow-scope indistinguishability refusal (#276): a flow of a
+/// session the caller does not own is answered exactly as a flow that
+/// does not exist — the runtime's own unknown-flow error, `-31006`
+/// with `reason: "flow not found: <id>"`, constructed here with the
+/// same bytes the runtime constructs (engine-core's `handle_action`
+/// and `handle_cancel`), so the two answers cannot be told apart and
+/// neither method reveals that the flow exists (wmp-transport §4.3.1's
+/// anti-enumeration MUST, the flow-scope twin of the session gate of
+/// wmp-core §8.7.1).
+fn flow_not_found(flow_id: &str) -> HandlerError {
+    HandlerError::Rpc(RpcError::new(
+        wmp_core::error::ERR_FLOW_ERROR,
+        Some(serde_json::json!({
+            "reason": format!("flow not found: {flow_id}"),
+        })),
     ))
 }
 

@@ -302,9 +302,19 @@ impl Peer {
                 ));
             }
         }
-        // Enrich the context with the (unauthenticated) sender and session
-        // claims; callers verify identity assertions and ownership.
-        let ctx = self.enrich_context(&ctx, &request);
+        // Enrich the context with the (unauthenticated) sender claim and
+        // the owner-gated session (#275); callers verify identity
+        // assertions. A store failure here fails the request: it must
+        // not read as "no session" (#228).
+        let ctx = match self.enrich_context(&ctx, &request) {
+            Ok(ctx) => ctx,
+            Err(_) => {
+                return self.respond(&new_error_response(
+                    request.id.clone(),
+                    RpcError::code(ERR_INTERNAL_ERROR),
+                ))
+            }
+        };
         let params = params_value(&request)?;
         let this = self.clone();
         let final_step: ChainStep =
@@ -346,9 +356,15 @@ impl Peer {
         self.registry.add_middleware(mw);
     }
 
-    /// The session with this identifier, if the peer holds one.
-    pub fn session(&self, id: &str) -> Option<Session> {
-        self.store().and_then(|store| store.get(id))
+    /// The session with this identifier: `Ok(None)` when the peer holds
+    /// none, the store's error when the store cannot answer — the caller
+    /// distinguishes, because "no such session" and "cannot say" answer
+    /// different JSON-RPC codes (wmp-core §3.8).
+    pub fn session(&self, id: &str) -> Result<Option<Session>, StoreError> {
+        match self.store() {
+            Some(store) => store.get(id),
+            None => Ok(None),
+        }
     }
 
     /// The store: the builder's, else the handler's, else none.
@@ -359,11 +375,31 @@ impl Peer {
     }
 
     /// Adds the sender and the session named in the request's `wmp`
-    /// metadata to the context. These are unauthenticated claims.
-    fn enrich_context(&self, ctx: &RequestContext, request: &Request) -> RequestContext {
+    /// metadata to the context. The sender stays an unauthenticated claim;
+    /// the session does not: a request that carries an authenticated
+    /// principal resolves the session only when the principal owns it
+    /// (#275) — the single ownership gate of
+    /// [`crate::session::owned_session`] — so a session owned by another
+    /// principal stays as unresolvable here as one the store does not hold
+    /// (wmp-core §8.7.1), and the dispatch below answers it with the
+    /// session's own semantics. A request that carries no principal keeps
+    /// the legacy resolution: deployments that authorize at their own
+    /// transport answer for this themselves.
+    ///
+    /// A store that cannot answer fails the request (#228): a session read
+    /// that errors must not read as "no session" — the flow-start gate
+    /// answers `-31000` for a session that does not resolve, and the
+    /// clients' session-loss recovery re-creates the session on exactly
+    /// that code (the gdc 2026-11-17 class), so the outage answers
+    /// `-32603` instead (wmp-core §3.8).
+    fn enrich_context(
+        &self,
+        ctx: &RequestContext,
+        request: &Request,
+    ) -> Result<RequestContext, HandlerError> {
         let params = match params_value(request) {
             Ok(params) => params,
-            Err(_) => return ctx.clone(),
+            Err(_) => return Ok(ctx.clone()),
         };
         let mut ctx = ctx.clone();
         if let Some(wmp) = params.get("wmp") {
@@ -375,14 +411,28 @@ impl Peer {
             if let Some(session_id) = wmp.get("session_id").and_then(|s| s.as_str()) {
                 if !session_id.is_empty() {
                     if let Some(store) = self.store() {
-                        if let Some(session) = store.get(session_id) {
-                            ctx.session = Some(session);
+                        let session = match ctx
+                            .principal
+                            .as_ref()
+                            .filter(|principal| principal.is_authenticated())
+                        {
+                            Some(principal) => {
+                                crate::session::owned_session(&*store, principal, session_id)
+                            }
+                            None => store.get(session_id),
+                        };
+                        match session {
+                            Ok(Some(session)) => ctx.session = Some(session),
+                            Ok(None) => {}
+                            Err(_) => {
+                                return Err(HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))
+                            }
                         }
                     }
                 }
             }
         }
-        ctx
+        Ok(ctx)
     }
 
     /// Routes an inbound response to a pending [`Peer::call`].
@@ -575,7 +625,9 @@ impl Peer {
         if key.is_empty() {
             return None;
         }
-        let session = self.store()?.get(key)?;
+        // A store failure reads as no recorded version: the negotiated one
+        // serves, and the paths that need the store answer loudly anyway.
+        let session = self.store()?.get(key).ok().flatten()?;
         let version = session.metadata.get(METADATA_KEY_VERSION)?.clone();
         (!version.is_empty()).then_some(version)
     }
@@ -602,8 +654,16 @@ impl Peer {
     fn forget_version(&self, session_id: &str) {
         let key = self.version_key(session_id);
         if let Some(store) = self.store() {
-            if store.get(&key).is_some() {
-                return;
+            match store.get(&key) {
+                // The session lives: keep the pinned version.
+                Ok(Some(_)) => return,
+                // Gone: forget.
+                Ok(None) => {}
+                // The store cannot say: keep the cached version — dropping
+                // a live session's pinned negotiation on an unreadable
+                // store is the worse wrong (the entry is re-checked on
+                // every path that uses it).
+                Err(_) => return,
             }
         }
         if let Ok(mut versions) = self.versions.lock() {
@@ -815,8 +875,13 @@ impl Peer {
         };
         // A handler that owns the session lifecycle (the session service)
         // has already stored the session with its owner and token expiry;
-        // never replace that record with a bare copy.
-        let existing = store.get(&result.wmp.session_id);
+        // never replace that record with a bare copy. A store that cannot
+        // answer is not an empty store: the hooks must not run against a
+        // record whose existence is unknown (#228).
+        let existing = match store.get(&result.wmp.session_id) {
+            Ok(existing) => existing,
+            Err(_) => return Err(RpcError::code(ERR_INTERNAL_ERROR).into()),
+        };
         if self.handler.session_store().is_some() && existing.is_none() {
             // The handler persists its own sessions and the record is gone
             // (it expired and was swept meanwhile). Recreating a bare copy
@@ -907,9 +972,13 @@ impl Peer {
         if !self.registry.has_resumers() {
             return Ok(());
         }
+        // Both a missing record and a store failure answer `-32603`:
+        // resume authorisation must not be bypassed, and a store outage is
+        // never a resume the hooks skip quietly (#228).
         let session = self
             .store()
-            .and_then(|store| store.get(&ps.session_id))
+            .and_then(|store| store.get(&ps.session_id).ok())
+            .flatten()
             .ok_or_else(|| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?;
         self.registry.run_session_resumers(ctx, &session, ps)
     }
@@ -1324,7 +1393,9 @@ impl Peer {
         let Some(store) = self.store() else {
             return;
         };
-        let Some(session) = store.get(&ps.wmp.session_id) else {
+        // A store failure runs no hooks and the record stays: the close is
+        // answered by the store's own state, which the next read reports.
+        let Ok(Some(session)) = store.get(&ps.wmp.session_id) else {
             return;
         };
         self.registry.run_session_close_hooks(ctx, &session, ps);
@@ -1375,7 +1446,11 @@ impl crate::profile::PeerContext for Peer {
     }
 
     fn session(&self, id: &str) -> Option<Session> {
-        Peer::session(self, id)
+        // The profile context's lookup degrades a store failure to
+        // "not held": the request path has already passed the store's
+        // fail-closed gates (enrichment), and a profile that cannot see
+        // its session refuses the flow loudly.
+        Peer::session(self, id).ok().flatten()
     }
 
     fn version_for(&self, session_id: &str) -> String {
@@ -1609,14 +1684,19 @@ fn canonical_json(raw: Option<&RawValue>) -> Vec<u8> {
 }
 
 /// go-wmp's `updateIfPresent` helper: the store's atomic
-/// update-if-present, else a non-atomic read followed by an update.
+/// update-if-present, else a non-atomic read followed by an update. The
+/// fallback's read must not turn a store failure into "no such session"
+/// — the store's own error propagates, so the caller answers `-32603`,
+/// never `-31000` (#228).
 fn update_if_present(store: &Arc<dyn SessionStore>, session: Session) -> Result<(), StoreError> {
     match store.update_if_present(session.clone()) {
         Err(StoreError::Unsupported) => {}
         other => return other,
     }
-    if store.get(&session.id).is_none() {
-        return Err(StoreError::NoSuchSession);
+    match store.get(&session.id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Err(StoreError::NoSuchSession),
+        Err(err) => return Err(err),
     }
     store.update(session)
 }

@@ -46,6 +46,7 @@ fn the_engine_variables_over_the_defaults() {
         "ENGINE_METADATA_TYPE",
         "ENGINE_MAX_CONCURRENT_FLOWS",
         "ENGINE_PRINCIPAL_MODE",
+        "ENGINE_INVITATION_MINT_LIMIT",
     ];
     clear(&vars);
 
@@ -117,6 +118,19 @@ fn the_engine_variables_over_the_defaults() {
     with_var("ENGINE_PRINCIPAL_MODE", "federation", |c| {
         c.principal_mode == wmp_core::principal::PrincipalMode::User
     });
+    // The invitation mint cap (#283): the per-principal limit over the
+    // 60-second window; zero or negative keeps the default — the cap
+    // is a limit, never an off switch (a misconfigured scaler's pod
+    // mints, it does not brick).
+    with_var("ENGINE_INVITATION_MINT_LIMIT", "25", |c| {
+        c.invitation_mint_limit == 25
+    });
+    with_var("ENGINE_INVITATION_MINT_LIMIT", "0", |c| {
+        c.invitation_mint_limit == engine_adapter_server::config::DEFAULT_INVITATION_MINT_LIMIT
+    });
+    with_var("ENGINE_INVITATION_MINT_LIMIT", "-5", |c| {
+        c.invitation_mint_limit == engine_adapter_server::config::DEFAULT_INVITATION_MINT_LIMIT
+    });
 
     clear(&vars);
 }
@@ -142,6 +156,7 @@ fn the_defaults_with_nothing_set() {
         "ENGINE_MAX_CONCURRENT_FLOWS",
         "ENGINE_PRINCIPAL_MODE",
         "ENGINE_CONFIG",
+        "ENGINE_INVITATION_MINT_LIMIT",
     ];
     clear(&vars);
     let config = Config::from_env();
@@ -160,6 +175,10 @@ fn the_defaults_with_nothing_set() {
         config.principal_mode,
         wmp_core::principal::PrincipalMode::User
     );
+    assert_eq!(
+        config.invitation_mint_limit,
+        engine_adapter_server::config::DEFAULT_INVITATION_MINT_LIMIT,
+    );
 }
 
 /// An unparseable number is the default, not a refusal: a
@@ -174,6 +193,7 @@ fn an_unparseable_number_is_the_default() {
         "ENGINE_MAX_MESSAGE_SIZE",
         "ENGINE_DEFAULT_SESSION_TTL_SECS",
         "ENGINE_MAX_CONCURRENT_FLOWS",
+        "ENGINE_INVITATION_MINT_LIMIT",
     ];
     clear(&vars);
     with_var("ENGINE_MAX_MESSAGE_SIZE", "not-a-number", |c| {
@@ -184,6 +204,9 @@ fn an_unparseable_number_is_the_default() {
     });
     with_var("ENGINE_MAX_CONCURRENT_FLOWS", "many", |c| {
         c.max_concurrent_flows == 16
+    });
+    with_var("ENGINE_INVITATION_MINT_LIMIT", "lots", |c| {
+        c.invitation_mint_limit == engine_adapter_server::config::DEFAULT_INVITATION_MINT_LIMIT
     });
     clear(&vars);
 }
