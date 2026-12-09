@@ -435,9 +435,23 @@ async fn get_healthz() -> &'static str {
 /// the `503` that drains it — `/healthz` stays the process's own
 /// answer.
 async fn get_readyz(State(server): State<Arc<EngineServer>>) -> Response {
+    // The clock read is fallible (issue #237): a probe that cannot read
+    // the clock cannot decide expiry — the replica drains until the
+    // clock answers, never reports a healthy store it lied to about
+    // time.
+    let now = match crate::handler::unix_now() {
+        Ok(now) => now,
+        Err(err) => {
+            eprintln!("engine-server: the readiness clock does not read: {err}");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not ready: the system clock does not answer",
+            )
+                .into_response();
+        }
+    };
     // The store answers a read: a poisoned lock or a dead backend surfaces
     // here, not in a client's flow.
-    let now = crate::handler::system_clock()();
     match wmp_core::session::SessionStore::list(&*server.store, now) {
         Ok(_) => (StatusCode::OK, "ready").into_response(),
         Err(_) => (
@@ -632,11 +646,18 @@ async fn post_invitation(
         .map(|ttl| ttl.min(default_ttl))
         .unwrap_or(default_ttl);
 
-    // Mint, sign, store.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default();
+    // Mint, sign, store. The clock read is fallible (issue #237): unix
+    // time 0 would mint an invitation dated before the epoch whose
+    // expiry no honest clock can reproduce — the mint refuses instead.
+    let now = match crate::handler::unix_now() {
+        Ok(now) => now,
+        Err(err) => {
+            return error_response(
+                wmp_core::error::ERR_INTERNAL_ERROR as i64,
+                &format!("the system clock does not read: {err}"),
+            )
+        }
+    };
     // The engine's own OS RNG port (ports::OsRng): the same source the
     // flows' random choices use, wrapped in the entropy closure the
     // invitation nonce wants.

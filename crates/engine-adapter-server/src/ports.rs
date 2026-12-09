@@ -122,10 +122,20 @@ pub struct SystemClock;
 #[async_trait::async_trait]
 impl Clock for SystemClock {
     fn now_unix(&self) -> i64 {
+        // The [`Clock`] port is infallible, so a failed read cannot
+        // refuse through it: the failure is named in the log (issue
+        // #237's rule — never a silent unix time 0) and the engine
+        // core's flows see 0.
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
-            .unwrap_or_default()
+            .unwrap_or_else(|err| {
+                eprintln!(
+                    "engine-server: the system clock reads before the epoch ({err}); \
+                     the engine core sees unix time 0"
+                );
+                0
+            })
     }
 
     async fn sleep(&self, duration_ms: u64) {

@@ -228,7 +228,10 @@ impl Handler for EngineHandler {
         // every failure is -31002).
         let mut joined_group = None;
         if !params.invitation_nonce.is_empty() {
-            let now = system_clock()();
+            // The clock read is fallible (issue #237): unix time 0 would
+            // validate every expired invitation, so a failed read refuses
+            // the create with an internal error instead.
+            let now = unix_now().map_err(|err| HandlerError::Internal(Box::new(err)))?;
             let invitation = wmp_core::invitation::validate_invitation_nonce(
                 &*self.invitations,
                 now,
@@ -334,10 +337,21 @@ impl Handler for EngineHandler {
             "wmp_message_id": message_id,
         });
         let message = serde_json::to_vec(&envelope).unwrap_or_default();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or_default();
+        // The clock read is fallible (issue #237): an undated entry
+        // (unix time 0) would live in the recipients' boxes as if it
+        // were ordered. A notification has no response to carry the
+        // refusal — the log names what was dropped, nothing is
+        // delivered.
+        let now = match unix_now() {
+            Ok(now) => now,
+            Err(err) => {
+                eprintln!(
+                    "engine-server: the system clock reads before the epoch ({err}); \
+                     the delivery of message {message_id} was refused"
+                );
+                return;
+            }
+        };
         let entries = {
             // The in-group fan-out (issue #77's join): a `to` naming a group
             // session delivers to every joined member's box as well — the
@@ -604,13 +618,36 @@ impl Handler for EngineHandler {
 
 /// The system clock, unix seconds — `pub(crate)` for the peer builder's
 /// session-expiry check (#48).
+///
+/// The [`Clock`] type the session service takes is infallible, so a
+/// failed read cannot refuse through it: the failure is named in the
+/// log here (issue #237's rule — never a silent unix time 0, where
+/// nothing expires) and the answer stays 0 for the service's own
+/// expiry checks. Callers that CAN refuse a request use [`unix_now`]
+/// instead.
 pub(crate) fn system_clock() -> Clock {
     Arc::new(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
-            .unwrap_or_default()
+            .unwrap_or_else(|err| {
+                eprintln!(
+                    "engine-server: the system clock reads before the epoch ({err}); \
+                     the session service sees unix time 0 and nothing expires"
+                );
+                0
+            })
     })
+}
+
+/// The system clock as unix seconds, or the read's failure — the
+/// fallible form every caller that can refuse uses (issue #237: a
+/// failed clock read never silently reads as unix time 0, where
+/// invitations stay unexpired and mail is undated).
+pub(crate) fn unix_now() -> Result<i64, std::time::SystemTimeError> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs() as i64)
 }
 
 /// The OS entropy source.
