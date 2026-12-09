@@ -169,6 +169,78 @@ async fn the_health_probes_answer() {
     assert_eq!(readyz.status(), StatusCode::OK);
 }
 
+/// A store whose every read answers a failure: the readiness probe's
+/// outage shape (a valkey that went away, a file store whose volume
+/// died). Only `list` matters — it is the probe the route reads.
+struct DeadStore;
+
+impl wmp_core::session::SessionStore for DeadStore {
+    fn create(
+        &self,
+        _session: wmp_core::session::Session,
+    ) -> Result<(), wmp_core::session::StoreError> {
+        Ok(())
+    }
+    fn get(&self, _id: &str) -> Option<wmp_core::session::Session> {
+        None
+    }
+    fn update(
+        &self,
+        _session: wmp_core::session::Session,
+    ) -> Result<(), wmp_core::session::StoreError> {
+        Ok(())
+    }
+    fn delete(&self, _id: &str) -> Result<(), wmp_core::session::StoreError> {
+        Ok(())
+    }
+    fn get_by_metadata(
+        &self,
+        _now: i64,
+        _key: &str,
+        _value: &str,
+    ) -> Result<Vec<wmp_core::session::Session>, wmp_core::session::StoreError> {
+        Ok(Vec::new())
+    }
+    fn list(
+        &self,
+        _now: i64,
+    ) -> Result<Vec<wmp_core::session::Session>, wmp_core::session::StoreError> {
+        // The outage: the backend does not answer (issue #229).
+        Err(wmp_core::session::StoreError::Unsupported)
+    }
+    fn cleanup(&self, _now: i64) -> Result<usize, wmp_core::session::StoreError> {
+        Ok(0)
+    }
+}
+
+/// Issue #229: readiness answers the probe's truth. The store the
+/// route reads is the drain gate — a backend that cannot answer a read
+/// is the 503 that takes the replica out of the load balancer's
+/// rotation, never a 200 that routes a client's flow into a dead store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_cannot_answer_a_read_drains_the_readyz() {
+    let server = Arc::new(EngineServer::with_stores(
+        Config {
+            listen_addr: "127.0.0.1:0".to_owned(),
+            ..Config::default()
+        },
+        Arc::new(DeadStore),
+        Arc::new(wmp_core::invitation::MemoryInvitationStore::new()),
+    ));
+    let app = engine_adapter_server::transport::router(server.clone());
+
+    let readyz = app
+        .oneshot(
+            Request::builder()
+                .uri("/readyz")
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(readyz.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
 // ─── The SSE event stream (wmp-transport.md §4.3) ───────────────────────────
 //
 // The engine's outbound notifications land in the per-session event log
