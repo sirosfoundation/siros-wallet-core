@@ -11,9 +11,9 @@
 //! commit and the Welcome to the handler. The handler's provider processes
 //! the commit.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
-use wmp_core::error::{RpcError, ERR_INVALID_PARAMS, ERR_MLS_ERROR};
+use wmp_core::error::{RpcError, ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS, ERR_MLS_ERROR};
 use wmp_core::handler::HandlerError;
 use wmp_core::mls::MlsProvider as _;
 use wmp_core::mls::{
@@ -55,10 +55,18 @@ impl EngineMlsHandler {
         }
     }
 
+    /// The created groups. A holder of the lock that panicked leaves them
+    /// in an unknown state, which answers `-32603`.
+    fn groups(&self) -> Result<MutexGuard<'_, Vec<Group>>, HandlerError> {
+        self.groups
+            .lock()
+            .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR).into())
+    }
+
     /// Processes `commit` in the newest group, and answers the group's new
     /// epoch. The provider refuses a commit that does not process.
     fn process_commit(&self, commit: &str) -> Result<i64, HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.groups()?;
         let group = groups.last_mut().ok_or_else(no_group)?;
         group.epoch = self.provider.process_commit(&group.provider_id, commit)?;
         Ok(group.epoch)
@@ -103,7 +111,7 @@ impl MlsHandler for EngineMlsHandler {
             )
             .into());
         }
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.groups()?;
         if groups.iter().any(|group| group.group_id == params.group_id) {
             return Err(RpcError::new(
                 ERR_MLS_ERROR,
@@ -140,7 +148,7 @@ impl MlsHandler for EngineMlsHandler {
             )
             .into());
         }
-        let groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let groups = self.groups()?;
         let group = groups.last().ok_or_else(no_group)?;
         Ok(GroupJoinResult {
             wmp: params.wmp.clone(),
