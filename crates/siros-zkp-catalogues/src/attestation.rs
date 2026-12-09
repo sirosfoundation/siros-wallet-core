@@ -145,6 +145,8 @@ pub enum Unreadable {
     Form(#[source] FormError),
     /// The mdoc, read in the decoy-digest layout.
     Decoy(#[source] DecoyFault),
+    /// The mdoc is in a layout no registered system reads.
+    Layout(Layout),
     /// The Document Signer.
     Signer(#[source] DocumentSignerError),
 }
@@ -155,6 +157,7 @@ impl Unreadable {
         match self {
             Self::Form(e) => e.code(),
             Self::Decoy(e) => e.code(),
+            Self::Layout(_) => "layout_unsupported",
             Self::Signer(e) => e.code(),
         }
     }
@@ -249,6 +252,9 @@ impl TestedAttestation {
             Some(Layout::DecoyDigest) => Attested::Decoy(Box::new(
                 DecoyMdoc::read(mdoc).map_err(|e| Unusable::Unreadable(Unreadable::Decoy(e)))?,
             )),
+            Some(Layout::Item) => {
+                return Err(Unusable::Unreadable(Unreadable::Layout(Layout::Item)))
+            }
         };
         let signer = DocumentSigner::parse(document_signer.as_bytes())
             .map_err(|e| Unusable::Unreadable(Unreadable::Signer(e)))?;

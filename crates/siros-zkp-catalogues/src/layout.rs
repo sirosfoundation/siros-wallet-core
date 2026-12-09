@@ -31,16 +31,28 @@ pub enum Layout {
     /// nym_auth 0.7's decoy-digest layout: `bsc` and `psc` as the MSO's digests, in the compact
     /// profile.
     DecoyDigest,
+    /// nym_auth 0.7's item layout: `bsc` and `psc` as data elements of [`V07_NAMESPACE`], in a
+    /// credential of any `docType`.
+    Item,
 }
 
 impl Layout {
     /// The layout of `mdoc`; `None` for an mdoc that holds no nym_auth attestation.
     ///
-    /// An mdoc of the nym_auth `docType` without `nameSpaces`, whose MSO holds a digest under
-    /// [`V07_NAMESPACE`], is in the decoy-digest layout. Every other mdoc of that `docType` is
-    /// read as the v1 items, whose reader names what it lacks.
+    /// An mdoc of any `docType` whose [`V07_NAMESPACE`] holds a `bsc` item is in the item
+    /// layout. An mdoc of the nym_auth `docType` without `nameSpaces`, whose MSO holds a digest
+    /// under [`V07_NAMESPACE`], is in the decoy-digest layout. Every other mdoc of that
+    /// `docType` is read as the v1 items, whose reader names what it lacks.
     #[must_use]
     pub fn of(mdoc: &StoredMdoc) -> Option<Self> {
+        let items = mdoc
+            .name_spaces()
+            .iter()
+            .filter(|space| *space.name() == V07_NAMESPACE)
+            .flat_map(|space| space.items());
+        if items.into_iter().any(|item| *item.identifier() == "bsc") {
+            return Some(Self::Item);
+        }
         if *mdoc.doc_type() != MDOC_DOCTYPE {
             return None;
         }
@@ -65,7 +77,60 @@ impl Layout {
         match self {
             Self::V1Items => &[NymAuthSystem::LongfellowV1, NymAuthSystem::VegaV1],
             Self::DecoyDigest => &[NymAuthSystem::LongfellowV07],
+            // `systems/longfellow-nym_auth-0.7-item.md` publishes no artifact yet (its
+            // Section 8): no system reads the item layout until its pin exists.
+            Self::Item => &[],
         }
+    }
+}
+
+/// Why no system reads an attestation for the Verifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("{}", self.code())]
+pub enum Selection {
+    /// No registered system reads the attestation's layout: `credential_form` (the system
+    /// rulebooks, Section 9).
+    NoSystem,
+    /// The Verifier lists no system that reads the layout on a listed proof backend.
+    NotListed,
+}
+
+impl Selection {
+    /// A stable identifier: `credential_form`, or `system_not_listed`.
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NoSystem => "credential_form",
+            Self::NotListed => "system_not_listed",
+        }
+    }
+}
+
+impl Layout {
+    /// The system that proves over an attestation of this layout for the Verifier: the first
+    /// of the Verifier's `system_id_values` that reads the layout and runs on one of its
+    /// `proof_backend_values` (`zkp_req`, Section 1.3; nym_auth 0.7, "Systems").
+    ///
+    /// # Errors
+    ///
+    /// [`Selection`]: no system reads the layout, or the Verifier lists none that does.
+    pub fn select(self, formats: &siros_zkp_req::ZkpFormats) -> Result<NymAuthSystem, Selection> {
+        let systems = self.systems();
+        if systems.is_empty() {
+            return Err(Selection::NoSystem);
+        }
+        formats
+            .systems()
+            .iter()
+            .filter_map(|listed| systems.iter().find(|system| system.id() == *listed))
+            .find(|system| {
+                formats
+                    .proof_backends()
+                    .iter()
+                    .any(|backend| system.runs_on(backend))
+            })
+            .copied()
+            .ok_or(Selection::NotListed)
     }
 }
 

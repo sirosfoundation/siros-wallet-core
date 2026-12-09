@@ -72,8 +72,9 @@ use crate::{from_js, host, JsProofJob, JsProofOutput};
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JsPrepareInput {
-    /// The system to prove with (`urn:circuits:longfellow:nym_auth:v1`).
-    system: String,
+    /// The system to prove with. Absent: the first of the request's `system_id_values` that
+    /// reads the credential's layout (nym_auth 0.7, "Systems").
+    system: Option<String>,
     /// The rulebook registry entry to compose through: `"config nym_auth"` (the default,
     /// also what an absent member selects) or `"native nym_auth"` — the native plugin (the
     /// hand-written chain). #198's registry: both shapes behind one entry.
@@ -172,9 +173,15 @@ impl ZkpPresenter {
         // The registry's composition: the selected chain's system lookup,
         // query read, pair, credential tests, admission check, answer and
         // statement — one refusal shape for every phase.
+        let system = match &input.system {
+            Some(system) => SystemId::new(system),
+            None => registry::select(&mdoc, &formats)
+                .map_err(|e| host(e.code()))?
+                .id(),
+        };
         let prepared = registry::present(
             rulebook,
-            &SystemId::new(&input.system),
+            &system,
             &zkp_query,
             &formats,
             &mdoc,

@@ -26,8 +26,8 @@ export interface PresenterOptions {
   /** The Longfellow circuits artifact (`circuits.zst`) the page serves —
    *  the same pinned file the verifier's image bakes. */
   circuitsUrl: string;
-  /** The system to prove with when the request's own advertised formats
-   *  name none. Defaults to the Longfellow nym_auth circuit. */
+  /** The system to prove with. Absent: the presenter selects the first of
+   *  the request's `system_id_values` that reads the credential's layout. */
   system?: string;
 }
 
@@ -799,15 +799,9 @@ export class ZkpPresenterPort {
       );
     }
 
-    // The system: the request's own advertised circuits, else the option.
-    let system = this.#options.system ?? "urn:circuits:longfellow:nym_auth:v1";
-    try {
-      const offered = (context.metadata ? JSON.parse(context.metadata) : null) as {
-        vp_formats_supported?: { zkp_req?: { system_id_values?: string[] } };
-      } | null;
-      const named = offered?.vp_formats_supported?.zkp_req?.system_id_values?.[0];
-      if (typeof named === "string" && named) system = named;
-    } catch { /* the metadata unreadable: the option's default stands */ }
+    // The system: the option's, else the presenter selects the first of the request's
+    // system_id_values that reads the credential's layout (nym_auth 0.7, "Systems").
+    const system = this.#options.system;
 
     // The verifier id: ONLY the certificate-authenticated client_id the
     // engine verified (the x509_san_dns form the presenter parses) —
