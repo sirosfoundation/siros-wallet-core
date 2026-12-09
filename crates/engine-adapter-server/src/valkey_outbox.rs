@@ -4,15 +4,16 @@
 //! multi-replica deployment's SSE replay and resume counts read the same
 //! truth from any replica.
 //!
-//! The layout (one key family per session):
+//! The layout, per session `<session>`:
 //!
-//! - `wmp:outbox:{session}:seq` — the next event id (INCR: concurrent
-//!   appends from any replica serialize here);
-//! - `wmp:outbox:{session}:log` — a LIST of the retained events;
-//! - `wmp:outbox:{session}:ch` — a pub/sub channel for the live tail.
+//! - `wmp:{outbox:<session>}:seq` — the last event id;
+//! - `wmp:{outbox:<session>}:log` — a LIST of the retained events;
+//! - `wmp:outbox:<session>:ch` — a pub/sub channel for the live tail.
 //!
-//! The retention window: the write trims the log to [`RETAIN`] entries
-//! after each append — the same window the memory log keeps.
+//! The braces are a hash tag, so a cluster keeps both keys of a session in
+//! one slot. One script then runs each write: the next id, the append, the
+//! trim to [`RETAIN`] entries and the publish. Writers from any replica
+//! therefore append in id order, as the memory log does under its lock.
 //!
 //! No lease, no ownership (the trait's documented failure model): the log
 //! is append-only and per-session; the client dedupes by event id.
@@ -123,16 +124,25 @@ fn forward(channels: &Channels, session: &str, event: LoggedEvent) {
     }
 }
 
-/// One published event's wire form: `id` as a decimal string, `|`, the
-/// data — a bulk string. The listener parses it back.
-fn encode_published(event: &LoggedEvent) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 + event.data.len());
-    out.extend_from_slice(event.id.to_string().as_bytes());
-    out.push(b'|');
-    out.extend_from_slice(&event.data);
-    out
-}
+/// Appends one event, as one step of the store:
+///
+/// 1. `INCR KEYS[1]` takes the event's id;
+/// 2. `RPUSH KEYS[2]` appends the entry, the id in decimal, `|` and the
+///    data `ARGV[1]`;
+/// 3. `LTRIM KEYS[2]` keeps the newest `ARGV[2]` entries;
+/// 4. `PUBLISH ARGV[3]` sends the entry to the live tail.
+///
+/// It answers the id. Valkey runs a script without interleaving another
+/// command, so the log holds its ids in order.
+const WRITE: &str = "local id = redis.call('INCR', KEYS[1]) \
+     local entry = string.format('%d', id) .. '|' .. ARGV[1] \
+     redis.call('RPUSH', KEYS[2], entry) \
+     redis.call('LTRIM', KEYS[2], -tonumber(ARGV[2]), -1) \
+     redis.call('PUBLISH', ARGV[3], entry) \
+     return id";
 
+/// Reads an entry that [`WRITE`] logged and published: the id in decimal,
+/// `|`, the data.
 fn decode_published(payload: &[u8]) -> Option<LoggedEvent> {
     let at = payload.iter().position(|&b| b == b'|')?;
     let id = std::str::from_utf8(payload.get(..at)?).ok()?.parse().ok()?;
@@ -143,10 +153,10 @@ fn decode_published(payload: &[u8]) -> Option<LoggedEvent> {
 }
 
 fn key_seq(session: &str) -> String {
-    format!("wmp:outbox:{session}:seq")
+    format!("wmp:{{outbox:{session}}}:seq")
 }
 fn key_log(session: &str) -> String {
-    format!("wmp:outbox:{session}:log")
+    format!("wmp:{{outbox:{session}}}:log")
 }
 fn key_channel(session: &str) -> String {
     format!("wmp:outbox:{session}:ch")
@@ -155,26 +165,20 @@ fn key_channel(session: &str) -> String {
 impl SharedOutbox for ValkeyOutbox {
     fn write(&self, session: &str, data: &[u8]) -> Result<LoggedEvent, OutboxError> {
         let client = &self.valkey.client;
-        // INCR (the id), RPUSH (the entry), LTRIM (the window), PUBLISH
-        // (the live tail). The id sequence serializes concurrent appends.
-        let id = self
+        let id: u64 = self
             .valkey
             .run(async {
-                let id: u64 = client.incr(&key_seq(session)).await?;
-                let entry = encode_published(&LoggedEvent {
-                    id,
-                    data: data.to_vec(),
-                });
                 client
-                    .rpush::<(), _, _>(&key_log(session), entry.as_slice())
-                    .await?;
-                client
-                    .ltrim::<(), _>(&key_log(session), -(RETAIN as i64), -1)
-                    .await?;
-                client
-                    .publish::<(), _, _>(&key_channel(session), entry.as_slice())
-                    .await?;
-                Ok(id)
+                    .eval(
+                        WRITE,
+                        vec![key_seq(session), key_log(session)],
+                        vec![
+                            Value::Bytes(fred::bytes::Bytes::from(data.to_vec())),
+                            Value::Integer(RETAIN as i64),
+                            Value::from(key_channel(session)),
+                        ],
+                    )
+                    .await
             })
             .map_err(|err| OutboxError::new(format!("the write for {session}: {err}")))?;
         Ok(LoggedEvent {

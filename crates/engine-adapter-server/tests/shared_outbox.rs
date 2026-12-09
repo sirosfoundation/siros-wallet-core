@@ -119,6 +119,29 @@ fn a_subscriber_receives_the_live_tail(outbox: &dyn SharedOutbox, run: &str) {
     panic!("no written event reached the subscriber");
 }
 
+/// Writers that race on one session leave its log in id order, so a replay
+/// from any cursor holds every later event. Eight threads write 25 events
+/// each.
+fn racing_writers_log_their_ids_in_order(outbox: &dyn SharedOutbox, run: &str) {
+    let session = format!("{run}-race");
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..25 {
+                    write(outbox, &session, "wmp.flow.progress");
+                }
+            });
+        }
+    });
+    let ids: Vec<u64> = outbox
+        .replay(&session, 0)
+        .expect("the log replays")
+        .iter()
+        .map(|event| event.id)
+        .collect();
+    assert_eq!(ids, (1..=200).collect::<Vec<u64>>(), "the log in id order");
+}
+
 #[test]
 fn the_ids_are_per_session_and_start_at_one() {
     ids_are_per_session_and_start_at_one(&Outbox::new(), "memory");
@@ -152,6 +175,11 @@ fn a_memory_subscriber_receives_the_live_tail() {
     a_subscriber_receives_the_live_tail(&Outbox::new(), "memory");
 }
 
+#[test]
+fn racing_writers_leave_the_log_in_order() {
+    racing_writers_log_their_ids_in_order(&Outbox::new(), "memory");
+}
+
 /// The Valkey backend under every property. Its sessions carry this run's
 /// process id and start time, so a store that outlives the test stays out
 /// of the way.
@@ -173,6 +201,7 @@ fn the_valkey_outbox_keeps_the_contract() {
     a_missing_log_answers_the_gap_for_a_past_client_and_empty_for_a_fresh_one(&outbox, &run);
     the_missed_count_counts_the_gap(&outbox, &run);
     a_subscriber_receives_the_live_tail(&outbox, &run);
+    racing_writers_log_their_ids_in_order(&outbox, &run);
 }
 
 /// Drops every client connection of the store at `url` but its own, as a
