@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use wmp_core::context::RequestContext;
-use wmp_core::error::{RpcError, ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND};
+use wmp_core::error::{RpcError, ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND};
 use wmp_core::handler::Handler;
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::*;
@@ -268,7 +268,18 @@ impl Handler for EngineHandler {
         }
         let result = self.session.session_create(ctx, params)?;
         if let Some(group) = joined_group {
-            self.groups.join(&group, &result.wmp.session_id);
+            // The group registration after the create: a poison here does
+            // not refuse the create (the session exists — a client retry
+            // would mint a second one), so the dropped membership is
+            // named in the log (issue #237) and the operator re-joins.
+            if let Err(crate::PoisonedLock) = self.groups.join(&group, &result.wmp.session_id) {
+                eprintln!(
+                    "engine-server: the group registry is poisoned; session {} was not \
+                     registered into group {} — its group deliveries are lost until the \
+                     registry recovers",
+                    result.wmp.session_id, group
+                );
+            }
         }
         Ok(result)
     }
@@ -295,7 +306,17 @@ impl Handler for EngineHandler {
     fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
         self.session.session_close(ctx, params);
         if self.session_store.get(&params.wmp.session_id).is_none() {
-            self.groups.leave(&params.wmp.session_id);
+            // The eviction after a close that happened: a poison names the
+            // leftover memberships (issue #237) — the close itself is
+            // done, and a notification carries no refusal.
+            if let Err(crate::PoisonedLock) = self.groups.leave(&params.wmp.session_id) {
+                eprintln!(
+                    "engine-server: the group registry is poisoned; session {}'s group \
+                     memberships were not dropped — its group deliveries continue until \
+                     the registry recovers",
+                    params.wmp.session_id
+                );
+            }
         }
     }
 
@@ -383,6 +404,11 @@ impl Handler for EngineHandler {
             // member in join order. The envelope the members receive is the
             // ORIGINAL params (the `to` the sender named), never the
             // expansion — only the delivery targets grow.
+            //
+            // A group whose membership cannot be read (a poisoned
+            // registry, issue #237) keeps its named recipients: the
+            // unreadable expansion is named in the log, never silently
+            // read as "nobody joined".
             let mut to: Vec<String> = Vec::new();
             for recipient in &params.to {
                 if recipient.is_empty() {
@@ -391,7 +417,17 @@ impl Handler for EngineHandler {
                 if !to.contains(recipient) {
                     to.push(recipient.clone());
                 }
-                for member in self.groups.members(recipient) {
+                let members = match self.groups.members(recipient) {
+                    Ok(members) => members,
+                    Err(crate::PoisonedLock) => {
+                        eprintln!(
+                            "engine-server: the group registry is poisoned; the fan-out of \
+                             message {message_id} to the members of {recipient} was skipped"
+                        );
+                        Vec::new()
+                    }
+                };
+                for member in members {
                     if !to.contains(&member) {
                         to.push(member);
                     }
@@ -399,7 +435,20 @@ impl Handler for EngineHandler {
             }
             let mut expanded = params.clone();
             expanded.to = to;
-            self.mailbox.deliver(&expanded, &message_id, &message, now)
+            match self.mailbox.deliver(&expanded, &message_id, &message, now) {
+                Ok(entries) => entries,
+                Err(crate::PoisonedLock) => {
+                    // Nothing was written (the lock refused before the
+                    // first box): the whole delivery is off, and the
+                    // notification path can only name it (issue #237).
+                    eprintln!(
+                        "engine-server: the mailbox is poisoned; the delivery of message \
+                         {message_id} to {} recipient(s) was refused",
+                        expanded.to.len()
+                    );
+                    return;
+                }
+            }
         };
         // The outbox push per recipient: the SSE stream carries it live.
         for (session, _entry) in &entries {
@@ -425,9 +474,18 @@ impl Handler for EngineHandler {
         if session.is_empty() {
             return;
         }
-        let _ = self
-            .mailbox
-            .ack(session, &params.message_ids, &params.status);
+        // A poisoned mailbox refuses the marks (issue #237): the drop is
+        // named — a mark that silently did not happen leaves the
+        // sender's message reading undelivered forever.
+        if let Err(crate::PoisonedLock) = self.mailbox.ack(session, &params.message_ids, &params.status)
+        {
+            eprintln!(
+                "engine-server: the mailbox is poisoned; the '{}' ack of {} message id(s) \
+                 for session {session} was dropped",
+                params.status,
+                params.message_ids.len()
+            );
+        }
         let _ = ctx;
     }
 
@@ -447,7 +505,13 @@ impl Handler for EngineHandler {
         if session.is_empty() {
             return Err(RpcError::code(ERR_INVALID_PARAMS).into());
         }
-        let entries = self.mailbox.poll(session, &params.since, params.limit);
+        // A poisoned mailbox answers -32603 (issue #237: as the session
+        // service answers a poisoned store) — the half-written box is
+        // never served as a consistent, even empty, one.
+        let entries = self
+            .mailbox
+            .poll(session, &params.since, params.limit)
+            .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?;
         // The entries' envelopes are JSON the deliver serialized — and
         // the deliver now refuses an unserializable envelope, so one
         // that does not parse back signals a corrupt box. It is skipped

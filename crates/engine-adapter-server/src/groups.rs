@@ -32,41 +32,50 @@ impl GroupRegistry {
 
     /// Registers `member` as a member of `group`. Idempotent: a session
     /// that joins twice (two invitations, two consumes) holds one
-    /// membership.
-    pub fn join(&self, group: &str, member: &str) {
+    /// membership. A poisoned lock refuses ([`crate::PoisonedLock`],
+    /// issue #237) — a membership that silently did not happen leaves
+    /// the member without the group's deliveries.
+    pub fn join(&self, group: &str, member: &str) -> Result<(), crate::PoisonedLock> {
         if group.is_empty() || member.is_empty() {
-            return;
+            return Ok(());
         }
         self.groups
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .map_err(|_| crate::PoisonedLock)?
             .entry(group.to_owned())
             .or_default()
             .insert(member.to_owned());
+        Ok(())
     }
 
     /// Drops every membership `session` holds (its `wmp.session.close`):
-    /// the leaving member's group deliveries stop here.
-    pub fn leave(&self, session: &str) {
+    /// the leaving member's group deliveries stop here. A poisoned lock
+    /// refuses ([`crate::PoisonedLock`], issue #237) — the caller names
+    /// the leftover memberships.
+    pub fn leave(&self, session: &str) -> Result<(), crate::PoisonedLock> {
         if session.is_empty() {
-            return;
+            return Ok(());
         }
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.groups.lock().map_err(|_| crate::PoisonedLock)?;
         for members in groups.values_mut() {
             members.remove(session);
         }
         groups.retain(|_, members| !members.is_empty());
+        Ok(())
     }
 
     /// The members of `group` (empty when nobody joined): the mailbox's
-    /// fan-out source.
-    pub fn members(&self, group: &str) -> Vec<String> {
-        self.groups
+    /// fan-out source. A poisoned lock refuses ([`crate::PoisonedLock`],
+    /// issue #237) — an unreadable membership list never silently reads
+    /// as "nobody joined".
+    pub fn members(&self, group: &str) -> Result<Vec<String>, crate::PoisonedLock> {
+        Ok(self
+            .groups
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .map_err(|_| crate::PoisonedLock)?
             .get(group)
             .map(|members| members.iter().cloned().collect())
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 }
 
