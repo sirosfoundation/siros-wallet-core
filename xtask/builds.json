@@ -62,7 +62,8 @@
         "engine-ports",
         "engine-oid4vp",
         "engine-oid4vp-legacy",
-        "wmp-core"
+        "wmp-core",
+        "engine-trust-map"
       ],
       "exact": [
         {
@@ -178,7 +179,8 @@
         "engine-ports",
         "engine-oid4vp",
         "engine-oid4vp-legacy",
-        "wmp-core"
+        "wmp-core",
+        "engine-trust-map"
       ],
       "exact": [
         {
@@ -295,7 +297,8 @@
         "engine-ports",
         "engine-oid4vp",
         "engine-oid4vp-legacy",
-        "wmp-core"
+        "wmp-core",
+        "engine-trust-map"
       ],
       "exact": [
         {
@@ -409,7 +412,12 @@
         "zerocopy",
         "zerocopy-derive",
         "sponge-cursor",
-        "inventory"
+        "inventory",
+        "engine-core",
+        "engine-ports",
+        "engine-trust-map",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy"
       ],
       "exact": [
         {
@@ -502,7 +510,8 @@
         "engine-ports",
         "engine-oid4vp",
         "engine-oid4vp-legacy",
-        "wmp-core"
+        "wmp-core",
+        "engine-trust-map"
       ],
       "exact": [
         {
@@ -629,7 +638,8 @@
         "engine-ports",
         "engine-oid4vp",
         "engine-oid4vp-legacy",
-        "wmp-core"
+        "wmp-core",
+        "engine-trust-map"
       ],
       "exact": [
         {
@@ -776,7 +786,8 @@
         "engine-ports",
         "engine-oid4vp",
         "engine-oid4vp-legacy",
-        "wmp-core"
+        "wmp-core",
+        "engine-trust-map"
       ],
       "exact": [
         {
@@ -855,7 +866,12 @@
       "forbid": [
         "siros-mdoc/resolve",
         "siros-trust",
-        "zeroize"
+        "zeroize",
+        "engine-core",
+        "engine-ports",
+        "engine-trust-map",
+        "engine-oid4vp",
+        "engine-oid4vp-legacy"
       ],
       "exact": [
         {
