@@ -218,7 +218,10 @@ impl SharedOutbox for ValkeyOutbox {
             }
             return Err(ReplayGap);
         };
-        if last_id != 0 && last_id + 1 < oldest {
+        // A cursor at u64::MAX is past the newest event, not an addition
+        // that wraps to a false gap (wmp-transport §4.3.3: past the
+        // newest, nothing is replayed; #230).
+        if last_id != 0 && last_id.checked_add(1).is_some_and(|next| next < oldest) {
             // Below the retained window: the client must resume the session.
             return Err(ReplayGap);
         }

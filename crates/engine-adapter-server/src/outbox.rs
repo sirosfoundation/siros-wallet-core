@@ -157,7 +157,10 @@ impl Outbox {
             }
             return Err(ReplayGap);
         };
-        if last_id + 1 < oldest {
+        // A cursor at u64::MAX is past the newest event, not an addition
+        // that wraps to a false gap (wmp-transport §4.3.3: past the
+        // newest, nothing is replayed; #230).
+        if last_id.checked_add(1).is_some_and(|next| next < oldest) {
             return Err(ReplayGap);
         }
         // A client at 0 replays from the OLDEST RETAINED event (the whole

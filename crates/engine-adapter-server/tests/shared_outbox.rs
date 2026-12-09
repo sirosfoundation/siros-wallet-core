@@ -123,3 +123,17 @@ fn the_missed_count_counts_the_gap() {
         );
     }
 }
+
+/// A `Last-Event-ID` at u64::MAX is a cursor past the newest event —
+/// wmp-transport §4.3.3: past the newest, nothing is replayed — never an
+/// addition that overflows on a client-chosen id (#230).
+#[test]
+fn a_cursor_past_the_newest_event_replays_nothing() {
+    for (name, outbox) in backends() {
+        write(outbox.as_ref(), "ses-max", "wmp.flow.progress");
+        let replayed = outbox
+            .replay("ses-max", u64::MAX)
+            .unwrap_or_else(|_| panic!("{name}: past-the-newest is not a gap"));
+        assert!(replayed.is_empty(), "{name}: nothing is replayed");
+    }
+}
