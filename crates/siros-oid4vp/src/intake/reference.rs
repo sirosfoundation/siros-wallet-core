@@ -10,6 +10,7 @@ use siros_codec::url::HttpsUrl;
 use crate::bound::{self, TooLarge};
 use crate::client_id::ClientIdPrefix;
 use crate::form::{self, FormBody};
+use crate::jws_rules::JwsAlgorithm;
 use crate::values::WalletNonce;
 
 /// The Request Object intake needs: the one `request_uri` serves, requested by
@@ -97,7 +98,7 @@ impl WalletParameters {
 }
 
 /// `wallet_metadata` (Section 10): the wallet's formats, and the Client Identifier Prefixes
-/// and Request Object algorithm this core supports.
+/// and Request Object algorithms this core supports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletMetadata(Map<String, Value>);
 
@@ -115,7 +116,11 @@ impl WalletMetadata {
             ),
             (
                 "request_object_signing_alg_values_supported".to_owned(),
-                Value::Array(vec!["ES256".into()]),
+                Value::Array(
+                    JwsAlgorithm::ALL
+                        .map(|algorithm| Value::from(algorithm.as_str()))
+                        .to_vec(),
+                ),
             ),
         ]))
     }

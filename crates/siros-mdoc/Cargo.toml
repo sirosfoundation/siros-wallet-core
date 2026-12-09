@@ -21,5 +21,9 @@ sha2 = "0.10.9"
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "alloc"], optional = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# The independent oracle of the ES384 `issuerAuth` tests.
+p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "alloc"] }
+
 [lints]
 workspace = true

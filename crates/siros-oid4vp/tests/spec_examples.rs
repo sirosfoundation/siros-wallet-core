@@ -149,6 +149,11 @@ fn request_uri_post() {
             assert_eq!(fields.len(), 2);
             let metadata: Value = serde_json::from_str(&field("wallet_metadata")).unwrap();
             assert_eq!(metadata["vp_formats_supported"], Value::Object(formats()));
+            // The Request Object algorithms the wallet verifies (RFC 7518, Section 3.4).
+            assert_eq!(
+                metadata["request_object_signing_alg_values_supported"],
+                json!(["ES256", "ES384"])
+            );
             assert_eq!(
                 &metadata,
                 &Value::Object(parameters.wallet_metadata().as_map().clone())

@@ -1,12 +1,11 @@
 //! The certificate chain of an `x5c` Header Parameter (RFC 7515, Section 4.1.6) and what the
-//! wallet reads from its leaf: the P-256 key, the dNSName SANs (RFC 5280, Section 4.2.1.6) and
+//! wallet reads from its leaf: the P-256 or P-384 key, the dNSName SANs (RFC 5280, Section 4.2.1.6) and
 //! the semantics identifier of its subject (ETSI TS 119 475, Clauses 5.1.3 and 5.1.5).
 //!
 //! The chain is validated by the host's trust evaluation; the core binds the leaf.
 
 use der::asn1::{ObjectIdentifier, PrintableStringRef, Utf8StringRef};
 use der::{Any, Decode};
-use p256::PublicKey;
 use serde_json::Value;
 use siros_codec::base64;
 use siros_codec::chain::CertificateChain;
@@ -16,6 +15,7 @@ use x509_cert::name::Name;
 use x509_cert::{Certificate, TbsCertificate};
 
 use crate::intake::{ChainFault, IntakeError, LeafKeyFault};
+use crate::jose::VerifierKey;
 use crate::semantic::{Person, SemanticIdError, SemanticIdentifier};
 use crate::verified::{AccessCertificate, CertificateDer};
 
@@ -23,6 +23,8 @@ use crate::verified::{AccessCertificate, CertificateDer};
 const EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
 /// `prime256v1` (RFC 5480).
 const PRIME256V1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
+/// `secp384r1` (RFC 5480).
+const SECP384R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
 /// `id-at-organizationIdentifier` (Recommendation ITU-T X.520).
 const ORGANIZATION_IDENTIFIER: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.97");
 /// `id-at-serialNumber` (Recommendation ITU-T X.520).
@@ -45,7 +47,7 @@ const LEGAL_POLICIES: [ObjectIdentifier; 2] = [
 pub(crate) struct Chain {
     chain: CertificateChain,
     leaf: CertificateDer,
-    key: PublicKey,
+    key: VerifierKey,
     dns_names: Vec<String>,
     semantic_identifier: Result<SemanticIdentifier, SemanticIdError>,
 }
@@ -68,7 +70,7 @@ impl Chain {
         let leaf = Certificate::from_der(chain.first())
             .map_err(|error| invalid(ChainFault::LeafNotCertificate(error)))?;
         let tbs = &leaf.tbs_certificate;
-        let key = p256_key(tbs).map_err(|fault| invalid(ChainFault::LeafKey(fault)))?;
+        let key = leaf_key(tbs).map_err(|fault| invalid(ChainFault::LeafKey(fault)))?;
         let dns_names = match tbs.get::<SubjectAltName>() {
             Ok(Some((_, san))) => san
                 .0
@@ -99,7 +101,7 @@ impl Chain {
     }
 
     /// The leaf certificate's key.
-    pub(crate) fn key(&self) -> &PublicKey {
+    pub(crate) fn key(&self) -> &VerifierKey {
         &self.key
     }
 
@@ -122,8 +124,8 @@ impl Chain {
     }
 }
 
-/// The P-256 key of the certificate of `tbs`.
-fn p256_key(tbs: &TbsCertificate) -> Result<PublicKey, LeafKeyFault> {
+/// The P-256 or P-384 key of the certificate of `tbs`.
+fn leaf_key(tbs: &TbsCertificate) -> Result<VerifierKey, LeafKeyFault> {
     let spki = &tbs.subject_public_key_info;
     if spki.algorithm.oid != EC_PUBLIC_KEY {
         return Err(LeafKeyFault::Algorithm(spki.algorithm.oid));
@@ -135,14 +137,19 @@ fn p256_key(tbs: &TbsCertificate) -> Result<PublicKey, LeafKeyFault> {
         .ok_or(LeafKeyFault::CurveAbsent)?
         .decode_as::<ObjectIdentifier>()
         .map_err(LeafKeyFault::Curve)?;
-    if curve != PRIME256V1 {
+    if curve != PRIME256V1 && curve != SECP384R1 {
         return Err(LeafKeyFault::OtherCurve(curve));
     }
     let point = spki
         .subject_public_key
         .as_bytes()
         .ok_or(LeafKeyFault::Unaligned)?;
-    PublicKey::from_sec1_bytes(point).map_err(|_| LeafKeyFault::Point)
+    if curve == SECP384R1 {
+        p384::PublicKey::from_sec1_bytes(point).map(VerifierKey::P384)
+    } else {
+        p256::PublicKey::from_sec1_bytes(point).map(VerifierKey::P256)
+    }
+    .map_err(|_| LeafKeyFault::Point)
 }
 
 /// The semantics identifier of the subject of `tbs`: under a natural-person policy its one

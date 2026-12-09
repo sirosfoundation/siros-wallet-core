@@ -7,7 +7,9 @@ use siros_codec::base64url::encode as b64;
 use siros_codec::json::JsonTextError;
 use siros_codec::Base64Error;
 use siros_dcql::{CredentialMember, FormFault, Member, Position, QueryError};
-use siros_oid4vp::{diagnose, ClientId, CompactFault, NoQuery, PayloadFault, UnverifiedRequest};
+use siros_oid4vp::{
+    diagnose, ClientId, CompactFault, JwsRule, NoQuery, PayloadFault, UnverifiedRequest,
+};
 
 /// The protocols SIROS wallets register: the three of OpenID4VP 1.0, A.1.
 fn siros_default(label: &str) -> bool {
@@ -155,6 +157,29 @@ fn a_bogus_signature_does_not_stop_the_query_being_read() {
     });
     assert!(
         first_supported_request(&envelope("openid4vp-v1-signed", data), &siros_default).is_some()
+    );
+}
+
+/// RFC 7518, Section 3.4: an ES384 Request Object carries the 96 bytes of a P-384 `r ‖ s`, an
+/// ES256 one the 64 of a P-256 one; the picker reads a request whose signature has its
+/// algorithm's length, and refuses one whose length is another algorithm's.
+#[test]
+fn the_signature_length_follows_the_alg() {
+    let payload = b64(request_object().as_bytes());
+    let request = |header: &[u8], length: usize| serde_json::json!({"request": format!("{}.{payload}.{}", b64(header), b64(&vec![7; length]))});
+    let es384 = br#"{"alg":"ES384","typ":"oauth-authz-req+jwt"}"#;
+    assert!(UnverifiedRequest::read("openid4vp-v1-signed", &request(es384, 96)).is_ok());
+    assert!(UnverifiedRequest::read("openid4vp-v1-signed", &request(HEADER, 64)).is_ok());
+    for (header, length) in [(&es384[..], 64), (HEADER, 96)] {
+        assert_eq!(
+            UnverifiedRequest::read("openid4vp-v1-signed", &request(header, length)).err(),
+            Some(NoQuery::Jws(JwsRule::Signature))
+        );
+    }
+    let es512 = br#"{"alg":"ES512","typ":"oauth-authz-req+jwt"}"#;
+    assert_eq!(
+        UnverifiedRequest::read("openid4vp-v1-signed", &request(es512, 132)).err(),
+        Some(NoQuery::Jws(JwsRule::Algorithm))
     );
 }
 

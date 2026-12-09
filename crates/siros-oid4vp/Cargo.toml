@@ -16,6 +16,7 @@ crypto = [
     "dep:der",
     "dep:hkdf",
     "dep:p256",
+    "dep:p384",
     "dep:rand_core",
     "dep:rustc-hash",
     "dep:x509-cert",
@@ -32,6 +33,7 @@ aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "al
 der = { version = "0.7.10", optional = true }
 hkdf = { version = "0.12.4", optional = true }
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "ecdh", "alloc"], optional = true }
+p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "alloc"], optional = true }
 rand_core = { version = "0.6.4", optional = true }
 rustc-hash = { workspace = true, optional = true }
 thiserror = { workspace = true }
@@ -46,6 +48,7 @@ aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "al
 ciborium = { workspace = true }
 hmac = "0.12.1"
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "ecdh", "alloc", "pem"] }
+p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "alloc", "pem"] }
 rand_core = "0.6.4"
 serde_json = { workspace = true }
 sha2 = { version = "0.10.9", features = ["oid"] }

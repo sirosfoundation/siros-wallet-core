@@ -5029,6 +5029,7 @@ name = "siros-mdoc"
 version = "0.11.0"
 dependencies = [
  "p256 0.13.2",
+ "p384 0.13.1",
  "rustc-hash",
  "sha2 0.10.9",
  "siros-codec",
@@ -5046,6 +5047,7 @@ dependencies = [
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "p256 0.13.2",
+ "p384 0.13.1",
  "rand_core 0.6.4",
  "rustc-hash",
  "serde",

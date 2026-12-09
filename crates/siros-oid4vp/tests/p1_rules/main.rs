@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use siros_codec::member::MemberFault;
 use siros_oid4vp::{
     AttestationClaim, AttestationFault, ClaimsFault, Coordinate, EffectResult, IntakeError,
-    IntakeState, JwkFault, ParameterFault,
+    IntakeState, JwkFault, JwsFault, ParameterFault,
 };
 
 use requests::*;
@@ -132,6 +132,26 @@ fn fixtures() -> Vec<Fixture> {
             ))),
         },
         Fixture {
+            rule: "decentralized_identifier: the resolved P-384 JWK has 48-byte coordinates",
+            state: did384(&key384(3), jwk384(key384(3).verifying_key())).0,
+            answer: did384(&key384(3), {
+                let mut resolved = jwk384(key384(3).verifying_key());
+                resolved["y"] = b64(&[1; 32]).into();
+                resolved
+            })
+            .1,
+            expect: Expect::Refused(IntakeError::ResolvedKeyInvalid(JwkFault::CoordinateLength(
+                Coordinate::Y,
+                32,
+            ))),
+        },
+        Fixture {
+            rule: "decentralized_identifier: an ES384 signature verifies under a P-384 key only",
+            state: did384(&key384(3), jwk(key(3).verifying_key())).0,
+            answer: did384(&key384(3), jwk(key(3).verifying_key())).1,
+            expect: Expect::Refused(IntakeError::SignatureInvalid),
+        },
+        Fixture {
             rule: "verifier_attestation: the attestation's sub is the client",
             state: attestation("other.example", NOW + 3600, &key(4), &key(5), &key(5)),
             answer: honest(Host::trusting()),
@@ -202,15 +222,78 @@ fn fixtures() -> Vec<Fixture> {
             answer: honest(Host::trusting()),
             expect: Expect::Refused(IntakeError::TypMismatch),
         },
+        // RFC 7518, Section 3.4: ES256 and ES384, each with its curve and its `r ‖ s` length.
         Fixture {
-            rule: "a Request Object is signed with ES256",
+            rule: "a Request Object is signed with ES256 or ES384",
+            state: {
+                let mut header = x5c_header(&certificate(&a, &[DNS]));
+                header["alg"] = "ES512".into();
+                by_value(&x509, &sign(&header, &redirect_payload(&x509), &a))
+            },
+            answer: honest(Host::trusting()),
+            expect: Expect::Refused(IntakeError::AlgorithmUnsupported),
+        },
+        Fixture {
+            rule: "an ES384 signature is the 96 bytes of r ‖ s",
             state: {
                 let mut header = x5c_header(&certificate(&a, &[DNS]));
                 header["alg"] = "ES384".into();
                 by_value(&x509, &sign(&header, &redirect_payload(&x509), &a))
             },
             answer: honest(Host::trusting()),
-            expect: Expect::Refused(IntakeError::AlgorithmUnsupported),
+            expect: Expect::Refused(IntakeError::JwsMalformed(JwsFault::Signature)),
+        },
+        Fixture {
+            rule: "an ES256 signature is the 64 bytes of r ‖ s",
+            state: {
+                // The header names ES256; the signature is the 96 bytes of an ES384 one.
+                let header = x5c_header(&certificate384(&key384(1), &[DNS]));
+                by_value(
+                    &x509,
+                    &sign384(&header, &redirect_payload(&x509), &key384(1)),
+                )
+            },
+            answer: honest(Host::trusting()),
+            expect: Expect::Refused(IntakeError::JwsMalformed(JwsFault::Signature)),
+        },
+        Fixture {
+            rule: "an ES384 signature verifies under a P-384 leaf only",
+            state: {
+                let mut header = x5c_header(&certificate(&a, &[DNS]));
+                header["alg"] = "ES384".into();
+                by_value(
+                    &x509,
+                    &sign384(&header, &redirect_payload(&x509), &key384(1)),
+                )
+            },
+            answer: honest(Host::trusting()),
+            expect: Expect::Refused(IntakeError::SignatureInvalid),
+        },
+        Fixture {
+            rule: "an ES256 signature verifies under a P-256 leaf only",
+            state: by_value(
+                &x509,
+                &sign(
+                    &x5c_header(&certificate384(&key384(1), &[DNS])),
+                    &redirect_payload(&x509),
+                    &a,
+                ),
+            ),
+            answer: honest(Host::trusting()),
+            expect: Expect::Refused(IntakeError::SignatureInvalid),
+        },
+        Fixture {
+            rule: "x509_san_dns: the P-384 leaf certificate's key signs",
+            state: {
+                let mut header = x5c_header(&certificate384(&key384(1), &[DNS]));
+                header["alg"] = "ES384".into();
+                by_value(
+                    &x509,
+                    &sign384(&header, &redirect_payload(&x509), &key384(2)),
+                )
+            },
+            answer: honest(Host::trusting()),
+            expect: Expect::Refused(IntakeError::SignatureInvalid),
         },
         // The outer and inner client_id are equal.
         Fixture {
@@ -528,6 +611,40 @@ fn fixtures() -> Vec<Fixture> {
         Fixture {
             rule: "honest: verifier_attestation",
             state: attestation(DNS, NOW + 3600, &key(4), &key(5), &key(5)),
+            answer: honest(Host::trusting()),
+            expect: Expect::Verified {
+                client_id: "verifier_attestation:verifier.example",
+                trusted: true,
+            },
+        },
+        Fixture {
+            rule: "honest: x509_san_dns, ES384 under a P-384 leaf",
+            state: {
+                let mut header = x5c_header(&certificate384(&key384(1), &[DNS]));
+                header["alg"] = "ES384".into();
+                by_value(
+                    &x509,
+                    &sign384(&header, &redirect_payload(&x509), &key384(1)),
+                )
+            },
+            answer: honest(Host::trusting()),
+            expect: Expect::Verified {
+                client_id: "x509_san_dns:verifier.example",
+                trusted: true,
+            },
+        },
+        Fixture {
+            rule: "honest: decentralized_identifier, ES384 under a resolved P-384 JWK",
+            state: did384(&key384(3), jwk384(key384(3).verifying_key())).0,
+            answer: did384(&key384(3), jwk384(key384(3).verifying_key())).1,
+            expect: Expect::Verified {
+                client_id: "decentralized_identifier:did:example:123",
+                trusted: true,
+            },
+        },
+        Fixture {
+            rule: "honest: verifier_attestation, ES384 with a P-384 cnf",
+            state: attestation384(&key384(4), &key384(5), &key384(5)),
             answer: honest(Host::trusting()),
             expect: Expect::Verified {
                 client_id: "verifier_attestation:verifier.example",
