@@ -25,7 +25,9 @@ use crate::resolve::{DcApiData, Delivery, ErrorResponse};
 use crate::routing::Echo;
 #[cfg(feature = "uri")]
 use crate::uri::FormBody;
-use crate::uri::{Redirects, ResponseUri};
+#[cfg(feature = "uri")]
+use crate::uri::Redirects;
+use crate::uri::ResponseUri;
 
 /// Why a request ends before its Verifier is authenticated: a rule it breaks, or a fault of the
 /// wallet.
@@ -94,6 +96,8 @@ impl Unreadable {
 pub struct ErrorRoute<'a> {
     target: ErrorTarget,
     echo: Option<Echo<'a>>,
+    /// What the POST's `Delivery` passes on (feature `uri`).
+    #[cfg(feature = "uri")]
     redirects: Redirects,
 }
 
@@ -254,22 +258,28 @@ pub(crate) const fn dc_api_route<'a>() -> ErrorRoute<'a> {
     ErrorRoute {
         target: ErrorTarget::DcApi,
         echo: None,
+        #[cfg(feature = "uri")]
         redirects: Redirects::UNLISTED,
     }
 }
 
-/// The route to the `response_uri` a trust decision listed, with `state` as received and the
-/// binding's Redirect URIs.
+/// The route to the `response_uri` a trust decision listed, with `state` as received; a build
+/// with `uri` gives it the binding's Redirect URIs ([`ErrorRoute::redirecting`]).
 #[cfg(feature = "signed")]
-pub(crate) const fn listed<'a>(
-    uri: ResponseUri,
-    echo: Option<Echo<'a>>,
-    redirects: Redirects,
-) -> ErrorRoute<'a> {
+pub(crate) const fn listed<'a>(uri: ResponseUri, echo: Option<Echo<'a>>) -> ErrorRoute<'a> {
     ErrorRoute {
         target: ErrorTarget::Listed(uri),
         echo,
-        redirects,
+        #[cfg(feature = "uri")]
+        redirects: Redirects::UNLISTED,
+    }
+}
+
+#[cfg(feature = "uri")]
+impl<'a> ErrorRoute<'a> {
+    /// The route under the binding's Redirect URIs, which the POST's `Delivery` passes on.
+    pub(crate) fn redirecting(self, redirects: Redirects) -> Self {
+        Self { redirects, ..self }
     }
 }
 
@@ -281,6 +291,7 @@ pub(crate) fn unverified<'a>(parameters: &Parameters<'a>) -> Option<ErrorRoute<'
     Some(ErrorRoute {
         target: ErrorTarget::Unverified(uri),
         echo: parameters.text("state").flatten().map(Echo::of),
+        #[cfg(feature = "uri")]
         redirects: Redirects::UNLISTED,
     })
 }

@@ -732,11 +732,12 @@ impl<'e> Check<'_, 'e> {
             BoundEndpoint::ResponseUri {
                 uri,
                 basis: EndpointBasis::Framework,
-            } => Some(recourse::listed(
-                uri.clone(),
-                self.envelope.routing().echo().cloned(),
-                redirects.clone(),
-            )),
+            } => {
+                let route = recourse::listed(uri.clone(), self.envelope.routing().echo().cloned());
+                #[cfg(feature = "uri")]
+                let route = route.redirecting(redirects.clone());
+                Some(route)
+            }
             BoundEndpoint::ResponseUri {
                 basis: EndpointBasis::Request,
                 ..

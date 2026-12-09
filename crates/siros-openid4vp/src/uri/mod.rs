@@ -303,7 +303,8 @@ impl RedirectTarget {
 pub struct Redirects(Option<Vec<String>>);
 
 impl Redirects {
-    /// No list.
+    /// No list (feature `resolve`: an authenticated Verifier's or an error route's).
+    #[cfg(feature = "resolve")]
     pub(crate) const UNLISTED: Self = Self(None);
 
     /// The list a binding states (`ClientBinding::redirect_uris`).

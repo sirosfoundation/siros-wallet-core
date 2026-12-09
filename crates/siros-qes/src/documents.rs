@@ -56,7 +56,8 @@ impl Held {
         self.0.get(at).map(|(_, fetched)| fetched)
     }
 
-    /// The documents, by `href`.
+    /// The documents, by `href` (feature `resolve`: phase 2's informed profile reads them).
+    #[cfg(feature = "resolve")]
     pub(crate) fn documents(&self) -> &[(DocumentHref, Fetched)] {
         &self.0
     }

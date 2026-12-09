@@ -721,7 +721,8 @@ pub struct Verifier<'r> {
 pub(crate) enum VerifierSource<'r> {
     /// The request's `client_metadata`, or C6's refusal of it.
     Request(Result<&'r ClientMetadata<'r>, &'r MetadataError>),
-    /// The framework's metadata.
+    /// The framework's metadata (feature `signed`: a prefix binds it).
+    #[cfg(feature = "signed")]
     Framework(ClientMetadata<'static>),
 }
 
@@ -773,6 +774,7 @@ impl<'r> Verifier<'r> {
     pub const fn metadata(&self) -> Result<&ClientMetadata<'r>, &MetadataError> {
         match &self.metadata {
             VerifierSource::Request(metadata) => *metadata,
+            #[cfg(feature = "signed")]
             VerifierSource::Framework(metadata) => Ok(metadata),
         }
     }
@@ -782,6 +784,7 @@ impl<'r> Verifier<'r> {
     pub const fn metadata_source(&self) -> MetadataSource {
         match &self.metadata {
             VerifierSource::Request(_) => MetadataSource::Request,
+            #[cfg(feature = "signed")]
             VerifierSource::Framework(_) => MetadataSource::Framework,
         }
     }

@@ -4,6 +4,7 @@
 //! metadata. The prefix plug-in chooses the type strings and reads the answers. JSON objects are
 //! the core's, whose names are unique at every level.
 
+#[cfg(feature = "signed")]
 use super::Reply;
 use crate::json::Object;
 
@@ -183,7 +184,8 @@ pub struct Decision {
 
 /// The decisions on one prefix claim's evaluations, in the order it asked them: its share of the
 /// step's filled slots. Each decision is a `Permit`, and one at least answers a `Decide`. Only
-/// `Pending::authenticate` makes one.
+/// `Pending::authenticate` makes one (feature `signed`).
+#[cfg(feature = "signed")]
 #[derive(Debug, Clone, Copy)]
 pub struct Decided<'a>(&'a [Reply<Evaluation>]);
 
@@ -196,9 +198,9 @@ pub(crate) enum Undecided {
     Unasked,
 }
 
+#[cfg(feature = "signed")]
 impl<'a> Decided<'a> {
     /// A claim's decisions, when each is a `Permit` and one at least answers a `Decide`.
-    #[cfg(feature = "signed")]
     pub(crate) fn of(replies: &'a [Reply<Evaluation>]) -> Result<Self, Undecided> {
         if !replies
             .iter()
@@ -216,7 +218,6 @@ impl<'a> Decided<'a> {
     }
 
     /// Each evaluation with its decision, in the order the claim asked them.
-    #[cfg(feature = "signed")]
     pub(crate) const fn each(&self) -> &'a [Reply<Evaluation>] {
         self.0
     }
