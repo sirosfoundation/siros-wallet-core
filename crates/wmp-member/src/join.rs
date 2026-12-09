@@ -3,14 +3,16 @@
 //! PDP evaluations, the Welcome exchange. The transport-independent
 //! core every WMP member service shares.
 
-use anyhow::{anyhow, Context as _, Result};
 use serde::Deserialize;
 
-#[cfg(feature = "pdp")]
-use crate::authzen::SpocpPdp;
-use crate::authzen::{AuthZenRequest, Decision};
+#[cfg(all(feature = "mls", feature = "pdp"))]
+use crate::authzen::{AuthZenRequest, Decision, SpocpPdp};
+#[cfg(all(feature = "mls", feature = "pdp"))]
 use crate::identity::leaf_dns_names;
+#[cfg(all(feature = "mls", feature = "pdp"))]
 use crate::invite::ParsedInvite;
+#[cfg(all(feature = "mls", feature = "pdp"))]
+use anyhow::{anyhow, Context as _, Result};
 
 /// The `[wmp]` block: the member surface's deployment config.
 #[derive(Debug, Deserialize)]
