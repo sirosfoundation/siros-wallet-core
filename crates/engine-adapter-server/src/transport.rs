@@ -222,8 +222,23 @@ fn carry_session(server: &Arc<EngineServer>, streams: &mut OutboxStreams, sessio
     if session.is_empty() || streams.contains_key(session) {
         return;
     }
-    let live = tokio_stream::wrappers::BroadcastStream::new(server.outbox.subscribe(session));
-    streams.insert(session.to_owned(), live);
+    // A poisoned log cannot subscribe (issue #237): the connection
+    // stays and the undelivered session is named in the log — the
+    // client's reconnect retries the subscribe.
+    let live = match server.outbox.subscribe(session) {
+        Ok(live) => live,
+        Err(crate::PoisonedLock) => {
+            eprintln!(
+                "engine-server: the event log is poisoned; this connection does not carry \
+                 session {session}'s notifications"
+            );
+            return;
+        }
+    };
+    streams.insert(
+        session.to_owned(),
+        tokio_stream::wrappers::BroadcastStream::new(live),
+    );
 }
 
 /// The `wmp.session_id` a request's params name — §3.6's routing field
@@ -389,20 +404,44 @@ async fn get_events(
     // session (the resumption token carries the state forward).
     let replayed = match server.outbox.replay(&session, last_id) {
         Ok(events) => events,
-        Err(_) => {
+        Err(crate::outbox::ReplayError::Gap) => {
             return (
                 StatusCode::GONE,
                 "the event log cannot replay from the last event id; resume the session",
             )
                 .into_response();
         }
+        // A poisoned log is never served as a healthy (even empty)
+        // stream (issue #237): 503, the client retries, the replay
+        // answers when the log recovers.
+        Err(crate::outbox::ReplayError::Poisoned) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the event log cannot be read; retry",
+            )
+                .into_response();
+        }
     };
 
     // The stream: the replayed events, then the live broadcast.
-    let live = server.outbox.subscribe(&session);
+    let live = match server.outbox.subscribe(&session) {
+        Ok(live) => live,
+        Err(crate::PoisonedLock) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the event log cannot be read; retry",
+            )
+                .into_response();
+        }
+    };
     let replayed_stream = tokio_stream::iter(replayed);
-    let live_stream =
-        tokio_stream::wrappers::BroadcastStream::new(live).filter_map(|event| event.ok());
+    // A lagged receiver — the client stopped reading and the log's
+    // broadcast overtook it — ENDS the stream (issue #237's silent-skip:
+    // the WebSocket loop's #72 rule, closing beats silently dropping
+    // the engine's events): the SSE client reconnects with its
+    // Last-Event-ID and the replay above fills its gap.
+    let live_stream = tokio_stream::wrappers::BroadcastStream::new(live)
+        .map_while(|event| event.ok());
     let stream = replayed_stream
         .chain(live_stream)
         .map(|event: crate::outbox::LoggedEvent| {

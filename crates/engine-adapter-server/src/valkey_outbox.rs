@@ -21,7 +21,7 @@ use fred::prelude::*;
 use tokio::sync::broadcast;
 
 use crate::outbox::{LoggedEvent, RETAIN};
-use crate::shared_outbox::{ReplayGap, SharedOutbox};
+use crate::shared_outbox::{LogError, ReplayError, SharedOutbox};
 
 /// The Valkey-backed shared outbox.
 pub struct ValkeyOutbox {
@@ -166,12 +166,12 @@ fn key_channel(session: &str) -> String {
 }
 
 impl SharedOutbox for ValkeyOutbox {
-    fn write(&self, session: &str, data: &[u8]) -> LoggedEvent {
+    fn write(&self, session: &str, data: &[u8]) -> Result<LoggedEvent, LogError> {
         let client = self.client.clone();
         // INCR (the id), RPUSH (the entry), LTRIM (the window), PUBLISH
         // (the live tail): one task, atomic-enough at the store (the id
         // sequence serializes the concurrent appends).
-        let id: u64 = self
+        match self
             .runtime
             .block_on(async {
                 let id: u64 = client.incr(&key_seq(session)).await?;
@@ -190,24 +190,39 @@ impl SharedOutbox for ValkeyOutbox {
                     .await?;
                 Ok::<u64, fred::error::Error>(id)
             })
-            .unwrap_or_else(|err| {
-                // Issue #65's diagnostics: the store failure rides the
-                // log (never the message content).
+            .map_err(|err| {
+                // Issue #65's diagnostics: the store failure rides the log
+                // (never the message content) — and the caller learns the
+                // event was not logged (issue #237: never a fabricated id
+                // the replay does not hold).
                 eprintln!("engine: valkey outbox write for {session} failed: {err}");
-                1
-            });
-        LoggedEvent {
-            id,
-            data: data.to_vec(),
+                LogError::Store(err.to_string())
+            }) {
+            Ok(id) => Ok(LoggedEvent {
+                id,
+                data: data.to_vec(),
+            }),
+            Err(err) => Err(err),
         }
     }
 
-    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayGap> {
+    fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayError> {
         let client = self.client.clone();
         let entries: Vec<Vec<u8>> = self
             .runtime
             .block_on(async { client.lrange::<_, _>(&key_log(session), 0, -1).await })
-            .unwrap_or_default();
+            .unwrap_or_else(|err| {
+                // An unreadable store never reads as an empty log
+                // silently (issue #237): the failure is named, and the
+                // safe direction holds below — a past client is told it
+                // is behind (resume), a fresh client watches the live
+                // stream.
+                eprintln!(
+                    "engine: valkey outbox replay for {session} failed: {err}; \
+                     answering behind the unreadable log"
+                );
+                Vec::new()
+            });
         let events: Vec<LoggedEvent> = entries.iter().filter_map(|e| decode_published(e)).collect();
         let Some(oldest) = events.first().map(|event| event.id) else {
             // An empty log: a client past 0 claims to have seen something
@@ -216,11 +231,11 @@ impl SharedOutbox for ValkeyOutbox {
             if last_id == 0 {
                 return Ok(Vec::new());
             }
-            return Err(ReplayGap);
+            return Err(ReplayError::Gap);
         };
         if last_id != 0 && last_id + 1 < oldest {
             // Below the retained window: the client must resume the session.
-            return Err(ReplayGap);
+            return Err(ReplayError::Gap);
         }
         // A client at 0 replays the whole retained window (issue #72);
         // past 0, its gap.
@@ -235,7 +250,10 @@ impl SharedOutbox for ValkeyOutbox {
             .collect())
     }
 
-    fn subscribe(&self, session: &str) -> broadcast::Receiver<LoggedEvent> {
+    fn subscribe(
+        &self,
+        session: &str,
+    ) -> Result<broadcast::Receiver<LoggedEvent>, LogError> {
         let sender = self
             .channels
             .entry(session.to_owned())
@@ -244,13 +262,14 @@ impl SharedOutbox for ValkeyOutbox {
                 sender
             })
             .clone();
-        sender.subscribe()
+        Ok(sender.subscribe())
     }
 
-    fn subscriber_count(&self, session: &str) -> usize {
-        self.channels
+    fn subscriber_count(&self, session: &str) -> Result<usize, LogError> {
+        Ok(self
+            .channels
             .get(session)
             .map(|sender| sender.receiver_count())
-            .unwrap_or(0)
+            .unwrap_or(0))
     }
 }

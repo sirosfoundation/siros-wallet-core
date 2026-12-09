@@ -273,7 +273,9 @@ fn log_event(server: &Arc<EngineServer>, session: &str) {
         "method": "wmp.flow.progress",
         "params": { "wmp": { "session_id": session, "version": "0.1" } }
     });
-    std::sync::Arc::clone(&server.outbox).write(&message.to_string().into_bytes());
+    std::sync::Arc::clone(&server.outbox)
+        .write(&message.to_string().into_bytes())
+        .expect("the log writes");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -329,6 +331,51 @@ async fn a_reconnect_behind_the_retention_window_answers_410_gone() {
         .await
         .expect("serve");
     assert_eq!(response.status(), StatusCode::GONE);
+}
+
+/// A lagged live stream (issue #237's silent-skip): the client stopped
+/// reading and the log's broadcast overtook it. The WebSocket loop
+/// closes on a lag (the #72 rule: closing beats silently dropping the
+/// engine's events — the client reconnects and resumes); the SSE stream
+/// now ends the same way, and the client's reconnect replays its gap
+/// from its Last-Event-ID. The old `filter_map(.. .ok())` skipped the
+/// lag notice and kept the stream open, so the client silently missed
+/// every overtaken event.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lagged_live_stream_ends_instead_of_skipping_the_overtaken_events() {
+    let server = test_server();
+    let session = create_session(&server).await;
+
+    // The stream first (the replay and the subscription exist by the
+    // time oneshot answers), then more events than the retention window
+    // holds — the reader never polls, so the receiver lags.
+    let app = engine_adapter_server::transport::router(server.clone());
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/wmp/events?session_id={session}"))
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    for _ in 0..(engine_adapter_server::outbox::RETAIN + 4) {
+        log_event(&server, &session);
+    }
+
+    // The stream ends (the lag notice closes it) rather than hanging
+    // open behind keepalive pings.
+    use futures_util::StreamExt;
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while stream.next().await.is_some() {}
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "the lagged stream ends so the client reconnects and replays its gap"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

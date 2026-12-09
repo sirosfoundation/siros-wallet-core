@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use engine_adapter_server::outbox::{Outbox, OutboxReplayer, OutboxTransport, ReplayGap, RETAIN};
+use engine_adapter_server::outbox::{Outbox, OutboxReplayer, OutboxTransport, ReplayError, RETAIN};
 use tokio::sync::broadcast::error::TryRecvError;
 use wmp_core::sessionservice::MessageReplayer;
 use wmp_core::transport::{Transport, TransportError};
@@ -24,21 +24,27 @@ fn message(method: &str, session: &str, result: serde_json::Value) -> Vec<u8> {
 #[test]
 fn write_assigns_per_session_ids_from_one() {
     let outbox = Outbox::new();
-    let first = outbox.write(&message(
-        "wmp.flow.progress",
-        "ses-1",
-        serde_json::json!({}),
-    ));
-    let second = outbox.write(&message(
-        "wmp.flow.progress",
-        "ses-1",
-        serde_json::json!({}),
-    ));
-    let other = outbox.write(&message(
-        "wmp.flow.progress",
-        "ses-2",
-        serde_json::json!({}),
-    ));
+    let first = outbox
+        .write(&message(
+            "wmp.flow.progress",
+            "ses-1",
+            serde_json::json!({}),
+        ))
+        .expect("the log writes");
+    let second = outbox
+        .write(&message(
+            "wmp.flow.progress",
+            "ses-1",
+            serde_json::json!({}),
+        ))
+        .expect("the log writes");
+    let other = outbox
+        .write(&message(
+            "wmp.flow.progress",
+            "ses-2",
+            serde_json::json!({}),
+        ))
+        .expect("the log writes");
     assert_eq!(first.id, 1);
     assert_eq!(second.id, 2);
     assert_eq!(other.id, 1, "each session has its own sequence");
@@ -47,16 +53,18 @@ fn write_assigns_per_session_ids_from_one() {
 #[test]
 fn flow_complete_results_lose_the_renewal_relay() {
     let outbox = Outbox::new();
-    let event = outbox.write(&message(
-        "wmp.flow.complete",
-        "ses-1",
-        serde_json::json!({
-            "credential": "jwt",
-            "refresh_token": "rt-secret",
-            "dpop_jwk": "{\"kty\":\"EC\"}",
-            "dpop_key_id": "key-1",
-        }),
-    ));
+    let event = outbox
+        .write(&message(
+            "wmp.flow.complete",
+            "ses-1",
+            serde_json::json!({
+                "credential": "jwt",
+                "refresh_token": "rt-secret",
+                "dpop_jwk": "{\"kty\":\"EC\"}",
+                "dpop_key_id": "key-1",
+            }),
+        ))
+        .expect("the log writes");
     let logged: serde_json::Value = serde_json::from_slice(&event.data).expect("the event is JSON");
     let result = logged
         .pointer("/params/result")
@@ -78,7 +86,7 @@ fn other_methods_pass_through_unchanged() {
             "refresh_token": "rt-rides-a-progress-payload-too",
         }),
     );
-    let event = outbox.write(&body);
+    let event = outbox.write(&body).expect("the log writes");
     assert_eq!(event.data, body, "only flow.complete is redacted");
 }
 
@@ -86,11 +94,13 @@ fn other_methods_pass_through_unchanged() {
 fn replay_returns_the_events_after_the_last_id() {
     let outbox = Outbox::new();
     for _ in 0..3 {
-        outbox.write(&message(
-            "wmp.flow.progress",
-            "ses-1",
-            serde_json::json!({}),
-        ));
+        outbox
+            .write(&message(
+                "wmp.flow.progress",
+                "ses-1",
+                serde_json::json!({}),
+            ))
+            .expect("the log writes");
     }
     let replayed = outbox.replay("ses-1", 1).expect("the gap fills");
     assert_eq!(
@@ -125,18 +135,20 @@ fn replay_behind_the_retention_window_answers_the_gap() {
     let outbox = Outbox::new();
     // Past the retention window by two: the first two events drop.
     for _ in 0..(RETAIN + 2) {
-        outbox.write(&message(
-            "wmp.flow.progress",
-            "ses-1",
-            serde_json::json!({}),
-        ));
+        outbox
+            .write(&message(
+                "wmp.flow.progress",
+                "ses-1",
+                serde_json::json!({}),
+            ))
+            .expect("the log writes");
     }
     // The window holds events 3..=(RETAIN+2). A client at 1 is behind it.
-    assert!(matches!(outbox.replay("ses-1", 1), Err(ReplayGap)));
+    assert!(matches!(outbox.replay("ses-1", 1), Err(ReplayError::Gap)));
     // A fresh connect at 0 behind the window answers the SAME gap (issue
     // #72): the whole window cannot be reconstructed — events 1-2 are
     // gone — so the client must resume the session, not be answered live.
-    assert!(matches!(outbox.replay("ses-1", 0), Err(ReplayGap)));
+    assert!(matches!(outbox.replay("ses-1", 0), Err(ReplayError::Gap)));
     // A client at 2 replays from the window's oldest (3) on.
     let inside = outbox
         .replay("ses-1", 2)
@@ -148,18 +160,23 @@ fn replay_behind_the_retention_window_answers_the_gap() {
         "the replay starts after the last id"
     );
     // No log: a client past 0 is behind a log that never existed.
-    assert!(matches!(outbox.replay("never-created", 5), Err(ReplayGap)));
+    assert!(matches!(
+        outbox.replay("never-created", 5),
+        Err(ReplayError::Gap)
+    ));
 }
 
 #[test]
 fn the_replayer_counts_the_missed_events() {
     let outbox = Outbox::new();
     for _ in 0..4 {
-        outbox.write(&message(
-            "wmp.flow.progress",
-            "ses-1",
-            serde_json::json!({}),
-        ));
+        outbox
+            .write(&message(
+                "wmp.flow.progress",
+                "ses-1",
+                serde_json::json!({}),
+            ))
+            .expect("the log writes");
     }
     let replayer = OutboxReplayer {
         outbox: Arc::new(outbox),
@@ -175,7 +192,7 @@ fn the_transport_writes_and_never_reads() {
     let outbox = Arc::new(Outbox::new());
     let transport = OutboxTransport::new(outbox.clone());
     // A message outside any session logs under the empty key.
-    let mut receiver = outbox.subscribe("");
+    let mut receiver = outbox.subscribe("").expect("the log subscribes");
     assert!(transport.write_message(b"{\"x\":1}").is_ok());
     let event = receiver.try_recv().expect("the write logs one event");
     assert_eq!(event.id, 1);
@@ -190,12 +207,14 @@ fn the_transport_writes_and_never_reads() {
 #[tokio::test]
 async fn the_live_broadcast_carries_the_write() {
     let outbox = Outbox::new();
-    let mut receiver = outbox.subscribe("ses-1");
-    outbox.write(&message(
-        "wmp.flow.progress",
-        "ses-1",
-        serde_json::json!({}),
-    ));
+    let mut receiver = outbox.subscribe("ses-1").expect("the log subscribes");
+    outbox
+        .write(&message(
+            "wmp.flow.progress",
+            "ses-1",
+            serde_json::json!({}),
+        ))
+        .expect("the log writes");
     let event = tokio::time::timeout(std::time::Duration::from_secs(5), receiver.recv())
         .await
         .expect("the event arrives in time")

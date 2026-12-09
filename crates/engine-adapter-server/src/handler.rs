@@ -451,6 +451,10 @@ impl Handler for EngineHandler {
             }
         };
         // The outbox push per recipient: the SSE stream carries it live.
+        // The push serialisation and the log write are both honest now
+        // (issue #237): a failed serialisation skips the push (an empty
+        // event never rides the stream) and a poisoned log names the
+        // drop — a notification cannot answer, the log can.
         for (session, _entry) in &entries {
             let push = serde_json::json!({
                 "jsonrpc": "2.0",
@@ -462,9 +466,20 @@ impl Handler for EngineHandler {
                     "wmp_message_id": message_id,
                 },
             });
-            let _ = self
-                .outbox
-                .write(serde_json::to_vec(&push).unwrap_or_default().as_slice());
+            match serde_json::to_vec(&push) {
+                Ok(bytes) => {
+                    if let Err(crate::PoisonedLock) = self.outbox.write(&bytes) {
+                        eprintln!(
+                            "engine-server: the event log is poisoned; the live push of \
+                             message {message_id} to session {session} was dropped"
+                        );
+                    }
+                }
+                Err(err) => eprintln!(
+                    "engine-server: the live push of message {message_id} to session \
+                     {session} does not serialize ({err}); the push was dropped"
+                ),
+            }
         }
     }
 
