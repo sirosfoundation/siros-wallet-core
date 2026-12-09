@@ -12,6 +12,8 @@ description = "The engine's OpenID4VP flow over the presentation core: the dispa
 [dependencies]
 engine-core = { path = "../engine-core" }
 engine-ports = { path = "../engine-ports" }
+# The core's trust questions over the `Pdp` port, under the registration policy.
+engine-trust-map = { path = "../engine-trust-map" }
 # main's flow: the path of a host that answers no core port, and of a request the core refuses
 # under a width rule. Only src/dispatch.rs names it.
 engine-oid4vp-legacy = { path = "../engine-oid4vp-legacy" }

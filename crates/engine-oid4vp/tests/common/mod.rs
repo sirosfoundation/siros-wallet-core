@@ -142,6 +142,8 @@ pub struct WalletHost {
     /// The POSTs to the Response URI when each End-User ask arrived.
     pub posts_at_ask: Mutex<Vec<(String, usize)>>,
     pub opened: Mutex<Vec<String>>,
+    /// The consent screens of each core consent ask.
+    pub consents: Mutex<Vec<Value>>,
     /// The `birthdate` of the PID `main`'s match finds, for a host on `main`'s path.
     pub legacy_birthdate: Option<String>,
 }
@@ -154,6 +156,7 @@ impl WalletHost {
             acts,
             posts_at_ask: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
+            consents: Mutex::new(Vec::new()),
             legacy_birthdate: None,
         }
     }
@@ -260,6 +263,10 @@ impl Host for WalletHost {
         params: CoreConsentParams,
     ) -> Result<CoreConsentResult, HostError> {
         self.ask("consent");
+        self.consents
+            .lock()
+            .expect("consents")
+            .push(params.consents.clone());
         let plan = &params.consents["plans"][0];
         let ids = plan["slots"]
             .as_array()
@@ -482,6 +489,28 @@ impl Pdp for Permitting {
     }
 }
 
+/// A PDP port that trusts every subject, with no context, and records each evaluation it is
+/// asked.
+#[derive(Default)]
+pub struct Recording {
+    pub asked: Mutex<Vec<EvaluationRequest>>,
+}
+
+#[async_trait::async_trait]
+impl Pdp for Recording {
+    async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
+        self.asked.lock().expect("asked").push(request);
+        Ok(EvaluationResponse {
+            trusted: true,
+            decision: None,
+            context: None,
+        })
+    }
+    async fn resolve(&self, _request: ResolveRequest) -> Result<ResolveResponse, PdpError> {
+        Err(PdpError::NotImplemented)
+    }
+}
+
 struct NoKv;
 
 #[async_trait::async_trait]
@@ -501,6 +530,24 @@ impl engine_ports::Telemetry for NoTelemetry {
 
 /// The flow's context over the ports, its peer writing to `sink`.
 pub fn context(host: Arc<WalletHost>, http: Arc<Http>, sink: Arc<Sink>) -> FlowContext {
+    context_with(
+        host,
+        http,
+        sink,
+        Arc::new(Permitting),
+        engine_ports::RegistrationPolicyMode::Notify,
+    )
+}
+
+/// The flow's context over the PDP port `pdp`, under the deployment's registration policy
+/// `policy`.
+pub fn context_with(
+    host: Arc<WalletHost>,
+    http: Arc<Http>,
+    sink: Arc<Sink>,
+    pdp: Arc<dyn Pdp>,
+    policy: engine_ports::RegistrationPolicyMode,
+) -> FlowContext {
     let store = Arc::new(wmp_core::session::MemorySessionStore::new());
     let handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
         Arc::new(
@@ -531,11 +578,11 @@ pub fn context(host: Arc<WalletHost>, http: Arc<Http>, sink: Arc<Sink>) -> FlowC
             clock: Arc::new(Clock),
             rng: Arc::new(Counter),
             host,
-            pdp: Arc::new(Permitting),
+            pdp,
             kv: Arc::new(NoKv),
             telemetry: Arc::new(NoTelemetry),
             consent_check: engine_ports::ConsentCheckMode::Warn,
-            registration_policy: engine_ports::RegistrationPolicyMode::Notify,
+            registration_policy: policy,
             require_authorization_response_issuer: false,
             notifications: Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),

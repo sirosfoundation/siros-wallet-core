@@ -275,12 +275,23 @@ fn engine(
 
     // The flow families (the drop-in engine: a flow type nobody
     // registered answers -31005, core §10.3). The three own disjoint
-    // flow types; the registration cannot collide.
-    let _ = runtime.register(Arc::new(engine_core::oid4vci::Oid4vciFlow));
-    let _ = runtime.register(Arc::new(engine_oid4vp::Oid4vpFlow::new(None)));
-    let _ = runtime.register(Arc::new(
-        engine_core::oid4vci::notification::CredentialNotificationFlow,
-    ));
+    // flow types; a registration that collides gives the fallback
+    // engine. The OpenID4VP flow's core path asks the PDP port.
+    let registered = runtime
+        .register(Arc::new(engine_core::oid4vci::Oid4vciFlow))
+        .and_then(|()| {
+            runtime.register(Arc::new(engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(
+                engine_oid4vp::PdpTrust,
+            )))))
+        })
+        .and_then(|()| {
+            runtime.register(Arc::new(
+                engine_core::oid4vci::notification::CredentialNotificationFlow,
+            ))
+        });
+    if registered.is_err() {
+        return fallback_engine(store, config, tokio_runtime);
+    }
 
     Arc::new(WmpEngine {
         peer,

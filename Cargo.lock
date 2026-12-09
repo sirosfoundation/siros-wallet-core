@@ -1654,6 +1654,7 @@ dependencies = [
  "engine-core",
  "engine-oid4vp-legacy",
  "engine-ports",
+ "engine-trust-map",
  "jose-rs",
  "miniz_oxide 0.8.9",
  "p256 0.14.0",

@@ -7565,8 +7565,10 @@ names):
 
 **The dispatcher.** `Oid4vpFlow` picks each flow's path:
 1. A flow without a trust service takes `main`'s path. The trust service (`TrustService`) answers
-   the core's `Evaluation`s from the deployment's PDP; engine-trust-map implements it. An adapter
-   that passes none runs every flow on `main`'s path.
+   the core's `Evaluation`s from the deployment's PDP. `PdpTrust` implements it over
+   engine-trust-map and the `Pdp` port, under `Ports::registration_policy`. engine-adapter-sdk,
+   engine-adapter-wasm and engine-conformance pass it. engine-adapter-server registers `main`'s
+   flow alone (decision O1).
 2. A host that answers `request_wallet` with `Unsupported` takes `main`'s path.
 3. Otherwise the core path runs. A refusal under a rule of the width list restarts the flow on
    `main`'s path, and so does a core ask that the host answers with `Unsupported`. The restart

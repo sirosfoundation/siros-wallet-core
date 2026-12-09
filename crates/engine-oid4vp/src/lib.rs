@@ -50,6 +50,6 @@ pub use dispatch::Oid4vpFlow;
 pub use flow::Restart;
 pub use haip::EngineHaip;
 pub use registry::BuildError;
-pub use trust::{TrustAnswer, TrustService};
+pub use trust::{PdpTrust, TrustAnswer, TrustService};
 pub use wallet::WalletError;
 pub use width::WidthRule;

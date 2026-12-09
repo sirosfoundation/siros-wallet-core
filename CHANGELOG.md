@@ -42,7 +42,11 @@ All notable changes to this workspace. The format follows
     before any reply.
   - The engine implements the core's `Haip` and `RequestDecryption` over p256, jose-rs and
     aes-gcm.
-  - `TrustService` is the seam for the deployment's PDP mapping.
+  - `TrustService` is the seam for the deployment's PDP mapping. `PdpTrust` implements it over
+    engine-trust-map and the `Pdp` port, under the deployment's registration policy. Under
+    `enforce` the core path answers `access_denied`, as `main` does.
+  - engine-adapter-sdk, engine-adapter-wasm and engine-conformance register the flow with
+    `PdpTrust`, so the core path runs for a host that answers `request_wallet`.
 - engine-ports adds the core path's asks `request_wallet`, `request_core_consent`,
   `request_authentication` and `request_act`, each `Unsupported` by default.
 - engine-adapter-sdk adds `PresentationHost` and `create_engine_with_presentation`.
