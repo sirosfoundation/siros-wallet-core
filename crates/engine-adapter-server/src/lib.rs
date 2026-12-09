@@ -92,9 +92,10 @@ pub struct EngineServer {
 
 impl EngineServer {
     /// The invitation signing keys as a JWKS (RFC 7517): `{"keys":[…]}`
-    /// with each JWK carrying its `kid` (the thumbprint the invitation
-    /// JWS's `kid` names). `None` when the invitation endpoint is not
-    /// configured (no key, nothing to serve).
+    /// with each JWK carrying its `kid` — the key fragment of the
+    /// invitation JWS's §2.3 kid (`<sender>#<fragment>`; the thumbprint),
+    /// the match key for a verifier walking this JWKS. `None` when the
+    /// invitation endpoint is not configured (no key, nothing to serve).
     ///
     /// Served at `GET /wmp/jwks` and embedded in the well-known
     /// (`invitation_jwks`) — the kid-resolution path the invitation
@@ -102,11 +103,10 @@ impl EngineServer {
     /// Cleverbase interop: the key signed but nothing published it).
     pub fn invitation_jwks(&self) -> Option<serde_json::Value> {
         let key = self.invitation_key.as_ref()?;
-        let mut jwk: serde_json::Value = serde_json::from_str(&key.public_jwk_json()).ok()?;
-        // The kid: the thumbprint — the value the invitation JWS's `kid`
-        // carries, the match key for a verifier walking this JWKS.
+        let mut jwk: serde_json::Value = serde_json::from_str(&key.public_jwk_json().ok()?).ok()?;
+        let kid = key.thumbprint().ok()?;
         if let serde_json::Value::Object(map) = &mut jwk {
-            map.insert("kid".to_owned(), serde_json::json!(key.kid()));
+            map.insert("kid".to_owned(), serde_json::json!(kid));
             map.insert("use".to_owned(), serde_json::json!("sig"));
         }
         Some(serde_json::json!({ "keys": [jwk] }))
@@ -431,7 +431,9 @@ fn build_peer(
     );
     let peer = wmp_core::peer::PeerBuilder::new(handler)
         .session_store(store.clone())
-        .transport(Arc::new(crate::outbox::OutboxTransport::new(outbox)))
+        .transport(Arc::new(crate::outbox::OutboxTransport::new(
+            outbox.clone(),
+        )))
         .max_message_size(config.max_message_size)
         // #48: the flow-start capability gate's session-expiry check —
         // a start naming an expired session answers -31001 instead of
@@ -444,9 +446,16 @@ fn build_peer(
         // #104: the gate carries the peer's clock — the expired-session
         // pre-check answers -31001, the same one time source every
         // session-bound gate reads.
+        // #236: the debug tools read the live state — the store, the
+        // outbox, the config this builder holds.
         .profile(Arc::new(
             crate::mcp_tools::McpToolProfile::new(config.mcp_tools)
-                .with_clock(handler::system_clock()),
+                .with_clock(handler::system_clock())
+                .with_state(crate::mcp_tools::DebugState {
+                    store: store.clone(),
+                    outbox: outbox.clone(),
+                    config: config.clone(),
+                }),
         ))
         .unwrap_or_else(|err| {
             eprintln!("engine-server: register the mcp tool surface: {err}");

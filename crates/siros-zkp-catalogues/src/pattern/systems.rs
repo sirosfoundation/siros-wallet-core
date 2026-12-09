@@ -10,6 +10,7 @@ use siros_codec::date::Date;
 use siros_zkp_req::{CredentialType, PairRefusal, ProofBackend, System, SystemId, ZkProof};
 
 use crate::age::Bounds;
+use crate::curve::CircuitCurves;
 use crate::system::{CircuitArtifact, Unsupported, MAX_ZK_PROOF};
 
 use super::grammar::Pseudonym;
@@ -28,6 +29,9 @@ pub struct SystemSpec<S> {
     pub backends: &'static [ProofBackend],
     /// The circuit artifact the rulebook pins (its Section 8).
     pub artifact: CircuitArtifact,
+    /// The issuer and device curves the circuit is built for, as the circuit catalog records
+    /// them.
+    pub curves: CircuitCurves,
     /// The exact `zk_proof` length the rulebook states, if it states one.
     pub zk_proof_len: Option<usize>,
     /// The dates E and C may take (its Section 2).
@@ -54,6 +58,13 @@ impl<S: Copy> SystemSpec<S> {
     pub fn find<R: Rulebook<System = S> + ?Sized>(id: &SystemId) -> Option<&'static Self> {
         R::systems().iter().find(|spec| spec.id == *id)
     }
+}
+
+/// Whether a system of the rulebook `R` has a circuit for `curves`: a credential whose issuer
+/// and device keys are on no listed pair is not ZK-eligible.
+#[must_use]
+pub fn has_circuit<R: Rulebook + ?Sized>(curves: CircuitCurves) -> bool {
+    R::systems().iter().any(|spec| spec.curves == curves)
 }
 
 /// The [`SystemSpec`] as `zkp_req`'s Section 1.3 judges it: the table's row behind the

@@ -34,6 +34,16 @@ pub struct LoggedEvent {
     pub data: Vec<u8>,
 }
 
+/// The log's fill level, as [`Outbox::backlog`] reads it — the
+/// `wallet.debug.status` tool's outback source (issue #236).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Backlog {
+    /// How many sessions carry a log.
+    pub session_logs: usize,
+    /// How many events the logs retain, across sessions.
+    pub retained_events: usize,
+}
+
 /// The `wmp.session.resume` result's missed-message count, answered from
 /// the log: one log, one truth — the same events the SSE route replays
 /// (go-wmp's replayer contract).
@@ -199,6 +209,20 @@ impl Outbox {
         logs.get(session)
             .map(|log| log.broadcast.receiver_count())
             .unwrap_or(0)
+    }
+
+    /// The log's fill level (the `wallet.debug.status` tool, issue #236):
+    /// how many session logs the log holds and how many events they
+    /// retain. The outbox is the SSE binding's replay truth
+    /// (wmp-transport.md §4.3), not a work queue — events are retained
+    /// for the reconnect's replay, up to [`RETAIN`] per session, so this
+    /// is the retention window's fill level, never a depth that drains.
+    pub fn backlog(&self) -> Backlog {
+        let logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        Backlog {
+            session_logs: logs.len(),
+            retained_events: logs.values().map(|log| log.events.len()).sum(),
+        }
     }
 }
 

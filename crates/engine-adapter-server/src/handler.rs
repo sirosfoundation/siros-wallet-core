@@ -278,12 +278,22 @@ impl Handler for EngineHandler {
         self.session.session_resume(ctx, params)
     }
 
+    /// `wmp.session.close` (core §4.3): the close runs first, the group
+    /// eviction only on its success (issue #278). A notification has no
+    /// response, so the session service's refusal — no principal, an
+    /// unknown session, a caller that does not own the session — surfaces
+    /// only as the session left standing in the store; the deletion is
+    /// the close's one success report. The handler reads that report from
+    /// the store it shares with the service (the peer's `forget_version`
+    /// discipline): a refused close keeps every group membership
+    /// (wmp-invitation §5.3's join is consumed once, never re-learned),
+    /// and only a close that happened stops the closing member's
+    /// deliveries (issue #77).
     fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
-        // The closing member's group memberships drop here (issue #77's
-        // join): a session that left the group receives none of its
-        // deliveries. The close itself is the session service's.
-        self.groups.leave(&params.wmp.session_id);
-        self.session.session_close(ctx, params)
+        self.session.session_close(ctx, params);
+        if self.session_store.get(&params.wmp.session_id).is_none() {
+            self.groups.leave(&params.wmp.session_id);
+        }
     }
 
     fn session_authenticate(
@@ -301,21 +311,22 @@ impl Handler for EngineHandler {
     /// recipient session's mailbox AND on its outbox — the SSE stream
     /// delivers it live, the replay serves the reconnect, the poll pulls.
     ///
-    /// The message id: the params' own id when carried, else derived
-    /// (`msg-` + the delivery's timestamp). The recipients: `to`'s
-    /// session ids; empty is a refusal (`-32602`) — a delivery to nobody
-    /// is not a delivery.
+    /// The message id: the params' own `message_id` when carried, else
+    /// derived — `msg-` + a UUID v4 (issue #232: the id was the
+    /// millisecond clock, and two delivers in the same millisecond
+    /// collided into one mailbox entry and one SSE push id; RFC 4122
+    /// §4.4's 122 random bits cannot). The recipients: `to`'s session
+    /// ids; empty is a refusal (`-32602`) — a delivery to nobody is
+    /// not a delivery.
     fn message_deliver(&self, _ctx: &RequestContext, params: &MessageDeliverParams) {
         use wmp_core::methods::METHOD_MESSAGE_DELIVER;
         // The body (or the ciphertext) rides the envelope verbatim — an
         // absent body is legal (the ciphertext member may carry it).
-        let message_id = format!(
-            "msg-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or_default()
-        );
+        let message_id = if params.message_id.is_empty() {
+            format!("msg-{}", uuid_v4())
+        } else {
+            params.message_id.clone()
+        };
         let envelope = serde_json::json!({
             "jsonrpc": "2.0",
             "method": METHOD_MESSAGE_DELIVER,
@@ -611,6 +622,26 @@ fn os_entropy() -> wmp_core::sessionservice::EntropyFn {
             Err(_) => false,
         }
     })
+}
+
+/// A UUID v4, without a dependency for the one function (issue #232) —
+/// the same helper the headless adapter's store mints its record ids
+/// with. RFC 4122 §4.4: the version nibble is 4, the variant bits are
+/// 10, the other 122 bits are random — two ids cannot collide where
+/// the millisecond clock did.
+fn uuid_v4() -> String {
+    let mut bytes = [0u8; 16];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        let _ = f.read_exact(&mut bytes);
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    )
 }
 
 /// The flows capability the session create advertises (core §10.3): the

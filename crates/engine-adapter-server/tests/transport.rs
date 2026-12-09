@@ -169,6 +169,78 @@ async fn the_health_probes_answer() {
     assert_eq!(readyz.status(), StatusCode::OK);
 }
 
+/// A store whose every read answers a failure: the readiness probe's
+/// outage shape (a valkey that went away, a file store whose volume
+/// died). Only `list` matters — it is the probe the route reads.
+struct DeadStore;
+
+impl wmp_core::session::SessionStore for DeadStore {
+    fn create(
+        &self,
+        _session: wmp_core::session::Session,
+    ) -> Result<(), wmp_core::session::StoreError> {
+        Ok(())
+    }
+    fn get(&self, _id: &str) -> Option<wmp_core::session::Session> {
+        None
+    }
+    fn update(
+        &self,
+        _session: wmp_core::session::Session,
+    ) -> Result<(), wmp_core::session::StoreError> {
+        Ok(())
+    }
+    fn delete(&self, _id: &str) -> Result<(), wmp_core::session::StoreError> {
+        Ok(())
+    }
+    fn get_by_metadata(
+        &self,
+        _now: i64,
+        _key: &str,
+        _value: &str,
+    ) -> Result<Vec<wmp_core::session::Session>, wmp_core::session::StoreError> {
+        Ok(Vec::new())
+    }
+    fn list(
+        &self,
+        _now: i64,
+    ) -> Result<Vec<wmp_core::session::Session>, wmp_core::session::StoreError> {
+        // The outage: the backend does not answer (issue #229).
+        Err(wmp_core::session::StoreError::Unsupported)
+    }
+    fn cleanup(&self, _now: i64) -> Result<usize, wmp_core::session::StoreError> {
+        Ok(0)
+    }
+}
+
+/// Issue #229: readiness answers the probe's truth. The store the
+/// route reads is the drain gate — a backend that cannot answer a read
+/// is the 503 that takes the replica out of the load balancer's
+/// rotation, never a 200 that routes a client's flow into a dead store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_cannot_answer_a_read_drains_the_readyz() {
+    let server = Arc::new(EngineServer::with_stores(
+        Config {
+            listen_addr: "127.0.0.1:0".to_owned(),
+            ..Config::default()
+        },
+        Arc::new(DeadStore),
+        Arc::new(wmp_core::invitation::MemoryInvitationStore::new()),
+    ));
+    let app = engine_adapter_server::transport::router(server.clone());
+
+    let readyz = app
+        .oneshot(
+            Request::builder()
+                .uri("/readyz")
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(readyz.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
 // ─── The SSE event stream (wmp-transport.md §4.3) ───────────────────────────
 //
 // The engine's outbound notifications land in the per-session event log
@@ -1074,10 +1146,11 @@ async fn every_advertised_security_mode_is_accepted_and_every_unserved_one_refus
 
 /// The invitation JWKS serving (the kid-resolution path, wmp-core §12.2):
 /// the well-known carries `invitation_jwks`, the `/wmp/jwks` route answers
-/// the same set, and the `kid` matches the JWS `kid` on a minted invitation
-/// — an external verifier resolves the thumbprint and verifies the ES256
-/// signature (found live in the Cleverbase interop: the key signed but
-/// nothing published it).
+/// the same set, and a minted invitation's §2.3 `kid`
+/// (`<sender>#<key-fragment>`) names the JWKS entry by its fragment — an
+/// external verifier splits the kid at `#`, resolves the fragment to the
+/// JWKS's key and verifies the ES256 signature (found live in the
+/// Cleverbase interop: the key signed but nothing published it).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
     let server = Arc::new(EngineServer::new(Config {
@@ -1184,21 +1257,38 @@ async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
     let minted: serde_json::Value = serde_json::from_slice(&bytes).expect("the mint answer");
 
     // The JWS's protected header (the first segment of the signature)
-    // carries the kid — and it names the JWKS's kid.
+    // carries §2.3's kid: the inviter's sender identifier, '#', the key
+    // fragment — and the fragment names the JWKS's kid.
     let signature = minted["invitation"]["signature"]
         .as_str()
         .expect("the signature");
-    let header_b64 = signature.split('.').next().expect("the header segment");
+    let segments: Vec<&str> = signature.split('.').collect();
+    assert_eq!(segments.len(), 3, "the compact serialization: {signature}");
+    assert!(
+        segments[1].is_empty(),
+        "§2.3's detached form: the payload segment is empty"
+    );
+    let sender = minted["invitation"]["sender"].as_str().expect("the sender");
+    let header_b64 = segments[0];
     let header_json =
         wmp_core::invitation::decode_base64url(header_b64).expect("the header decodes");
     let header: serde_json::Value =
         serde_json::from_slice(&header_json).expect("the header is JSON");
     assert_eq!(
         header["kid"].as_str(),
-        Some(kid.as_str()),
-        "the minted invitation's JWS kid matches the served JWKS kid"
+        Some(format!("{sender}#{kid}").as_str()),
+        "the minted invitation's §2.3 kid names the served JWKS kid as its fragment"
     );
     assert_eq!(header["alg"], "ES256");
+    assert_eq!(
+        header["b64"], false,
+        "§2.3: the unencoded payload (RFC 7797)"
+    );
+    assert_eq!(
+        header["crit"],
+        serde_json::json!(["b64"]),
+        "§2.3: the b64 parameter is critical"
+    );
 }
 
 /// The relative-path shape: no `public_url`, the endpoints name the
