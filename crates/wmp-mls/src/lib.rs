@@ -306,9 +306,9 @@ impl OpenMlsProvider {
         // member's group by it, so the creator's id addresses the joiner's
         // group too.
         let group_id = base64url(group.group_id().as_slice());
-        self.groups
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        // A poisoned map answers -32603 (#296), never the state a
+        // panic left.
+        self.locked_groups()?
             .insert(group_id.clone(), group);
         Ok((group_id, epoch))
     }
@@ -382,7 +382,8 @@ impl MlsProvider for OpenMlsProvider {
             .tls_serialize_detached()
             .map_err(|e| mls_error(&e.to_string()))?;
         let id = {
-            let mut next = self.next.lock().unwrap_or_else(|p| p.into_inner());
+            // A poisoned counter answers -32603 (#296).
+            let mut next = self.locked_next()?;
             let id = format!("kp-{:04}", *next);
             *next += 1;
             id
@@ -527,7 +528,7 @@ impl MlsProvider for OpenMlsProvider {
         group_id: &str,
         key_package: &str,
     ) -> Result<(String, String), HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -554,7 +555,7 @@ impl MlsProvider for OpenMlsProvider {
 
     /// Removes a member (spec §3.4): the commit.
     fn remove_member(&self, group_id: &str, participant: &str) -> Result<String, HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -581,7 +582,7 @@ impl MlsProvider for OpenMlsProvider {
     /// round-trip test: a member processed a removal commit and its
     /// epoch stayed put).
     fn process_commit(&self, group_id: &str, commit: &str) -> Result<i64, HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -604,7 +605,7 @@ impl MlsProvider for OpenMlsProvider {
 
     /// A self-update commit (spec §3.5): the new leaf's commit, merged.
     fn self_update(&self, group_id: &str) -> Result<String, HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -624,7 +625,7 @@ impl MlsProvider for OpenMlsProvider {
     /// Encrypts plaintext for the group (spec §4): the ciphertext, the
     /// epoch it was encrypted under.
     fn encrypt(&self, group_id: &str, plaintext: &[u8]) -> Result<(String, i64), HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -643,7 +644,7 @@ impl MlsProvider for OpenMlsProvider {
     /// GroupInfo cannot serve.
     fn export_group_info(&self, group_id: &str) -> Result<String, HandlerError> {
         use openmls_traits::OpenMlsProvider as _;
-        let groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let groups = self.locked_groups()?;
         let Some(group) = groups.get(group_id) else {
             return Err(no_group(group_id));
         };
@@ -660,7 +661,7 @@ impl MlsProvider for OpenMlsProvider {
     /// epoch. A message this member sent itself refuses (MLS ratchets —
     /// own ciphertexts do not decrypt; the recipient's provider answers).
     fn decrypt(&self, group_id: &str, ciphertext: &str) -> Result<(Vec<u8>, i64), HandlerError> {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut groups = self.locked_groups()?;
         let Some(group) = groups.get_mut(group_id) else {
             return Err(no_group(group_id));
         };
@@ -730,6 +731,42 @@ fn signer_from_pkcs8_der(der: &[u8]) -> Result<SignatureKeyPair, HandlerError> {
 }
 
 // ─── The codec + the errors ────────────────────────────────────────────────
+
+/// The group map under its lock, or `-32603` when a panic left it
+/// poisoned (#296: the old reads took `into_inner` and ran on the
+/// half-written state a panic left — the deliberate recovery is the
+/// refusal, never the stale state).
+fn poisoned() -> HandlerError {
+    RpcError::new(
+        wmp_core::error::ERR_INTERNAL_ERROR,
+        Some(serde_json::json!({
+            "reason": "the MLS state is poisoned by an earlier failure",
+        })),
+    )
+    .into()
+}
+
+impl OpenMlsProvider {
+    /// The groups map under its lock; a poisoned lock answers `-32603`
+    /// (#296), never the state a panic left.
+    fn locked_groups(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, BTreeMap<String, MlsGroup>>, HandlerError> {
+        let Ok(groups) = self.groups.lock() else {
+            return Err(poisoned());
+        };
+        Ok(groups)
+    }
+
+    /// The id counter under its lock; a poisoned lock answers `-32603`
+    /// (#296).
+    fn locked_next(&self) -> Result<std::sync::MutexGuard<'_, u64>, HandlerError> {
+        let Ok(next) = self.next.lock() else {
+            return Err(poisoned());
+        };
+        Ok(next)
+    }
+}
 
 /// base64url, unpadded (the wmp-mls spec's wire form).
 fn base64url(bytes: &[u8]) -> String {
