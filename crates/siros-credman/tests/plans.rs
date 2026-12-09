@@ -2,9 +2,6 @@
 //! `multiple`, the bound on the sets, and the selection read back from Credential Manager's ids,
 //! which hands off to the plans.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use siros_credman::{Choice as Shown, Display, SelectionError, TooManySets, display};
 use siros_openid4vp::consent::{ConsentPlans, MAX_PLANS};
 use siros_openid4vp::json::Node;
@@ -12,48 +9,14 @@ use siros_openid4vp::matching::{Accepted, Consent, Match, Views};
 use siros_openid4vp::rows::Choice;
 use siros_openid4vp::wallet::Wallet;
 use siros_testkit::Binds;
+use siros_testkit::alloc::measured;
 use siros_testkit::fixtures::{
     Held, env, parameters, request_of, spec_vector, test_registry, unsigned,
 };
 use siros_testkit::render::Language;
 
-thread_local! {
-    /// The bytes the thread has asked the allocator for.
-    static ASKED: Cell<usize> = const { Cell::new(0) };
-}
-
-/// The system allocator, counting the bytes each thread asks for.
-struct Counting;
-
-// SAFETY: each method forwards its arguments to `System` under the caller's contract.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ASKED.with(|asked| asked.set(asked.get() + layout.size()));
-        // SAFETY: the caller's contract is `System.alloc`'s.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: the caller's contract is `System.dealloc`'s, and `System` allocated `ptr`.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ASKED.with(|asked| asked.set(asked.get() + new_size));
-        // SAFETY: the caller's contract is `System.realloc`'s, and `System` allocated `ptr`.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
 #[global_allocator]
-static COUNTING: Counting = Counting;
-
-/// The bytes the thread asks for while `run` runs, and its result.
-fn asked<T>(run: impl FnOnce() -> T) -> (usize, T) {
-    let before = ASKED.with(Cell::get);
-    let result = run();
-    (ASKED.with(Cell::get) - before, result)
-}
+static A: siros_testkit::alloc::Counting = siros_testkit::alloc::Counting::new();
 
 const PASO_A5: &str = r#"{
   "credentials": [
@@ -322,15 +285,15 @@ fn a_display_past_the_set_bound_is_counted_before_its_sets_are_built() {
             .collect();
         held.extend((0..singles).map(|k| Held::answering(&format!("s{k}"), &["s"], &[])));
         plans(&text, &held, |plans| {
-            let (first_bytes, first) = asked(|| display(plans, Choice::First, &[]));
-            let first = first.map(|shown| ids(&shown));
+            let (first, heap) = measured(|| display(plans, Choice::First, &[]));
+            let (first_bytes, first) = (heap.bytes, first.map(|shown| ids(&shown)));
             assert_eq!(
                 first.as_ref().map(Vec::len),
                 Ok(8 + 1),
                 "one First set per way"
             );
-            let (bytes, shown) = asked(|| display(plans, Choice::LetChoose, &[]));
-            let shown = shown.map(|shown| ids(&shown));
+            let (shown, heap) = measured(|| display(plans, Choice::LetChoose, &[]));
+            let (bytes, shown) = (heap.bytes, shown.map(|shown| ids(&shown)));
             if sets <= MAX_PLANS {
                 assert_eq!(shown.map(|shown| shown.len()), Ok(sets));
             } else {
@@ -378,7 +341,8 @@ fn a_display_past_the_set_bound_is_counted_before_its_sets_are_built() {
         assert_eq!(plans.plans().count(), plans_count);
         let bound = plans_count * credentials * set;
         for mode in [Choice::First, Choice::LetChoose] {
-            let (bytes, shown) = asked(|| display(plans, mode, &[]));
+            let (shown, heap) = measured(|| display(plans, mode, &[]));
+            let bytes = heap.bytes;
             assert_eq!(shown.err(), Some(TooManySets));
             assert!(
                 bytes < bound,

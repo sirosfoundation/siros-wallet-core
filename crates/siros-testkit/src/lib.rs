@@ -16,10 +16,10 @@
 //! flow gives a plug-in ([`probe`]), the certificates and chains the X.509 tests sign under
 //! ([`x509`]), and the reference
 //! model's shapes the tests read ([`oracle`]), the test doubles' fault ([`fault`], [`caused`]),
-//! and the test app: its wording of every crate in English and German, a context per language
-//! ([`render`]).
+//! the test app: its wording of every crate in English and German, a context per language
+//! ([`render`]), and the counting allocator of the test binaries that bound a heap ([`alloc`]).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![deny(missing_docs, unused_must_use, unused_results)]
 #![deny(
     clippy::let_underscore_must_use,
@@ -37,6 +37,8 @@
     clippy::disallowed_methods
 )]
 
+#[allow(unsafe_code)]
+pub mod alloc;
 pub mod cose;
 mod doubles;
 pub mod fixtures;

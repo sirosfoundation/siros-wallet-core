@@ -7048,7 +7048,9 @@ The plan's crates move wallet-rs's workspace lints to their crate roots, as the 
 write theirs: `#![forbid(unsafe_code)]`, `#![deny(missing_docs, unused_must_use,
 unused_results)]`, `#![deny(clippy::let_underscore_must_use, clippy::let_underscore_untyped,
 clippy::disallowed_types)]`. As a workspace table they would deny engine-core's `let _ =
-ctx.progress(…)`. `clippy.toml` takes the union of both lists:
+ctx.progress(…)`. siros-testkit writes `#![deny(unsafe_code)]`, and its `alloc` module alone
+allows it: the counting allocator of the heap fixtures implements `GlobalAlloc`. `clippy.toml`
+takes the union of both lists:
 
 - the disallowed types: std's `HashMap`, `HashSet` and `RandomState`, with `BTreeMap` and
   `BTreeSet`;

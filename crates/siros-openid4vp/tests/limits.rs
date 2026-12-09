@@ -4,9 +4,6 @@
 
 mod common;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use siros_credman::{Display, display};
 use siros_openid4vp::arrival::{Unreadable, UriError};
 use siros_openid4vp::cbor::cose::{CoseShape, read_sign1};
@@ -27,18 +24,10 @@ use siros_openid4vp::rows::Choice;
 use siros_openid4vp::uri::{self, AuthorizationUri};
 use siros_openid4vp::wallet::Wallet;
 use siros_testkit::Binds;
+use siros_testkit::alloc::{Heap, measured};
 
 use common::{Held, env, parameters, request_of, test_queries, test_registry, unsigned};
 use siros_testkit::fixtures::{FixtureError, signed, signed_data, signed_parameters};
-
-/// The heap a thread asked for since its count began: the bytes of every allocation and
-/// reallocation, the largest one, and how many it asked for.
-#[derive(Debug, Clone, Copy, Default)]
-struct Heap {
-    bytes: usize,
-    largest: usize,
-    calls: usize,
-}
 
 /// The most bytes and allocations a measured reading asks for. A request past either fails, and
 /// the failed allocation aborts the test binary: a reading whose bound is reverted ends there.
@@ -48,74 +37,8 @@ const LIMIT: Heap = Heap {
     calls: 1 << 24,
 };
 
-thread_local! {
-    static HEAP: Cell<Heap> = const { Cell::new(Heap { bytes: 0, largest: 0, calls: 0 }) };
-    static MEASURING: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Counts a request for `size` bytes on the calling thread; `false` when a measured reading goes
-/// past [`LIMIT`]. A thread whose locals are gone counts nothing.
-fn count(size: usize) -> bool {
-    HEAP.try_with(|heap| {
-        let before = heap.get();
-        let now = Heap {
-            bytes: before.bytes.saturating_add(size),
-            largest: before.largest.max(size),
-            calls: before.calls.saturating_add(1),
-        };
-        heap.set(now);
-        let measuring = MEASURING.try_with(Cell::get).unwrap_or_default();
-        !measuring || (now.bytes <= LIMIT.bytes && now.calls <= LIMIT.calls)
-    })
-    .unwrap_or(true)
-}
-
-struct Counting;
-
-// SAFETY: each method counts, then forwards its arguments to the system allocator unchanged, or
-// reports a failed allocation with a null pointer.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if !count(layout.size()) {
-            return std::ptr::null_mut();
-        }
-        // SAFETY: the caller's contract for `alloc` holds for `System.alloc`.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if !count(layout.size()) {
-            return std::ptr::null_mut();
-        }
-        // SAFETY: the caller's contract for `alloc_zeroed` holds for `System.alloc_zeroed`.
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if !count(new_size) {
-            return std::ptr::null_mut();
-        }
-        // SAFETY: `ptr` came from this allocator, which is the system allocator's.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` came from this allocator, which is the system allocator's.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-/// What `read` returns, and the heap it asked for on this thread, within [`LIMIT`].
-fn measured<T>(read: impl FnOnce() -> T) -> (T, Heap) {
-    HEAP.with(|heap| heap.set(Heap::default()));
-    MEASURING.with(|measuring| measuring.set(true));
-    let out = read();
-    MEASURING.with(|measuring| measuring.set(false));
-    (out, HEAP.with(Cell::get))
-}
+static A: siros_testkit::alloc::Counting = siros_testkit::alloc::Counting::limited(LIMIT);
 
 /// `levels` arrays, each inside the one before.
 fn nested(levels: usize) -> String {
