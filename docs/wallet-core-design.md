@@ -7108,6 +7108,8 @@ siros-zkp-req         the colleague's: the zkp_req protocol
 └── siros-zkp-catalogues   the colleague's: the nym_auth rulebook
 wmp-core, wmp-mls, wmp-member, engine-ports, engine-core, engine-adapter-sdk,
 engine-adapter-server, engine-adapter-wasm, engine-conformance     the colleague's: the WMP engine
+engine-oid4vp         the engine's OpenID4VP flow over the core, and its dispatcher
+└── engine-oid4vp-legacy   the colleague's: the engine's own OpenID4VP flow (section 10.4)
 engine-adapter-headless, engine-host-match    the colleague's: the headless holder and the hosts' match
 crates/legacy/        the colleague's presentation crates, for the two crates above
 proving/              the colleague's: the proof backends and the browser presenter
@@ -7152,7 +7154,9 @@ proving/              the colleague's: the proof backends and the browser presen
 | wmp-core, engine-ports | their own | none |
 | wmp-mls | its own | wmp-core |
 | wmp-member | its own | wmp-core; `mls`: wmp-mls |
-| engine-core | its own | engine-ports, wmp-core; from milestone 9, siros-openid4vp and the plug-ins its builds register: siros-x509, siros-did, siros-attestation, siros-federation, siros-sdjwt, siros-mdoc |
+| engine-core | its own | engine-ports, wmp-core |
+| engine-oid4vp | its own | engine-core, engine-ports, wmp-core, engine-oid4vp-legacy; siros-openid4vp and the plug-ins its registry registers: siros-x509, siros-did, siros-sdjwt, siros-mdoc, siros-ts12, siros-paso; siros-consent-ui, siros-i18n, siros-trust |
+| engine-oid4vp-legacy | its own | engine-core, engine-ports, wmp-core; siros-openid4vp (`uri`) |
 | engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
 | engine-adapter-server | its own | the engine crates; siros-trust and siros-openid4vp, for the RFC 5280 path of a DPoP proof's `x5c` chain (wmp-core §4.4.8) |
 | engine-adapter-headless, engine-host-match | their own | the engine crates; the legacy crates |
@@ -7521,31 +7525,95 @@ names):
 | `Oid4vpFlow` (`mod.rs:25`) | | | The `FlowHandler`, its progress events and its sub-flows, over the core's steps |
 | `request::percent_decode` (`request.rs:93`), `decode_base64` (`:370`), `decode_base64url` (`:401`); `trust::percent_decode` (`trust.rs:402`); `transaction_data::decode_base64url` (`transaction_data.rs:97`); `test_util`'s base64url and percent decoding | The encodings of the request's parameters: percent-encoding (RFC 3986 §2.1), base64 and base64url (RFC 4648 §4, §5) | The base64 crate; serde_urlencoded in `AuthorizationUri::parse`; the core's `FormBody` | |
 
-The engine implements the core's modules over its ports. `Platform::now` reads the `Clock` port;
-`usable` and `authenticate` ask its host. `Haip` verifies and encrypts over
-jose-rs and kryptering. The host's `request_sign` answers each `SignAsk`.
+**The two paths.** Two crates hold the engine's OpenID4VP flow:
+- engine-oid4vp-legacy holds the module above. Its fixes refuse #332's unverified keys, #334's
+  unverified attestation and #335's unbound DID key, and they read #239's `response_code` through
+  `RedirectTarget`. Three refusals wait for the End-User's act (#336) where the host answers that
+  port.
+- engine-oid4vp holds the core path, the dispatcher and the hold point. Only its dispatcher and
+  its manifest name engine-oid4vp-legacy.
 
-**engine-ports.** Its contracts follow the core:
+**The dispatcher.** `Oid4vpFlow` picks each flow's path:
+1. A flow without a trust service takes `main`'s path. The trust service (`TrustService`) answers
+   the core's `Evaluation`s from the deployment's PDP; engine-trust-map implements it. An adapter
+   that passes none runs every flow on `main`'s path.
+2. A host that answers `request_wallet` with `Unsupported` takes `main`'s path.
+3. Otherwise the core path runs. A refusal under a rule of the width list restarts the flow on
+   `main`'s path, and so does a core ask that the host answers with `Unsupported`. The restart
+   comes before any reply and before any End-User ask. The engine replays the Request Object
+   fetches, so a single-use `request_uri` serves both paths.
+4. Every other refusal of the core is final.
 
-| Port | Change |
+**The width list.** Each rule refuses a request that `main`'s flow answers. The restart keeps
+that feature:
+
+| Rule | The core refuses |
 | :-- | :-- |
-| `Pdp::evaluate(EvaluationRequest { subject, key_material, resource_type })` | It takes the core's `Evaluation`, AuthZEN's subject, action, resource and context. It returns the `Decision` with the decision's context: `name`, `facts`, `endpoints`. |
-| `ClientIdScheme` | It leaves: the core classifies the `client_id`. |
-| `VerifierInfo` | Filled from `Verifier`. |
-| `Host::request_match`, `MatchParams`, `MatchResult`, `VpSelection` | The host supplies the core's `Wallet` and the wallet's `Context`, and shows its consent entries; the chosen ids come back. |
-| `Host::request_consent`, `ConsentParams` | It carries the consent entries and their resolved `Text`s (decision 21). |
-| `Host::request_vp`, `VpParams`, `VpResult` | It leaves: phase 2 builds the presentations. |
-| `Host::request_sign` | It answers a `SignAsk` for the credential's key. |
+| U18 | parameters by value (HAIP §5.1) |
+| U19 | `request` by value (HAIP §5.1) |
+| U10 | an unsigned Request Object: a JSON body, or `alg` `none` |
+| A2 | a prefix the core path registers no plug-in for: `redirect_uri`, `verifier_attestation`, `openid_federation`, a bare `https` id, a pre-registered client |
+| A12 | a request without a `response_uri` |
+| C5 | `direct_post`, `fragment` and `query`, which no build registers |
+| C7 | a request with no key that the JWE modes' key rule accepts |
 
-engine-adapter-sdk, engine-adapter-server, engine-adapter-wasm and engine-conformance implement
-the changed ports, and `bindings/` regenerates.
+The core path registers siros-x509 and siros-did. siros-attestation and a federation plug-in wait
+for the PDP mapping:
+- The PDP proxy refuses the verifier-attestation action.
+- A federation `kid` that is no DID, and a resolve by URL, fit no request of the server's
+  mapping.
+- `Pdp::resolve` carries no request context.
+
+**The hold point.** Every reply of the core path waits for an End-User act (OpenID4VP 1.0
+§15.4.1; #336):
+- The consent releases the answer or the decline.
+- An error before the consent waits for the host's `request_act`. "Return" sends it once, to the
+  route's target. "Dismiss" sends nothing, and so does a host that answers no act.
+- A Verifier that the registration policy refuses gets `access_denied`, as `main` answers it.
+
+On `main`'s path the registration refusal, the unmatched query and the consent policy's refusal
+wait the same way. A host that answers no act port gets them at once, as `main` sends them.
+
+**R5.** Gate R5 counts the names of the table above in the sources of engine-core and
+engine-oid4vp, and it is 0. R5-legacy counts them in engine-oid4vp-legacy's sources, and it may
+not grow.
+
+**The modules.** The engine implements the core's modules over its ports:
+- `Platform::now` reads the `Clock` port. `usable` reads the wallet's flags, and `authenticate`
+  reads the host's answer to `request_authentication`.
+- `Haip` verifies ES256 through p256 and seals JWEs through jose-rs.
+- `RequestDecryption` draws a P-256 key per POST from the `Rng` port and opens the Request Object
+  (RFC 7516 §5.2), `zip` `DEF` included.
+- The host's `request_sign` answers each `SignAsk`, with the credential's id as the key id.
+
+**engine-ports.** The legacy flow's ports stay. The core path adds four asks, each `Unsupported`
+by default:
+
+| Ask | The host answers |
+| :-- | :-- |
+| `request_wallet(WalletParams)` | `WalletResult`: each credential as the wallet registered it (its format, view, documents, binding, authorities and usability), the wording, the PaSO state, the issuers' trust store |
+| `request_core_consent(CoreConsentParams)` | the option ids the End-User chose on siros-consent-ui's screens |
+| `request_authentication(AuthenticationParams)` | the factors of an authentication at `Prepared::need`'s strength, and its time |
+| `request_act(ActParams)` | the End-User's act on a held error: `return` or `dismiss` |
+
+**The adapters.**
+- engine-adapter-sdk adds the callback interface `PresentationHost` and the constructor
+  `create_engine_with_presentation`. Each ask and answer is JSON text in engine-ports' serde
+  shape.
+- engine-adapter-wasm reads the optional callbacks `wallet`, `coreConsent`, `authentication` and
+  `act`. Its mini host answers them when the page gives `wording`. The mini host registers its PID
+  and its mDL through siros-sdjwt and siros-mdoc.
+- engine-conformance gives `setup.wallet`. The `host_ask` kinds `core_consent`, `authentication`
+  and `act` script the other asks.
+- engine-adapter-server registers `main`'s flow (decision O1).
 
 **Where each phase runs.** Phase 1 and phase 2 run where the credentials and the keys are. The
 in-process engines run them: engine-adapter-sdk in the native SDKs, engine-adapter-wasm in the
 browser. The container engine's client holds the credentials and the keys. That client replays
 the arrival and the authentication from the `Received` and the decisions the engine sends (I5:
 the same inputs give the same outputs). It runs phase 1 and phase 2 with the same core and hands
-back the `Delivery`. The engine posts it.
+back the `Delivery`. The engine posts it. WMP defines that replay; until it does, the server runs
+`main`'s flow.
 
 **Synchronous modules over asynchronous ports.** The core's host modules return synchronously,
 and the engine's ports are async. The engine asks every port before the step that reads its
@@ -7558,10 +7626,11 @@ So no module waits on a port, and no engine runs a blocking worker. A key that o
 asynchronous API reaches, WebCrypto or WebAuthn in a browser, signs through the same ask (the
 owner's ruling D2).
 
-**Its vectors and documents.** engine-vectors holds 4 presentation scenarios that encode the Go
-engine's behaviour: `vp.decline.plain-post.001`, `vp.jarm.enc-default.001`,
-`vp.jarm.refusal-not-sent.001` and `vp.presentation.basic.001`. engine-conformance's runner loads
-them in CI, so that repository records each one anew against the core's width.
+**Its vectors and documents.** engine-vectors holds 14 presentation vectors. Their scripted host
+gives no wallet, so they run on `main`'s path. Decision `d.vp.jarm-refusal-not-sent` follows
+§8.3.1: a `direct_post.jwt` request that the wallet cannot answer encrypted gets the plain error.
+`vp.jarm.refusal-not-sent.001` and `vp.decline.plain-post.001` record it. CI pins the vectors that
+the owner published.
 `docs/engine-spec.md`'s OpenID4VP rows and its conformance matrix's OpenID4VP dimensions take the
 core's width: HAIP 1.0 with WE BUILD's profile, further prefixes and modes as plug-ins.
 `docs/oidf-conformance.md`'s phase 2 builds the VP through the core, with the mini host supplying

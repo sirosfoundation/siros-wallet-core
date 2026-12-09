@@ -265,6 +265,21 @@ Every behaviour carries a **provenance tag**. The tag decides how much weight it
 | Response modes | `direct_post`, `direct_post.jwt` (encrypted to the verifier's key; algorithm and encryption mapping; the JWE is validated), fragment and query redirects. | `submitResponse`, `submitDirectPostJWT`, `resolveResponseEncryption` | spec |
 | Decline | The engine posts a decline as a plain form (`application/x-www-form-urlencoded`) to the response URI; query and fragment modes get an error redirect. Under `direct_post.jwt` a decline is encrypted to the verifier's key when the request names one, and plain otherwise. A `direct_post.jwt` response the engine cannot encrypt is refused, and the verifier gets a plain `invalid_request` (OpenID4VP 1.0 §8.3.1; engine-vectors `d.vp.jarm-refusal-not-sent`). The Go engine sends nothing in jwt mode, and the verifier times out. | `submitErrorResponse`, `failTransactionData`, `refuseVerifierOnEncryptionError` | policy |
 
+The Rust engine runs these rows on two paths (design §10.4). The core path, engine-oid4vp, takes
+a host that gives the core its wallet:
+- a signed Request Object by reference;
+- the prefixes `x509_san_dns`, `x509_san_uri`, `x509_hash` and `decentralized_identifier`;
+- the modes `direct_post.jwt`, `dc_api` and `dc_api.jwt`.
+
+Every other request restarts on the engine's own flow, engine-oid4vp-legacy, before any reply.
+So does every flow of a host without the core's asks. The core path holds each reply until the
+End-User acts (§15.4.1). The legacy flow holds its pre-interaction refusals when the host answers
+the act ask.
+
+| Protocol | The core path's dimensions |
+| --- | --- |
+| OpenID4VP (wallet) | the four prefixes above; signed requests by reference; `direct_post.jwt`, `dc_api` and `dc_api.jwt`; DCQL queries; TS12 and PaSO transaction data |
+
 ### Cross-cutting
 
 - **Fetch hygiene.** Address-policed on every redirect hop (`guardedDial` + `ssrfGuard`; private, loopback, link-local and cloud metadata refused; plain http refused unless configured). Redirect-bounded only by Go's client default (10 hops). **The offer-by-reference fetch has no size limit on any Go ref** (`fetchOfferFromURI`) — a Go bug, not a policy. Purpose-reporting is a Rust-port design, not a Go behaviour. No endpoint is guessed after a served-but-unusable document.

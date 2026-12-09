@@ -16,11 +16,42 @@ All notable changes to this workspace. The format follows
   - `sid` names the session the request names. A create proof carries no `sid`.
   - A failed check answers `401` with the RFC 9449 §7.1 `DPoP` challenge. Its `error_description` names the check.
   - A deployment without anchors or without `ENGINE_PUBLIC_URL` refuses every DPoP proof.
+- **The engine's OpenID4VP flow holds each reply for the End-User (OpenID4VP 1.0 §15.4.1, #336)**:
+  - On the core path, only the consent or the End-User's act on a held error releases a reply.
+  - The legacy flow holds its registration refusal, its unmatched query and its consent policy's
+    refusal until the End-User acts, when the host answers `request_act`.
+- **The legacy OpenID4VP flow authenticates what it trusts**:
+  - The PDP receives only a key that the request's signature verified under. A signed request
+    whose prefix yields no key is refused, and so is a DID request whose resolution fails (#332).
+  - A signed request under a bare `http(s)` client id is refused. A request that declares
+    `client_id_scheme=redirect_uri` must use its client id as its endpoint (#333).
+  - A Verifier Attestation must carry §12's `typ`, be inside `exp`, `iat` and `nbf`, list the
+    request's endpoint in `redirect_uris`, and verify under the `x5c` leaf or under the key its
+    issuer's Permit gives (#334).
+  - A DID request's `kid` names one verification method of the client id. The request verifies
+    under that key alone, and `authentication` or `assertionMethod` must reference it (#335).
 - **One session per request (wmp-transport §4.5)**: the `Wmp-Session-Id` header and the body must name the same session, else `-32602`.
 - **`params` and its `wmp` member are objects (wmp-core §3.1, §3.2)**: the peer answers `-32602` to either one by position.
 - **A bearer token that fails validation answers `401` (wmp-transport §4.3.1)**, with the RFC 6750 `invalid_token` challenge. So does an `Authorization` header with neither scheme. A create that carries an invitation nonce stays anonymous instead, because the nonce authenticates it (wmp-invitation §4.2 step 6).
 
 ### Added
+
+- engine-oid4vp runs the engine's OpenID4VP flow over siros-openid4vp (design §10.4):
+  - `Oid4vpFlow` dispatches each flow to the core path or to the engine's own flow, which
+    engine-oid4vp-legacy holds. A request outside the core's width restarts on the own flow
+    before any reply.
+  - The engine implements the core's `Haip` and `RequestDecryption` over p256, jose-rs and
+    aes-gcm.
+  - `TrustService` is the seam for the deployment's PDP mapping.
+- engine-ports adds the core path's asks `request_wallet`, `request_core_consent`,
+  `request_authentication` and `request_act`, each `Unsupported` by default.
+- engine-adapter-sdk adds `PresentationHost` and `create_engine_with_presentation`.
+  engine-adapter-wasm reads the optional callbacks `wallet`, `coreConsent`, `authentication` and
+  `act`; its mini host answers them when the page gives `wording`. engine-conformance gives
+  `setup.wallet`.
+- siros-openid4vp: `Prepared::need` states the authentication strength phase 2 needs;
+  `RedirectTarget::response_code` reads §13.3's code; `Rejected::refusal` answers a rejection
+  with `access_denied`.
 
 - siros-zkp-catalogues carries `main`'s zkp_req work on the core's crates:
   - the rulebook registry, the standard pattern and the nym_auth rulebook as config (#198);
@@ -656,6 +687,16 @@ All notable changes to this workspace. The format follows
   `shown` differs (`Finding::Rendered`).
 
 ### Changed
+
+- siros-openid4vp signs as an effect of phase 2 (decision D2): `Prepared::respond` gives
+  `Signing`, whose `asks` the host answers, asynchronously if it must, before `Signing::sign`
+  builds the delivery. A profile's `present` gives `Presented::Unsigned` with its `SignAsk`.
+- The engine registers engine-oid4vp's dispatcher in the SDK, the wasm adapter and the
+  conformance runner. The server keeps the engine's own flow (decision O1).
+- The legacy OpenID4VP flow seals a decline under `direct_post.jwt` to the Verifier's key when a
+  key works. A response it cannot seal refuses the flow, and the Verifier gets a plain
+  `invalid_request` (OpenID4VP 1.0 §8.3.1). It reads the completion's `response_code` through
+  `RedirectTarget` (#239).
 
 - `siros-openid4vp::cbor::cose::read_sign1` reads a COSE_Sign1 with own code by the rules of RFC
   9052 §3, §3.1 and §4.2. It returns a `Sign1`, and `Sign1Fault` names the rule a value breaks,

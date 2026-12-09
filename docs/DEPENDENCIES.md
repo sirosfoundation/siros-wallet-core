@@ -26,7 +26,12 @@ The engine should consume these before writing anything:
 | --- | --- |
 | `siros-openid4vp` | Every OpenID4VP rule: arrival, authentication, DCQL, matching, the response and its sealing through the `Haip` module the engine implements; JSON and CBOR with distinct member names. |
 | `siros-trust` | Issuer chains from `x5c`/`x5chain`, path validation with the RFC 5280 rules, admission witnesses — the local-trust seam the engine's guarantee-level enum leaves open. |
-| `siros-sdjwt`, `siros-mdoc`, `siros-x509`, `siros-did`, `siros-attestation`, `siros-federation` | The plug-ins the engine's builds register with the core. |
+| `siros-sdjwt`, `siros-mdoc`, `siros-x509`, `siros-did`, `siros-ts12`, `siros-paso` | The plug-ins engine-oid4vp's registry registers with the core. `siros-attestation` and a federation plug-in join it once the PDP mapping carries their questions (design §10.4). |
+| `siros-consent-ui`, `siros-i18n` | The consent screens of the core path, worded by the host's sources. |
+
+engine-oid4vp implements the core's `Haip` and `RequestDecryption` modules: p256 verifies ES256
+and agrees ECDH-ES keys, jose-rs seals the JWEs to the Verifier, and aes-gcm with miniz_oxide
+opens a Request Object JWE, `zip` included, which jose-rs refuses.
 
 ## The jose-rs caveats the vectors must cover
 
