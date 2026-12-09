@@ -167,7 +167,7 @@ fn the_leaf_signs_with_the_certificates_own_key() {
         )
         .expect("the provider mints from the certificate's key");
         let (group_id, _) = provider
-            .create_group(case.suite, &[])
+            .create_group(case.suite, "", &[])
             .expect("the group mints");
         let info = provider
             .export_group_info(&group_id)
@@ -259,7 +259,7 @@ fn a_certificate_signed_member_runs_the_full_group_lifecycle() {
     )
     .expect("B mints from its own P-256 key");
     let (group_id, _) = a
-        .create_group(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM, &[])
+        .create_group(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM, "", &[])
         .expect("A creates on the P-256 suite");
     let package = b
         .generate_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)

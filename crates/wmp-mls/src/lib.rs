@@ -123,7 +123,7 @@ impl OpenMlsProvider {
 
     /// A provider whose MLS credential is the X.509 certificate chain
     /// (wmp-mls §2.3: "each participant uses the MLS credential type
-    /// appropriate for their scheme" — the `mtls`/`x5c` schemes carry the
+    /// appropriate for their scheme" — the `mtls`/`x50c` schemes carry the
     /// subscriber certificate, not a bare identity string). The chain is
     /// DER, leaf first; the MLS credential carries it so the group's peers
     /// find the member by certificate (found live at the Cleverbase
@@ -154,8 +154,6 @@ impl OpenMlsProvider {
         }
         Self::for_identity_with_certificate_and_key(identity, certificate_chain_der, None)
     }
-
-
 
     /// The signer-accepting form of [`Self::for_identity_with_certificate`]:
     /// the certificate's own private key signs the member's group
@@ -278,7 +276,17 @@ impl OpenMlsProvider {
         };
         StagedWelcome::new_from_welcome(
             &self.crypto,
-            &MlsGroupJoinConfig::default(),
+            // The join keeps the ratchet tree riding the group's
+            // GroupInfo (the create pins `use_ratchet_tree_extension`,
+            // so the Welcome this member processed carried it — the
+            // book's own async handshaking rule): a member that joined
+            // by a tree-bearing Welcome mints tree-bearing Welcomes for
+            // ITS adds, or the added member cannot join ("No ratchet
+            // tree available", found by the engine handler's add flow
+            // — the default join config drops the extension).
+            &MlsGroupJoinConfig::builder()
+                .use_ratchet_tree_extension(true)
+                .build(),
             welcome,
             // The ratchet tree rides the Welcome's GroupInfo (the create's
             // use_ratchet_tree_extension) — nothing out of band.
@@ -320,8 +328,7 @@ impl OpenMlsProvider {
         let group_id = base64url(group.group_id().as_slice());
         // A poisoned map answers -32603 (#296), never the state a
         // panic left.
-        self.locked_groups()?
-            .insert(group_id.clone(), group);
+        self.locked_groups()?.insert(group_id.clone(), group);
         Ok((group_id, epoch))
     }
 }
@@ -426,9 +433,36 @@ impl MlsProvider for OpenMlsProvider {
     fn create_group(
         &self,
         cipher_suite: i64,
+        group_id: &str,
         participants: &[String],
     ) -> Result<(String, BTreeMap<String, String>), HandlerError> {
         let suite = Self::suite(cipher_suite)?;
+        // The group's own name (wmp-mls §3.1's `group_id` — the
+        // base64url form of the MLS GroupId bytes, §9.1): an empty name
+        // mints a fresh random GroupId (the wallet's local mint — the
+        // FFI path); a non-empty name is decoded and the group is
+        // minted UNDER it (RFC 9420 §11: the creator chooses the opaque
+        // GroupId), so the id the create answers is the id every later
+        // group operation keys by — the same id a joiner's
+        // process_welcome answers (the FFI contract). A malformed name
+        // refuses (it is not the base64url form the spec defines).
+        let named = if group_id.is_empty() {
+            None
+        } else {
+            Some(decode_base64url(group_id)?)
+        };
+        // The overwrite refusal (#291): a create on a name the provider
+        // already holds would silently replace the group's state with a
+        // fresh epoch-0 group — the same name must answer the same
+        // group. The check runs BEFORE the mint so a duplicate costs
+        // no group state.
+        if let Some(bytes) = &named {
+            let canonical = base64url(bytes);
+            let groups = self.locked_groups()?;
+            if groups.contains_key(&canonical) {
+                return Err(group_exists(&canonical));
+            }
+        }
         let group = MlsGroup::builder()
             // The suite the caller names governs the group (spec §3.1's
             // cipher_suite param). The builder's own default is 0x0001,
@@ -439,6 +473,14 @@ impl MlsProvider for OpenMlsProvider {
             // certificate-key suite after the 0.10 upgrade: the group
             // was 0x0001 while the added member's package was 0x0002).
             .ciphersuite(suite)
+            // The named create mints the GroupId the caller chose
+            // (RFC 9420 §11: the creator picks the opaque GroupId; the
+            // MLS-ARCH duty on the chooser is uniqueness per creator —
+            // the overwrite refusal above holds it here).
+            .with_group_id(match &named {
+                Some(bytes) => GroupId::from_slice(bytes),
+                None => GroupId::random(self.crypto.rand()),
+            })
             // The Welcome's GroupInfo carries the ratchet tree (the
             // extension), so the joiner needs nothing out of band - the
             // book's own async handshaking rule.
@@ -483,11 +525,28 @@ impl MlsProvider for OpenMlsProvider {
             ));
         }
         let group_id = base64url(group.group_id().as_slice());
-        self.groups
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(group_id.clone(), group);
+        let mut groups = self.locked_groups()?;
+        // The fresh-mint collision arm: a random GroupId colliding with
+        // a held group would overwrite it — refuse rather than replace
+        // (the named arm checked before the mint; this one checks the
+        // mint's own id).
+        if groups.contains_key(&group_id) {
+            return Err(group_exists(&group_id));
+        }
+        groups.insert(group_id.clone(), group);
         Ok((group_id, BTreeMap::new()))
+    }
+
+    /// The group's current epoch, read-only (spec §3.2: the Welcome was
+    /// processed before the join announces, so the epoch answered is the
+    /// group's live one). An unknown group answers `-31022` (#291: the
+    /// join used to answer the greatest id in a map).
+    fn group_epoch(&self, group_id: &str) -> Result<i64, HandlerError> {
+        let groups = self.locked_groups()?;
+        let Some(group) = groups.get(group_id) else {
+            return Err(no_group(group_id));
+        };
+        Ok(Self::epoch(group))
     }
 
     /// Joins by processing a Welcome (spec §3.2): the member's own key
@@ -846,9 +905,34 @@ fn mls_varint(len: usize, out: &mut Vec<u8>) -> Result<(), HandlerError> {
     Ok(())
 }
 
-/// A group the provider does not hold answers the MLS error.
+/// A group the provider does not hold answers `-31022` (wmp-core §3.8:
+/// "the MLS group named by `group_id` is unknown to the relay, or the
+/// sender is not a member of it" — from the member's side, this member
+/// holds no state for it). The spec minted the code for exactly this
+/// case (spec PR #57: "today the only fit is the generic `-31004` MLS
+/// error"); MLS protocol failures — a malformed artefact, a Welcome
+/// naming another group — keep `-31004`.
 fn no_group(group_id: &str) -> HandlerError {
-    mls_error(&format!("unknown group {group_id}"))
+    RpcError::new(
+        wmp_core::error::ERR_GROUP_NOT_FOUND,
+        Some(serde_json::json!({
+            "reason": "unknown group", "group_id": group_id,
+        })),
+    )
+    .into()
+}
+
+/// A create on a group name the provider already holds answers the MLS
+/// error (#291: the create used to overwrite the entry with a fresh
+/// epoch-0 group, silently resetting the group's state).
+fn group_exists(group_id: &str) -> HandlerError {
+    RpcError::new(
+        wmp_core::error::ERR_MLS_ERROR,
+        Some(serde_json::json!({
+            "reason": "group already exists", "group_id": group_id,
+        })),
+    )
+    .into()
 }
 
 /// Not yet wired (the arms above that answer it).

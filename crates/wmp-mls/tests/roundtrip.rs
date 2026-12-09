@@ -78,7 +78,7 @@ fn a_key_package_serializes_the_wmp_wire_shape() {
 #[test]
 fn a_created_group_mints_and_holds() {
     let provider = OpenMlsProvider::for_identity("wallet-a").expect("the provider");
-    let (group_id, welcomes) = provider.create_group(0x0001, &[]).expect("the create");
+    let (group_id, welcomes) = provider.create_group(0x0001, "", &[]).expect("the create");
     // The id is the group's own MLS GroupId (base64url) — NOT a
     // provider-local mint: every member's copy of the group answers the
     // SAME id (the shared GroupContext), so the creator's id addresses
@@ -96,13 +96,13 @@ fn a_created_group_mints_and_holds() {
     // arrive) — the create refuses the not-yet-wired form, never mints
     // placeholder Welcomes.
     let refused = provider
-        .create_group(0x0001, &["wallet-b".to_owned()])
+        .create_group(0x0001, "", &["wallet-b".to_owned()])
         .expect_err("a create naming participants refuses until the packages ride");
     assert_eq!(refused.to_rpc().code, wmp_core::error::ERR_INTERNAL_ERROR);
 }
 
 #[test]
-fn an_unknown_group_refuses_the_mls_error() {
+fn an_unknown_group_refuses_group_not_found() {
     let provider = OpenMlsProvider::for_identity("wallet-a").expect("the provider");
     let add = provider.add_member("grp-none", "kp").map(|_| ());
     let update = provider.self_update("grp-none").map(|_| ());
@@ -110,7 +110,11 @@ fn an_unknown_group_refuses_the_mls_error() {
     let decrypt = provider.decrypt("grp-none", "ciphertext").map(|_| ());
     for result in [add, update, encrypt, decrypt] {
         let err = result.expect_err("an unknown group refuses");
-        assert_eq!(err.to_rpc().code, wmp_core::error::ERR_MLS_ERROR);
+        // -31022 Group not found (wmp-core §3.8): the member holds no
+        // state for the group named — the spec's own code for the case
+        // (spec PR #57: "today the only fit is the generic -31004 MLS
+        // error"), not the generic MLS error.
+        assert_eq!(err.to_rpc().code, wmp_core::error::ERR_GROUP_NOT_FOUND);
     }
 }
 
@@ -122,7 +126,7 @@ fn a_member_set_grows_and_shrinks_by_commit() {
     // advancing.
     let a = OpenMlsProvider::for_identity("wallet-a").expect("the provider");
     let b = OpenMlsProvider::for_identity("wallet-b").expect("the provider");
-    let (group_id, _) = a.create_group(0x0001, &[]).expect("the create");
+    let (group_id, _) = a.create_group(0x0001, "", &[]).expect("the create");
 
     // B joins by their key package (the add flow).
     let package = b.generate_key_package(0x0001).expect("B's package");
@@ -165,7 +169,7 @@ fn a_message_round_trips_across_members() {
     // provider cannot decrypt its own message; the recipient's answers).
     let a = OpenMlsProvider::for_identity("wallet-a").expect("the provider");
     let b = OpenMlsProvider::for_identity("wallet-b").expect("the provider");
-    let (group_id, _) = a.create_group(0x0001, &[]).expect("the create");
+    let (group_id, _) = a.create_group(0x0001, "", &[]).expect("the create");
     let package = b.generate_key_package(0x0001).expect("B's package");
     let (_commit, welcome) = a
         .add_member(&group_id, &package.key_package)
@@ -203,7 +207,7 @@ fn a_welcome_for_another_member_refuses_fail_closed() {
     let a = OpenMlsProvider::for_identity("wallet-a").expect("the provider");
     let b = OpenMlsProvider::for_identity("wallet-b").expect("the provider");
     let c = OpenMlsProvider::for_identity("wallet-c").expect("the provider");
-    let (group_id, _) = a.create_group(0x0001, &[]).expect("the create");
+    let (group_id, _) = a.create_group(0x0001, "", &[]).expect("the create");
     let package = b.generate_key_package(0x0001).expect("B's package");
     let (_commit, welcome) = a
         .add_member(&group_id, &package.key_package)

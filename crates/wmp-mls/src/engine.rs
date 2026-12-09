@@ -78,7 +78,7 @@ impl MlsHandler for EngineMlsHandler {
         // provider mints its state under that name.
         let (minted, _welcomes) = self
             .provider
-            .create_group(params.cipher_suite, &participants)?;
+            .create_group(params.cipher_suite, "", &participants)?;
         let _ = minted;
         let group_id = params.group_id.clone();
         self.note_epoch(&group_id, 0);

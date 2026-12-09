@@ -113,7 +113,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // The group (spec 3.1): ours, on the ADDED member's suite, no
     // initial participants — members join by the add flow.
-    let (group_id, _welcomes) = provider.create_group(suite_id, &[])?;
+    let (group_id, _welcomes) = provider.create_group(suite_id, "", &[])?;
 
     // The add (spec 3.3): stage Echo's KeyPackage — the commit for the
     // group, the Welcome for Echo. Their published "key_package" rides
