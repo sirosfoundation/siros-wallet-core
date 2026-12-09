@@ -129,6 +129,9 @@ impl ValkeyOutbox {
                     continue;
                 };
                 if let Some(sender) = channels.get(session) {
+                    // A subscriber gone is not an error: it reconnects
+                    // through the log (the same rule as the in-memory
+                    // outbox's broadcast).
                     let _ = sender.send(event);
                 }
             }
