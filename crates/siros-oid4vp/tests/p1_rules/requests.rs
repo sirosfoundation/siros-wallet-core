@@ -113,6 +113,42 @@ pub fn did_resolving(kid: &str, signer: &SigningKey, resolved: Value) -> (Intake
     (by_value(client_id, &jws), honest(host))
 }
 
+/// A `decentralized_identifier` request by value signed ES384 by `signer`; the host resolves
+/// `did:example:123#key-1` to the JWK `resolved`.
+pub fn did384(signer: &p384::ecdsa::SigningKey, resolved: Value) -> (IntakeState, Answer) {
+    let client_id = "decentralized_identifier:did:example:123";
+    let header =
+        json!({"alg": "ES384", "typ": "oauth-authz-req+jwt", "kid": "did:example:123#key-1"});
+    let jws = sign384(&header, &redirect_payload(client_id), signer);
+    let host = Host {
+        keys: vec![("did:example:123#key-1".into(), resolved)],
+        ..Host::trusting()
+    };
+    (by_value(client_id, &jws), honest(host))
+}
+
+/// A `verifier_attestation` request by value, every signature ES384: the P-384 `issuer` signs
+/// the attestation under its `x5c`, which attests the P-384 key `cnf`, and `signer` signs the
+/// request.
+pub fn attestation384(
+    issuer: &p384::ecdsa::SigningKey,
+    cnf: &p384::ecdsa::SigningKey,
+    signer: &p384::ecdsa::SigningKey,
+) -> IntakeState {
+    let issuer_certificate = certificate384(issuer, &["attestation-issuer.example"]);
+    let claims = json!({"iss": ATTESTATION_ISSUER, "sub": DNS, "exp": NOW + 3600,
+        "cnf": {"jwk": jwk384(cnf.verifying_key())}});
+    let attestation = sign384(
+        &json!({"alg": "ES384", "typ": "verifier-attestation+jwt", "x5c": [b64_padded(&issuer_certificate)]}),
+        &claims,
+        issuer,
+    );
+    let client_id = format!("verifier_attestation:{DNS}");
+    let header = json!({"alg": "ES384", "typ": "oauth-authz-req+jwt", "jwt": attestation});
+    let jws = sign384(&header, &redirect_payload(&client_id), signer);
+    by_value(&client_id, &jws)
+}
+
 /// A `verifier_attestation` request by value. `issuer` signs the attestation under its `x5c`;
 /// `cnf` is the attested key; `signer` signs the request.
 pub fn attestation(

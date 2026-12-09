@@ -31,7 +31,7 @@ pub enum IntakeError {
     RequestUriNotHttps,
     /// A JWS breaks its serialization.
     JwsMalformed(#[source] JwsFault),
-    /// The JWS `alg` is not `ES256`.
+    /// The JWS `alg` is neither `ES256` nor `ES384`.
     AlgorithmUnsupported,
     /// The JWS header has `crit` (RFC 7515, Section 4.1.11).
     CriticalHeader,
@@ -62,7 +62,7 @@ pub enum IntakeError {
     KidNotOfClient,
     /// The host's trust answer carries no JWK for a key it was asked to resolve.
     KeyNotResolved,
-    /// The JWK of the host's trust answer is no P-256 key.
+    /// The JWK of the host's trust answer is no P-256 or P-384 key.
     ResolvedKeyInvalid(#[source] JwkFault),
     /// The `jwt` Header Parameter is not a Verifier Attestation JWT (Section 12).
     AttestationInvalid(#[source] AttestationFault),
@@ -157,8 +157,9 @@ pub enum JwsFault {
     /// The protected header is not a JSON object.
     #[error("the protected header is not a JSON object")]
     Header,
-    /// The signature is not the 64 bytes of an ES256 `r ‖ s`.
-    #[error("the signature is not the 64 bytes of an ES256 `r ‖ s`")]
+    /// The signature is not the length of an `r ‖ s` of its `alg`: 64 bytes for ES256, 96 for
+    /// ES384.
+    #[error("the signature is not the length of an `r ‖ s` of its `alg`")]
     Signature,
     /// A JSON Serialization lacks a string `payload` or an array `signatures`, or a signature
     /// lacks a string `protected` or `signature`.
@@ -175,8 +176,8 @@ pub enum JwsError {
     /// The serialization breaks a rule.
     #[error("the serialization breaks a rule")]
     Malformed(#[source] JwsFault),
-    /// `alg` is not `ES256`.
-    #[error("`alg` is not `ES256`")]
+    /// `alg` is neither `ES256` nor `ES384`.
+    #[error("`alg` is neither `ES256` nor `ES384`")]
     AlgorithmUnsupported,
     /// The header has `crit` (RFC 7515, Section 4.1.11).
     #[error("the header has `crit` (RFC 7515, Section 4.1.11)")]
@@ -198,15 +199,15 @@ pub enum ChainFault {
     /// The leaf is not a DER X.509 certificate.
     #[error("the leaf is not a DER X.509 certificate")]
     LeafNotCertificate(#[source] der::Error),
-    /// The leaf's key is not a P-256 key.
-    #[error("the leaf's key is not a P-256 key")]
+    /// The leaf's key is not a P-256 or P-384 key.
+    #[error("the leaf's key is not a P-256 or P-384 key")]
     LeafKey(#[source] LeafKeyFault),
     /// The leaf's SubjectAltName extension does not decode.
     #[error("the leaf's SubjectAltName extension does not decode")]
     SubjectAltName(#[source] der::Error),
 }
 
-/// Why a leaf certificate's key is no P-256 key (RFC 5480).
+/// Why a leaf certificate's key is no P-256 or P-384 key (RFC 5480).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum LeafKeyFault {
     /// The key's algorithm is this one, where the wallet takes `id-ecPublicKey`.
@@ -218,8 +219,8 @@ pub enum LeafKeyFault {
     /// The parameters are no OBJECT IDENTIFIER.
     #[error("the parameters are no OBJECT IDENTIFIER")]
     Curve(#[source] der::Error),
-    /// The named curve is this one, where the wallet takes `prime256v1`.
-    #[error("the named curve is {0}, where the wallet takes `prime256v1`")]
+    /// The named curve is this one, where the wallet takes `prime256v1` or `secp384r1`.
+    #[error("the named curve is {0}, where the wallet takes `prime256v1` or `secp384r1`")]
     OtherCurve(ObjectIdentifier),
     /// The subjectPublicKey BIT STRING has unused bits.
     #[error("the subjectPublicKey BIT STRING has unused bits")]
@@ -249,11 +250,12 @@ impl Coordinate {
     }
 }
 
-/// Why a JWK is no public P-256 key (RFC 7518, Section 6.2.1).
+/// Why a JWK is no public key on a curve the wallet takes (RFC 7518, Section 6.2.1): P-256 for
+/// response encryption, P-256 or P-384 for a signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum JwkFault {
-    /// `kty` is not `EC`, or `crv` is not `P-256`.
-    #[error("`kty` is not `EC`, or `crv` is not `P-256`")]
+    /// `kty` is not `EC`, or `crv` names a curve the wallet does not take here.
+    #[error("`kty` is not `EC`, or `crv` names a curve the wallet does not take here")]
     OtherKey,
     /// The coordinate is absent or not a string.
     #[error("the coordinate `{}` is absent or not a string", .0.as_str())]
@@ -261,8 +263,8 @@ pub enum JwkFault {
     /// The coordinate is not unpadded base64url.
     #[error("the coordinate `{}` is not unpadded base64url", .0.as_str())]
     CoordinateEncoding(Coordinate, #[source] Base64Error),
-    /// The coordinate has this many bytes, where P-256 takes 32.
-    #[error("the coordinate `{name}` has {length} bytes, where P-256 takes 32", name = .0.as_str(), length = .1)]
+    /// The coordinate has this many bytes, where the curve takes 32 (P-256) or 48 (P-384).
+    #[error("the coordinate `{name}` has {length} bytes, not the size of its curve's", name = .0.as_str(), length = .1)]
     CoordinateLength(Coordinate, usize),
     /// The point is not on the curve.
     #[error("the point is not on the curve")]
@@ -310,8 +312,8 @@ pub enum ClaimsFault {
     /// The claim breaks its rule.
     #[error("the claim `{}` breaks its rule", .0.as_str())]
     Claim(AttestationClaim, #[source] MemberFault),
-    /// `cnf.jwk` is no P-256 key.
-    #[error("`cnf.jwk` is no P-256 key")]
+    /// `cnf.jwk` is no P-256 or P-384 key.
+    #[error("`cnf.jwk` is no P-256 or P-384 key")]
     Key(#[source] JwkFault),
 }
 

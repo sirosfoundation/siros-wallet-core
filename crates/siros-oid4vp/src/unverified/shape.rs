@@ -121,8 +121,8 @@ fn compact_payload(jws: &str) -> Result<Vec<u8>, NoQuery> {
 
 /// The protected header `protected` of a Request Object's JWS signed by `signature`, each as
 /// written in the serialization, when they keep the rules intake applies without a key: the
-/// header is a JSON object naming `alg` `ES256` and `typ` `oauth-authz-req+jwt` without
-/// `crit`, and the signature is the 64 bytes of an ES256 `r ‖ s`.
+/// header is a JSON object naming `alg` `ES256` or `ES384` and `typ` `oauth-authz-req+jwt`
+/// without `crit`, and the signature is the `r ‖ s` of that `alg`.
 ///
 /// # Errors
 ///
@@ -133,8 +133,8 @@ fn request_object_header(protected: &str, signature: &str) -> Result<Map<String,
         .and_then(|decoded| jws_rules::header(&decoded))
         .map_err(NoQuery::Jws)?;
     let signature = decode_payload(signature).map_err(|_| NoQuery::Jws(JwsRule::Signature))?;
-    jws_rules::signature_length(&signature).map_err(NoQuery::Jws)?;
-    jws_rules::es256(&header).map_err(NoQuery::Jws)?;
+    let algorithm = jws_rules::algorithm(&header).map_err(NoQuery::Jws)?;
+    jws_rules::signature_length(algorithm, &signature).map_err(NoQuery::Jws)?;
     if !jws_rules::is_request_object(&header) {
         return Err(NoQuery::TypMismatch);
     }

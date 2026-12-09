@@ -1,14 +1,13 @@
 //! The `Trust` effect: the host asks its AuthZEN PDP whether a name is bound to key material
 //! (host effect H2).
 
-use p256::PublicKey;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use siros_codec::chain::CertificateChain;
 
 use super::{Answers, Halt, IntakeError};
 use crate::client_id::ClientId;
-use crate::jose;
+use crate::jose::{self, VerifierKey};
 use crate::values::{AttestationIssuer, Kid, Origin, TrustChain};
 
 /// The name a [`Trust`] effect asks about.
@@ -137,7 +136,7 @@ pub(super) enum MetadataAnswer {
 /// What the host resolved for a subject whose key it looks up.
 pub(super) struct Resolved {
     pub(super) trusted: Verdict,
-    pub(super) key: PublicKey,
+    pub(super) key: VerifierKey,
     pub(super) metadata: Option<Value>,
 }
 
@@ -157,7 +156,7 @@ pub(super) fn resolve(
         return Err(Halt::HostFault(IntakeError::UnexpectedTrustKey));
     }
     let jwk = answer.key.as_ref().ok_or(IntakeError::KeyNotResolved)?;
-    let key = jose::p256_key(jwk).map_err(IntakeError::ResolvedKeyInvalid)?;
+    let key = jose::verifier_key(jwk).map_err(IntakeError::ResolvedKeyInvalid)?;
     Ok(Resolved {
         trusted: answer.trusted,
         key,

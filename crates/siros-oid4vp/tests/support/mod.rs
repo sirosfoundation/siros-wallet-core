@@ -199,6 +199,64 @@ pub fn subject_certificate(
     builder.build::<DerSignature>().unwrap().to_der().unwrap()
 }
 
+/// A P-384 key, for ES384 (RFC 7518, Section 3.4).
+pub fn key384(byte: u8) -> p384::ecdsa::SigningKey {
+    p384::ecdsa::SigningKey::from_bytes(&[byte; 48].into()).unwrap()
+}
+
+/// The public JWK of a P-384 key (RFC 7518, Section 6.2.1).
+pub fn jwk384(key: &p384::ecdsa::VerifyingKey) -> Value {
+    let point = key.to_encoded_point(false);
+    json!({
+        "kty": "EC",
+        "crv": "P-384",
+        "x": b64(point.x().unwrap()),
+        "y": b64(point.y().unwrap()),
+    })
+}
+
+/// A self-signed certificate of the P-384 `key` with the dNSName SANs `dns`.
+pub fn certificate384(key: &p384::ecdsa::SigningKey, dns: &[&str]) -> Vec<u8> {
+    let at =
+        |unix: u64| Time::UtcTime(UtcTime::from_unix_duration(Duration::from_secs(unix)).unwrap());
+    let validity = Validity {
+        not_before: at(1_767_225_600),
+        not_after: at(1_893_456_000),
+    };
+    let spki = SubjectPublicKeyInfoOwned::from_key(*key.verifying_key()).unwrap();
+    let mut builder = CertificateBuilder::new(
+        Profile::Root,
+        SerialNumber::new(&[1]).unwrap(),
+        validity,
+        Name::from_str("CN=Test verifier,O=Test only").unwrap(),
+        spki,
+        key,
+    )
+    .unwrap();
+    let names = dns
+        .iter()
+        .map(|d| GeneralName::DnsName(Ia5String::new(d).unwrap()))
+        .collect();
+    builder.add_extension(&SubjectAltName(names)).unwrap();
+    builder
+        .build::<p384::ecdsa::DerSignature>()
+        .unwrap()
+        .to_der()
+        .unwrap()
+}
+
+/// A JWS Compact Serialization of `payload` under `header`, signed ES384 by `key`: the 96
+/// bytes of `r || s`.
+pub fn sign384(header: &Value, payload: &Value, key: &p384::ecdsa::SigningKey) -> String {
+    let input = format!(
+        "{}.{}",
+        b64(header.to_string().as_bytes()),
+        b64(payload.to_string().as_bytes())
+    );
+    let signature: p384::ecdsa::Signature = key.sign(input.as_bytes());
+    format!("{input}.{}", b64(&signature.to_bytes()))
+}
+
 /// The ES256 signature of `signing_input`, `r || s`, base64url.
 pub fn es256(key: &SigningKey, signing_input: &str) -> String {
     let signature: Signature = key.sign(signing_input.as_bytes());

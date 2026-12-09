@@ -11,7 +11,7 @@ use super::signature::{by_request, UriRule, Verifier};
 use super::trust::{self, KeyMaterial, MetadataAnswer, TrustSubject};
 use super::{Answers, AttestationClaim, AttestationFault, ClaimsFault, Halt, IntakeError};
 use crate::client_id::ClientId;
-use crate::jose::{self, Signed};
+use crate::jose::{self, Signed, VerifierKey};
 use crate::parameters::strings;
 use crate::values::AttestationIssuer;
 use crate::x509::Chain;
@@ -106,7 +106,7 @@ struct Claims {
     sub: String,
     exp: NumericDate,
     nbf: Option<NumericDate>,
-    cnf: p256::PublicKey,
+    cnf: VerifierKey,
     redirect_uris: Option<Vec<String>>,
 }
 
@@ -149,7 +149,7 @@ impl Claims {
             sub: text(AttestationClaim::Sub, "sub")?,
             exp: NumericDate::of(AttestationClaim::Exp, claim(AttestationClaim::Exp, "exp")?)?,
             nbf,
-            cnf: jose::p256_key(jwk).map_err(ClaimsFault::Key)?,
+            cnf: jose::verifier_key(jwk).map_err(ClaimsFault::Key)?,
             redirect_uris,
         })
     }
