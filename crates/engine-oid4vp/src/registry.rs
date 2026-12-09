@@ -2,9 +2,10 @@
 //! formats, prefixes, response type and modes, with TS12's profile and, for a wallet that gave
 //! its PaSO state, PaSO's. A further mode or prefix registers here.
 
+use siros_direct_post::DirectPost;
 use siros_openid4vp::hash::Sha2;
 use siros_openid4vp::ids::InvalidId;
-use siros_openid4vp::modes::{DcApi, DcApiJwt, DirectPost, DirectPostJwt};
+use siros_openid4vp::modes::{DcApi, DcApiJwt, DirectPostJwt};
 use siros_openid4vp::plugins::{Registry, RegistryError};
 use siros_openid4vp::routing::VpToken;
 use siros_openid4vp::uri::{EncryptedRequests, RequestPost};
@@ -26,8 +27,9 @@ pub enum BuildError {
 
 /// The core path's registry:
 /// - `vp_token`; SHA-256 for transaction data (B.3.3.1's default);
-/// - the DC API's `dc_api` and `dc_api.jwt`, `direct_post.jwt` for answers and errors, and
-///   `direct_post` for errors alone (reading 24);
+/// - the DC API's `dc_api` and `dc_api.jwt`, and `direct_post.jwt` for answers and errors;
+/// - siros-direct-post's `direct_post` for answers and errors, which `main`'s engine answers in
+///   §8.2's plain form;
 /// - the POST of `wallet_metadata` with encrypted Request Objects (§5.10);
 /// - SD-JWT VC and mdoc;
 /// - `x509_hash`, `x509_san_dns`, `x509_san_uri` and `decentralized_identifier`;
@@ -44,6 +46,7 @@ pub(crate) fn build(paso: bool) -> Result<Registry<EngineHost>, BuildError> {
     builder.jwe_mode(DcApiJwt);
     builder.jwe_mode(DirectPostJwt);
     builder.error_mode(DirectPostJwt);
+    builder.mode(DirectPost);
     builder.error_mode(DirectPost);
     builder.request_post(RequestPost);
     builder.request_encryption(EncryptedRequests);

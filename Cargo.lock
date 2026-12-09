@@ -1665,6 +1665,7 @@ dependencies = [
  "sha2 0.11.3",
  "siros-consent-ui",
  "siros-did",
+ "siros-direct-post",
  "siros-explain",
  "siros-i18n",
  "siros-i18n-formats",

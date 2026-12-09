@@ -30,6 +30,8 @@ siros-sdjwt = { workspace = true }
 siros-mdoc = { workspace = true }
 siros-x509 = { workspace = true }
 siros-did = { workspace = true }
+# Plain `direct_post`'s answers (OpenID4VP 1.0 §8.2), which `main`'s engine sends.
+siros-direct-post = { workspace = true }
 siros-paso = { path = "../siros-paso" }
 siros-ts12 = { workspace = true }
 siros-trust = { workspace = true }

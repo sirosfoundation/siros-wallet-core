@@ -34,8 +34,8 @@ pub enum WidthRule {
     Prefix,
     /// A12: a request by URI without `response_uri` (§8.2).
     NoEndpoint,
-    /// C5: a `response_mode` the core path registers no mode for, such as `direct_post` for an
-    /// answer, `fragment` or `query` (§5.2, HAIP §5.1).
+    /// C5: a `response_mode` the core path registers no mode for, such as `fragment` or `query`
+    /// (§5.2, HAIP §5.1).
     Mode,
     /// C7: no key of `client_metadata.jwks` the JWE mode's key rule accepts (§8.3, HAIP §5).
     Key,

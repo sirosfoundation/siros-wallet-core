@@ -3,6 +3,8 @@
 //! to the Verifier's key (§8.3; HAIP §5), its plaintext `vp_token` and `state` (§8.3.1, §5.2), the
 //! Key Binding JWT's `aud` the full Client Identifier and its `nonce` the request's (B.3.6), and the
 //! `response_code` of the Response URI's answer (§13.3).
+//!
+//! X1: the same request in plain `direct_post` answers on the core path, one POST of §8.2's form.
 
 mod common;
 
@@ -110,4 +112,57 @@ async fn f5_a_request_by_uri_posts_its_sealed_answer_to_the_bound_response_uri()
         ["https://client.example.org/cb#response_code=091535f699ea575c7937fa5f0f454aee"],
         "§8.2: the host opens the answer's redirect_uri"
     );
+}
+
+#[tokio::test]
+async fn x1_a_direct_post_request_posts_its_answer_in_the_clear_on_the_core_path() {
+    let log = Arc::new(Log::default());
+    let object = signed_object(&payload(
+        SAN,
+        "direct_post",
+        &verifier_key(),
+        &pid_query(),
+        "",
+    ));
+    let http = Arc::new(Http::new(
+        Arc::clone(&log),
+        vec![
+            (
+                REQUEST_URI.to_owned(),
+                ok("application/oauth-authz-req+jwt", object),
+            ),
+            (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
+        ],
+    ));
+    let host = Arc::new(WalletHost::new(
+        Arc::clone(&log),
+        Some(wallet(&[pid("1990-01-01")])),
+        Acts::Return,
+    ));
+    let legacy = Arc::new(Legacy::default());
+    let sink = Arc::new(Sink::default());
+    let ctx = context(Arc::clone(&host), Arc::clone(&http), Arc::clone(&sink));
+    flow(
+        Arc::new(Trust::permitting(Arc::clone(&log))),
+        Arc::clone(&legacy),
+    )
+    .start_flow(&ctx, &start(json!(link(SAN))))
+    .await
+    .expect("the flow completes");
+    assert_eq!(*legacy.starts.lock().expect("starts"), 0, "the core path");
+
+    let posted = http.posted();
+    let [form] = posted.as_slice() else {
+        panic!("§8.2: one POST to the Response URI, got {posted:?}")
+    };
+    let names: Vec<&str> = form.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["vp_token", "state"], "§8.2: the form's parameters");
+    assert_eq!(form[1].1, STATE, "§5.2: state as received");
+    let vp_token: Value = serde_json::from_str(&form[0].1).expect("§8.1: vp_token is JSON");
+    assert!(
+        vp_token["pid"][0].is_string(),
+        "§8.1: the PID query's presentation"
+    );
+    let completion = sink.completion().expect("the completion");
+    assert_eq!(completion["presented"], json!(true));
 }

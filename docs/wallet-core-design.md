@@ -7584,11 +7584,12 @@ that feature:
 | U10 | an unsigned Request Object: a JSON body, or `alg` `none` |
 | A2 | a prefix the core path registers no plug-in for: `redirect_uri`, `verifier_attestation`, `openid_federation`, a bare `https` id, a pre-registered client |
 | A12 | a request without a `response_uri` |
-| C5 | `direct_post`, `fragment` and `query`, which no build registers |
+| C5 | `fragment` and `query`, which no build registers |
 | C7 | a request with no key that the JWE modes' key rule accepts |
 
-The core path registers siros-x509 and siros-did. siros-attestation and a federation plug-in wait
-for the PDP mapping:
+The core path registers siros-x509, siros-did and siros-direct-post. siros-direct-post's
+`DirectPost` answers plain `direct_post` in §8.2's form, as `main`'s engine does. siros-attestation
+and a federation plug-in wait for the PDP mapping:
 - The PDP proxy refuses the verifier-attestation action.
 - A federation `kid` that is no DID, and a resolve by URL, fit no request of the server's
   mapping.

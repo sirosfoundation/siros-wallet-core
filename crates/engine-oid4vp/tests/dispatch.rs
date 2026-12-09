@@ -102,7 +102,7 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
     let rsa = json!({"kty": "RSA", "kid": "1", "alg": "RSA-OAEP-256", "use": "enc",
         "n": "sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1WlUzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDprecbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBIY2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw",
         "e": "AQAB"});
-    let rows: [(&str, String, Option<HttpResponse>); 9] = [
+    let rows: [(&str, String, Option<HttpResponse>); 8] = [
         ("U18: parameters by value", parameters, None),
         ("U19: request by value", by_value, None),
         (
@@ -125,11 +125,6 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
             "A12: no response_uri",
             link(SAN),
             jwt(signed_object(&without_endpoint)),
-        ),
-        (
-            "C5: direct_post for an answer",
-            link(SAN),
-            signed("direct_post", &p256_key(), ""),
         ),
         (
             "C5: fragment",

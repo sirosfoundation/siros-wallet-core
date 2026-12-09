@@ -99,6 +99,8 @@ All notable changes to this workspace. The format follows
   does. A build registers its `DirectPost` with `mode` and `error_mode`, in place of the core's
   type, which carries errors alone. The mode POSTs the form of `vp_token`, `state` and each
   registered response parameter to the authenticated `response_uri`.
+- engine-oid4vp's core path registers siros-direct-post's `DirectPost` for answers and errors. A
+  `direct_post` request answers there in §8.2's form and stays on the core path.
 - `siros-openid4vp::cbor::Written` reads a data item by `decode`'s rules and keeps each part's
   encoding as written (`Written::encoding`, `Content`). `distinct_map` takes its pairs too.
 - `siros-openid4vp::cbor::Composed` writes a data item around held `Item`s, each in its
