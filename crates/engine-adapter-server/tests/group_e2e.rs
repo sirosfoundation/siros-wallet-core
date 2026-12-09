@@ -368,8 +368,11 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
     assert_eq!(close_status, StatusCode::NO_CONTENT, "the member close");
 
     // A deliver to the group AFTER the leave: the member's box gets
-    // nothing new (the poll answers the same entries — the leave dropped
-    // the membership, no new delivery lands).
+    // nothing new — the close ended the member's session, and the
+    // session's state went with it (#269: under every retention option
+    // the mailbox goes when its session ends; #282's release). The poll
+    // answers an empty box: no pre-leave entry survives the session, and
+    // the post-leave delivery — the membership is gone — landed nowhere.
     let (deliver_status, _) = post_wmp(
         &app,
         serde_json::json!({
@@ -406,8 +409,8 @@ async fn the_join_invitation_group_and_in_group_delivery_end_to_end() {
         .cloned()
         .unwrap_or_default();
     assert!(
-        after_messages.len() == 1,
-        "the left member's box carries only its pre-leave delivery ({} entries), never the post-leave one",
+        after_messages.is_empty(),
+        "the closed member's box released with its session — no pre-leave entry, no post-leave delivery ({} entries)",
         after_messages.len()
     );
 }
@@ -657,13 +660,16 @@ async fn a_non_owners_close_keeps_the_memberships_an_owners_close_evicts() {
         "the owner's close deleted the session: {gone}"
     );
 
-    // The eviction ran: the group's next delivery reaches only A's box —
-    // the member's carries nothing new.
+    // The eviction ran — and the close released the closed member's own
+    // state with it (#282, #269: the mailbox goes when its session
+    // ends): the group's next delivery reaches only A's box, and the
+    // member's stays empty — a re-created box would carry the delivery
+    // the dropped membership must not land.
     let (status, _) = deliver_to_group(&app, &session_a_id, "after the owner close").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(
         box_entries(&app, "e2e-member", &session_m, "req-poll-3").await,
-        2,
-        "the owner's close dropped the membership — no delivery landed"
+        0,
+        "the owner's close dropped the membership and released the box — no delivery landed"
     );
 }

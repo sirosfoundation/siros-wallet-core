@@ -10,7 +10,10 @@
 //!
 //! [`GroupRegistry::leave`] drops every membership a session holds —
 //! `wmp.session.close` calls it, so a member that leaves the group stops
-//! receiving its deliveries.
+//! receiving its deliveries. The retention release
+//! ([`crate::retention::Retention`]) widens both ends (#282): a member
+//! that ends releases its memberships, and a group whose own session
+//! ends releases its whole entry.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -46,16 +49,44 @@ impl GroupRegistry {
     }
 
     /// Drops every membership `session` holds (its `wmp.session.close`):
-    /// the leaving member's group deliveries stop here.
-    pub fn leave(&self, session: &str) {
+    /// the leaving member's group deliveries stop here. Answers how many
+    /// memberships went.
+    pub fn leave(&self, session: &str) -> usize {
         if session.is_empty() {
-            return;
+            return 0;
         }
         let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut left = 0;
         for members in groups.values_mut() {
-            members.remove(session);
+            if members.remove(session) {
+                left += 1;
+            }
         }
         groups.retain(|_, members| !members.is_empty());
+        left
+    }
+
+    /// Drops the group entry entirely — the group session ended (#282):
+    /// the fan-out list goes with it, while each member keeps its other
+    /// memberships. Answers how many members the entry held.
+    pub fn drop_group(&self, group: &str) -> usize {
+        if group.is_empty() {
+            return 0;
+        }
+        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        groups.remove(group).map_or(0, |members| members.len())
+    }
+
+    /// The session ids the registry holds state under (the retention
+    /// sweep's candidate set, #282): every group id and every member id.
+    pub fn session_ids(&self) -> Vec<String> {
+        let groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut ids: BTreeSet<String> = BTreeSet::new();
+        for (group, members) in groups.iter() {
+            ids.insert(group.clone());
+            ids.extend(members.iter().cloned());
+        }
+        ids.into_iter().collect()
     }
 
     /// The members of `group` (empty when nobody joined): the mailbox's

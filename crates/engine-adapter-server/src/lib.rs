@@ -40,6 +40,7 @@ pub mod mcp_tools;
 pub mod outbox;
 pub mod participant;
 pub mod ports;
+pub mod retention;
 pub mod shared_outbox;
 pub mod token;
 pub mod transport;

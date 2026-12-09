@@ -14,6 +14,16 @@
 //! `poll` answers only undelivered-but-live entries (the poll is a pull
 //! for a wallet without the SSE stream — the same messages the stream
 //! already carried).
+//!
+//! **The retention model (#269, #282):** wmp-core §5.3 defines the ack
+//! statuses and says nothing about when the server may drop an entry —
+//! the spec question (#269, Q14) is open, so an acknowledged entry stays
+//! until its session ends, which holds under every answer ("the mailbox
+//! goes when its session ends"). [`Mailbox::release_session`] is that
+//! end-of-session release; [`Mailbox::release_acknowledged`] is the
+//! per-acknowledged-entry release path, composed for the retention sweep
+//! to call once #269's semantics land (§5.3.1's "server-default retention"
+//! is the deployment's knob to set; this engine's default keeps entries).
 
 use std::sync::Mutex;
 
@@ -33,6 +43,10 @@ pub struct MailboxEntry {
     /// The ack state: `received`/`read`/`processed`/`failed` (wmp-core's
     /// ACK_*), empty until the first ack.
     pub ack: String,
+    /// When the entry was first acknowledged, unix seconds; 0 until the
+    /// first ack (#269): the retention clock of an acknowledged entry
+    /// starts at its first ack, not at its delivery.
+    pub acked_at: i64,
 }
 
 /// The per-session mailboxes.
@@ -67,6 +81,7 @@ impl Mailbox {
                     message: message.to_vec(),
                     at,
                     ack: String::new(),
+                    acked_at: 0,
                 };
                 boxes.entry(to.clone()).or_default().push(entry.clone());
                 (to.clone(), entry)
@@ -99,9 +114,10 @@ impl Mailbox {
             .collect()
     }
 
-    /// Marks the entries (by id) with the ack status, answering how many
-    /// matched.
-    pub fn ack(&self, session: &str, ids: &[String], status: &str) -> usize {
+    /// Marks the entries (by id) with the ack status at `now`, answering
+    /// how many matched. The first mark stamps
+    /// [`MailboxEntry::acked_at`](#269) — the entry's retention clock.
+    pub fn ack(&self, now: i64, session: &str, ids: &[String], status: &str) -> usize {
         let mut boxes = self.boxes.lock().unwrap_or_else(|p| p.into_inner());
         let Some(entries) = boxes.get_mut(session) else {
             return 0;
@@ -110,9 +126,48 @@ impl Mailbox {
             .iter_mut()
             .filter(|entry| ids.contains(&entry.id))
             .map(|entry| {
+                if entry.acked_at == 0 {
+                    entry.acked_at = now;
+                }
                 entry.ack = status.to_owned();
             })
             .count();
         marked
+    }
+
+    /// Releases the session's whole box (#282, #269): the session has
+    /// ended — `wmp.session.close` deleted it (§4.3), or the expiry
+    /// sweep removed it (§4.5's `-31001` is the only answer a dead
+    /// session gives) — and under every retention option the mailbox
+    /// goes when its session ends. Answers how many entries went.
+    pub fn release_session(&self, session: &str) -> usize {
+        if session.is_empty() {
+            return 0;
+        }
+        let mut boxes = self.boxes.lock().unwrap_or_else(|p| p.into_inner());
+        boxes.remove(session).map_or(0, |entries| entries.len())
+    }
+
+    /// Releases the session's acknowledged entries — those first
+    /// acknowledged at or before `before` — answering how many went
+    /// (#269's release path; §5.3.1 names "server-default retention" as
+    /// the deployment's decision, and this engine's default makes no
+    /// such drop before the session ends). Unacknowledged entries stay.
+    pub fn release_acknowledged(&self, session: &str, before: i64) -> usize {
+        let mut boxes = self.boxes.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entries) = boxes.get_mut(session) else {
+            return 0;
+        };
+        let before_count = entries.len();
+        entries
+            .retain(|entry| entry.ack.is_empty() || entry.acked_at == 0 || entry.acked_at > before);
+        before_count - entries.len()
+    }
+
+    /// The session ids that hold a box (the retention sweep's candidate
+    /// set, #282: an id the store no longer holds releases).
+    pub fn session_ids(&self) -> Vec<String> {
+        let boxes = self.boxes.lock().unwrap_or_else(|p| p.into_inner());
+        boxes.keys().cloned().collect()
     }
 }

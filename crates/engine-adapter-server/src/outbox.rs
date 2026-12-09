@@ -224,6 +224,32 @@ impl Outbox {
             retained_events: logs.values().map(|log| log.events.len()).sum(),
         }
     }
+
+    /// Releases the session's log (#282): the session has ended — closed
+    /// (§4.3) or expired (§4.5) — and the 1,024-slot preallocation plus
+    /// its retained events go with it. The live broadcast channel closes
+    /// under the subscribers (the sender drops with the log), which is
+    /// the honest end: the SSE route refuses a reconnect for a session
+    /// the store no longer holds, and `wmp.session.resume` answers
+    /// `-31001`.
+    ///
+    /// The empty key — messages outside any session — is never released:
+    /// it belongs to no session that could end.
+    pub fn release_session(&self, session: &str) -> bool {
+        if session.is_empty() {
+            return false;
+        }
+        let mut logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        logs.remove(session).is_some()
+    }
+
+    /// The session ids that hold a log (the retention sweep's candidate
+    /// set, #282), the empty key included: the sweep skips it, the
+    /// callers see the whole truth.
+    pub fn session_ids(&self) -> Vec<String> {
+        let logs = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        logs.keys().cloned().collect()
+    }
 }
 
 /// The log cannot replay from `Last-Event-ID`: the events were dropped by
