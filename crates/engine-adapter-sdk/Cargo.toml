@@ -34,6 +34,7 @@ mls = ["dep:wmp-mls"]
 
 [dependencies]
 engine-core = { path = "../engine-core" }
+engine-oid4vp-legacy = { path = "../engine-oid4vp-legacy" }
 engine-ports = { path = "../engine-ports" }
 wmp-core = { path = "../wmp-core" }
 wmp-mls = { path = "../wmp-mls", optional = true }

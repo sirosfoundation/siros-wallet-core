@@ -32,11 +32,11 @@ use engine_ports::{ConsentCheckMode, TelemetryEvent, VpSelection};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
-use crate::claims_path::{
+use engine_core::claims_path::{
     ClaimsPathError, JsonComponent, PresentationClaimsPath, PresentationComponent,
 };
-use crate::oid4vci::types::CredentialFormat;
-use crate::runtime::FlowContext;
+use engine_core::oid4vci::types::CredentialFormat;
+use engine_core::runtime::FlowContext;
 
 /// A selected query id is not in the request's DCQL query.
 pub const REASON_OUTSIDE_QUERY: &str = "consent_outside_query";

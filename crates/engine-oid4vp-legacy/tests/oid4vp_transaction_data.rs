@@ -1,8 +1,8 @@
 //! The transaction data validation: the base64url entries, the type
 //! allow-list, the credential id references, and the JSON null rejection.
 
-use engine_core::oid4vp::transaction_data::{reject_null, validate_transaction_data};
-use engine_core::oid4vp::types::TransactionDataError;
+use engine_oid4vp_legacy::transaction_data::{reject_null, validate_transaction_data};
+use engine_oid4vp_legacy::types::TransactionDataError;
 
 fn base64url_json(value: serde_json::Value) -> String {
     let bytes = serde_json::to_vec(&value).expect("serialize");

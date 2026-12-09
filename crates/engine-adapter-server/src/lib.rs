@@ -221,7 +221,7 @@ impl EngineServer {
                 eprintln!("engine-server: register the oid4vci family: {err}");
                 std::process::exit(1);
             }
-            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow)) {
+            if let Err(err) = runtime.register(Arc::new(engine_oid4vp_legacy::Oid4vpFlow)) {
                 eprintln!("engine-server: register the oid4vp family: {err}");
                 std::process::exit(1);
             }
@@ -311,7 +311,7 @@ impl EngineServer {
                 eprintln!("engine-server: register the oid4vci family: {err}");
                 std::process::exit(1);
             }
-            if let Err(err) = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow)) {
+            if let Err(err) = runtime.register(Arc::new(engine_oid4vp_legacy::Oid4vpFlow)) {
                 eprintln!("engine-server: register the oid4vp family: {err}");
                 std::process::exit(1);
             }

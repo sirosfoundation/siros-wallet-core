@@ -2,6 +2,24 @@
 //! selection, transaction data, VP signing, and response submission — S4's
 //! presentation flow, built on the same `FlowHandler` seam.
 
+#![deny(missing_docs)]
+#![deny(unsafe_code)]
+// Nothing panics outside the tests. scripts/check_panic_sites.py refuses an
+// allow of these lints there and finds the panics they cannot see.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::panic,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::indexing_slicing,
+        clippy::disallowed_methods
+    )
+)]
+
 pub mod consent;
 pub mod dcql;
 pub mod jarm;
@@ -16,7 +34,7 @@ use trust::TrustError;
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::*;
 
-use crate::runtime::{FlowContext, FlowHandler};
+use engine_core::runtime::{FlowContext, FlowHandler};
 
 /// The OID4VP flow handler: the full presentation flow — parse the request,
 /// evaluate the verifier's trust, ask the host for credential selection

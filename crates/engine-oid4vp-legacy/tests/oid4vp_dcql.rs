@@ -1,7 +1,7 @@
 //! The DCQL helpers: the raw query check, the vp_token assembly, the
 //! requested types, and the endpoint sanitization.
 
-use engine_core::oid4vp::dcql::{
+use engine_oid4vp_legacy::dcql::{
     build_dcql_vp_token, requested_credential_types, sanitize_endpoint_url, validate_raw_query,
     DcqlError,
 };

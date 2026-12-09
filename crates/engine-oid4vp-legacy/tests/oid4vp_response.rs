@@ -1,8 +1,8 @@
 //! The response submission per response mode (OpenID4VP 1.0 §8): the
 //! success answer and the error answer.
 
-use engine_core::oid4vp::response::{submit_error_response, submit_response};
-use engine_core::oid4vp::types::{
+use engine_oid4vp_legacy::response::{submit_error_response, submit_response};
+use engine_oid4vp_legacy::types::{
     AuthorizationRequest, ClientIdScheme, ResponseError, ResponseMode,
 };
 use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest};

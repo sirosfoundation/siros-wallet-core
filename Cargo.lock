@@ -1506,6 +1506,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "engine-core",
+ "engine-oid4vp-legacy",
  "engine-ports",
  "parking_lot",
  "rustc-hash",
@@ -1525,6 +1526,7 @@ dependencies = [
  "base64 0.23.1",
  "dashmap",
  "engine-core",
+ "engine-oid4vp-legacy",
  "engine-ports",
  "fred",
  "futures-util",
@@ -1560,6 +1562,7 @@ dependencies = [
  "coset",
  "engine-conformance",
  "engine-core",
+ "engine-oid4vp-legacy",
  "engine-ports",
  "futures",
  "getrandom 0.4.3",
@@ -1585,6 +1588,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "engine-core",
+ "engine-oid4vp-legacy",
  "engine-ports",
  "jose-rs",
  "regex",
@@ -1606,7 +1610,6 @@ dependencies = [
  "jose-rs",
  "kryptering",
  "parking_lot",
- "rcgen",
  "rustc-hash",
  "serde",
  "serde_json",
@@ -1614,7 +1617,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "wmp-core",
- "x509-cert 0.2.5",
 ]
 
 [[package]]
@@ -1633,6 +1635,27 @@ dependencies = [
  "legacy-siros-zkp-catalogues",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "engine-oid4vp-legacy"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "engine-core",
+ "engine-ports",
+ "jose-rs",
+ "kryptering",
+ "rcgen",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "wmp-core",
+ "x509-cert 0.2.5",
 ]
 
 [[package]]

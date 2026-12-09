@@ -5,9 +5,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use engine_core::oid4vp::Oid4vpFlow;
 use engine_core::runtime::{FlowContext, FlowHandler};
 use engine_core::Ports;
+use engine_oid4vp_legacy::Oid4vpFlow;
 use engine_ports::{
     AttestationParams, AttestationResult, ConsentParams, ConsentResult, DpopProofParams,
     DpopProofResult, EvaluationRequest, EvaluationResponse, Host, HostError, HttpRequest,

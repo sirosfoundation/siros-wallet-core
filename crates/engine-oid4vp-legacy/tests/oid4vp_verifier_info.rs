@@ -9,9 +9,9 @@
 //! reads `context["query"]`; a present-but-empty `wrprc` is denied, so
 //! the absent member means no certificate).
 
-use engine_core::oid4vp::request::parse_request;
-use engine_core::oid4vp::trust::build_eval_context;
-use engine_core::oid4vp::types::{
+use engine_oid4vp_legacy::request::parse_request;
+use engine_oid4vp_legacy::trust::build_eval_context;
+use engine_oid4vp_legacy::types::{
     AuthorizationRequest, ClientIdScheme, RequestError, ResponseMode, VerifierInfoAttestation,
 };
 use engine_ports::{HttpClient, HttpRequest};
@@ -492,9 +492,9 @@ fn the_eval_context_carries_the_intended_use_id() {
 
 mod flow_tests {
     use super::*;
-    use engine_core::oid4vp::Oid4vpFlow;
     use engine_core::runtime::{FlowContext, FlowHandler};
     use engine_core::Ports;
+    use engine_oid4vp_legacy::Oid4vpFlow;
     use engine_ports::{
         AttestationParams, AttestationResult, ConsentParams, ConsentResult, DpopProofParams,
         DpopProofResult, EvaluationRequest, EvaluationResponse, Host, HostError, HttpError,

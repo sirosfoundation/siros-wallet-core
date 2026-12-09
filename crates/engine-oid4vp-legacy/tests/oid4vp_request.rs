@@ -2,8 +2,8 @@
 //! client_id schemes, and the signed request object.
 
 use base64::Engine as _;
-use engine_core::oid4vp::request::parse_request;
-use engine_core::oid4vp::types::{ClientIdScheme, RequestError, ResponseMode};
+use engine_oid4vp_legacy::request::parse_request;
+use engine_oid4vp_legacy::types::{ClientIdScheme, RequestError, ResponseMode};
 use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest};
 
 /// The request-object read limit of docs/wallet-core-architecture.md §4.14 F5.

@@ -169,7 +169,7 @@ pub fn run_vector(vector: &VectorFile) -> Verdict {
             "register the credential_notification family: {err}"
         ));
     }
-    if let Err(err) = runtime.register(Arc::new(engine_core::oid4vp::Oid4vpFlow)) {
+    if let Err(err) = runtime.register(Arc::new(engine_oid4vp_legacy::Oid4vpFlow)) {
         return Verdict::Fail(format!("register the oid4vp family: {err}"));
     }
     runtime_slot.set(runtime);

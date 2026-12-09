@@ -2,11 +2,11 @@
 //! the algorithm resolution, the key selection, the encryption, and the
 //! submission.
 
-use engine_core::oid4vp::jarm::{
+use engine_oid4vp_legacy::jarm::{
     build_jarm_claims, encrypt_jarm_response, resolve_algorithms, select_verifier_jwk,
     submit_jarm_response, JarmError,
 };
-use engine_core::oid4vp::types::{
+use engine_oid4vp_legacy::types::{
     AuthorizationRequest, ClientIdScheme, ResponseError, ResponseMode,
 };
 use engine_ports::{FetchPurpose, HttpError, HttpRequest};

@@ -11,8 +11,8 @@
 
 use std::sync::Mutex;
 
-use engine_core::oid4vp::trust::{evaluate_verifier_trust, TrustError};
-use engine_core::oid4vp::types::{AuthorizationRequest, ClientIdScheme, ResponseMode};
+use engine_oid4vp_legacy::trust::{evaluate_verifier_trust, TrustError};
+use engine_oid4vp_legacy::types::{AuthorizationRequest, ClientIdScheme, ResponseMode};
 use engine_ports::{
     EntitlementDecision, EvaluationRequest, EvaluationResponse, Pdp, PdpError, ResolveRequest,
     ResolveResponse, VerifierInfo,

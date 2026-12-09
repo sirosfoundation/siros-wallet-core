@@ -2,7 +2,7 @@
 //! presentation, the untrusted-verifier refusal, and the sign-stage
 //! refusal.
 
-use engine_core::oid4vp::Oid4vpFlow;
+use engine_oid4vp_legacy::Oid4vpFlow;
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::*;
 

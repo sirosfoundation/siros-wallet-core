@@ -3,8 +3,8 @@
 //! ("the entry exactly as the verifier sent it"), on which the whole
 //! hash binding stands.
 
-use engine_core::oid4vp::request::parse_request;
-use engine_core::oid4vp::types::{ClientIdScheme, ResponseMode};
+use engine_oid4vp_legacy::request::parse_request;
+use engine_oid4vp_legacy::types::{ClientIdScheme, ResponseMode};
 
 use super::context::{ScriptedHttp, NONCE, RESPONSE_URI};
 use super::verifier::{
@@ -59,7 +59,7 @@ async fn the_allow_listed_payment_entry_parses_and_validates() {
         .await
         .expect("the request parses");
     assert_eq!(request.transaction_data_raw, entries);
-    engine_core::oid4vp::transaction_data::validate_transaction_data(
+    engine_oid4vp_legacy::transaction_data::validate_transaction_data(
         &request.transaction_data_raw,
         &request.dcql_query,
     )

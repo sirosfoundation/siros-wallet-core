@@ -15,6 +15,7 @@ wmp-core = { path = "../wmp-core", features = ["binding"] }
 # The MLS provider (the `mls` feature): the OpenMLS-backed cryptography.
 wmp-mls = { path = "../wmp-mls", optional = true }
 engine-core = { path = "../engine-core" }
+engine-oid4vp-legacy = { path = "../engine-oid4vp-legacy" }
 engine-ports = { path = "../engine-ports" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
 axum = { version = "0.8", features = ["ws"] }

@@ -13,7 +13,7 @@
 //!
 //! The mode is deployment policy, **never the user's**: the adapter
 //! parses its configured value onto
-//! [`Ports::registration_policy`](crate::Ports::registration_policy);
+//! [`Ports::registration_policy`](engine_core::Ports::registration_policy);
 //! the backend may supply a tenant value in the evaluation response
 //! context (`registration_policy`), which can only tighten — the
 //! stricter of the two wins. No WMP message, user setting or verifier
@@ -29,7 +29,7 @@ use engine_ports::{
     RegistrationFinding, RegistrationFindingCode, RegistrationPolicyMode, VerifierInfo,
 };
 
-use crate::Ports;
+use engine_core::Ports;
 
 use super::types::AuthorizationRequest;
 

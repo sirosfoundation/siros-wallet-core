@@ -1,7 +1,7 @@
 //! The on-device reproduction: the flow-core GDC link + the real signed
 //! request object, driven through parse_request on the host.
 
-use engine_core::oid4vp::request::parse_request;
+use engine_oid4vp_legacy::request::parse_request;
 use engine_ports::HttpClient;
 use std::sync::Mutex;
 

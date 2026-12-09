@@ -90,7 +90,7 @@ impl Dispatcher {
             .register(Arc::new(engine_core::oid4vci::Oid4vciFlow))
             .map_err(|err| format!("register the oid4vci family: {err}"))?;
         runtime
-            .register(Arc::new(engine_core::oid4vp::Oid4vpFlow))
+            .register(Arc::new(engine_oid4vp_legacy::Oid4vpFlow))
             .map_err(|err| format!("register the oid4vp family: {err}"))?;
         runtime
             .register(Arc::new(

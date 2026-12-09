@@ -1,12 +1,12 @@
 //! The verifier trust (OpenID4VP 1.0 §5): the domain, the PDP evaluation,
 //! the client metadata, the §5 validations, and the typed refusal data.
 
-use engine_core::oid4vp::trust::{
+use engine_oid4vp_legacy::trust::{
     build_verifier_info, evaluate_verifier_trust, extract_domain, fetch_client_metadata,
     resolve_client_metadata, untrusted_verifier_data, validate_client_id_match,
     validate_response_uri_origin, TrustError,
 };
-use engine_core::oid4vp::types::{AuthorizationRequest, ClientIdScheme, ResponseMode};
+use engine_oid4vp_legacy::types::{AuthorizationRequest, ClientIdScheme, ResponseMode};
 use engine_ports::{EvaluationRequest, FetchPurpose, HttpClient, HttpRequest, Pdp, PdpError};
 use serde_json::json;
 

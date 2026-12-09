@@ -11,13 +11,13 @@
 use std::sync::{Arc, Mutex};
 
 use engine_core::claims_path::{ClaimsPathError, ComponentError};
-use engine_core::oid4vp::consent::{
+use engine_core::runtime::{FlowContext, FlowHandler};
+use engine_core::Ports;
+use engine_oid4vp_legacy::consent::{
     self, ClaimsQueryError, QueryError, Reason, MAX_CLAIM_PATH_ELEMS, REASON_CLAIM_OUTSIDE,
     REASON_DUPLICATE, REASON_OUTSIDE_QUERY, REASON_UNPARSEABLE,
 };
-use engine_core::oid4vp::Oid4vpFlow;
-use engine_core::runtime::{FlowContext, FlowHandler};
-use engine_core::Ports;
+use engine_oid4vp_legacy::Oid4vpFlow;
 use engine_ports::{
     Clock, ConsentCheckMode, ConsentParams, ConsentResult, EntitlementDecision, EvaluationRequest,
     EvaluationResponse, Host, HostError, HttpClient, HttpError, HttpRequest, HttpResponse,
