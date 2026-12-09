@@ -325,6 +325,19 @@ impl ValkeyInvitationStore {
 }
 
 impl InvitationStore for ValkeyInvitationStore {
+    /// Asks the store whether a probe key exists.
+    fn probe(&self) -> Result<(), InvitationError> {
+        self.valkey
+            .run(async {
+                self.valkey
+                    .client
+                    .exists::<u64, _>(Self::key("readyz-probe"))
+                    .await
+            })
+            .map(drop)
+            .map_err(|err| InvitationError::Nonce(format!("EXISTS: {err}")))
+    }
+
     /// Refuses an invitation without a readable `expires_at`, which
     /// wmp-invitation §2.1 requires: §2.4 removes the nonce at that expiry.
     fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {

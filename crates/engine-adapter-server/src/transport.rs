@@ -388,16 +388,23 @@ async fn get_healthz() -> &'static str {
     "ok"
 }
 
-/// `GET /readyz` — readiness: the session store answers a read. A store
-/// that fails, such as a poisoned lock or a dead backend, answers `503`.
+/// `GET /readyz` — readiness: the session store and the invitation store
+/// each answer a read. A store that fails, such as a poisoned lock or a
+/// dead backend, answers `503`.
 async fn get_readyz(State(server): State<Arc<EngineServer>>) -> Response {
-    match wmp_core::session::SessionStore::get(&*server.store, "readyz-probe") {
-        Ok(_) => (StatusCode::OK, "ready").into_response(),
-        Err(err) => {
-            eprintln!("engine-server: readyz: the session store failed: {err}");
-            (StatusCode::SERVICE_UNAVAILABLE, "the session store failed").into_response()
-        }
+    if let Err(err) = wmp_core::session::SessionStore::get(&*server.store, "readyz-probe") {
+        eprintln!("engine-server: readyz: the session store failed: {err}");
+        return (StatusCode::SERVICE_UNAVAILABLE, "the session store failed").into_response();
     }
+    if let Err(err) = server.invitations.probe() {
+        eprintln!("engine-server: readyz: the invitation store failed: {err}");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the invitation store failed",
+        )
+            .into_response();
+    }
+    (StatusCode::OK, "ready").into_response()
 }
 
 /// The `500` of a session store that failed to answer.

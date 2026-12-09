@@ -252,6 +252,56 @@ async fn a_failing_store_never_reads_as_an_absent_session() {
     );
 }
 
+/// An invitation store whose backend is down: every call fails.
+struct DownInvitations;
+
+impl wmp_core::invitation::InvitationStore for DownInvitations {
+    fn put(
+        &self,
+        _nonce: &str,
+        _inv: &wmp_core::invitation::Invitation,
+    ) -> Result<(), wmp_core::invitation::InvitationError> {
+        Err(invitations_down())
+    }
+    fn consume(&self, _now: i64, _nonce: &str) -> Option<wmp_core::invitation::Invitation> {
+        None
+    }
+    fn cleanup(&self, _now: i64) -> Result<usize, wmp_core::invitation::InvitationError> {
+        Err(invitations_down())
+    }
+    fn probe(&self) -> Result<(), wmp_core::invitation::InvitationError> {
+        Err(invitations_down())
+    }
+}
+
+fn invitations_down() -> wmp_core::invitation::InvitationError {
+    wmp_core::invitation::InvitationError::Nonce("the backend is down".to_owned())
+}
+
+/// Readiness needs both stores: a failed invitation store answers `503`
+/// beside a live session store.
+#[tokio::test(flavor = "multi_thread")]
+async fn readiness_answers_503_for_a_failed_invitation_store() {
+    let server = Arc::new(EngineServer::with_stores(
+        Config {
+            listen_addr: "127.0.0.1:0".to_owned(),
+            ..Config::default()
+        },
+        Arc::new(wmp_core::session::MemorySessionStore::new()),
+        Arc::new(DownInvitations),
+    ));
+    let readyz = engine_adapter_server::transport::router(server)
+        .oneshot(
+            Request::builder()
+                .uri("/readyz")
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(readyz.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
 // ─── The SSE event stream (wmp-transport.md §4.3) ───────────────────────────
 //
 // The engine's outbound notifications land in the per-session event log

@@ -731,7 +731,8 @@ All notable changes to this workspace. The format follows
   `PeerContext::session`. `PeerContext::version_for` answers `Result<String, HandlerError>`.
   A request whose session the store fails to read answers `-32603`. An absent session answers
   `-31000`.
-  `GET /readyz` answers `503` when the session store fails a read.
+  `GET /readyz` answers `503` when the session store fails a read, or when
+  `InvitationStore::probe` fails. Each invitation store implements `probe`.
 - `wmp_core::session::StoreError::Backend` reports a failed store: a poisoned lock, a failed file
   write or a failed Valkey command. `StoreError::Unsupported` reports only an operation that the
   store lacks, so `SessionService` and the peer run their in-process fallbacks only then.

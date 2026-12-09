@@ -265,6 +265,15 @@ pub trait InvitationStore: Send + Sync {
 
     /// Removes expired nonces and answers how many.
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError>;
+
+    /// Reads the store once and changes nothing, so a store that cannot
+    /// answer says so. `GET /readyz` calls it.
+    ///
+    /// # Errors
+    ///
+    /// The store's failure: a poisoned lock, or a backend that does not
+    /// answer.
+    fn probe(&self) -> Result<(), InvitationError>;
 }
 
 /// A thread-safe in-memory [`InvitationStore`].
@@ -281,6 +290,13 @@ impl MemoryInvitationStore {
 }
 
 impl InvitationStore for MemoryInvitationStore {
+    fn probe(&self) -> Result<(), InvitationError> {
+        self.nonces
+            .lock()
+            .map(drop)
+            .map_err(|_| InvitationError::Nonce("store unavailable".to_owned()))
+    }
+
     fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
         let Ok(mut nonces) = self.nonces.lock() else {
             return Err(InvitationError::Nonce("store unavailable".to_owned()));
@@ -483,6 +499,15 @@ impl FileInvitationStore {
 }
 
 impl InvitationStore for FileInvitationStore {
+    /// The store answers from memory, so the probe sees a poisoned lock. A
+    /// write that the disk refuses answers its own error.
+    fn probe(&self) -> Result<(), InvitationError> {
+        self.nonces
+            .lock()
+            .map(drop)
+            .map_err(|_| InvitationError::Nonce("store unavailable".to_owned()))
+    }
+
     fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
         let Ok(mut nonces) = self.nonces.lock() else {
             return Err(InvitationError::Nonce("store unavailable".to_owned()));
