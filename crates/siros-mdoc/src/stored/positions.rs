@@ -98,6 +98,10 @@ pub enum PositionFault {
     #[error("an item has another structure")]
     #[explain(id = "stored.position_fault.item")]
     Item,
+    /// The device key's `COSE_Key` holds other labels than 1, -1, -2 and -3.
+    #[error("the device key holds other labels than 1, -1, -2 and -3")]
+    #[explain(id = "stored.position_fault.device_key_labels")]
+    DeviceKeyLabels,
     /// A data item of the MSO, I_b or I_p has a head longer than the shortest, or an
     /// indefinite length (nym_auth 0.7, "Item layout", issuer duties, rule 1).
     #[error("a data item has a head longer than the shortest")]
@@ -107,8 +111,9 @@ pub enum PositionFault {
 
 impl StoredMdoc {
     /// The positions of Section 4.1 for the `bsc` and `psc` items of `namespace`, recorded in the
-    /// bytes the issuer signed. It checks issuer rule 1 on the MSO and both items: every data
-    /// item has definite length and the shortest head.
+    /// bytes the issuer signed. It checks two rules of Section 2: every data item of the MSO and
+    /// of both items has definite length and the shortest head (issuer rule 1), and the device
+    /// key holds exactly the labels 1, -1, -2 and -3.
     ///
     /// # Errors
     ///
@@ -136,9 +141,13 @@ impl StoredMdoc {
                 .ok_or(PositionFault::Digest)?;
             at_content(s, at).ok_or(PositionFault::Digest)
         };
-        let device = member(&mso, "deviceKeyInfo")
+        let key = member(&mso, "deviceKeyInfo")
             .and_then(|info| member(info, "deviceKey"))
-            .and_then(|key| entry(key, |label| *label == Value::Integer((-2).into())))
+            .ok_or(PositionFault::SigStructure)?;
+        if !four_labels(key) {
+            return Err(PositionFault::DeviceKeyLabels);
+        }
+        let device = entry(key, |label| *label == Value::Integer((-2).into()))
             .and_then(|x| at_content(s, x))
             .ok_or(PositionFault::SigStructure)?;
         let validity = |name: &str| {
@@ -213,6 +222,20 @@ fn item_positions(item: &[u8], identifier: &str) -> Result<(usize, usize), Posit
 /// Section 4.1): its preferred serialization, in the order written, is its encoding.
 fn preferred(written: &Written<'_>) -> bool {
     cbor::encode(&written.to_value()).is_ok_and(|encoding| encoding == written.encoding())
+}
+
+/// Whether the `COSE_Key` map holds exactly the labels 1, -1, -2 and -3.
+fn four_labels(key: &Written<'_>) -> bool {
+    let Content::Map(pairs) = key.content() else {
+        return false;
+    };
+    let labels: [i64; 4] = [1, -1, -2, -3];
+    pairs.len() == labels.len()
+        && labels.iter().all(|label| {
+            pairs.iter().any(|(key, _)| {
+                matches!(key.content(), Content::Scalar(Value::Integer(at)) if i64::try_from(*at).ok() == Some(*label))
+            })
+        })
 }
 
 /// The member of a map under the text key `name`.

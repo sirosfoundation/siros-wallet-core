@@ -409,6 +409,7 @@ impl ItemFault {
             Self::Commitment(_) => "commitment",
             Self::DeviceKey => "device_key_curve",
             Self::Positions(PositionFault::Heads) => "shortest_heads",
+            Self::Positions(PositionFault::DeviceKeyLabels) => "device_key_labels",
             Self::Positions(_) => "item_layout",
             Self::Validity => "validity",
             Self::Signature => "issuer_signature_length",
@@ -435,8 +436,9 @@ pub struct ItemMdoc {
 
 impl ItemMdoc {
     /// Reads `mdoc` in the item layout, as Section 2 gives its form: `issuerAuth` in ES256, a
-    /// P-256 device key, the `bsc` and `psc` items, every data item of the MSO and of both
-    /// items with the shortest head, and the validity fields as date-times. It records the
+    /// P-256 device key with exactly the labels 1, -1, -2 and -3, the `bsc` and `psc` items,
+    /// every data item of the MSO and of both items with the shortest head, and the validity
+    /// fields as date-times. It records the
     /// positions of Section 4.1 where the issuer's bytes hold the values.
     ///
     /// # Errors

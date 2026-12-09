@@ -155,3 +155,29 @@ fn a_longer_head_is_credential_form() {
     );
     assert_eq!(refused.code(), "credential_form");
 }
+
+/// Section 2: the device key is a P-256 `COSE_Key` with exactly the labels 1, -1, -2 and -3.
+/// The `kid_windows` credential adds a `kid`, so the wallet refuses it with `credential_form`.
+#[test]
+fn a_device_key_with_more_labels_is_credential_form() {
+    use siros_mdoc::stored::PositionFault;
+    use siros_zkp_catalogues::attestation::{Unreadable, Unusable};
+    use siros_zkp_catalogues::layout::ItemFault;
+
+    let mdoc = StoredMdoc::parse(&URL_SAFE_NO_PAD.encode(include_bytes!(
+        "vectors/nym_auth_v0.7_item/issuer_signed_kid_windows.cbor"
+    )))
+    .unwrap();
+    let refused =
+        TestedAttestation::of(&mdoc, DateTime::parse("2026-10-27T12:00:00Z").unwrap()).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            Unusable::Unreadable(Unreadable::Item(ItemFault::Positions(
+                PositionFault::DeviceKeyLabels
+            )))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.code(), "credential_form");
+}
