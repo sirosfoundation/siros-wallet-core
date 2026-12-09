@@ -248,21 +248,18 @@ async fn a_did_request_without_a_did_or_without_a_signature_refuses() {
     assert!(pdp.resolutions.lock().expect("lock").is_empty());
 }
 
-/// The transition state, as the architecture records it: until a Pdp
-/// implementation answers `did_document` resolutions, the did-schemed
-/// verifier is best-effort — the client metadata's jwks is the key
-/// material, the request JWT unverified, and the flow proceeds.
+/// A PDP that resolves no DID document leaves no key of the DID to
+/// verify the request under, so the request is refused before any
+/// evaluation. OpenID4VP 1.0 §5.9.3: "The request MUST be signed with a
+/// private key associated with the DID."
 #[tokio::test]
-async fn a_pdp_without_did_resolution_answers_best_effort() {
+async fn a_pdp_without_did_resolution_refuses() {
     let pdp = RecordingPdp {
         document: None,
         resolve_error: Some(PdpError::NotImplemented),
         evaluations: Mutex::new(Vec::new()),
         resolutions: Mutex::new(Vec::new()),
     };
-    // The shape check (a did scheme demands a signed request) precedes
-    // the resolution, exactly as the Go engine's order does — so the
-    // best-effort path still carries one; it just stays unverified.
     let (jwt, _) = sign_request_object(&json!({
         "client_id": "did:web:verifier.example",
         "client_id_scheme": "decentralized_identifier",
@@ -271,13 +268,12 @@ async fn a_pdp_without_did_resolution_answers_best_effort() {
         "response_mode": "direct_post",
     }));
     let request = did_request("did:web:verifier.example", Some(jwt));
-    assert!(run(&pdp, &request).await.expect("best-effort proceeds"));
-    let evaluations = pdp.evaluations.lock().expect("lock");
-    assert_eq!(evaluations.len(), 1);
+    let refusal = run(&pdp, &request).await.expect_err("no document refuses");
     assert!(
-        evaluations[0].key_material.is_empty(),
-        "no metadata published a jwks: the PDP decides what empty means"
+        matches!(refusal, TrustError::DidResolutionUnavailable { .. }),
+        "{refusal:?}"
     );
+    assert!(pdp.evaluations.lock().expect("lock").is_empty());
 }
 
 /// A configured resolution that fails mid-flight fails closed, exactly

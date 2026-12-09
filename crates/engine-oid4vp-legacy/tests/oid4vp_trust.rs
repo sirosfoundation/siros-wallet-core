@@ -335,17 +335,13 @@ async fn the_did_mls_group_subject_is_the_verifiers_x509_hash() {
     }
 }
 
-/// A did:mls request WITHOUT an x5c chain: the leaf is unreadable, so
-/// the verifier's identity cannot be derived — the subject falls back
-/// to the raw client_id, and the PDP's whitelist denies it (the
-/// fail-closed rule: an unreadable leaf means the verifier cannot be
-/// identified).
+/// A did:mls request WITHOUT an x5c chain names no key that verifies
+/// its signature, so it is refused before any evaluation. RFC 9101
+/// §6.2: "The authorization server MUST validate the signature of the
+/// JWS-signed Request Object."
 #[tokio::test]
-async fn a_did_mls_request_without_x5c_sends_the_raw_client_id() {
+async fn a_did_mls_request_without_x5c_refuses() {
     let mut request = test_request("did:mls:xPzzJwTm4g28zLkmC9ek-A");
-    // No x5c: the verifier's identity cannot be derived — the raw
-    // client_id is the subject (the PDP denies it). The JWT-secured
-    // check still requires a request object.
     request.request_jwt = Some("e30.e30.AQ".to_owned());
     let pdp = FakePdp {
         trusted: true,
@@ -354,12 +350,12 @@ async fn a_did_mls_request_without_x5c_sends_the_raw_client_id() {
         subjects: std::sync::Mutex::new(Vec::new()),
     };
     let mut verifier = build_verifier_info(&request, None);
-    evaluate_verifier_trust(&pdp, &request, None, &mut verifier)
+    let refusal = evaluate_verifier_trust(&pdp, &request, None, &mut verifier)
         .await
-        .expect("the evaluation runs");
-    let subjects = pdp.subjects.lock().unwrap();
-    assert_eq!(
-        subjects[0], "did:mls:xPzzJwTm4g28zLkmC9ek-A",
-        "no x5c: the raw client_id is the subject (the PDP denies)"
+        .expect_err("no key verifies the request");
+    assert!(
+        matches!(refusal, TrustError::SignedRequestWithoutKey { .. }),
+        "{refusal:?}"
     );
+    assert!(pdp.subjects.lock().expect("lock").is_empty());
 }

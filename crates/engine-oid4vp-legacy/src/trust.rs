@@ -103,6 +103,22 @@ pub enum TrustError {
     /// `DID request JWT verification failed`.
     #[error("oid4vp: DID request verification failed: {0}")]
     DidVerification(String),
+    /// The PDP answers no DID resolution, so no key of the DID verifies the
+    /// request. OpenID4VP 1.0 §5.9.3: "The request MUST be signed with a
+    /// private key associated with the DID."
+    #[error("oid4vp: the PDP resolves no DID document for {did}")]
+    DidResolutionUnavailable {
+        /// The DID the client_id names.
+        did: String,
+    },
+    /// The request is signed, and the rule of its client_id's prefix yields
+    /// no key to verify it under. RFC 9101 §6.2: "The authorization server
+    /// MUST validate the signature of the JWS-signed Request Object."
+    #[error("oid4vp: the signed request of {client_id} names no key its prefix verifies")]
+    SignedRequestWithoutKey {
+        /// The client_id the request named.
+        client_id: String,
+    },
     /// The PDP answered untrusted; the flow refuses.
     #[error("oid4vp: untrusted verifier {verifier}: {reason}")]
     Untrusted {
@@ -111,6 +127,18 @@ pub enum TrustError {
         /// The PDP's reason.
         reason: String,
     },
+}
+
+/// A PDP failure fails closed: it is never equivalent to "no PDP
+/// configured".
+impl From<PdpError> for TrustError {
+    fn from(failure: PdpError) -> Self {
+        match failure {
+            PdpError::Unreachable => Self::PdpUnreachable,
+            PdpError::Error(detail) => Self::PdpError(detail),
+            PdpError::NotImplemented => Self::PdpError("PDP not implemented".to_owned()),
+        }
+    }
 }
 
 /// Fetches the client metadata from a `client_metadata_uri`, bounded, with
@@ -206,11 +234,16 @@ pub fn build_verifier_info(
 /// The key material is the scheme's (the Go engine's
 /// `extractVerifierKeyMaterial`): the DID-schemed request's matched
 /// resolved key (gap A2), the x.509 schemes' `x5c` chain as the JAR
-/// header carried it, the attestation's `cnf.jwk` (§5.9.3.4), else the
-/// client metadata's `jwks` — and the PDP decides what an empty key
-/// material means (some trust frameworks evaluate on the identifier
-/// alone). The evaluation's context (gap C1) carries what the PDP
-/// decides on beside it.
+/// header carried it, the attestation's `cnf.jwk` (§5.9.3.4). A signed
+/// request of another scheme gives its verified `x5c` chain. An unsigned
+/// one gives the client metadata's `jwks`, and the PDP decides what an
+/// empty key material means (some trust frameworks evaluate on the
+/// identifier alone). The evaluation's context (gap C1) carries what the
+/// PDP decides on beside it.
+///
+/// The PDP receives only a key the request's signature verified under
+/// (RFC 9101 §6.2). A signed request whose prefix yields no such key is
+/// refused.
 ///
 /// The P0.6-verified behaviour: "Fail closed: a PDP error is never
 /// equivalent to 'no PDP configured' and must never fall back to asking
@@ -225,12 +258,10 @@ pub async fn evaluate_verifier_trust(
         // Gap A2: the engine resolves the DID document behind the port
         // and verifies the request JWT against the resolved keys; the
         // matched key is what the PDP evaluates.
-        ClientIdScheme::DecentralizedIdentifier => {
-            did_key_material(pdp, auth_req, client_metadata).await?
-        }
+        ClientIdScheme::DecentralizedIdentifier => did_key_material(pdp, auth_req).await?,
         // The other schemes: the parser has verified the signatures;
         // the key material is the scheme's own.
-        _ => best_effort_key_material(auth_req, client_metadata),
+        _ => scheme_key_material(auth_req, client_metadata)?,
     };
 
     let response = pdp
@@ -258,12 +289,7 @@ pub async fn evaluate_verifier_trust(
             // `buildVerifierEvalContext`).
             context: build_eval_context(auth_req),
         })
-        .await
-        .map_err(|err| match err {
-            PdpError::Unreachable => TrustError::PdpUnreachable,
-            PdpError::Error(detail) => TrustError::PdpError(detail),
-            PdpError::NotImplemented => TrustError::PdpError("PDP not implemented".to_owned()),
-        })?;
+        .await?;
 
     verifier.trusted = response.trusted;
     verifier.reason = response.decision.clone().unwrap_or_default();
@@ -325,17 +351,14 @@ fn did_of(client_id: &str) -> Option<String> {
 /// verification methods itself, the matched key being what the PDP
 /// evaluates.
 ///
-/// **A PDP that does not implement DID resolutions** answers
-/// `NotImplemented`: the engine treats the verifier as best-effort,
-/// the documented transition state — the key material falls back to
-/// the client metadata's `jwks`, the request JWT unverified, the same
-/// way the current behavior did. A PDP that answers an error failed
-/// mid-resolution and fails closed, exactly as the Go engine's
+/// A PDP that answers `NotImplemented` resolves no document, so no key of
+/// the DID verifies the request: the request is refused (OpenID4VP 1.0
+/// §5.9.3, `decentralized_identifier`). A PDP that answers an error
+/// failed mid-resolution and fails closed, exactly as the Go engine's
 /// `ResolveDID` error does.
 async fn did_key_material(
     pdp: &dyn Pdp,
     auth_req: &AuthorizationRequest,
-    client_metadata: Option<&ClientMetadata>,
 ) -> Result<Vec<u8>, TrustError> {
     // The DID the client_id names (the Go check: a did: scheme whose
     // client_id is not a DID is a refusal).
@@ -367,13 +390,14 @@ async fn did_key_material(
     // JAR header carried (verified before any scheme processing):
     // no DID key ever vouches for the verifier, the JWT-against-document
     // verification is vacuous — nothing to verify against — and the
-    // trust evaluation reads that chain.
+    // trust evaluation reads that chain. A did:mls request without the
+    // chain is refused there: no key verifies it.
     if did.strip_prefix("did:mls:").is_some() {
-        return Ok(best_effort_key_material(auth_req, client_metadata));
+        return scheme_key_material(auth_req, None);
     }
     match pdp
         .resolve(ResolveRequest {
-            uri: did,
+            uri: did.clone(),
             // NO resource_type - the wallet FRONTEND's own resolve shape
             // (wallet-common AuthZENClient: subject_id + subject_type
             // "key", nothing else): the backend proxy defaults an absent
@@ -395,15 +419,12 @@ async fn did_key_material(
             let matched = verify_request_against_did(jwt, &response.metadata)?;
             Ok(matched.to_string().into_bytes())
         }
-        // Until a Pdp implementation answers DID resolutions
-        // (the wasm mini host among them), the did-schemed verifier is
-        // best-effort: the key material the client metadata published,
-        // the request JWT unverified.
-        Err(PdpError::NotImplemented) => Ok(metadata_jwks(client_metadata)),
+        // No document, no key of the DID: OpenID4VP 1.0 §5.9.3 requires
+        // the signature under one.
+        Err(PdpError::NotImplemented) => Err(TrustError::DidResolutionUnavailable { did }),
         // The resolution was configured and failed: fail closed, as
         // the evaluate step does.
-        Err(PdpError::Unreachable) => Err(TrustError::PdpUnreachable),
-        Err(PdpError::Error(detail)) => Err(TrustError::PdpError(detail)),
+        Err(failure) => Err(failure.into()),
     }
 }
 
@@ -442,46 +463,49 @@ fn verify_request_against_did(jwt: &str, document: &[u8]) -> Result<serde_json::
     ))
 }
 
-/// The non-DID schemes' key material: the x.509 schemes' `x5c` chain
-/// (as the JAR header carried it — the PDP evaluates the chain), the
-/// attestation's `cnf.jwk` (§5.9.3.4), else the best-effort chain
-/// (the `x5c`, the client metadata's `jwks`, the request JWT header's
-/// `jwk` — the Go order) — and empty when none of them is there: the
-/// PDP decides what an empty key material means.
-fn best_effort_key_material(
+/// The non-DID schemes' key material, and did:mls's: the x.509 schemes'
+/// `x5c` chain (as the JAR header carried it — the PDP evaluates the
+/// chain), the attestation's `cnf.jwk` (§5.9.3.4). Another scheme's
+/// signed request gives its `x5c` chain, whose leaf the parser verified
+/// the signature under. Its unsigned request gives the client metadata's
+/// `jwks`, empty when there is none: the PDP decides what an empty key
+/// material means.
+///
+/// A signed request without a chain names no key that its prefix
+/// verifies, and is refused (RFC 9101 §6.2).
+fn scheme_key_material(
     auth_req: &AuthorizationRequest,
     client_metadata: Option<&ClientMetadata>,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, TrustError> {
     match auth_req.client_id_scheme {
         // The x.509 schemes: the chain is the material (§5.2.3's hash
         // binding and §5's SAN binding are the parser's; the chain's
         // trust is the PDP's).
         ClientIdScheme::X509SanDns | ClientIdScheme::X509SanUri | ClientIdScheme::X509Hash => {
             if let Some(chain) = &auth_req.x5c {
-                return serde_json::to_vec(chain).unwrap_or_default();
+                return Ok(serde_json::to_vec(chain).unwrap_or_default());
             }
-            Vec::new()
+            Ok(Vec::new())
         }
         // The attestation's confirmation key (RFC 7800): the parser
         // verified the request signature under it; the PDP evaluates
         // the attestation it asserts.
         ClientIdScheme::VerifierAttestation => {
             if let Some(jwk) = attestation_cnf_jwk(auth_req) {
-                return jwk.to_string().into_bytes();
+                return Ok(jwk.to_string().into_bytes());
             }
-            Vec::new()
+            Ok(Vec::new())
         }
-        // The best-effort default: the request's own chain, the
-        // metadata's jwks, the request JWT header's jwk.
         _ => {
             if let Some(chain) = &auth_req.x5c {
-                return serde_json::to_vec(chain).unwrap_or_default();
+                return Ok(serde_json::to_vec(chain).unwrap_or_default());
             }
-            let jwks = metadata_jwks(client_metadata);
-            if !jwks.is_empty() {
-                return jwks;
+            if auth_req.request_jwt.is_some() {
+                return Err(TrustError::SignedRequestWithoutKey {
+                    client_id: auth_req.client_id.clone(),
+                });
             }
-            jwt_header_jwk(auth_req)
+            Ok(metadata_jwks(client_metadata))
         }
     }
 }
@@ -492,20 +516,6 @@ fn metadata_jwks(client_metadata: Option<&ClientMetadata>) -> Vec<u8> {
     client_metadata
         .and_then(|metadata| metadata.jwks.as_ref())
         .map(|jwks| jwks.to_string().into_bytes())
-        .unwrap_or_default()
-}
-
-/// The `jwk` of an unsigned request JWT's header — the best-effort
-/// extraction of last resort (the Go `unverified JWT header
-/// extraction`): the header names the key even when nothing verified
-/// against it.
-fn jwt_header_jwk(auth_req: &AuthorizationRequest) -> Vec<u8> {
-    auth_req
-        .request_jwt
-        .as_deref()
-        .and_then(jwt_header)
-        .and_then(|header| header.get("jwk").cloned())
-        .map(|jwk| jwk.to_string().into_bytes())
         .unwrap_or_default()
 }
 
