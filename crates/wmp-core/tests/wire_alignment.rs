@@ -106,10 +106,12 @@ fn the_session_create_carries_the_mutual_authentication_nonce() {
 }
 
 /// Core §4.4.3 (PR #61): the challenge-signature payload's canonical
-/// form — the field order below IS the JCS form (the §4.4.3 example
-/// object: `challenge`, `session_id`, `sender`, `timestamp`).
+/// form is the JCS form — RFC 8785 §3.2.3 sorts members by UTF-16
+/// code units: `challenge`, `sender`, `session_id`, `timestamp`,
+/// whatever order the spec's example displays its members in. The
+/// expected bytes are that order applied to the §4.4.3 example.
 #[test]
-fn the_challenge_signature_payload_canonicalizes_in_the_spec_field_order() {
+fn the_challenge_signature_payload_canonicalizes_in_the_rfc_8785_order() {
     let payload = ChallengeSignaturePayload {
         challenge: "ch-9f8e7d6c".to_owned(),
         session_id: "ses-a1b2c3d4".to_owned(),
@@ -120,10 +122,11 @@ fn the_challenge_signature_payload_canonicalizes_in_the_spec_field_order() {
     let text = String::from_utf8(bytes).expect("the payload is UTF-8");
     assert_eq!(
         text,
-        "{\"challenge\":\"ch-9f8e7d6c\",\"session_id\":\"ses-a1b2c3d4\",\
+        "{\"challenge\":\"ch-9f8e7d6c\",\
          \"sender\":\"x509:san:dns:alice.example.com\",\
+         \"session_id\":\"ses-a1b2c3d4\",\
          \"timestamp\":\"2026-04-29T10:15:31Z\"}",
-        "the canonical form is the spec's field order"
+        "the canonical form is RFC 8785 §3.2.3's member order"
     );
 }
 
