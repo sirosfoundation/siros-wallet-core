@@ -14,6 +14,9 @@ use wmp_core::types::Metadata;
 
 fn test_server() -> Arc<EngineServer> {
     Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         ..Config::default()
     }))
@@ -521,6 +524,9 @@ async fn a_vctm_resolution_projects_the_document_s_members() {
     )
     .await;
     let server = Arc::new(EngineServer::new(engine_adapter_server::config::Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         allow_plaintext: true,
         ..engine_adapter_server::config::Config::default()
     }));
@@ -996,6 +1002,9 @@ async fn a_fresh_stream_replays_the_whole_retained_window() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_well_known_configuration_answers_the_engines_live_shape() {
     let server = Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         public_url: "https://wallet.example.com/wmp-engine".to_owned(),
         ..Config::default()
@@ -1154,6 +1163,9 @@ async fn every_advertised_security_mode_is_accepted_and_every_unserved_one_refus
 #[tokio::test(flavor = "multi_thread")]
 async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
     let server = Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         public_url: "https://wallet.example.com".to_owned(),
         ..Config::default()

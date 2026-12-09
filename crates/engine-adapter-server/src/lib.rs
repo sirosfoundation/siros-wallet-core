@@ -31,6 +31,7 @@
 #![allow(clippy::disallowed_types)]
 
 pub mod config;
+pub mod dpop;
 pub mod groups;
 pub mod handler;
 pub mod host_bridge;
@@ -70,6 +71,11 @@ pub struct EngineServer {
     /// from it, and `wmp.session.resume` counts its missed messages from
     /// it.
     pub outbox: Arc<Outbox>,
+    /// The DPoP proof verifier (#274): the per-request proof's
+    /// cryptographic checks plus the shared `jti` replay cache. One
+    /// instance for the process — the cache is what makes a replayed
+    /// proof refusable by the NEXT route that sees it.
+    pub dpop: dpop::DpopVerifier,
     /// The engine's per-token revocation list (engine-parity.md §8 G2):
     /// `revoke` a `jti` and every later bearer of that token is refused.
     pub revocation: Arc<token::JtiBlacklist>,
@@ -246,6 +252,7 @@ impl EngineServer {
             validator,
             runtime,
             outbox,
+            dpop: dpop::DpopVerifier::new(),
             revocation,
             invitations,
             invitation_key,
@@ -335,6 +342,7 @@ impl EngineServer {
             validator,
             runtime,
             outbox,
+            dpop: dpop::DpopVerifier::new(),
             revocation,
             invitations,
             invitation_key,
@@ -513,12 +521,32 @@ pub fn main_entry() {
 async fn async_main() {
     // The full-fidelity form first: `ENGINE_CONFIG` names a JSON file.
     // Then the container's form: the `ENGINE_*` variables over the
-    // defaults. Both empty: the defaults (the dev engine).
-    let config: config::Config = std::env::var("ENGINE_CONFIG")
-        .ok()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(config::Config::from_env);
+    // defaults. A MISSING or CORRUPT `ENGINE_CONFIG` is a startup
+    // error (#281, the review's S8): the old `.ok()` chain fell back
+    // to the environment defaults — whose empty `as_external_url`
+    // trusted every bearer — so an operator whose config path was
+    // wrong booted a permissive server without one word in the log.
+    // The failure is loud now: the process names the file and the
+    // reason, and refuses to start.
+    let config: config::Config = match std::env::var("ENGINE_CONFIG") {
+        Ok(path) if !path.trim().is_empty() => {
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(err) => {
+                    eprintln!("engine-server: cannot read ENGINE_CONFIG {path}: {err}");
+                    std::process::exit(1);
+                }
+            };
+            match serde_json::from_str(&text) {
+                Ok(config) => config,
+                Err(err) => {
+                    eprintln!("engine-server: ENGINE_CONFIG {path} is not valid JSON: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => config::Config::from_env(),
+    };
 
     let server = Arc::new(EngineServer::new(config.clone()));
     let app = transport::router(server);

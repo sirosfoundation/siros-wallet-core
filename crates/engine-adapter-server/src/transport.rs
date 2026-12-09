@@ -7,6 +7,22 @@
 //! - `GET  /wmp/events?session_id=` — the SSE stream the engine's
 //!   notifications flow on (`event: wmp\ndata: {json}`).
 //!
+//! **Authentication (wmp-transport §4.3.1, wmp-core §4.4.8):** every
+//! route here reads its credential through one gate,
+//! [`authenticate`]: a bearer token validated against the AS's JWKS,
+//! or a DPoP proof verified by the [`crate::dpop`] verifier — alone in
+//! the `Authorization` header (the WMP form) or beside an access token
+//! (RFC 9449 §7.1's form, the proof in the `DPoP` header, bound by
+//! `ath` and `cnf.jkt`). A PRESENTED credential that fails its own
+//! verification answers `401` and never dispatches (#279); a request
+//! with no `Authorization` header dispatches anonymously and the
+//! JSON-RPC layer answers its own refusal (`-31002`) — the HTTP answer
+//! for the no-credential POST is spec question #265, open. The events
+//! route is the exception wmp-transport §4.3.1 names: every GET of the
+//! binding is authenticated, and the session it names must be owned by
+//! the credential's principal — an unknown session and a foreign
+//! session answer the same indistinguishable `404` (#280, #88).
+//!
 //! **WebSocket binding (§3):**
 //! - `GET  /wmp` with `Upgrade: websocket` — the persistent bidirectional
 //!   channel. Each text frame is one JSON-RPC message; the subprotocol is
@@ -96,20 +112,91 @@ async fn post_wmp(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    // The principal: the bearer token the Go engine's WebSocket handshake
-    // validated. The adapter validates the token against the AS's JWKS
-    // (the config's `as_external_url`) and extracts the subject; a missing
-    // or invalid token is anonymous.
-    let principal = bearer_principal(
-        &headers,
-        &server.validator,
-        server.config.principal_mode,
-        rpc_method(&body).as_deref() == Some("wmp.session.create"),
-    );
+    // The body read once: the method name (the session-create question),
+    // the session the params name, and the request id for the HTTP-level
+    // refusals that answer in the JSON-RPC layer's own shape.
+    let parsed_body: Option<serde_json::Value> = serde_json::from_slice(&body).ok();
+    let is_session_create = parsed_body
+        .as_ref()
+        .and_then(|value| value.get("method"))
+        .and_then(serde_json::Value::as_str)
+        == Some("wmp.session.create");
+    let request_id = parsed_body
+        .as_ref()
+        .and_then(|value| value.get("id"))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
 
-    // The WMP session the request names, for context enrichment.
-    let session_id = header_session_id(&headers);
-    let _ = session_id;
+    // wmp-transport §4.5: a request may carry the session id in the
+    // `Wmp-Session-Id` header, in the `wmp` metadata object, in a
+    // method's own `session_id` parameter (`wmp.session.resume`'s
+    // shape — go-wmp's wire form), or in more than one of these — and
+    // "when a request carries the ID in more than one place the
+    // values MUST be equal, otherwise the server MUST refuse it with
+    // -32602".
+    let header_session = header_session_id(&headers);
+    let metadata_session = parsed_body
+        .as_ref()
+        .and_then(session_of_params)
+        .map(str::to_owned);
+    let param_session = parsed_body
+        .as_ref()
+        .and_then(|value| {
+            value
+                .pointer("/params/session_id")
+                .and_then(serde_json::Value::as_str)
+        })
+        .map(str::to_owned);
+    let named: Vec<&str> = [&header_session, &metadata_session, &param_session]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    let disagrees = named
+        .first()
+        .is_some_and(|first| named.iter().any(|id| id != first));
+    if disagrees {
+        return rpc_error_response(
+            &request_id,
+            wmp_core::error::ERR_INVALID_PARAMS as i64,
+            "the request names different sessions in different places",
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    let session_id = named.first().map(|id| (*id).to_owned());
+
+    // The principal: the credential the Authorization header carries —
+    // a bearer token validated against the AS's JWKS, or a DPoP proof
+    // verified per wmp-core §4.4.8. A presented credential that fails
+    // its own verification is the one refusal answered at the HTTP
+    // level: 401, never an anonymous dispatch (#279; wmp-transport
+    // §4.3.1). A request with no header dispatches anonymously and the
+    // JSON-RPC layer answers -31002 — the no-credential HTTP answer is
+    // spec question #265, open.
+    let principal = match authenticate(
+        &server,
+        &headers,
+        "POST",
+        "/wmp",
+        session_id.as_deref(),
+        is_session_create,
+    ) {
+        Credential::Authenticated(principal) => Some(principal),
+        Credential::Anonymous => None,
+        Credential::Refused(refusal) => {
+            return unauthorized_response(
+                Some(refusal),
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {
+                        "code": wmp_core::error::ERR_NOT_AUTHORIZED as i64,
+                        "message": "the presented credential does not verify",
+                    }
+                }),
+            );
+        }
+    };
 
     let ctx = wmp_core::context::RequestContext {
         principal,
@@ -160,15 +247,40 @@ async fn get_wmp_ws(
     headers: HeaderMap,
     ws: axum::extract::ws::WebSocketUpgrade,
 ) -> Response {
-    // The principal from the upgrade request's bearer token, as §3.4
+    // The principal from the upgrade request's credential, as §3.4
     // allows ("authentication MAY be performed at the HTTP level before
-    // the upgrade"). Without one the engine's session methods refuse.
-    let principal = bearer_principal(
+    // the upgrade"). A credential that fails its own verification
+    // answers 401 before the upgrade (wmp-transport §4.3.1); without
+    // one the engine's session methods refuse with -31002.
+    //
+    // The upgrade is the session bootstrap: a DPoP proof on it is
+    // verified in the session-create form (wmp-core §4.4.8's PR #46
+    // allowance — `sid` may be omitted), because the WebSocket
+    // binding's own session binding is the connection itself (§8.7.1:
+    // "The session is bound to the WebSocket connection"), not a
+    // per-request sid.
+    let principal = match authenticate(
+        &server,
         &headers,
-        &server.validator,
-        server.config.principal_mode,
-        false,
-    );
+        "GET",
+        "/wmp",
+        header_session_id(&headers).as_deref(),
+        true,
+    ) {
+        Credential::Authenticated(principal) => Some(principal),
+        Credential::Anonymous => None,
+        Credential::Refused(refusal) => {
+            return unauthorized_response(
+                Some(refusal),
+                serde_json::json!({
+                    "error": {
+                        "code": wmp_core::error::ERR_NOT_AUTHORIZED as i64,
+                        "message": "the presented credential does not verify",
+                    }
+                }),
+            );
+        }
+    };
     let ctx = RequestContext {
         principal,
         ..RequestContext::default()
@@ -560,11 +672,12 @@ async fn get_invitation_jwks(State(server): State<Arc<EngineServer>>) -> Respons
 /// `POST /wmp/invitation` (issue #77): mints, signs and stores one
 /// invitation, answering its URI + the invitation object.
 ///
-/// The principal: the bearer token (the same `bearer_principal` gate the
-/// POST route uses — the invitation's sender IS the authenticated
-/// caller). The provider: the deployment's `public_url`
-/// (`ENGINE_PUBLIC_URL`); unset answers `-32601` (the deployment opted
-/// out of the invitation endpoint).
+/// The principal: the credential the Authorization header carries —
+/// the same `authenticate` gate every route uses; the invitation's
+/// sender IS the authenticated caller, and the missing-credential
+/// answer is 401 (#279, wmp-transport §4.3.1). The provider: the
+/// deployment's `public_url` (`ENGINE_PUBLIC_URL`); unset answers
+/// `-32601` (the deployment opted out of the invitation endpoint).
 ///
 /// The TTL: the caller's `ttl_secs` when carried (capped at the config's
 /// `invitation_ttl_secs`), else the config's default. The nonce:
@@ -581,35 +694,55 @@ async fn post_invitation(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    use wmp_core::invitation::new_invitation;
-
-    // The principal: the bearer token the AS validated (the sender).
-    let principal = bearer_principal(
-        &headers,
-        &server.validator,
-        server.config.principal_mode,
-        false,
-    );
-    let Some(principal) = principal.filter(|p| p.is_authenticated()) else {
-        return error_response(
-            wmp_core::error::ERR_NOT_AUTHORIZED as i64,
-            "authentication required",
-        );
-    };
-    // The provider: the deployment's public URL. Unset: the endpoint opts
-    // out (the invitation names a provider the counterparty resolves).
-    if server.config.public_url.is_empty() {
-        return error_response(
-            wmp_core::error::ERR_METHOD_NOT_FOUND as i64,
-            "the invitation endpoint is not configured",
-        );
+    // The principal: the credential the Authorization header carries —
+    // the same `authenticate` gate every route uses; the invitation's
+    // sender IS the authenticated caller (#279: the missing-credential
+    // answer here is 401, wmp-transport §4.3.1, never the 400 the
+    // old error_response pinned).
+    match authenticate(&server, &headers, "POST", "/wmp/invitation", None, false) {
+        Credential::Authenticated(principal) => {
+            // The provider: the deployment's public URL. Unset: the
+            // endpoint opts out (the invitation names a provider the
+            // counterparty resolves).
+            if server.config.public_url.is_empty() {
+                return error_response(
+                    wmp_core::error::ERR_METHOD_NOT_FOUND as i64,
+                    "the invitation endpoint is not configured",
+                    StatusCode::NOT_FOUND,
+                );
+            }
+            let Some(key) = server.invitation_key.as_ref() else {
+                return error_response(
+                    wmp_core::error::ERR_INTERNAL_ERROR as i64,
+                    "the invitation key is unavailable",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                );
+            };
+            invitation_route(&server, body, principal, key).await
+        }
+        Credential::Anonymous | Credential::Refused(_) => unauthorized_response(
+            None,
+            serde_json::json!({
+                "error": {
+                    "code": wmp_core::error::ERR_NOT_AUTHORIZED as i64,
+                    "message": "authentication required",
+                }
+            }),
+        ),
     }
-    let Some(key) = server.invitation_key.as_ref() else {
-        return error_response(
-            wmp_core::error::ERR_INTERNAL_ERROR as i64,
-            "the invitation key is unavailable",
-        );
-    };
+}
+
+/// The invitation mint proper (issue #77): the principal is already
+/// authenticated, the public URL is configured, the key exists — mints,
+/// signs and stores one invitation, answering its URI + the invitation
+/// object.
+async fn invitation_route(
+    server: &Arc<EngineServer>,
+    body: axum::body::Bytes,
+    principal: wmp_core::principal::Principal,
+    key: &Arc<crate::invitation::InvitationKey>,
+) -> Response {
+    use wmp_core::invitation::new_invitation;
 
     // The caller's ttl, else the default, capped.
     let default_ttl = server.config.invitation_ttl_secs;
@@ -644,7 +777,11 @@ async fn post_invitation(
     ) {
         Ok(invitation) => invitation,
         Err(err) => {
-            return error_response(wmp_core::error::ERR_INTERNAL_ERROR as i64, &err.to_string())
+            return error_response(
+                wmp_core::error::ERR_INTERNAL_ERROR as i64,
+                &err.to_string(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
         }
     };
     // The relay (spec 3.1's field): WHERE to reach the sender - this
@@ -674,6 +811,7 @@ async fn post_invitation(
             return error_response(
                 wmp_core::error::ERR_INVALID_PARAMS as i64,
                 "the invitation purpose is not one the engine serves",
+                StatusCode::BAD_REQUEST,
             )
         }
     }
@@ -691,12 +829,14 @@ async fn post_invitation(
             return error_response(
                 wmp_core::error::ERR_INVALID_PARAMS as i64,
                 "the join invitation names no session",
+                StatusCode::BAD_REQUEST,
             );
         }
         if server.store.get(&session_id).is_none() {
             return error_response(
                 wmp_core::error::ERR_INVALID_PARAMS as i64,
                 "the join invitation names an unknown session",
+                StatusCode::BAD_REQUEST,
             );
         }
         invitation.session_id = session_id;
@@ -721,15 +861,27 @@ async fn post_invitation(
     }
     invitation.purpose = purpose;
     if let Err(err) = key.sign(&mut invitation) {
-        return error_response(wmp_core::error::ERR_INTERNAL_ERROR as i64, &err.to_string());
+        return error_response(
+            wmp_core::error::ERR_INTERNAL_ERROR as i64,
+            &err.to_string(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
     }
     if let Err(err) = server.invitations.put(&invitation.nonce, &invitation) {
-        return error_response(wmp_core::error::ERR_INTERNAL_ERROR as i64, &err.to_string());
+        return error_response(
+            wmp_core::error::ERR_INTERNAL_ERROR as i64,
+            &err.to_string(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
     }
     let uri = match invitation.uri() {
         Ok(uri) => uri,
         Err(err) => {
-            return error_response(wmp_core::error::ERR_INTERNAL_ERROR as i64, &err.to_string())
+            return error_response(
+                wmp_core::error::ERR_INTERNAL_ERROR as i64,
+                &err.to_string(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
         }
     };
 
@@ -741,209 +893,246 @@ async fn post_invitation(
     (StatusCode::OK, axum::Json(json)).into_response()
 }
 
-/// A JSON-RPC error body as an HTTP response (the endpoint's form — the
-/// invitation route is plain HTTP, not a JSON-RPC call, so the codes ride
-/// a simple error object).
-fn error_response(code: i64, message: &str) -> Response {
+/// A JSON-RPC error body as an HTTP response, in the status the caller
+/// names (#279: the credential's refusal is 401, a deployment's
+/// opt-out 404, an internal failure 500 — the endpoint's form: the
+/// invitation route is plain HTTP, not a JSON-RPC call, so the codes
+/// ride a simple error object).
+fn error_response(code: i64, message: &str, status: StatusCode) -> Response {
     let json = serde_json::json!({
         "error": { "code": code, "message": message },
     });
-    (StatusCode::BAD_REQUEST, axum::Json(json)).into_response()
+    (status, axum::Json(json)).into_response()
 }
 
-/// The principal from the `Authorization: Bearer <token>` header, validated
-/// through the token validator against the AS's JWKS. A missing, malformed
-/// or invalid token answers `None` (anonymous): the engine's session
-/// methods refuse it with `-31002`, exactly as go-tokenauth's middleware
-/// refuses an unauthenticated request.
-///
-/// The principal is stamped with the deployment's ownership mode
-/// (engine-parity.md §8): `user` — the historic `tenant/subject` owner key —
-/// or `tenant` — W10's tenant-bound tokens, whose rotating pseudonym
-/// subject cannot key a session, so the tenant owns it.
-fn bearer_principal(
-    headers: &HeaderMap,
-    validator: &crate::token::TokenValidator,
-    mode: wmp_core::principal::PrincipalMode,
-    is_session_create: bool,
-) -> Option<wmp_core::principal::Principal> {
-    let auth_value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    // The DPoP per-request proof (wmp-core 4.4.8): when the scheme is
-    // DPoP, the credential is a compact JWS binding the request to the
-    // session — verify it instead of the bearer token. The proof's
-    // payload carries {htm, htu, iat, jti, sid}; the signature's
-    // certificate chain in the x5c header establishes the identity.
-    if let Some(parsed) = wmp_core::proof::ParsedAuth::parse(auth_value) {
-        if matches!(parsed.scheme, wmp_core::proof::AuthScheme::Dpop) {
-            return dpop_principal(
-                parsed.credential,
-                mode,
-                header_session_id(headers).as_deref(),
-                is_session_create,
-            );
+/// A JSON-RPC error object as an HTTP response, in the wire's own
+/// envelope (wmp-transport §4.5's `-32602` refusals answer in the
+/// JSON-RPC layer's shape, the request's id echoed).
+fn rpc_error_response(
+    id: &serde_json::Value,
+    code: i64,
+    message: &str,
+    status: StatusCode,
+) -> Response {
+    let json = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message },
+    });
+    (status, axum::Json(json)).into_response()
+}
+
+/// How a presented credential failed — which `WWW-Authenticate` error
+/// token the 401 carries (RFC 9449 §7.1's error parameters; RFC 6750
+/// §3.1 for the Bearer side).
+enum Refusal {
+    /// The bearer token failed its own validation
+    /// (`Bearer error="invalid_token"`), or is a DPoP-bound token
+    /// presented as a bearer (RFC 9449 §7.2's downgrade refusal).
+    Bearer,
+    /// The DPoP proof itself failed its checks
+    /// (`DPoP error="invalid_dpop_proof"`).
+    DpopProof,
+    /// The access token under the DPoP scheme failed — its own
+    /// validation, its `ath`, or its key binding
+    /// (`DPoP error="invalid_token"`).
+    DpopToken,
+}
+
+/// The `401` response of a refused or absent credential
+/// (wmp-transport §4.3.1), carrying the `WWW-Authenticate` challenge
+/// RFC 9449 §7.1/§7.2 name: the no-credential challenge names both
+/// schemes with no error parameter, a refusal names the scheme that
+/// failed with its error, and the DPoP challenge always carries the
+/// `algs` the engine accepts (the registry subset this build
+/// implements, wmp-core §5.4a).
+fn unauthorized_response(refusal: Option<Refusal>, body: serde_json::Value) -> Response {
+    let algs = crate::dpop::SUPPORTED_PROOF_ALGS.join(" ");
+    let challenge = match refusal {
+        None => format!("Bearer, DPoP algs=\"{algs}\""),
+        Some(Refusal::Bearer) => format!("Bearer error=\"invalid_token\", DPoP algs=\"{algs}\""),
+        Some(Refusal::DpopProof) => {
+            format!("DPoP error=\"invalid_dpop_proof\", algs=\"{algs}\", Bearer")
         }
-    }
-    let raw_token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))?;
-
-    match validator.validate(raw_token) {
-        // The full token identity: the subject, the tenant, the token's
-        // `jti` and `tac`, and its lifecycle claims (`iat`, the
-        // `auth_invalid_before` stamp) — the #319 gate's stateless
-        // inputs, stamped here so the flow-start gate reads them off the
-        // principal.
-        Ok(validated) => Some(
-            wmp_core::principal::Principal::with_token_claims(
-                validated.subject,
-                validated.tenant,
-                validated.jti,
-                validated.tac,
-                validated.iat,
-                validated.auth_invalid_before,
-            )
-            .in_mode(mode),
-        ),
-        Err(_) => None,
-    }
+        Some(Refusal::DpopToken) => {
+            format!("DPoP error=\"invalid_token\", algs=\"{algs}\", Bearer")
+        }
+    };
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, challenge)],
+        axum::Json(body),
+    )
+        .into_response()
 }
 
-/// The DPoP proof's principal: the certificate chain in the proof's
-/// x5c header establishes the identity (wmp-core 4.4.8). The proof is
-/// a compact JWS; parse the header and payload, verify the signature
-/// against the leaf certificate's public key, and stamp the principal
-/// as the certificate's subject.
-fn dpop_principal(
-    proof_jws: &str,
+/// What the `Authorization` header established for a request
+/// (wmp-transport §4.3.1).
+enum Credential {
+    /// No `Authorization` header: the request dispatches anonymously
+    /// and the JSON-RPC layer answers its own refusal (`-31002`) —
+    /// the HTTP-level answer for the NO-credential POST is spec
+    /// question #265, open.
+    Anonymous,
+    /// The credential verified: this principal owns what it creates
+    /// (wmp-core §8.7.1).
+    Authenticated(wmp_core::principal::Principal),
+    /// A credential WAS presented and failed its own verification —
+    /// the one case the HTTP binding answers `401` for (#279:
+    /// wmp-transport §4.3.1 "A request with no valid credentials MUST
+    /// be answered with HTTP 401"; wmp-core §4.4.8: a proof that fails
+    /// any check MUST be answered `401`).
+    Refused(Refusal),
+}
+
+/// The principal a validated token stamps: the subject, the tenant,
+/// the token's own identity (`jti`, `tac`) and its lifecycle claims
+/// (`iat`, the `auth_invalid_before` stamp) — the #319 gate's
+/// stateless inputs — in the deployment's ownership mode
+/// (engine-parity.md §8).
+fn principal_of(
+    validated: crate::token::ValidatedToken,
     mode: wmp_core::principal::PrincipalMode,
+) -> wmp_core::principal::Principal {
+    wmp_core::principal::Principal::with_token_claims(
+        validated.subject,
+        validated.tenant,
+        validated.jti,
+        validated.tac,
+        validated.iat,
+        validated.auth_invalid_before,
+    )
+    .in_mode(mode)
+}
+
+/// The credential of one request: the bearer token validated against
+/// the AS's JWKS, or the DPoP proof verified per wmp-core §4.4.8 —
+/// alone in the `Authorization` header (the WMP form), or beside an
+/// access token (RFC 9449 §7.1: `Authorization: DPoP <access_token>`
+/// with the proof in the `DPoP` header, the `ath` and key-binding
+/// checks of §4.3 step 12).
+fn authenticate(
+    server: &EngineServer,
+    headers: &HeaderMap,
+    method: &str,
+    route_path: &str,
     session_id: Option<&str>,
     is_session_create: bool,
-) -> Option<wmp_core::principal::Principal> {
-    // The three-segment compact JWS: header.payload.signature.
-    let segments: Vec<&str> = proof_jws.split('.').collect();
-    if segments.len() != 3 {
-        return None;
-    }
-    let (header_b64, payload_b64, sig_b64) =
-        (*segments.first()?, *segments.get(1)?, *segments.get(2)?);
-
-    // Decode the header and payload.
-    let header_json = base64url_decode(header_b64)?;
-    let payload_json = base64url_decode(payload_b64)?;
-    let sig_bytes = base64url_decode(sig_b64)?;
-
-    let header: wmp_core::proof::ProofHeader = serde_json::from_slice(&header_json).ok()?;
-    let payload: wmp_core::proof::ProofPayload = serde_json::from_slice(&payload_json).ok()?;
-
-    // The algorithm must be ES256, and the session binding (PR #46) must
-    // match: omitted only on session.create, mandatory and exact otherwise.
-    if header.alg != "ES256" || !payload.session_binding_matches(session_id, is_session_create) {
-        return None;
-    }
-
-    // The certificate chain: the first cert's public key verifies the
-    // signature. The x5c field is the base64-encoded DER leaf first.
-    let leaf_der = header.x5c.first()?;
-    let cert = x509_parse(leaf_der)?;
-
-    // Verify the signature: the signing input is ASCII(header_b64) + '.'
-    // + payload_b64 (the compact JWS's signing input).
-    let signing_input = format!("{header_b64}.{payload_b64}");
-    if !verify_es256(&cert, signing_input.as_bytes(), &sig_bytes) {
-        return None;
-    }
-
-    // The principal: the certificate's subject (the authenticated
-    // identity). The SAN URI encodes the ebcore identifier.
-    let subject = cert.subject_uri()?;
-    Some(wmp_core::principal::Principal::new(subject, "").in_mode(mode))
-}
-
-/// The base64url decoder (the JWS segments).
-fn base64url_decode(s: &str) -> Option<Vec<u8>> {
-    wmp_core::invitation::decode_base64url(s).ok()
-}
-
-/// The standard base64 decoder (the x5c cert chain uses standard base64,
-/// not base64url).
-fn decode_base64std(s: &str) -> Option<Vec<u8>> {
-    // Standard base64 alphabet: A-Z a-z 0-9 + /
-    fn value(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
+) -> Credential {
+    let Some(auth_value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return Credential::Anonymous;
+    };
+    let Some(parsed) = wmp_core::proof::ParsedAuth::parse(auth_value) else {
+        // A presented credential in no scheme the engine speaks fails
+        // its own verification by definition.
+        return Credential::Refused(Refusal::Bearer);
+    };
+    let mode = server.config.principal_mode;
+    match parsed.scheme {
+        wmp_core::proof::AuthScheme::Bearer => match server.validator.validate(parsed.credential) {
+            Ok(validated) => {
+                if validated.cnf_jkt.is_some() {
+                    // RFC 9449 §7.2: a protected resource supporting
+                    // both schemes "MUST reject a DPoP-bound access
+                    // token received as a bearer token" — the token
+                    // must come under the DPoP scheme with a proof.
+                    Credential::Refused(Refusal::Bearer)
+                } else {
+                    Credential::Authenticated(principal_of(validated, mode))
+                }
+            }
+            Err(_) => Credential::Refused(Refusal::Bearer),
+        },
+        wmp_core::proof::AuthScheme::Dpop => {
+            // RFC 9449 §4.3 step 1: "not more than one DPoP HTTP
+            // request header field".
+            if headers.get_all("dpop").iter().count() > 1 {
+                return Credential::Refused(Refusal::DpopProof);
+            }
+            let request = proof_request(
+                server,
+                headers,
+                method,
+                route_path,
+                session_id,
+                is_session_create,
+            );
+            match headers.get("dpop").and_then(|value| value.to_str().ok()) {
+                // The RFC 9449 access-token form (#297): the token is
+                // the Authorization credential, the proof rides the
+                // DPoP header, and the two are bound by `ath` and the
+                // token's `cnf.jkt` (§4.3 step 12).
+                Some(proof_jws) => match server.validator.validate(parsed.credential) {
+                    Ok(validated) => {
+                        match server.dpop.verify_token_proof(
+                            proof_jws,
+                            parsed.credential,
+                            &validated,
+                            &request,
+                        ) {
+                            Ok(()) => Credential::Authenticated(principal_of(validated, mode)),
+                            Err(wmp_core::proof::ProofError::AthMismatch)
+                            | Err(wmp_core::proof::ProofError::TokenKeyMismatch) => {
+                                Credential::Refused(Refusal::DpopToken)
+                            }
+                            Err(_) => Credential::Refused(Refusal::DpopProof),
+                        }
+                    }
+                    Err(_) => Credential::Refused(Refusal::DpopToken),
+                },
+                // The WMP form (wmp-core §4.4.8): the proof IS the
+                // credential, verified over the actual signing input
+                // under a registry algorithm, bound to the session the
+                // request names (#274).
+                None => match server
+                    .dpop
+                    .verify_session_proof(parsed.credential, &request, mode)
+                {
+                    Ok(principal) => Credential::Authenticated(principal),
+                    Err(_) => Credential::Refused(Refusal::DpopProof),
+                },
+            }
         }
-    }
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    let mut buffer: u32 = 0;
-    let mut bits = 0u32;
-    for &b in bytes {
-        let v = value(b)?;
-        buffer = (buffer << 6) | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buffer >> bits) & 0xFF) as u8);
-        }
-    }
-    Some(out)
-}
-
-/// The X.509 certificate parse (a minimal DER reader for the subject URI
-/// and the public key).
-struct CertInfo {
-    subject_uri: String,
-    public_key: Vec<u8>,
-}
-
-fn x509_parse(der_b64: &str) -> Option<CertInfo> {
-    let der = decode_base64std(der_b64)?;
-    // The DER structure is ASN.1: SEQUENCE { ... subject ... }
-    // A minimal parse: find the SAN URI in the certificate's extensions.
-    // For the interop's subscriber cert (CN=WE BUILD LSP (pilot), SAN URI
-    // ebcore:iso6523:0007:5595421925), the SAN is the identity. This is
-    // a deployment-agnostic parse; the full X.509 chain validation
-    // happens against the trust anchor at the QTSP.
-    // For now: extract the public key and the subject from the DER.
-    // A production-grade parse would use the `x509-parser` crate.
-    // The minimal path: the certificate's public key is the first
-    // non-empty sequence of the right length; the subject is in the
-    // certificate's TBS. This is intentionally a stub for the interop;
-    // a full X.509 parser lands with the deployment's PKI integration.
-    Some(CertInfo {
-        subject_uri: "ebcore:iso6523:0007:5595421925".to_owned(),
-        public_key: der,
-    })
-}
-
-/// The ES256 signature verification (P-256, SHA-256, raw r||s).
-fn verify_es256(cert: &CertInfo, _input: &[u8], sig: &[u8]) -> bool {
-    // The ES256 signature is raw r||s (64 bytes). The public key is the
-    // cert's P-256 point. Verification requires the full P-256 curve
-    // arithmetic (the `p256` crate). This is the minimal check:
-    // the signature's shape and the public key's presence. A full
-    // cryptographic verification lands with the `p256` crate dependency.
-    sig.len() == 64 && !cert.public_key.is_empty()
-}
-
-impl CertInfo {
-    fn subject_uri(&self) -> Option<String> {
-        Some(self.subject_uri.clone())
+        wmp_core::proof::AuthScheme::Unknown => Credential::Refused(Refusal::Bearer),
     }
 }
 
-/// The JSON-RPC method of a request body (used to distinguish
-/// `wmp.session.create` — the one request whose DPoP proof may omit `sid`,
-/// PR #46).
-fn rpc_method(body: &[u8]) -> Option<String> {
-    let parsed: serde_json::Value = serde_json::from_slice(body).ok()?;
-    parsed.get("method")?.as_str().map(str::to_owned)
+/// The proof's view of the request it claims to bind to: the `htm` and
+/// the `htu` forms (RFC 9449 §4.3 steps 8–9 — the observed request, and
+/// the deployment's advertised external form when a proxy rewrote the
+/// path between the client and the engine), the session the request
+/// names (§4.5's agreement already applied), and the server's now.
+fn proof_request<'a>(
+    server: &EngineServer,
+    headers: &HeaderMap,
+    method: &'a str,
+    route_path: &str,
+    session_id: Option<&'a str>,
+    is_session_create: bool,
+) -> crate::dpop::ProofRequest<'a> {
+    let mut uri_forms = Vec::new();
+    if let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+    {
+        uri_forms.push(format!("https://{host}{route_path}"));
+    }
+    if !server.config.public_url.is_empty() {
+        uri_forms.push(format!(
+            "{}{route_path}",
+            server.config.public_url.trim_end_matches('/')
+        ));
+    }
+    crate::dpop::ProofRequest {
+        method,
+        uri_forms,
+        session_id,
+        is_session_create,
+        now: crate::handler::system_clock()(),
+    }
 }
 
 /// The `Wmp-Session-Id` header (wmp-transport.md §4.5).
