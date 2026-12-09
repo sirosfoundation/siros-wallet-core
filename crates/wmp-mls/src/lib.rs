@@ -255,17 +255,6 @@ impl OpenMlsProvider {
         })
     }
 
-    /// A group's WMP id (`grp-<serial>`), minted. Retained for the engine
-    /// handler's own group naming (the FFI surface keys by the MLS
-    /// GroupId — see `create_group`); unused here since the id moved.
-    #[allow(dead_code)]
-    fn mint_id(&self) -> String {
-        let mut next = self.next.lock().unwrap_or_else(|p| p.into_inner());
-        let id = format!("grp-{:04}", *next);
-        *next += 1;
-        id
-    }
-
     /// The epoch as the WMP results name it.
     fn epoch(group: &MlsGroup) -> i64 {
         let epoch: GroupEpoch = group.epoch();
