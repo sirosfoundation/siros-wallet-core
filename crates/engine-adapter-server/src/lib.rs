@@ -126,8 +126,8 @@ impl EngineServer {
     /// Builds the server over caller-provided stores — the pluggable
     /// injection point for deployments that bring their own persistence
     /// (the Android SDK's Room-backed store, the iOS SDK's Core Data, the
-    /// Go backend's database). The [`SessionStore`] and
-    /// [`InvitationStore`] traits are the boundary; this constructor
+    /// Go backend's database). The [`SessionStore`](wmp_core::session::SessionStore) and
+    /// [`InvitationStore`](wmp_core::invitation::InvitationStore) traits are the boundary; this constructor
     /// accepts any implementation.
     pub fn with_stores(
         config: config::Config,

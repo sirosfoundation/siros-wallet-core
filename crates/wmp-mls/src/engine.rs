@@ -1,4 +1,4 @@
-//! The engine's [`MlsHandler`] bridge: the `wmp.mls.*` handler methods
+//! The engine's [`MlsHandler`](wmp_core::mls::MlsHandler) bridge: the `wmp.mls.*` handler methods
 //! mapped onto the [`OpenMlsProvider`]. The engine registers
 //! [`wmp_core::mls::MlsProfile`] over this handler (the same registration
 //! shape as the MCP tool profile); the handler owns the WMP id space —

@@ -384,13 +384,13 @@ impl MlsProvider for OpenMlsProvider {
     /// the initial participants ride their KeyPackages — fetched from
     /// their well-known publication (spec §2.3) by the engine wiring — so
     /// this engine-side create names the participants for the registry
-    /// and mints the group; the add flow ([`add_member`]) is how members
+    /// and mints the group; the add flow ([`MlsProvider::add_member`]) is how members
     /// with real packages join.
     ///
     /// **The id**: the group's own MLS `GroupId` (base64url) — NOT a
     /// provider-local mint. The GroupId rides the GroupContext (every
     /// member's tree shares it), so the id the create answers HERE is
-    /// the same id [`process_welcome`] answers for a member joining the
+    /// the same id [`MlsProvider::process_welcome`] answers for a member joining the
     /// same group by its Welcome — the FFI contract keys the group
     /// operations by it across members (found by the FFI round-trip
     /// test: a member could not decrypt under the CREATOR's id because

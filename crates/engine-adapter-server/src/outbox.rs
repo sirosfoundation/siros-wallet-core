@@ -136,7 +136,7 @@ impl Outbox {
     /// `last_id` below the retained window answers [`ReplayGap`] — the SSE
     /// binding's `410 Gone`, and the client must resume the session.
     ///
-    /// The redaction (the log's [`redact`], go-wmp's #163) already guards
+    /// The redaction (the log's `redact`, go-wmp's #163) already guards
     /// the replayable events; the client dedupes by event id (the SDK's
     /// `seenEventIds`), so a redelivered overlap is dropped, not doubled.
     pub fn replay(&self, session: &str, last_id: u64) -> Result<Vec<LoggedEvent>, ReplayGap> {
@@ -309,7 +309,7 @@ fn redact(message: &[u8]) -> Vec<u8> {
 // ─── The shared-outbox trait over the memory log (issue #65) ──────────────
 
 /// The memory log AS the shared outbox: the deployment's default backend.
-/// The trait's [`SharedOutbox::write`] takes the session and the
+/// The trait's [`SharedOutbox::write`](crate::shared_outbox::SharedOutbox::write) takes the session and the
 /// **already-redacted** data (the redaction stays the transport's job —
 /// a shared store never sees the withheld members); the memory log's own
 /// [`Outbox::write`] derives the session from the message, so the adapter

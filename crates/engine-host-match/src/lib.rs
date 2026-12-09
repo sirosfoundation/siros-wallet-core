@@ -23,7 +23,7 @@
 //!
 //! - **The trust store** — [`MatchConfig::trust`]: the provisioned
 //!   global store; its admission is the offer's gate.
-//! - **The proof date** — [`MatchConfig::date`]: the wallet's now; the
+//! - **The proof date** — [`MatchConfig::now`]: the wallet's now; the
 //!   `zkp_req` age bounds read it.
 //! - **The nym systems** — [`MatchConfig::systems`]: the in-code systems
 //!   the wallet can prove with.
