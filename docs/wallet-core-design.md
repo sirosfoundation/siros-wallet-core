@@ -7640,9 +7640,11 @@ names):
    flow alone (decision O1).
 2. A host that answers `request_wallet` with `Unsupported` takes `main`'s path.
 3. Otherwise the core path runs. A refusal under a rule of the width list restarts the flow on
-   `main`'s path, and so does a core ask that the host answers with `Unsupported`. The restart
-   comes before any reply and before any End-User ask. The engine replays the Request Object
-   fetches, so a single-use `request_uri` serves both paths.
+   `main`'s path, and so does a core ask before the consent that the host answers with
+   `Unsupported`. The restart comes before any reply and before any End-User ask. After the
+   consent, `Unsupported` ends the flow with an error: a restart would ask the End-User again.
+   The engine replays the Request Object fetches, so a single-use `request_uri` serves both
+   paths.
 4. A request with a `zkp_req` query restarts on `main`'s path when the host does not prove
    (`Host::proves`). The check comes after the authentication and before phase 1. Such a host
    answers zkp_req through `main`'s `request_vp`, so no feature is lost.

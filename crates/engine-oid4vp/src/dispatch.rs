@@ -3,8 +3,9 @@
 //! 1. A host that answers no `request_wallet` takes `main`'s path, and so does a flow without a
 //!    trust service: the server, an SDK or a page that has not adopted the core's asks.
 //! 2. Otherwise the core path runs. A refusal under a rule of the width list, or an ask of the
-//!    core path the host does not answer, restarts the flow on `main`'s path before any reply
-//!    left. So does a request with a `zkp_req` query on a host that does not prove
+//!    core path before the consent that the host does not answer, restarts the flow on `main`'s
+//!    path before any reply left. After the consent, an unanswered ask ends the flow with an
+//!    error. So does a request with a `zkp_req` query on a host that does not prove
 //!    (`Host::proves`), before any End-User ask: such a host presents zkp_req on `main`'s path.
 //!    So does a start in `main`'s parameter form without a `request_uri` and a `client_id`,
 //!    before the core path reads it.

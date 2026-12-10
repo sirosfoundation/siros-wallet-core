@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use common::zkp::{nym_host, run as zkp_run};
 use common::{
-    context, link, ok, payload, signed_object, start, verifier_key, Acts, Fails, Http, Log, Sink,
-    Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
+    context, link, ok, payload, pid, signed_object, start, verifier_key, wallet, Acts, Fails, Http,
+    Legacy, Log, Sink, Trust, WalletHost, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
 use engine_oid4vp::Oid4vpFlow;
@@ -98,4 +98,45 @@ async fn a_declined_authentication_ends_the_core_path_before_the_seed() {
         "no seed, signature or proof after the decline"
     );
     assert_eq!(run.answer()["error"], json!("access_denied"));
+}
+
+/// Catches a restart after the End-User consented: `main`'s path would ask the consent again. A
+/// host that answers the core consent and no `request_authentication` broke the core path's
+/// contract, and the flow ends with an error.
+#[tokio::test]
+async fn an_ask_unanswered_after_the_consent_ends_with_an_error() {
+    let log = Arc::new(Log::default());
+    let object = signed_object(&payload(
+        SAN,
+        "direct_post",
+        &verifier_key(),
+        &birthdate_query(),
+        "",
+    ));
+    let http = Arc::new(Http::new(
+        Arc::clone(&log),
+        vec![(
+            REQUEST_URI.to_owned(),
+            ok("application/oauth-authz-req+jwt", object),
+        )],
+    ));
+    let host = Arc::new(
+        WalletHost::new(
+            Arc::clone(&log),
+            Some(wallet(&[pid("1990-01-01")])),
+            Acts::Return,
+        )
+        .failing("authentication", Fails::Unsupported),
+    );
+    let legacy = Arc::new(Legacy::default());
+    let ctx = context(host, http, Arc::new(Sink::default()));
+    let ended = common::flow(
+        Arc::new(Trust::permitting(Arc::clone(&log))),
+        Arc::clone(&legacy),
+    )
+    .start_flow(&ctx, &start(json!(link(SAN))))
+    .await;
+    assert!(ended.is_err(), "{:?}", log.lines());
+    assert_eq!(*legacy.starts.lock().expect("starts"), 0, "no restart");
+    assert_eq!(log.posts(), 0, "{:?}", log.lines());
 }

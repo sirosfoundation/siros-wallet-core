@@ -1143,8 +1143,11 @@ pub(crate) async fn run(
             Err(HostError::Declined) => {
                 return denied(ctx, params, &authenticated, current, &acted, policy, &host).await
             }
+            // The End-User consented: a restart would ask the consent again on `main`'s path.
             Err(HostError::Unsupported) => {
-                return restart(Restart::HostPort("request_authentication"), fetched)
+                return Err(flow_error(
+                    "the host answered the core consent and no request_authentication",
+                ))
             }
             Err(other) => return Err(flow_error(other)),
         };
