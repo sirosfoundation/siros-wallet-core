@@ -516,6 +516,7 @@ fn fetched(url: &str, purpose: FetchPurpose) -> Fetch {
 /// - The signer vouches for the metadata, and is judged always (OpenID4VCI 1.0 §12.2.3).
 /// - The IACAs anchor mdoc credentials, and are judged for an offer of an `mso_mdoc`
 ///   configuration. An mdoc-only offer thus gets go-wallet-backend's judgement, the IACAs alone.
+///   They stand in when neither the signer nor the JWK Set applies, where Go judges them too.
 /// - The JWK Set vouches for the other formats' credentials, and is judged for an offer of one.
 ///   It stands in when neither the signer nor IACAs apply, where Go reaches it too.
 #[tokio::test]
@@ -657,6 +658,14 @@ async fn each_key_set_is_judged_for_what_it_vouches_for() {
             ids: &["Mdl"],
             judged: vec![Judged::key(issuer_jwks())],
             fetches: Vec::new(),
+        },
+        Row {
+            name: "an SD-JWT VC offer without a JWK Set: the IACAs stand in (oid4vci.go:1941-1952)",
+            metadata: ok(&metadata(json!({"mdoc_iacas_uri": IACAS_URI}), json!({}))),
+            served: vec![iaca_served()],
+            ids: &["Degree"],
+            judged: vec![Judged::anchors(iacas())],
+            fetches: vec![fetched(IACAS_URI, FetchPurpose::IssuerMetadata)],
         },
         Row {
             name: "IACAs in unpadded base64url reach the PDP in standard base64",

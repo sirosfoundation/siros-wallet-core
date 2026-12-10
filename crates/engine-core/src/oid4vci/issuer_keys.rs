@@ -176,7 +176,8 @@ pub struct IssuerKeys {
     /// signs: the offer's configurations that are no `mso_mdoc`.
     jwk_set: Option<JwkSet>,
     /// The IACA certificates, each the standard base64 of its DER, at least one. They anchor the
-    /// Document Signer certificates of the offer's `mso_mdoc` configurations.
+    /// Document Signer certificates of the offer's `mso_mdoc` configurations. They stand in for
+    /// an offer without one when neither the signer nor the JWK Set applies.
     iacas: Option<Vec<String>>,
 }
 
@@ -222,9 +223,15 @@ impl IssuerKeys {
     /// - The IACA certificates, when an offered configuration is `mso_mdoc` and the metadata
     ///   names `mdoc_iacas_uri`. The document is go-wallet-backend's
     ///   `{"iacas": [{"certificate": ...}]}`, and each certificate must parse as DER X.509.
-    /// - The JWK Set, when an offered configuration is of another format. It stands in too when
-    ///   neither the signer nor IACAs apply: go-wallet-backend's engine then reaches it
-    ///   (`internal/engine/oid4vci.go:1969-1994`), and the PDP judges no less.
+    /// - The JWK Set, when an offered configuration is of another format.
+    ///
+    /// A set applies when the offer holds its format and the issuer publishes it. When neither
+    /// the signer nor a set applies, each set of a format the offer lacks stands in. The PDP
+    /// then judges no less than go-wallet-backend's engine:
+    /// - The JWK Set stands in for an mdoc offer without IACAs. Go reaches it there
+    ///   (`internal/engine/oid4vci.go:1969-1994`).
+    /// - The IACAs stand in for an offer of other formats without a JWK Set. Go judges them
+    ///   there (`oid4vci.go:1941-1952`).
     ///
     /// go-wallet-backend's engine judges one set, the first of the IACAs, the signer and the JWK
     /// Set (`oid4vci.go:1936-1998`). Its IACAs thus replace the signer, and the PDP judges no key
@@ -248,26 +255,26 @@ impl IssuerKeys {
         allow_plaintext: bool,
     ) -> Result<Self, KeySourceRefusal> {
         let formats = OfferedFormats::of(metadata, offered);
-        let iacas = match &metadata.key_sources.mdoc_iacas_uri {
-            Some(uri) if formats.mdoc => {
-                let document = fetch_json(
-                    http,
-                    KeySource::MdocIacasUri,
-                    uri,
-                    FetchPurpose::IssuerMetadata,
-                    allow_plaintext,
-                )
-                .await?;
-                Some(iacas_of(&document)?)
-            }
-            _ => None,
-        };
         let signer = metadata.signer.clone();
-        let jwk_set = if formats.other || (signer.is_none() && iacas.is_none()) {
-            jwk_set(http, metadata, allow_plaintext).await?
+        let mut iacas = if formats.mdoc {
+            published_iacas(http, metadata, allow_plaintext).await?
         } else {
             None
         };
+        let mut jwk_set = if formats.other {
+            published_jwk_set(http, metadata, allow_plaintext).await?
+        } else {
+            None
+        };
+        // Neither the signer nor a set applies: each set of a format the offer lacks stands in.
+        if signer.is_none() && iacas.is_none() && jwk_set.is_none() {
+            if !formats.mdoc {
+                iacas = published_iacas(http, metadata, allow_plaintext).await?;
+            }
+            if !formats.other {
+                jwk_set = published_jwk_set(http, metadata, allow_plaintext).await?;
+            }
+        }
         Ok(Self {
             signer,
             jwk_set,
@@ -324,6 +331,27 @@ impl IssuerKeys {
     }
 }
 
+/// The IACA certificates at the URL `metadata`'s `mdoc_iacas_uri` names, fetched under the issuer
+/// metadata's limit. `None` when the metadata names no such URL.
+async fn published_iacas(
+    http: &dyn HttpClient,
+    metadata: &IssuerMetadata,
+    allow_plaintext: bool,
+) -> Result<Option<Vec<String>>, KeySourceRefusal> {
+    let Some(uri) = &metadata.key_sources.mdoc_iacas_uri else {
+        return Ok(None);
+    };
+    let document = fetch_json(
+        http,
+        KeySource::MdocIacasUri,
+        uri,
+        FetchPurpose::IssuerMetadata,
+        allow_plaintext,
+    )
+    .await?;
+    iacas_of(&document).map(Some)
+}
+
 /// The IACA certificates of a `mdoc_iacas_uri` document, each as the standard base64 of its DER.
 ///
 /// No published specification defines `mdoc_iacas_uri` or its document: OpenID4VCI 1.0 §12.2.4
@@ -367,7 +395,7 @@ fn iacas_of(document: &Value) -> Result<Vec<String>, KeySourceRefusal> {
 }
 
 /// The JWK Set of `metadata`, in [`IssuerKeys::gather`]'s order. `None` when no source is present.
-async fn jwk_set(
+async fn published_jwk_set(
     http: &dyn HttpClient,
     metadata: &IssuerMetadata,
     allow_plaintext: bool,

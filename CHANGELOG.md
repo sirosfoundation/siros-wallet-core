@@ -52,7 +52,8 @@ All notable changes to this workspace. The format follows
 - **The issuer's trust decision judges each key set for what it vouches for**, one PDP
   evaluation per set:
   - the signer of a signed metadata, always;
-  - the IACA certificates, when the offer holds an `mso_mdoc` configuration;
+  - the IACA certificates, when the offer holds an `mso_mdoc` configuration, or when neither the
+    signer nor the JWK Set applies;
   - the JWK Set, when the offer holds a configuration of another format, or when neither the
     signer nor IACAs apply.
 

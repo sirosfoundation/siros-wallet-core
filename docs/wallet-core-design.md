@@ -7839,10 +7839,13 @@ Issuer. engine-core judges each of the issuer's key sets for what it vouches for
 `Pdp::evaluate` per set:
 
 - the signer of a signed metadata, always (OpenID4VCI 1.0 §12.2.3);
-- the IACA certificates, when the offer holds an `mso_mdoc` configuration;
+- the IACA certificates, when the offer holds an `mso_mdoc` configuration, or when neither the
+  signer nor the JWK Set applies;
 - the JWK Set, when the offer holds a configuration of another format, or when neither the
   signer nor IACAs apply.
 
+A set applies when the offer holds its format and the issuer publishes it. With a stand-in, the
+PDP judges no less than go-wallet-backend's engine (`internal/engine/oid4vci.go:1941-1994`).
 The issuer is trusted when each evaluation trusts it, and the first refusal decides. Without a
 judged set, one evaluation carries no key. The IACAs ride the request's second slot,
 `mdoc_iacas`, with no `key_material`. `BackendProxyPdp` maps each request to one `/v1/evaluate`.

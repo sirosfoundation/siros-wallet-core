@@ -238,9 +238,8 @@ impl FlowHandler for Oid4vciFlow {
             .await;
 
         // The issuer's keys, read and fetched before the PDP is asked:
-        // the key material and, for an offer that holds an mdoc
-        // configuration, the IACA certificates. A source that fails
-        // refuses the flow.
+        // each key set `IssuerKeys::gather` judges for the offer. A
+        // source that fails refuses the flow.
         let issuer_keys = issuer_keys::IssuerKeys::gather(
             ctx.http().as_ref(),
             &issuer_metadata,
