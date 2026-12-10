@@ -205,7 +205,7 @@ impl WalletData {
             issuers,
             usable,
         };
-        drop(data.wallet(&[])?);
+        drop(data.offered(|_| true)?);
         drop(data.context()?);
         Ok(data)
     }
@@ -227,13 +227,20 @@ impl WalletData {
             .try_fold(context, |context, source| context.module(source))?)
     }
 
-    /// The core's wallet, the credentials `left_out` names left out: those phase 2 found it can
-    /// no longer present, for the re-run of phase 1.
+    /// The core's wallet: the credentials the wallet found usable, those `left_out` names left
+    /// out. Phase 1 offers no credential the wallet found unusable, as `main`'s matcher left it
+    /// out before matching; phase 2's `Platform::usable` checks again. `left_out` names those
+    /// phase 2 found it can no longer present, for the re-run of phase 1.
     pub(crate) fn wallet(&self, left_out: &[String]) -> Result<Wallet<'_>, WalletError> {
+        self.offered(|held| self.usable.contains(&held.id) && !left_out.contains(&held.id))
+    }
+
+    /// The core's wallet of the credentials `offered` keeps.
+    fn offered(&self, offered: impl Fn(&Registered) -> bool) -> Result<Wallet<'_>, WalletError> {
         let credentials = self
             .credentials
             .iter()
-            .filter(|held| !left_out.contains(&held.id))
+            .filter(|held| offered(held))
             .map(|held| {
                 let documents = held
                     .documents

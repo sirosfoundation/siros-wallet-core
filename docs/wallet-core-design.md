@@ -7697,7 +7697,8 @@ not grow.
 
 **The modules.** The engine implements the core's modules over its ports:
 - `Platform::now` reads the `Clock` port. `usable` reads the wallet's flags, and `authenticate`
-  reads the host's answer to `request_authentication`.
+  reads the host's answer to `request_authentication`. Phase 1 offers no credential whose flag
+  is false, as `main`'s matcher left one out; `usable` checks again in phase 2.
 - `Haip` verifies ES256 through p256 and seals JWEs through jose-rs.
 - `RequestDecryption` draws a P-256 key per POST from the `Rng` port and opens the Request Object
   (RFC 7516 §5.2), `zip` `DEF` included.
