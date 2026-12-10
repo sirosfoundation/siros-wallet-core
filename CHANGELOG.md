@@ -1077,6 +1077,10 @@ agreement:
 
 ### Changed
 
+- engine-conformance opens a request the engine encrypted to the issuer: an `http_out` step's
+  `jwe_key`, the issuer's private JWK, opens the compact JWE body, and `json` and the
+  encrypt-to-offer reply read the plaintext (OpenID4VCI 1.0 §8.2). engine-vectors D6 gives each
+  vector that offers a response key such an issuer.
 - engine-oid4vp keeps each answer to the core with the ask it answers, and finds it by the ask:
   the trust decisions, phase 2's fetches, and each round's signatures and format outputs. It
   matched them by position. A round that answered and left a listed ask unasked ends the flow.

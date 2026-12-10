@@ -157,6 +157,11 @@ pub struct HttpExpect {
     /// The engine must NOT make this request.
     #[serde(default)]
     pub must_refuse: Option<bool>,
+    /// The issuer's private JWK that opens the request body: a compact JWE the engine encrypted
+    /// to the issuer's `credential_request_encryption` key (OpenID4VCI 1.0 §8.2). `json`
+    /// matches the plaintext, and the reply's encrypt-to-offer form reads the offer from it.
+    #[serde(default)]
+    pub jwe_key: Option<serde_json::Value>,
 }
 
 /// The world's answer to the engine's request.

@@ -267,8 +267,14 @@ impl World {
                 ));
             }
         }
+        // A request the engine encrypted to the issuer opens under the vector's key first.
+        let body = match &http_out.expect.jwe_key {
+            Some(key) => opened(key, &request.body)
+                .map_err(|reason| format!("http_out step {consumed_index}: {reason}"))?,
+            None => request.body.clone(),
+        };
         if let Some(expected_json) = &http_out.expect.json {
-            let actual: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            let actual: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             if let Err(mismatch) = matches(expected_json, &actual, &mut bindings) {
                 return Err(format!("http_out step {consumed_index}: {mismatch}"));
             }
@@ -279,7 +285,7 @@ impl World {
         if let Some(state) = steps.get_mut(consumed_index) {
             state.1 = true;
         }
-        let request_json: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        let request_json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let body = reply_body(&http_out, &request_json);
         let mut headers = Vec::new();
         if let Some(content_type) = &http_out.reply.content_type {
@@ -364,6 +370,21 @@ impl World {
             .and_then(|answer| answer.value.clone())
             .unwrap_or(Value::Null))
     }
+}
+
+/// The plaintext of a request body the engine encrypted to the issuer: a compact JWE that the
+/// issuer's private JWK `key` opens (OpenID4VCI 1.0 §8.2).
+///
+/// # Errors
+///
+/// The reason: `key` is no JWK, or the body is no compact JWE that opens under it.
+fn opened(key: &Value, body: &[u8]) -> Result<Vec<u8>, String> {
+    let jwk = serde_json::from_value::<jose_rs::jwk::Jwk>(key.clone())
+        .map_err(|err| format!("jwe_key is no JWK: {err}"))?;
+    let text = std::str::from_utf8(body)
+        .map_err(|err| format!("the request body is no compact JWE: {err}"))?;
+    jose_rs::jwe::compact::decrypt_with_jwk(&jwk, text)
+        .map_err(|err| format!("the request body does not open under jwe_key: {err}"))
 }
 
 /// The reply body: a string is raw bytes, a plain JSON value is its
