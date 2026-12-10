@@ -244,8 +244,8 @@ pub async fn submit_jarm_error_response(
 /// that cannot be extracted (the Go engine's
 /// `computeVerifierJWKThumbprint`, which logs and continues).
 ///
-/// The digest is [`engine_core::jwk_thumbprint`]'s, over the JWK's
-/// JSON value: whatever key type RFC 7638 §3.2, RFC 8037 §2 or
+/// The digest is siros-mdoc's [`siros_mdoc::Thumbprint`], over the JWK's
+/// JSON text: whatever key type RFC 7638 §3.2, RFC 8037 §2 or
 /// RFC 9964 §6 names members for, the key is named the same way
 /// everywhere (#351).
 pub fn verifier_jwk_thumbprint(auth_req: &super::types::AuthorizationRequest) -> String {
@@ -261,8 +261,8 @@ pub fn verifier_jwk_thumbprint(auth_req: &super::types::AuthorizationRequest) ->
     let Ok(value) = serde_json::to_value(&jwk) else {
         return String::new();
     };
-    match engine_core::jwk_thumbprint::rfc7638_thumbprint(&value) {
-        Ok(digest) => jose_rs::base64url::encode(&digest),
+    match siros_mdoc::Thumbprint::of_text(&value.to_string()) {
+        Ok(thumbprint) => jose_rs::base64url::encode(thumbprint.as_bytes()),
         Err(_) => String::new(),
     }
 }

@@ -67,7 +67,8 @@ pub use doc_type::DocType;
 pub use presentation::DeviceAuthRefused;
 #[cfg(feature = "resolve")]
 pub use transcript::{
-    Handover, HandoverUri, SessionTranscript, SessionTranscriptBytes, Thumbprint, TranscriptError,
+    Handover, HandoverUri, SessionTranscript, SessionTranscriptBytes, Thumbprint, ThumbprintFault,
+    TranscriptError,
 };
 
 use std::error::Error;

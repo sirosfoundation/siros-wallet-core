@@ -1,11 +1,11 @@
-//! Known answers of the engine's RFC 7638 thumbprint: the thumbprints RFC 7638, Section 3.1,
+//! Known answers of the RFC 7638 thumbprint: the thumbprints RFC 7638, Section 3.1,
 //! RFC 8037, Appendix A.3 and RFC 9964, Appendix A.1 publish, digests computed over the
 //! canonical form by hand for the synthetic keys, and the refusals.
 
+use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine as _;
-use engine_core::jwk_thumbprint::{rfc7638_thumbprint, ThumbprintFault};
 use serde_json::json;
+use siros_mdoc::{Thumbprint, ThumbprintFault};
 
 /// The ML-DSA-44 public key of RFC 9964, Appendix A.1: the all-zeros seed's key, the example's
 /// `pub` member (its `raw_public_key`, base64url).
@@ -58,9 +58,9 @@ fn the_thumbprints_of_the_published_and_synthetic_keys() {
         ),
     ];
     for (jwk, expected) in cases {
-        let digest = rfc7638_thumbprint(&jwk)
+        let thumbprint = Thumbprint::of_text(&jwk.to_string())
             .unwrap_or_else(|fault| panic!("the thumbprint of {jwk}: {fault}"));
-        assert_eq!(URL_SAFE_NO_PAD.encode(digest), expected);
+        assert_eq!(URL_SAFE_NO_PAD.encode(thumbprint.as_bytes()), expected);
     }
 }
 
@@ -76,7 +76,7 @@ fn a_jwk_of_no_thumbprint_key_type_refuses() {
     ] {
         assert!(
             matches!(
-                rfc7638_thumbprint(&jwk),
+                Thumbprint::of_text(&jwk.to_string()),
                 Err(ThumbprintFault::KeyType { .. })
             ),
             "the JWK {jwk} has no thumbprint key type"
@@ -84,12 +84,14 @@ fn a_jwk_of_no_thumbprint_key_type_refuses() {
     }
 }
 
-/// A JWK missing one of its type's thumbprint members has no thumbprint at all — never one
-/// over the members that remain (RFC 7638, Section 3.2; RFC 9964, Section 6).
+/// A JWK missing one of its type's thumbprint members, or holding it as no string, has no
+/// thumbprint at all — never one over the members that remain (RFC 7638, Section 3.2;
+/// RFC 9964, Section 6).
 #[test]
 fn a_jwk_missing_a_thumbprint_member_refuses() {
     let cases = [
         (json!({"kty": "EC", "crv": "P-256", "x": "AA"}), "y"),
+        (json!({"kty": "EC", "crv": "P-256", "x": "AA", "y": 7}), "y"),
         (json!({"kty": "OKP", "crv": "Ed25519"}), "x"),
         (json!({"kty": "AKP", "alg": "ML-DSA-44"}), "pub"),
         (json!({"kty": "AKP", "pub": "AA"}), "alg"),
@@ -97,7 +99,7 @@ fn a_jwk_missing_a_thumbprint_member_refuses() {
         (json!({"kty": "oct", "kid": "k-1"}), "k"),
     ];
     for (jwk, member) in cases {
-        match rfc7638_thumbprint(&jwk) {
+        match Thumbprint::of_text(&jwk.to_string()) {
             Err(ThumbprintFault::Member {
                 member: missing, ..
             }) => {

@@ -35,7 +35,6 @@
 )]
 
 pub mod claims_path;
-pub mod jwk_thumbprint;
 pub mod oid4vci;
 pub mod runtime;
 

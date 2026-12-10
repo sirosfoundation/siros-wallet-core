@@ -1112,17 +1112,17 @@ fn public_jwk_for_header(jwk: &Value) -> Result<Value, CredentialError> {
 /// `jose.calculateJwkThumbprint(jwk, "sha256")` convention. The `kid`
 /// is always this thumbprint, never a random or conventional name.
 ///
-/// The members are [`crate::jwk_thumbprint`]'s — EC, RSA and
-/// `oct` (RFC 7638 §3.2), OKP (RFC 8037 §2) and AKP (RFC 9964 §6, the
-/// ML-DSA thumbprint, #351) — and a JWK has this thumbprint only when
+/// The members are siros-mdoc's [`siros_mdoc::Thumbprint`]'s — EC,
+/// RSA and `oct` (RFC 7638 §3.2), OKP (RFC 8037 §2) and AKP (RFC 9964 §6,
+/// the ML-DSA thumbprint, #351) — and a JWK has this thumbprint only when
 /// its key type's members are named and every one of them is present.
 /// Anything else refuses: the `kid` is data, and a key the engine
 /// cannot name must fail the request, never carry an empty string for
 /// a `kid` (#350).
 fn rfc7638_thumbprint(jwk: &Value) -> Result<String, CredentialError> {
-    let digest = crate::jwk_thumbprint::rfc7638_thumbprint(jwk)
+    let thumbprint = siros_mdoc::Thumbprint::of_text(&jwk.to_string())
         .map_err(|fault| CredentialError::Thumbprint(fault.to_string()))?;
-    Ok(base64url(&digest))
+    Ok(base64url(thumbprint.as_bytes()))
 }
 
 /// The engine-held key of a [super::encryption::ResponseKey], for the

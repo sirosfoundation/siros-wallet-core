@@ -16,6 +16,8 @@ wmp-core = { path = "../wmp-core" }
 # The core's reading of the Response URI's redirect_uri: its response_code
 # (OpenID4VP 1.0 §13.3, issue #239).
 siros-openid4vp = { workspace = true, features = ["uri"] }
+# The RFC 7638 thumbprint of the Verifier's encryption key (#351): siros-mdoc's `Thumbprint`.
+siros-mdoc = { workspace = true }
 # The host of an endpoint the End-User's act names (issue #336).
 fluent-uri = { workspace = true }
 jose-rs = { version = "0.13.1", default-features = false }

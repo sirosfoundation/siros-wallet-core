@@ -3,12 +3,10 @@
 //! confidentiality"), and the session it gives.
 
 use serde_json::Value;
-use siros_mdoc::{Handover, HandoverUri, SessionTranscript, Thumbprint};
+use siros_mdoc::{Handover, HandoverUri, SessionTranscript, Thumbprint, ThumbprintFault};
 use siros_openid4vp::cbor::CborError;
 use siros_openid4vp::ids::{ClientId, Nonce, Origin};
-use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::{Build, Registry};
-use siros_openid4vp::request::AgreeableKey;
 use siros_openid4vp::routing::ChannelKind;
 
 use crate::policy::{encrypted_mode, ClientIdFault, PolicyRule};
@@ -160,7 +158,7 @@ impl CheckedRequest {
         let known = self
             .encryption_keys
             .iter()
-            .any(|key| jwk_thumbprint(key) == Some(thumbprint));
+            .any(|key| matches!(jwk_thumbprint(key), Ok(own) if own == thumbprint));
         if !known {
             return Err(HandoverError::KeyNotInRequest(KeyNotInRequest));
         }
@@ -192,12 +190,12 @@ pub enum HandoverError {
     Cbor(#[source] CborError),
 }
 
-/// The JWK SHA-256 Thumbprint (RFC 7638) of a public key `jwk` the wallet can agree a key with,
-/// its `kid` present (OpenID4VP 1.0, Section 5.1): an EC key (RFC 7638, Section 3.2) or an OKP
-/// key (RFC 8037, Section 2). `None` for another key.
-#[must_use]
-pub fn jwk_thumbprint(jwk: &Value) -> Option<Thumbprint> {
-    let written = jwk.to_string();
-    let node = Node::parse(&written).ok()?;
-    Thumbprint::of(&AgreeableKey::of(&node)?)
+/// The JWK SHA-256 Thumbprint (RFC 7638) of a public key `jwk`, by siros-mdoc's
+/// [`Thumbprint::of_text`].
+///
+/// # Errors
+///
+/// [`ThumbprintFault`] for a key RFC 7638 gives no thumbprint of.
+pub fn jwk_thumbprint(jwk: &Value) -> Result<Thumbprint, ThumbprintFault> {
+    Thumbprint::of_text(&jwk.to_string())
 }
