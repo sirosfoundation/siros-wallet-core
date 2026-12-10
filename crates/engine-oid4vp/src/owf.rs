@@ -63,23 +63,22 @@ pub(crate) fn narrowed<'r>(request: &Request<'_>, refused: &'r Refused) -> Vec<&
     if own.is_empty() {
         return Vec::new();
     }
-    let mut scheme: Vec<(&'static str, String)> = SchemeProfile::new(OWF)
+    // Each of the scheme's refusals matches one of phase 1's, then leaves.
+    let mut scheme: Vec<Option<(&'static str, String)>> = SchemeProfile::new(OWF)
         .refusals(request, &own)
         .iter()
-        .map(key)
+        .map(|refusal| Some(key(refusal)))
         .collect();
     refused
         .refusals()
         .iter()
         .filter(|refusal| {
             let key = key(refusal);
-            match scheme.iter().position(|made| *made == key) {
-                Some(at) => {
-                    drop(scheme.swap_remove(at));
-                    true
-                }
-                None => false,
-            }
+            scheme
+                .iter_mut()
+                .find(|made| made.as_ref() == Some(&key))
+                .and_then(Option::take)
+                .is_some()
         })
         .collect()
 }

@@ -518,17 +518,23 @@ fn phase_one(
     }
 }
 
-/// The host's answer to the core's `ask`, taken from the answers the engine collected, each
-/// with the ask it answers. An ask the round did not list is the fault `unlisted` gives.
+/// The first answer still held for `ask` among the answers the engine collected, each with the
+/// ask it answers, taken out: each answer serves one ask. `None` when none is held.
+fn take<A: PartialEq, T>(answers: &mut [(A, Option<T>)], ask: &A) -> Option<T> {
+    answers
+        .iter_mut()
+        .find(|(asked, answer)| asked == ask && answer.is_some())
+        .and_then(|(_, answer)| answer.take())
+}
+
+/// The host's answer to the core's `ask` ([`take`]). An ask the round did not list is the fault
+/// `unlisted` gives.
 fn answered<A: PartialEq, T>(
-    answers: &mut Vec<(A, Result<T, SignFailed>)>,
+    answers: &mut [(A, Option<Result<T, SignFailed>>)],
     ask: &A,
     unlisted: impl FnOnce() -> Fault,
 ) -> Result<T, SignFailed> {
-    match answers.iter().position(|(asked, _)| asked == ask) {
-        Some(at) => answers.swap_remove(at).1,
-        None => Err(SignFailed::Fault(unlisted())),
-    }
+    take(answers, ask).unwrap_or_else(|| Err(SignFailed::Fault(unlisted())))
 }
 
 /// What phase 2's first step gives: the authentication it needs and the resources it fetches,
@@ -1064,30 +1070,27 @@ pub(crate) async fn run(
         &json!({ "message": "evaluating the verifier trust" }),
     )
     .await?;
-    let mut decisions: Vec<(Evaluation, Decision)> = Vec::with_capacity(questions.len());
+    let mut decisions: Vec<(Evaluation, Option<Decision>)> = Vec::with_capacity(questions.len());
     let mut refused_by_policy = false;
     for question in questions {
         let answer = setup.trust.decide(&ctx.ports, &question).await;
         refused_by_policy |= answer.refused;
-        decisions.push((question, answer.decision));
+        decisions.push((question, Some(answer.decision)));
     }
 
     // 3. The authentication under the decisions, each found by its question.
     let (step, unanswered) = {
         let context = wallet.context().map_err(flow_error)?;
         let mut unanswered = false;
-        let decide =
-            |question: &Evaluation| match decisions.iter().position(|(asked, _)| asked == question)
-            {
-                Some(at) => decisions.swap_remove(at).1,
-                None => {
-                    unanswered = true;
-                    Decision {
-                        verdict: Verdict::Deny,
-                        context: None,
-                    }
+        let decide = |question: &Evaluation| {
+            take(&mut decisions, question).unwrap_or_else(|| {
+                unanswered = true;
+                Decision {
+                    verdict: Verdict::Deny,
+                    context: None,
                 }
-            };
+            })
+        };
         let step = match envelope
             .questions(&registry, &config, &host)
             .and_then(|pending| pending.authenticate(decide, &config, &context, &host))
@@ -1264,7 +1267,7 @@ pub(crate) async fn run(
         let mut fetches = Vec::with_capacity(resources.len());
         for resource in resources {
             let fetched = resource_answer(ctx.http().send(resource_request(&resource)).await);
-            fetches.push((resource, fetched));
+            fetches.push((resource, Some(fetched)));
         }
         let mut seeds = Vec::new();
         for credential in presented_under(&authenticated, &ids, &zkp_req)? {
@@ -1298,12 +1301,11 @@ pub(crate) async fn run(
             )
             .and_then(|prepared| {
                 prepared.respond(
-                    |resource| match fetches.iter().position(|(asked, _)| asked == resource) {
-                        Some(at) => fetches.swap_remove(at).1,
-                        None => {
+                    |resource| {
+                        take(&mut fetches, resource).unwrap_or_else(|| {
                             overasked = true;
                             Fetched::Unfetched
-                        }
+                        })
                     },
                     &phase_two,
                 )
@@ -1346,12 +1348,12 @@ pub(crate) async fn run(
             let mut signatures = Vec::with_capacity(asks.len());
             for ask in asks {
                 let signed = sign(ctx, &ask).await;
-                signatures.push((ask, signed));
+                signatures.push((ask, Some(signed)));
             }
             let mut outputs = Vec::with_capacity(format_asks.len());
             for ask in format_asks {
                 let proved = prove(ctx, &ask, &zkp_req).await;
-                outputs.push((ask, proved));
+                outputs.push((ask, Some(proved)));
             }
             let round = signing.answer(
                 |ask| {
@@ -1371,7 +1373,9 @@ pub(crate) async fn run(
                 &phase_two,
             );
             // A round that answered asks every one it listed, each once (`Signing::answer`).
-            if round.is_ok() && !(signatures.is_empty() && outputs.is_empty()) {
+            let unasked = signatures.iter().any(|(_, answer)| answer.is_some())
+                || outputs.iter().any(|(_, answer)| answer.is_some());
+            if round.is_ok() && unasked {
                 return Err(flow_error(
                     "phase 2 left a signature or a format ask it listed unasked",
                 ));
