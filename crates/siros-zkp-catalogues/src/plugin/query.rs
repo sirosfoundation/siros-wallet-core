@@ -30,6 +30,7 @@ use super::{caused, fault, NymHost};
 use crate::age::AgeRange;
 use crate::catalogue::{self, AgeCheck, Catalogued, NymAuthQuery};
 use crate::layout::{Layout, Selection};
+use crate::pair::NymAuthOption;
 use crate::policy::{admitted, signed_and_encrypted, Seals, Verified};
 use crate::system::NymAuthSystem;
 use crate::verifier_id::{VerifierId, VerifierIdForm};
@@ -85,12 +86,8 @@ impl<'q> Read<'q> {
         };
         signed_and_encrypted(context.request().envelope(), &SealedModes)
             .map_err(|refusal| refused(QueryRule::Policy(refusal)))?;
-        Ok(Self::NymAuth(Box::new(NymQuery {
-            query,
-            nym,
-            formats,
-            options,
-        })))
+        let nym = NymQuery::new(query, nym, formats).ok_or_else(|| refused(QueryRule::Items))?;
+        Ok(Self::NymAuth(Box::new(nym)))
     }
 }
 
@@ -137,7 +134,8 @@ pub(super) fn stored(credential: &Credential<'_>) -> Result<StoredMdoc, Fault> {
         .map_err(|e| caused(detail!("{id}: the {DOCUMENT} document", id = id()), e))
 }
 
-/// A nym_auth query, its options and the Verifier's systems.
+/// A nym_auth query, its options and the Verifier's systems. The core's options are the nym_auth
+/// query's own, which only [`NymQuery::new`] reads.
 pub(super) struct NymQuery<'q> {
     query: &'q Query<'q>,
     nym: NymAuthQuery,
@@ -146,6 +144,27 @@ pub(super) struct NymQuery<'q> {
 }
 
 impl<'q> NymQuery<'q> {
+    /// The nym_auth query `nym` of the Credential Query `query`, its options the core's items of
+    /// `nym`'s own `_req_sets`; `None` for an index the core does not number.
+    fn new(query: &'q Query<'q>, nym: NymAuthQuery, formats: ZkpFormats) -> Option<Self> {
+        let options = options(nym.query())?;
+        Some(Self {
+            query,
+            nym,
+            formats,
+            options,
+        })
+    }
+
+    /// Each option with its index and the nym_auth option it is: [`NymQuery::new`] reads the
+    /// core's options from the nym_auth query's, one for one, in order.
+    fn paired(&self) -> impl Iterator<Item = (OptionIndex, NymAuthOption<'_>)> {
+        self.options
+            .indexed()
+            .map(|(index, _)| index)
+            .zip(self.nym.options())
+    }
+
     /// The query in phase 2, with nym_auth's `verifier_id` of the authenticated Verifier in the
     /// form `form`. It comes from the trust decision's facts when the request carries a
     /// registration certificate or the form is `semantic` (nym_auth rulebook, "Verifier
@@ -234,11 +253,9 @@ impl FormatQuery for NymQuery<'_> {
     ) -> Result<Vec<OptionIndex>, Fault> {
         let system = self.admitted_system(credential)?;
         Ok(self
-            .options
-            .indexed()
-            .zip(self.nym.options())
+            .paired()
             .filter(|(_, option)| option.pairs_with(&self.formats, system).is_ok())
-            .map(|((index, _), _)| index)
+            .map(|(index, _)| index)
             .collect())
     }
 
