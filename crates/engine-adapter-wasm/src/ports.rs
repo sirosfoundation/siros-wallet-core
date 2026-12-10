@@ -437,15 +437,18 @@ impl Host for JsHost {
     }
 
     async fn request_tx_code(&self, flow_id: &str) -> Result<String, HostError> {
-        Self::call(&self.tx_code, &serde_json::json!({ "flow_id": flow_id })).await
+        let ask = FlowAsk {
+            flow_id: flow_id.to_owned(),
+        };
+        Self::call(&self.tx_code, &ask).await
     }
 
     async fn open_authorization(&self, flow_id: &str, url: &str) -> Result<(), HostError> {
-        Self::call(
-            &self.open_authorization,
-            &serde_json::json!({ "flow_id": flow_id, "url": url }),
-        )
-        .await
+        let ask = AuthorizationAsk {
+            flow_id: flow_id.to_owned(),
+            url: url.to_owned(),
+        };
+        Self::call(&self.open_authorization, &ask).await
     }
 
     async fn request_vp(&self, params: VpParams) -> Result<VpResult, HostError> {
@@ -562,10 +565,26 @@ impl JsPdp {
 
 /// The page's resolution: the resolved document, as `/v1/resolve` states it under
 /// `context.trust_metadata`.
-#[derive(serde::Deserialize)]
-struct JsResolution {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Resolution {
     /// The resolved document, a JSON value.
-    metadata: serde_json::Value,
+    pub metadata: serde_json::Value,
+}
+
+/// The ask of a callback that names its flow alone: `txCode`.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct FlowAsk {
+    /// The flow.
+    pub flow_id: String,
+}
+
+/// The ask of `openAuthorization`: the authorization URL the host opens.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct AuthorizationAsk {
+    /// The flow.
+    pub flow_id: String,
+    /// The URL.
+    pub url: String,
 }
 
 /// Calls a PDP callback with the serialized request and deserializes its answer.
@@ -606,7 +625,7 @@ impl Pdp for JsPdp {
         let Some(resolve) = &self.resolve else {
             return Err(PdpError::NotImplemented);
         };
-        let resolution: JsResolution = ask_pdp(resolve, &request).await?;
+        let resolution: Resolution = ask_pdp(resolve, &request).await?;
         let metadata = serde_json::to_vec(&resolution.metadata)
             .map_err(|err| PdpError::Error(format!("the resolved document: {err}")))?;
         Ok(engine_ports::ResolveResponse {

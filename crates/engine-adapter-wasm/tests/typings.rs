@@ -2,6 +2,10 @@
 //! the JS boundary. The oracle is serde_json over engine-ports' types and the adapter's fetch
 //! types:
 //! - an interface declares exactly the members a filled value serializes;
+//! - each member's declared type admits the member's value: its primitive, its array, its
+//!   literal, its interface or its union;
+//! - a member typed `T | null` reads when it is `null`, and an `Integer` member refuses a
+//!   fraction;
 //! - a member is optional exactly when serde reads the value without it;
 //! - a string-literal member holds the literal the value serializes;
 //! - a string-literal union holds exactly the enum's serialized variants;
@@ -89,6 +93,86 @@ fn literals(name: &str) -> Vec<String> {
     )
 }
 
+/// The alternatives of the type `kind` at its top level: `A | B[] | { a: C }` has three.
+fn alternatives(kind: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0_i32, 0);
+    for (at, c) in kind.char_indices() {
+        match c {
+            '{' | '(' | '<' | '[' => depth += 1,
+            '}' | ')' | '>' | ']' => depth -= 1,
+            '|' if depth == 0 => {
+                parts.push(kind[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(kind[start..].trim());
+    parts.into_iter().filter(|part| !part.is_empty()).collect()
+}
+
+/// Whether the declared type `kind` admits `value`.
+fn admits(kind: &str, value: &Value) -> bool {
+    let options = alternatives(kind);
+    if options.len() > 1 {
+        return options.iter().any(|option| admits(option, value));
+    }
+    let kind = kind.trim();
+    if let Some(element) = kind.strip_suffix("[]") {
+        return value
+            .as_array()
+            .is_some_and(|items| items.iter().all(|item| admits(element, item)));
+    }
+    if let Some(literal) = kind.strip_prefix('"').and_then(|k| k.strip_suffix('"')) {
+        return *value == json!(literal);
+    }
+    if let Some(members) = kind.strip_prefix('{').and_then(|k| k.strip_suffix('}')) {
+        let object = value.as_object();
+        return object.is_some_and(|object| {
+            members
+                .split(';')
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .all(|member| {
+                    let (name, member_kind) = member.split_once(':').expect("a member");
+                    let name = name.trim().trim_end_matches('?');
+                    object
+                        .get(name)
+                        .is_none_or(|member_value| admits(member_kind, member_value))
+                })
+        });
+    }
+    match kind {
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "Integer" => value.is_u64() || value.is_i64(),
+        "boolean" => value.is_boolean(),
+        "true" => *value == json!(true),
+        "null" => value.is_null(),
+        "JsonValue" | "unknown" => true,
+        named if code().contains(&format!("export interface {named} ")) => {
+            value.as_object().is_some_and(|object| {
+                interface(named).iter().all(|(member, _, member_kind)| {
+                    object
+                        .get(member)
+                        .is_none_or(|member_value| admits(member_kind, member_value))
+                })
+            })
+        }
+        named => {
+            let head = format!("export type {named} =");
+            let code = code();
+            let start = code
+                .find(&head)
+                .unwrap_or_else(|| panic!("no declaration of {named}"))
+                + head.len();
+            let body = &code[start..start + code[start..].find(';').expect("a closed type")];
+            admits(body, value)
+        }
+    }
+}
+
 /// Checks the interface `name` against `filled`, a value of `T` whose every optional member is
 /// present.
 fn check<T: Serialize + DeserializeOwned>(name: &str, filled: &T) {
@@ -116,6 +200,50 @@ fn check_json<T: DeserializeOwned>(name: &str, value: &Value) {
         if let Some(literal) = kind.strip_prefix('"').and_then(|k| k.strip_suffix('"')) {
             assert_eq!(object[member], json!(literal), "{name}.{member}");
         }
+        assert!(
+            admits(kind, &object[member]),
+            "{name}.{member}: the declared {kind} does not admit {}",
+            object[member]
+        );
+        let options = alternatives(kind);
+        if options.contains(&"null") {
+            let mut nulled = object.clone();
+            nulled.insert(member.clone(), Value::Null);
+            assert!(
+                serde_json::from_value::<T>(Value::Object(nulled)).is_ok(),
+                "{name}.{member}: declared {kind}, and serde refuses null"
+            );
+        }
+        if options == ["Integer"] {
+            let mut fraction = object.clone();
+            fraction.insert(member.clone(), json!(0.5));
+            assert!(
+                serde_json::from_value::<T>(Value::Object(fraction)).is_err(),
+                "{name}.{member}: declared Integer, and serde reads a fraction"
+            );
+        }
+    }
+}
+
+/// The JSON of `value`.
+fn json_of(value: &impl Serialize) -> Value {
+    serde_json::to_value(value).expect("JSON")
+}
+
+/// Checks the union of interfaces `name` against `values`, one serialized value of each variant
+/// of its enum: the union admits each, and holds as many interfaces as the enum has variants.
+fn check_object_union(name: &str, values: &[Value]) {
+    let head = format!("export type {name} =");
+    let code = code();
+    let start = code.find(&head).unwrap_or_else(|| panic!("no type {name}")) + head.len();
+    let body = &code[start..start + code[start..].find(';').expect("a closed type")];
+    assert_eq!(
+        alternatives(body).len(),
+        values.len(),
+        "{name}: the variants"
+    );
+    for value in values {
+        assert!(admits(name, value), "{name} does not admit {value}");
     }
 }
 
@@ -448,6 +576,73 @@ fn each_interface_declares_the_members_serde_writes_and_reads() {
         &AuthenticationResult {
             completed_at: 1,
             factors: vec![knowledge],
+        },
+    );
+    check_object_union(
+        "SignalReading",
+        &[
+            json_of(&SignalReading::Ok(json!(1))),
+            json_of(&SignalReading::Unavailable),
+            json_of(&SignalReading::Denied),
+        ],
+    );
+    check_object_union(
+        "AuthenticationFactor",
+        &[
+            json_of(&knowledge),
+            json_of(&AuthenticationFactor::Possession {
+                holder: KeyHolder::Software,
+            }),
+            json_of(&AuthenticationFactor::Inherence {
+                modality: InherenceModality::Face,
+                external_sensor: false,
+                isolation: InherenceIsolation::Hardware,
+                false_accepts_one_in: std::num::NonZeroU32::new(50_000),
+                attack_detection: AttackDetectionReport::Present,
+            }),
+        ],
+    );
+    check_object_union(
+        "Recipient",
+        &[
+            json_of(&Recipient::DcApi),
+            json_of(&Recipient::Verifier { host: text() }),
+            json_of(&Recipient::Unverified { host: text() }),
+        ],
+    );
+    check(
+        "Declined",
+        &engine_adapter_wasm::ports::Declined { declined: true },
+    );
+    check(
+        "Resolution",
+        &engine_adapter_wasm::ports::Resolution {
+            metadata: json!({"id": "did:web:v.example"}),
+        },
+    );
+    check(
+        "FlowAsk",
+        &engine_adapter_wasm::ports::FlowAsk { flow_id: text() },
+    );
+    check(
+        "AuthorizationAsk",
+        &engine_adapter_wasm::ports::AuthorizationAsk {
+            flow_id: text(),
+            url: "https://as.example/authorize".to_owned(),
+        },
+    );
+    check(
+        "StoredCredential",
+        &engine_adapter_wasm::register::StoredCredential {
+            id: text(),
+            format: "dc+sd-jwt".to_owned(),
+            data: text(),
+            key_id: Some(text()),
+            type_metadata: Some("{}".to_owned()),
+            extends: vec![text()],
+            issuer_display: Some("[]".to_owned()),
+            configuration: Some("{}".to_owned()),
+            response: Some("{}".to_owned()),
         },
     );
     check("RecipientDcApi", &Recipient::DcApi);

@@ -10,35 +10,35 @@ use wasm_bindgen::prelude::*;
 
 /// A credential as the page stores it, with what the page resolved beside it. Each resolved
 /// document is JSON text, as the page received it.
-#[derive(serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredCredential {
+pub struct StoredCredential {
     /// The page's id of the credential: its id in the wallet the core reads.
-    id: String,
+    pub id: String,
     /// The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
     /// or `mso_mdoc`.
-    format: String,
+    pub format: String,
     /// The compact SD-JWT, or the base64url of an mdoc's IssuerSigned, Document or one-document
     /// DeviceResponse.
-    data: String,
+    pub data: String,
     /// The id of the key the credential binds, when the page holds it.
     #[serde(default)]
-    key_id: Option<String>,
+    pub key_id: Option<String>,
     /// An SD-JWT VC's effective Type Metadata (SD-JWT VC §6).
     #[serde(default)]
-    type_metadata: Option<String>,
+    pub type_metadata: Option<String>,
     /// Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
     #[serde(default)]
-    extends: Vec<String>,
+    pub extends: Vec<String>,
     /// The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4).
     #[serde(default)]
-    issuer_display: Option<String>,
+    pub issuer_display: Option<String>,
     /// The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4).
     #[serde(default)]
-    configuration: Option<String>,
+    pub configuration: Option<String>,
     /// The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3).
     #[serde(default)]
-    response: Option<String>,
+    pub response: Option<String>,
 }
 
 /// `registerCredential`'s answer for a format the core path reads, as the page receives it:

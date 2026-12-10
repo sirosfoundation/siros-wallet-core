@@ -21,8 +21,8 @@ use engine_ports::{
     Act, ActParams, ActResult, AttestationParams, AttestationResult, AuthenticationFactor,
     AuthenticationParams, AuthenticationResult, ConsentParams, ConsentResult, CoreConsentParams,
     CoreConsentResult, DpopProofParams, DpopProofResult, Host, HostError, KeyHolder, MatchParams,
-    MatchResult, RegisteredCredential, RegisteredDocument, SignParams, SignResult, VpParams,
-    VpResult, WalletParams, WalletResult, Wording,
+    MatchResult, RegisteredCredential, SignParams, SignResult, VpParams, VpResult, WalletParams,
+    WalletResult, Wording,
 };
 
 use wasm_bindgen::prelude::*;
@@ -839,31 +839,38 @@ impl MiniHost {
         }
     }
 
-    /// The held credentials as siros-sdjwt and siros-mdoc register them: the PID as `mini-pid`,
-    /// and the mDL as `mini-mdl` when the host holds one. Both bind the device key.
+    /// The held credentials as engine-host-match registers them, at the page's clock: the PID as
+    /// `mini-pid`, and the mDL as `mini-mdl` when the host holds one, each bound to the device
+    /// key. The mini host provisions no trust store, so no issuer chain reaches a Trusted List.
     fn registered(&self) -> Result<Vec<RegisteredCredential>, String> {
-        let pid = siros_sdjwt::Registered::of(&self.pid, &siros_sdjwt::Resolved::default())
-            .map_err(|err| format!("the PID does not register: {err}"))?;
-        let mut credentials = vec![registered(
-            "mini-pid",
-            siros_sdjwt::DOCUMENT,
-            pid.view().as_bytes(),
-            pid.document().as_bytes(),
-        )?];
+        let now = crate::unix_seconds(js_sys::Date::now() / 1000.0)
+            .and_then(|seconds| u64::try_from(seconds).ok())
+            .map(siros_openid4vp::host::Timestamp)
+            .ok_or_else(|| "the page's clock is unreadable".to_owned())?;
+        let trust = siros_trust::TrustStore::parse("[]")
+            .map_err(|err| format!("the empty trust store: {err}"))?;
+        let mut store = vec![engine_host_match::StoreCredential {
+            store_id: "mini-pid".to_owned(),
+            format: "dc+sd-jwt".to_owned(),
+            data: self.pid.clone(),
+            binding_kid: Some("mini-pid".to_owned()),
+        }];
         if let Some(mdl) = &self.mdl {
-            let mdl = siros_mdoc::registration::Registered::of(
-                &mdl.stored()?,
-                &siros_mdoc::registration::Resolved::default(),
-            )
-            .map_err(|err| format!("the mDL does not register: {err}"))?;
-            credentials.push(registered(
-                "mini-mdl",
-                siros_mdoc::issuer_signed::DOCUMENT,
-                mdl.view().as_bytes(),
-                mdl.document().as_bytes(),
-            )?);
+            store.push(engine_host_match::StoreCredential {
+                store_id: "mini-mdl".to_owned(),
+                format: "mso_mdoc".to_owned(),
+                data: mdl.stored()?,
+                binding_kid: Some("mini-mdl".to_owned()),
+            });
         }
-        Ok(credentials)
+        let projection = engine_host_match::store_wallet(
+            &store,
+            engine_host_match::Provisioned { trust: &trust, now },
+        );
+        if let Some(refused) = projection.unusable.first() {
+            return Err(format!("a held credential does not register: {refused}"));
+        }
+        Ok(projection.credentials)
     }
 
     /// The device key's public JWK — for the plan's key registration, if
@@ -1256,28 +1263,6 @@ impl Host for MiniHost {
     /// Progress: swallowed. The page observes the flow through the
     /// resolved request promises; the suites see only the wire.
     fn progress(&self, _flow_id: &str, _step: &str, _detail: Option<String>) {}
-}
-
-/// A held credential as the wallet ask registers it, bound to the device key.
-fn registered(
-    id: &str,
-    format: &str,
-    view: &[u8],
-    document: &[u8],
-) -> Result<RegisteredCredential, String> {
-    Ok(RegisteredCredential {
-        id: id.to_owned(),
-        format: format.to_owned(),
-        view: String::from_utf8(view.to_vec())
-            .map_err(|err| format!("the {id} view is no UTF-8: {err}"))?,
-        documents: vec![RegisteredDocument {
-            key: format.to_owned(),
-            content: URL_SAFE_NO_PAD.encode(document),
-        }],
-        bound: true,
-        authorities: Vec::new(),
-        usable: true,
-    })
 }
 
 /// The Arc helper the dispatcher's ports need.
