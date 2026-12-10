@@ -335,6 +335,21 @@ fn the_dpop_algorithm_follows_the_server() {
         preference.dpop_algorithm(&as_metadata(Some(json!(["PS256"])))),
         Err(KeyAlgorithmError::NoCommon { .. })
     ));
+    // RFC 9449 §5.1: a JSON array of `alg` values. A member that holds another value is
+    // refused as malformed, its ES256 among the names notwithstanding.
+    for malformed in [
+        json!(["ES256", 256]),
+        json!("ES256"),
+        json!({"alg": "ES256"}),
+    ] {
+        assert!(
+            matches!(
+                preference.dpop_algorithm(&as_metadata(Some(malformed.clone()))),
+                Err(KeyAlgorithmError::Malformed { .. })
+            ),
+            "{malformed}"
+        );
+    }
     let es384 = preference
         .dpop_algorithm(&as_metadata(Some(json!(["ES384"]))))
         .unwrap();
