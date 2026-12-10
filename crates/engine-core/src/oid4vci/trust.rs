@@ -64,8 +64,10 @@ pub async fn evaluate_issuer_trust(
             resource_type: Some("credential-issuer".to_owned()),
             // The issuer evaluation carries no context (the Go
             // engine's EvaluateIssuer has none — the verifier's
-            // buildVerifierEvalContext is the presentation side's).
-            context: serde_json::json!({}),
+            // buildVerifierEvalContext is the presentation side's),
+            // but the Trust Chain a federation signer's header
+            // carried.
+            context: keys.context(),
         })
         .await
         .map_err(|err| match err {

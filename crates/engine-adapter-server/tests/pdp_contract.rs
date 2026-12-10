@@ -326,6 +326,45 @@ async fn the_iaca_slot_is_an_x5c_evaluation_of_its_own() {
     }
 }
 
+/// A key id rides a `kid` resource, whatever its form: a DID URL, or the `kid` that names a key
+/// of a federation Entity's metadata (OpenID4VCI 1.0 §12.2.3: "x5c, kid or trust_chain"). The
+/// engine writes it as a JSON string.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_id_rides_a_kid_resource() {
+    for kid in ["did:web:issuer.example#key-1", "issuer-signing"] {
+        let proxy = scripted_proxy();
+        let base = serve(std::sync::Arc::clone(&proxy)).await;
+        let pdp = BackendProxyPdp::new(&Config {
+            pdp_url: base,
+            pdp_token: "t".to_owned(),
+            ..Config::default()
+        });
+        pdp.evaluate(EvaluationRequest {
+            subject: "https://issuer.example".to_owned(),
+            key_material: serde_json::json!(kid).to_string().into_bytes(),
+            mdoc_iacas: Vec::new(),
+            resource_type: Some("credential-issuer".to_owned()),
+            context: serde_json::json!({"trust_chain": ["eyJ.leaf.sig"]}),
+        })
+        .await
+        .expect("the evaluation binds");
+        let [body] = bound(&proxy)
+            .try_into()
+            .unwrap_or_else(|bodies: Vec<_>| panic!("{kid}: one evaluation, got {}", bodies.len()));
+        assert_eq!(body["resource"]["type"], "kid", "{kid}: {body}");
+        assert_eq!(
+            body["resource"]["key"],
+            serde_json::json!([kid]),
+            "{kid}: {body}"
+        );
+        assert_eq!(
+            body["context"]["trust_chain"],
+            serde_json::json!(["eyJ.leaf.sig"]),
+            "{kid}: {body}"
+        );
+    }
+}
+
 /// A `did:`-schemed subject binds the same as an https one (the key
 /// holder), the DID resolution's matched JWK as the resource - the
 /// scheme rides the id, the routed policy's one subject type matches

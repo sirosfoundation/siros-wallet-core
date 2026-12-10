@@ -187,6 +187,7 @@ impl FlowHandler for Oid4vciFlow {
 
         let issuer_metadata = issuer::resolve_issuer_metadata(
             ctx.http().as_ref(),
+            ctx.pdp().as_ref(),
             &offer.credential_issuer,
             ctx.ports.metadata_type,
             false,
@@ -1056,6 +1057,7 @@ async fn resume_authorization_code(
 
     let mut issuer_metadata = issuer::resolve_issuer_metadata(
         ctx.http().as_ref(),
+        ctx.pdp().as_ref(),
         &offer.credential_issuer,
         ctx.ports.metadata_type,
         false,

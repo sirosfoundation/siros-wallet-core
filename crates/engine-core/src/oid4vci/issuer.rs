@@ -2,7 +2,7 @@
 //! fallback), the exact identity check, the `metadata_type` policy, and
 //! the 10 MB size limit — the S1 resolver's second step.
 
-use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest, RedirectPolicy};
+use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest, Pdp, RedirectPolicy};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -35,9 +35,11 @@ pub(crate) const MAX_METADATA_BYTES: usize = 10 * 1024 * 1024;
 /// - 406 fallback only when the `metadata_type` policy allows it.
 ///
 /// `now_unix` is the Clock port's time. A signed metadata's `exp` and `nbf`
-/// are read against it.
+/// are read against it. `pdp` answers the trust question of a signed
+/// metadata whose header names its key by `kid` or `trust_chain`.
 pub async fn resolve_issuer_metadata(
     http: &dyn HttpClient,
+    pdp: &dyn Pdp,
     credential_issuer: &str,
     metadata_type: MetadataType,
     allow_plaintext: bool,
@@ -86,7 +88,9 @@ pub async fn resolve_issuer_metadata(
                     &response.headers,
                     credential_issuer,
                     now_unix,
-                )?;
+                    pdp,
+                )
+                .await?;
 
                 // The deployment's `metadata_type` policy: a `require-*` policy refuses the
                 // other form (OpenID4VCI 1.0 §12.2.2). `parse_metadata` refused a signature that
@@ -205,11 +209,12 @@ fn build_fallback_url(credential_issuer: &str) -> String {
 /// - A JSON document's `signed_metadata` member is a signed JWT (draft 13 §11.2.3). Its verified
 ///   claims replace the plain members of the same name: "metadata values conveyed in the signed
 ///   JWT MUST take precedence over the corresponding values conveyed using plain JSON elements".
-fn parse_metadata(
+async fn parse_metadata(
     body: &[u8],
     headers: &[(String, String)],
     credential_issuer: &str,
     now_unix: i64,
+    pdp: &dyn Pdp,
 ) -> Result<IssuerMetadata, IssuerMetadataError> {
     let content_type = headers
         .iter()
@@ -231,7 +236,8 @@ fn parse_metadata(
             .map_err(|_| SignedMetadataRefusal::Malformed)?
             .trim_ascii();
         let verified =
-            signed_metadata::verify(jws, SignedForm::Document, credential_issuer, now_unix)?;
+            signed_metadata::verify(jws, SignedForm::Document, credential_issuer, now_unix, pdp)
+                .await?;
         return metadata_of(
             &Value::Object(verified.claims),
             Some(verified.signer),
@@ -247,7 +253,8 @@ fn parse_metadata(
         None | Some(Value::Null) => metadata_of(&Value::Object(document), None, body.to_vec()),
         Some(Value::String(jws)) => {
             let verified =
-                signed_metadata::verify(&jws, SignedForm::Member, credential_issuer, now_unix)?;
+                signed_metadata::verify(&jws, SignedForm::Member, credential_issuer, now_unix, pdp)
+                    .await?;
             document.extend(verified.claims);
             let document = Value::Object(document);
             let raw = document.to_string().into_bytes();

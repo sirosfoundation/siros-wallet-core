@@ -6,9 +6,21 @@
 //! 1.0 §12.2.3: "the Wallet MUST establish trust in the signer of the metadata. Otherwise, the
 //! Wallet MUST reject the signed metadata." The key the signature verified under is the key
 //! material of that trust decision.
+//!
+//! §12.2.3 names the header members that convey the key: "using JOSE header parameters like x5c,
+//! kid or trust_chain". The engine reads `x5c`, `jwk`, `kid` and `trust_chain`. It fetches no key
+//! by URL: `x5u` (RFC 7515 §4.1.5) and `jku` (§4.1.2) are none of §12.2.3's examples, and HAIP 1.0
+//! §4.1 requires `x5c` alone ("Key resolution to validate the signed Issuer Metadata MUST be
+//! supported using the x5c JOSE header parameter"). A header that names its key by them alone
+//! is refused as [`SignedMetadataRefusal::NoKey`].
 
+use engine_ports::{EvaluationRequest, Pdp};
 use jose_rs::jws::{compact, x5};
+use jose_rs::JoseHeader;
 use serde_json::{Map, Value};
+use siros_federation::{FederationMetadata, FederationRefusal, TrustChain};
+use siros_openid4vp::jose::{NotPublicJwk, PublicJwk};
+use siros_openid4vp::json::Node;
 
 /// The one algorithm the engine verifies a signed metadata with. HAIP 1.0 §7 names ES256 for
 /// "signed Issuer metadata" as for "signed presentation requests". The engine's `Haip` module
@@ -36,6 +48,14 @@ pub const MEDIA_TYPES: [&str; 3] = [
 
 /// The member that carries the signed form inside a JSON document (draft 13 §11.2.3).
 pub(crate) const MEMBER: &str = "signed_metadata";
+
+/// The Entity Type of a Credential Issuer's federation metadata. OpenID Federation for Wallet
+/// Architectures 1.0, draft 06, §6.3: "The OpenID Federation Entity Type Identifier for the
+/// Credential Issuer is openid_credential_issuer."
+const ISSUER_ENTITY_TYPE: &str = "openid_credential_issuer";
+
+/// The action of the issuer's trust question, as the flow's trust decision names it.
+const ISSUER_ACTION: &str = "credential-issuer";
 
 /// The clock skew allowed on `exp` and `nbf`. RFC 7519 §4.1.4 allows "some small leeway,
 /// usually no more than a few minutes, to account for clock skew".
@@ -76,10 +96,34 @@ pub enum SignedMetadataRefusal {
         /// The `typ` as received.
         typ: Option<String>,
     },
-    /// The header carries neither `x5c` nor `jwk`. The engine resolves the signer's key from
-    /// these two alone (RFC 7515 §4.1.3, §4.1.6).
-    #[error("the header carries no x5c and no jwk")]
+    /// The header carries none of `x5c`, `jwk`, `kid` and `trust_chain`, the members the engine
+    /// resolves the signer's key from (RFC 7515 §4.1.3, §4.1.4, §4.1.6; OpenID Federation §4.3).
+    #[error("the header carries no x5c, jwk, kid or trust_chain")]
     NoKey,
+    /// The header carries `trust_chain` without `kid`. OpenID4VCI 1.0 Appendix F.1 of a
+    /// `trust_chain` header: "When used for signature verification, the header parameter kid MUST
+    /// be present."
+    #[error("the header carries trust_chain without kid")]
+    TrustChainWithoutKid,
+    /// The `kid` or the `trust_chain`, or the federation metadata the trust decision states,
+    /// breaks the rule siros-federation's reader holds.
+    #[error("{0}")]
+    Federation(FederationRefusal),
+    /// The key the federation metadata states is no public JWK (RFC 7517 §4; RFC 7518 §6).
+    #[error("the stated key: {0}")]
+    StatedKey(NotPublicJwk),
+    /// The PDP answered that it does not trust the issuer's federation.
+    #[error("the PDP does not trust the signer's federation: {reason}")]
+    SignerUntrusted {
+        /// The PDP's reason, empty when it gave none.
+        reason: String,
+    },
+    /// The PDP failed. The engine fails closed.
+    #[error("the PDP failed on the signer's federation: {detail}")]
+    TrustService {
+        /// The port's error.
+        detail: String,
+    },
     /// The `x5c` leaf or the `jwk` holds no public key the engine reads.
     #[error("the header's x5c leaf or jwk holds no usable key")]
     Key,
@@ -131,6 +175,14 @@ enum SignerKey {
     Chain(Vec<String>),
     /// The public form of the `jwk` (RFC 7515 §4.1.3).
     Jwk(Value),
+    /// The key of the issuer's federation metadata that the `kid` names, and the `trust_chain`
+    /// the header carried.
+    Federation {
+        /// The key, as the trust decision stated it.
+        jwk: Value,
+        /// The header's `trust_chain`, when it carried one.
+        trust_chain: Option<Value>,
+    },
 }
 
 impl MetadataSigner {
@@ -142,9 +194,24 @@ impl MetadataSigner {
             SignerKey::Chain(chain) => {
                 Value::Array(chain.iter().cloned().map(Value::String).collect())
             }
-            SignerKey::Jwk(jwk) => jwk.clone(),
+            SignerKey::Jwk(jwk) | SignerKey::Federation { jwk, .. } => jwk.clone(),
         };
         value.to_string().into_bytes()
+    }
+
+    /// The context of the issuer's trust decision: the `trust_chain` a federation signer's
+    /// header carried, so the PDP evaluates the key under the same chain. Empty otherwise.
+    #[must_use]
+    pub fn context(&self) -> Value {
+        let mut context = Map::new();
+        if let SignerKey::Federation {
+            trust_chain: Some(chain),
+            ..
+        } = &self.0
+        {
+            context.insert("trust_chain".to_owned(), chain.clone());
+        }
+        Value::Object(context)
     }
 }
 
@@ -162,14 +229,16 @@ pub(crate) struct Verified {
 /// `now_unix`, in RFC 7515 §5.2's order:
 /// 1. the header parses, and its `alg` is ES256;
 /// 2. a served document's `typ` is `openidvci-issuer-metadata+jwt`;
-/// 3. the key comes from the `x5c` leaf, else from the `jwk`;
+/// 3. the key comes from the `x5c` leaf, else from the `jwk`, else from the federation metadata
+///    the `kid` names ([`federation_key`], which asks `pdp`);
 /// 4. the signature verifies under that key;
 /// 5. the payload's claims hold the form's rules.
-pub(crate) fn verify(
+pub(crate) async fn verify(
     jws: &str,
     form: SignedForm,
     credential_issuer: &str,
     now_unix: i64,
+    pdp: &dyn Pdp,
 ) -> Result<Verified, SignedMetadataRefusal> {
     let header = compact::decode_header(jws).map_err(|_| SignedMetadataRefusal::Malformed)?;
     if header.alg != ALGORITHM {
@@ -193,7 +262,7 @@ pub(crate) fn verify(
                 .map_err(|_| SignedMetadataRefusal::Key)?;
             (key, SignerKey::Jwk(public))
         }
-        (None, None) => return Err(SignedMetadataRefusal::NoKey),
+        (None, None) => federation_key(&header, credential_issuer, pdp).await?,
     };
     let payload =
         compact::verify_with_jwk(&key, jws).map_err(|_| SignedMetadataRefusal::Signature)?;
@@ -206,6 +275,92 @@ pub(crate) fn verify(
         claims,
         signer: MetadataSigner(signer),
     })
+}
+
+/// The key of the issuer's federation metadata that the header's `kid` names. The PDP verifies
+/// the Trust Chain, as it does for siros-federation's `openid_federation` prefix; the engine holds
+/// no chain verifier.
+/// 1. `trust_chain`, when present, is a non-empty array of strings ([`TrustChain::read`]).
+/// 2. `kid` is present and non-empty. Appendix F.1 requires it beside a `trust_chain`.
+/// 3. The PDP receives the issuer's trust question: the issuer as the subject, the `kid` as the
+///    key material, the action `credential-issuer`, and the `trust_chain` in the context. Without
+///    a chain, the trust service resolves the issuer's own from its Entity Identifier.
+/// 4. A trusted answer states the issuer's federation metadata ([`FederationMetadata::read`]).
+///    OpenID Federation for Wallet Architectures draft 06 §6.3.1: when a trust framework requires
+///    the issuer to sign its metadata, "the public key material used to verify that signature
+///    SHOULD be provided in the jwks parameter" of that metadata.
+/// 5. The `kid` names one signing key of its `jwks` ([`FederationMetadata::signing_key`]), and
+///    the key is public ([`PublicJwk::parse`]).
+///
+/// The signature must still verify under the key before the metadata counts.
+async fn federation_key(
+    header: &JoseHeader,
+    credential_issuer: &str,
+    pdp: &dyn Pdp,
+) -> Result<(jose_rs::jwk::Jwk, SignerKey), SignedMetadataRefusal> {
+    let trust_chain = header
+        .extra
+        .get("trust_chain")
+        .map(|chain| {
+            TrustChain::read(&core_node(chain)?)
+                .map(|_| chain.clone())
+                .map_err(SignedMetadataRefusal::Federation)
+        })
+        .transpose()?;
+    let kid = match header.kid.as_deref() {
+        Some("") => return Err(SignedMetadataRefusal::Federation(FederationRefusal::Kid)),
+        Some(kid) => kid,
+        None if trust_chain.is_some() => return Err(SignedMetadataRefusal::TrustChainWithoutKid),
+        None => return Err(SignedMetadataRefusal::NoKey),
+    };
+    let mut context = Map::new();
+    if let Some(chain) = &trust_chain {
+        context.insert("trust_chain".to_owned(), chain.clone());
+    }
+    let answer = pdp
+        .evaluate(EvaluationRequest {
+            subject: credential_issuer.to_owned(),
+            key_material: Value::String(kid.to_owned()).to_string().into_bytes(),
+            mdoc_iacas: Vec::new(),
+            resource_type: Some(ISSUER_ACTION.to_owned()),
+            context: Value::Object(context),
+        })
+        .await
+        .map_err(|err| SignedMetadataRefusal::TrustService {
+            detail: err.to_string(),
+        })?;
+    if !answer.trusted {
+        return Err(SignedMetadataRefusal::SignerUntrusted {
+            reason: answer.decision.unwrap_or_default(),
+        });
+    }
+    // A context that is no object states no metadata.
+    let decision = match &answer.context {
+        Some(context @ Value::Object(_)) => Some(core_node(context)?),
+        Some(_) | None => None,
+    };
+    let stated = FederationMetadata::read(
+        decision.as_ref().and_then(Node::as_object),
+        credential_issuer,
+        ISSUER_ENTITY_TYPE,
+    )
+    .map_err(SignedMetadataRefusal::Federation)?;
+    let node = stated
+        .signing_key(Some(kid))
+        .map_err(SignedMetadataRefusal::Federation)?;
+    let public = PublicJwk::parse(node.clone()).map_err(SignedMetadataRefusal::StatedKey)?;
+    let jwk: Value = serde_json::from_str(&Node::Object(public.object().clone()).written_compact())
+        .map_err(|_| SignedMetadataRefusal::Key)?;
+    let key: jose_rs::jwk::Jwk =
+        serde_json::from_value(jwk.clone()).map_err(|_| SignedMetadataRefusal::Key)?;
+    Ok((key, SignerKey::Federation { jwk, trust_chain }))
+}
+
+/// A JSON value as the core's reader reads it.
+fn core_node(value: &Value) -> Result<Node<'static>, SignedMetadataRefusal> {
+    Node::parse(&value.to_string())
+        .map(Node::into_owned)
+        .map_err(|_| SignedMetadataRefusal::Malformed)
 }
 
 /// The claims' rules: `sub`, `iat`, the validity window, and the member form's `iss` and

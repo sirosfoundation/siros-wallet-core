@@ -7250,7 +7250,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | wmp-core, engine-ports | their own | none |
 | wmp-mls | its own | wmp-core |
 | wmp-member | its own | wmp-core; `mls`: wmp-mls |
-| engine-core | its own | engine-ports, wmp-core |
+| engine-core | its own | engine-ports, wmp-core; siros-federation and siros-openid4vp (`resolve`), for the key a signed Credential Issuer Metadata's `kid` names (section 10.4) |
 | engine-oid4vp | its own | engine-core, engine-ports, wmp-core, engine-oid4vp-legacy; siros-openid4vp and the plug-ins its registry registers: siros-x509, siros-did, siros-sdjwt, siros-mdoc, siros-ts12, siros-paso; siros-consent-ui, siros-i18n, siros-trust |
 | engine-oid4vp-legacy | its own | engine-core, engine-ports, wmp-core; siros-openid4vp (`uri`) |
 | engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
@@ -7671,8 +7671,7 @@ The core path registers siros-x509, siros-did and siros-direct-post, and siros-z
 `DirectPost` answers plain `direct_post` in §8.2's form, as `main`'s engine does. siros-attestation
 and a federation plug-in wait for the PDP mapping:
 - The PDP proxy refuses the verifier-attestation action.
-- A federation `kid` that is no DID, and a resolve by URL, fit no request of the server's
-  mapping.
+- A resolve by URL fits no request of the server's mapping.
 - `Pdp::resolve` carries no request context.
 
 **The hold point.** Every reply of the core path waits for an End-User act (OpenID4VP 1.0
@@ -7844,6 +7843,23 @@ the other. `BackendProxyPdp` sends one `/v1/evaluate` per slot:
 The issuer is trusted when each evaluation trusts it. The first answer that does not trust it
 decides. A request with IACAs and no key material sends the IACA evaluation alone. An SDK app's
 `Pdp` and the page's `evaluate` receive both slots in one request.
+
+**The issuer's federation question.** A signed Credential Issuer Metadata may name its key by
+`kid`, with or without a `trust_chain` (OpenID4VCI 1.0 §12.2.3). The engine then asks the PDP
+before it verifies the signature:
+
+- `subject`: the Credential Issuer Identifier;
+- `resource_type`: `credential-issuer`;
+- `key_material`: the `kid`, as a JSON string;
+- `context`: the header's `trust_chain`, when it carries one.
+
+A trusted answer states the issuer's federation metadata at
+`trust_metadata.metadata.openid_credential_issuer` (OpenID Federation for Wallet Architectures,
+draft 06, §6.3). siros-federation's `FederationMetadata` takes the key of its `jwks` that the
+`kid` names, and the signature must verify under it. The PDP verifies the Trust Chain; the engine
+holds no chain verifier. The trust decision then receives that key, under the same
+`trust_chain`. `BackendProxyPdp` sends a key id as `{ "type": "kid", "id": <issuer>, "key":
+[<kid>] }`, a DID URL or not.
 
 **Where each phase runs.** Phase 1 and phase 2 run where the credentials and the keys are. The
 in-process engines run them: engine-adapter-sdk in the native SDKs, engine-adapter-wasm in the

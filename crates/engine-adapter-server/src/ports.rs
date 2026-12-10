@@ -690,22 +690,19 @@ impl Pdp for BackendProxyPdp {
 }
 
 /// The resource type the backend's proxy accepts for the key material:
-/// `jwk` for a JWK (the DID-resolved or metadata-inline key), `x5c` for a
-/// JWS/JWT's embedded chain, `kid` when the engine carried no material
-/// (the resolver's question, not an answer) — the proxy's allowed set.
+/// `jwk` for a JWK or a JWK Set (the DID-resolved or metadata-inline key),
+/// `x5c` for a JWS/JWT's embedded chain, `kid` for a key id the trust
+/// service resolves (a DID URL, or the `kid` a federation's metadata
+/// names) — the proxy's allowed set.
 fn key_material_type(key_material: &[u8]) -> &'static str {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(key_material) else {
-        return "x5c";
-    };
-    if value.is_object() {
+    match serde_json::from_slice::<serde_json::Value>(key_material) {
         // A JWK (the DID document's publicKeyJwk, the metadata's inline
         // key): the object itself.
-        return "jwk";
+        Ok(serde_json::Value::Object(_)) => "jwk",
+        // The engine writes a key id as a JSON string.
+        Ok(serde_json::Value::String(_)) => "kid",
+        _ => "x5c",
     }
-    if value.is_string() && value.as_str().unwrap_or_default().starts_with("did:") {
-        return "kid";
-    }
-    "x5c"
 }
 
 /// The resource key the proxy forwards — the AuthZEN Trust Registry Profile's

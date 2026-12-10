@@ -20,7 +20,7 @@ use engine_ports::{
     ResolveResponse, Rng, SignParams, SignResult,
 };
 use serde_json::{json, Value};
-use siros_testkit::jose::{compact_jws, P256Scalar};
+use siros_testkit::jose::{compact_jws, key_jwk, P256Scalar};
 use siros_testkit::x509::{certificate, point, x5c, Leaf};
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::FlowStartParams;
@@ -200,10 +200,11 @@ impl HttpClient for ScriptedHttp {
     }
 }
 
-/// The PDP that records each evaluation and trusts the issuer.
+/// The PDP that records each evaluation and trusts the issuer, its answer's context `context`.
 #[derive(Default)]
 struct RecordingPdp {
     evaluations: Mutex<Vec<EvaluationRequest>>,
+    context: Option<Value>,
 }
 
 #[async_trait::async_trait]
@@ -213,7 +214,7 @@ impl Pdp for RecordingPdp {
         Ok(EvaluationResponse {
             trusted: true,
             decision: None,
-            context: None,
+            context: self.context.clone(),
         })
     }
     async fn resolve(&self, _request: ResolveRequest) -> Result<ResolveResponse, PdpError> {
@@ -389,13 +390,21 @@ struct Run {
 /// Runs the issuance of the configuration `id` over the issuer metadata `metadata` and the URLs
 /// `served`.
 async fn issue(metadata: Answer, served: Served, id: &str) -> Run {
+    issue_under(metadata, served, id, None).await
+}
+
+/// [`issue`] under a PDP whose answers carry the context `stated`.
+async fn issue_under(metadata: Answer, served: Served, id: &str, stated: Option<Value>) -> Run {
     let http = Arc::new(ScriptedHttp {
         metadata,
         served,
         fetches: Mutex::new(Vec::new()),
         credential_requests: Mutex::new(0),
     });
-    let pdp = Arc::new(RecordingPdp::default());
+    let pdp = Arc::new(RecordingPdp {
+        evaluations: Mutex::new(Vec::new()),
+        context: stated,
+    });
     let ctx = context(Arc::clone(&http), Arc::clone(&pdp));
     let outcome = Oid4vciFlow
         .start_flow(&ctx, &start_params(id))
@@ -583,6 +592,67 @@ async fn each_key_source_reaches_the_pdp_and_the_issuance_completes() {
         assert_eq!(evaluation.mdoc_iacas, row.iacas, "{name}: the IACAs");
         assert_eq!(run.fetches, row.fetches, "{name}: the fetches");
     }
+}
+
+/// A signed metadata whose header names its key by `kid` and `trust_chain` (OpenID4VCI 1.0
+/// §12.2.3), offered with an mdoc configuration. The PDP answers the federation question, the
+/// signature verifies under the key its decision states, and the trust decision receives that
+/// key, the chain and the IACAs. The issuance completes.
+#[tokio::test]
+async fn a_federation_signer_reaches_the_pdp_and_the_issuance_completes() {
+    let chain = json!(["eyJ.leaf.sig", "eyJ.anchor.sig"]);
+    let mut jwk: Value = serde_json::from_str(
+        &key_jwk(&P256Scalar::new(SIGNING).expect("a P-256 scalar"))
+            .expect("the public JWK")
+            .written_compact(),
+    )
+    .expect("the JWK is JSON");
+    jwk["kid"] = json!("issuer-signing");
+    let mut claims = metadata(json!({"mdoc_iacas_uri": IACAS_URI}), json!({}));
+    merge(&mut claims, json!({"sub": ISSUER, "iat": 900}));
+    let header = json!({
+        "alg": "ES256",
+        "typ": "openidvci-issuer-metadata+jwt",
+        "kid": "issuer-signing",
+        "trust_chain": chain,
+    });
+    let jws = compact_jws(
+        &P256Scalar::new(SIGNING).expect("a P-256 scalar"),
+        &header.to_string(),
+        &claims.to_string(),
+    )
+    .expect("p256 signs");
+    // OpenID Federation for Wallet Architectures draft 06 §6.3's Entity Type.
+    let stated = json!({"trust_metadata": {"metadata": {
+        "openid_credential_issuer": {"jwks": {"keys": [jwk]}}
+    }}});
+    let run = issue_under(
+        Answer::Jwt(jws),
+        vec![(IACAS_URI, ok(&iaca_document(&iacas())))],
+        "Mdl",
+        Some(stated),
+    )
+    .await;
+    if let Err(err) = run.outcome {
+        panic!("the issuance refused: {err}");
+    }
+    assert_eq!(run.credential_requests, 1, "the issuance completes");
+    let [question, decision] = run.evaluations.as_slice() else {
+        panic!("two evaluations, got {}", run.evaluations.len());
+    };
+    assert_eq!(
+        serde_json::from_slice::<Value>(&question.key_material).expect("JSON"),
+        json!("issuer-signing"),
+        "the federation question names the kid"
+    );
+    assert_eq!(question.context, json!({"trust_chain": chain}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&decision.key_material).expect("JSON"),
+        jwk,
+        "the trust decision receives the stated key"
+    );
+    assert_eq!(decision.context, json!({"trust_chain": chain}));
+    assert_eq!(decision.mdoc_iacas, iacas(), "the IACAs beside it");
 }
 
 // ─── The refusals ────────────────────────────────────────────────────────

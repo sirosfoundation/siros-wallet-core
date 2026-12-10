@@ -327,10 +327,30 @@ fn start_params() -> wmp_core::methods::FlowStartParams {
     }
 }
 
+/// The PDP of metadata whose signature names its key in the header: never asked.
+struct NoPdp;
+
+#[async_trait::async_trait]
+impl engine_ports::Pdp for NoPdp {
+    async fn evaluate(
+        &self,
+        request: engine_ports::EvaluationRequest,
+    ) -> Result<engine_ports::EvaluationResponse, engine_ports::PdpError> {
+        panic!("unexpected trust question on {}", request.subject)
+    }
+    async fn resolve(
+        &self,
+        _request: engine_ports::ResolveRequest,
+    ) -> Result<engine_ports::ResolveResponse, engine_ports::PdpError> {
+        Err(engine_ports::PdpError::NotImplemented)
+    }
+}
+
 /// The issuer metadata, resolved the way the flow resolves it.
 async fn resolved_metadata() -> engine_core::oid4vci::types::IssuerMetadata {
     issuer::resolve_issuer_metadata(
         &ScriptedHttp,
+        &NoPdp,
         "https://issuer.example",
         MetadataType::PreferSigned,
         false,

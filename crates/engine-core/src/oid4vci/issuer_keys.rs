@@ -216,6 +216,16 @@ impl IssuerKeys {
         }
     }
 
+    /// The context of the trust decision: a federation signer's `trust_chain`, else an empty
+    /// object.
+    #[must_use]
+    pub fn context(&self) -> Value {
+        match &self.material {
+            KeyMaterial::Signer(signer) => signer.context(),
+            KeyMaterial::JwkSet(_) | KeyMaterial::None => Value::Object(serde_json::Map::new()),
+        }
+    }
+
     /// The IACA certificates the PDP receives in its second slot, each the standard base64 of
     /// one DER certificate.
     #[must_use]

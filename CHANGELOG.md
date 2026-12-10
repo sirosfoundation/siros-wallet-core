@@ -7,6 +7,9 @@ All notable changes to this workspace. The format follows
 
 ### Deployment
 
+- engine-adapter-server's `BackendProxyPdp` sends every key id as a `kid` resource:
+  `{"type": "kid", "id": <subject>, "key": [<kid>]}`. It sent a key id that is no DID URL as an
+  `x5c` resource. The issuer's federation question for a signed metadata's `kid` rides it.
 - The PDP port's `EvaluationRequest` holds a second key-material slot, `mdoc_iacas`: the IACA
   certificates of an mdoc issuer, each the standard base64 of one DER certificate. It sits beside
   `key_material`, and neither replaces the other. engine-adapter-server's `BackendProxyPdp` sends
@@ -31,6 +34,18 @@ All notable changes to this workspace. The format follows
 
 ### Security
 
+- **A signed Credential Issuer Metadata may name its key by `kid` or `trust_chain`** (OpenID4VCI
+  1.0 §12.2.3: "JOSE header parameters like x5c, kid or trust_chain"):
+  - The engine asks the PDP about the issuer, with the `kid` as the key and the header's
+    `trust_chain` in the context. The PDP verifies the Trust Chain.
+  - The key is the one the `kid` names in the issuer's federation metadata that a trusted answer
+    states (`openid_credential_issuer`, OpenID Federation for Wallet Architectures draft 06
+    §6.3). siros-federation's reader picks it, with the `openid_federation` prefix's refusals.
+  - The signature must verify under that key before the metadata counts. The trust decision
+    then receives the key, under the same chain.
+  - A `trust_chain` without `kid` is refused (Appendix F.1), and so is a stated private key.
+  - A header that names its key by `x5u` or `jku` alone is refused, as before. HAIP 1.0 §4.1
+    requires `x5c`.
 - **An mdoc issuance sends the issuer's IACA certificates to the PDP beside its key material**:
   - An offer that holds an `mso_mdoc` configuration fetches the issuer's `mdoc_iacas_uri`, under
     the issuer metadata's 10 MB limit. No published specification defines the member. The
