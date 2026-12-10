@@ -200,20 +200,23 @@ impl HttpClient for ScriptedHttp {
     }
 }
 
-/// The PDP that records each evaluation and trusts the issuer, its answer's context `context`.
+/// The PDP that records each evaluation. It trusts the issuer unless `distrust` holds for the
+/// evaluation, and its answers carry the context `context`.
 #[derive(Default)]
 struct RecordingPdp {
     evaluations: Mutex<Vec<EvaluationRequest>>,
     context: Option<Value>,
+    distrust: Option<Distrust>,
 }
 
 #[async_trait::async_trait]
 impl Pdp for RecordingPdp {
     async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
+        let trusted = !self.distrust.is_some_and(|distrust| distrust(&request));
         self.evaluations.lock().expect("lock").push(request);
         Ok(EvaluationResponse {
-            trusted: true,
-            decision: None,
+            trusted,
+            decision: (!trusted).then(|| "distrusted".to_owned()),
             context: self.context.clone(),
         })
     }
@@ -356,11 +359,11 @@ fn context(http: Arc<ScriptedHttp>, pdp: Arc<RecordingPdp>) -> FlowContext {
     }
 }
 
-/// The offer of the configuration `id` under the pre-authorized grant.
-fn start_params(id: &str) -> FlowStartParams {
+/// The offer of the configurations `ids` under the pre-authorized grant.
+fn start_params(ids: &[&str]) -> FlowStartParams {
     let params = json!({
         "credential_issuer": ISSUER,
-        "credential_configuration_ids": [id],
+        "credential_configuration_ids": ids,
         "grants": {
             "urn:ietf:params:oauth:grant-type:pre-authorized_code": {
                 "pre-authorized_code": "code-1"
@@ -387,27 +390,24 @@ struct Run {
     credential_requests: usize,
 }
 
-/// Runs the issuance of the configuration `id` over the issuer metadata `metadata` and the URLs
-/// `served`.
-async fn issue(metadata: Answer, served: Served, id: &str) -> Run {
-    issue_under(metadata, served, id, None).await
+/// Runs the issuance of the configurations `ids` over the issuer metadata `metadata` and the URLs
+/// `served`, under a PDP that trusts.
+async fn issue(metadata: Answer, served: Served, ids: &[&str]) -> Run {
+    issue_under(metadata, served, ids, RecordingPdp::default()).await
 }
 
-/// [`issue`] under a PDP whose answers carry the context `stated`.
-async fn issue_under(metadata: Answer, served: Served, id: &str, stated: Option<Value>) -> Run {
+/// [`issue`] under the PDP `pdp`.
+async fn issue_under(metadata: Answer, served: Served, ids: &[&str], pdp: RecordingPdp) -> Run {
     let http = Arc::new(ScriptedHttp {
         metadata,
         served,
         fetches: Mutex::new(Vec::new()),
         credential_requests: Mutex::new(0),
     });
-    let pdp = Arc::new(RecordingPdp {
-        evaluations: Mutex::new(Vec::new()),
-        context: stated,
-    });
+    let pdp = Arc::new(pdp);
     let ctx = context(Arc::clone(&http), Arc::clone(&pdp));
     let outcome = Oid4vciFlow
-        .start_flow(&ctx, &start_params(id))
+        .start_flow(&ctx, &start_params(ids))
         .await
         .map(|_| ());
     let evaluations = pdp.evaluations.lock().expect("lock").clone();
@@ -431,6 +431,49 @@ fn reason(outcome: Result<(), HandlerError>) -> String {
     data["reason"].as_str().expect("a reason").to_owned()
 }
 
+/// What one evaluation the PDP received judges: its key material, its IACAs and its context.
+#[derive(Debug, PartialEq)]
+struct Judged {
+    key_material: Option<Value>,
+    iacas: Vec<String>,
+    context: Value,
+}
+
+impl Judged {
+    /// What `request` judges.
+    fn of(request: &EvaluationRequest) -> Self {
+        Self {
+            key_material: (!request.key_material.is_empty())
+                .then(|| serde_json::from_slice(&request.key_material).expect("JSON key material")),
+            iacas: request.mdoc_iacas.clone(),
+            context: request.context.clone(),
+        }
+    }
+
+    /// An evaluation of the key material `key`.
+    fn key(key: Value) -> Self {
+        Self {
+            key_material: Some(key),
+            iacas: Vec::new(),
+            context: json!({}),
+        }
+    }
+
+    /// An evaluation of the IACAs `iacas`.
+    fn anchors(iacas: Vec<String>) -> Self {
+        Self {
+            key_material: None,
+            iacas,
+            context: json!({}),
+        }
+    }
+
+    /// An evaluation of the identifier alone.
+    fn identifier() -> Self {
+        Self::anchors(Vec::new())
+    }
+}
+
 /// A key-source fetch of `url` for `purpose` under the issuer metadata's limit.
 fn fetched(url: &str, purpose: FetchPurpose) -> Fetch {
     Fetch {
@@ -442,38 +485,41 @@ fn fetched(url: &str, purpose: FetchPurpose) -> Fetch {
 
 // ─── The honest paths ────────────────────────────────────────────────────
 
-/// One honest issuance per key source: the PDP receives the key material and the IACAs the
-/// sources give, and the issuance completes. go-wallet-backend's order decides between sources
-/// of the key material (`oid4vci.go:1937`): the issuer's `jwks`, then its `jwks_uri`; `main`'s
-/// configuration members come last. The IACAs fill the second slot and replace no key.
+/// One honest issuance per key source and per role: the PDP judges each key set for what it
+/// vouches for, one evaluation per set, and the issuance completes.
+/// - go-wallet-backend's order decides between the sources of the JWK Set (`oid4vci.go:1937`):
+///   the issuer's `jwks`, then its `jwks_uri`; `main`'s configuration members come last.
+/// - The signer vouches for the metadata, and is judged always (OpenID4VCI 1.0 §12.2.3).
+/// - The IACAs anchor mdoc credentials, and are judged for an offer of an `mso_mdoc`
+///   configuration. An mdoc-only offer thus gets go-wallet-backend's judgement, the IACAs alone.
+/// - The JWK Set vouches for the other formats' credentials, and is judged for an offer of one.
+///   It stands in when neither the signer nor IACAs apply, where Go reaches it too.
 #[tokio::test]
-async fn each_key_source_reaches_the_pdp_and_the_issuance_completes() {
+async fn each_key_set_is_judged_for_what_it_vouches_for() {
     struct Row {
         name: &'static str,
         metadata: Answer,
         served: Served,
-        id: &'static str,
-        key_material: Option<Value>,
-        iacas: Vec<String>,
+        ids: &'static [&'static str],
+        judged: Vec<Judged>,
         fetches: Vec<Fetch>,
     }
+    let iaca_served = || (IACAS_URI, ok(&iaca_document(&iacas())));
     let rows = [
         Row {
             name: "the issuer's jwks (oid4vci.go:1969-1979)",
             metadata: ok(&metadata(json!({"jwks": issuer_jwks()}), json!({}))),
             served: Vec::new(),
-            id: "Degree",
-            key_material: Some(issuer_jwks()),
-            iacas: Vec::new(),
+            ids: &["Degree"],
+            judged: vec![Judged::key(issuer_jwks())],
             fetches: Vec::new(),
         },
         Row {
             name: "the issuer's jwks_uri, fetched (oid4vci.go:1981-1994)",
             metadata: ok(&metadata(json!({"jwks_uri": JWKS_URI}), json!({}))),
             served: vec![(JWKS_URI, ok(&served_jwks()))],
-            id: "Degree",
-            key_material: Some(served_jwks()),
-            iacas: Vec::new(),
+            ids: &["Degree"],
+            judged: vec![Judged::key(served_jwks())],
             fetches: vec![fetched(JWKS_URI, FetchPurpose::Jwks)],
         },
         Row {
@@ -483,9 +529,8 @@ async fn each_key_source_reaches_the_pdp_and_the_issuance_completes() {
                 json!({}),
             )),
             served: vec![(JWKS_URI, ok(&served_jwks()))],
-            id: "Degree",
-            key_material: Some(issuer_jwks()),
-            iacas: Vec::new(),
+            ids: &["Degree"],
+            judged: vec![Judged::key(issuer_jwks())],
             fetches: Vec::new(),
         },
         Row {
@@ -495,58 +540,82 @@ async fn each_key_source_reaches_the_pdp_and_the_issuance_completes() {
                 json!({"jwks": configuration_jwks()}),
             )),
             served: vec![(JWKS_URI, ok(&served_jwks()))],
-            id: "Degree",
-            key_material: Some(served_jwks()),
-            iacas: Vec::new(),
+            ids: &["Degree"],
+            judged: vec![Judged::key(served_jwks())],
             fetches: vec![fetched(JWKS_URI, FetchPurpose::Jwks)],
         },
         Row {
             name: "a configuration's jwks_uri, fetched",
             metadata: ok(&metadata(json!({}), json!({"jwks_uri": JWKS_URI}))),
             served: vec![(JWKS_URI, ok(&served_jwks()))],
-            id: "Degree",
-            key_material: Some(served_jwks()),
-            iacas: Vec::new(),
+            ids: &["Degree"],
+            judged: vec![Judged::key(served_jwks())],
             fetches: vec![fetched(JWKS_URI, FetchPurpose::Jwks)],
         },
         Row {
-            name: "no key source",
+            name: "no key source: the identifier alone",
             metadata: ok(&metadata(json!({}), json!({}))),
             served: Vec::new(),
-            id: "Degree",
-            key_material: None,
-            iacas: Vec::new(),
+            ids: &["Degree"],
+            judged: vec![Judged::identifier()],
             fetches: Vec::new(),
         },
         Row {
-            name: "an mdoc offer's IACAs, fetched (oid4vci.go:1940-1952)",
-            metadata: ok(&metadata(json!({"mdoc_iacas_uri": IACAS_URI}), json!({}))),
-            served: vec![(IACAS_URI, ok(&iaca_document(&iacas())))],
-            id: "Mdl",
-            key_material: None,
-            iacas: iacas(),
+            name: "an mdoc-only offer: the IACAs alone, Go's judgement (oid4vci.go:1940-1952)",
+            metadata: ok(&metadata(
+                json!({"mdoc_iacas_uri": IACAS_URI, "jwks_uri": JWKS_URI}),
+                json!({}),
+            )),
+            served: vec![iaca_served(), (JWKS_URI, ok(&served_jwks()))],
+            ids: &["Mdl"],
+            judged: vec![Judged::anchors(iacas())],
             fetches: vec![fetched(IACAS_URI, FetchPurpose::IssuerMetadata)],
         },
         Row {
-            name: "an mdoc offer's IACAs beside the issuer's jwks",
+            name: "an SD-JWT VC-only offer: the JWK Set alone",
             metadata: ok(&metadata(
                 json!({"mdoc_iacas_uri": IACAS_URI, "jwks": issuer_jwks()}),
                 json!({}),
             )),
-            served: vec![(IACAS_URI, ok(&iaca_document(&iacas())))],
-            id: "Mdl",
-            key_material: Some(issuer_jwks()),
-            iacas: iacas(),
+            served: vec![iaca_served()],
+            ids: &["Degree"],
+            judged: vec![Judged::key(issuer_jwks())],
+            fetches: Vec::new(),
+        },
+        Row {
+            name: "a mixed offer: the JWK Set and the IACAs",
+            metadata: ok(&metadata(
+                json!({"mdoc_iacas_uri": IACAS_URI, "jwks": issuer_jwks()}),
+                json!({}),
+            )),
+            served: vec![iaca_served()],
+            ids: &["Degree", "Mdl"],
+            judged: vec![Judged::key(issuer_jwks()), Judged::anchors(iacas())],
             fetches: vec![fetched(IACAS_URI, FetchPurpose::IssuerMetadata)],
         },
         Row {
-            name: "an mdoc offer's IACAs beside the signer of a signed metadata",
-            metadata: signed_metadata(json!({"mdoc_iacas_uri": IACAS_URI})),
-            served: vec![(IACAS_URI, ok(&iaca_document(&iacas())))],
-            id: "Mdl",
-            key_material: Some(json!(chain())),
-            iacas: iacas(),
+            name: "a signed metadata and an SD-JWT VC offer: the signer and the JWK Set",
+            metadata: signed_metadata(json!({"mdoc_iacas_uri": IACAS_URI, "jwks": issuer_jwks()})),
+            served: vec![iaca_served()],
+            ids: &["Degree"],
+            judged: vec![Judged::key(json!(chain())), Judged::key(issuer_jwks())],
+            fetches: Vec::new(),
+        },
+        Row {
+            name: "a signed metadata and an mdoc offer: the signer and the IACAs",
+            metadata: signed_metadata(json!({"mdoc_iacas_uri": IACAS_URI, "jwks": issuer_jwks()})),
+            served: vec![iaca_served()],
+            ids: &["Mdl"],
+            judged: vec![Judged::key(json!(chain())), Judged::anchors(iacas())],
             fetches: vec![fetched(IACAS_URI, FetchPurpose::IssuerMetadata)],
+        },
+        Row {
+            name: "an mdoc offer without IACAs: the JWK Set stands in (oid4vci.go:1969-1994)",
+            metadata: ok(&metadata(json!({"jwks": issuer_jwks()}), json!({}))),
+            served: Vec::new(),
+            ids: &["Mdl"],
+            judged: vec![Judged::key(issuer_jwks())],
+            fetches: Vec::new(),
         },
         Row {
             name: "IACAs in unpadded base64url reach the PDP in standard base64",
@@ -560,37 +629,82 @@ async fn each_key_source_reaches_the_pdp_and_the_issuance_completes() {
                         .collect::<Vec<_>>(),
                 )),
             )],
-            id: "Mdl",
-            key_material: None,
-            iacas: iacas(),
+            ids: &["Mdl"],
+            judged: vec![Judged::anchors(iacas())],
             fetches: vec![fetched(IACAS_URI, FetchPurpose::IssuerMetadata)],
-        },
-        Row {
-            name: "an SD-JWT VC offer fetches no IACA",
-            metadata: ok(&metadata(json!({"mdoc_iacas_uri": IACAS_URI}), json!({}))),
-            served: vec![(IACAS_URI, ok(&iaca_document(&iacas())))],
-            id: "Degree",
-            key_material: None,
-            iacas: Vec::new(),
-            fetches: Vec::new(),
         },
     ];
     for row in rows {
         let name = row.name;
-        let run = issue(row.metadata, row.served, row.id).await;
+        let run = issue(row.metadata, row.served, row.ids).await;
         if let Err(err) = run.outcome {
             panic!("{name}: the issuance refused: {err}");
         }
-        assert_eq!(run.credential_requests, 1, "{name}: the issuance completes");
-        let [evaluation] = run.evaluations.as_slice() else {
-            panic!("{name}: one evaluation, got {}", run.evaluations.len());
-        };
-        let material = (!evaluation.key_material.is_empty()).then(|| {
-            serde_json::from_slice::<Value>(&evaluation.key_material).expect("JSON key material")
-        });
-        assert_eq!(material, row.key_material, "{name}: the key material");
-        assert_eq!(evaluation.mdoc_iacas, row.iacas, "{name}: the IACAs");
+        assert_eq!(
+            run.credential_requests,
+            row.ids.len(),
+            "{name}: the issuance completes"
+        );
+        let judged: Vec<Judged> = run.evaluations.iter().map(Judged::of).collect();
+        assert_eq!(judged, row.judged, "{name}: the evaluations");
         assert_eq!(run.fetches, row.fetches, "{name}: the fetches");
+    }
+}
+
+/// Which evaluations a PDP distrusts.
+type Distrust = fn(&EvaluationRequest) -> bool;
+
+/// The issuer is trusted only when each evaluation trusts it. Each row's PDP distrusts one key
+/// set; the flow refuses as an untrusted issuer after that evaluation, and issues nothing.
+#[tokio::test]
+async fn a_distrusted_key_set_refuses_the_issuer() {
+    let iacas_of = |request: &EvaluationRequest| !request.mdoc_iacas.is_empty();
+    let jwk_set_of = |request: &EvaluationRequest| request.key_material.starts_with(br#"{"keys""#);
+    let signer_of = |request: &EvaluationRequest| request.key_material.starts_with(b"[");
+    let mixed = || {
+        ok(&metadata(
+            json!({"mdoc_iacas_uri": IACAS_URI, "jwks": issuer_jwks()}),
+            json!({}),
+        ))
+    };
+    let rows: [(&str, Answer, Distrust, usize); 3] = [
+        (
+            "a mixed offer whose IACAs the PDP distrusts",
+            mixed(),
+            iacas_of,
+            2,
+        ),
+        (
+            "a mixed offer whose JWK Set the PDP distrusts",
+            mixed(),
+            jwk_set_of,
+            1,
+        ),
+        (
+            "a signed metadata whose signer the PDP distrusts",
+            signed_metadata(json!({"mdoc_iacas_uri": IACAS_URI, "jwks": issuer_jwks()})),
+            signer_of,
+            1,
+        ),
+    ];
+    for (name, document, distrust, asked) in rows {
+        let run = issue_under(
+            document,
+            vec![(IACAS_URI, ok(&iaca_document(&iacas())))],
+            &["Degree", "Mdl"],
+            RecordingPdp {
+                distrust: Some(distrust),
+                ..RecordingPdp::default()
+            },
+        )
+        .await;
+        assert_eq!(reason(run.outcome), "untrusted_issuer", "{name}");
+        assert_eq!(
+            run.evaluations.len(),
+            asked,
+            "{name}: the evaluations asked"
+        );
+        assert_eq!(run.credential_requests, 0, "{name}: nothing is issued");
     }
 }
 
@@ -629,30 +743,37 @@ async fn a_federation_signer_reaches_the_pdp_and_the_issuance_completes() {
     let run = issue_under(
         Answer::Jwt(jws),
         vec![(IACAS_URI, ok(&iaca_document(&iacas())))],
-        "Mdl",
-        Some(stated),
+        &["Mdl"],
+        RecordingPdp {
+            context: Some(stated),
+            ..RecordingPdp::default()
+        },
     )
     .await;
     if let Err(err) = run.outcome {
         panic!("the issuance refused: {err}");
     }
     assert_eq!(run.credential_requests, 1, "the issuance completes");
-    let [question, decision] = run.evaluations.as_slice() else {
-        panic!("two evaluations, got {}", run.evaluations.len());
-    };
+    let judged: Vec<Judged> = run.evaluations.iter().map(Judged::of).collect();
     assert_eq!(
-        serde_json::from_slice::<Value>(&question.key_material).expect("JSON"),
-        json!("issuer-signing"),
-        "the federation question names the kid"
+        judged,
+        vec![
+            // The federation question names the kid, under the chain.
+            Judged {
+                key_material: Some(json!("issuer-signing")),
+                iacas: Vec::new(),
+                context: json!({"trust_chain": chain}),
+            },
+            // The trust decision judges the stated key, under the same chain.
+            Judged {
+                key_material: Some(jwk),
+                iacas: Vec::new(),
+                context: json!({"trust_chain": chain}),
+            },
+            // And the IACAs of the mdoc offer.
+            Judged::anchors(iacas()),
+        ]
     );
-    assert_eq!(question.context, json!({"trust_chain": chain}));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&decision.key_material).expect("JSON"),
-        jwk,
-        "the trust decision receives the stated key"
-    );
-    assert_eq!(decision.context, json!({"trust_chain": chain}));
-    assert_eq!(decision.mdoc_iacas, iacas(), "the IACAs beside it");
 }
 
 // ─── The refusals ────────────────────────────────────────────────────────
@@ -833,7 +954,7 @@ async fn a_key_source_that_fails_refuses_before_the_pdp() {
         ),
     ];
     for (name, case, refusal) in rows {
-        let run = issue(ok(&case.metadata), case.served, case.id).await;
+        let run = issue(ok(&case.metadata), case.served, &[case.id]).await;
         assert_eq!(reason(run.outcome), refusal.to_string(), "{name}");
         assert!(run.evaluations.is_empty(), "{name}: the PDP is never asked");
         assert_eq!(run.credential_requests, 0, "{name}: nothing is issued");

@@ -5,12 +5,15 @@
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
-use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest, RedirectPolicy};
+use engine_ports::{
+    EvaluationRequest, FetchPurpose, HttpClient, HttpError, HttpRequest, RedirectPolicy,
+};
 use serde_json::Value;
 use x509_cert::der::Decode;
 
 use super::issuer::MAX_METADATA_BYTES;
 use super::signed_metadata::MetadataSigner;
+use super::signed_metadata::ISSUER_ACTION;
 use super::types::{CredentialFormat, IssuerMetadata};
 
 /// A member of the issuer metadata that names the issuer's keys.
@@ -109,13 +112,13 @@ pub enum KeySourceRefusal {
 
 /// A JWK Set (RFC 7517 §5) that names at least one key. Only [`JwkSet::parse`] makes one.
 #[derive(Debug, Clone, PartialEq)]
-struct JwkSet(Value);
+pub(crate) struct JwkSet(Value);
 
 impl JwkSet {
     /// The JWK Set `value` holds: an object whose `keys` member is a non-empty array of objects,
     /// each with a string `kty`. RFC 7517 §5: "keys ... REQUIRED"; §4.1: "kty ... MUST be
     /// present".
-    fn parse(member: KeySource, value: &Value) -> Result<Self, KeySourceRefusal> {
+    pub(crate) fn parse(member: KeySource, value: &Value) -> Result<Self, KeySourceRefusal> {
         let malformed = |malformation| KeySourceRefusal::Malformed {
             member,
             malformation,
@@ -135,43 +138,92 @@ impl JwkSet {
         }
         Ok(Self(value.clone()))
     }
+
+    /// The JWK Set at the URL `uri`, fetched under the issuer metadata's limit.
+    pub(crate) async fn fetch(
+        http: &dyn HttpClient,
+        uri: &Value,
+        allow_plaintext: bool,
+    ) -> Result<Self, KeySourceRefusal> {
+        let fetched = fetch_json(
+            http,
+            KeySource::JwksUri,
+            uri,
+            FetchPurpose::Jwks,
+            allow_plaintext,
+        )
+        .await?;
+        Self::parse(KeySource::JwksUri, &fetched)
+    }
 }
 
-/// The key material of the issuer's trust decision.
-#[derive(Debug, Clone)]
-enum KeyMaterial {
-    /// The key a signed metadata verified under. OpenID4VCI 1.0 §12.2.3: "the Wallet MUST
-    /// establish trust in the signer of the metadata".
-    Signer(MetadataSigner),
-    /// The issuer's JWK Set, by value or fetched.
-    JwkSet(JwkSet),
-    /// No key: the PDP decides on the identifier alone, as some trust frameworks do.
-    None,
-}
-
-/// The issuer's keys, as its trust decision and its entitlement evaluation receive them.
+/// The issuer's key sets, each judged for what it vouches for. Only [`IssuerKeys::gather`] makes
+/// one.
 #[derive(Debug, Clone)]
 pub struct IssuerKeys {
-    material: KeyMaterial,
-    /// The IACA certificates, each the standard base64 of its DER. Empty unless the offer holds
-    /// an `mso_mdoc` configuration and the metadata names `mdoc_iacas_uri`.
-    iacas: Vec<String>,
+    /// The key a signed metadata verified under. It vouches for the metadata: OpenID4VCI 1.0
+    /// §12.2.3, "the Wallet MUST establish trust in the signer of the metadata".
+    signer: Option<MetadataSigner>,
+    /// The issuer's JWK Set, by value or fetched. It vouches for credentials of the formats a JWK
+    /// signs: the offer's configurations that are no `mso_mdoc`.
+    jwk_set: Option<JwkSet>,
+    /// The IACA certificates, each the standard base64 of its DER, at least one. They anchor the
+    /// Document Signer certificates of the offer's `mso_mdoc` configurations.
+    iacas: Option<Vec<String>>,
+}
+
+/// The formats an offer holds, as its configurations in the metadata name them.
+#[derive(Debug, Clone, Copy)]
+struct OfferedFormats {
+    /// A configuration whose `format` is `mso_mdoc` (OpenID4VCI 1.0 Appendix A.2).
+    mdoc: bool,
+    /// A configuration of another format.
+    other: bool,
+}
+
+impl OfferedFormats {
+    /// The formats of the configurations `offered`. An id the metadata does not hold offers
+    /// nothing.
+    fn of(metadata: &IssuerMetadata, offered: &[String]) -> Self {
+        let mdoc = |configuration: &Value| {
+            configuration
+                .get("format")
+                .and_then(Value::as_str)
+                .and_then(CredentialFormat::from_identifier)
+                == Some(CredentialFormat::MsoMdoc)
+        };
+        let configurations: Vec<&Value> = offered
+            .iter()
+            .filter_map(|id| metadata.credential_configurations.get(id))
+            .collect();
+        Self {
+            mdoc: configurations
+                .iter()
+                .any(|configuration| mdoc(configuration)),
+            other: configurations
+                .iter()
+                .any(|configuration| !mdoc(configuration)),
+        }
+    }
 }
 
 impl IssuerKeys {
-    /// Gathers the issuer's keys from `metadata` for an offer of the configurations `offered`.
+    /// Gathers the issuer's key sets from `metadata` for an offer of the configurations
+    /// `offered`. Each set is judged for what it vouches for:
+    /// - The signer of a signed metadata, always.
+    /// - The IACA certificates, when an offered configuration is `mso_mdoc` and the metadata
+    ///   names `mdoc_iacas_uri`. The document is go-wallet-backend's
+    ///   `{"iacas": [{"certificate": ...}]}`, and each certificate must parse as DER X.509.
+    /// - The JWK Set, when an offered configuration is of another format. It stands in too when
+    ///   neither the signer nor IACAs apply: go-wallet-backend's engine then reaches it
+    ///   (`internal/engine/oid4vci.go:1969-1994`), and the PDP judges no less.
     ///
-    /// The IACA certificates come from the issuer's `mdoc_iacas_uri`, fetched when an offered
-    /// configuration's format is `mso_mdoc` (OpenID4VCI 1.0 Appendix A.2). The document is
-    /// go-wallet-backend's `{"iacas": [{"certificate": ...}]}`, and each certificate must parse as
-    /// DER X.509. They fill the second slot beside the key material, which they never replace.
-    /// go-wallet-backend's engine sends them in place of the key material
-    /// (`internal/engine/oid4vci.go:1937-1952`), so its PDP judges no key that verified the
-    /// metadata.
+    /// go-wallet-backend's engine judges one set, the first of the IACAs, the signer and the JWK
+    /// Set (`oid4vci.go:1936-1998`). Its IACAs thus replace the signer, and the PDP judges no key
+    /// that verified the metadata.
     ///
-    /// A metadata that verified under a signature gives that key alone as the key material.
-    /// Otherwise the first source present gives it, in the order of go-wallet-backend's engine
-    /// (`oid4vci.go:1936-1998`), then of `main`:
+    /// The JWK Set is the first source present, in the order of go-wallet-backend's engine, then
+    /// of `main`:
     /// 1. the issuer's `jwks` (`oid4vci.go:1969-1979`);
     /// 2. the issuer's `jwks_uri`, fetched (`oid4vci.go:1981-1994`);
     /// 3. a configuration's `jwks`, else its `jwks_uri`, fetched (`main`
@@ -187,8 +239,9 @@ impl IssuerKeys {
         offered: &[String],
         allow_plaintext: bool,
     ) -> Result<Self, KeySourceRefusal> {
+        let formats = OfferedFormats::of(metadata, offered);
         let iacas = match &metadata.key_sources.mdoc_iacas_uri {
-            Some(uri) if offers_mdoc(metadata, offered) => {
+            Some(uri) if formats.mdoc => {
                 let document = fetch_json(
                     http,
                     KeySource::MdocIacasUri,
@@ -197,55 +250,70 @@ impl IssuerKeys {
                     allow_plaintext,
                 )
                 .await?;
-                iacas_of(&document)?
+                Some(iacas_of(&document)?)
             }
-            _ => Vec::new(),
+            _ => None,
         };
-        let material = key_material(http, metadata, allow_plaintext).await?;
-        Ok(Self { material, iacas })
+        let signer = metadata.signer.clone();
+        let jwk_set = if formats.other || (signer.is_none() && iacas.is_none()) {
+            jwk_set(http, metadata, allow_plaintext).await?
+        } else {
+            None
+        };
+        Ok(Self {
+            signer,
+            jwk_set,
+            iacas,
+        })
     }
 
-    /// The key material the PDP receives, as JSON: the signer's `x5c` chain or JWK, or the JWK
-    /// Set. Empty without a key.
+    /// The PDP evaluations of the issuer's trust decision, one per judged key set, in this
+    /// order: the signer, the JWK Set, the IACAs. Each names the issuer and the action
+    /// `credential-issuer`.
+    /// - The signer's carries its key material, and the `trust_chain` a federation signer's
+    ///   header carried.
+    /// - The JWK Set's carries the set as its key material.
+    /// - The IACAs' carries them in `mdoc_iacas`, with no key material.
+    ///
+    /// Without a judged set, one evaluation carries no key: the PDP decides on the identifier
+    /// alone, as some trust frameworks do.
+    #[must_use]
+    pub fn evaluations(&self, issuer: &str) -> Vec<EvaluationRequest> {
+        let request =
+            |key_material: Vec<u8>, mdoc_iacas: Vec<String>, context: Value| EvaluationRequest {
+                subject: issuer.to_owned(),
+                key_material,
+                mdoc_iacas,
+                resource_type: Some(ISSUER_ACTION.to_owned()),
+                context,
+            };
+        let empty = || Value::Object(serde_json::Map::new());
+        let mut evaluations = Vec::new();
+        if let Some(signer) = &self.signer {
+            evaluations.push(request(signer.key_material(), Vec::new(), signer.context()));
+        }
+        if let Some(JwkSet(set)) = &self.jwk_set {
+            evaluations.push(request(set.to_string().into_bytes(), Vec::new(), empty()));
+        }
+        if let Some(iacas) = &self.iacas {
+            evaluations.push(request(Vec::new(), iacas.clone(), empty()));
+        }
+        if evaluations.is_empty() {
+            evaluations.push(request(Vec::new(), Vec::new(), empty()));
+        }
+        evaluations
+    }
+
+    /// The key material the entitlement evaluation reads: the signer's, else the JWK Set, as
+    /// JSON. Empty without either.
     #[must_use]
     pub fn key_material(&self) -> Vec<u8> {
-        match &self.material {
-            KeyMaterial::Signer(signer) => signer.key_material(),
-            KeyMaterial::JwkSet(JwkSet(set)) => set.to_string().into_bytes(),
-            KeyMaterial::None => Vec::new(),
+        match (&self.signer, &self.jwk_set) {
+            (Some(signer), _) => signer.key_material(),
+            (None, Some(JwkSet(set))) => set.to_string().into_bytes(),
+            (None, None) => Vec::new(),
         }
     }
-
-    /// The context of the trust decision: a federation signer's `trust_chain`, else an empty
-    /// object.
-    #[must_use]
-    pub fn context(&self) -> Value {
-        match &self.material {
-            KeyMaterial::Signer(signer) => signer.context(),
-            KeyMaterial::JwkSet(_) | KeyMaterial::None => Value::Object(serde_json::Map::new()),
-        }
-    }
-
-    /// The IACA certificates the PDP receives in its second slot, each the standard base64 of
-    /// one DER certificate.
-    #[must_use]
-    pub fn mdoc_iacas(&self) -> &[String] {
-        &self.iacas
-    }
-}
-
-/// Whether an offered configuration's `format` is `mso_mdoc`. An id the metadata does not hold
-/// offers nothing.
-fn offers_mdoc(metadata: &IssuerMetadata, offered: &[String]) -> bool {
-    offered.iter().any(|id| {
-        metadata
-            .credential_configurations
-            .get(id)
-            .and_then(|configuration| configuration.get("format"))
-            .and_then(Value::as_str)
-            .and_then(CredentialFormat::from_identifier)
-            == Some(CredentialFormat::MsoMdoc)
-    })
 }
 
 /// The IACA certificates of a `mdoc_iacas_uri` document, each as the standard base64 of its DER.
@@ -290,15 +358,12 @@ fn iacas_of(document: &Value) -> Result<Vec<String>, KeySourceRefusal> {
     Ok(iacas)
 }
 
-/// The key material of `metadata`, in [`IssuerKeys::gather`]'s order.
-async fn key_material(
+/// The JWK Set of `metadata`, in [`IssuerKeys::gather`]'s order. `None` when no source is present.
+async fn jwk_set(
     http: &dyn HttpClient,
     metadata: &IssuerMetadata,
     allow_plaintext: bool,
-) -> Result<KeyMaterial, KeySourceRefusal> {
-    if let Some(signer) = &metadata.signer {
-        return Ok(KeyMaterial::Signer(signer.clone()));
-    }
+) -> Result<Option<JwkSet>, KeySourceRefusal> {
     let sources = &metadata.key_sources;
     let configurations = metadata
         .credential_configurations
@@ -310,24 +375,13 @@ async fn key_material(
         std::iter::once((sources.jwks.as_ref(), sources.jwks_uri.as_ref())).chain(configurations)
     {
         if let Some(jwks) = jwks {
-            return Ok(KeyMaterial::JwkSet(JwkSet::parse(KeySource::Jwks, jwks)?));
+            return JwkSet::parse(KeySource::Jwks, jwks).map(Some);
         }
         if let Some(uri) = jwks_uri {
-            let fetched = fetch_json(
-                http,
-                KeySource::JwksUri,
-                uri,
-                FetchPurpose::Jwks,
-                allow_plaintext,
-            )
-            .await?;
-            return Ok(KeyMaterial::JwkSet(JwkSet::parse(
-                KeySource::JwksUri,
-                &fetched,
-            )?));
+            return JwkSet::fetch(http, uri, allow_plaintext).await.map(Some);
         }
     }
-    Ok(KeyMaterial::None)
+    Ok(None)
 }
 
 /// The JSON document at the URL `uri` that `member` names, fetched with the issuer metadata's

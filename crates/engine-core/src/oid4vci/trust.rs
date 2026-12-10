@@ -1,7 +1,7 @@
 //! Trust evaluation through the PDP port: the issuer's key material, the
 //! PDP evaluate call, and the fail-closed rule — S3's core.
 
-use engine_ports::{EvaluationRequest, Pdp, PdpError};
+use engine_ports::{Pdp, PdpError};
 
 use super::issuer_keys::IssuerKeys;
 
@@ -37,62 +37,46 @@ pub enum TrustError {
     },
 }
 
-/// Evaluates the issuer's trust through the PDP port.
+/// Evaluates the issuer's trust through the PDP port: one evaluation per key set
+/// [`IssuerKeys::evaluations`] judges. The issuer is trusted when each evaluation trusts it.
 ///
 /// The P0.6-verified behaviour:
-/// - The PDP receives the issuer's identifier, the key material [`IssuerKeys::gather`] read,
-///   and the IACA certificates of an mdoc issuance in its second slot.
 /// - **Fail closed**: a PDP that is unreachable or answers an error fails
 ///   the flow — never a fallback to client-asserted trust. The Go code's
 ///   exact words: "A configured PDP that errors returns above and never
 ///   falls through."
-/// - An untrusted issuer refuses the flow with the PDP's reason.
+/// - The first untrusted answer refuses the flow with the PDP's reason.
+///
+/// The decision's reason is the first evaluation's.
 pub async fn evaluate_issuer_trust(
     pdp: &dyn Pdp,
     issuer: &str,
     keys: &IssuerKeys,
 ) -> Result<TrustInfo, TrustError> {
-    let response = pdp
-        .evaluate(EvaluationRequest {
-            subject: issuer.to_owned(),
-            key_material: keys.key_material(),
-            mdoc_iacas: keys.mdoc_iacas().to_vec(),
-            // The subject's role for the evaluator: the issuer side of
-            // the issuance. The backend's proxy maps this to the
-            // AuthZEN action name (credential-issuer — one of the
-            // default rules' allowed set); a plain PDP ignores it.
-            resource_type: Some("credential-issuer".to_owned()),
-            // The issuer evaluation carries no context (the Go
-            // engine's EvaluateIssuer has none — the verifier's
-            // buildVerifierEvalContext is the presentation side's),
-            // but the Trust Chain a federation signer's header
-            // carried.
-            context: keys.context(),
-        })
-        .await
-        .map_err(|err| match err {
+    let mut reason = None;
+    for request in keys.evaluations(issuer) {
+        let response = pdp.evaluate(request).await.map_err(|err| match err {
             PdpError::Unreachable => TrustError::PdpUnreachable,
             PdpError::Error(detail) => TrustError::PdpError(detail),
             PdpError::NotImplemented => TrustError::PdpError("PDP not implemented".to_owned()),
         })?;
-
-    // The PDP answered. An untrusted issuer refuses the flow.
-    if !response.trusted {
-        let reason = response
-            .decision
-            .clone()
-            .filter(|d| !d.is_empty())
-            .unwrap_or_else(|| "issuer not trusted".to_owned());
-        return Err(TrustError::Untrusted {
-            issuer: issuer.to_owned(),
-            reason,
-        });
+        if !response.trusted {
+            return Err(TrustError::Untrusted {
+                issuer: issuer.to_owned(),
+                reason: response
+                    .decision
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| "issuer not trusted".to_owned()),
+            });
+        }
+        if reason.is_none() {
+            reason = Some(response.decision.unwrap_or_default());
+        }
     }
-
     Ok(TrustInfo {
-        trusted: response.trusted,
+        trusted: true,
         framework: String::new(),
-        reason: response.decision.unwrap_or_default(),
+        reason: reason.unwrap_or_default(),
     })
 }
 

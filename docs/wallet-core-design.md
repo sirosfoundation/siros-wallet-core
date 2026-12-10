@@ -7831,18 +7831,21 @@ Without `x5c`, `resource.key` is `null`. A trusted answer without `x5c` states t
 rules refuse it answers 403, and every `verifier_attestation` presentation on `main`'s path fails.
 An SDK app's `Pdp` gets the same request through `evaluate`.
 
-**The issuer's second key-material slot.** The OpenID4VCI flow asks the PDP whether it trusts
-the Credential Issuer. Beside `key_material`, the request's `mdoc_iacas` holds the IACA
-certificates of an issuance whose offer holds an `mso_mdoc` configuration. Neither slot replaces
-the other. `BackendProxyPdp` sends one `/v1/evaluate` per slot:
+**The issuer's key sets.** The OpenID4VCI flow asks the PDP whether it trusts the Credential
+Issuer. engine-core judges each of the issuer's key sets for what it vouches for, one
+`Pdp::evaluate` per set:
 
-- `key_material` as the resource its form gives, as above;
-- `mdoc_iacas` as `{ "type": "x5c", "id": <issuer>, "key": [<base64 DER>, ...] }`, as
-  go-wallet-backend's engine sends them (`internal/engine/oid4vci.go:1941-1952`).
+- the signer of a signed metadata, always (OpenID4VCI 1.0 §12.2.3);
+- the IACA certificates, when the offer holds an `mso_mdoc` configuration;
+- the JWK Set, when the offer holds a configuration of another format, or when neither the
+  signer nor IACAs apply.
 
-The issuer is trusted when each evaluation trusts it. The first answer that does not trust it
-decides. A request with IACAs and no key material sends the IACA evaluation alone. An SDK app's
-`Pdp` and the page's `evaluate` receive both slots in one request.
+The issuer is trusted when each evaluation trusts it, and the first refusal decides. Without a
+judged set, one evaluation carries no key. The IACAs ride the request's second slot,
+`mdoc_iacas`, with no `key_material`. `BackendProxyPdp` maps each request to one `/v1/evaluate`.
+It sends `mdoc_iacas` as `{ "type": "x5c", "id": <issuer>, "key": [<base64 DER>, ...] }`, as
+go-wallet-backend's engine sends them (`internal/engine/oid4vci.go:1941-1952`). It refuses a
+request that fills both slots.
 
 **The issuer's federation question.** A signed Credential Issuer Metadata may name its key by
 `kid`, with or without a `trust_chain` (OpenID4VCI 1.0 §12.2.3). The engine then asks the PDP

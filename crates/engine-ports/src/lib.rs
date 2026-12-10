@@ -1198,8 +1198,8 @@ pub struct EvaluationRequest {
     /// `mdoc_iacas_uri`. Each entry is the standard base64 of one DER X.509 certificate, the form
     /// of an `x5c` entry (RFC 7515 §4.1.6). The IACAs are the trust anchors of the issuer's
     /// Document Signer certificates (ISO/IEC 18013-5).
-    /// - The issuance fills the slot when its offer holds an `mso_mdoc` configuration.
-    /// - The slot sits beside `key_material`, and neither replaces the other.
+    /// - The issuance judges each key set for what it vouches for, one evaluation per set. Its
+    ///   evaluation of the IACAs fills this slot and leaves `key_material` empty.
     /// - Every other evaluation leaves it empty.
     #[serde(default)]
     pub mdoc_iacas: Vec<String>,

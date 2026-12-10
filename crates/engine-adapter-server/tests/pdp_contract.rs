@@ -238,61 +238,13 @@ fn bound(proxy: &ScriptedProxy) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The second key-material slot: an mdoc issuer's IACA certificates ride an `x5c` resource of
-/// their own, as go-wallet-backend's engine sends them (`internal/engine/oid4vci.go:1941-1952`).
-/// The issuer is trusted when each evaluation trusts it. Each row names the resource type the
-/// proxy distrusts, the key material, and the resources and the verdict it expects.
+/// The second key-material slot: an mdoc issuer's IACA certificates ride an `x5c` resource, as
+/// go-wallet-backend's engine sends them (`internal/engine/oid4vci.go:1941-1952`). One request is
+/// one evaluation, and its answer is the proxy's.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_iaca_slot_is_an_x5c_evaluation_of_its_own() {
+async fn the_iaca_slot_is_an_x5c_evaluation() {
     let iacas = vec!["MIIBiaca1".to_owned(), "MIIBiaca2".to_owned()];
-    let jwks = br#"{"keys": [{"kty": "EC"}]}"#.to_vec();
-    /// One row: the resource type the proxy distrusts, the key material, and the resources and
-    /// the verdict the row expects.
-    struct Row {
-        name: &'static str,
-        distrusted: Option<&'static str>,
-        key_material: Vec<u8>,
-        resources: &'static [&'static str],
-        trusted: bool,
-    }
-    let rows = [
-        Row {
-            name: "both trusted",
-            distrusted: None,
-            key_material: jwks.clone(),
-            resources: &["jwk", "x5c"],
-            trusted: true,
-        },
-        Row {
-            name: "the IACAs distrusted",
-            distrusted: Some("x5c"),
-            key_material: jwks.clone(),
-            resources: &["jwk", "x5c"],
-            trusted: false,
-        },
-        Row {
-            name: "the key distrusted",
-            distrusted: Some("jwk"),
-            key_material: jwks,
-            resources: &["jwk"],
-            trusted: false,
-        },
-        Row {
-            name: "IACAs without key material",
-            distrusted: None,
-            key_material: Vec::new(),
-            resources: &["x5c"],
-            trusted: true,
-        },
-    ];
-    for Row {
-        name,
-        distrusted,
-        key_material,
-        resources,
-        trusted,
-    } in rows
-    {
+    for (distrusted, trusted) in [(None, true), (Some("x5c"), false)] {
         let proxy = distrusting(distrusted);
         let base = serve(std::sync::Arc::clone(&proxy)).await;
         let pdp = BackendProxyPdp::new(&Config {
@@ -303,27 +255,46 @@ async fn the_iaca_slot_is_an_x5c_evaluation_of_its_own() {
         let answer = pdp
             .evaluate(EvaluationRequest {
                 subject: "https://issuer.example".to_owned(),
-                key_material,
+                key_material: Vec::new(),
                 mdoc_iacas: iacas.clone(),
                 resource_type: Some("credential-issuer".to_owned()),
                 context: serde_json::json!({}),
             })
             .await
-            .unwrap_or_else(|err| panic!("{name}: {err}"));
-        assert_eq!(answer.trusted, trusted, "{name}");
-        let bound = bound(&proxy);
-        let kinds: Vec<&str> = bound
-            .iter()
-            .map(|body| body["resource"]["type"].as_str().expect("a resource type"))
-            .collect();
-        assert_eq!(kinds, resources, "{name}");
-        let iaca = bound.iter().find(|body| body["resource"]["type"] == "x5c");
-        if let Some(iaca) = iaca {
-            assert_eq!(iaca["resource"]["key"], serde_json::json!(iacas), "{name}");
-            assert_eq!(iaca["resource"]["id"], "https://issuer.example", "{name}");
-            assert_eq!(iaca["action"]["name"], "credential-issuer", "{name}");
-        }
+            .expect("the proxy answers");
+        assert_eq!(answer.trusted, trusted, "{distrusted:?}");
+        let [body] = bound(&proxy)
+            .try_into()
+            .unwrap_or_else(|bodies: Vec<_>| panic!("one evaluation, got {}", bodies.len()));
+        assert_eq!(body["resource"]["type"], "x5c", "{body}");
+        assert_eq!(body["resource"]["key"], serde_json::json!(iacas), "{body}");
+        assert_eq!(body["resource"]["id"], "https://issuer.example", "{body}");
+        assert_eq!(body["action"]["name"], "credential-issuer", "{body}");
     }
+}
+
+/// A request that fills both slots names two key sets. The proxy's resource holds one, so the
+/// adapter refuses before any call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_with_two_key_sets_is_refused() {
+    let proxy = scripted_proxy();
+    let base = serve(std::sync::Arc::clone(&proxy)).await;
+    let pdp = BackendProxyPdp::new(&Config {
+        pdp_url: base,
+        pdp_token: "t".to_owned(),
+        ..Config::default()
+    });
+    let answer = pdp
+        .evaluate(EvaluationRequest {
+            subject: "https://issuer.example".to_owned(),
+            key_material: br#"{"keys": [{"kty": "EC"}]}"#.to_vec(),
+            mdoc_iacas: vec!["MIIBiaca1".to_owned()],
+            resource_type: Some("credential-issuer".to_owned()),
+            context: serde_json::json!({}),
+        })
+        .await;
+    assert!(matches!(answer, Err(PdpError::Error(_))), "{answer:?}");
+    assert!(bound(&proxy).is_empty(), "no evaluation is sent");
 }
 
 /// A key id rides a `kid` resource, whatever its form: a DID URL, or the `kid` that names a key

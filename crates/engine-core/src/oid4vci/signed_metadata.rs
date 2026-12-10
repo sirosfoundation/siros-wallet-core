@@ -54,8 +54,9 @@ pub(crate) const MEMBER: &str = "signed_metadata";
 /// Credential Issuer is openid_credential_issuer."
 const ISSUER_ENTITY_TYPE: &str = "openid_credential_issuer";
 
-/// The action of the issuer's trust question, as the flow's trust decision names it.
-const ISSUER_ACTION: &str = "credential-issuer";
+/// The action of the issuer's trust questions. The backend's proxy maps it to the AuthZEN action
+/// name, one of its default rules' allowed set; a plain PDP ignores it.
+pub(crate) const ISSUER_ACTION: &str = "credential-issuer";
 
 /// The clock skew allowed on `exp` and `nbf`. RFC 7519 §4.1.4 allows "some small leeway,
 /// usually no more than a few minutes, to account for clock skew".

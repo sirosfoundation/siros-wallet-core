@@ -592,43 +592,39 @@ impl BackendProxyPdp {
 
 #[async_trait::async_trait]
 impl Pdp for BackendProxyPdp {
-    /// One AuthZEN evaluation per key-material slot, each a resource of its own: the profile's
-    /// resource holds one key of one type.
+    /// One AuthZEN evaluation of the request's one key set: the profile's resource holds one key
+    /// of one type.
     /// - `key_material` is a resource whose type its form gives: the JWK the DID resolution
     ///   matched or the metadata's JWK Set, the `x5c` chain the JAR header carried, the
-    ///   x509_san_dns client_id's own chain — the proxy's allowed resource types.
+    ///   x509_san_dns client_id's own chain — the proxy's allowed resource types. Without key
+    ///   material the key is `null`: go-trust's resolution-only question.
     /// - `mdoc_iacas` is an `x5c` resource whose key is the IACA certificates. go-wallet-backend's
     ///   engine sends them this way (`internal/engine/oid4vci.go:1941-1952`).
     ///
-    /// The subject is trusted when every evaluation trusts it. The first answer that does not
-    /// decides. A request with IACAs and no key material asks the IACA evaluation alone. A
-    /// request with neither asks once, its key `null`: go-trust's resolution-only question.
+    /// A request that fills both slots names two key sets, which no resource holds, and is
+    /// refused.
     async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
-        let iacas = (!request.mdoc_iacas.is_empty()).then(|| {
-            serde_json::json!({
-                "type": "x5c",
-                "id": request.subject,
-                "key": request.mdoc_iacas,
-            })
-        });
-        let key = (!request.key_material.is_empty() || iacas.is_none()).then(|| {
-            serde_json::json!({
+        let resource = match (
+            request.key_material.is_empty(),
+            request.mdoc_iacas.is_empty(),
+        ) {
+            (_, true) => serde_json::json!({
                 "type": key_material_type(&request.key_material),
                 "id": request.subject,
                 "key": key_material_value(&request.key_material),
-            })
-        });
-        let mut trusted = None;
-        for resource in key.into_iter().chain(iacas) {
-            let answer = self.evaluate_resource(&request, resource).await?;
-            if !answer.trusted {
-                return Ok(answer);
+            }),
+            (true, false) => serde_json::json!({
+                "type": "x5c",
+                "id": request.subject,
+                "key": request.mdoc_iacas,
+            }),
+            (false, false) => {
+                return Err(PdpError::Error(
+                    "the request holds key material and IACAs, two key sets".to_owned(),
+                ));
             }
-            if trusted.is_none() {
-                trusted = Some(answer);
-            }
-        }
-        trusted.ok_or_else(|| PdpError::Error("no resource to evaluate".to_owned()))
+        };
+        self.evaluate_resource(&request, resource).await
     }
 
     async fn resolve(&self, request: ResolveRequest) -> Result<ResolveResponse, PdpError> {

@@ -3660,8 +3660,8 @@ data class EvaluationRequest (
     var `keyMaterial`: kotlin.ByteArray, 
     /**
      * The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
-     * certificate. The issuance fills them when its offer holds an `mso_mdoc` configuration,
-     * beside `key_material`; every other evaluation leaves them empty.
+     * certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
+     * empty; every other evaluation leaves them empty.
      */
     var `mdocIacas`: List<kotlin.String>, 
     /**

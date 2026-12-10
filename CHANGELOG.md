@@ -11,15 +11,13 @@ All notable changes to this workspace. The format follows
   `{"type": "kid", "id": <subject>, "key": [<kid>]}`. It sent a key id that is no DID URL as an
   `x5c` resource. The issuer's federation question for a signed metadata's `kid` rides it.
 - The PDP port's `EvaluationRequest` holds a second key-material slot, `mdoc_iacas`: the IACA
-  certificates of an mdoc issuer, each the standard base64 of one DER certificate. It sits beside
-  `key_material`, and neither replaces the other. engine-adapter-server's `BackendProxyPdp` sends
-  the slot to the backend's `/v1/evaluate` as an evaluation of its own:
-  - `resource`: `{"type": "x5c", "id": <issuer>, "key": [<the IACAs>]}`;
-  - `action`, `subject` and `context`: those of the key material's evaluation.
-
-  The issuer is trusted when each evaluation trusts it. The SDK's `EvaluationRequest` record and
-  the page's `EvaluationRequest` gain the member, which an app's PDP reads beside
-  `key_material`. Design section 10.4 states the mapping.
+  certificates of an mdoc issuer, each the standard base64 of one DER certificate. The issuance
+  asks one evaluation per key set, and its IACA evaluation fills this slot with no
+  `key_material`. engine-adapter-server's `BackendProxyPdp` maps each request to one
+  `/v1/evaluate`. It sends the IACAs as `resource`
+  `{"type": "x5c", "id": <issuer>, "key": [<the IACAs>]}`, and refuses a request that fills both
+  slots. The SDK's `EvaluationRequest` record and the page's `EvaluationRequest` gain the member.
+  Design section 10.4 states the mapping.
 - The legacy OpenID4VP flow asks the PDP whether it trusts a Verifier Attestation's issuer, as a
   question of its own (#334). Through the backend's proxy (`/v1/evaluate`) the request holds:
   - `subject`: `{"type": "key", "id": <iss>}`;
@@ -46,27 +44,36 @@ All notable changes to this workspace. The format follows
   - A `trust_chain` without `kid` is refused (Appendix F.1), and so is a stated private key.
   - A header that names its key by `x5u` or `jku` alone is refused, as before. HAIP 1.0 §4.1
     requires `x5c`.
-- **An mdoc issuance sends the issuer's IACA certificates to the PDP beside its key material**:
+- **The issuer's trust decision judges each key set for what it vouches for**, one PDP
+  evaluation per set:
+  - the signer of a signed metadata, always;
+  - the IACA certificates, when the offer holds an `mso_mdoc` configuration;
+  - the JWK Set, when the offer holds a configuration of another format, or when neither the
+    signer nor IACAs apply.
+
+  The issuer is trusted when each evaluation trusts it. go-wallet-backend's engine judges one set,
+  the first of the IACAs, the signer and the JWK Set.
+- **An mdoc issuance sends the issuer's IACA certificates to the PDP**:
   - An offer that holds an `mso_mdoc` configuration fetches the issuer's `mdoc_iacas_uri`, under
     the issuer metadata's 10 MB limit. No published specification defines the member. The
     engine reads go-wallet-backend's document, `{"iacas": [{"certificate": <base64 DER>}]}`.
   - Each certificate must decode as base64 and parse as DER X.509. The PDP receives each in
     standard base64 in `mdoc_iacas`.
-  - The IACAs replace neither the signer of a signed metadata nor the issuer's JWK Set.
+  - The IACAs replace neither the signer of a signed metadata nor the JWK Set of a mixed offer.
     go-wallet-backend's engine sends them in place of both, so its PDP judges no key that
     verified the metadata.
   - A failed fetch, a status other than 200, a body over the limit, a malformed document and an
     empty list each refuse the flow before the PDP is asked.
 - **The issuer's trust decision reads each key the unsigned metadata publishes**, as
   go-wallet-backend's engine reads them (`internal/engine/oid4vci.go:1936-1998`):
-  - The key material is the issuer's `jwks`, else its `jwks_uri`, else a configuration's `jwks`
-    or `jwks_uri`. A signed metadata gives the key its signature verified under, alone.
+  - The JWK Set is the issuer's `jwks`, else its `jwks_uri`, else a configuration's `jwks` or
+    `jwks_uri`.
   - The engine fetches a `jwks_uri` under the issuer metadata's 10 MB limit. The PDP receives the
     fetched JWK Set in place of the URI text.
   - A source that is no JWK Set refuses the flow before the PDP is asked. So does a fetch that
     fails, answers a status other than 200, exceeds the limit or holds no JWK Set. Go logs such a
     failure and takes the next source.
-  - The entitlement evaluation receives the same key material.
+  - The entitlement evaluation receives the signer, else the JWK Set.
   - engine-adapter-server sends a JWK Set's keys as the AuthZEN resource's key array, as
     go-wallet-backend's `NormalizeJWKS` flattens one.
 - **siros-mdoc never discloses nym_auth's `bsc` and `psc` (nym_auth rulebook, "Non-disclosure")**:
