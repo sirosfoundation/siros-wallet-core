@@ -12,9 +12,12 @@
 //! - [`mac`]: the linked values, the MAC keys, the challenge and the tags (Section 3);
 //! - [`ecdsa_advice`]: the advice of one ECDSA P-256 verification;
 //! - [`signature_circuit`]: the vectors of the signature circuit, which every layout proves.
+//!
+//! [`decoy`] composes them for the decoy-digest layout (Sections 2, 4 and 7).
 
 pub mod aes128;
 pub mod bits;
+pub mod decoy;
 pub mod digits;
 pub mod ecdsa_advice;
 pub mod mac;

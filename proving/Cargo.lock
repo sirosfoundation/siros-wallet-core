@@ -2206,7 +2206,6 @@ version = "0.11.0"
 dependencies = [
  "core-algebra",
  "core-proto",
- "nym-auth-zk-v07",
  "p256 0.13.2",
  "runtime-algebra",
  "runtime-ligero",
