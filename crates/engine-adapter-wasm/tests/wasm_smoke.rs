@@ -298,17 +298,9 @@ async fn the_host_asks_cross_as_plain_objects_never_maps() {
         "the raw-JSON members cross as plain objects, never Maps"
     );
     assert_eq!(
-        credentials, r#"[{"id":"q1","params":{"ver":{"$serde_json::private::Number":"1"}}}]"#,
+        credentials, r#"[{"id":"q1","params":{"ver":1}}]"#,
         "a JS host reads the credentials array (a Map would stringify to {{}})"
     );
-    // The number member: serde_json's `arbitrary_precision` (a jose-rs
-    // feature, additive across this build) still tags raw numbers as
-    // `{"$serde_json::private::Number":"…"}` even through the
-    // maps-as-objects serializer — the boundary's known artifact until
-    // the feature goes. A JS host unwraps it (the mini-wallet's
-    // fromEngineJson); the pin documents today's honest shape.
-    assert!(
-        ver.contains("$serde_json::private::Number"),
-        "the raw number rides the arbitrary_precision tag today (documented): {ver}"
-    );
+    // RFC 8259 §6: a JSON number reads as a JavaScript number.
+    assert_eq!(ver, "1", "the raw number crosses as a JavaScript number");
 }

@@ -1051,6 +1051,10 @@ All notable changes to this workspace. The format follows
   member, empty by default. The core path reads the `Content-Type` of a Request Object (RFC 9101
   §5.2.3). Without it, an SDK app's request by reference failed with "another media type".
 - engine-adapter-wasm refuses a fetch answer whose flat header array holds an odd count of items.
+- engine-adapter-wasm hands each value it gives the page through JSON text and `JSON.parse`, as
+  `request` answers. A number in an ask reads as a JavaScript number. serde_wasm_bindgen wrote it
+  as `{"$serde_json::private::Number": "0"}`, so the consent screens' `selected` indices arrived
+  tagged.
 - engine-oid4vp reads a flow start that is an object without `origin` as `main`'s parameter
   form: the link's query members, which the SDKs' `startPresentation` sends. Members with a
   `request_uri` and a `client_id` make the link `openid4vp://?<members>`, which the core path

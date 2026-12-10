@@ -100,20 +100,15 @@ pub struct JsFetchHttp {
     fetch: js_sys::Function,
 }
 
-/// The serializer every value that crosses INTO JavaScript uses: maps
-/// become plain objects, never `Map` (a JS host reading
-/// `params.dcql_query.credentials` sees `undefined` against a `Map`,
-/// `Object.keys(aMap)` answers `[]` and `JSON.stringify(Map)` answers
-/// `{}` — found live in the realeyes demo: every raw-JSON member of a
-/// host ask arrived as a nested `Map` and the whole DCQL read as
-/// empty). The raw-JSON members still carry serde_json's
-/// `arbitrary_precision` number tags when the build enables it
-/// (jose-rs does, feature-additively) — a JS host unwraps those at its
-/// own boundary; maps-as-objects is the boundary's share.
-pub(crate) fn to_js_value<T: serde::Serialize + ?Sized>(
-    value: &T,
-) -> Result<wasm_bindgen::JsValue, serde_wasm_bindgen::Error> {
-    value.serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+/// The serializer every value that crosses into JavaScript uses: JSON text, then `JSON.parse`,
+/// as [`crate::WasmEngine::request`] answers its results. A map becomes a plain object, which a
+/// JS host reads by property (`params.dcql_query.credentials`). A number becomes a JavaScript
+/// number (RFC 8259 §6). serde_wasm_bindgen's serializer writes serde_json's arbitrary-precision
+/// number as `{"$serde_json::private::Number": "0"}`, and jose-rs turns that feature on in this
+/// build.
+pub(crate) fn to_js_value<T: serde::Serialize + ?Sized>(value: &T) -> Result<JsValue, String> {
+    let text = serde_json::to_string(value).map_err(|err| err.to_string())?;
+    js_sys::JSON::parse(&text).map_err(|err| format!("JSON.parse refused the value: {err:?}"))
 }
 
 impl JsFetchHttp {
