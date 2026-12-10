@@ -431,13 +431,11 @@ impl From<engine_ports::MatchParams> for MatchParams {
     fn from(m: engine_ports::MatchParams) -> Self {
         Self {
             flow_id: m.flow_id,
-            dcql_query: m.dcql_query.and_then(|q| serde_json::to_string(&q).ok()),
+            dcql_query: m.dcql_query.map(|query| query.to_string()),
             scope: m.scope,
             verifier: m.verifier.into(),
             transaction_data: m.transaction_data,
-            client_metadata: m
-                .client_metadata
-                .and_then(|c| serde_json::to_string(&c).ok()),
+            client_metadata: m.client_metadata.map(|metadata| metadata.to_string()),
         }
     }
 }
@@ -578,7 +576,7 @@ impl From<engine_ports::VpVerifiedRequest> for VpVerifiedRequest {
 impl From<engine_ports::VpResponseEncryption> for VpResponseEncryption {
     fn from(e: engine_ports::VpResponseEncryption) -> Self {
         Self {
-            jwk: serde_json::to_string(&e.jwk).unwrap_or_default(),
+            jwk: e.jwk.to_string(),
             alg: e.alg,
             enc: e.enc,
         }
@@ -924,6 +922,28 @@ pub trait ProofHost: Send + Sync {
     async fn request_proof(&self, params: String) -> Result<String, SdkError>;
 }
 
+/// The issuance asks a page answers through its optional callbacks `keyAttestation`,
+/// `holderCommitment` and `auxiliaryData`: an optional host, given to a constructor's `issuance`
+/// argument. Each ask and each answer is JSON text in engine-ports' serde shape. An engine
+/// without it answers each ask `Unsupported`, and the issuance proceeds as the engine-ports
+/// defaults state.
+#[uniffi::export(callback_interface)]
+#[async_trait::async_trait]
+pub trait IssuanceHost: Send + Sync {
+    /// The Key Attestation of `count` fresh WSCD keys for an `attestation` key proof
+    /// (OpenID4VCI 1.0 Appendix F.3): `KeyAttestationParams` in, `KeyAttestationResult` out.
+    async fn request_key_attestation(&self, params: String) -> Result<String, SdkError>;
+
+    /// The `psc` commitment of the SIROS `org.siros.holder_commitments` extension:
+    /// `HolderCommitmentParams` in, `HolderCommitmentResult` out.
+    async fn request_holder_commitment(&self, params: String) -> Result<String, SdkError>;
+
+    /// The values of the `to_issuer` Credential Auxiliary Data entries (Credential Auxiliary Data
+    /// §6), such as nym_auth's `psc` commitment: `AuxiliaryDataParams` in, `AuxiliaryDataResult`
+    /// out.
+    async fn request_auxiliary_data(&self, params: String) -> Result<String, SdkError>;
+}
+
 // ─── The smoke test target ───────────────────────────────────────────────
 
 /// Drives one flow through both ports, end to end. This is the P0.4
@@ -1028,14 +1048,6 @@ impl From<SigningKeyParams> for engine_ports::SigningKeyParams {
 pub struct SigningKeyResult {
     /// The public JWK as JSON text, public members only.
     pub jwk: String,
-}
-
-impl From<SigningKeyResult> for engine_ports::SigningKeyResult {
-    fn from(r: SigningKeyResult) -> Self {
-        Self {
-            jwk: serde_json::from_str(&r.jwk).unwrap_or_default(),
-        }
-    }
 }
 
 /// The response-encryption key ask (issue #59): the host generates a
@@ -1160,18 +1172,7 @@ impl From<engine_ports::AvailableCredential> for AvailableCredential {
     fn from(a: engine_ports::AvailableCredential) -> Self {
         Self {
             id: a.id,
-            display: a.display.and_then(|d| serde_json::to_string(&d).ok()),
-            format: a.format,
-            vct: a.vct,
-        }
-    }
-}
-
-impl From<AvailableCredential> for engine_ports::AvailableCredential {
-    fn from(a: AvailableCredential) -> Self {
-        Self {
-            id: a.id,
-            display: a.display.and_then(|text| serde_json::from_str(&text).ok()),
+            display: a.display.map(|display| display.to_string()),
             format: a.format,
             vct: a.vct,
         }
@@ -1186,15 +1187,6 @@ pub struct CredentialSelectionParams {
     pub flow_id: String,
     /// The configurations on offer, in the offer's order.
     pub available: Vec<AvailableCredential>,
-}
-
-impl From<CredentialSelectionParams> for engine_ports::CredentialSelectionParams {
-    fn from(p: CredentialSelectionParams) -> Self {
-        Self {
-            flow_id: p.flow_id,
-            available: p.available.into_iter().map(Into::into).collect(),
-        }
-    }
 }
 
 /// The selection answer: the SET of configurations the user chose
@@ -1266,16 +1258,6 @@ pub struct EvaluationResponse {
     /// human-facing name for the subject), consumed by the wallet's consent
     /// surfaces; uninterpreted elsewhere.
     pub context: Option<String>,
-}
-
-impl From<EvaluationResponse> for engine_ports::EvaluationResponse {
-    fn from(r: EvaluationResponse) -> Self {
-        Self {
-            trusted: r.trusted,
-            decision: r.decision,
-            context: r.context.and_then(|text| serde_json::from_str(&text).ok()),
-        }
-    }
 }
 
 /// The metadata resolution request. Mirrors

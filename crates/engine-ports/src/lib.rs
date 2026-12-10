@@ -1341,15 +1341,16 @@ pub enum ConsentCheckMode {
 }
 
 impl ConsentCheckMode {
-    /// Parses a configured mode name, defaulting to warn — an empty or
-    /// unrecognised value is warn, never off, so a typo cannot
-    /// silently disable the check.
+    /// The mode a configured name names: `off`, `warn` or `enforce`, and the empty value, the
+    /// Go config's unset `presentation.dcql_consent_check`, is warn (`Effective()`). `None` for
+    /// any other name, which the Go engine refuses at startup.
     #[must_use]
-    pub fn parse(configured: &str) -> Self {
+    pub fn parse(configured: &str) -> Option<Self> {
         match configured {
-            "off" => Self::Off,
-            "enforce" => Self::Enforce,
-            _ => Self::Warn,
+            "off" => Some(Self::Off),
+            "" | "warn" => Some(Self::Warn),
+            "enforce" => Some(Self::Enforce),
+            _ => None,
         }
     }
 

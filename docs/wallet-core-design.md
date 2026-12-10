@@ -7724,7 +7724,9 @@ its contract and ends the flow with an error.
 - engine-adapter-sdk adds the callback interface `PresentationHost` and the constructor
   `create_engine_with_presentation`. Each ask and answer is JSON text in engine-ports' serde
   shape. The callback interface `ProofHost` and the constructor `create_engine_with_proofs` add
-  `request_seed` and `request_proof` in the same form. An engine with a `ProofHost` proves.
+  `request_seed` and `request_proof` in the same form. An engine with a `ProofHost` proves. The
+  optional callback interface `IssuanceHost`, each constructor's `issuance` argument, answers
+  `request_key_attestation`, `request_holder_commitment` and `request_auxiliary_data`.
 - engine-adapter-wasm reads the optional callbacks `wallet`, `coreConsent`, `authentication` and
   `act`. Its mini host answers them when the page gives `wording`. The mini host registers its PID
   and its mDL through siros-sdjwt and siros-mdoc. The optional callbacks `seed` and `prove` answer

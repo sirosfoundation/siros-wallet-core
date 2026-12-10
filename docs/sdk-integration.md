@@ -161,7 +161,8 @@ crates in WASM; the engine core joins them in the same module.
 
 `create_engine_with_presentation` runs each presentation on the presentation core's path (design
 §10.4). `create_engine_with_proofs` adds the `zkp_req` format. An engine built with
-`create_engine` keeps every presentation on the engine's own flow.
+`create_engine` keeps every presentation on the engine's own flow. Each constructor throws
+`SdkException.Cannot` when the engine cannot be built, such as for an unknown `consent_check`.
 
 ```kotlin
 val engine = createEngineWithPresentation(EngineConfig(...), http, host, pdp, AppPresentationHost())
@@ -356,12 +357,25 @@ final class AppProofHost: ProofHost {
     }
 }
 
-let engine = createEngineWithProofs(config: config, http: http, host: host, pdp: pdp,
-                                    presentation: presentation, proofs: AppProofHost())
+let engine = try createEngineWithProofs(config: config, http: http, host: host, pdp: pdp,
+                                        presentation: presentation, proofs: AppProofHost())
 ```
 
 An engine created without a `ProofHost` runs a request with a `zkp_req` query on the engine's own
 flow, which asks the app's `requestVp` as before.
+
+### The issuance asks
+
+An `IssuanceHost`, given as a constructor's optional `issuance` argument, answers three issuance
+asks. Each ask and answer is JSON text in engine-ports' serde shape:
+- `requestKeyAttestation`: the Key Attestation of fresh WSCD keys for an `attestation` key proof
+  (OpenID4VCI 1.0 Appendix F.3);
+- `requestHolderCommitment`: the `psc` of the SIROS `org.siros.holder_commitments` extension;
+- `requestAuxiliaryData`: the values of the `to_issuer` Credential Auxiliary Data entries, such
+  as nym_auth's `psc` commitment.
+
+An engine without an `IssuanceHost` answers each ask `Unsupported`. A configuration that needs
+the answer then fails, and an optional auxiliary-data entry goes unsent.
 
 ## What the SDKs need from us
 

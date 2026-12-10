@@ -15,20 +15,25 @@ use serde_json::json;
 /// The mode names, as the Go config parses them: `off`, `warn`,
 /// `enforce` — and the default: the empty configured value is warn
 /// (`Effective()`), so a deployment that configured nothing gets the
-/// check that records and proceeds, never the one that skips.
+/// check that records and proceeds, never the one that skips. Any other
+/// name is refused, as the Go engine refuses it at startup.
 #[test]
 fn the_mode_names_parse_with_warn_as_the_default() {
-    assert_eq!(ConsentCheckMode::parse("warn"), ConsentCheckMode::Warn);
+    assert_eq!(
+        ConsentCheckMode::parse("warn"),
+        Some(ConsentCheckMode::Warn)
+    );
     assert_eq!(
         ConsentCheckMode::parse("enforce"),
-        ConsentCheckMode::Enforce
+        Some(ConsentCheckMode::Enforce)
     );
-    assert_eq!(ConsentCheckMode::parse("off"), ConsentCheckMode::Off);
+    assert_eq!(ConsentCheckMode::parse("off"), Some(ConsentCheckMode::Off));
     assert_eq!(
         ConsentCheckMode::parse(""),
-        ConsentCheckMode::Warn,
+        Some(ConsentCheckMode::Warn),
         "the empty configured value is the default, warn"
     );
+    assert_eq!(ConsentCheckMode::parse("enforced"), None, "a misspelt mode");
 }
 
 /// The registration policy's mode names (issue #194): `off`, `notify`,

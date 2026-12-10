@@ -7,21 +7,40 @@
 //! trust through the `Pdp` bridge, and the completion read from the
 //! notification channel the transport polls.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use engine_adapter_sdk::engine::{create_engine, EngineConfig, WmpEngine};
 use engine_adapter_sdk::{
     AttestationParams, AttestationResult, ConsentParams, ConsentResult, CredentialSelectionParams,
     CredentialSelectionResult, EntitlementDecision, EntitlementRequest, EvaluationRequest,
-    EvaluationResponse, Host, HttpClient, MatchParams, MatchResult, Pdp, ResolveRequest,
-    ResolveResponse, SdkError, SignParams, SignResult, SigningKeyParams, SigningKeyResult,
-    VpParams, VpResult,
+    EvaluationResponse, Host, HttpClient, IssuanceHost, MatchParams, MatchResult, Pdp,
+    ResolveRequest, ResolveResponse, SdkError, SignParams, SignResult, SigningKeyParams,
+    SigningKeyResult, VpParams, VpResult,
 };
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+/// The issuer's one credential configuration.
+const DEGREE: &str = r#"{"format": "dc+sd-jwt", "vct": "https://vc.example/degree"}"#;
 
 // ─── The scripted callbacks (what a Kotlin/Swift app implements) ─────────
 
-/// The app's HTTP: the issuer's four endpoints.
+/// The app's HTTP: the issuer's four endpoints, its configuration `configuration`, and the
+/// Credential Requests it received.
 struct ScriptedHttp {
     served: Mutex<Vec<String>>,
+    configuration: &'static str,
+    requests: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl ScriptedHttp {
+    /// The issuer of [`DEGREE`].
+    fn degree() -> Self {
+        Self {
+            served: Mutex::new(Vec::new()),
+            configuration: DEGREE,
+            requests: Arc::default(),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -31,17 +50,20 @@ impl HttpClient for ScriptedHttp {
         request: engine_adapter_sdk::HttpRequest,
     ) -> Result<engine_adapter_sdk::HttpResponse, SdkError> {
         self.served.lock().expect("lock").push(request.url.clone());
+        let metadata;
         let body = match request.url.as_str() {
             "https://issuer.example/.well-known/openid-credential-issuer" => {
-                r#"{
+                metadata = format!(
+                    r#"{{
                 "credential_issuer": "https://issuer.example",
                 "credential_endpoint": "https://issuer.example/credential",
                 "notification_endpoint": "https://issuer.example/notification",
                 "authorization_servers": ["https://as.example"],
-                "credential_configurations_supported": {
-                    "UniversityDegree": {"format": "dc+sd-jwt", "vct": "https://vc.example/degree"}
-                }
-            }"#
+                "credential_configurations_supported": {{"UniversityDegree": {}}}
+            }}"#,
+                    self.configuration
+                );
+                metadata.as_str()
             }
             "https://as.example/.well-known/oauth-authorization-server" => {
                 r#"{
@@ -56,6 +78,10 @@ impl HttpClient for ScriptedHttp {
             }"#
             }
             "https://issuer.example/credential" => {
+                self.requests
+                    .lock()
+                    .expect("lock")
+                    .push(request.body.clone());
                 r#"{
                 "credential": "credential-jwt-1",
                 "notification_id": "nid-1"
@@ -210,9 +236,7 @@ fn request(
 /// local engine serving a wallet the way the SDKs drive it.
 #[test]
 fn the_in_process_engine_serves_an_issuance_flow() {
-    let http = ScriptedHttp {
-        served: Mutex::new(Vec::new()),
-    };
+    let http = ScriptedHttp::degree();
     let host = ScriptedHost {
         progress: Mutex::new(Vec::new()),
     };
@@ -221,7 +245,9 @@ fn the_in_process_engine_serves_an_issuance_flow() {
         Box::new(http),
         Box::new(host),
         Some(Box::new(TrustingPdp)),
-    );
+        None,
+    )
+    .expect("the engine");
 
     // The session: the app offers the capabilities the engine's
     // families gate on.
@@ -301,21 +327,62 @@ fn the_in_process_engine_serves_an_issuance_flow() {
     );
 }
 
+/// A PDP that trusts with a context that is no JSON.
+struct MalformedContextPdp;
+
+#[async_trait::async_trait]
+impl Pdp for MalformedContextPdp {
+    async fn evaluate(&self, _request: EvaluationRequest) -> Result<EvaluationResponse, SdkError> {
+        Ok(EvaluationResponse {
+            trusted: true,
+            decision: None,
+            context: Some("{\"verifier_ids\": [".to_owned()),
+        })
+    }
+
+    async fn resolve(&self, _request: ResolveRequest) -> Result<ResolveResponse, SdkError> {
+        Err(SdkError::Cannot("no DID resolution".to_owned()))
+    }
+
+    async fn evaluate_entitlement(
+        &self,
+        _request: EntitlementRequest,
+    ) -> Result<EntitlementDecision, SdkError> {
+        Err(SdkError::Cannot("no entitlement evaluation".to_owned()))
+    }
+}
+
 /// An engine without a PDP fails closed: the flow refuses at the trust
 /// step, exactly as the server does — the in-process engine is not a
-/// permissive mode.
+/// permissive mode. A PDP whose answer's context is no JSON fails the
+/// evaluation the same way: its `verifier_ids` would otherwise read as
+/// absent.
 #[test]
 fn an_engine_without_a_pdp_fails_closed() {
+    let pdps: [(&str, Option<Box<dyn Pdp>>); 2] = [
+        ("no PDP", None),
+        (
+            "a context that is no JSON",
+            Some(Box::new(MalformedContextPdp)),
+        ),
+    ];
+    for (name, pdp) in pdps {
+        refuses_at_the_trust_step(name, pdp);
+    }
+}
+
+/// The issuance on an engine over `pdp` refuses at the trust step.
+fn refuses_at_the_trust_step(name: &str, pdp: Option<Box<dyn Pdp>>) {
     let engine = create_engine(
         EngineConfig::default(),
-        Box::new(ScriptedHttp {
-            served: Mutex::new(Vec::new()),
-        }),
+        Box::new(ScriptedHttp::degree()),
         Box::new(ScriptedHost {
             progress: Mutex::new(Vec::new()),
         }),
+        pdp,
         None,
-    );
+    )
+    .expect("the engine");
     let created = request(
         &engine,
         "1",
@@ -358,9 +425,133 @@ fn an_engine_without_a_pdp_fails_closed() {
         .expect("the engine answers")
         .expect("a request answers a reply");
     let answer: serde_json::Value = serde_json::from_slice(&answer).expect("JSON-RPC");
-    let error = answer.get("error").expect("the flow refuses");
+    let error = answer
+        .get("error")
+        .unwrap_or_else(|| panic!("{name}: the flow refuses, got {answer}"));
     assert_eq!(
         error["code"], -31006,
-        "the trust step fails closed: {error}"
+        "{name}: the trust step fails closed: {error}"
+    );
+}
+
+/// The Go engine refuses an unknown `presentation.dcql_consent_check` at startup. A misspelt mode
+/// fails the construction, so no engine runs a check its app did not name.
+#[test]
+fn a_misspelt_consent_check_fails_the_construction() {
+    let engine = create_engine(
+        EngineConfig {
+            consent_check: "enforced".to_owned(),
+            ..EngineConfig::default()
+        },
+        Box::new(ScriptedHttp::degree()),
+        Box::new(ScriptedHost {
+            progress: Mutex::new(Vec::new()),
+        }),
+        None,
+        None,
+    );
+    assert!(
+        matches!(&engine, Err(SdkError::Cannot(reason)) if reason.contains("enforced")),
+        "{:?}",
+        engine.err()
+    );
+}
+
+/// The app's issuance host: the `psc` it derived, 32 bytes.
+struct Commitments;
+
+/// The `psc` [`Commitments`] answers.
+const PSC: [u8; 32] = [0x5c; 32];
+
+#[async_trait::async_trait]
+impl IssuanceHost for Commitments {
+    async fn request_key_attestation(&self, _params: String) -> Result<String, SdkError> {
+        Err(SdkError::Cannot("no WSCD".to_owned()))
+    }
+
+    async fn request_holder_commitment(&self, params: String) -> Result<String, SdkError> {
+        let ask: serde_json::Value = serde_json::from_str(&params).expect("the ask is JSON");
+        assert_eq!(ask["holder_commitments"], serde_json::json!(["psc"]));
+        Ok(serde_json::json!({ "psc": URL_SAFE_NO_PAD.encode(PSC) }).to_string())
+    }
+
+    async fn request_auxiliary_data(&self, _params: String) -> Result<String, SdkError> {
+        Err(SdkError::Cannot("no auxiliary data".to_owned()))
+    }
+}
+
+/// Catches an issuance ask that never reaches the app's `IssuanceHost`: a configuration that
+/// advertises `org.siros.holder_commitments` with `psc` (privatedata-spec 5A) sends the app's
+/// commitment as the `jwt` key proof's `org.siros.psc` claim.
+#[test]
+fn the_issuance_host_answers_the_holder_commitment() {
+    let requests: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let http = ScriptedHttp {
+        served: Mutex::new(Vec::new()),
+        configuration: r#"{"format": "dc+sd-jwt", "vct": "https://vc.example/degree",
+            "proof_types_supported": {"jwt": {"proof_signing_alg_values_supported": ["ES256"]}},
+            "credential_metadata": {"org.siros.holder_commitments": {"commitments": ["psc"]}}}"#,
+        requests: Arc::clone(&requests),
+    };
+    let engine = create_engine(
+        EngineConfig::default(),
+        Box::new(http),
+        Box::new(ScriptedHost {
+            progress: Mutex::new(Vec::new()),
+        }),
+        Some(Box::new(TrustingPdp)),
+        Some(Box::new(Commitments)),
+    )
+    .expect("the engine");
+    let created = request(
+        &engine,
+        "1",
+        "wmp.session.create",
+        serde_json::json!({
+            "wmp": { "version": "0.1" },
+            "capabilities_offered": { "flows": { "max_concurrent": 16 } },
+            "security": { "mode": "tls" },
+        }),
+    );
+    let session_id = created["wmp"]["session_id"]
+        .as_str()
+        .expect("the session id");
+    request(
+        &engine,
+        "2",
+        "wmp.flow.start",
+        serde_json::json!({
+            "wmp": { "version": "0.1", "session_id": session_id },
+            "flow_id": "flow-psc",
+            "flow_type": "oid4vci",
+            "params": {
+                "credential_issuer": "https://issuer.example",
+                "credential_configuration_ids": ["UniversityDegree"],
+                "grants": {
+                    "urn:ietf:params:oauth:grant-type:pre-authorized_code": {
+                        "pre-authorized_code": "code-1"
+                    }
+                },
+                "redirect_uri": "https://wallet.example/cb",
+                "client_id": "client-1"
+            },
+        }),
+    );
+    let requests = requests.lock().expect("lock");
+    let [body] = requests.as_slice() else {
+        panic!("one Credential Request, got {}", requests.len())
+    };
+    let body: serde_json::Value = serde_json::from_slice(body).expect("JSON");
+    let proof = body["proofs"]["jwt"][0]
+        .as_str()
+        .or_else(|| body["proof"]["jwt"].as_str())
+        .expect("a jwt key proof");
+    let payload = proof.split('.').nth(1).expect("a JWS payload");
+    let payload: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).expect("base64url")).expect("JSON");
+    assert_eq!(
+        payload["org.siros.psc"],
+        serde_json::json!(URL_SAFE_NO_PAD.encode(PSC)),
+        "{payload}"
     );
 }

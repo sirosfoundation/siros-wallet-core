@@ -159,6 +159,21 @@ All notable changes to this workspace. The format follows
   `decode_proof_job` reads the job of `ProofHost::request_proof` into a `ProofJob` record, each
   value checked as siros-zkp-catalogues' `ProofJob::decode` checks it. `encode_proof_answer`
   writes a `ProofAnswer`, a proof or a `ProverRefusal`, as `ProofAnswer::encode` writes it.
+- engine-adapter-sdk answers the issuance asks the browser engine answers. The optional callback
+  interface `IssuanceHost` answers `request_key_attestation`, `request_holder_commitment` and
+  `request_auxiliary_data`, each JSON text in engine-ports' shape. Each constructor takes it as
+  `issuance`, which defaults to none; an engine without it answers each ask `Unsupported`.
+- engine-adapter-sdk raises each failure where it detects it:
+  - `create_engine`, `create_engine_with_presentation` and `create_engine_with_proofs` throw
+    `SdkException.Cannot` when the engine cannot be built. The fallback engine, which answered
+    every flow `-31005`, is gone. A Swift caller adds `try`.
+  - An unknown `consent_check` fails the construction, as the Go engine refuses it at startup.
+    The empty value is warn. engine-ports' `ConsentCheckMode::parse` answers `None` for it, and
+    the page's `policy.consentCheck` reads through it.
+  - A JSON member of an app's answer that is no JSON fails the ask: a signing key's `jwk`, a
+    response-encryption key's `public_jwk`, a decrypted credential response, and the PDP's
+    `context`.
+  - An exception outside `SdkException` in an app's callback answers `SdkError::Cannot`.
 - The browser engine runs the web wallet's flows that the Go engine runs (the web plan's gaps):
   - engine-adapter-wasm's `policy` member sets the deployment policies, each a setting of the Go
     engine: `metadataType`, `requireAuthorizationResponseIssuer`,

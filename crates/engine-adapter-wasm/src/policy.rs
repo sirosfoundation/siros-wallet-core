@@ -96,12 +96,7 @@ impl Policy {
             consent_check: named(
                 "consentCheck",
                 configured.consent_check,
-                |name| match name {
-                    "off" => Some(ConsentCheckMode::Off),
-                    "warn" => Some(ConsentCheckMode::Warn),
-                    "enforce" => Some(ConsentCheckMode::Enforce),
-                    _ => None,
-                },
+                ConsentCheckMode::parse,
                 defaults.consent_check,
             )?,
             registration_policy: named(
