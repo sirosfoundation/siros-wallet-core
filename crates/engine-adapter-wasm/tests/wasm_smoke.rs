@@ -346,3 +346,43 @@ async fn a_rejection_marked_declined_is_the_end_users_decline() {
         .await;
     assert!(matches!(failed, Err(HostError::Cannot(_))), "{failed:?}");
 }
+
+/// Catches a fetch request whose members differ from the declared contract (`EngineHttpRequest`):
+/// `purpose` the variant's name, and `redirects` `"none"` or `"max:N"`.
+#[wasm_bindgen_test]
+async fn the_fetch_request_names_its_purpose_and_redirects_as_declared() {
+    use engine_adapter_wasm::ports::JsFetchHttp;
+    use engine_ports::{FetchPurpose, HttpClient, HttpRequest, RedirectPolicy};
+
+    let fetch = js_sys::Function::new_with_args(
+        "request",
+        r#"
+        globalThis.__fetch_seen = (globalThis.__fetch_seen || []).concat(
+            [request.purpose + " " + request.redirects]);
+        return Promise.resolve({ status: 200, headers: [], body: [] });
+        "#,
+    );
+    let http = JsFetchHttp::new(fetch);
+    for (purpose, redirects) in [
+        (FetchPurpose::RequestObject, RedirectPolicy::None),
+        (FetchPurpose::Token, RedirectPolicy::Max(3)),
+    ] {
+        http.send(HttpRequest {
+            method: "GET".to_owned(),
+            url: "https://verifier.example/r".to_owned(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            purpose,
+            max_response_bytes: 1024,
+            redirects,
+            allow_plaintext: false,
+            timeout_ms: 1000,
+        })
+        .await
+        .expect("the page answers");
+    }
+    let seen = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("__fetch_seen"))
+        .expect("recorded");
+    let seen: Vec<String> = serde_wasm_bindgen::from_value(seen).expect("strings");
+    assert_eq!(seen, ["RequestObject none", "Token max:3"]);
+}

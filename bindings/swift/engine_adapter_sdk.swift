@@ -7866,7 +7866,9 @@ public protocol Host : AnyObject {
     func requestDecryptCredentialResponse(params: DecryptCredentialResponseParams) async throws  -> DecryptCredentialResponseResult
     
     /**
-     * Reports progress on a flow.
+     * Reports progress on a flow. The engine calls it on no flow: each flow's progress reaches
+     * the app as a `wmp.flow.progress` notification, which `WmpEngine::take_notifications` and
+     * `WmpEngine::read_notification` answer.
      */
     func progress(flowId: String, step: String, detail: String?) 
     
@@ -10084,7 +10086,7 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_method_host_request_decrypt_credential_response() != 59020) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_method_host_progress() != 34788) {
+    if (uniffi_engine_adapter_sdk_checksum_method_host_progress() != 45848) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_method_httpclient_send() != 49403) {

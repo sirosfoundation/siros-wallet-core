@@ -1031,7 +1031,9 @@ pub trait Host: Send + Sync {
         Err(HostError::Unsupported)
     }
 
-    /// Reports progress on a flow (a notification, not a request).
+    /// Reports progress on a flow (a notification, not a request). The engine's flows call it on
+    /// no flow: `FlowContext::progress` sends each step as a `wmp.flow.progress` notification
+    /// through the peer.
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>);
 
     /// The host that asks the client of the named session, whose empty

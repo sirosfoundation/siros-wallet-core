@@ -62,12 +62,13 @@ pub struct JsHttpRequest {
     /// The body, as raw bytes.
     pub body: Vec<u8>,
     /// The fetch purpose the engine declared (for the page's
-    /// logging and policy).
-    pub purpose: String,
+    /// logging and policy): its variant's name, such as
+    /// `"RequestObject"`.
+    pub purpose: engine_ports::FetchPurpose,
     /// The response size limit the engine declared.
     pub max_response_bytes: u64,
-    /// The redirect policy the engine declared: `"none"` or
-    /// `"max:N"`.
+    /// The redirect policy the engine declared: `"none"`, or
+    /// `"max:N"` for at most N hops.
     pub redirects: String,
     /// Whether the engine allows plaintext http.
     pub allow_plaintext: bool,
@@ -142,9 +143,12 @@ impl HttpClient for JsFetchHttp {
             url: request.url,
             headers,
             body: request.body,
-            purpose: format!("{:?}", request.purpose),
+            purpose: request.purpose,
             max_response_bytes: request.max_response_bytes as u64,
-            redirects: format!("{:?}", request.redirects),
+            redirects: match request.redirects {
+                engine_ports::RedirectPolicy::None => "none".to_owned(),
+                engine_ports::RedirectPolicy::Max(hops) => format!("max:{hops}"),
+            },
             allow_plaintext: request.allow_plaintext,
             timeout_ms: request.timeout_ms,
         };
@@ -206,7 +210,8 @@ pub struct JsHost {
     pub dpop_proof: js_sys::Function,
     #[allow(missing_docs)]
     pub attestation: js_sys::Function,
-    #[allow(missing_docs)]
+    /// The optional `progress(payload)`, which the engine calls on no flow: each flow's
+    /// progress reaches the page through the config's `onNotification`.
     pub progress: Option<js_sys::Function>,
     /// The optional `signingKey(params) -> Promise<{jwk}>`: the public
     /// JWK of the key the engine is about to sign with, for the proof
@@ -653,8 +658,8 @@ impl KeyValue for JsKeyValue {
     }
 }
 
-/// The no-op telemetry: the page observes through the progress
-/// callback.
+/// The no-op telemetry: the page observes the flows through the
+/// config's `onNotification`.
 pub struct NoTelemetry;
 
 impl engine_ports::Telemetry for NoTelemetry {

@@ -800,7 +800,9 @@ pub trait Host: Send + Sync {
         ))
     }
 
-    /// Reports progress on a flow.
+    /// Reports progress on a flow. The engine calls it on no flow: each flow's progress reaches
+    /// the app as a `wmp.flow.progress` notification, which `WmpEngine::take_notifications` and
+    /// `WmpEngine::read_notification` answer.
     fn progress(&self, flow_id: String, step: String, detail: Option<String>);
 }
 

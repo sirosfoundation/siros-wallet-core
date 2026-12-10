@@ -1068,6 +1068,13 @@ All notable changes to this workspace. The format follows
   engine-adapter-wasm reads it as `HostError::Declined`, which the core path answers the Verifier
   as `access_denied` (OpenID4VP 1.0 §8.5). Every rejection was a failure, so a cancelled consent
   ended with -31006 and no answer to the Verifier.
+- engine-adapter-wasm's fetch request names its redirect policy `"none"` or `"max:N"`, as its
+  documentation states. It wrote Rust's debug form, `"None"` or `"Max(N)"`. `purpose` is the
+  `FetchPurpose` variant's serde name, the same text as before.
+- The wasm config's documentation names the fetch request's members as the wire holds them:
+  `max_response_bytes`, `allow_plaintext` and `timeout_ms`. It states that each flow's progress
+  reaches the page through `onNotification`: no flow calls `host.progress`. engine-ports' and
+  engine-adapter-sdk's `Host::progress` state the same.
 - engine-adapter-server's host bridge reads a child flow's `wmp.flow.error` whose `data.reason` is
   `rejected` as the wallet's decline (WMP Core §6.2, WMP OpenID4x §3.2.6). `main`'s flow then
   answers the Verifier `access_denied`. It read every child error as a failure.

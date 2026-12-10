@@ -48,39 +48,38 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 ///
 /// The config object carries every callback:
 ///
-/// - `fetch(request) -> Promise<{status, headers, body}>` — the
-///   engine's HTTP; the request shape is
-///   `{method, url, headers, body, purpose, maxResponseBytes,
-///   redirects, allowPlaintext, timeoutMs}` (the headers and the
-///   answer's headers are flat `[name, value, ...]` arrays).
-/// - `host`: `{sign, match, consent, txCode, openAuthorization, vp,
-///   dpopProof, attestation}` — the sub-flows, each
-///   `(params) -> Promise<answer>`; the optional `signingKey`
-///   (`{flow_id, key_id?, fresh} -> Promise<{jwk}>`, the public JWK —
-///   with its `kid` — for the proof headers; `fresh` asks for a new key,
-///   the batch rule); the optional `progress` notification
-///   callback; and the presentation core's optional asks `wallet`,
-///   `coreConsent`, `authentication` and `act`, in engine-ports' serde
-///   shapes. A page without `wallet` runs every presentation on
-///   `main`'s path. A callback rejects with an object whose `declined`
-///   member is `true` for the End-User's decline or cancellation
-///   (engine-ports' `HostError::Declined`); any other rejection fails the
-///   ask. The optional `seed` (`{flow_id, credential_id} ->
-///   Promise<{secret_seed}>`) and `prove` (`{flow_id, credential_id,
-///   job} -> Promise<{answer}>`) answer the `zkp_req` format's asks;
-///   `job` and `answer` are siros-zkp-catalogues' wire, base64url. A
-///   page without both runs a request with a `zkp_req` query on
-///   `main`'s path.
-/// - `pdp`: `{evaluate(request) -> Promise<{trusted, decision?}>}`.
-/// - `kv` (optional): `{get, put, del}` — the flow stash; without it
-///   the stash is in-memory and the authorization-code resume does
-///   not survive a page reload.
-/// - `wording` (optional, with the mini host): `{locales, sources}`, the
-///   wording of the presentation core's screens. The mini host gives its
-///   wallet to the core path only with it.
-/// - `now` (optional): `() -> unix seconds` — for a fixed clock in
-///   tests. A call that throws or answers no finite number fails the
-///   request with `-32603`.
+/// - `fetch(request) -> Promise<{status, headers, body}>`: the engine's HTTP. The request is
+///   `{method, url, headers, body, purpose, max_response_bytes, redirects, allow_plaintext,
+///   timeout_ms}`. `purpose` names a `FetchPurpose` variant, such as `"RequestObject"`.
+///   `redirects` is `"none"`, or `"max:N"` for at most N hops. The request's and the answer's
+///   headers are flat `[name, value, ...]` arrays, and each body is an array of bytes.
+/// - `host`: `{sign, match, consent, txCode, openAuthorization, vp, dpopProof, attestation}`, the
+///   sub-flows, each `(params) -> Promise<answer>` in engine-ports' serde shapes. The optional
+///   members:
+///   - `signingKey` (`{flow_id, key_id?, fresh, algorithm} -> Promise<{jwk}>`): the public JWK,
+///     with its `kid`, for the proof headers; `fresh` asks for a new key, the batch rule;
+///   - `responseEncryptionKey` and `decryptCredentialResponse`: the client-held response
+///     encryption key of OpenID4VCI;
+///   - the presentation core's asks `wallet`, `coreConsent`, `authentication` and `act`. A page
+///     without `wallet` runs every presentation on `main`'s path;
+///   - `seed` (`{flow_id, credential_id} -> Promise<{secret_seed}>`) and `prove` (`{flow_id,
+///     credential_id, job} -> Promise<{answer}>`): the `zkp_req` format's asks, `job` and
+///     `answer` on siros-zkp-catalogues' wire in base64url. A page without both runs a request
+///     with a `zkp_req` query on `main`'s path.
+///
+///   A callback rejects with an object whose `declined` member is `true` for the End-User's
+///   decline or cancellation (engine-ports' `HostError::Declined`); any other rejection fails
+///   the ask.
+/// - `pdp`: `{evaluate(request) -> Promise<{trusted, decision?, context?}>}`.
+/// - `kv` (optional): `{get, put, del}`, the flow stash. Without it the stash is in-memory, and
+///   the authorization-code resume does not survive a page reload.
+/// - `onNotification` (optional): `(message) -> void`, each `wmp.flow.progress`,
+///   `wmp.flow.complete` and `wmp.flow.error` as JSON-RPC text. The flows' progress reaches the
+///   page here alone.
+/// - `wording` (optional, with the mini host): `{locales, sources}`, the wording of the
+///   presentation core's screens. The mini host gives its wallet to the core path only with it.
+/// - `now` (optional): `() -> unix seconds`, for a fixed clock in tests. A call that throws or
+///   answers no finite number fails the request with `-32603`.
 #[wasm_bindgen]
 pub struct WasmEngine {
     dispatcher: Dispatcher,
