@@ -4374,7 +4374,8 @@ public object FfiConverterTypeMlsKeyPackage: FfiConverterRustBuffer<MlsKeyPackag
 /**
  * A prover's job, each value rebuilt and checked as the wallet's chain builds it (system
  * rulebooks, Section 7, step 1): the credential holds at `proof_time`, the seed opens its
- * commitment, and the device signature verifies under the MSO's device key.
+ * commitment, and the device signature verifies under the MSO's device key. Its `Debug` writes
+ * `<redacted>` for the `secret_seed` and for the `birth_date`, the proof's private inputs.
  */
 data class ProofJob (
     /**
@@ -6458,7 +6459,12 @@ sealed class Registration {
          * Each form: engine-ports' `RegisteredCredential` as JSON text, one member of the
          * `credentials` of the app's `request_wallet` answer.
          */
-        val `credentials`: List<kotlin.String>) : Registration() {
+        val `credentials`: List<kotlin.String>, 
+        /**
+         * siros-ts12's refusal of an SCA attestation's Type Metadata, whose `ts12` document the
+         * registration left out: the credential answers no TS12 entry.
+         */
+        val `ts12Refused`: kotlin.String?) : Registration() {
         companion object
     }
     
@@ -6487,6 +6493,7 @@ public object FfiConverterTypeRegistration : FfiConverterRustBuffer<Registration
         return when(buf.getInt()) {
             1 -> Registration.Registered(
                 FfiConverterSequenceString.read(buf),
+                FfiConverterOptionalString.read(buf),
                 )
             2 -> Registration.Unusable(
                 FfiConverterString.read(buf),
@@ -6501,6 +6508,7 @@ public object FfiConverterTypeRegistration : FfiConverterRustBuffer<Registration
             (
                 4UL
                 + FfiConverterSequenceString.allocationSize(value.`credentials`)
+                + FfiConverterOptionalString.allocationSize(value.`ts12Refused`)
             )
         }
         is Registration.Unusable -> {
@@ -6517,6 +6525,7 @@ public object FfiConverterTypeRegistration : FfiConverterRustBuffer<Registration
             is Registration.Registered -> {
                 buf.putInt(1)
                 FfiConverterSequenceString.write(value.`credentials`, buf)
+                FfiConverterOptionalString.write(value.`ts12Refused`, buf)
                 Unit
             }
             is Registration.Unusable -> {

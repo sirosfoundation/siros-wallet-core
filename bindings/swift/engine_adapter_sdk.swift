@@ -4032,7 +4032,8 @@ public func FfiConverterTypeMlsKeyPackage_lower(_ value: MlsKeyPackage) -> RustB
 /**
  * A prover's job, each value rebuilt and checked as the wallet's chain builds it (system
  * rulebooks, Section 7, step 1): the credential holds at `proof_time`, the seed opens its
- * commitment, and the device signature verifies under the MSO's device key.
+ * commitment, and the device signature verifies under the MSO's device key. Its `Debug` writes
+ * `<redacted>` for the `secret_seed` and for the `birth_date`, the proof's private inputs.
  */
 public struct ProofJob {
     /**
@@ -7501,7 +7502,11 @@ public enum Registration {
         /**
          * Each form: engine-ports' `RegisteredCredential` as JSON text, one member of the
          * `credentials` of the app's `request_wallet` answer.
-         */credentials: [String]
+         */credentials: [String], 
+        /**
+         * siros-ts12's refusal of an SCA attestation's Type Metadata, whose `ts12` document the
+         * registration left out: the credential answers no TS12 entry.
+         */ts12Refused: String?
     )
     /**
      * The credential, or a document resolved beside it, does not register, so the credential
@@ -7525,7 +7530,7 @@ public struct FfiConverterTypeRegistration: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .registered(credentials: try FfiConverterSequenceString.read(from: &buf)
+        case 1: return .registered(credentials: try FfiConverterSequenceString.read(from: &buf), ts12Refused: try FfiConverterOptionString.read(from: &buf)
         )
         
         case 2: return .unusable(reason: try FfiConverterString.read(from: &buf)
@@ -7539,9 +7544,10 @@ public struct FfiConverterTypeRegistration: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .registered(credentials):
+        case let .registered(credentials,ts12Refused):
             writeInt(&buf, Int32(1))
             FfiConverterSequenceString.write(credentials, into: &buf)
+            FfiConverterOptionString.write(ts12Refused, into: &buf)
             
         
         case let .unusable(reason):
