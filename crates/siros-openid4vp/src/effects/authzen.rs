@@ -73,7 +73,7 @@ impl From<&crate::ids::ClientId<'_>> for EntityId {
 }
 
 /// An AuthZEN subject or resource (§5.1, §5.2): a type, an id scoped to it, and properties.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entity {
     /// `type`.
     pub kind: EntityType,
@@ -106,7 +106,7 @@ impl ActionName {
 }
 
 /// An AuthZEN action (§5.3): a name and properties.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Action {
     /// `name`.
     pub name: ActionName,
@@ -115,7 +115,8 @@ pub struct Action {
 }
 
 /// A trust question: one of the Trust Registry Profile's two requests. It takes a [`Decision`].
-#[derive(Debug, Clone)]
+/// Two questions are equal when they ask the same request.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Evaluation {
     /// The profile's resolution request: a subject without an action or a resource. The
     /// decision's context carries the subject's `trust_metadata`, such as a DID document. Its

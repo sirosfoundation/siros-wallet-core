@@ -518,6 +518,19 @@ fn phase_one(
     }
 }
 
+/// The host's answer to the core's `ask`, taken from the answers the engine collected, each
+/// with the ask it answers. An ask the round did not list is the fault `unlisted` gives.
+fn answered<A: PartialEq, T>(
+    answers: &mut Vec<(A, Result<T, SignFailed>)>,
+    ask: &A,
+    unlisted: impl FnOnce() -> Fault,
+) -> Result<T, SignFailed> {
+    match answers.iter().position(|(asked, _)| asked == ask) {
+        Some(at) => answers.swap_remove(at).1,
+        None => Err(SignFailed::Fault(unlisted())),
+    }
+}
+
 /// What phase 2's first step gives: the authentication it needs and the resources it fetches,
 /// or its outcome.
 fn prepare_step(
@@ -1051,26 +1064,30 @@ pub(crate) async fn run(
         &json!({ "message": "evaluating the verifier trust" }),
     )
     .await?;
-    let mut answers = Vec::with_capacity(questions.len());
-    for question in &questions {
-        answers.push(setup.trust.decide(&ctx.ports, question).await);
+    let mut decisions: Vec<(Evaluation, Decision)> = Vec::with_capacity(questions.len());
+    let mut refused_by_policy = false;
+    for question in questions {
+        let answer = setup.trust.decide(&ctx.ports, &question).await;
+        refused_by_policy |= answer.refused;
+        decisions.push((question, answer.decision));
     }
-    let refused_by_policy = answers.iter().any(|answer| answer.refused);
-    let mut decisions = answers.into_iter().map(|answer| answer.decision);
 
-    // 3. The authentication under the decisions.
+    // 3. The authentication under the decisions, each found by its question.
     let (step, unanswered) = {
         let context = wallet.context().map_err(flow_error)?;
         let mut unanswered = false;
-        let decide = |_: &Evaluation| {
-            decisions.next().unwrap_or_else(|| {
-                unanswered = true;
-                Decision {
-                    verdict: Verdict::Deny,
-                    context: None,
+        let decide =
+            |question: &Evaluation| match decisions.iter().position(|(asked, _)| asked == question)
+            {
+                Some(at) => decisions.swap_remove(at).1,
+                None => {
+                    unanswered = true;
+                    Decision {
+                        verdict: Verdict::Deny,
+                        context: None,
+                    }
                 }
-            })
-        };
+            };
         let step = match envelope
             .questions(&registry, &config, &host)
             .and_then(|pending| pending.authenticate(decide, &config, &context, &host))
@@ -1082,7 +1099,7 @@ pub(crate) async fn run(
     };
     if unanswered {
         return Err(flow_error(
-            "the core asked more trust questions than its first reading of the envelope",
+            "the core asked a trust question its first reading of the envelope did not ask",
         ));
     }
     let authenticated = match step {
@@ -1245,10 +1262,9 @@ pub(crate) async fn run(
             Err(other) => return Err(flow_error(other)),
         };
         let mut fetches = Vec::with_capacity(resources.len());
-        for resource in &resources {
-            fetches.push(resource_answer(
-                ctx.http().send(resource_request(resource)).await,
-            ));
+        for resource in resources {
+            let fetched = resource_answer(ctx.http().send(resource_request(&resource)).await);
+            fetches.push((resource, fetched));
         }
         let mut seeds = Vec::new();
         for credential in presented_under(&authenticated, &ids, &zkp_req)? {
@@ -1268,7 +1284,6 @@ pub(crate) async fn run(
             Some(authentication),
             EngineSecrets::of(seeds),
         );
-        let mut fetches = fetches.into_iter();
         let (responded, overasked) = {
             let mut overasked = false;
             let context = wallet.context().map_err(flow_error)?;
@@ -1283,11 +1298,12 @@ pub(crate) async fn run(
             )
             .and_then(|prepared| {
                 prepared.respond(
-                    |_| {
-                        fetches.next().unwrap_or_else(|| {
+                    |resource| match fetches.iter().position(|(asked, _)| asked == resource) {
+                        Some(at) => fetches.swap_remove(at).1,
+                        None => {
                             overasked = true;
                             Fetched::Unfetched
-                        })
+                        }
                     },
                     &phase_two,
                 )
@@ -1296,7 +1312,7 @@ pub(crate) async fn run(
         };
         if overasked {
             return Err(flow_error(
-                "phase 2 asked more resources than its first step listed",
+                "phase 2 asked a resource its first step did not list",
             ));
         }
         let mut signing = match responded {
@@ -1328,32 +1344,38 @@ pub(crate) async fn run(
             let asks: Vec<SignAsk> = signing.asks().cloned().collect();
             let format_asks: Vec<FormatAsk> = signing.format_asks().cloned().collect();
             let mut signatures = Vec::with_capacity(asks.len());
-            for ask in &asks {
-                signatures.push(sign(ctx, ask).await);
+            for ask in asks {
+                let signed = sign(ctx, &ask).await;
+                signatures.push((ask, signed));
             }
             let mut outputs = Vec::with_capacity(format_asks.len());
-            for ask in &format_asks {
-                outputs.push(prove(ctx, ask, &zkp_req).await);
+            for ask in format_asks {
+                let proved = prove(ctx, &ask, &zkp_req).await;
+                outputs.push((ask, proved));
             }
-            let mut signatures = signatures.into_iter();
-            let mut outputs = outputs.into_iter();
             let round = signing.answer(
-                |_| {
-                    signatures.next().unwrap_or_else(|| {
-                        Err(SignFailed::Fault(fault(siros_openid4vp::detail!(
-                            "phase 2 asked more signatures than it listed"
-                        ))))
+                |ask| {
+                    answered(&mut signatures, ask, || {
+                        fault(siros_openid4vp::detail!(
+                            "phase 2 asked a signature it did not list"
+                        ))
                     })
                 },
-                |_| {
-                    outputs.next().unwrap_or_else(|| {
-                        Err(SignFailed::Fault(fault(siros_openid4vp::detail!(
-                            "phase 2 asked more format asks than it listed"
-                        ))))
+                |ask| {
+                    answered(&mut outputs, ask, || {
+                        fault(siros_openid4vp::detail!(
+                            "phase 2 asked a format ask it did not list"
+                        ))
                     })
                 },
                 &phase_two,
             );
+            // A round that answered asks every one it listed, each once (`Signing::answer`).
+            if round.is_ok() && !(signatures.is_empty() && outputs.is_empty()) {
+                return Err(flow_error(
+                    "phase 2 left a signature or a format ask it listed unasked",
+                ));
+            }
             match round {
                 Ok(Round::Built(built)) => break *built,
                 Ok(Round::Waiting(next)) => signing = *next,
