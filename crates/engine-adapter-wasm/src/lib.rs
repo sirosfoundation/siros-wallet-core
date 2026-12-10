@@ -71,7 +71,11 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 ///   `job` and `answer` are siros-zkp-catalogues' wire, base64url. A
 ///   page without both runs a request with a `zkp_req` query on
 ///   `main`'s path.
-/// - `pdp`: `{evaluate(request) -> Promise<{trusted, decision?}>}`.
+/// - `pdp`: `{evaluate(request) -> Promise<{trusted, decision?}>}`, and the
+///   optional `resolve({uri, resource_type}) -> Promise<{metadata}>`: the
+///   DID document of a DID-identified Verifier, as the trust proxy's
+///   `/v1/resolve` answers it. Without `resolve`, a DID-identified
+///   Verifier's request is refused.
 /// - `kv` (optional): `{get, put, del}` — the flow stash; without it
 ///   the stash is in-memory and the authorization-code resume does
 ///   not survive a page reload.
@@ -205,7 +209,10 @@ impl WasmEngine {
             clock: std::sync::Arc::new(JsClock),
             rng: std::sync::Arc::new(JsRng),
             host,
-            pdp: std::sync::Arc::new(JsPdp::new(required(&pdp, "evaluate")?)),
+            pdp: std::sync::Arc::new(JsPdp::new(
+                required(&pdp, "evaluate")?,
+                optional(&pdp, "resolve"),
+            )),
             kv: std::sync::Arc::new(JsKeyValue::new(kv_get, kv_put, kv_del)),
             telemetry: std::sync::Arc::new(NoTelemetry),
             consent_check: policy.consent_check,

@@ -434,44 +434,74 @@ impl Host for JsHost {
     }
 }
 
-/// The PDP behind a JS callback: `evaluate(request) ->
-/// Promise<{trusted, decision?}>` — the page's trust proxy.
+/// The PDP behind the page's callbacks: `evaluate(request) -> Promise<{trusted, decision?}>`,
+/// and the optional `resolve(request) -> Promise<{metadata}>`. The page's trust proxy answers
+/// both: `/v1/evaluate`, and `/v1/resolve` with the DID document it resolved.
 pub struct JsPdp {
     evaluate: js_sys::Function,
+    resolve: Option<js_sys::Function>,
 }
 
 impl JsPdp {
-    /// The PDP over the page's evaluate callback.
-    pub fn new(evaluate: js_sys::Function) -> Self {
-        Self { evaluate }
+    /// The PDP over the page's `evaluate` callback and its optional `resolve` callback.
+    pub fn new(evaluate: js_sys::Function, resolve: Option<js_sys::Function>) -> Self {
+        Self { evaluate, resolve }
     }
+}
+
+/// The page's resolution: the resolved document, as `/v1/resolve` states it under
+/// `context.trust_metadata`.
+#[derive(serde::Deserialize)]
+struct JsResolution {
+    /// The resolved document, a JSON value.
+    metadata: serde_json::Value,
+}
+
+/// Calls a PDP callback with the serialized request and deserializes its answer.
+async fn ask_pdp<T: serde::de::DeserializeOwned + Send + 'static>(
+    callback: &js_sys::Function,
+    request: &impl serde::Serialize,
+) -> Result<T, PdpError> {
+    let value = to_js_value(request)
+        .map_err(|err| PdpError::Error(format!("serialize the PDP request: {err}")))?;
+    let callback = callback.clone();
+    await_js(spawn_js(async move {
+        let promise = callback
+            .call1(&JsValue::NULL, &value)
+            .map_err(|err| PdpError::Error(format!("the PDP callback refused: {err:?}")))?;
+        let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
+            .await
+            .map_err(|err| PdpError::Error(format!("the PDP callback failed: {err:?}")))?;
+        serde_wasm_bindgen::from_value(answer)
+            .map_err(|err| PdpError::Error(format!("the PDP answer is malformed: {err}")))
+    }))
+    .await
+    .map_err(PdpError::Error)?
 }
 
 #[async_trait::async_trait]
 impl Pdp for JsPdp {
     async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
-        let value = to_js_value(&request)
-            .map_err(|err| PdpError::Error(format!("serialize the evaluation: {err}")))?;
-        let evaluate = self.evaluate.clone();
-        await_js(spawn_js(async move {
-            let promise = evaluate
-                .call1(&JsValue::NULL, &value)
-                .map_err(|err| PdpError::Error(format!("the evaluate call refused: {err:?}")))?;
-            let answer = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
-                .await
-                .map_err(|err| PdpError::Error(format!("the evaluate failed: {err:?}")))?;
-            serde_wasm_bindgen::from_value(answer)
-                .map_err(|err| PdpError::Error(format!("the evaluate answer is malformed: {err}")))
-        }))
-        .await
-        .map_err(PdpError::Error)?
+        ask_pdp(&self.evaluate, &request).await
     }
 
+    /// The DID resolution of a DID-identified Verifier (design §10.4, the trust questions:
+    /// `Resolve` goes to `Pdp::resolve`). A page without the callback answers
+    /// [`PdpError::NotImplemented`], and both paths refuse the request (#332).
     async fn resolve(
         &self,
-        _request: engine_ports::ResolveRequest,
+        request: engine_ports::ResolveRequest,
     ) -> Result<engine_ports::ResolveResponse, PdpError> {
-        Err(PdpError::NotImplemented)
+        let Some(resolve) = &self.resolve else {
+            return Err(PdpError::NotImplemented);
+        };
+        let resolution: JsResolution = ask_pdp(resolve, &request).await?;
+        let metadata = serde_json::to_vec(&resolution.metadata)
+            .map_err(|err| PdpError::Error(format!("the resolved document: {err}")))?;
+        Ok(engine_ports::ResolveResponse {
+            metadata,
+            trust_info: None,
+        })
     }
 }
 

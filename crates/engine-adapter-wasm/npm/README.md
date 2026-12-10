@@ -54,8 +54,13 @@ const engine = new WasmEngine({
   host: 'mini', // or a host object — see the repository docs
   // host: { sign, match, consent, txCode, openAuthorization, vp, ... }
 
-  // The trust decisions (the go-trust AuthZEN shape).
-  pdp: { evaluate: async (request) => ({ trusted: true }) },
+  // The trust decisions (the go-trust AuthZEN shape). The optional resolve
+  // answers a DID-identified Verifier's DID document; without it, such a
+  // Verifier is refused.
+  pdp: {
+    evaluate: async (request) => ({ trusted: true }),
+    resolve: async ({ uri }) => ({ metadata: await resolveDid(uri) }),
+  },
 
   // The deployment policies (optional), each a setting of the Go engine:
   // metadataType, requireAuthorizationResponseIssuer,

@@ -524,3 +524,204 @@ async fn a_page_without_the_selection_callback_issues_nothing() {
     );
     assert!(recorded("__selection_absent").is_empty());
 }
+
+/// The DID-identified Verifier of the G2 rows: its DID, its key's method, its endpoints.
+const VERIFIER_DID: &str = "did:web:verifier.example";
+const VERIFIER_KID: &str = "did:web:verifier.example#key-1";
+const VERIFIER_REQUEST: &str = "https://verifier.example/request";
+const VERIFIER_RESPONSE: &str = "https://verifier.example/response";
+
+/// A Request Object of the DID-identified Verifier (OpenID4VP 1.0 §5.9.3: signed under the key
+/// its `kid` names), and the key's public JWK.
+fn did_request_object() -> (String, serde_json::Value) {
+    let private = jose_rs::jwk::generate::generate_ec("P-256").expect("a P-256 key");
+    let public: serde_json::Value =
+        serde_json::from_str(&private.to_public_jwk().to_json().expect("the public JWK"))
+            .expect("the public JWK is JSON");
+    let payload = serde_json::json!({
+        "client_id": format!("decentralized_identifier:{VERIFIER_DID}"),
+        "response_type": "vp_token",
+        "response_mode": "direct_post",
+        "response_uri": VERIFIER_RESPONSE,
+        "nonce": "nonce-did-1",
+        "state": "state-did-1",
+        "dcql_query": {"credentials": [{
+            "id": "pid", "format": "dc+sd-jwt", "meta": {"vct_values": ["urn:eudi:pid:1"]}
+        }]}
+    });
+    let mut header = jose_rs::header::JoseHeader::new("ES256");
+    header.typ = Some("oauth-authz-req+jwt".to_owned());
+    header.kid = Some(VERIFIER_KID.to_owned());
+    let mut signing = private.clone();
+    signing.alg = Some("ES256".to_owned());
+    let mut options = jose_rs::jws::compact::SignOptions::default();
+    options.allow_key_reference_headers = true;
+    let body = serde_json::to_vec(&payload).expect("the payload serializes");
+    let jwt = jose_rs::jws::compact::sign_with_jwk_options(&signing, &body, &header, &options)
+        .expect("the Request Object signs");
+    (jwt, public)
+}
+
+/// The page of the G2 rows: the Verifier's endpoints behind its fetch, a host whose `match`
+/// records the ask, and a PDP whose `resolve` answers `resolution` (JS text, or none). Each
+/// callback records into `globalThis[record + "-…"]`.
+fn did_config(record: &str, jwt: &str, resolution: Option<&str>) -> JsValue {
+    let fetch = js_sys::Function::new_with_args(
+        "request",
+        &format!(
+            r#"
+        const bytes = (text) => Array.from(new TextEncoder().encode(text));
+        if (request.url === "{VERIFIER_REQUEST}") {{
+            return Promise.resolve({{ status: 200,
+                headers: ["content-type", "application/oauth-authz-req+jwt"], body: bytes("{jwt}") }});
+        }}
+        if (request.url === "{VERIFIER_RESPONSE}") {{
+            globalThis["{record}-posted"] = new TextDecoder().decode(new Uint8Array(request.body));
+            return Promise.resolve({{ status: 200, headers: [], body: bytes("{{}}") }});
+        }}
+        return Promise.reject(new Error("unexpected fetch: " + request.url));
+        "#
+        ),
+    );
+    let config = config();
+    js_sys::Reflect::set(&config, &JsValue::from_str("fetch"), &fetch).expect("set the fetch");
+    let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+    let r#match = js_sys::Function::new_with_args(
+        "params",
+        &format!(
+            r#"globalThis["{record}-matched"] = params.verifier.client_id;
+            return Promise.resolve({{ selections: [] }});"#
+        ),
+    );
+    js_sys::Reflect::set(&host, &JsValue::from_str("match"), &r#match).expect("set the match");
+    let pdp = js_sys::Reflect::get(&config, &JsValue::from_str("pdp")).expect("the PDP");
+    let evaluate = js_sys::Function::new_with_args(
+        "request",
+        &format!(
+            r#"globalThis["{record}-key"] = new TextDecoder().decode(new Uint8Array(request.key_material));
+            return Promise.resolve({{ trusted: true }});"#
+        ),
+    );
+    js_sys::Reflect::set(&pdp, &JsValue::from_str("evaluate"), &evaluate).expect("set evaluate");
+    if let Some(resolution) = resolution {
+        let resolve = js_sys::Function::new_with_args(
+            "request",
+            &format!(
+                r#"globalThis["{record}-resolved"] = request.uri;
+                return Promise.resolve({resolution});"#
+            ),
+        );
+        js_sys::Reflect::set(&pdp, &JsValue::from_str("resolve"), &resolve).expect("set resolve");
+    }
+    config.into()
+}
+
+/// The global `name` as a string, empty when unset.
+fn recorded_text(name: &str) -> String {
+    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str(name))
+        .ok()
+        .and_then(|value| value.as_string())
+        .unwrap_or_default()
+}
+
+/// Starts the DID-identified Verifier's request by reference on a fresh session.
+async fn start_did_flow(engine: &WasmEngine) -> Result<JsValue, JsValue> {
+    let session = call(
+        engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect("the session creates");
+    let session_id = session_id_of(&session);
+    let start = serde_json::json!({
+        "wmp": {"session_id": session_id, "version": "0.1"},
+        "flow_id": "flow-js-did", "flow_type": "oid4vp",
+        "params": format!(
+            "openid4vp://?client_id=decentralized_identifier:{VERIFIER_DID}&request_uri={VERIFIER_REQUEST}"
+        ),
+    });
+    call(
+        engine,
+        "wmp.flow.start",
+        serde_wasm_bindgen::to_value(&start).expect("the params convert"),
+    )
+    .await
+}
+
+/// A DID-identified Verifier is served in the browser (design §10.4: `Resolve` goes to
+/// `Pdp::resolve`, which the page's `resolve` callback answers). The engine resolves the DID
+/// through the page, verifies the Request Object under the key the `kid` names (OpenID4VP 1.0
+/// §5.9.3), puts that key to the page's evaluation, and reaches the End-User's match.
+#[wasm_bindgen_test]
+async fn the_page_resolves_a_did_identified_verifier() {
+    let (jwt, public) = did_request_object();
+    let document = serde_json::json!({
+        "id": VERIFIER_DID,
+        "verificationMethod": [{"id": VERIFIER_KID, "type": "JsonWebKey", "publicKeyJwk": public}],
+        "authentication": [VERIFIER_KID]
+    });
+    let resolution = serde_json::json!({ "metadata": document }).to_string();
+    let engine = WasmEngine::new(did_config("__did_served", &jwt, Some(&resolution)))
+        .expect("the engine builds");
+    let outcome = start_did_flow(&engine).await;
+    assert_eq!(
+        recorded_text("__did_served-resolved"),
+        VERIFIER_DID,
+        "{outcome:?}"
+    );
+    let key = recorded_text("__did_served-key");
+    let x = public.get("x").and_then(|x| x.as_str()).unwrap_or_default();
+    assert!(
+        !x.is_empty() && key.contains(x),
+        "the evaluated key {key:?}"
+    );
+    assert_eq!(
+        recorded_text("__did_served-matched"),
+        format!("decentralized_identifier:{VERIFIER_DID}")
+    );
+}
+
+/// Without a key of the DID, the request is refused before the End-User is asked (#332): a
+/// page without `resolve`, and a resolution that holds no document.
+#[wasm_bindgen_test]
+async fn a_did_without_a_resolved_key_is_refused() {
+    let (jwt, _) = did_request_object();
+    for (record, resolution, reason) in [
+        (
+            "__did_unresolved",
+            None,
+            "the PDP resolves no DID document for did:web:verifier.example",
+        ),
+        (
+            "__did_no_document",
+            Some(r#"{ "trust_metadata": {} }"#),
+            "missing field `metadata`",
+        ),
+    ] {
+        let engine =
+            WasmEngine::new(did_config(record, &jwt, resolution)).expect("the engine builds");
+        let outcome = start_did_flow(&engine).await;
+        let detail: serde_json::Value = outcome
+            .as_ref()
+            .err()
+            .and_then(|err| serde_wasm_bindgen::from_value(err.clone()).ok())
+            .unwrap_or_default();
+        assert!(
+            detail.to_string().contains(reason),
+            "{record}: the flow answered {outcome:?}"
+        );
+        assert_eq!(
+            recorded_text(&format!("{record}-matched")),
+            "",
+            "{record}: {outcome:?}"
+        );
+        assert_eq!(recorded_text(&format!("{record}-key")), "", "{record}");
+    }
+}

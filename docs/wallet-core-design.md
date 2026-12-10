@@ -7689,6 +7689,9 @@ its contract and ends the flow with an error.
   `request_seed` and `request_proof`; a page with both proves. The proving module's
   `ZkpProvers.answer` turns a job on the wire into the answer on the wire, in the page's Web
   Worker.
+- engine-adapter-wasm's optional `pdp.resolve` callback answers `Pdp::resolve`: the page's trust
+  proxy resolves the DID at `/v1/resolve` and answers the document. A page without it refuses a
+  DID-identified Verifier on both paths.
 - engine-adapter-wasm's optional `credentialSelection` callback answers
   `request_credential_selection`: the End-User's subset of the offered configurations under the
   `user_selects` policy. A page without it fails such an offer closed.
