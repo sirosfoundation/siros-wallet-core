@@ -12,8 +12,9 @@
 //! 6. the delivery, which the hold point releases.
 //!
 //! A step's refusal under a width rule ends the core path with a restart on `main`'s path. So
-//! does a `zkp_req` query on a host that does not prove (`Host::proves`), and a start in `main`'s
-//! parameter form without a `request_uri` and a `client_id`.
+//! does a `zkp_req` query on a host that does not prove (`Host::proves`), once phase 1's request
+//! rules accept the request, and a start in `main`'s parameter form without a `request_uri` and a
+//! `client_id`.
 
 use std::sync::Arc;
 
@@ -90,8 +91,9 @@ pub(crate) struct Setup<'s> {
 pub enum Restart {
     /// A rule of the width list.
     Width(WidthRule),
-    /// The host answers no ask of the core path: the dispatcher's first rule, read at the ask.
-    /// A host that does not prove answers no `request_proof`, read before phase 1.
+    /// The host answers no ask of the core path before the consent: the dispatcher's first rule,
+    /// read at the ask. A host that does not prove answers no `request_proof`, read once phase
+    /// 1's request rules accept the request.
     HostPort(&'static str),
     /// The start is `main`'s parameter form without a `request_uri` and a `client_id`: parameters
     /// or `request` by value, or a bare `request_uri`. `main`'s path reads it.
@@ -309,14 +311,58 @@ fn authentication(answer: AuthenticationResult) -> Result<Authentication, Handle
     Ok(Authentication::new(Timestamp(answer.completed_at), factors))
 }
 
-/// What phase 1 gives: the consent screens to show, a held reply, a width rule, or an image the
-/// screens show that the engine fetches first.
+/// What phase 1 gives: the consent screens to show, an image the screens show that the engine
+/// fetches first, or the flow's end.
 enum PhaseOne {
     Consents(serde_json::Value),
-    Reply(Held),
-    Width(WidthRule),
     Unfetched(HttpsUrl),
+    End(PhaseEnd),
+}
+
+/// How phase 1 ends the flow: a held reply, a width rule, or a refusal no error mode can carry,
+/// which the End-User alone hears of.
+enum PhaseEnd {
+    Reply(Box<Held>),
+    Width(WidthRule),
     Unroutable,
+}
+
+/// Phase 1's end for a refusal of its request rules: a width rule, else the reply on the
+/// request's route.
+fn refused_end(
+    authenticated: &Authenticated<'_>,
+    registry: &Registry<EngineHost>,
+    refused: &Refused,
+    policy: DcApiErrors,
+    host: &EngineHost,
+) -> Result<PhaseEnd, HandlerError> {
+    if let Some(rule) = width::of_refused(refused) {
+        return Ok(PhaseEnd::Width(rule));
+    }
+    Ok(
+        refusal_reply(authenticated, registry, refused, policy, host)
+            .map_err(flow_error)?
+            .map_or(PhaseEnd::Unroutable, |held| PhaseEnd::Reply(Box::new(held))),
+    )
+}
+
+/// Phase 1's request rules over the authenticated request: C1 to C4 and C8, the routing's,
+/// C6, the mode's, each format's and each profile's (`Accepted::new`). `None` when they accept
+/// it, else phase 1's end for their refusal.
+fn request_rules(
+    authenticated: &Authenticated<'_>,
+    registry: &Registry<EngineHost>,
+    policy: DcApiErrors,
+    host: &EngineHost,
+) -> Result<Option<PhaseEnd>, HandlerError> {
+    let refused = match Request::authenticated(authenticated) {
+        Ok(request) => match Accepted::new(&request, registry) {
+            Ok(_) => return Ok(None),
+            Err(refused) => refused,
+        },
+        Err(refused) => refused,
+    };
+    refused_end(authenticated, registry, &refused, policy, host).map(Some)
 }
 
 /// The held reply of a refused request on the authenticated request's route; `None` when its
@@ -396,15 +442,13 @@ fn phase_one(
     policy: DcApiErrors,
     host: &EngineHost,
 ) -> Result<PhaseOne, HandlerError> {
-    let held = |held: Option<Held>| Ok(held.map_or(PhaseOne::Unroutable, PhaseOne::Reply));
-    let refused = |refused: &Refused| -> Result<PhaseOne, HandlerError> {
-        match width::of_refused(refused) {
-            Some(rule) => Ok(PhaseOne::Width(rule)),
-            None => held(
-                refusal_reply(authenticated, registry, refused, policy, host)
-                    .map_err(flow_error)?,
-            ),
-        }
+    let held = |held: Option<Held>| {
+        Ok(PhaseOne::End(held.map_or(PhaseEnd::Unroutable, |held| {
+            PhaseEnd::Reply(Box::new(held))
+        })))
+    };
+    let refused = |refused: &Refused| {
+        refused_end(authenticated, registry, refused, policy, host).map(PhaseOne::End)
     };
     let held_wallet = wallet.wallet(left_out).map_err(flow_error)?;
     let context = wallet.context().map_err(flow_error)?;
@@ -691,7 +735,7 @@ async fn hold(
             recipient,
         })
         .await;
-    let Some(acted) = Acted::act(&answer) else {
+    let Some(acted) = Acted::act(answer).map_err(flow_error)? else {
         return complete(
             ctx,
             params,
@@ -767,8 +811,8 @@ impl<T> Step<T> {
 }
 
 /// The step of a request refused before its Verifier is authenticated: a rule of the width
-/// list (U18, U19, unsigned U10, A2, A12), else its reply, held. `body` is the Request Object's
-/// text when the core read one.
+/// list (U18, U19, unsigned U10, A2, A7, A12), else its reply, held. `body` is the Request
+/// Object's text when the core read one.
 fn rejection<T>(
     rejected: &Rejected<'_>,
     body: Option<&str>,
@@ -1003,9 +1047,13 @@ pub(crate) async fn run(
     .await?;
 
     // A host that does not prove keeps `main`'s path for a request with a `zkp_req` query, where
-    // the host presents it. The restart comes before any End-User ask.
+    // the host presents it. Phase 1's request rules run first, so a request they refuse ends as
+    // on a host that proves. The restart comes before any End-User ask.
     if !proves && asks_format(&authenticated, &zkp_req) {
-        return restart(Restart::HostPort("request_proof"), fetched);
+        return match request_rules(&authenticated, &registry, policy, &host)? {
+            None => restart(Restart::HostPort("request_proof"), fetched),
+            Some(end) => phase_end(ctx, params, end, &registry, fetched).await,
+        };
     }
 
     // 4. and 5. Phase 1, the consent, and phase 2; a fallback re-runs them.
@@ -1040,16 +1088,7 @@ pub(crate) async fn run(
                     images.push((url, response.body));
                 }
                 PhaseOne::Consents(consents) => break consents,
-                PhaseOne::Reply(held) => {
-                    ctx.progress("no_matching_credential", &json!({ "reason": held.error() }))
-                        .await?;
-                    return hold(ctx, params, held, current).await;
-                }
-                PhaseOne::Width(rule) => return restart(Restart::Width(rule), fetched),
-                PhaseOne::Unroutable => {
-                    return complete(ctx, params, json!({ "refused": true, "unroutable": true }))
-                        .await
-                }
+                PhaseOne::End(end) => return phase_end(ctx, params, end, current, fetched).await,
             }
         };
         let consent = ctx
@@ -1137,10 +1176,17 @@ pub(crate) async fn run(
             })
             .await;
         let authentication = match answer {
-            Ok(answer) => Some(authentication(answer)?),
-            Err(HostError::Declined) => None,
+            Ok(answer) => authentication(answer)?,
+            // A failed or cancelled authentication ends the flow at the decline: nothing is
+            // fetched, and no seed is asked (§8.5 `access_denied`).
+            Err(HostError::Declined) => {
+                return denied(ctx, params, &authenticated, current, &acted, policy, &host).await
+            }
+            // The End-User consented: a restart would ask the consent again on `main`'s path.
             Err(HostError::Unsupported) => {
-                return restart(Restart::HostPort("request_authentication"), fetched)
+                return Err(flow_error(
+                    "the host answered the core consent and no request_authentication",
+                ))
             }
             Err(other) => return Err(flow_error(other)),
         };
@@ -1158,33 +1204,20 @@ pub(crate) async fn run(
         for credential in wallet.of_format(&chosen, &zkp_req) {
             match secret_seed(ctx, &credential).await? {
                 Some(seed) => seeds.push((credential, seed)),
+                // A cancelled keystore prompt: `access_denied` after the consent, as a cancelled
+                // signature (§15.4.1).
                 None => {
-                    // A cancelled keystore prompt: `access_denied` after the consent, as a
-                    // cancelled signature (§15.4.1).
-                    let outcome = Outcome::NotPresented(Box::new(SignFailed::Cancelled));
-                    match ended(
-                        ctx,
-                        params,
-                        outcome,
-                        &authenticated,
-                        current,
-                        &acted,
-                        policy,
-                        &host,
-                    )
-                    .await?
-                    {
-                        Next::Ended(ended) => return Ok(ended),
-                        Next::Fallback(findings) => {
-                            informed = Some(fallback(&findings, &ids, current, &mut left_out)?);
-                            continue 'phases;
-                        }
-                    }
+                    return denied(ctx, params, &authenticated, current, &acted, policy, &host)
+                        .await
                 }
             }
         }
-        let phase_two =
-            EngineHost::of(&shared, now(ctx)?, authentication, EngineSecrets::of(seeds));
+        let phase_two = EngineHost::of(
+            &shared,
+            now(ctx)?,
+            Some(authentication),
+            EngineSecrets::of(seeds),
+        );
         let mut fetches = fetches.into_iter();
         let (responded, overasked) = {
             let mut overasked = false;
@@ -1322,6 +1355,31 @@ pub(crate) async fn run(
             }),
         )
         .await;
+    }
+}
+
+/// The flow's end phase 1 gave: the held reply, the restart on `main`'s path, or the End-User's
+/// notice alone.
+async fn phase_end(
+    ctx: &FlowContext,
+    params: &FlowStartParams,
+    end: PhaseEnd,
+    registry: &Registry<EngineHost>,
+    fetched: Vec<Exchange>,
+) -> Result<Ended, HandlerError> {
+    match end {
+        PhaseEnd::Reply(held) => {
+            ctx.progress("no_matching_credential", &json!({ "reason": held.error() }))
+                .await?;
+            hold(ctx, params, *held, registry).await
+        }
+        PhaseEnd::Width(rule) => Ok(Ended::Restart {
+            why: Restart::Width(rule),
+            fetched,
+        }),
+        PhaseEnd::Unroutable => {
+            complete(ctx, params, json!({ "refused": true, "unroutable": true })).await
+        }
     }
 }
 
@@ -1484,25 +1542,66 @@ async fn ended(
         // signature, which a Verifier cannot tell from a decline (§15.4.1, §15.9).
         Outcome::UserUnauthenticated
         | Outcome::AuthenticationTooWeak { .. }
-        | Outcome::NotPresented(_) => unmet_reply(
-            authenticated,
-            registry,
-            siros_openid4vp::matching::UnmetCode::AccessDenied,
-            policy,
-            host,
-        )
-        .map_err(flow_error)?,
+        | Outcome::NotPresented(_) => {
+            return denied(ctx, params, authenticated, registry, acted, policy, host)
+                .await
+                .map(Next::Ended)
+        }
         Outcome::Unroutable(_) => None,
         Outcome::Rejected(rejection) => return Err(flow_error(rejection)),
         Outcome::Fault(fault) => return Err(flow_error(fault)),
     };
-    let completion = json!({ "refused": true });
-    let Some(held) = held else {
-        return complete(ctx, params, json!({ "refused": true, "unroutable": true }))
-            .await
-            .map(Next::Ended);
-    };
-    after_consent(ctx, params, held, acted, registry, completion)
+    released(ctx, params, held, acted, registry)
         .await
         .map(Next::Ended)
+}
+
+/// The flow's end after the End-User consented, when the End-User then declined the
+/// authentication, the seed or a signature: `access_denied` on the request's route (§8.5), which
+/// the consent released.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the flow, and what its route reads"
+)]
+async fn denied(
+    ctx: &FlowContext,
+    params: &FlowStartParams,
+    authenticated: &Authenticated<'_>,
+    registry: &Registry<EngineHost>,
+    acted: &Acted,
+    policy: DcApiErrors,
+    host: &EngineHost,
+) -> Result<Ended, HandlerError> {
+    let held = unmet_reply(
+        authenticated,
+        registry,
+        siros_openid4vp::matching::UnmetCode::AccessDenied,
+        policy,
+        host,
+    )
+    .map_err(flow_error)?;
+    released(ctx, params, held, acted, registry).await
+}
+
+/// The delivery of a refusal the consent released; the End-User alone hears of an unroutable
+/// one.
+async fn released(
+    ctx: &FlowContext,
+    params: &FlowStartParams,
+    held: Option<Held>,
+    acted: &Acted,
+    registry: &Registry<EngineHost>,
+) -> Result<Ended, HandlerError> {
+    let Some(held) = held else {
+        return complete(ctx, params, json!({ "refused": true, "unroutable": true })).await;
+    };
+    after_consent(
+        ctx,
+        params,
+        held,
+        acted,
+        registry,
+        json!({ "refused": true }),
+    )
+    .await
 }

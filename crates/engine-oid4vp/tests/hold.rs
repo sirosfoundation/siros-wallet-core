@@ -18,10 +18,12 @@ use engine_core::runtime::FlowHandler;
 use engine_oid4vp::Oid4vpFlow;
 use serde_json::json;
 
-/// What a world's flow left: its log and the Verifier-bound POSTs at each End-User ask.
+/// What a world's flow left: its log, the Verifier-bound POSTs at each End-User ask, and whether
+/// the flow ended without an error.
 struct World {
     log: Vec<String>,
     asks: Vec<(String, usize)>,
+    ended: bool,
 }
 
 /// The path a flow takes.
@@ -56,20 +58,21 @@ async fn world(path: Path, birthdate: &str, acts: Acts) -> World {
     let ctx = context(Arc::clone(&host), http, sink);
     let trust = Arc::new(Trust::permitting(Arc::clone(&log)));
     let start = start(json!(link(SAN)));
-    match path {
+    let ended = match path {
         Path::Core => flow(trust, Arc::new(Legacy::default()))
             .start_flow(&ctx, &start)
             .await
-            .expect("the flow ends"),
+            .is_ok(),
         Path::Legacy => Oid4vpFlow::new(Some(trust))
             .start_flow(&ctx, &start)
             .await
-            .expect("the flow ends"),
+            .is_ok(),
     };
     let asks = host.posts_at_ask.lock().expect("asks").clone();
     World {
         log: log.lines(),
         asks,
+        ended,
     }
 }
 
@@ -93,6 +96,7 @@ async fn a_values_mismatch_waits_for_the_end_user_as_a_match_does() {
     for path in [Path::Core, Path::Legacy] {
         let matching = world(path, "1990-01-01", Acts::Dismiss).await;
         let missing = world(path, "1985-05-05", Acts::Dismiss).await;
+        assert!(matching.ended && missing.ended, "{path:?}");
         // The End-User's first ask: the consent in one world, the act on the held error in the
         // other; neither world has sent the Verifier anything.
         let first = |world: &World| {
@@ -122,4 +126,57 @@ async fn a_values_mismatch_waits_for_the_end_user_as_a_match_does() {
         let returned = world(path, "1985-05-05", Acts::Return).await;
         assert_eq!(posts(&returned.log), 1, "{path:?}: {:?}", returned.log);
     }
+}
+
+/// Catches the two paths reading the act ask's errors apart. engine-ports' contract: `Declined`
+/// is the End-User's decline, which dismisses the held error (§15.9.2: nothing without the
+/// End-User's act); `Cannot` is a host that cannot ask, an error.
+#[tokio::test]
+async fn a_declined_act_dismisses_and_a_failed_ask_is_an_error_on_both_paths() {
+    for path in [Path::Core, Path::Legacy] {
+        let declined = world(path, "1985-05-05", Acts::Declined).await;
+        assert!(declined.ended, "{path:?}: a decline is a dismissal");
+        assert_eq!(posts(&declined.log), 0, "{path:?}: {:?}", declined.log);
+        let failed = world(path, "1985-05-05", Acts::Cannot).await;
+        assert!(
+            !failed.ended,
+            "{path:?}: a host that cannot ask fails the flow"
+        );
+        assert_eq!(posts(&failed.log), 0, "{path:?}: {:?}", failed.log);
+    }
+}
+
+/// Catches a held error that leaves without the End-User's act (§15.4.1): on `main`'s path an
+/// endpoint without a host names no recipient the End-User can act on, so the flow ends with an
+/// error and sends nothing.
+#[tokio::test]
+async fn an_endpoint_without_a_host_ends_mains_path_with_an_error() {
+    let log = Arc::new(Log::default());
+    let http = Arc::new(Http::new(Arc::clone(&log), Vec::new()));
+    let host = Arc::new(WalletHost::legacy(
+        Arc::clone(&log),
+        "1985-05-05",
+        Acts::Return,
+    ));
+    let ctx = context(Arc::clone(&host), http, Arc::new(Sink::default()));
+    let params = json!({
+        "client_id": "https://verifier.example",
+        "response_type": "vp_token",
+        "response_mode": "direct_post",
+        "response_uri": "urn:example:post",
+        "nonce": "n-1",
+        "dcql_query": {"credentials": [{"id": "pid", "format": "dc+sd-jwt",
+            "meta": {"vct_values": ["urn:eudi:pid:1"]},
+            "claims": [{"path": ["birthdate"], "values": ["1990-01-01"]}]}]},
+    });
+    let ended = Oid4vpFlow::new(Some(Arc::new(Trust::permitting(Arc::clone(&log)))))
+        .start_flow(&ctx, &start(params))
+        .await;
+    let lines = log.lines();
+    assert!(ended.is_err(), "{lines:?}");
+    assert!(lines.contains(&"match".to_owned()), "{lines:?}");
+    assert!(
+        !lines.iter().any(|line| line.starts_with("http POST")),
+        "{lines:?}"
+    );
 }

@@ -21,7 +21,9 @@ use siros_trust::{Certificate, IssuerChain, TrustStore};
 use siros_x509::X5c;
 use siros_zkp_catalogues::attestation::SecretSeed;
 use siros_zkp_catalogues::plugin::NymSecrets;
+use siros_zkp_req::cwt::CwtEncrypt;
 
+use crate::cwt::EngineCwtEncrypt;
 use crate::decryption::{EngineRequestDecryption, Random};
 use crate::haip::EngineHaip;
 
@@ -163,13 +165,15 @@ impl NymSecrets for EngineSecrets {
     }
 }
 
-/// The core path's host: the core's modules, PaSO's, the `zkp_req` plug-in's seeds, and no
-/// `CoseEncrypt` and no `DeviceMac` (an mdoc entry whose signals need sealing, and a Verifier
-/// that accepts a device MAC alone, fall back as the core rules).
+/// The core path's host: the core's modules, PaSO's, the `zkp_req` plug-in's seeds,
+/// `direct_post.cwt`'s sealing, and no PaSO `CoseEncrypt` and no `DeviceMac` (an mdoc entry whose
+/// signals need sealing, and a Verifier that accepts a device MAC alone, fall back as the core
+/// rules).
 #[derive(Debug)]
 pub(crate) struct EngineHost {
     platform: EnginePlatform,
     decryption: Arc<EngineRequestDecryption>,
+    cwt: EngineCwtEncrypt,
     random_ids: EngineRandomIds,
     paso: EnginePaso,
     issuers: EngineIssuerTrust,
@@ -203,6 +207,7 @@ impl EngineHost {
                 authentication,
             },
             decryption: Arc::clone(&shared.decryption),
+            cwt: EngineCwtEncrypt::new(Arc::clone(&shared.random)),
             random_ids: EngineRandomIds(Arc::clone(&shared.random)),
             paso: EnginePaso {
                 now,
@@ -229,6 +234,12 @@ impl Has<dyn Haip> for EngineHost {
 impl Has<dyn RequestDecryption> for EngineHost {
     fn module(&self) -> &(dyn RequestDecryption + 'static) {
         self.decryption.as_ref()
+    }
+}
+
+impl Has<dyn CwtEncrypt> for EngineHost {
+    fn module(&self) -> &(dyn CwtEncrypt + 'static) {
+        &self.cwt
     }
 }
 

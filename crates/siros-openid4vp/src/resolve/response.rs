@@ -57,6 +57,13 @@ impl VpToken {
         }
     }
 
+    /// Each answered query's id and its presentations, in the order of [`VpToken::json`].
+    pub fn queries(&self) -> impl Iterator<Item = (&str, &[Presentation])> {
+        self.0
+            .iter()
+            .map(|(query, presentations)| (query.as_str(), presentations.as_slice()))
+    }
+
     /// The JSON text, without whitespace.
     #[must_use]
     pub fn json(&self) -> String {
@@ -64,7 +71,8 @@ impl VpToken {
             .0
             .iter()
             .map(|(query, presentations)| {
-                let items: Vec<&str> = presentations.iter().map(Presentation::as_str).collect();
+                let items: Vec<std::borrow::Cow<'_, str>> =
+                    presentations.iter().map(Presentation::json).collect();
                 format!("{}:[{}]", quote(query), items.join(","))
             })
             .collect();

@@ -4482,7 +4482,11 @@ The `# Implementing` sections state these contracts:
   C6. `encryption` chooses once among the request's `VerifierKeys` under the sealing
   statement it receives, and returns C7 when its rule accepts none; a mode registered with
   `mode` returns `Plain`, one registered with `jwe_mode` `Jwe`, and the core checks the choice
-  and seals. `wallet_metadata` writes the declared names from the same statement. `answer`
+  and seals. A mode registered with `sealing_mode` returns `Own` under its own statement
+  (`ModeHost::sealer`): the core checks the choice and binds the key to the session, and the
+  mode seals the clear answer to the route's key itself, as its error mode seals each error.
+  This is decision 14's sealing extension point beside the core's JWE sealing.
+  `wallet_metadata` writes the declared names from the same statement. `answer`
   wraps the `AnswerContent` in a `Body` of the mode's channel: a DC API body through
   `DcApiData::of`, a POST body through `FormBody::of` and `PostBody::form`, or `PostBody::of` for
   another media type. `error`, for a URI mode registered with `error_mode`, wraps the
@@ -7627,8 +7631,9 @@ names):
 **The two paths.** Two crates hold the engine's OpenID4VP flow:
 - engine-oid4vp-legacy holds the module above. Its fixes refuse #332's unverified keys, #334's
   unverified attestation and #335's unbound DID key, and they read #239's `response_code` through
-  `RedirectTarget`. Three refusals wait for the End-User's act (#336) where the host answers that
-  port.
+  `RedirectTarget`. It applies nym_auth's non-disclosure rule through siros-mdoc's
+  `NonDisclosure`, as the core path does. Three refusals wait for the End-User's act (#336) where
+  the host answers that port.
 - engine-oid4vp holds the core path, the dispatcher and the hold point. Only its dispatcher and
   its manifest name engine-oid4vp-legacy.
 
@@ -7640,12 +7645,17 @@ names):
    flow alone (decision O1).
 2. A host that answers `request_wallet` with `Unsupported` takes `main`'s path.
 3. Otherwise the core path runs. A refusal under a rule of the width list restarts the flow on
-   `main`'s path, and so does a core ask that the host answers with `Unsupported`. The restart
-   comes before any reply and before any End-User ask. The engine replays the Request Object
-   fetches, so a single-use `request_uri` serves both paths.
+   `main`'s path, and so does a core ask before the consent that the host answers with
+   `Unsupported`. The restart comes before any reply and before any End-User ask. After the
+   consent, `Unsupported` ends the flow with an error: a restart would ask the End-User again.
+   The engine replays the Request Object fetches, so a single-use `request_uri` serves both
+   paths.
 4. A request with a `zkp_req` query restarts on `main`'s path when the host does not prove
-   (`Host::proves`). The check comes after the authentication and before phase 1. Such a host
-   answers zkp_req through `main`'s `request_vp`, so no feature is lost.
+   (`Host::proves`). The check comes after the authentication. Phase 1's request rules run
+   first: C1 to C4, C8, the routing's, C6, the mode's, each format's and each profile's
+   (`Accepted::new`). A refusal they make ends as on a host that proves: final, or a restart
+   under the width list. Such a host answers zkp_req through `main`'s `request_vp`, so no
+   feature is lost.
 5. The flow's start holds a link as a string, a DC API request as an object with `origin`, or
    `main`'s parameter form: the link's query members as an object without `origin`. The SDKs
    start every presentation in that form.
@@ -7665,12 +7675,17 @@ that feature:
 | U19 | `request` by value (HAIP §5.1) |
 | U10 | an unsigned Request Object: a JSON body, or `alg` `none` |
 | A2 | a prefix the core path registers no plug-in for: `redirect_uri`, `verifier_attestation`, `openid_federation`, a bare `https` id, a pre-registered client |
+| A7 | a Request Object signed under an `alg` outside HAIP's ES256 that `main`'s path verifies: ES384, ES512, ES256K, EdDSA, Ed25519, Ed448, RS256 to RS512, PS256 to PS512 |
 | A12 | a request without a `response_uri` |
 | C5 | `fragment` and `query`, which no build registers |
 | C7 | a request with no key that the JWE modes' key rule accepts |
 
-The core path registers siros-x509, siros-did and siros-direct-post, and siros-zkp-catalogues'
-`zkp_req` format for a host that proves. siros-direct-post's
+engine-oid4vp-legacy's `REQUEST_OBJECT_ALGORITHMS` lists the algorithms A7 restarts, and
+`main`'s path verifies under them alone. An `alg` outside the list, such as an HMAC, is final.
+
+The core path registers siros-x509, siros-did and siros-direct-post, siros-zkp-req's
+`direct_post.cwt` (zkp_req §6.2) with `sealing_mode` over the engine's `CwtEncrypt`, and
+siros-zkp-catalogues' `zkp_req` format for a host that proves. siros-direct-post's
 `DirectPost` answers plain `direct_post` in §8.2's form, as `main`'s engine does. siros-attestation
 and a federation plug-in wait for the PDP mapping:
 - The PDP proxy refuses the verifier-attestation action.
@@ -7681,11 +7696,13 @@ and a federation plug-in wait for the PDP mapping:
 §15.4.1; #336):
 - The consent releases the answer or the decline.
 - An error before the consent waits for the host's `request_act`. "Return" sends it once, to the
-  route's target. "Dismiss" sends nothing, and so does a host that answers no act.
+  route's target. "Dismiss" sends nothing, and so do a decline and a host that answers no act. A
+  host that cannot ask (`Cannot`) ends the flow with an error.
 - A Verifier that the registration policy refuses gets `access_denied`, as `main` answers it.
 
 On `main`'s path the registration refusal, the unmatched query and the consent policy's refusal
-wait the same way. A host that answers no act port gets them at once, as `main` sends them.
+wait the same way, and the act ask's answers read the same. A host that answers no act port gets
+them at once, as `main` sends them. An endpoint without a host ends the flow with an error.
 
 **R5.** Gate R5 counts the names of the table above in the sources of engine-core and
 engine-oid4vp, and it is 0. R5-legacy counts them in engine-oid4vp-legacy's sources, and it may
@@ -7693,7 +7710,8 @@ not grow.
 
 **The modules.** The engine implements the core's modules over its ports:
 - `Platform::now` reads the `Clock` port. `usable` reads the wallet's flags, and `authenticate`
-  reads the host's answer to `request_authentication`.
+  reads the host's answer to `request_authentication`. Phase 1 offers no credential whose flag
+  is false, as `main`'s matcher left one out; `usable` checks again in phase 2.
 - `Haip` verifies ES256 through p256 and seals JWEs through jose-rs.
 - `RequestDecryption` draws a P-256 key per POST from the `Rng` port and opens the Request Object
   (RFC 7516 §5.2), `zip` `DEF` included.
@@ -8181,16 +8199,16 @@ siros-zkp-catalogues' `plugin` implements `Format` and `FormatHost` for `zkp_req
 Each part below leaves the flows design and waits for zkp_req's own plan, which builds on the
 core's traits as any extension does:
 
-- `direct_post.cwt` (zkp_req §6.2): a mode in zkp_req's crates, registered as any extension's mode
-  and bound by `Has<dyn CoseEncrypt>` (decision 14); its flow; KA25 and KA26; Peter Altmann's
-  `direct_post.cwt` vectors (Appendix C) as `CoseEncrypt`'s known answers; RFC 8392's account.
-- `AuthorizationResponse::cbor` and `encode` (zkp_req §6.1's CBOR map), and `Presentation::Cbor`.
+- `direct_post.cwt` (zkp_req §6.2) is carried: siros-zkp-req's `DirectPostCwt`, registered with
+  `sealing_mode` and bound by `Has<dyn CwtEncrypt>` (decision 14), writes §6.1's CBOR map, and
+  `Presentation::cbor` carries a `ZkpPresentation` as its item. Waiting: KA25 and KA26; Peter
+  Altmann's `direct_post.cwt` vectors (Appendix C) as `CwtEncrypt`'s known answers; RFC 8392's
+  account.
 - siros-zkp-req's `ProofSystems`, `BackendId` and `SystemId`.
 - M12: a choice's options served as an array of disclosures.
 - the proof backends behind the `Prover` module, and decision 15's interface split.
 - The zkp_req proposal's M6 to M9 on this plan's types, and its M1 and M5 credits in the
   formats' refusals and in `PresentError`.
-- A sealing extension point beside the core's JWE sealing, for `direct_post.cwt`'s COSE.
 - `Handover::of(&Session)` for siros-zkp-catalogues' Verifier side (`CheckedRequest::transcript`)
   and for `NymAuthRequest::new`: each builds a `Handover` from its own request, with the key
   `KeyChoice::of` chooses under the channel's JWE mode, `DcApiJwt` or `DirectPostJwt`. nym_auth's

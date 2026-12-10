@@ -33,6 +33,8 @@ siros-testkit = { workspace = true, features = ["paso"] }
 siros-wallet-state = { workspace = true }
 # The zkp_req plug-in, whose statements the test app words.
 siros-zkp-catalogues = { workspace = true, features = ["plugin"] }
+# The zkp_req protocol's `direct_post.cwt`, whose errors the plug-in links.
+siros-zkp-req = { workspace = true, features = ["direct-post-cwt"] }
 # The rows `check` reads; the integration's own statements.
 siros-i18n = { workspace = true, features = ["check", "derive"] }
 siros-explain = { workspace = true }

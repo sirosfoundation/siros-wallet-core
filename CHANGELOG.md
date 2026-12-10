@@ -29,6 +29,9 @@ All notable changes to this workspace. The format follows
   The proxy must allow the action `verifier-attestation`. go-wallet-backend's default SPOCP rules
   refuse it with 403, so every `verifier_attestation` presentation fails until the deployment
   allows it. Design section 10.4 states the request.
+- The legacy OpenID4VP flow sends the PDP no `key_material` for an unsigned request (#332). It sent
+  the request's `client_metadata.jwks`, which no signature binds to the Verifier. A PDP that
+  judged such a Verifier by that key judges its `client_id` alone.
 
 ### Security
 
@@ -88,6 +91,9 @@ All notable changes to this workspace. The format follows
     data elements, which it still presents.
   - No `mso_mdoc` query matches a credential of `docType` `eu.europa.ec.eudi.nym_auth.1`, with or
     without `claims`. In the decoy-digest layout its MSO's digests are `bsc` and `psc`.
+  - The engine's legacy OpenID4VP flow applies both rules through siros-mdoc's `NonDisclosure`.
+    It answers a query for `bsc` or `psc` with `invalid_request` once the End-User acts. It drops
+    the host's match for a query of the nym_auth `docType`.
 - **The OpenID4VCI flow verifies signed Credential Issuer Metadata before it reads it (#364)**:
   - A document served as a JWT and a `signed_metadata` member must verify with ES256 (HAIP 1.0 §7).
     The key is the header's `x5c` leaf, else its `jwk`.
@@ -122,8 +128,9 @@ All notable changes to this workspace. The format follows
   - The legacy flow holds its registration refusal, its unmatched query and its consent policy's
     refusal until the End-User acts, when the host answers `request_act`.
 - **The legacy OpenID4VP flow authenticates what it trusts**:
-  - The PDP receives only a key that the request's signature verified under. A signed request
-    whose prefix yields no key is refused, and so is a DID request whose resolution fails (#332).
+  - The PDP receives only a key that the request's signature verified under. An unsigned request
+    gives no key, and the PDP judges its identifier alone. A signed request whose prefix yields no
+    key is refused, and so is a DID request whose resolution fails (#332).
   - A signed request under a bare `http(s)` client id is refused. A request that declares
     `client_id_scheme=redirect_uri` must use its client id as its endpoint (#333).
   - A Verifier Attestation must carry §12's `typ`, be inside `exp`, `iat` and `nbf`, list the
@@ -131,12 +138,26 @@ All notable changes to this workspace. The format follows
     issuer's Permit gives (#334).
   - A DID request's `kid` names one verification method of the client id. The request verifies
     under that key alone, and `authentication` or `assertionMethod` must reference it (#335).
+  - A Request Object verifies under an asymmetric JOSE algorithm alone: ECDSA, RSA or EdDSA
+    (RFC 8725 §3.1). An HMAC Request Object verified under a key that a DID document publishes,
+    so anyone could sign one.
 - **One session per request (wmp-transport §4.5)**: the `Wmp-Session-Id` header and the body must name the same session, else `-32602`.
 - **`params` and its `wmp` member are objects (wmp-core §3.1, §3.2)**: the peer answers `-32602` to either one by position.
 - **A bearer token that fails validation answers `401` (wmp-transport §4.3.1)**, with the RFC 6750 `invalid_token` challenge. So does an `Authorization` header with neither scheme. A create that carries an invitation nonce stays anonymous instead, because the nonce authenticates it (wmp-invitation §4.2 step 6).
 
 ### Added
 
+- The Response Mode `direct_post.cwt` (zkp_req §6.2), which `main`'s zkp_req answered with:
+  - siros-zkp-req's `DirectPostCwt` (feature `direct-post-cwt`) POSTs an `application/cwt`
+    `COSE_Encrypt` of §6.1's CBOR Authorization Response. A `ZkpPresentation` is the map itself.
+    An error is the CBOR error map, sealed the same way, or the plain form on a route with no key.
+  - siros-openid4vp's `sealing_mode` registers a mode that seals itself under its own statement
+    (`ModeHost::sealer`, `Encrypting::Own`). The core binds the key to the session, so
+    `jwkThumbprint` names the key the wallet encrypted to.
+  - `Presentation::cbor` makes a presentation of a CBOR item; JSON carries its base64url.
+    `Presentation::json` replaces `as_str`.
+  - engine-oid4vp registers the mode on the core path, sealed by its `CwtEncrypt` module:
+    ECDH-ES + HKDF-256 to the Verifier's P-256 key, A128GCM, A192GCM or A256GCM.
 - The registration of an app's stored credential, as `request_wallet` answers it: engine-host-match's
   `register`, with the display metadata the app resolved (`Resolved`). engine-adapter-sdk exports
   it as `register_credential` over UniFFI, and engine-adapter-wasm as `registerCredential`. Each
@@ -193,7 +214,7 @@ All notable changes to this workspace. The format follows
   - engine-oid4vp registers siros-zkp-catalogues' `zkp_req` format for a host that proves. It
     asks the chosen credentials' seeds after the End-User's authentication, and each proof after
     the device key signs. A host that does not prove keeps a request with a `zkp_req` query on
-    the engine's own flow, before any End-User ask.
+    the engine's own flow, once phase 1's request rules accept it and before any End-User ask.
   - engine-adapter-sdk adds the callback interface `ProofHost` and `create_engine_with_proofs`.
     engine-adapter-wasm reads the optional callbacks `seed` and `prove`.
   - siros-zkp-catalogues' `wire` gives a prover's job and its answer as deterministic CBOR.
@@ -202,7 +223,8 @@ All notable changes to this workspace. The format follows
 - engine-oid4vp runs the engine's OpenID4VP flow over siros-openid4vp (design §10.4):
   - `Oid4vpFlow` dispatches each flow to the core path or to the engine's own flow, which
     engine-oid4vp-legacy holds. A request outside the core's width restarts on the own flow
-    before any reply.
+    before any reply. Such a request is one signed under ES384, ES512, EdDSA or another `alg`
+    outside HAIP's ES256 that the own flow verifies (width rule A7).
   - The engine implements the core's `Haip` and `RequestDecryption` over p256, jose-rs and
     aes-gcm.
   - `TrustService` is the seam for the deployment's PDP mapping. `PdpTrust` implements it over

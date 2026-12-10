@@ -17,7 +17,7 @@ use engine_ports::{
     EvaluationResponse, Host, HostError, HttpClient, HttpError, HttpRequest, HttpResponse,
     KeyHolder, KnowledgeMethod, MatchParams, MatchResult, Pdp, PdpError, ProofParams, ProofResult,
     RegisteredCredential, RegisteredDocument, ResolveRequest, ResolveResponse, Rng, SeedParams,
-    SeedResult, SignParams, SignResult, WalletParams, WalletResult, Wording,
+    SeedResult, SignParams, SignResult, VpParams, VpResult, WalletParams, WalletResult, Wording,
 };
 use serde_json::{json, Value};
 use siros_openid4vp::effects::{Decision, Evaluation};
@@ -133,6 +133,26 @@ pub enum Acts {
     Return,
     Dismiss,
     Unsupported,
+    /// The End-User declines the act ask.
+    Declined,
+    /// The host cannot ask.
+    Cannot,
+}
+
+/// How the host fails an ask it names.
+#[derive(Clone, Copy, Debug)]
+pub enum Fails {
+    Declined,
+    Unsupported,
+}
+
+impl Fails {
+    fn error(self) -> HostError {
+        match self {
+            Self::Declined => HostError::Declined,
+            Self::Unsupported => HostError::Unsupported,
+        }
+    }
 }
 
 /// A prover: a job on siros-zkp-catalogues' wire in, its answer on the wire out.
@@ -161,6 +181,8 @@ pub struct WalletHost {
     pub legacy_birthdate: Option<String>,
     /// The seeds, device keys and prover of a host that proves.
     pub proofs: Option<Proofs>,
+    /// The ask the host fails, by its log name (`match`, `consent`, `authentication`), and how.
+    pub fails: Option<(&'static str, Fails)>,
 }
 
 impl WalletHost {
@@ -174,7 +196,23 @@ impl WalletHost {
             consents: Mutex::new(Vec::new()),
             legacy_birthdate: None,
             proofs: None,
+            fails: None,
         }
+    }
+
+    /// The host that fails the ask `kind` as `fails` says.
+    pub fn failing(self, kind: &'static str, fails: Fails) -> Self {
+        Self {
+            fails: Some((kind, fails)),
+            ..self
+        }
+    }
+
+    /// How the host fails the ask `kind`, logged as the ask.
+    fn failed(&self, kind: &str) -> Option<HostError> {
+        self.fails
+            .filter(|(failing, _)| *failing == kind)
+            .map(|(_, fails)| fails.error())
     }
 
     /// The host that proves with `proofs`.
@@ -239,6 +277,9 @@ impl Host for WalletHost {
             return Err(HostError::Cannot("the core path asks no match".to_owned()));
         };
         self.log.push("match".to_owned());
+        if let Some(error) = self.failed("match") {
+            return Err(error);
+        }
         let query = params.dcql_query.unwrap_or(Value::Null);
         let selections = query["credentials"]
             .as_array()
@@ -276,8 +317,30 @@ impl Host for WalletHost {
             ));
         }
         self.ask("consent");
+        if let Some(error) = self.failed("consent") {
+            return Err(error);
+        }
         Ok(ConsentResult {
             consented: matches!(self.acts, Acts::Return),
+        })
+    }
+
+    /// `main`'s presentation: one token per selection, newline-separated.
+    async fn request_vp(&self, params: VpParams) -> Result<VpResult, HostError> {
+        if self.legacy_birthdate.is_none() {
+            return Err(HostError::Cannot(
+                "the core path asks no legacy presentation".to_owned(),
+            ));
+        }
+        self.ask("vp");
+        Ok(VpResult {
+            vp_token: params
+                .selections
+                .iter()
+                .map(|selection| format!("vp-{}", selection.credential_query_id))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            refusal: None,
         })
     }
 
@@ -336,6 +399,9 @@ impl Host for WalletHost {
         params: AuthenticationParams,
     ) -> Result<AuthenticationResult, HostError> {
         self.ask(&format!("authentication {:?}", params.need));
+        if let Some(error) = self.failed("authentication") {
+            return Err(error);
+        }
         Ok(AuthenticationResult {
             completed_at: u64::try_from(NOW - 5).expect("seconds"),
             factors: vec![
@@ -356,6 +422,8 @@ impl Host for WalletHost {
             Acts::Return => Ok(ActResult { act: Act::Return }),
             Acts::Dismiss => Ok(ActResult { act: Act::Dismiss }),
             Acts::Unsupported => Err(HostError::Unsupported),
+            Acts::Declined => Err(HostError::Declined),
+            Acts::Cannot => Err(HostError::Cannot("the host cannot ask".to_owned())),
         }
     }
 

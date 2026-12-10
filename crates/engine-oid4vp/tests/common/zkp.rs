@@ -49,10 +49,16 @@ pub fn zkp_metadata(vector: &Vector) -> Value {
 /// The test Verifier's request by URI for the vector: `direct_post.jwt` to its Response URI,
 /// sealed to its key.
 pub fn zkp_request(vector: &Vector) -> String {
+    zkp_request_in(vector, "direct_post.jwt")
+}
+
+/// The test Verifier's request by URI for the vector in the Response Mode `mode`, sealed to its
+/// key.
+pub fn zkp_request_in(vector: &Vector, mode: &str) -> String {
     let payload = json!({
         "client_id": SAN,
         "response_type": "vp_token",
-        "response_mode": "direct_post.jwt",
+        "response_mode": mode,
         "nonce": NONCE,
         "response_uri": RESPONSE_URI,
         "state": STATE,
@@ -114,6 +120,18 @@ impl Run {
     /// The presentation of the `nym` query in the one POST to the Response URI: the JWE's
     /// plaintext, opened with the Verifier's key, its `vp_token` read (zkp_req §6.1).
     pub fn presentation(&self) -> Vec<u8> {
+        let response = self.answer();
+        URL_SAFE_NO_PAD
+            .decode(
+                response["vp_token"][NYM][0]
+                    .as_str()
+                    .expect("zkp_req §6.1: the presentation in base64url"),
+            )
+            .expect("base64url")
+    }
+
+    /// The one POST to the Response URI: the JWE's plaintext, opened with the Verifier's key.
+    pub fn answer(&self) -> Value {
         let posted = self.http.posted();
         let [form] = posted.as_slice() else {
             panic!("§8.3.1: one POST to the Response URI, got {posted:?}")
@@ -129,25 +147,26 @@ impl Run {
         let plaintext = TestRequestDecryption
             .decrypt(key, &jwe)
             .expect("nym_auth: sealed to the Verifier alone");
-        let response: Value = serde_json::from_slice(&plaintext).expect("JSON");
-        URL_SAFE_NO_PAD
-            .decode(
-                response["vp_token"][NYM][0]
-                    .as_str()
-                    .expect("zkp_req §6.1: the presentation in base64url"),
-            )
-            .expect("base64url")
+        serde_json::from_slice(&plaintext).expect("JSON")
     }
 }
 
 /// The flow of the test Verifier's request over `host`, its clock at the vector's proof time.
 pub async fn run(log: Arc<Log>, host: WalletHost, vector: &Vector) -> Run {
+    run_in(log, host, vector, "direct_post.jwt").await
+}
+
+/// The flow of the test Verifier's request in the Response Mode `mode` over `host`.
+pub async fn run_in(log: Arc<Log>, host: WalletHost, vector: &Vector, mode: &str) -> Run {
     let http = Arc::new(Http::new(
         Arc::clone(&log),
         vec![
             (
                 REQUEST_URI.to_owned(),
-                ok("application/oauth-authz-req+jwt", zkp_request(vector)),
+                ok(
+                    "application/oauth-authz-req+jwt",
+                    zkp_request_in(vector, mode),
+                ),
             ),
             (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
         ],

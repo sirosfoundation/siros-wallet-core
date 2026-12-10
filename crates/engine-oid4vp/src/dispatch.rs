@@ -3,11 +3,12 @@
 //! 1. A host that answers no `request_wallet` takes `main`'s path, and so does a flow without a
 //!    trust service: the server, an SDK or a page that has not adopted the core's asks.
 //! 2. Otherwise the core path runs. A refusal under a rule of the width list, or an ask of the
-//!    core path the host does not answer, restarts the flow on `main`'s path before any reply
-//!    left. So does a request with a `zkp_req` query on a host that does not prove
-//!    (`Host::proves`), before any End-User ask: such a host presents zkp_req on `main`'s path.
-//!    So does a start in `main`'s parameter form without a `request_uri` and a `client_id`,
-//!    before the core path reads it.
+//!    core path before the consent that the host does not answer, restarts the flow on `main`'s
+//!    path before any reply left. So does a request with a `zkp_req` query on a host that does
+//!    not prove (`Host::proves`), once phase 1's request rules accept it and before any End-User
+//!    ask: such a host presents zkp_req on `main`'s path. So does a start in `main`'s parameter
+//!    form without a `request_uri` and a `client_id`, before the core path reads it. After the
+//!    consent, an unanswered ask ends the flow with an error.
 //! 3. Every other refusal is final, and its reply waits for the End-User.
 //!
 //! This file alone names `main`'s path, `engine_oid4vp_legacy`.
@@ -28,6 +29,12 @@ use crate::flow::{self, Ended, Restart, Setup};
 use crate::replay::Replaying;
 use crate::trust::TrustService;
 use crate::wallet::WalletData;
+
+/// Whether `main`'s path verifies a Request Object signed under `alg`: the width list's A7 reads
+/// it (engine-oid4vp-legacy's `REQUEST_OBJECT_ALGORITHMS`).
+pub(crate) fn main_verifies(alg: &str) -> bool {
+    engine_oid4vp_legacy::request::verifies(alg)
+}
 
 /// The engine's OpenID4VP flow: the dispatcher between the core path and `main`'s.
 pub struct Oid4vpFlow {

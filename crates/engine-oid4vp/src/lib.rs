@@ -31,6 +31,7 @@
 siros_explain::scope!("engine_oid4vp");
 
 mod arrive;
+mod cwt;
 mod decryption;
 mod dispatch;
 mod fault;

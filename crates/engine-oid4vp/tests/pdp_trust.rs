@@ -138,3 +138,48 @@ async fn the_pdp_port_decides_the_core_paths_verifier_under_the_registration_pol
     assert_eq!(posts.len(), 1, "one error: {:?}", enforce.log);
     assert!(act < posts[0], "§15.9.2: the error leaves after the act");
 }
+
+/// Catches #332's defect class on `main`'s path: a key that no signature proves reaching the PDP.
+/// RFC 9101 §6.2 binds a Request Object to its Verifier by its signature alone, so an unsigned
+/// request's `client_metadata.jwks` is anyone's. The PDP judges the identifier alone.
+#[tokio::test]
+async fn mains_path_sends_the_pdp_no_key_of_an_unsigned_request() {
+    let log = Arc::new(Log::default());
+    let http = Arc::new(Http::new(Arc::clone(&log), Vec::new()));
+    let host = Arc::new(WalletHost::legacy(
+        Arc::clone(&log),
+        "1985-05-05",
+        Acts::Dismiss,
+    ));
+    let pdp = Arc::new(Recording::default());
+    let ctx = context_with(
+        host,
+        http,
+        Arc::new(Sink::default()),
+        Arc::clone(&pdp) as Arc<dyn engine_ports::Pdp>,
+        RegistrationPolicyMode::Notify,
+    );
+    let params = json!({
+        "client_id": "https://verifier.example",
+        "response_type": "vp_token",
+        "response_mode": "direct_post",
+        "response_uri": "https://verifier.example/response",
+        "nonce": "n-1",
+        "client_metadata": {"jwks": {"keys": [verifier_key()]}},
+        "dcql_query": pid_query(),
+    });
+    engine_oid4vp::Oid4vpFlow::new(None)
+        .start_flow(&ctx, &start(params))
+        .await
+        .expect("the flow ends");
+    let asked = pdp.asked.lock().expect("asked").clone();
+    let [evaluation] = asked.as_slice() else {
+        panic!("one evaluation: {asked:?}")
+    };
+    assert_eq!(evaluation.subject, "https://verifier.example");
+    assert!(
+        evaluation.key_material.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&evaluation.key_material)
+    );
+}

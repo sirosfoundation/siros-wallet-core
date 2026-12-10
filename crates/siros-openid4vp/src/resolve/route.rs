@@ -68,12 +68,24 @@ struct Chosen<'a> {
     encryption: RouteEncryption<'a>,
 }
 
-/// What the answering mode chose: the clear, a key the core checked and bound, or C7 (C6 when
-/// the request's `client_metadata` breaks its rule), whose error goes plain.
+/// What the answering mode chose: the clear, a key the core checked and bound for the core's
+/// sealing or for the mode's own, or C7 (C6 when the request's `client_metadata` breaks its
+/// rule), whose error goes plain.
 enum RouteEncryption<'a> {
     Plain,
     Jwe(Sealing<'a>),
+    Own(Sealing<'a>),
     Refused,
+}
+
+impl RouteEncryption<'_> {
+    /// The key the route binds.
+    const fn sealing(&self) -> Option<&Sealing<'_>> {
+        match self {
+            Self::Jwe(sealing) | Self::Own(sealing) => Some(sealing),
+            Self::Plain | Self::Refused => None,
+        }
+    }
 }
 
 /// A key the core checked and bound: its place among the Verifier's keys, the key, and `enc`.
@@ -190,7 +202,9 @@ impl<'a, H: CoreHost> Route<'a, H> {
         let chosen = self.channel.answers()?;
         let key = match &chosen.encryption {
             RouteEncryption::Plain => None,
-            RouteEncryption::Jwe(sealing) => Some(sealing.route_key()),
+            RouteEncryption::Jwe(sealing) | RouteEncryption::Own(sealing) => {
+                Some(sealing.route_key())
+            }
             RouteEncryption::Refused => return None,
         };
         Some(AnswerRoute {
@@ -266,7 +280,8 @@ impl<'a, H: CoreHost> Route<'a, H> {
 
     /// The error's delivery: A.4's over the DC API, which the core writes; by URI the error
     /// mode's body around the error the core sealed to the route's key, or the clear error on a
-    /// route the core seals nothing on.
+    /// route the core seals nothing on. On a route whose answering mode seals itself the error is
+    /// clear, and the error mode seals it to the route's key.
     fn error(&self, error: &ErrorResponse<'_>, host: &H) -> Result<Delivery, Fault> {
         let ChannelRoute::Uri {
             endpoint,
@@ -286,13 +301,17 @@ impl<'a, H: CoreHost> Route<'a, H> {
         let sealed;
         let content = match (key, answers) {
             (None, _) => ErrorContent::Clear(error),
-            (Some(key), Some(chosen)) => {
-                let RegisteredMode::Jwe(_, access) = self.registered(chosen.mode)? else {
+            (Some(key), Some(chosen)) => match self.registered(chosen.mode)? {
+                RegisteredMode::Jwe(_, access) => {
+                    sealed =
+                        access(host).encrypt_jwe(key.key(), key.enc(), error.json().as_bytes())?;
+                    ErrorContent::Sealed(&sealed)
+                }
+                RegisteredMode::Sealing(_) => ErrorContent::Clear(error),
+                RegisteredMode::Clear(_) | RegisteredMode::Errors(_) => {
                     return Err(breach(RouteBreach::KeyInTheClear));
-                };
-                sealed = access(host).encrypt_jwe(key.key(), key.enc(), error.json().as_bytes())?;
-                ErrorContent::Sealed(&sealed)
-            }
+                }
+            },
             (Some(_), None) => {
                 return Err(fault(detail!("a key without an answering mode")));
             }
@@ -315,12 +334,12 @@ impl<'a, H: CoreHost> Route<'a, H> {
         self.authenticated.envelope().routing().echo()
     }
 
-    /// The key the answering mode bound; `None` on a route the core seals nothing on.
+    /// The key the answering mode bound; `None` on a route in the clear.
     fn key(&self) -> Option<RouteKey<'_>> {
-        match self.channel.answers().map(|chosen| &chosen.encryption) {
-            Some(RouteEncryption::Jwe(sealing)) => Some(sealing.route_key()),
-            _ => None,
-        }
+        self.channel
+            .answers()
+            .and_then(|chosen| chosen.encryption.sealing())
+            .map(Sealing::route_key)
     }
 
     /// A mode's registration, by the handle the route holds, the name checked.
@@ -369,8 +388,9 @@ impl<'a, H: CoreHost> AnswerRoute<'a, H> {
         Session::of(binding, self.nonce, self.key, self.keys)
     }
 
-    /// The delivery of the response: sealed by the core to the route's key on a sealed route,
-    /// wrapped by the mode, sent to the bound endpoint.
+    /// The delivery of the response: sealed by the core to the route's key on a route the core
+    /// seals, wrapped by the mode, sent to the bound endpoint. A mode that seals itself receives
+    /// the clear response with the route's key.
     ///
     /// # Errors
     ///
@@ -381,20 +401,27 @@ impl<'a, H: CoreHost> AnswerRoute<'a, H> {
         response: &AuthorizationResponse<'_>,
         host: &H,
     ) -> Result<Delivery, Fault> {
-        let (mode, haip): (&dyn ModeHost<H>, Option<&dyn Haip>) =
-            match self.route.registered(self.chosen.mode)? {
-                RegisteredMode::Clear(mode) => (mode.as_ref(), None),
-                RegisteredMode::Jwe(mode, access) => (mode.as_ref(), Some(access(host))),
-                RegisteredMode::Errors(_) => return Err(breach(RouteBreach::ErrorsAnswered)),
-            };
+        let (mode, sealing): (&dyn ModeHost<H>, AnswerSealing<'_>) = match self
+            .route
+            .registered(self.chosen.mode)?
+        {
+            RegisteredMode::Clear(mode) => (mode.as_ref(), AnswerSealing::Clear),
+            RegisteredMode::Jwe(mode, access) => (mode.as_ref(), AnswerSealing::Core(access(host))),
+            RegisteredMode::Sealing(mode) => (mode.as_ref(), AnswerSealing::Mode),
+            RegisteredMode::Errors(_) => return Err(breach(RouteBreach::ErrorsAnswered)),
+        };
         let sealed;
-        let content = match (self.key, haip) {
-            (None, _) => AnswerContent::Clear(response),
-            (Some(key), Some(haip)) => {
+        let content = match (self.key, sealing) {
+            (None, AnswerSealing::Clear) => AnswerContent::Clear(response),
+            (Some(key), AnswerSealing::Core(haip)) => {
                 sealed = haip.encrypt_jwe(key.key(), key.enc(), response.json().as_bytes())?;
                 AnswerContent::Sealed(&sealed)
             }
-            (Some(_), None) => return Err(breach(RouteBreach::KeyInTheClear)),
+            (Some(_), AnswerSealing::Mode) => AnswerContent::Clear(response),
+            (Some(_), AnswerSealing::Clear) => return Err(breach(RouteBreach::KeyInTheClear)),
+            (None, AnswerSealing::Core(_) | AnswerSealing::Mode) => {
+                return Err(breach(RouteBreach::NoKey));
+            }
         };
         let body = mode.answer(
             &ModeRoute::of(self.key.as_ref(), self.route.echo()),
@@ -403,6 +430,13 @@ impl<'a, H: CoreHost> AnswerRoute<'a, H> {
         )?;
         self.route.deliver(body)
     }
+}
+
+/// Who seals an answer: nobody, the core through the registration's `Haip`, or the mode itself.
+enum AnswerSealing<'h> {
+    Clear,
+    Core(&'h dyn Haip),
+    Mode,
 }
 
 /// A mode's registration in `registry`, by its handle, the name checked.
@@ -422,18 +456,22 @@ fn registered<H: Build>(
 }
 
 /// The answering mode's encryption, chosen once and checked: a key of the Verifier's `jwks` at
-/// its place whose curve and `alg` and an `enc` the sealing module states, an `enc` the Verifier
-/// lists; the clear from a mode registered with `mode`.
+/// its place whose curve and `alg` and an `enc` the sealing statement states, an `enc` the
+/// Verifier lists; the clear from a mode registered with `mode`. The statement is the `Haip`'s
+/// for a JWE mode and the mode's own for a mode that seals itself.
 fn choose<'a, H: CoreHost>(
     metadata: &Result<VerifierMetadata<'a>, &'a MetadataError>,
     registry: &Registry<H>,
     mode: RoutedMode,
     host: &H,
 ) -> Result<(Chosen<'a>, Option<Refusal>), Outcome> {
-    let (answering, sealer, sealing): (&dyn ModeHost<H>, _, _) = match registered(registry, mode)? {
-        RegisteredMode::Clear(answering) => (answering.as_ref(), Agreements::NONE, false),
+    let (answering, sealer, kind): (&dyn ModeHost<H>, _, _) = match registered(registry, mode)? {
+        RegisteredMode::Clear(answering) => (answering.as_ref(), Agreements::NONE, Kind::Clear),
         RegisteredMode::Jwe(answering, access) => {
-            (answering.as_ref(), access(host).agreements(), true)
+            (answering.as_ref(), access(host).agreements(), Kind::Core)
+        }
+        RegisteredMode::Sealing(answering) => {
+            (answering.as_ref(), answering.sealer(host), Kind::Mode)
         }
         RegisteredMode::Errors(_) => return Err(breach(RouteBreach::ErrorsAnswered).into()),
     };
@@ -448,27 +486,43 @@ fn choose<'a, H: CoreHost>(
         Ok(metadata) => metadata,
         Err(e) => return refused(Refusal::new(CoreRule::ClientMetadata((*e).clone()))),
     };
-    let encryption = match (answering.encryption(metadata, &sealer, host), sealing) {
+    let encryption = match (answering.encryption(metadata, &sealer, host), kind) {
         (Err(refusal), _) => return refused(refusal),
-        (Ok(Encrypting::Plain), false) => RouteEncryption::Plain,
-        (Ok(Encrypting::Jwe { key, enc }), true) => {
-            checked(metadata, &sealer, key, enc).map_err(breach)?
+        (Ok(Encrypting::Plain), Kind::Clear) => RouteEncryption::Plain,
+        (Ok(Encrypting::Jwe { key, enc }), Kind::Core) => {
+            RouteEncryption::Jwe(checked(metadata, &sealer, key, enc).map_err(breach)?)
         }
-        (Ok(Encrypting::Jwe { .. }), false) => {
+        (Ok(Encrypting::Own { key, enc }), Kind::Mode) => {
+            RouteEncryption::Own(checked(metadata, &sealer, key, enc).map_err(breach)?)
+        }
+        (Ok(Encrypting::Jwe { .. } | Encrypting::Own { .. }), Kind::Clear) => {
             return Err(breach(RouteBreach::KeyInTheClear).into());
         }
-        (Ok(Encrypting::Plain), true) => return Err(breach(RouteBreach::NoKey).into()),
+        (Ok(Encrypting::Plain), Kind::Core | Kind::Mode) => {
+            return Err(breach(RouteBreach::NoKey).into());
+        }
+        (Ok(Encrypting::Own { .. }), Kind::Core) | (Ok(Encrypting::Jwe { .. }), Kind::Mode) => {
+            return Err(breach(RouteBreach::Sealing).into());
+        }
     };
     Ok((Chosen { mode, encryption }, None))
 }
 
-/// A JWE mode's choice as the route binds it, or the breach it commits.
+/// A registration's sealing: none, the core's, or the mode's own.
+#[derive(Clone, Copy)]
+enum Kind {
+    Clear,
+    Core,
+    Mode,
+}
+
+/// A sealing mode's choice as the route binds it, or the breach it commits.
 fn checked<'a>(
     metadata: &VerifierMetadata<'a>,
     sealer: &Agreements,
     key: VerifierKey<'_>,
     enc: ContentEncryption<'static>,
-) -> Result<RouteEncryption<'a>, RouteBreach> {
+) -> Result<Sealing<'a>, RouteBreach> {
     let Some(held) = metadata.keys().held(&key) else {
         return Err(RouteBreach::Foreign);
     };
@@ -481,11 +535,11 @@ fn checked<'a>(
     if !metadata.lists(enc) {
         return Err(RouteBreach::Unlisted);
     }
-    Ok(RouteEncryption::Jwe(Sealing {
+    Ok(Sealing {
         place: key.place(),
         key: held.clone(),
         enc,
-    }))
+    })
 }
 
 /// The fault of a mode that broke its contract.

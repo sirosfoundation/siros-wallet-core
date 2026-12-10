@@ -16,6 +16,7 @@
 //! | [`structure`] | The Verifier's checks of a presentation, steps 1 to 5 | Section 4.1 |
 //! | `vp_token` (feature `vp-token`) | The presentations of a query in a JSON `vp_token` | Section 6.1 |
 //! | [`outcome`] | The error codes and the request rules | Section 5 |
+//! | `cwt` (feature `direct-post-cwt`) | The Response Mode `direct_post.cwt`, a mode plug-in | Section 6.2 |
 //!
 //! The wallet core, `siros-openid4vp`, reads DCQL, CBOR and JSON for it. A function catalogue,
 //! such as `siros-zkp-catalogues`, adds its functions and systems.
@@ -40,6 +41,11 @@
     clippy::disallowed_methods
 )]
 
+#[cfg(feature = "direct-post-cwt")]
+siros_explain::scope!("zkp_req");
+
+#[cfg(feature = "direct-post-cwt")]
+pub mod cwt;
 pub mod formats;
 pub mod ids;
 mod json;

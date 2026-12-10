@@ -176,7 +176,7 @@ where
                 sign,
             )
             .expect("presentation");
-            Node::parse(presentation.as_str())
+            Node::parse(&presentation.json())
                 .expect("JSON")
                 .into_owned()
         },

@@ -1,0 +1,180 @@
+//! `direct_post.cwt`'s sealing for the core path (`zkp_req`, Section 6.2): a tagged
+//! `COSE_Encrypt` (RFC 9052, Section 5.1) to the Verifier's key by ECDH-ES + HKDF-256 direct key
+//! agreement (RFC 9053, Section 6.3), each key and IV drawn from the module's randomness.
+
+use std::sync::Arc;
+
+use aes_gcm::aead::consts::U12;
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::aes::Aes192;
+use aes_gcm::{Aes128Gcm, Aes256Gcm, AesGcm};
+use hkdf::Hkdf;
+use p256::PublicKey;
+use sha2::Sha256;
+use siros_openid4vp::cbor::{encode, Value};
+use siros_openid4vp::detail;
+use siros_openid4vp::plugins::Fault;
+use siros_openid4vp::request::{AgreeableKey, ContentEncryption};
+use siros_zkp_req::cwt::{CwtEncrypt, ENCRYPTIONS};
+
+use crate::decryption::Random;
+use crate::fault::{caused, fault};
+use crate::haip::p256_point;
+
+/// The CBOR tag of `COSE_Encrypt` (RFC 9052, Section 2).
+const COSE_ENCRYPT: u64 = 96;
+
+/// COSE header labels: `alg` 1, `kid` 4 and `IV` 5 (RFC 9052, Section 3.1), and the ephemeral
+/// key -1 (RFC 9053, Section 6.4.1).
+const ALG: i64 = 1;
+const KID: i64 = 4;
+const IV: i64 = 5;
+const EPHEMERAL_KEY: i64 = -1;
+
+/// ECDH-ES + HKDF-256 (RFC 9053, Section 6.3.1).
+const ECDH_ES_HKDF_256: i64 = -25;
+
+/// The octets of AES-GCM's nonce (RFC 9053, Section 4.1: "The nonce MUST be 12 bytes").
+const NONCE: usize = 12;
+
+/// A content encryption's COSE algorithm and key length in octets (RFC 9053, Section 4.1;
+/// `zkp_req` Section 6.2: "A128GCM 1, A192GCM 2, A256GCM 3").
+fn content(enc: ContentEncryption<'_>) -> Option<(i64, usize)> {
+    match enc.as_str() {
+        "A128GCM" => Some((1, 16)),
+        "A192GCM" => Some((2, 24)),
+        "A256GCM" => Some((3, 32)),
+        _ => None,
+    }
+}
+
+/// A CBOR integer.
+fn int(value: i64) -> Value {
+    Value::Integer(value.into())
+}
+
+/// The recipient's protected header `{1: -25}`, encoded.
+fn recipient_protected() -> Result<Vec<u8>, Fault> {
+    encode(&Value::Map(vec![(int(ALG), int(ECDH_ES_HKDF_256))]))
+        .map_err(|e| caused(detail!("the recipient's protected header"), e))
+}
+
+/// The engine's sealing of `direct_post.cwt`, over the flow's randomness.
+#[derive(Debug)]
+pub(crate) struct EngineCwtEncrypt(Arc<Random>);
+
+impl EngineCwtEncrypt {
+    /// The module drawing from `random`.
+    pub(crate) const fn new(random: Arc<Random>) -> Self {
+        Self(random)
+    }
+}
+
+impl CwtEncrypt for EngineCwtEncrypt {
+    fn encryptions(&self) -> &'static [ContentEncryption<'static>] {
+        &ENCRYPTIONS
+    }
+
+    fn encrypt(
+        &self,
+        key: &AgreeableKey<'_>,
+        enc: ContentEncryption<'_>,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, Fault> {
+        let (algorithm, length) = content(enc).ok_or_else(|| {
+            fault(detail!(
+                "direct_post.cwt was asked to seal under {enc}, which the module does not state",
+                enc = enc.as_str().to_owned()
+            ))
+        })?;
+        let object = key
+            .jwk()
+            .as_object()
+            .ok_or_else(|| fault(detail!("the Verifier's key is no JSON object")))?;
+        let point = p256_point(object)
+            .ok_or_else(|| fault(detail!("the Verifier's key is no P-256 point")))?;
+        let recipient = PublicKey::from_sec1_bytes(&point)
+            .map_err(|e| caused(detail!("the Verifier's P-256 key"), e))?;
+        let ephemeral = self.0.secret();
+        let shared =
+            p256::ecdh::diffie_hellman(ephemeral.to_nonzero_scalar(), recipient.as_affine());
+        let recipient_protected = recipient_protected()?;
+        // RFC 9053, Section 5.2: the COSE_KDF_Context of the content encryption, nil PartyU and
+        // PartyV identities, and SuppPubInfo of the key's bits and the recipient's protected
+        // header. HKDF with SHA-256 and no salt (Section 5.1).
+        let party = || Value::Array(vec![Value::Null, Value::Null, Value::Null]);
+        let bits = i64::try_from(length * 8)
+            .map_err(|e| caused(detail!("the content key's bit length"), e))?;
+        let context = encode(&Value::Array(vec![
+            int(algorithm),
+            party(),
+            party(),
+            Value::Array(vec![int(bits), Value::Bytes(recipient_protected.clone())]),
+        ]))
+        .map_err(|e| caused(detail!("the COSE_KDF_Context"), e))?;
+        let mut cek = vec![0u8; length];
+        Hkdf::<Sha256>::new(None, shared.raw_secret_bytes())
+            .expand(&context, &mut cek)
+            .map_err(|e| caused(detail!("HKDF-SHA256's content key"), e))?;
+        let protected = encode(&Value::Map(vec![(int(ALG), int(algorithm))]))
+            .map_err(|e| caused(detail!("the protected header"), e))?;
+        // RFC 9052, Section 5.3: the Enc_structure with an empty external AAD.
+        let aad = encode(&Value::Array(vec![
+            Value::Text("Encrypt".to_owned()),
+            Value::Bytes(protected.clone()),
+            Value::Bytes(Vec::new()),
+        ]))
+        .map_err(|e| caused(detail!("the Enc_structure"), e))?;
+        let mut iv = [0u8; NONCE];
+        self.0.fill(&mut iv);
+        let payload = Payload {
+            msg: plaintext,
+            aad: &aad,
+        };
+        let sealed = match algorithm {
+            1 => Aes128Gcm::new_from_slice(&cek)
+                .map_err(|e| caused(detail!("an A128GCM key"), e))?
+                .encrypt(&iv.into(), payload),
+            2 => AesGcm::<Aes192, U12>::new_from_slice(&cek)
+                .map_err(|e| caused(detail!("an A192GCM key"), e))?
+                .encrypt(&iv.into(), payload),
+            _ => Aes256Gcm::new_from_slice(&cek)
+                .map_err(|e| caused(detail!("an A256GCM key"), e))?
+                .encrypt(&iv.into(), payload),
+        }
+        .map_err(|e| caused(detail!("AES-GCM's sealing"), e))?;
+        // RFC 9053, Section 7.1.1: the ephemeral key as an EC2 key (1: 2) on P-256 (-1: 1) with
+        // x (-2) and y (-3).
+        let public = ephemeral.public_key().to_sec1_bytes();
+        let (Some(x), Some(y)) = (public.get(1..33), public.get(33..65)) else {
+            return Err(fault(detail!("p256 wrote no uncompressed point")));
+        };
+        let ephemeral = Value::Map(vec![
+            (int(1), int(2)),
+            (int(-1), int(1)),
+            (int(-2), Value::Bytes(x.to_vec())),
+            (int(-3), Value::Bytes(y.to_vec())),
+        ]);
+        let unprotected = Value::Map(vec![
+            (int(EPHEMERAL_KEY), ephemeral),
+            (
+                int(KID),
+                Value::Bytes(key.kid().as_str().as_bytes().to_vec()),
+            ),
+        ]);
+        // Direct key agreement: the recipient's ciphertext is empty.
+        let recipient = Value::Array(vec![
+            Value::Bytes(recipient_protected),
+            unprotected,
+            Value::Bytes(Vec::new()),
+        ]);
+        let message = Value::Array(vec![
+            Value::Bytes(protected),
+            Value::Map(vec![(int(IV), Value::Bytes(iv.to_vec()))]),
+            Value::Bytes(sealed),
+            Value::Array(vec![recipient]),
+        ]);
+        encode(&Value::Tag(COSE_ENCRYPT, Box::new(message)))
+            .map_err(|e| caused(detail!("the COSE_Encrypt"), e))
+    }
+}

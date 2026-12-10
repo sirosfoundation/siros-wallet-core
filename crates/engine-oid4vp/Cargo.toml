@@ -38,6 +38,10 @@ siros-paso = { path = "../siros-paso" }
 # The `zkp_req` format plug-in, registered for a host that proves (`Host::proves`), and the wire
 # of its prover's job.
 siros-zkp-catalogues = { workspace = true, features = ["plugin"] }
+# `direct_post.cwt` (zkp_req §6.2), the mode plug-in the core path registers, sealed by the
+# engine's module: HKDF-SHA256 (RFC 9053 §5.1) beside p256's ECDH and aes-gcm.
+siros-zkp-req = { workspace = true, features = ["direct-post-cwt"] }
+hkdf = "0.13"
 zeroize = "1.8.1"
 siros-ts12 = { workspace = true }
 siros-trust = { workspace = true }
@@ -72,6 +76,12 @@ siros-testkit = { workspace = true, features = ["paso"] }
 # nym_auth 0.7's vectors, the test prover and its verifier, and the Verifier's checks.
 siros-zkp-catalogues = { workspace = true, features = ["plugin", "test-fixtures"] }
 serde_urlencoded = { workspace = true }
+# Verifier leaves on P-384 and Ed25519, and their signatures, for the Request Objects HAIP's ES256
+# leaves out.
+rcgen = "0.14"
+# The Verifier's side of `direct_post.cwt`: HKDF (RFC 5869) written over HMAC, apart from the
+# engine's hkdf.
+hmac = "0.13"
 
 [lints]
 workspace = true

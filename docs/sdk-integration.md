@@ -188,8 +188,9 @@ An app adds four parts to what it implements for `create_engine`:
 
 Each callback throws `SdkException` alone: the generated code converts no other exception, so
 the app turns each into one. `SdkException.Declined` is the End-User's decline or cancellation. The engine then
-answers the Verifier `access_denied` (OpenID4VP 1.0 §8.5). An ask the app cannot answer throws
-`SdkException.Cannot`, and the flow ends with an error.
+answers the Verifier `access_denied` (OpenID4VP 1.0 §8.5). On `requestAct` a decline dismisses the
+held error, and nothing goes to the Verifier. An ask the app cannot answer throws
+`SdkException.Cannot`, and the flow ends with an error, on every ask.
 
 The flow start carries the link as a string, or its query members as an object, as
 `SirosWallet.startPresentation` sends them. Members with a `request_uri` and a `client_id` run on

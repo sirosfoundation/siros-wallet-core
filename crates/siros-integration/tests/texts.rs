@@ -26,9 +26,10 @@ use siros_wallet_state as _;
 use siros_webuild as _;
 use siros_x509 as _;
 use siros_zkp_catalogues as _;
+use siros_zkp_req as _;
 
 /// The workspace crates this binary links: the integration's dependencies.
-const LINKED: [&str; 20] = [
+const LINKED: [&str; 21] = [
     "siros-openid4vp",
     "siros-sdjwt",
     "siros-mdoc",
@@ -44,6 +45,7 @@ const LINKED: [&str; 20] = [
     "siros-attestation",
     "siros-federation",
     "siros-zkp-catalogues",
+    "siros-zkp-req",
     "siros-testkit",
     "siros-wallet-state",
     "siros-i18n",

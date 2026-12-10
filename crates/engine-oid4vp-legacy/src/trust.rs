@@ -303,14 +303,14 @@ pub fn build_verifier_info(
 /// `now_unix`, the PDP trusts its issuer, and it verifies under the
 /// issuer's key (§5.9.3, §12). A signed
 /// request of another scheme gives its verified `x5c` chain. An unsigned
-/// one gives the client metadata's `jwks`, and the PDP decides what an
-/// empty key material means (some trust frameworks evaluate on the
-/// identifier alone). The evaluation's context (gap C1) carries what the
-/// PDP decides on beside it.
+/// one gives no key: the PDP judges the identifier alone, and decides
+/// what an empty key material means. The evaluation's context (gap C1)
+/// carries what the PDP decides on beside it.
 ///
 /// The PDP receives only a key the request's signature verified under
-/// (RFC 9101 §6.2). A signed request whose prefix yields no such key is
-/// refused.
+/// (RFC 9101 §6.2). A key that no signature proves, such as an unsigned
+/// request's `client_metadata.jwks`, never reaches it (#332). A signed
+/// request whose prefix yields no such key is refused.
 ///
 /// The P0.6-verified behaviour: "Fail closed: a PDP error is never
 /// equivalent to 'no PDP configured' and must never fall back to asking
@@ -318,7 +318,6 @@ pub fn build_verifier_info(
 pub async fn evaluate_verifier_trust(
     pdp: &dyn Pdp,
     auth_req: &AuthorizationRequest,
-    client_metadata: Option<&ClientMetadata>,
     verifier: &mut VerifierInfo,
     now_unix: i64,
 ) -> Result<(), TrustError> {
@@ -342,7 +341,7 @@ pub async fn evaluate_verifier_trust(
         }
         // The other schemes: the parser has verified the signatures;
         // the key material is the scheme's own.
-        _ => scheme_key_material(auth_req, client_metadata)?,
+        _ => scheme_key_material(auth_req)?,
     };
 
     let response = pdp
@@ -474,7 +473,7 @@ async fn did_key_material(
     // trust evaluation reads that chain. A did:mls request without the
     // chain is refused there: no key verifies it.
     if did.strip_prefix("did:mls:").is_some() {
-        return scheme_key_material(auth_req, None);
+        return scheme_key_material(auth_req);
     }
     // OpenID4VP 1.0 §5.9.3: "a particular public key used to sign the
     // request in question MUST be identified by the kid in the JOSE
@@ -599,7 +598,7 @@ fn kid_key(
         .ok_or_else(|| DidRefusal::Jwk {
             kid: kid.to_owned(),
         })?;
-    jose_rs::jws::compact::verify_with_jwk(&jwk, jwt).map_err(|_| DidRefusal::Signature {
+    crate::request::verify_with_jwk(&jwk, jwt).map_err(|_| DidRefusal::Signature {
         kid: kid.to_owned(),
     })?;
     serde_json::to_value(&jwk).map_err(|_| DidRefusal::Jwk {
@@ -611,47 +610,36 @@ fn kid_key(
 /// a key of their own. The x.509 schemes give the `x5c` chain as the JAR
 /// header carried it: the PDP evaluates the chain. Another scheme's
 /// signed request gives its `x5c` chain, whose leaf the parser verified
-/// the signature under. Its unsigned request gives the client metadata's
-/// `jwks`, empty when there is none: the PDP decides what an empty key
-/// material means.
+/// the signature under. An unsigned request gives no key: no signature
+/// proves its `client_metadata.jwks` (RFC 9101 §6.2, #332), and the PDP
+/// judges the identifier alone.
 ///
 /// A signed request without a chain names no key that its prefix
 /// verifies, and is refused (RFC 9101 §6.2).
-fn scheme_key_material(
-    auth_req: &AuthorizationRequest,
-    client_metadata: Option<&ClientMetadata>,
-) -> Result<Vec<u8>, TrustError> {
+fn scheme_key_material(auth_req: &AuthorizationRequest) -> Result<Vec<u8>, TrustError> {
+    if let Some(chain) = &auth_req.x5c {
+        return Ok(chain_material(chain));
+    }
     match auth_req.client_id_scheme {
         // The x.509 schemes: the chain is the material (§5.2.3's hash
         // binding and §5's SAN binding are the parser's; the chain's
         // trust is the PDP's).
         ClientIdScheme::X509SanDns | ClientIdScheme::X509SanUri | ClientIdScheme::X509Hash => {
-            if let Some(chain) = &auth_req.x5c {
-                return Ok(serde_json::to_vec(chain).unwrap_or_default());
-            }
             Ok(Vec::new())
         }
-        _ => {
-            if let Some(chain) = &auth_req.x5c {
-                return Ok(serde_json::to_vec(chain).unwrap_or_default());
-            }
-            if auth_req.request_jwt.is_some() {
-                return Err(TrustError::SignedRequestWithoutKey {
-                    client_id: auth_req.client_id.clone(),
-                });
-            }
-            Ok(metadata_jwks(client_metadata))
-        }
+        _ if auth_req.request_jwt.is_some() => Err(TrustError::SignedRequestWithoutKey {
+            client_id: auth_req.client_id.clone(),
+        }),
+        _ => Ok(Vec::new()),
     }
 }
 
-/// The client metadata's `jwks`, as bytes — the key material when
-/// nothing scheme-specific applies.
-fn metadata_jwks(client_metadata: Option<&ClientMetadata>) -> Vec<u8> {
-    client_metadata
-        .and_then(|metadata| metadata.jwks.as_ref())
-        .map(|jwks| jwks.to_string().into_bytes())
-        .unwrap_or_default()
+/// The `x5c` chain as the PDP's key material: the JSON array of its
+/// certificates, as the JAR header carried them.
+fn chain_material(chain: &[String]) -> Vec<u8> {
+    serde_json::Value::from(chain.to_vec())
+        .to_string()
+        .into_bytes()
 }
 
 /// The decoded JOSE header of a JWT.

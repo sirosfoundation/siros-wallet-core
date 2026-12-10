@@ -125,7 +125,7 @@ where
                 phase_two.host,
                 |ask| siros_testkit::TestHaip.sign(ask),
             )?;
-            Ok(Node::parse(presentation.as_str())
+            Ok(Node::parse(&presentation.json())
                 .expect("JSON")
                 .into_owned())
         },

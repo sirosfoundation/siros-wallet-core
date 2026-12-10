@@ -32,6 +32,10 @@ pub enum WidthRule {
     /// context. `redirect_uri`, a pre-registered client, `did:mls` and the drafts' `did` stay here
     /// too, the last two WMP's.
     Prefix,
+    /// A7: a Request Object signed under an `alg` outside HAIP's ES256 (HAIP §7) that `main`'s
+    /// path verifies, such as ES384, ES512 or EdDSA. `main`'s path verifies the signature under
+    /// the key the prefix binds, as `main` does. An `alg` neither path verifies is final.
+    Algorithm,
     /// A12: a request by URI without `response_uri` (§8.2).
     NoEndpoint,
     /// C5: a `response_mode` the core path registers no mode for, such as `fragment` or `query`
@@ -50,6 +54,7 @@ impl WidthRule {
             Self::RequestByValue => "U19",
             Self::Unsigned => "U10",
             Self::Prefix => "A2",
+            Self::Algorithm => "A7",
             Self::NoEndpoint => "A12",
             Self::Mode => "C5",
             Self::Key => "C7",
@@ -77,20 +82,28 @@ pub(crate) fn json_object(text: &str) -> bool {
     matches!(Node::parse(text), Ok(Node::Object(_)))
 }
 
-/// The width rule of an authentication's refusal: A2, a multisigned request each of whose
-/// signatures A2 refuses (A11), or A12 without a `response_uri`.
+/// The width rule of an authentication's refusal: a signature's (A2 or A7), a multisigned
+/// request each of whose signatures one of them refuses (A11; the first's rule), or A12 without
+/// a `response_uri`.
 pub(crate) fn of_authentication(cause: &Unauthenticated) -> Option<WidthRule> {
     match cause {
-        Unauthenticated::UnknownPrefix { .. } => Some(WidthRule::Prefix),
-        Unauthenticated::NoSignature(each)
-            if each
-                .items()
-                .iter()
-                .all(|reason| matches!(reason, Unauthenticated::UnknownPrefix { .. })) =>
-        {
-            Some(WidthRule::Prefix)
+        Unauthenticated::NoSignature(each) => {
+            let mut rules = each.items().iter().map(of_signature);
+            let first = rules.next()??;
+            rules.all(|rule| rule.is_some()).then_some(first)
         }
         Unauthenticated::Endpoint { response_uri: None } => Some(WidthRule::NoEndpoint),
+        other => of_signature(other),
+    }
+}
+
+/// The width rule of one signature's refusal: A2, or A7 for an `alg` `main`'s path verifies.
+fn of_signature(cause: &Unauthenticated) -> Option<WidthRule> {
+    match cause {
+        Unauthenticated::UnknownPrefix { .. } => Some(WidthRule::Prefix),
+        Unauthenticated::Algorithm { alg } if crate::dispatch::main_verifies(alg) => {
+            Some(WidthRule::Algorithm)
+        }
         _ => None,
     }
 }

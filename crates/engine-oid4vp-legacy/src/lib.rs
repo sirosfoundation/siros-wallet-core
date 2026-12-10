@@ -25,6 +25,7 @@ pub mod consent;
 pub mod dcql;
 mod hold;
 pub mod jarm;
+mod nym_auth;
 pub mod registration;
 pub mod request;
 pub mod response;
@@ -145,7 +146,6 @@ impl FlowHandler for Oid4vpFlow {
         trust::evaluate_verifier_trust(
             ctx.pdp().as_ref(),
             &auth_req,
-            client_metadata.as_ref(),
             &mut verifier,
             ctx.clock().now_unix(),
         )
@@ -268,6 +268,20 @@ impl FlowHandler for Oid4vpFlow {
             });
         }
 
+        // nym_auth's non-disclosure rule (nym_auth rulebook, "Non-disclosure"), as siros-mdoc
+        // applies it on the core path: a query for `bsc` or `psc` is invalid, and the Verifier
+        // hears `invalid_request` once the End-User acted (issue #336).
+        if let Some(refused) = nym_auth::undisclosable(auth_req.dcql_query.as_ref()) {
+            return refuse_held(
+                ctx,
+                &auth_req,
+                verifier.trusted,
+                "invalid_request",
+                &refused.to_string(),
+            )
+            .await;
+        }
+
         // Validate the transaction data against the DCQL query.
         let transaction_data = transaction_data::validate_transaction_data(
             &auth_req.transaction_data_raw,
@@ -290,7 +304,7 @@ impl FlowHandler for Oid4vpFlow {
         // there), exactly the Go engine's credentials_matched
         // contract. An empty answer ends the flow: nothing to present
         // is not an error.
-        let match_result = ctx
+        let mut match_result = match ctx
             .host()
             .request_match(engine_ports::MatchParams {
                 flow_id: params.flow_id.clone(),
@@ -307,7 +321,22 @@ impl FlowHandler for Oid4vpFlow {
                 client_metadata: auth_req.client_metadata.clone(),
             })
             .await
-            .map_err(|err| flow_error(err.to_string()))?;
+        {
+            Ok(result) => result,
+            // The End-User's decline at the selection: `access_denied` (OpenID4VP 1.0 §8.5), as
+            // a declined consent answers.
+            Err(engine_ports::HostError::Declined) => {
+                return refuse_verifier(ctx, &auth_req, "access_denied").await;
+            }
+            Err(other) => return Err(flow_error(other.to_string()).into()),
+        };
+
+        // An `mso_mdoc` query for a nym_auth attestation's `docType` matches no credential
+        // (nym_auth rulebook, "Non-disclosure"), as siros-mdoc matches on the core path.
+        let hidden = nym_auth::hidden(auth_req.dcql_query.as_ref());
+        match_result
+            .selections
+            .retain(|selection| !hidden.contains(&selection.credential_query_id.as_str()));
 
         if match_result.selections.is_empty()
             || !dcql::unsatisfied_required_queries(
@@ -500,7 +529,7 @@ impl FlowHandler for Oid4vpFlow {
         }
 
         // Ask the host's user for consent.
-        let consent = ctx
+        let consent = match ctx
             .host()
             .request_consent(engine_ports::ConsentParams {
                 flow_id: params.flow_id.clone(),
@@ -513,7 +542,15 @@ impl FlowHandler for Oid4vpFlow {
                 transaction_data: auth_req.transaction_data_raw.clone(),
             })
             .await
-            .map_err(|err| flow_error(err.to_string()))?;
+        {
+            Ok(consent) => consent,
+            // A rejected consent ask is the End-User's decline: `access_denied` (OpenID4VP 1.0
+            // §8.5), as `consented: false` answers.
+            Err(engine_ports::HostError::Declined) => {
+                return refuse_verifier(ctx, &auth_req, "access_denied").await;
+            }
+            Err(other) => return Err(flow_error(other.to_string()).into()),
+        };
 
         if !consent.consented {
             // The decline: the Digital Credentials API channel answers
@@ -876,6 +913,78 @@ impl FlowHandler for Oid4vpFlow {
     ) -> Result<bool, HandlerError> {
         Ok(true)
     }
+}
+
+/// Refuses a request before any End-User interaction: the End-User acts first (issue #336;
+/// OpenID4VP 1.0 §15.4.1). "Return" sends the Verifier `error_code` in the request's response
+/// mode, with the shared refusal description; "dismiss" sends nothing. The completion names
+/// `reason`.
+///
+/// # Errors
+///
+/// The hold point's, and an error response that does not leave.
+async fn refuse_held(
+    ctx: &FlowContext,
+    auth_req: &types::AuthorizationRequest,
+    trusted: bool,
+    error_code: &str,
+    reason: &str,
+) -> Result<FlowStartResult, HandlerError> {
+    let flow_error = |reason: String| {
+        HandlerError::Rpc(wmp_core::error::RpcError::new(
+            wmp_core::error::ERR_FLOW_ERROR,
+            Some(serde_json::json!({ "reason": reason })),
+        ))
+    };
+    let held = hold::act(
+        ctx,
+        hold::Target::of(
+            auth_req.response_mode.is_dc_api(),
+            &auth_req.response_uri,
+            &auth_req.redirect_uri,
+        ),
+        trusted,
+        error_code,
+    )
+    .await
+    .map_err(|err| flow_error(err.to_string()))?;
+    let completion = match held {
+        hold::Held::Dismissed => serde_json::json!({
+            "refused": true,
+            "reason": reason,
+            "dismissed": true,
+        }),
+        // The Digital Credentials API channel: the error returns through the browser, in the
+        // completion (§8.4).
+        hold::Held::Send if auth_req.response_mode.is_dc_api() => serde_json::json!({
+            "refused": true,
+            "reason": reason,
+            "dc_api_response": {
+                "error": error_code,
+                "error_description": "The wallet did not fulfil the request",
+            },
+        }),
+        hold::Held::Send => {
+            response::submit_error_response(
+                ctx.http().as_ref(),
+                auth_req,
+                error_code,
+                // The same description as every refusal (the Go engine's
+                // verifierRefusedDescription).
+                "The wallet did not fulfil the request",
+                ctx.clock().now_unix(),
+            )
+            .await
+            .map_err(|err| flow_error(err.to_string()))?;
+            serde_json::json!({ "refused": true, "reason": reason })
+        }
+    };
+    ctx.complete(&completion).await?;
+    Ok(FlowStartResult {
+        wmp: wmp_core::types::Metadata::default(),
+        flow_id: ctx.flow_id.clone(),
+        flow_type: ctx.flow_type.clone(),
+    })
 }
 
 /// Refuses the verifier at the sign stage (#472, OpenID4x 3.2.6): the

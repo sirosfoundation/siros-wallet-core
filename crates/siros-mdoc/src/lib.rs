@@ -117,6 +117,31 @@ const UNDISCLOSABLE: [&str; 2] = ["bsc", "psc"];
 /// are `bsc` and `psc`, so any presentation discloses them.
 const NYM_AUTH_DOCTYPE: &str = "eu.europa.ec.eudi.nym_auth.1";
 
+/// nym_auth's non-disclosure rule (nym_auth rulebook, "Non-disclosure") over the names a query
+/// and a credential carry. The plug-in's request rule and its matching read it, and so does a
+/// flow that reads no core `Query`, such as the engine's `main` path.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NonDisclosure;
+
+impl NonDisclosure {
+    /// The data element no presentation discloses that a claims path of `namespace` and
+    /// `element` names: `bsc` or `psc` of `eu.nym_auth.v1`. "A Wallet Unit MUST NOT disclose bsc
+    /// or psc in a presentation. A query that asks for either is invalid."
+    #[must_use]
+    pub fn undisclosable(namespace: &str, element: &str) -> Option<&'static str> {
+        UNDISCLOSABLE
+            .into_iter()
+            .find(|undisclosable| namespace == NYM_AUTH_NAMESPACE && element == *undisclosable)
+    }
+
+    /// Whether no `mso_mdoc` query matches a credential of `doctype`: "A Credential Query of
+    /// another format, with or without claims, matches no such credential."
+    #[must_use]
+    pub fn hides(doctype: &str) -> bool {
+        doctype == NYM_AUTH_DOCTYPE
+    }
+}
+
 /// The plug-in's fault error: the log line, and the error that caused the fault.
 #[derive(Debug, thiserror::Error, Explain)]
 #[error("{detail}")]
@@ -280,7 +305,7 @@ impl ClaimsFormat for Mdoc {
         meta.get("doctype_value")
             .and_then(Node::as_str)
             .is_some_and(|doctype| {
-                doctype != NYM_AUTH_DOCTYPE && matches!(types, [kind] if *kind == *doctype)
+                !NonDisclosure::hides(doctype) && matches!(types, [kind] if *kind == *doctype)
             })
     }
 
@@ -319,9 +344,7 @@ impl ClaimsPlugin for Mdoc {
                 let [Step::Key(namespace), Step::Key(element)] = asked.path().steps() else {
                     return None;
                 };
-                let element = UNDISCLOSABLE.into_iter().find(|undisclosable| {
-                    namespace == NYM_AUTH_NAMESPACE && element == undisclosable
-                })?;
+                let element = NonDisclosure::undisclosable(namespace, element)?;
                 Some(Refusal::new(Undisclosable {
                     query: query.id().clone().into_owned(),
                     claim,
