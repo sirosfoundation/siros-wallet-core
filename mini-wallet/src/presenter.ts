@@ -142,6 +142,11 @@ export type PresenterRefusalCause =
    *  proof and the verifier answers 'invalid response'; the honest answer
    *  is the refusal. */
   | "record-seed-mismatch"
+  /** The record's seed cannot be checked against its credential: the
+   *  credential's commitment does not read, or the presenter build has no
+   *  `seedCommits`. A seed no check judged never proves (privatedata-spec
+   *  5A.2). */
+  | "record-seed-unjudged"
   /** The engine could not verify the request (no certificate-authenticated
    *  client_id) — binding a proof to an unverified verifier would let a
    *  hostile one name itself as the proof's subject. */
@@ -865,10 +870,9 @@ export class ZkpPresenterPort {
     // reaches the proving path from anywhere else — a stale one held in
     // engine state from a record the replace semantics have since
     // retired — builds an INVALID proof and the verifier answers
-    // 'invalid response'. The check judges only what it can read: a
-    // document whose ssc does not parse fails OPEN (exactly as the
-    // usable filter does) and the proving step validates the document
-    // itself; a READABLE ssc the seed does not commit to refuses.
+    // 'invalid response'. A READABLE ssc the seed does not commit to
+    // refuses here; a document whose ssc the walk cannot read goes to the
+    // presenter's own check below, once the module loads.
     const walked = await seedCommitsToRecordSsc(seed, credential);
     if (walked === false) {
       return this.#refusal(
@@ -916,14 +920,32 @@ export class ZkpPresenterPort {
     if (!loaded) {
       return this.#refusal("presenter-load-failed", "the proving assets did not load, even after the cache-busted retry — the page reload is the remedy");
     }
-    // The walk reads the v1 items' `ssc` alone. A decoy-digest credential holds `bsc` in its
-    // MSO, and the presenter's seedCommits judges its opening (nym_auth 0.7, "Issuance of
-    // the seeds").
-    if (walked === null && loaded.module.seedCommits?.(credential, seed)?.commits === false) {
-      return this.#refusal(
-        "record-seed-mismatch",
-        "the record's seed does not open its own commitment — a stale seed from an earlier record; reset-and-receive is the remedy",
-      );
+    // The walk reads the v1 items' `ssc` alone. A decoy-digest or item-layout credential holds
+    // `bsc`, and the presenter's seedCommits judges its opening (nym_auth 0.7, "Issuance of
+    // the seeds"). A seed neither check judges never proves.
+    if (walked === null) {
+      const exported = loaded.module.seedCommits;
+      if (!exported) {
+        return this.#refusal(
+          "record-seed-unjudged",
+          "the record's seed cannot be checked: its ssc does not read, and the presenter build has no seedCommits",
+        );
+      }
+      let commits: boolean;
+      try {
+        commits = exported(credential, seed).commits;
+      } catch (thrown) {
+        return this.#refusal(
+          "record-seed-unjudged",
+          `the record's seed cannot be checked against its credential (${(thrown as Partial<PresenterRefusal>)?.code ?? String(thrown)})`,
+        );
+      }
+      if (!commits) {
+        return this.#refusal(
+          "record-seed-mismatch",
+          "the record's seed does not open its own commitment — a stale seed from an earlier record; reset-and-receive is the remedy",
+        );
+      }
     }
 
     let prepared: PresenterPrepared;
