@@ -547,6 +547,10 @@ pub struct RequestEncryptionNeed {
     /// `credential_response_encryption` member in a plain request (§11.3), so the wallet
     /// encrypts it under either policy.
     pub response_encrypted: bool,
+    /// The response delivers a secret to the wallet: Credential Auxiliary Data (§7) or the
+    /// legacy `org.siros.secret_seed` (privatedata-spec 5A.4). A request the wallet cannot
+    /// encrypt then fails, and never goes plain.
+    pub delivers_secret: bool,
 }
 
 /// A request body on the wire, with its content type.
@@ -576,8 +580,8 @@ pub enum RequestBodyError {
 /// - Without a usable `credential_request_encryption`, the body goes plain.
 /// - The wallet encrypts when the issuer sets `encryption_required`, when the request asks for
 ///   an encrypted response, or when the policy is opportunistic (§11.3).
-/// - An encryption that fails is an error when the issuer requires it. Otherwise the body goes
-///   plain, and the issuer decides.
+/// - An encryption that fails is an error when the issuer requires it or the response delivers
+///   a secret. Otherwise the body goes plain, and the issuer decides.
 ///
 /// # Errors
 ///
@@ -614,7 +618,9 @@ pub fn request_body(
             content_type: "application/jwt",
             bytes: jwe.into_bytes(),
         }),
-        Err(err) if config.required => Err(RequestBodyError::Unencryptable(err)),
+        Err(err) if config.required || need.delivers_secret => {
+            Err(RequestBodyError::Unencryptable(err))
+        }
         Err(_) => plain(),
     }
 }

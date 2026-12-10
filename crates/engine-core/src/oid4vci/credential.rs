@@ -24,6 +24,11 @@ pub struct CredentialEntry {
     /// The entry's notification id (OID4VCI §11.1), when it carries one.
     #[serde(default)]
     pub notification_id: Option<String>,
+    /// The Credential Auxiliary Data entries for this credential (Credential
+    /// Auxiliary Data §7), when the issuer sends them: an `opening` is a
+    /// Secret Value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auxiliary_data: Option<Value>,
 }
 
 /// The parsed credential response.
@@ -80,6 +85,11 @@ pub struct CredentialResponse {
     /// delivered — the ssc seed's delivery path.
     #[serde(default)]
     pub credential_metadata: Option<serde_json::Value>,
+    /// The first credential's Credential Auxiliary Data entries (§7): the
+    /// completion relays them to the host, which checks each `opening` and
+    /// stores it beside the credential (§7.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auxiliary_data: Option<Value>,
     /// Whether this response arrived ENCRYPTED (issue #59): the
     /// completion's per-result `credential_response_encrypted` flag
     /// reads it, so the wallet knows a `to_wallet` secret travelled a
@@ -123,10 +133,20 @@ pub enum CredentialError {
     /// stored, nothing logged.
     #[error("oid4vci: auxiliary_data arrived in a plain response; the issuer must encrypt it")]
     PlainSecret,
-    /// The issuer rejected the auxiliary data (v0.1 §8): an entry
+    /// The issuer rejected the auxiliary data (§6.5): an entry
     /// conflicts with a value it holds for the subject. Never retried.
     #[error("oid4vci: the issuer reported an auxiliary_data_conflict")]
     AuxiliaryDataConflict,
+    /// The issuer holds another `psc` for the subject (the SIROS
+    /// `org.siros.psc_conflict:` error). The message is the issuer's: it tells
+    /// the End-User what to do. Never retried.
+    #[error("oid4vci: PSC_CONFLICT: {0}")]
+    PscConflict(String),
+    /// A response object of `credentials` lacks a `to_wallet` commitment entry
+    /// the configuration lists, or its `opening` (§7.1): the issuance fails,
+    /// and nothing of the response is stored.
+    #[error("oid4vci: the response lacks a to_wallet auxiliary_data entry it lists")]
+    AuxiliaryDataMissing,
     /// The wallet offered a key and the issuer answered plain (§7.3:
     /// the issuer MUST encrypt when a key was offered). The P0.6
     /// verification found the Go engine accepts this; the Rust core
@@ -186,6 +206,17 @@ pub struct CredentialRequestAux<'a> {
     /// The advertised `to_wallet` entries, verbatim, so the client can
     /// check its response against them (§7.2).
     pub auxiliary_data_to_wallet: &'a [serde_json::Value],
+    /// The `to_wallet` `commitment` entries every response object of
+    /// `credentials` must carry with its `opening` (§7.1).
+    pub auxiliary_data_expected: &'a [serde_json::Value],
+    /// The `psc` holder commitment the `jwt` proofs carry as `org.siros.psc`.
+    pub psc: Option<&'a super::privatedata::Psc>,
+    /// The proofs must be `jwt` proofs: a `psc` claim and a `claim_value` entry
+    /// travel in no Key Attestation (Credential Auxiliary Data §4.2).
+    pub jwt_only: bool,
+    /// The response delivers a secret to the wallet, so a request that cannot be
+    /// encrypted fails.
+    pub delivers_secret: bool,
     /// The wallet's key algorithms, most preferred first (#272); the default (ES256, then
     /// ES384) when `None`.
     pub key_preference: Option<&'a super::key_algorithm::KeyPreference>,
@@ -243,6 +274,15 @@ pub async fn request_credential(
             );
         }
     }
+    // The SIROS holder commitment: every proof carries `org.siros.psc`.
+    if let Some(psc) = aux.and_then(|aux| aux.psc) {
+        if let Some(object) = proof_payload.as_object_mut() {
+            object.insert(
+                super::privatedata::PSC_CLAIM.to_owned(),
+                Value::String(psc.as_str().to_owned()),
+            );
+        }
+    }
     // The proof header identifies the signing key (OpenID4VCI 1.0
     // §7.5.1: exactly one of `jwk`, `kid`, or `x5c` — the unregistered
     // device key travels as the `jwk`, with the RFC 7638 thumbprint as
@@ -283,9 +323,13 @@ pub async fn request_credential(
         .get(configuration_id)
         .unwrap_or(&serde_json::Value::Null);
     let default_proof_types = super::proof_type::ProofTypePreference::default();
-    let proof_type = aux
-        .and_then(|aux| aux.proof_types)
-        .unwrap_or(&default_proof_types)
+    let preference = match aux.is_some_and(|aux| aux.jwt_only) {
+        true => &default_proof_types,
+        false => aux
+            .and_then(|aux| aux.proof_types)
+            .unwrap_or(&default_proof_types),
+    };
+    let proof_type = preference
         .negotiate(configuration)
         .map_err(|err| CredentialError::ProofType(err.to_string()))?;
     let default_preference = super::key_algorithm::KeyPreference::default();
@@ -498,6 +542,7 @@ pub async fn request_credential(
             super::encryption::RequestEncryptionNeed {
                 policy: aux.map(|aux| aux.request_encryption).unwrap_or_default(),
                 response_encrypted: encryption.is_some(),
+                delivers_secret: aux.is_some_and(|aux| aux.delivers_secret),
             },
         )?;
 
@@ -560,7 +605,9 @@ pub async fn request_credential(
                 }
             })?;
 
-        if attempt == 1 || !super::dpop::is_dpop_nonce_error(&sent) {
+        // A conflict is terminal even when the response also demands a DPoP nonce: it is
+        // never retried, never hidden (go-wallet-backend `relayPSCConflict`).
+        if attempt == 1 || !super::dpop::is_dpop_nonce_error(&sent) || conflict(&sent).is_some() {
             response = Some(sent);
             break;
         }
@@ -614,6 +661,9 @@ pub async fn request_credential(
         // or any refreshed `c_nonce` — is retryable; everything else is
         // terminal. The flow error is the caller's to send (the Go engine
         // deliberately does not send one from the request helper).
+        if let Some(conflict) = conflict(&response) {
+            return Err(conflict);
+        }
         let body: serde_json::Value =
             serde_json::from_slice(&response.body).unwrap_or(serde_json::Value::Null);
         let c_nonce = body
@@ -690,22 +740,32 @@ pub async fn request_credential(
         if encryption.is_some() {
             return Err(CredentialError::PlainAfterKeyOffered);
         }
-        let value: serde_json::Value =
-            serde_json::from_slice(&response.body).map_err(|_| CredentialError::NotJson)?;
-        // The conflict relay (Credential Auxiliary Data v0.1 §8, the
-        // issuer's `auxiliary_data_conflict`): an entry conflicts with a
-        // value the issuer holds for the subject; retrying never helps,
-        // the issuer resolves it out of band. The issuer's code rides
-        // unchanged under `error`; no other issuer text is relayed.
-        if value.get("error").and_then(|v| v.as_str()) == Some("auxiliary_data_conflict") {
-            return Err(CredentialError::AuxiliaryDataConflict);
-        }
-        serde_json::from_value(value).map_err(|_| CredentialError::NotJson)?
+        serde_json::from_slice(&response.body).map_err(|_| CredentialError::NotJson)?
     };
     // The encrypted-arrival flag (issue #59): the completion's
     // per-result `credential_response_encrypted` reads it.
     credential_response.encrypted = was_encrypted;
 
+    settled(
+        credential_response,
+        was_encrypted,
+        aux.map(|aux| aux.auxiliary_data_expected).unwrap_or(&[]),
+    )
+}
+
+/// The response as the completion reads it, the Credential Response's and the Deferred
+/// Credential Response's alike (OpenID4VCI 1.0 §8.3, §9.2): the first object of `credentials`
+/// filled in, and the checks of what a secret delivery needs.
+///
+/// # Errors
+///
+/// [`CredentialError::PlainSecret`] for a plain response that carries a secret, and
+/// [`CredentialError::AuxiliaryDataMissing`] for a `to_wallet` entry of `expected` missing.
+pub(super) fn settled(
+    credential_response: CredentialResponse,
+    was_encrypted: bool,
+    expected: &[Value],
+) -> Result<CredentialResponse, CredentialError> {
     // The batch shape's credential: the first entry (this request was for
     // one configuration). See the field's doc comment.
     let credential_response = if credential_response.credential.is_none() {
@@ -729,6 +789,13 @@ pub async fn request_credential(
     } else {
         credential_response
     };
+    let mut credential_response = credential_response;
+    if credential_response.auxiliary_data.is_none() {
+        credential_response.auxiliary_data = credential_response
+            .credentials
+            .first()
+            .and_then(|entry| entry.auxiliary_data.clone());
+    }
 
     // The plain-secret check (v0.1 §7.1): a PLAIN response carrying
     // auxiliary_data travelled a Secret Value unencrypted — the flow
@@ -739,15 +806,74 @@ pub async fn request_credential(
     // them all, found 2026-11-18 as the wall behind the "no credential"
     // report - the decrypt path's early return never reached here, and
     // un-conditioning the gate after re-routing it did).
+    // The current text's entries sit in each object of `credentials` (§7), and
+    // the legacy `org.siros.secret_seed` in the response's `credential_metadata`
+    // (privatedata-spec 5A.4): a plain response refuses either, whether the
+    // configuration advertised it or not.
     if !was_encrypted {
-        if let Some(metadata) = credential_response.credential_metadata.as_ref() {
-            if super::auxiliary::has_auxiliary_data_member(metadata) {
-                return Err(CredentialError::PlainSecret);
-            }
+        let plain_secret = credential_response
+            .credential_metadata
+            .as_ref()
+            .is_some_and(|metadata| {
+                super::auxiliary::has_auxiliary_data_member(metadata)
+                    || super::privatedata::delivers_secret_seed(metadata)
+            })
+            || credential_response
+                .credentials
+                .iter()
+                .any(|entry| entry.auxiliary_data.is_some());
+        if plain_secret {
+            return Err(CredentialError::PlainSecret);
+        }
+    }
+
+    // §7.1: each `to_wallet` commitment entry the configuration lists comes with
+    // each credential, at its location, with its `opening`. A deferred
+    // acceptance carries no credential yet.
+    if !expected.is_empty() && credential_response.transaction_id.is_none() {
+        let complete = !credential_response.credentials.is_empty()
+            && credential_response.credentials.iter().all(|entry| {
+                expected
+                    .iter()
+                    .all(|listed| carries(entry.auxiliary_data.as_ref(), listed))
+            });
+        if !complete {
+            return Err(CredentialError::AuxiliaryDataMissing);
         }
     }
 
     Ok(credential_response)
+}
+
+/// Whether a response object's `auxiliary_data` holds the listed `to_wallet`
+/// entry: one of its type, at its location, with a string `opening` (§4.1, §7).
+fn carries(entries: Option<&Value>, listed: &Value) -> bool {
+    let location = |entry: &Value| {
+        (
+            entry.get("type").cloned(),
+            entry.get("path").cloned(),
+            entry.get("value_digest").cloned(),
+        )
+    };
+    entries.and_then(Value::as_array).is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            location(entry) == location(listed)
+                && entry.get("opening").is_some_and(Value::is_string)
+        })
+    })
+}
+
+/// The issuer's conflict, when the error response is one: the SIROS `psc`
+/// conflict, or Credential Auxiliary Data's `auxiliary_data_conflict` (§6.5).
+/// Retrying never helps; the issuer resolves it out of band.
+fn conflict(response: &engine_ports::HttpResponse) -> Option<CredentialError> {
+    if let Some(message) = super::privatedata::psc_conflict(response.status, &response.body) {
+        return Some(CredentialError::PscConflict(message));
+    }
+    let body: Value = serde_json::from_slice(&response.body).ok()?;
+    (response.status == 400
+        && body.get("error").and_then(Value::as_str) == Some("auxiliary_data_conflict"))
+    .then_some(CredentialError::AuxiliaryDataConflict)
 }
 
 /// What an `attestation` key proof asks of the host.

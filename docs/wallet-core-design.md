@@ -7695,6 +7695,11 @@ its contract and ends the flow with an error.
 - engine-adapter-wasm's optional `keyAttestation` callback answers `request_key_attestation`: the
   Key Attestation of fresh WSCD keys that an `attestation` key proof sends (OpenID4VCI 1.0
   Appendix F.3), when the flow start's `proof_types` prefers it.
+- engine-adapter-wasm's optional `holderCommitment` and `auxiliaryData` callbacks answer
+  `request_holder_commitment` and `request_auxiliary_data`: the SIROS `psc`, and the values of
+  the `to_issuer` Credential Auxiliary Data entries. The completion relays each credential's
+  `auxiliary_data`, and the page checks each opening before it stores the seed (the proving
+  module's `seedCommits`). The page's `seed` callback then answers that stored seed.
 - engine-adapter-wasm's optional `credentialSelection` callback answers
   `request_credential_selection`: the End-User's subset of the offered configurations under the
   `user_selects` policy. A page without it fails such an offer closed.

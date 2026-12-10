@@ -306,6 +306,68 @@ pub struct KeyAttestationResult {
     pub key_attestation: String,
 }
 
+/// The holder-commitment ask of the SIROS `org.siros.holder_commitments` extension: the
+/// configuration advertises the `psc` commitment, and every `jwt` key proof carries it as the
+/// `org.siros.psc` claim (go-wallet-backend `oid4vci.go:3732-3866`). The host derives the
+/// commitment for the credential type and the issuer from its per-issuer secret, which never
+/// leaves it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HolderCommitmentParams {
+    /// The flow the ask belongs to.
+    pub flow_id: String,
+    /// The configuration whose proofs carry the commitment.
+    pub credential_configuration_id: String,
+    /// The commitments asked: `psc`.
+    pub holder_commitments: Vec<String>,
+    /// The configuration's `vct`, else its `doctype`.
+    pub credential_type: String,
+    /// The Credential Issuer.
+    pub credential_issuer: String,
+}
+
+/// The holder commitment: `psc`, base64url without padding of 32 bytes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HolderCommitmentResult {
+    /// The `psc` commitment.
+    pub psc: String,
+}
+
+/// The auxiliary-data ask: the values of the `to_issuer` Credential Auxiliary Data entries the
+/// wallet sends (Credential Auxiliary Data §6): a `commitment` entry's commitment, a
+/// `claim_value` entry's value. The host computes each from what it holds; a secret behind a
+/// commitment never leaves it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuxiliaryDataParams {
+    /// The flow the ask belongs to.
+    pub flow_id: String,
+    /// The configuration whose request carries the entries.
+    pub credential_configuration_id: String,
+    /// The Credential Issuer.
+    pub credential_issuer: String,
+    /// The configuration's `vct`, else its `doctype`.
+    pub credential_type: String,
+    /// The advertised `to_issuer` entries the wallet recognises, verbatim.
+    pub entries: Vec<serde_json::Value>,
+}
+
+/// The values the host gives, each for one asked entry. An optional entry the host leaves out
+/// is not sent; a `required` one must have its value.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuxiliaryDataResult {
+    /// The values.
+    pub values: Vec<AuxiliaryDataValue>,
+}
+
+/// One entry's value.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuxiliaryDataValue {
+    /// The asked entry, verbatim.
+    pub entry: serde_json::Value,
+    /// Its value: a `commitment` entry's base64url commitment, or a `claim_value` entry's
+    /// value.
+    pub value: serde_json::Value,
+}
+
 /// The response-encryption key ask (issue #59): the host generates a
 /// fresh P-256 pair for one credential request's encryption offer —
 /// the Go wallet-frontend's client-held key — and answers with the
@@ -960,6 +1022,26 @@ pub trait Host: Send + Sync {
         &self,
         _params: KeyAttestationParams,
     ) -> Result<KeyAttestationResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the host for the holder commitment its `jwt` key proofs carry, when the
+    /// configuration advertises `org.siros.holder_commitments` with `psc`. The default answers
+    /// [`HostError::Unsupported`], and such a configuration fails on that host.
+    async fn request_holder_commitment(
+        &self,
+        _params: HolderCommitmentParams,
+    ) -> Result<HolderCommitmentResult, HostError> {
+        Err(HostError::Unsupported)
+    }
+
+    /// Asks the host for the values of the `to_issuer` auxiliary-data entries the wallet sends
+    /// (Credential Auxiliary Data §6). The default answers [`HostError::Unsupported`]: the wallet
+    /// then sends no optional entry, and a configuration with a `required` one fails.
+    async fn request_auxiliary_data(
+        &self,
+        _params: AuxiliaryDataParams,
+    ) -> Result<AuxiliaryDataResult, HostError> {
         Err(HostError::Unsupported)
     }
 

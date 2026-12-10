@@ -230,6 +230,14 @@ pub struct JsHost {
     /// The page draws the keys and obtains the attestation from its wallet provider. Absent, a
     /// flow whose `proof_types` names `attestation` fails at the proof.
     pub key_attestation: Option<js_sys::Function>,
+    /// The optional `holderCommitment(params) -> Promise<{psc}>`: the `psc` commitment of the
+    /// SIROS `org.siros.holder_commitments` extension, which the page derives for the credential
+    /// type and the issuer. Absent, a configuration that advertises it fails.
+    pub holder_commitment: Option<js_sys::Function>,
+    /// The optional `auxiliaryData(params) -> Promise<{values}>`: the values of the `to_issuer`
+    /// Credential Auxiliary Data entries, such as nym_auth's `psc` commitment. Absent, the
+    /// wallet sends no optional entry, and a required one fails the configuration.
+    pub auxiliary_data: Option<js_sys::Function>,
     /// The optional asks of the presentation core's path (engine-ports' presentation asks), each
     /// `(params) -> Promise<answer>` in their serde shapes. A page without them runs every
     /// presentation on `main`'s path.
@@ -379,6 +387,20 @@ impl Host for JsHost {
         params: AttestationParams,
     ) -> Result<AttestationResult, HostError> {
         Self::call(&self.attestation, &params).await
+    }
+
+    async fn request_holder_commitment(
+        &self,
+        params: engine_ports::HolderCommitmentParams,
+    ) -> Result<engine_ports::HolderCommitmentResult, HostError> {
+        Self::optional(self.holder_commitment.as_ref(), &params).await
+    }
+
+    async fn request_auxiliary_data(
+        &self,
+        params: engine_ports::AuxiliaryDataParams,
+    ) -> Result<engine_ports::AuxiliaryDataResult, HostError> {
+        Self::optional(self.auxiliary_data.as_ref(), &params).await
     }
 
     async fn request_key_attestation(

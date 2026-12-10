@@ -265,6 +265,8 @@ async fn the_host_asks_cross_as_plain_objects_never_maps() {
         signing_key: None,
         credential_selection: None,
         key_attestation: None,
+        holder_commitment: None,
+        auxiliary_data: None,
         response_encryption_key: None,
         decrypt_credential_response: None,
         presentation: PresentationCallbacks::default(),
@@ -889,4 +891,134 @@ async fn an_attestation_without_the_nonce_is_never_sent() {
         "the refusal was {detail}"
     );
     assert!(recorded("__unbound").is_empty());
+}
+
+/// A page whose issuer offers `configuration` (JSON text) as `Card`, and whose fetch records the
+/// payload of each credential request's `jwt` proof in `globalThis[record]`. `callbacks` names
+/// the host's extra callbacks: `[name, JS body over params]` pairs.
+fn proof_payload_config(record: &str, configuration: &str, callbacks: &[(&str, &str)]) -> JsValue {
+    let fetch = js_sys::Function::new_with_args(
+        "request",
+        &format!(
+            r#"
+        const record = globalThis["{record}"] = globalThis["{record}"] || [];
+        const issuer = {{
+            credential_issuer: "https://issuer.example",
+            authorization_servers: ["https://as.example"],
+            credential_configurations_supported: {{ Card: {configuration} }}
+        }};
+        const as = {{ issuer: "https://as.example", token_endpoint: "https://as.example/token" }};
+        const bytes = (text) => Array.from(new TextEncoder().encode(text));
+        const json = (value) => Promise.resolve({{ status: 200, headers: [], body: bytes(JSON.stringify(value)) }});
+        if (request.url === "https://issuer.example/.well-known/openid-credential-issuer") return json(issuer);
+        if (request.url === "https://as.example/.well-known/oauth-authorization-server") return json(as);
+        if (request.url === "https://as.example/token") {{
+            return json({{ access_token: "at-card", token_type: "Bearer", c_nonce: "n-card" }});
+        }}
+        if (request.url === "https://issuer.example/credential") {{
+            const body = JSON.parse(new TextDecoder().decode(new Uint8Array(request.body)));
+            const segment = body.proofs.jwt[0].split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+            record.push(atob(segment));
+            return json({{ credential: "card" }});
+        }}
+        return Promise.reject(new Error("unexpected fetch: " + request.url));
+        "#
+        ),
+    );
+    let config = config();
+    js_sys::Reflect::set(&config, &JsValue::from_str("fetch"), &fetch).expect("set the fetch");
+    let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+    for (name, body) in callbacks {
+        let callback = js_sys::Function::new_with_args("params", body);
+        js_sys::Reflect::set(&host, &JsValue::from_str(name), &callback).expect("set a callback");
+    }
+    config.into()
+}
+
+/// Starts the `Card` issuance on a fresh session.
+async fn start_card_flow(engine: &WasmEngine) -> Result<JsValue, JsValue> {
+    let session = call(
+        engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect("the session creates");
+    let session_id = session_id_of(&session);
+    call(
+        engine,
+        "wmp.flow.start",
+        params(&format!(
+            r#"{{
+                "wmp": {{"session_id": "{session_id}", "version": "0.1"}},
+                "flow_id": "flow-js-card", "flow_type": "oid4vci",
+                "params": {{
+                    "credential_issuer": "https://issuer.example",
+                    "credential_configuration_ids": ["Card"],
+                    "grants": {{"urn:ietf:params:oauth:grant-type:pre-authorized_code": {{
+                        "pre-authorized_code": "preauth-js-card"
+                    }}}}
+                }}
+            }}"#
+        )),
+    )
+    .await
+}
+
+/// The page's commitments reach the proof: the SIROS `psc` as `org.siros.psc`
+/// (go-wallet-backend `oid4vci.go:3016-3028`), and a `to_issuer` commitment entry with its value
+/// in `auxiliary_data` (Credential Auxiliary Data §6.1).
+#[wasm_bindgen_test]
+async fn the_pages_commitments_ride_the_proof() {
+    let psc = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
+    let engine = WasmEngine::new(proof_payload_config(
+        "__psc",
+        r#"{ format: "dc+sd-jwt", vct: "urn:card",
+            proof_types_supported: { jwt: { proof_signing_alg_values_supported: ["ES256"] } },
+            credential_metadata: { "org.siros.holder_commitments": { commitments: ["psc"] } } }"#,
+        &[(
+            "holderCommitment",
+            &format!(r#"return Promise.resolve({{ psc: "{psc}" }});"#),
+        )],
+    ))
+    .expect("the engine builds");
+    start_card_flow(&engine).await.expect("the card issues");
+    let payloads = recorded("__psc");
+    let payload: serde_json::Value =
+        serde_json::from_str(payloads.first().map(String::as_str).unwrap_or_default())
+            .unwrap_or_default();
+    assert_eq!(payload["org.siros.psc"], serde_json::json!(psc));
+
+    let entry = r#"{ type: "commitment", alg: "sha-256", path: ["member_commitment"] }"#;
+    let engine = WasmEngine::new(proof_payload_config(
+        "__aux",
+        &format!(
+            r#"{{ format: "dc+sd-jwt", vct: "urn:card",
+            proof_types_supported: {{ jwt: {{ proof_signing_alg_values_supported: ["ES256"] }} }},
+            auxiliary_data_supported: {{ to_issuer: [{entry}] }} }}"#
+        ),
+        &[(
+            "auxiliaryData",
+            &format!(
+                r#"return Promise.resolve({{ values: params.entries.map((entry) => ({{ entry, value: "{psc}" }})) }});"#
+            ),
+        )],
+    ))
+    .expect("the engine builds");
+    start_card_flow(&engine).await.expect("the card issues");
+    let payloads = recorded("__aux");
+    let payload: serde_json::Value =
+        serde_json::from_str(payloads.first().map(String::as_str).unwrap_or_default())
+            .unwrap_or_default();
+    assert_eq!(
+        payload["auxiliary_data"],
+        serde_json::json!([{"type": "commitment", "alg": "sha-256",
+            "path": ["member_commitment"], "commitment": psc}])
+    );
 }

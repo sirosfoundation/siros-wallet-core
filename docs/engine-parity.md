@@ -325,6 +325,24 @@ whether the response MUST be encrypted.
    shapes — `secret_seed`, `holder_commitments`, `psc` — are ordinary
    unknown members now).
 
+**The current text and the legacy members (G4).** The nym_auth
+rulebook's current text of the document (branch `zkp-req-split`) adds the
+`commitment` type with its `sha-256` and `aes-128` algorithms and its
+`value_digest` location, and the `claim_value` type. An entry of either
+list may be `required`, and a response's entries sit in each object of
+`credentials`. The engine reads both versions. It recognises `aes-128`
+for nym_auth's doctype alone, whose constant blocks the wallet knows. It
+asks the host for each `to_issuer` value (`request_auxiliary_data`),
+relays each credential's entries in the completion, and refuses a
+response that lacks a listed `to_wallet` entry. The conflict relay reads
+the issuer's 400. The engine also carries the Go engine's
+`org.siros.secret_seed` and `org.siros.holder_commitments` with `psc`
+(oid4vci.go:3632-3930): a malformed advertisement drops its
+configuration, a seed makes encryption required and refuses a plain
+response, the host's `psc` rides each `jwt` proof
+(`request_holder_commitment`), and the issuer's `psc` conflict ends the
+flow with the code `PSC_CONFLICT`.
+
 **The Rust shape (the plan):** a new
 `engine-core/src/oid4vci/auxiliary.rs` — `SecretDelivery::of(config)`
 (the parsed advertisement + the usability verdict), the selection

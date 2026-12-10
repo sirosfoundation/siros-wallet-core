@@ -67,7 +67,13 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 ///   count, algorithm, key_attestations_required?, auxiliary_data?} ->
 ///   Promise<{key_attestation}>`, the Key Attestation of `count` fresh WSCD
 ///   keys for an `attestation` key proof, asked when the flow start's
-///   `proof_types` prefers it); and the presentation core's optional asks `wallet`,
+///   `proof_types` prefers it); the optional `holderCommitment`
+///   (`{flow_id, credential_configuration_id, holder_commitments,
+///   credential_type, credential_issuer} -> Promise<{psc}>`, the SIROS
+///   `psc`) and `auxiliaryData` (`{flow_id, credential_configuration_id,
+///   credential_issuer, credential_type, entries} -> Promise<{values:
+///   [{entry, value}]}>`, the values of the `to_issuer` auxiliary data);
+///   and the presentation core's optional asks `wallet`,
 ///   `coreConsent`, `authentication` and `act`, in engine-ports' serde
 ///   shapes. A page without `wallet` runs every presentation on
 ///   `main`'s path. The optional `seed` (`{flow_id, credential_id} ->
@@ -170,6 +176,8 @@ impl WasmEngine {
                 signing_key: optional(&host, "signingKey"),
                 credential_selection: optional(&host, "credentialSelection"),
                 key_attestation: optional(&host, "keyAttestation"),
+                holder_commitment: optional(&host, "holderCommitment"),
+                auxiliary_data: optional(&host, "auxiliaryData"),
                 // Issue #59's client-held key callbacks, both optional
                 // (absent → the legacy engine-held mode: this engine IS
                 // the client in the browser).

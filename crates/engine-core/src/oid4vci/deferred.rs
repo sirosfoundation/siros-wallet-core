@@ -30,6 +30,9 @@ pub enum DeferredError {
     /// be (OpenID4VCI 1.0 §11.3).
     #[error("{0}")]
     RequestBody(String),
+    /// The response carries a secret in plain, or lacks a `to_wallet` entry it lists.
+    #[error("{0}")]
+    Refused(String),
     /// The polling timed out (the credential never arrived).
     #[error("oid4vci: deferred credential timed out after {0} attempts")]
     Timeout(usize),
@@ -75,6 +78,9 @@ pub async fn poll_deferred_credential(
     // What the request needs of its body's encryption (OpenID4VCI 1.0 §9.1: the Deferred
     // Credential Request is encrypted as the Credential Request is).
     request_encryption: super::encryption::RequestEncryptionNeed,
+    // The `to_wallet` commitment entries each credential comes with (Credential Auxiliary
+    // Data §7: the Deferred Credential Response's objects carry them too).
+    expected: &[serde_json::Value],
 ) -> Result<CredentialResponse, DeferredError> {
     // The deferred credential endpoint: the metadata's
     // `deferred_credential_endpoint` (OID4VCI 1.0 §9), else the
@@ -232,7 +238,8 @@ pub async fn poll_deferred_credential(
                 // The encrypted-arrival flag (issue #59): the completion's
                 // per-result `credential_response_encrypted` reads it.
                 credential.encrypted = was_encrypted;
-                return Ok(credential);
+                return super::credential::settled(credential, was_encrypted, expected)
+                    .map_err(|err| DeferredError::Refused(err.to_string()));
             }
             202 => {
                 // Not yet: keep polling.

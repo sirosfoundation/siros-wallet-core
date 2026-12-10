@@ -222,9 +222,11 @@ fn two_entries_of_the_same_type_and_path_are_malformed() {
 }
 
 #[test]
-fn a_required_member_in_to_wallet_is_malformed() {
-    // §5: only to_issuer entries may carry required.
-    let config = config_with(serde_json::json!({
+fn a_required_to_wallet_entry_must_be_of_a_recognised_type() {
+    // The current text's §5: "An entry of either array MAY contain
+    // required", and "The Wallet MUST recognize the type of each entry with
+    // required true before it requests the Credential."
+    let recognised = config_with(serde_json::json!({
         "to_wallet": [{
             "type": "hash_commitment",
             "alg": "sha-256",
@@ -232,7 +234,16 @@ fn a_required_member_in_to_wallet_is_malformed() {
             "required": true,
         }],
     }));
-    assert!(secret_delivery_of(&config).is_err());
+    let delivery = secret_delivery_of(&recognised).expect("parses");
+    assert!(usable(&delivery, &recognised).is_ok());
+    let other = config_with(serde_json::json!({
+        "to_wallet": [{"type": "future_scheme", "required": true}],
+    }));
+    let delivery = secret_delivery_of(&other).expect("parses");
+    assert_eq!(
+        usable(&delivery, &other).map_err(|refusal| refusal.reason),
+        Err(UnsupportedReason::RequiredToWalletOfOtherType)
+    );
 }
 
 #[test]
@@ -493,4 +504,175 @@ fn an_entry_in_a_format_appendix_a_does_not_define_is_unrecognised() {
     assert!(delivery.to_issuer.is_empty(), "{delivery:?}");
     assert_eq!(delivery.to_issuer_left_out, [Unrecognised::Format]);
     assert_eq!(usable(&delivery, &config), Ok(()));
+}
+
+// ─── The current text: commitment and claim_value ─────────────────────────
+
+/// nym_auth's `mso_mdoc` form: the doctype whose aes-128 commitments the
+/// wallet opens.
+fn nym_auth(advertisement: Value) -> Value {
+    serde_json::json!({
+        "format": "mso_mdoc",
+        "doctype": "eu.europa.ec.eudi.nym_auth.1",
+        "proof_types_supported": {"jwt": {}},
+        "auxiliary_data_supported": advertisement,
+    })
+}
+
+/// The announcement the nym_auth rulebook requires of an issuer of the
+/// `mso_mdoc` form ("Issuance of the seeds"), verbatim.
+fn rulebook_announcement() -> Value {
+    serde_json::json!({
+        "to_wallet": [ { "type": "commitment", "alg": "aes-128",
+                         "value_digest": { "namespace": "eu.nym_auth.v1", "digest_id": 0 },
+                         "required": true } ],
+        "to_issuer": [ { "type": "commitment", "alg": "aes-128",
+                         "value_digest": { "namespace": "eu.nym_auth.v1", "digest_id": 1 } } ]
+    })
+}
+
+#[test]
+fn the_rulebooks_nym_auth_announcement_is_usable() {
+    let config = nym_auth(rulebook_announcement());
+    let delivery = secret_delivery_of(&config).expect("the announcement parses");
+    assert!(usable(&delivery, &config).is_ok());
+    // §7.1: the opening of bsc is a Secret Value: the response is encrypted,
+    // and each credential comes with the entry.
+    assert!(delivery.require_encryption);
+    assert_eq!(
+        delivery.wallet_commitments,
+        [rulebook_announcement()["to_wallet"][0].clone()]
+    );
+    // §6: the wallet sends psc with the commitment the host computes.
+    assert_eq!(
+        delivery.issuer_values,
+        [IssuerValue {
+            entry: rulebook_announcement()["to_issuer"][0].clone(),
+            kind: ValueKind::Commitment(CommitmentAlg::Aes128),
+            required: false,
+        }]
+    );
+}
+
+#[test]
+fn an_aes_128_commitment_of_an_unknown_type_is_unrecognised() {
+    // §4.1.2: "A Wallet recognizes aes-128 in an entry only when it knows
+    // these constant blocks." Required, it forbids the request (§5).
+    let mut config = nym_auth(rulebook_announcement());
+    config["doctype"] = serde_json::json!("org.example.membership.1");
+    let delivery = secret_delivery_of(&config).expect("parses");
+    assert_eq!(
+        usable(&delivery, &config).map_err(|refusal| refusal.reason),
+        Err(UnsupportedReason::ToWallet(Unrecognised::Alg))
+    );
+    // Optional in to_issuer, it is left out (§3).
+    assert!(delivery.issuer_values.is_empty());
+}
+
+#[test]
+fn a_malformed_current_entry_fails_closed() {
+    let digest = serde_json::json!({ "namespace": "eu.nym_auth.v1", "digest_id": 0 });
+    let rows = [
+        (
+            "both locations",
+            serde_json::json!({"to_wallet": [{"type": "commitment", "alg": "sha-256", "path": ["x"], "value_digest": digest}]}),
+        ),
+        (
+            "no location",
+            serde_json::json!({"to_wallet": [{"type": "commitment", "alg": "sha-256"}]}),
+        ),
+        (
+            "a value_digest without its id",
+            serde_json::json!({"to_wallet": [{"type": "commitment", "alg": "sha-256", "value_digest": {"namespace": "eu.nym_auth.v1"}}]}),
+        ),
+        (
+            "an opening in metadata",
+            serde_json::json!({"to_wallet": [{"type": "commitment", "alg": "sha-256", "value_digest": digest, "opening": "AA"}]}),
+        ),
+        (
+            "a commitment in metadata",
+            serde_json::json!({"to_issuer": [{"type": "commitment", "alg": "sha-256", "value_digest": digest, "commitment": "AA"}]}),
+        ),
+        (
+            "a claim_value to the wallet",
+            serde_json::json!({"to_wallet": [{"type": "claim_value", "path": ["eu.nym_auth.v1", "x"]}]}),
+        ),
+        (
+            "a claim_value's value in metadata",
+            serde_json::json!({"to_issuer": [{"type": "claim_value", "path": ["eu.nym_auth.v1", "x"], "value": 1}]}),
+        ),
+        (
+            "two entries at one location",
+            serde_json::json!({"to_issuer": [{"type": "commitment", "alg": "sha-256", "value_digest": digest}, {"type": "commitment", "alg": "aes-128", "value_digest": digest}]}),
+        ),
+    ];
+    for (row, advertisement) in rows {
+        assert!(
+            secret_delivery_of(&nym_auth(advertisement)).is_err(),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn the_sent_entries_carry_the_hosts_values() {
+    let commitment = serde_json::json!({"type": "commitment", "alg": "aes-128",
+        "value_digest": {"namespace": "eu.nym_auth.v1", "digest_id": 1}, "required": true});
+    let claim = serde_json::json!({"type": "claim_value", "path": ["eu.nym_auth.v1", "member_id"]});
+    let asked = [
+        IssuerValue {
+            entry: commitment.clone(),
+            kind: ValueKind::Commitment(CommitmentAlg::Aes128),
+            required: true,
+        },
+        IssuerValue {
+            entry: claim.clone(),
+            kind: ValueKind::ClaimValue,
+            required: false,
+        },
+    ];
+    let value = |entry: &Value, value: Value| engine_ports::AuxiliaryDataValue {
+        entry: entry.clone(),
+        value,
+    };
+    // The nym_auth 0.7 vector's psc, two AES blocks.
+    let psc = "tAJ7K_o1SkieGdq8ptFFmkss43UxmfwJclJkzEa3Tfc";
+    // §6.5: the sent entry matches the advertised one but for `required`.
+    assert_eq!(
+        sent_entries(&asked, &[value(&commitment, serde_json::json!(psc))]),
+        Ok(vec![
+            serde_json::json!({"type": "commitment", "alg": "aes-128",
+            "value_digest": {"namespace": "eu.nym_auth.v1", "digest_id": 1},
+            "commitment": psc})
+        ])
+    );
+    let other = serde_json::json!({"type": "commitment", "alg": "sha-256", "path": ["y"]});
+    let rows = [
+        (
+            vec![value(&other, serde_json::json!(psc))],
+            AuxValueError::Unasked,
+        ),
+        (
+            vec![
+                value(&commitment, serde_json::json!(psc)),
+                value(&commitment, serde_json::json!(psc)),
+            ],
+            AuxValueError::Twice,
+        ),
+        (
+            vec![value(&claim, serde_json::json!("M-1"))],
+            AuxValueError::RequiredMissing,
+        ),
+        (
+            vec![value(&commitment, serde_json::json!("AAAA"))],
+            AuxValueError::Commitment,
+        ),
+        (
+            vec![value(&commitment, serde_json::json!(format!("{psc}=")))],
+            AuxValueError::Commitment,
+        ),
+    ];
+    for (values, refusal) in rows {
+        assert_eq!(sent_entries(&asked, &values), Err(refusal));
+    }
 }
