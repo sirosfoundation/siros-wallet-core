@@ -8289,6 +8289,188 @@ extension FfiConverterCallbackInterfacePresentationHost : FfiConverter {
     }
 }
 
+
+
+
+/**
+ * The `zkp_req` format's asks: an optional third host, given to
+ * [`create_engine_with_proofs`](crate::engine::create_engine_with_proofs)
+ * beside the [`PresentationHost`]. Each ask and each answer is JSON text
+ * in engine-ports' serde shape. An engine with it registers the `zkp_req`
+ * format on the presentation core's path; an engine without it runs a
+ * request with a `zkp_req` query on `main`'s path, through
+ * [`Host::request_vp`].
+ */
+public protocol ProofHost : AnyObject {
+    
+    /**
+     * The `secret_seed` of a credential the wallet holds under the
+     * `zkp_req` format: `SeedParams` in, `SeedResult` out. A cancelled
+     * keystore prompt is [`SdkError::Declined`].
+     */
+    func requestSeed(params: String) async throws  -> String
+    
+    /**
+     * The app's prover's answer to a job on siros-zkp-catalogues' wire:
+     * `ProofParams` in, `ProofResult` out. The app proves on its own
+     * worker and answers when the proof is made.
+     */
+    func requestProof(params: String) async throws  -> String
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceProofHost {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    static var vtable: UniffiVTableCallbackInterfaceProofHost = UniffiVTableCallbackInterfaceProofHost(
+        requestSeed: { (
+            uniffiHandle: UInt64,
+            params: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<UniffiForeignFuture>
+        ) in
+            let makeCall = {
+                () async throws -> String in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceProofHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.requestSeed(
+                     params: try FfiConverterString.lift(params)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: String) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: FfiConverterString.lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            let uniffiForeignFuture = uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeSdkError.lower
+            )
+            uniffiOutReturn.pointee = uniffiForeignFuture
+        },
+        requestProof: { (
+            uniffiHandle: UInt64,
+            params: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<UniffiForeignFuture>
+        ) in
+            let makeCall = {
+                () async throws -> String in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceProofHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.requestProof(
+                     params: try FfiConverterString.lift(params)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: String) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: FfiConverterString.lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            let uniffiForeignFuture = uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeSdkError.lower
+            )
+            uniffiOutReturn.pointee = uniffiForeignFuture
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterCallbackInterfaceProofHost.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface ProofHost: handle missing in uniffiFree")
+            }
+        }
+    )
+}
+
+private func uniffiCallbackInitProofHost() {
+    uniffi_engine_adapter_sdk_fn_init_callback_vtable_proofhost(&UniffiCallbackInterfaceProofHost.vtable)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceProofHost {
+    fileprivate static var handleMap = UniffiHandleMap<ProofHost>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceProofHost : FfiConverter {
+    typealias SwiftType = ProofHost
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -8834,6 +9016,24 @@ public func createEngineWithPresentation(config: EngineConfig, http: HttpClient,
 })
 }
 /**
+ * Creates the engine as [`create_engine_with_presentation`] does, with
+ * `proofs` answering the `zkp_req` format's asks: the seed of a held
+ * nym_auth credential, and the proof of a job the app's prover makes.
+ * The presentation core's path then registers the `zkp_req` format.
+ */
+public func createEngineWithProofs(config: EngineConfig, http: HttpClient, host: Host, pdp: Pdp?, presentation: PresentationHost, proofs: ProofHost) -> WmpEngine {
+    return try!  FfiConverterTypeWmpEngine.lift(try! rustCall() {
+    uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(
+        FfiConverterTypeEngineConfig.lower(config),
+        FfiConverterCallbackInterfaceHttpClient.lower(http),
+        FfiConverterCallbackInterfaceHost.lower(host),
+        FfiConverterOptionCallbackInterfacePdp.lower(pdp),
+        FfiConverterCallbackInterfacePresentationHost.lower(presentation),
+        FfiConverterCallbackInterfaceProofHost.lower(proofs),$0
+    )
+})
+}
+/**
  * A smoke that needs no host.
  */
 public func ping()async  -> String {
@@ -8892,6 +9092,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 241) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 38034) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_ping() != 18660) {
@@ -9023,6 +9226,12 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_method_presentationhost_request_act() != 32153) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_engine_adapter_sdk_checksum_method_proofhost_request_seed() != 14471) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_proofhost_request_proof() != 43981) {
+        return InitializationResult.apiChecksumMismatch
+    }
 
     uniffiCallbackInitCircuitDownload()
     uniffiCallbackInitCircuitFiles()
@@ -9030,6 +9239,7 @@ private var initializationResult: InitializationResult = {
     uniffiCallbackInitHttpClient()
     uniffiCallbackInitPdp()
     uniffiCallbackInitPresentationHost()
+    uniffiCallbackInitProofHost()
     return InitializationResult.ok
 }()
 

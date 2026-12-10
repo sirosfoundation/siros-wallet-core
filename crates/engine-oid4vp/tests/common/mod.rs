@@ -15,9 +15,9 @@ use engine_ports::{
     Act, ActParams, ActResult, AuthenticationFactor, AuthenticationParams, AuthenticationResult,
     ConsentParams, ConsentResult, CoreConsentParams, CoreConsentResult, EvaluationRequest,
     EvaluationResponse, Host, HostError, HttpClient, HttpError, HttpRequest, HttpResponse,
-    KeyHolder, KnowledgeMethod, MatchParams, MatchResult, Pdp, PdpError, RegisteredCredential,
-    RegisteredDocument, ResolveRequest, ResolveResponse, Rng, SignParams, SignResult, WalletParams,
-    WalletResult, Wording,
+    KeyHolder, KnowledgeMethod, MatchParams, MatchResult, Pdp, PdpError, ProofParams, ProofResult,
+    RegisteredCredential, RegisteredDocument, ResolveRequest, ResolveResponse, Rng, SeedParams,
+    SeedResult, SignParams, SignResult, WalletParams, WalletResult, Wording,
 };
 use serde_json::{json, Value};
 use siros_openid4vp::effects::{Decision, Evaluation};
@@ -32,6 +32,8 @@ use wmp_core::methods::{
     FlowProgressParams, FlowStartParams, FlowStartResult,
 };
 use wmp_core::transport::{Transport, TransportError};
+
+pub mod zkp;
 
 /// The test Verifier's DNS name, its Client Identifier (B.3.6), its endpoints and `state`.
 pub const DNS: &str = "client.example.org";
@@ -133,6 +135,17 @@ pub enum Acts {
     Unsupported,
 }
 
+/// A prover: a job on siros-zkp-catalogues' wire in, its answer on the wire out.
+pub type Prove = Box<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
+
+/// What a host that proves `zkp_req` presentations holds: each credential's seed and device key's
+/// P-256 scalar, and its prover.
+pub struct Proofs {
+    pub seeds: Vec<(String, [u8; 16])>,
+    pub devices: Vec<(String, [u8; 32])>,
+    pub prove: Prove,
+}
+
 /// The wallet host: its wallet, its End-User's answers, each ask logged with the Verifier-bound
 /// POSTs counted when the ask arrives.
 pub struct WalletHost {
@@ -146,6 +159,8 @@ pub struct WalletHost {
     pub consents: Mutex<Vec<Value>>,
     /// The `birthdate` of the PID `main`'s match finds, for a host on `main`'s path.
     pub legacy_birthdate: Option<String>,
+    /// The seeds, device keys and prover of a host that proves.
+    pub proofs: Option<Proofs>,
 }
 
 impl WalletHost {
@@ -158,6 +173,15 @@ impl WalletHost {
             opened: Mutex::new(Vec::new()),
             consents: Mutex::new(Vec::new()),
             legacy_birthdate: None,
+            proofs: None,
+        }
+    }
+
+    /// The host that proves with `proofs`.
+    pub fn proving(self, proofs: Proofs) -> Self {
+        Self {
+            proofs: Some(proofs),
+            ..self
         }
     }
 
@@ -182,15 +206,30 @@ impl WalletHost {
 
 #[async_trait::async_trait]
 impl Host for WalletHost {
+    /// A device key the host holds signs ES256, `r ‖ s` (RFC 7518 §3.4); every other key gives
+    /// 64 bytes of 0x5a.
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
-        self.log.push(format!(
-            "ask sign {} {}",
-            params.key_id.unwrap_or_default(),
-            params.algorithm
-        ));
-        Ok(SignResult {
-            signature: vec![0x5a; 64],
-        })
+        let key_id = params.key_id.unwrap_or_default();
+        self.log
+            .push(format!("ask sign {key_id} {}", params.algorithm));
+        let device = self.proofs.as_ref().and_then(|proofs| {
+            proofs
+                .devices
+                .iter()
+                .find(|(id, _)| *id == key_id)
+                .map(|(_, key)| key)
+        });
+        let signature = match device {
+            Some(scalar) => {
+                use p256::ecdsa::signature::Signer as _;
+                let key = p256::ecdsa::SigningKey::from_slice(scalar)
+                    .map_err(|e| HostError::Cannot(e.to_string()))?;
+                let signature: p256::ecdsa::Signature = key.sign(&params.to_sign);
+                signature.to_bytes().to_vec()
+            }
+            None => vec![0x5a; 64],
+        };
+        Ok(SignResult { signature })
     }
 
     /// DCQL's claim `values` (OpenID4VP 1.0 §6.3): the PID matches each query whose
@@ -318,6 +357,38 @@ impl Host for WalletHost {
             Acts::Dismiss => Ok(ActResult { act: Act::Dismiss }),
             Acts::Unsupported => Err(HostError::Unsupported),
         }
+    }
+
+    fn proves(&self) -> bool {
+        self.proofs.is_some()
+    }
+
+    async fn request_seed(&self, params: SeedParams) -> Result<SeedResult, HostError> {
+        self.ask(&format!("seed {}", params.credential_id));
+        let (_, seed) = self
+            .proofs
+            .as_ref()
+            .and_then(|proofs| {
+                proofs
+                    .seeds
+                    .iter()
+                    .find(|(id, _)| *id == params.credential_id)
+            })
+            .ok_or(HostError::Unsupported)?;
+        Ok(SeedResult {
+            secret_seed: URL_SAFE_NO_PAD.encode(seed),
+        })
+    }
+
+    async fn request_proof(&self, params: ProofParams) -> Result<ProofResult, HostError> {
+        self.ask(&format!("proof {}", params.credential_id));
+        let proofs = self.proofs.as_ref().ok_or(HostError::Unsupported)?;
+        let job = URL_SAFE_NO_PAD
+            .decode(&params.job)
+            .map_err(|e| HostError::Cannot(e.to_string()))?;
+        Ok(ProofResult {
+            answer: URL_SAFE_NO_PAD.encode((proofs.prove)(&job)),
+        })
     }
 
     fn progress(&self, _flow_id: &str, _step: &str, _detail: Option<String>) {}
@@ -450,12 +521,12 @@ impl Sink {
     }
 }
 
-struct Clock;
+struct Clock(i64);
 
 #[async_trait::async_trait]
 impl engine_ports::Clock for Clock {
     fn now_unix(&self) -> i64 {
-        NOW
+        self.0
     }
     async fn sleep(&self, _duration_ms: u64) {}
 }
@@ -473,7 +544,7 @@ impl Rng for Counter {
 
 /// `main`'s PDP: it trusts every subject and resolves nothing. The core path asks the trust
 /// service.
-struct Permitting;
+pub struct Permitting;
 
 #[async_trait::async_trait]
 impl Pdp for Permitting {
@@ -548,6 +619,18 @@ pub fn context_with(
     pdp: Arc<dyn Pdp>,
     policy: engine_ports::RegistrationPolicyMode,
 ) -> FlowContext {
+    context_at(host, http, sink, pdp, policy, NOW)
+}
+
+/// The flow's context of [`context_with`], its clock reading `now`.
+pub fn context_at(
+    host: Arc<WalletHost>,
+    http: Arc<Http>,
+    sink: Arc<Sink>,
+    pdp: Arc<dyn Pdp>,
+    policy: engine_ports::RegistrationPolicyMode,
+    now: i64,
+) -> FlowContext {
     let store = Arc::new(wmp_core::session::MemorySessionStore::new());
     let handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
         Arc::new(
@@ -575,7 +658,7 @@ pub fn context_with(
         session: None,
         ports: Arc::new(Ports {
             http,
-            clock: Arc::new(Clock),
+            clock: Arc::new(Clock(now)),
             rng: Arc::new(Counter),
             host,
             pdp,

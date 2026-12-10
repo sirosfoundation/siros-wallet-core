@@ -427,14 +427,6 @@ pub struct TestProver {
     pub fail: Option<ProverFailure>,
 }
 
-/// The plug-in's prover module: a copy of the test prover, shared.
-#[cfg(feature = "plugin")]
-impl crate::plugin::NymProver for TestProver {
-    fn prover(&self) -> std::sync::Arc<dyn Prover<NymAuthRulebook> + Send + Sync> {
-        std::sync::Arc::new(*self)
-    }
-}
-
 /// The `aes-128` pseudonym of `known-offender-matching-ssc`, written out (nym_auth 0.7, "PRF
 /// `aes-128`"): `H = SHA-256("nym_auth/v1/aes-128/" ‖ config ‖ 0^32 ‖ verifier_input)`, then
 /// `AES-128-Enc(seed, H[0..16]) ‖ AES-128-Enc(seed, H[16..32])`.

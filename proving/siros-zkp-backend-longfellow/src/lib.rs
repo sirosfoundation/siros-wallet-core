@@ -25,6 +25,7 @@
 use siros_zkp_catalogues::artifact::{ArtifactPin, Pinned, Unobtained};
 pub mod lfa2;
 pub mod v07;
+pub mod witness;
 
 use siros_zkp_catalogues::date::Date;
 use siros_zkp_catalogues::prover::{

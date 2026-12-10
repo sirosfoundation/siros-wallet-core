@@ -34,6 +34,10 @@
 )]
 #![cfg_attr(
     feature = "request",
+    doc = "| [`wire`] | A prover's job and its answer, as bytes a prover in another process reads | System rulebooks, Sections 3, 5, 7 |"
+)]
+#![cfg_attr(
+    feature = "request",
     doc = "| [`request`] | The verified request that meets the policy (N2) | Binding, Response confidentiality, Verifier identity |"
 )]
 #![cfg_attr(
@@ -113,6 +117,8 @@ pub mod request_object;
 pub mod rulebook;
 #[cfg(feature = "credential")]
 pub mod verify;
+#[cfg(feature = "request")]
+pub mod wire;
 
 #[cfg(feature = "test-fixtures")]
 pub mod testing;

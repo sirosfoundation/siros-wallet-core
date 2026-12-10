@@ -41,6 +41,19 @@ All notable changes to this workspace. The format follows
   `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).
   Each credential carries siros-trust's Trusted Authorities values from its issuer chain, and
   whether the host holds its key and it is valid now. A nym_auth mdoc registers under `zkp_req`.
+- The engine presents `zkp_req` on the core path for a host that proves (design §10.4, decision
+  D2):
+  - engine-ports adds `Host::proves` and the asks `request_seed` and `request_proof`, each
+    `Unsupported` by default.
+  - engine-oid4vp registers siros-zkp-catalogues' `zkp_req` format for a host that proves. It
+    asks the chosen credentials' seeds after the End-User's authentication, and each proof after
+    the device key signs. A host that does not prove keeps a request with a `zkp_req` query on
+    the engine's own flow, before any End-User ask.
+  - engine-adapter-sdk adds the callback interface `ProofHost` and `create_engine_with_proofs`.
+    engine-adapter-wasm reads the optional callbacks `seed` and `prove`.
+  - siros-zkp-catalogues' `wire` gives a prover's job and its answer as deterministic CBOR.
+    `ProofJob::decode` rebuilds and checks every value of a job. siros-zkp-req-wasm's
+    `ZkpProvers.answer` answers a job on the wire in the browser's Web Worker.
 - engine-oid4vp runs the engine's OpenID4VP flow over siros-openid4vp (design §10.4):
   - `Oid4vpFlow` dispatches each flow to the core path or to the engine's own flow, which
     engine-oid4vp-legacy holds. A request outside the core's width restarts on the own flow
@@ -738,6 +751,16 @@ All notable changes to this workspace. The format follows
 - engine-adapter-headless presents through siros-openid4vp, siros-sdjwt and siros-ts12, and links
   no legacy crate. It keeps `main`'s presentations and refusals. `host::Amr` holds siros-ts12's
   `AmrMethod`s. `/keys/sign` reads and writes base64url through the base64 crate.
+- siros-openid4vp's phase 2 waits on a format's own ask beside the signature (decision D2):
+  `Presented::Awaiting` holds a `FormatAsk`, and `Unsigned::then` lets a signature lead to one.
+  `Signing::answer` takes one round of answers; `Signing::complete` runs every round, and
+  `Signing::sign` answers signatures alone.
+- siros-zkp-catalogues' `zkp_req` plug-in asks the host's prover through a `FormatAsk`, the job
+  on the wire. `NymProver` leaves; the plug-in's host modules are `Platform` and `NymSecrets`.
+- siros-zkp-backend-longfellow builds the input vectors of nym_auth 0.7's decoy-digest system
+  with its own witness program, the public module `witness` (`systems/longfellow-nym_auth-0.7.md`
+  §7). Its SHA-256, AES-128, plucker, ECDSA and MAC parts serve every 0.7 layout. The proving
+  workspace drops the public reference's `nym-auth-zk-v07`.
 - siros-openid4vp signs as an effect of phase 2 (decision D2): `Prepared::respond` gives
   `Signing`, whose `asks` the host answers, asynchronously if it must, before `Signing::sign`
   builds the delivery. A profile's `present` gives `Presented::Unsigned` with its `SignAsk`.

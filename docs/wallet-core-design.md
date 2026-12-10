@@ -290,13 +290,13 @@ plays `FromRef`.
 
 | Owner | Owns |
 | :-- | :-- |
-| siros-openid4vp (core) | What OpenID4VP fixes, and the invariants no extension can break: every answer reaches the authenticated endpoint; a signature verifies under the key the prefix bound; phase 2 answers only records phase 1 derived; a record commits to the request as received. The host's access traits (`Has`, `MayHave`), the module it calls with no extension registered (`Platform`), and the modules its registrations bound (`Haip`, `RequestDecryption`). Arrival: DC API `data`, the Authorization Request URI, the Request Object's fetch step; `Received` and its digest; JOSE structure (compact and JSON JWS, JWT times, the JWE Request Object); the `Envelope`; routing over the registered response types and modes; request content (DCQL, `nonce`, `scope` through the registered scope queries); the Client Identifier's classification and dispatch to the registered prefix; the signature check under the bound key, by the module's stated algorithms; the effect types; the route, which binds the endpoint and the mode's encryption, the sealing of every encrypted answer, A.4's DC API error, and the session's binding facts; error responses, their `Route` and `ErrorRoute`; `Delivery`; the Response URI's `redirect_uri`; `wallet_metadata`'s and the POST's composition; phase 2 over an authenticated request, whose presentations ask the caller for each signature the credential's key makes (`SignAsk`) and resume once it answers (`Signing`, the owner's ruling D2). Every extension point's trait, its registration and the conflicts it refuses (section 4.12). As peers behind features: `vp_token`, OpenID4VP's modes, the SHA-2 hash algorithms, the POST of `wallet_metadata` (`RequestPost`), encrypted Request Objects (`EncryptedRequests`) with `RequestDecryption`, the `cbor` module, W3C SRI and the claims kit. |
+| siros-openid4vp (core) | What OpenID4VP fixes, and the invariants no extension can break: every answer reaches the authenticated endpoint; a signature verifies under the key the prefix bound; phase 2 answers only records phase 1 derived; a record commits to the request as received. The host's access traits (`Has`, `MayHave`), the module it calls with no extension registered (`Platform`), and the modules its registrations bound (`Haip`, `RequestDecryption`). Arrival: DC API `data`, the Authorization Request URI, the Request Object's fetch step; `Received` and its digest; JOSE structure (compact and JSON JWS, JWT times, the JWE Request Object); the `Envelope`; routing over the registered response types and modes; request content (DCQL, `nonce`, `scope` through the registered scope queries); the Client Identifier's classification and dispatch to the registered prefix; the signature check under the bound key, by the module's stated algorithms; the effect types; the route, which binds the endpoint and the mode's encryption, the sealing of every encrypted answer, A.4's DC API error, and the session's binding facts; error responses, their `Route` and `ErrorRoute`; `Delivery`; the Response URI's `redirect_uri`; `wallet_metadata`'s and the POST's composition; phase 2 over an authenticated request, whose presentations ask the caller for each signature the credential's key makes (`SignAsk`) and for each format's own ask (`FormatAsk`), such as a proof the host's prover makes, and resume once it answers (`Signing`, the owner's ruling D2). Every extension point's trait, its registration and the conflicts it refuses (section 4.12). As peers behind features: `vp_token`, OpenID4VP's modes, the SHA-2 hash algorithms, the POST of `wallet_metadata` (`RequestPost`), encrypted Request Objects (`EncryptedRequests`) with `RequestDecryption`, the `cbor` module, W3C SRI and the claims kit. |
 | siros-x509 (new) | `x509_hash`, `x509_san_dns` and `x509_san_uri`: the `x5c` chain, the leaf's hash, dNSName and uniformResourceIdentifier entries and key as a public JWK, the trust question with `verifier_info` and the DCQL query in its context, the endpoints the decision lists, the facts it states, `x509_san_dns`'s host rule. |
 | siros-did (new) | `decentralized_identifier`: the DID and the `kid` as a DID URL of it, the DID's resolution and the trust question as effects, the `kid`'s verification method in the resolved document, the endpoints the decision lists, the facts it states. Under `mls`: `did:mls` under its `x5c` leaf, and the drafts' `did` prefix. |
 | siros-federation (new) | `openid_federation`: its declaration in every build; the Entity Identifier, `trust_chain` and `kid`, the Entity's resolution and the trust question as effects, the key of the resolved metadata's `jwks`, that metadata in place of `client_metadata`, the `request_uris` and `response_uris` endpoint rules. |
 | siros-attestation (new) | `verifier_attestation`: the Verifier Attestation JWT and its claims, the issuer's trust question, the attestation's signature under the issuer's `x5c` leaf or resolved key, its validity, the `cnf` key, the `redirect_uris` endpoint rule. |
 | siros-mdoc, siros-sdjwt | Read the session's binding facts; their `vp_formats_supported` members and their placement of a profile's members (`Format::placement`). siros-mdoc owns B.2.6's handover, the RFC 7638 thumbprint, ISO/IEC 18013-5's `SessionTranscript` and the `DeviceMac` module, with the core's `cbor`. siros-sdjwt matches `vct_values` against the credential type's `extends` chain. |
-| siros-zkp-catalogues (`plugin`) | The `zkp_req` format: a nym_auth credential's registration under `zkp_req`, the query's rules (`zkp_req` §1, §2, the function catalogue, nym_auth's policy), the system the credential's layout selects, the card, nym_auth's `verifier_id` from the authenticated Verifier, the revalidation at the platform's clock, and the `ZkpPresentation` its host modules `NymProver` and `NymSecrets` make. The presentation waits on the device key's `SignAsk` (D2); the step it resumes proves through the prover `NymProver` shares. |
+| siros-zkp-catalogues (`plugin`) | The `zkp_req` format: a nym_auth credential's registration under `zkp_req`, the query's rules (`zkp_req` §1, §2, the function catalogue, nym_auth's policy), the system the credential's layout selects, the card, nym_auth's `verifier_id` from the authenticated Verifier, the revalidation at the platform's clock, and the `ZkpPresentation` of the proof the host's prover makes, with its host module `NymSecrets`. The presentation waits on the device key's `SignAsk`, then on a `FormatAsk` that carries the prover's job on the wire (D2). |
 | siros-paso, siros-qes | Revalidate from resources the caller fetched; place their response members by the format's placement. siros-paso defines the `Paso`, `RandomIds`, `IssuerTrust` and `CoseEncrypt` modules, verifies an ad-hoc metadata JWT (Proof Metadata §5.3) with siros-x509's `x5c` chain behind its `resolve` feature, classifies an inherence factor as `bio_strong` or `bio_weak` (Risk Signal Registry §2.8), seals signals with `CoseEncrypt` and the core's `cbor` behind its `sealed-signals` feature, and renders another scheme's entries under that scheme's settings (`scheme`, section 4.10.3). |
 | siros-ts12 (new) | TS12's `payment` and `login_risk_transaction` under `urn:eudi:sca:`, the wallet's part: the registration document with each type's display definitions as PaSO metadata, TS12's settings of siros-paso's `scheme`, TS12's Key Binding JWT claims (section 4.10.2). |
 | siros-credman (new) | Android Credential Manager's sets over the core's consent plans, and their Standard and Payment entries (`AddEntryToSet`, `AddPaymentEntryToSetV2`) mapped from each drawn card and its transaction, for the matcher. |
@@ -1669,7 +1669,7 @@ pub trait Haip {
 /// unique member names. It serializes as its text.
 pub struct SealedJwe(String);
 
-/// Why the credential's key made no signature: the caller's answer to a `SignAsk`.
+/// Why the caller gave no answer to an ask of phase 2: a `SignAsk` or a `FormatAsk`.
 #[derive(Debug, thiserror::Error, siros_explain::Explain)]
 pub enum SignFailed {
     /// The End-User cancelled the key prompt.
@@ -1769,25 +1769,47 @@ pub trait AnsweredOption<H> {
         -> Result<Presented, PresentError>;
 }
 
-/// D2: a credential's signature is an effect of phase 2. The format writes its proof up to the
-/// signature and keeps the step that finishes it; the caller signs with whatever keystore holds
-/// the key, at once or later, and the core resumes.
-pub enum Presented { Ready(Presentation), Unsigned(Unsigned) }
+/// D2: a credential's signature is an effect of phase 2, and so is a format's own ask. The
+/// format writes its proof up to the effect and keeps the step that resumes it. The caller signs
+/// with whatever keystore holds the key, and answers a format's ask with the module that serves
+/// it, at once or later; the core resumes. A resumed step writes the presentation or its next
+/// effect.
+pub enum Presented { Ready(Presentation), Unsigned(Unsigned), Awaiting(Awaiting) }
 /// The JWS algorithm a signature takes (RFC 7518 §3.1), or a COSE algorithm's JOSE name.
 pub struct SigningAlgorithm(String);
 /// The credential, the algorithm, and the bytes its key signs.
 pub struct SignAsk { credential: CredentialId<'static>, algorithm: SigningAlgorithm,
                      input: Vec<u8> }
-/// The ask and the format's step that writes the presentation from the signature; the step owns
-/// what it writes (`Send + 'static`), so the caller can hold it across its own wait.
+/// The ask and the format's step that writes the presentation, or its next effect, from the
+/// signature; the step owns what it writes (`Send + 'static`), so the caller can hold it across
+/// its own wait.
 pub struct Unsigned { ask: SignAsk,
-                      finish: Box<dyn FnOnce(Signature) -> Result<Presentation, PresentError>
+                      finish: Box<dyn FnOnce(Signature) -> Result<Presented, PresentError>
                                   + Send> }
 impl Unsigned {
+    /// The step writes the presentation.
     pub fn new(ask: SignAsk, finish: impl FnOnce(Signature) -> Result<Presentation, PresentError>
                                          + Send + 'static) -> Self;
+    /// The step writes the presentation or its next effect.
+    pub fn then(ask: SignAsk, finish: impl FnOnce(Signature) -> Result<Presented, PresentError>
+                                          + Send + 'static) -> Self;
     pub fn ask(&self) -> &SignAsk;
-    pub fn finish(self, signature: Signature) -> Result<Presentation, PresentError>;
+    pub fn finish(self, signature: Signature) -> Result<Presented, PresentError>;
+}
+/// A format's own ask: the format that asks, the credential, and the format's input, which the
+/// caller answers with the format's output. The format defines both byte forms; the core reads
+/// neither. The core checks that the ask names the format of the presentation's query.
+pub struct FormatAsk { format: FormatId<'static>, credential: CredentialId<'static>,
+                       input: Vec<u8> }
+/// The ask and the format's step that writes the presentation, or its next effect, from the
+/// caller's answer.
+pub struct Awaiting { ask: FormatAsk,
+                      resume: Box<dyn FnOnce(Vec<u8>) -> Result<Presented, PresentError> + Send> }
+impl Awaiting {
+    pub fn new(ask: FormatAsk, resume: impl FnOnce(Vec<u8>) -> Result<Presented, PresentError>
+                                           + Send + 'static) -> Self;
+    pub fn ask(&self) -> &FormatAsk;
+    pub fn resume(self, output: Vec<u8>) -> Result<Presented, PresentError>;
 }
 
 /// The matcher's build: a registry of phase 1's plug-ins, without a host.
@@ -1907,15 +1929,28 @@ impl<'p, H: CoreHost> Prepared<'p, H> {
 }
 
 /// Phase 2 once its presentations are written; only `respond` makes one. The caller may hold it
-/// while it obtains the signatures.
+/// while it performs the effects the presentations wait on.
 pub struct Signing<'p, H: CoreHost> { route: Route<'p, H>, request: Request<'p>,
                                       written: Vec<(QueryIndex, Presented)>, .. }
+/// One round's result: the response, or the effects the presentations wait on next.
+pub enum Round<'p, H: CoreHost> { Built(Box<Built<'p>>), Waiting(Box<Signing<'p, H>>) }
 impl<'p, H: CoreHost> Signing<'p, H> {
-    /// The signatures the presentations wait on, in the response's order.
+    /// The signatures the presentations wait on in this round, in the response's order.
     pub fn asks(&self) -> impl Iterator<Item = &SignAsk>;
-    /// `answer` signs each ask once, in order; each presentation takes its signature, a
-    /// cancelled one `Outcome::NotPresented`; then the delivery through `AnswerRoute::answer`.
-    pub fn sign(self, answer: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>, host: &H)
+    /// The formats' own asks the presentations wait on in this round, in the response's order.
+    pub fn format_asks(&self) -> impl Iterator<Item = &FormatAsk>;
+    /// One round: `sign` answers each signature, `format` each format's ask, once, in order;
+    /// each presentation takes its answer and writes the presentation or its next effect, a
+    /// cancelled ask `Outcome::NotPresented`. Once every presentation is written, the delivery
+    /// through `AnswerRoute::answer`.
+    pub fn answer(self, sign: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>,
+                  format: impl FnMut(&FormatAsk) -> Result<Vec<u8>, SignFailed>, host: &H)
+        -> Result<Round<'p, H>, Outcome>;
+    /// Rounds of `answer` until the response is built, for a caller that answers at once.
+    pub fn complete(self, sign: .., format: .., host: &H) -> Result<Built<'p>, Outcome>;
+    /// `complete` for a build whose presentations wait on signatures alone; a format's ask is a
+    /// fault.
+    pub fn sign(self, sign: impl FnMut(&SignAsk) -> Result<Signature, SignFailed>, host: &H)
         -> Result<Built<'p>, Outcome>;
 }
 ```
@@ -1932,7 +1967,6 @@ The modules, by family:
 | `CoseEncrypt` | RFC 9052's `COSE_Encrypt`: PaSO's sealed signals (Risk Signals §7.6) | `encryptions`, `encrypt_cose` | zero-sized | siros-paso, every `resolve` build | | siros-paso, bounded in every build, called under `sealed-signals` |
 | `DeviceMac` | ISO/IEC 18013-5 §9.1.3.5 | `mac` | zero-sized | siros-mdoc | | siros-mdoc; else a `SignAsk` |
 | `Paso` | PaSO Core §6.1, Risk Signals | `version`, `measure` | a handle (the app keeps the measurements) | siros-paso | siros-paso | |
-| `Prover<NymAuthRulebook>` | the zkp prover system: a nym_auth system's prover (system rulebooks, §7) | `prove` | a handle (the app's provers and circuits) | siros-zkp-catalogues | its `plugin` | |
 | `NymSecrets` | the seeds nym_auth's issuers deliver (nym_auth 0.7, "Issuance of the seeds") | `secret_seed` | a handle (the app's keystore) | siros-zkp-catalogues, `plugin` | its `plugin` | |
 
 `CoreHost` names the module the core calls with no extension registered: `Platform`, for the
@@ -2575,7 +2609,8 @@ authentication stay calls on the host's modules (section 4.2).
 | Consent and interaction | phase 1's display; failures | Shows the consent with `Authenticated::verifier()`: its name, its endpoint, and what the decision's facts carry for display (the intermediated Relying Party's Service, CS-13 WU-INT-04; CS-13 §7.5's warnings). Tells the End-User of every refused request, and obtains an interaction before any error leaves (§15.4.1, §15.9.2, RFC 9700 §4.11.2). For an `Unverified` route, tells the End-User the wallet could not verify the site, shows the `response_uri`'s host, and sends the error only when the End-User chooses to return to the site. Renders issuer images in SVG and PNG, from data URIs and https URLs (HAIP §4.1). | the chosen ids |
 | Invocation | the platform | Registers `haip-vp://`, `openid4vp://` and its https app links, and its DC API handler; passes the Origin the platform asserts. | `Received::dc_api`, `Fetch::of` |
 | Credential registration | the wallet's store, beside the flows | Builds each credential's view through siros-sdjwt's `Registered`, siros-mdoc's `registration::Registered` (an mdoc's values as JSON, RFC 8949 §6.1) and siros-zkp-catalogues' `plugin::Registered` (a nym_auth credential under `zkp_req`, never under `mso_mdoc`) and facts (`aki` and Trusted List values), and validates its issuer signature with x5c key resolution (HAIP §6.1.1), before the matcher reads them. | `Wallet` |
-| Host modules | everywhere | `Haip`: its statements (`verifies`, `agreements`), `verify`, `sign`, `encrypt_jwe` (a fresh ephemeral key and IV per message); `Platform`: `now`, `usable`, `authenticate` (an inherence factor with its matching's facts); the modules the build's registrations and plug-ins bound: `RequestDecryption` (the core's), siros-paso's `Paso`, `RandomIds` and `CoseEncrypt`, siros-mdoc's `DeviceMac`, siros-zkp-catalogues' `Prover` and `NymSecrets`. | values |
+| Host modules | everywhere | `Haip`: its statements (`verifies`, `agreements`), `verify`, `sign`, `encrypt_jwe` (a fresh ephemeral key and IV per message); `Platform`: `now`, `usable`, `authenticate` (an inherence factor with its matching's facts); the modules the build's registrations and plug-ins bound: `RequestDecryption` (the core's), siros-paso's `Paso`, `RandomIds` and `CoseEncrypt`, siros-mdoc's `DeviceMac`, siros-zkp-catalogues' `NymSecrets`. | values |
+| A format's own ask | `Signing::format_asks`: siros-zkp-catalogues' proof job, on the wire of its `wire` module | Answers with the module that serves the format: the zkp prover system proves the job, at once or later (D2). | the format's output, through `answer`'s `format` |
 | Registration | building the registry | Registers the build's formats, profiles, prefixes, response types, modes, response parameters, POST contributions, answer readers, Request Object rules, hash algorithms and scope queries, `RequestPost` when it posts `wallet_metadata` and `EncryptedRequests` when it asks for an encrypted Request Object; `build` refuses a conflict (`RegistryError`). The matcher's and the wallet's registries come from one registration function generic over the host. | `Registry<H>` |
 
 ### 4.4 Client Identifier Prefixes
@@ -4117,7 +4152,7 @@ siros-openid4vp     the core: a request in, a response built               match
 ├── siros-webuild   WE BUILD's CS-02 rules: Cs02Claims, Cs02ErrorAnswer     signed, uri
 ├── siros-direct-post plain direct_post's answers and errors (§8.2)          uri
 └── siros-zkp-req   zkp_req's protocol layer                                resolve, cbor
-    └── siros-zkp-catalogues  nym_auth; plugin: the zkp_req format, modules NymProver, NymSecrets   resolve, cbor, dc-api, uri; plugin: register
+    └── siros-zkp-catalogues  nym_auth; plugin: the zkp_req format, module NymSecrets              resolve, cbor, dc-api, uri; plugin: register
 siros-i18n          statements and their wording: Message and its derive, Context, Text; the formats; catalogs   derive | check | load | write | schemas | styled
 siros-i18n-formats  Numbers: :number and :integer, configured by a module's [number] section   write
 siros-syntax        checked!, Keyed, AllOf; the value kinds as schemas; ISO with the ISO 4217 table   write
@@ -4349,9 +4384,11 @@ compiles `plugin` with `credential` and `request`, and none of siros-testkit and
 
 The row "the native hosts' circuit files" is engine-adapter-server's link of siros-zkp-catalogues.
 The server and headless hosts take the pins and `Sources` from it, without `credential`.
-The row "the mobile SDK's circuit sources" is engine-adapter-sdk's link. Its `circuit_artifact`
-takes the pins and `Sources`, without `credential`. siros-trust and siros-mdoc's `resolve` come
-with engine-oid4vp, whose core path the SDK runs.
+The row "the mobile SDK's circuit sources and zkp_req plug-in" is engine-adapter-sdk's link. Its
+`circuit_artifact` takes the pins and `Sources`. engine-oid4vp, whose core path the SDK runs,
+registers the plug-in for a host that proves (section 10.4). So the SDK compiles `plugin` with
+`credential` and `request`, and no `test-fixtures`. The row "engine-oid4vp" states the same
+link.
 
 Gates: I25, I39.
 
@@ -7482,7 +7519,7 @@ SIROS crate.
 | `Offers`, `Offer`, `Member`, `Addition`, `Selection`, `Subset`, `MAX_OFFERS`, `MAX_ADDITIONS`, `MAX_EXAMINED` (A3) | The core's consent plans, their slots and options, and siros-credman's `display`. |
 | `Transactions`, `BoundEntry`, `RequestEntries`, `TransactionSource`, `NoOffer` (T4) | Each profile's binding; the core's C3 and C4. |
 | `ConsentView::digest`, `PlanDigest`, `Planned::choose`, `Chosen` (A4) | The records (`matching::record`), which commit to the request's digest. Phase 2 derives them again with the matcher's code. |
-| `Chosen::prepare`, `Sign`, `Prepared::finish` (A5) | The `SignAsk` of `Signing::asks`, answered through `Signing::sign`. |
+| `Chosen::prepare`, `Sign`, `Prepared::finish` (A5) | The `SignAsk` of `Signing::asks`, answered through `Signing::answer` or `Signing::sign`. |
 | The SD-JWT `aud` (A6); the SessionTranscript (A7) | The session's audience (KA18); siros-mdoc. |
 | One `vp_token`, `access_denied` on a decline, the record of the instances used (A8) | `AuthorizationResponse`; the recourse's `access_denied`; siros-wallet-state's `PresentationRecord`. |
 | `WalletDisplay::of`, `Fulfilment` (A9), `WalletDisplayNeeded`, and the picker's delegation (K4) | Carried over into siros-credman. `SetFacts::of` reads a field's length through a text function, and `Fulfilment::check` refuses a background fulfilment of a set that needs the wallet's display with `WalletDisplayNeeded`, whose `code` is `access_denied`. A Credential Manager set takes `Full` delegation when its entries need no wallet display, read from the consent entries and the credentials the app declares presentable in the background. |
@@ -7571,7 +7608,10 @@ names):
    `main`'s path, and so does a core ask that the host answers with `Unsupported`. The restart
    comes before any reply and before any End-User ask. The engine replays the Request Object
    fetches, so a single-use `request_uri` serves both paths.
-4. Every other refusal of the core is final.
+4. A request with a `zkp_req` query restarts on `main`'s path when the host does not prove
+   (`Host::proves`). The check comes after the authentication and before phase 1. Such a host
+   answers zkp_req through `main`'s `request_vp`, so no feature is lost.
+5. Every other refusal of the core is final.
 
 **The width list.** Each rule refuses a request that `main`'s flow answers. The restart keeps
 that feature:
@@ -7586,7 +7626,8 @@ that feature:
 | C5 | `fragment` and `query`, which no build registers |
 | C7 | a request with no key that the JWE modes' key rule accepts |
 
-The core path registers siros-x509, siros-did and siros-direct-post. siros-direct-post's
+The core path registers siros-x509, siros-did and siros-direct-post, and siros-zkp-catalogues'
+`zkp_req` format for a host that proves. siros-direct-post's
 `DirectPost` answers plain `direct_post` in §8.2's form, as `main`'s engine does. siros-attestation
 and a federation plug-in wait for the PDP mapping:
 - The PDP proxy refuses the verifier-attestation action.
@@ -7615,9 +7656,14 @@ not grow.
 - `RequestDecryption` draws a P-256 key per POST from the `Rng` port and opens the Request Object
   (RFC 7516 §5.2), `zip` `DEF` included.
 - The host's `request_sign` answers each `SignAsk`, with the credential's id as the key id.
+- `NymSecrets` answers from the seeds the host's `request_seed` gave for the chosen `zkp_req`
+  credentials, after the End-User's authentication and before `Prepared::prepare`.
+- The host's `request_proof` answers each `FormatAsk` of the `zkp_req` format. The ask's input is
+  the prover's job on siros-zkp-catalogues' wire, and the answer is the prover's on that wire.
+  The engine answers no other format's ask.
 
-**engine-ports.** The legacy flow's ports stay. The core path adds four asks, each `Unsupported`
-by default:
+**engine-ports.** The legacy flow's ports stay. The core path adds six asks, each `Unsupported`
+by default, and the host's statement `proves`, `false` by default:
 
 | Ask | The host answers |
 | :-- | :-- |
@@ -7625,14 +7671,24 @@ by default:
 | `request_core_consent(CoreConsentParams)` | the option ids the End-User chose on siros-consent-ui's screens |
 | `request_authentication(AuthenticationParams)` | the factors of an authentication at `Prepared::need`'s strength, and its time |
 | `request_act(ActParams)` | the End-User's act on a held error: `return` or `dismiss` |
+| `request_seed(SeedParams)` | the `secret_seed` of a chosen credential held under `zkp_req`, base64url; a cancelled keystore prompt is `Declined` |
+| `request_proof(ProofParams)` | the prover's answer to the job on siros-zkp-catalogues' wire, base64url: the proof and its pseudonym, or a refusal code |
+
+`proves` states that the host answers `request_seed` and `request_proof`. The core path then
+registers the `zkp_req` format. A host that proves answers both asks, so `Unsupported` there breaks
+its contract and ends the flow with an error.
 
 **The adapters.**
 - engine-adapter-sdk adds the callback interface `PresentationHost` and the constructor
   `create_engine_with_presentation`. Each ask and answer is JSON text in engine-ports' serde
-  shape.
+  shape. The callback interface `ProofHost` and the constructor `create_engine_with_proofs` add
+  `request_seed` and `request_proof` in the same form. An engine with a `ProofHost` proves.
 - engine-adapter-wasm reads the optional callbacks `wallet`, `coreConsent`, `authentication` and
   `act`. Its mini host answers them when the page gives `wording`. The mini host registers its PID
-  and its mDL through siros-sdjwt and siros-mdoc.
+  and its mDL through siros-sdjwt and siros-mdoc. The optional callbacks `seed` and `prove` answer
+  `request_seed` and `request_proof`; a page with both proves. The proving module's
+  `ZkpProvers.answer` turns a job on the wire into the answer on the wire, in the page's Web
+  Worker.
 - engine-conformance gives `setup.wallet`. The `host_ask` kinds `core_consent`, `authentication`
   and `act` script the other asks.
 - engine-adapter-server registers `main`'s flow (decision O1).
@@ -7686,11 +7742,14 @@ and the engine's ports are async. The engine asks every port before the step tha
 answer, and each module answers from data the engine holds:
 - the trust questions of `Pending::questions` before `Pending::authenticate`;
 - the End-User's authentication at `Prepared::need` before `respond`;
-- each `Signing::asks` through the host's `request_sign` before `Signing::sign`.
+- the seeds of the chosen `zkp_req` credentials through `request_seed` before `respond`;
+- in each round, each `Signing::asks` through `request_sign` and each `Signing::format_asks`
+  through `request_proof`, before `Signing::answer`.
 
 So no module waits on a port, and no engine runs a blocking worker. A key that only an
 asynchronous API reaches, WebCrypto or WebAuthn in a browser, signs through the same ask (the
-owner's ruling D2).
+owner's ruling D2). A prover that runs outside the engine proves through the same rounds: the
+browser's proving module in a Web Worker, or a mobile app's prover on its own worker.
 
 **Its vectors and documents.** engine-vectors holds 14 presentation vectors. Their scripted host
 gives no wallet, so they run on `main`'s path. Decision `d.vp.jarm-refusal-not-sent` follows
@@ -7962,8 +8021,14 @@ zkp_req is out of this plan's scope (the owner). Milestone 9 decided its format 
 siros-zkp-catalogues' `plugin` implements `Format` and `FormatHost` for `zkp_req`. It carries:
 - `wallet_formats`' lists (`proof_backend_values`, `system_id_values`; zkp_req §1.2);
 - nym_auth's "Response confidentiality" over the accepted mode's name and the route's key;
-- its `NymSecrets` module and its double, and the `NymProver` module, which shares the host's prover
-  with the step the device key's signature resumes (D2);
+- its `NymSecrets` module and its double;
+- the proof as an effect of phase 2 (D2): once the device key signs, the presentation waits on a
+  `FormatAsk` whose input is the prover's job on the wire of siros-zkp-catalogues' `wire` module.
+  The host's prover answers it with its answer on the wire, at once or later;
+- the engine's host API (section 10.4): `Host::proves`, `request_seed` and `request_proof` in
+  engine-ports, the SDK's `ProofHost`, and the browser's `seed` and `prove` callbacks. The engine
+  registers the format for a host that proves. A host that does not prove keeps `main`'s path for
+  a request with a `zkp_req` query;
 - nym_auth's `verifier_id` from the authenticated `Verifier` (decision 7's nym_auth parts);
 - the wallet side of `Handover::of(&Session)`, through siros-mdoc's.
 

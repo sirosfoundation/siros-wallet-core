@@ -1,0 +1,187 @@
+//! The `zkp_req` flow of the engine tests, which proving's real-proof test runs too: the test
+//! Verifier's request for nym_auth 0.7's decoy-digest system, a vector's credential as the wallet
+//! registers it, a host that proves it, the flow, and the presentation the Verifier reads.
+
+use std::sync::Arc;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use engine_core::runtime::FlowHandler;
+use serde_json::{json, Value};
+use siros_mdoc::{Handover, HandoverUri, SessionTranscript};
+use siros_openid4vp::host::RequestDecryption;
+use siros_openid4vp::ids::{ClientId, Nonce};
+use siros_openid4vp::jose::CompactJwe;
+use siros_testkit::fixtures::Held;
+use siros_testkit::TestRequestDecryption;
+use siros_zkp_catalogues::plugin::{Registered, DOCUMENT};
+use siros_zkp_catalogues::presenter::Session;
+use siros_zkp_catalogues::request_object::ec_jwk_thumbprint;
+use siros_zkp_catalogues::testing::v07::{client_metadata07, query07, Vector};
+use siros_zkp_catalogues::verifier_id::{Intermediary, VerifierId};
+
+use super::{
+    context_at, flow, link, ok, signed_object, start, verifier_key, wallet, Acts, Http, Legacy,
+    Log, Permitting, Proofs, Prove, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN,
+    STATE,
+};
+
+/// The credential's id in the wallet.
+pub const NYM: &str = "nym";
+
+/// The range the query's `age_check` asks.
+pub const RANGE: &str = "13-17";
+
+/// The query of 0.7's system, `pseudonym` returned as `nym` and `age_check` over [`RANGE`].
+pub fn zkp_query() -> Value {
+    query07(Some(RANGE))
+}
+
+/// `client_metadata` listing 0.7's system, its `jwks` the Verifier's answer key.
+pub fn zkp_metadata() -> Value {
+    let mut metadata = client_metadata07();
+    metadata["jwks"] = json!({"keys": [verifier_key()]});
+    metadata
+}
+
+/// The test Verifier's request by URI: `direct_post.jwt` to its Response URI, sealed to its key.
+pub fn zkp_request() -> String {
+    let payload = json!({
+        "client_id": SAN,
+        "response_type": "vp_token",
+        "response_mode": "direct_post.jwt",
+        "nonce": NONCE,
+        "response_uri": RESPONSE_URI,
+        "state": STATE,
+        "client_metadata": zkp_metadata(),
+        "dcql_query": {"credentials": [zkp_query()]},
+    });
+    signed_object(&payload.to_string())
+}
+
+/// The vector's credential under `zkp_req`, as the plug-in's registration holds it.
+pub fn nym_held(vector: &Vector) -> Held {
+    let registered = Registered::of(&vector.data()).expect("the plug-in registers the credential");
+    let mut held = Held::new(
+        NYM,
+        "zkp_req",
+        String::from_utf8(registered.view().as_bytes().to_vec()).expect("a JSON view"),
+    );
+    held.documents.push((
+        DOCUMENT.to_owned(),
+        registered.document().as_bytes().to_vec(),
+    ));
+    held
+}
+
+/// The host that holds the vector's credential, and proves with `prove` when given one.
+pub fn nym_host(log: &Arc<Log>, vector: &Vector, prove: Option<Prove>) -> WalletHost {
+    let host = WalletHost::new(
+        Arc::clone(log),
+        Some(wallet(&[nym_held(vector)])),
+        Acts::Return,
+    );
+    match prove {
+        Some(prove) => host.proving(Proofs {
+            seeds: vec![(NYM.to_owned(), vector.secret_seed())],
+            devices: vec![(NYM.to_owned(), vector.device_key().to_bytes().into())],
+            prove,
+        }),
+        None => host,
+    }
+}
+
+/// What a flow did: the Verifier's view of it and the host's.
+pub struct Run {
+    pub log: Arc<Log>,
+    pub http: Arc<Http>,
+    pub legacy: Arc<Legacy>,
+}
+
+impl Run {
+    /// The asks the host saw, in order, its wallet's left out.
+    pub fn asks(&self) -> Vec<String> {
+        self.log
+            .lines()
+            .into_iter()
+            .filter(|line| line.starts_with("ask ") && line != "ask wallet")
+            .collect()
+    }
+
+    /// The presentation of the `nym` query in the one POST to the Response URI: the JWE's
+    /// plaintext, opened with the Verifier's key, its `vp_token` read (zkp_req §6.1).
+    pub fn presentation(&self) -> Vec<u8> {
+        let posted = self.http.posted();
+        let [form] = posted.as_slice() else {
+            panic!("§8.3.1: one POST to the Response URI, got {posted:?}")
+        };
+        let [(_, jwe)] = form.as_slice() else {
+            panic!("§8.3.1: response alone, got {form:?}")
+        };
+        let jwe =
+            CompactJwe::parse(jwe.as_str(), &TestRequestDecryption.decrypts()).expect("a JWE");
+        let key = TestRequestDecryption
+            .ephemeral_key()
+            .expect("the Verifier's key");
+        let plaintext = TestRequestDecryption
+            .decrypt(key, &jwe)
+            .expect("nym_auth: sealed to the Verifier alone");
+        let response: Value = serde_json::from_slice(&plaintext).expect("JSON");
+        URL_SAFE_NO_PAD
+            .decode(
+                response["vp_token"][NYM][0]
+                    .as_str()
+                    .expect("zkp_req §6.1: the presentation in base64url"),
+            )
+            .expect("base64url")
+    }
+}
+
+/// The flow of the test Verifier's request over `host`, its clock at the vector's proof time.
+pub async fn run(log: Arc<Log>, host: WalletHost, vector: &Vector) -> Run {
+    let http = Arc::new(Http::new(
+        Arc::clone(&log),
+        vec![
+            (
+                REQUEST_URI.to_owned(),
+                ok("application/oauth-authz-req+jwt", zkp_request()),
+            ),
+            (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
+        ],
+    ));
+    let legacy = Arc::new(Legacy::default());
+    let ctx = context_at(
+        Arc::new(host),
+        Arc::clone(&http),
+        Arc::new(Sink::default()),
+        Arc::new(Permitting),
+        engine_ports::RegistrationPolicyMode::Notify,
+        vector.proof_time().unix(),
+    );
+    flow(
+        Arc::new(Trust::permitting(Arc::clone(&log))),
+        Arc::clone(&legacy),
+    )
+    .start_flow(&ctx, &start(json!(link(SAN))))
+    .await
+    .unwrap_or_else(|e| panic!("{}: {e:?}", vector.name));
+    Run { log, http, legacy }
+}
+
+/// The session the Verifier rebuilds from its own request (OpenID4VP 1.0, B.2.6.1).
+pub fn verifier_session() -> Session {
+    let client_id = ClientId::parse(SAN).expect("a Client Identifier");
+    let nonce = Nonce::parse(NONCE).expect("a nonce");
+    let transcript = SessionTranscript::of(&Handover::Redirect {
+        client_id: &client_id,
+        nonce: &nonce,
+        thumbprint: ec_jwk_thumbprint(&verifier_key()),
+        response_uri: HandoverUri::new(RESPONSE_URI),
+    })
+    .expect("the transcript");
+    Session {
+        transcript,
+        verifier_id: VerifierId::x509_san_dns(&client_id, Intermediary::Absent)
+            .expect("the verifier_id"),
+    }
+}

@@ -61,6 +61,11 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 ///   callback; and the presentation core's optional asks `wallet`,
 ///   `coreConsent`, `authentication` and `act`, in engine-ports' serde
 ///   shapes. A page without `wallet` runs every presentation on
+///   `main`'s path. The optional `seed` (`{flow_id, credential_id} ->
+///   Promise<{secret_seed}>`) and `prove` (`{flow_id, credential_id,
+///   job} -> Promise<{answer}>`) answer the `zkp_req` format's asks;
+///   `job` and `answer` are siros-zkp-catalogues' wire, base64url. A
+///   page without both runs a request with a `zkp_req` query on
 ///   `main`'s path.
 /// - `pdp`: `{evaluate(request) -> Promise<{trusted, decision?}>}`.
 /// - `kv` (optional): `{get, put, del}` — the flow stash; without it
@@ -153,6 +158,8 @@ impl WasmEngine {
                     core_consent: optional(&host, "coreConsent"),
                     authentication: optional(&host, "authentication"),
                     act: optional(&host, "act"),
+                    seed: optional(&host, "seed"),
+                    prove: optional(&host, "prove"),
                 },
             }),
             Err(err) => return Err(err),

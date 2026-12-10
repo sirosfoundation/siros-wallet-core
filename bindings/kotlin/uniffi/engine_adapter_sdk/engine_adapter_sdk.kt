@@ -736,6 +736,12 @@ internal interface UniffiCallbackInterfacePresentationHostMethod2 : com.sun.jna.
 internal interface UniffiCallbackInterfacePresentationHostMethod3 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,)
 }
+internal interface UniffiCallbackInterfaceProofHostMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,)
+}
+internal interface UniffiCallbackInterfaceProofHostMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,)
+}
 @Structure.FieldOrder("download", "uniffiFree")
 internal open class UniffiVTableCallbackInterfaceCircuitDownload(
     @JvmField internal var `download`: UniffiCallbackInterfaceCircuitDownloadMethod0? = null,
@@ -889,6 +895,30 @@ internal open class UniffiVTableCallbackInterfacePresentationHost(
     }
 
 }
+@Structure.FieldOrder("requestSeed", "requestProof", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceProofHost(
+    @JvmField internal var `requestSeed`: UniffiCallbackInterfaceProofHostMethod0? = null,
+    @JvmField internal var `requestProof`: UniffiCallbackInterfaceProofHostMethod1? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `requestSeed`: UniffiCallbackInterfaceProofHostMethod0? = null,
+        `requestProof`: UniffiCallbackInterfaceProofHostMethod1? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceProofHost(`requestSeed`,`requestProof`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceProofHost) {
+        `requestSeed` = other.`requestSeed`
+        `requestProof` = other.`requestProof`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
+}
+
+
+
+
+
 
 
 
@@ -1040,6 +1070,7 @@ internal interface UniffiLib : Library {
                 uniffiCallbackInterfaceHttpClient.register(lib)
                 uniffiCallbackInterfacePdp.register(lib)
                 uniffiCallbackInterfacePresentationHost.register(lib)
+                uniffiCallbackInterfaceProofHost.register(lib)
                 }
         }
         
@@ -1101,11 +1132,15 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_engine_adapter_sdk_fn_init_callback_vtable_presentationhost(`vtable`: UniffiVTableCallbackInterfacePresentationHost,
     ): Unit
+    fun uniffi_engine_adapter_sdk_fn_init_callback_vtable_proofhost(`vtable`: UniffiVTableCallbackInterfaceProofHost,
+    ): Unit
     fun uniffi_engine_adapter_sdk_fn_func_circuit_artifact(`systemId`: RustBuffer.ByValue,`files`: RustBuffer.ByValue,`download`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_create_engine(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
     fun uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,`presentation`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Pointer
+    fun uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,`presentation`: Long,`proofs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
     fun uniffi_engine_adapter_sdk_fn_func_ping(
     ): Long
@@ -1229,6 +1264,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation(
     ): Short
+    fun uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs(
+    ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_ping(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow(
@@ -1315,6 +1352,10 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_method_presentationhost_request_act(
     ): Short
+    fun uniffi_engine_adapter_sdk_checksum_method_proofhost_request_seed(
+    ): Short
+    fun uniffi_engine_adapter_sdk_checksum_method_proofhost_request_proof(
+    ): Short
     fun ffi_engine_adapter_sdk_uniffi_contract_version(
     ): Int
     
@@ -1339,6 +1380,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 241.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 38034.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_ping() != 18660.toShort()) {
@@ -1468,6 +1512,12 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_method_presentationhost_request_act() != 32153.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_proofhost_request_seed() != 14471.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_proofhost_request_proof() != 43981.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -7138,6 +7188,141 @@ public object FfiConverterTypePresentationHost: FfiConverterCallbackInterface<Pr
 
 
 
+
+/**
+ * The `zkp_req` format's asks: an optional third host, given to
+ * [`create_engine_with_proofs`](crate::engine::create_engine_with_proofs)
+ * beside the [`PresentationHost`]. Each ask and each answer is JSON text
+ * in engine-ports' serde shape. An engine with it registers the `zkp_req`
+ * format on the presentation core's path; an engine without it runs a
+ * request with a `zkp_req` query on `main`'s path, through
+ * [`Host::request_vp`].
+ */
+public interface ProofHost {
+    
+    /**
+     * The `secret_seed` of a credential the wallet holds under the
+     * `zkp_req` format: `SeedParams` in, `SeedResult` out. A cancelled
+     * keystore prompt is [`SdkError::Declined`].
+     */
+    suspend fun `requestSeed`(`params`: kotlin.String): kotlin.String
+    
+    /**
+     * The app's prover's answer to a job on siros-zkp-catalogues' wire:
+     * `ProofParams` in, `ProofResult` out. The app proves on its own
+     * worker and answers when the proof is made.
+     */
+    suspend fun `requestProof`(`params`: kotlin.String): kotlin.String
+    
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceProofHost {
+    internal object `requestSeed`: UniffiCallbackInterfaceProofHostMethod0 {
+        override fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,) {
+            val uniffiObj = FfiConverterTypeProofHost.handleMap.get(uniffiHandle)
+            val makeCall = suspend { ->
+                uniffiObj.`requestSeed`(
+                    FfiConverterString.lift(`params`),
+                )
+            }
+            val uniffiHandleSuccess = { returnValue: kotlin.String ->
+                val uniffiResult = UniffiForeignFutureStructRustBuffer.UniffiByValue(
+                    FfiConverterString.lower(returnValue),
+                    UniffiRustCallStatus.ByValue()
+                )
+                uniffiResult.write()
+                uniffiFutureCallback.callback(uniffiCallbackData, uniffiResult)
+            }
+            val uniffiHandleError = { callStatus: UniffiRustCallStatus.ByValue ->
+                uniffiFutureCallback.callback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer.UniffiByValue(
+                        RustBuffer.ByValue(),
+                        callStatus,
+                    ),
+                )
+            }
+
+            uniffiOutReturn.uniffiSetValue(
+                uniffiTraitInterfaceCallAsyncWithError(
+                    makeCall,
+                    uniffiHandleSuccess,
+                    uniffiHandleError,
+                    { e: SdkException -> FfiConverterTypeSdkError.lower(e) }
+                )
+            )
+        }
+    }
+    internal object `requestProof`: UniffiCallbackInterfaceProofHostMethod1 {
+        override fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,) {
+            val uniffiObj = FfiConverterTypeProofHost.handleMap.get(uniffiHandle)
+            val makeCall = suspend { ->
+                uniffiObj.`requestProof`(
+                    FfiConverterString.lift(`params`),
+                )
+            }
+            val uniffiHandleSuccess = { returnValue: kotlin.String ->
+                val uniffiResult = UniffiForeignFutureStructRustBuffer.UniffiByValue(
+                    FfiConverterString.lower(returnValue),
+                    UniffiRustCallStatus.ByValue()
+                )
+                uniffiResult.write()
+                uniffiFutureCallback.callback(uniffiCallbackData, uniffiResult)
+            }
+            val uniffiHandleError = { callStatus: UniffiRustCallStatus.ByValue ->
+                uniffiFutureCallback.callback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer.UniffiByValue(
+                        RustBuffer.ByValue(),
+                        callStatus,
+                    ),
+                )
+            }
+
+            uniffiOutReturn.uniffiSetValue(
+                uniffiTraitInterfaceCallAsyncWithError(
+                    makeCall,
+                    uniffiHandleSuccess,
+                    uniffiHandleError,
+                    { e: SdkException -> FfiConverterTypeSdkError.lower(e) }
+                )
+            )
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeProofHost.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceProofHost.UniffiByValue(
+        `requestSeed`,
+        `requestProof`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_engine_adapter_sdk_fn_init_callback_vtable_proofhost(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeProofHost: FfiConverterCallbackInterface<ProofHost>()
+
+
+
+
 /**
  * @suppress
  */
@@ -7653,6 +7838,21 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(
         FfiConverterTypeEngineConfig.lower(`config`),FfiConverterTypeHttpClient.lower(`http`),FfiConverterTypeHost.lower(`host`),FfiConverterOptionalTypePdp.lower(`pdp`),FfiConverterTypePresentationHost.lower(`presentation`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Creates the engine as [`create_engine_with_presentation`] does, with
+         * `proofs` answering the `zkp_req` format's asks: the seed of a held
+         * nym_auth credential, and the proof of a job the app's prover makes.
+         * The presentation core's path then registers the `zkp_req` format.
+         */ fun `createEngineWithProofs`(`config`: EngineConfig, `http`: HttpClient, `host`: Host, `pdp`: Pdp?, `presentation`: PresentationHost, `proofs`: ProofHost): WmpEngine {
+            return FfiConverterTypeWmpEngine.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(
+        FfiConverterTypeEngineConfig.lower(`config`),FfiConverterTypeHttpClient.lower(`http`),FfiConverterTypeHost.lower(`host`),FfiConverterOptionalTypePdp.lower(`pdp`),FfiConverterTypePresentationHost.lower(`presentation`),FfiConverterTypeProofHost.lower(`proofs`),_status)
 }
     )
     }

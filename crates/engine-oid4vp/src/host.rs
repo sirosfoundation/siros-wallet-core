@@ -1,6 +1,6 @@
-//! The host the core path runs the core over (design §10.4, gap G3): the core's modules and
-//! PaSO's, each answering from data the engine holds. The engine asks every port before the
-//! step that reads its answer, so no module waits on a port.
+//! The host the core path runs the core over (design §10.4, gap G3): the core's modules, PaSO's
+//! and the `zkp_req` plug-in's, each answering from data the engine holds. The engine asks every
+//! port before the step that reads its answer, so no module waits on a port.
 
 use std::sync::Arc;
 
@@ -9,6 +9,8 @@ use siros_openid4vp::host::{
     Authentication, AuthenticationNeed, Empty, Haip, Has, MayHave, Platform, RequestDecryption,
     Seconds, Timestamp, Usable,
 };
+use siros_openid4vp::ids::CredentialId;
+use siros_openid4vp::plugins::Fault;
 use siros_openid4vp::wallet::Credential;
 use siros_paso::risk::SignalType;
 use siros_paso::{
@@ -17,6 +19,8 @@ use siros_paso::{
 };
 use siros_trust::{Certificate, IssuerChain, TrustStore};
 use siros_x509::X5c;
+use siros_zkp_catalogues::attestation::SecretSeed;
+use siros_zkp_catalogues::plugin::NymSecrets;
 
 use crate::decryption::{EngineRequestDecryption, Random};
 use crate::haip::EngineHaip;
@@ -130,9 +134,38 @@ impl IssuerTrust for EngineIssuerTrust {
     }
 }
 
-/// The core path's host: the core's modules, PaSO's, and no `CoseEncrypt` and no `DeviceMac`
-/// (an mdoc entry whose signals need sealing, and a Verifier that accepts a device MAC alone,
-/// fall back as the core rules).
+/// The seeds the host gave for the `zkp_req` credentials the End-User chose, each through
+/// `Host::request_seed` before phase 2 (nym_auth 0.7, "Issuance of the seeds").
+#[derive(Debug, Default)]
+pub(crate) struct EngineSecrets(Vec<(String, SecretSeed)>);
+
+impl EngineSecrets {
+    /// The seeds of the credentials `seeds` names.
+    pub(crate) fn of(seeds: Vec<(String, SecretSeed)>) -> Self {
+        Self(seeds)
+    }
+}
+
+impl NymSecrets for EngineSecrets {
+    /// The seed the host gave. A credential without one is a fault: the engine asks a seed for
+    /// each chosen credential of the `zkp_req` format before phase 2 reads it.
+    fn secret_seed(&self, credential: &CredentialId<'_>) -> Result<SecretSeed, Fault> {
+        self.0
+            .iter()
+            .find(|(id, _)| id.as_str() == credential.as_str())
+            .map(|(_, seed)| seed.clone())
+            .ok_or_else(|| {
+                crate::fault::fault(siros_openid4vp::detail!(
+                    "phase 2 reads the seed of {credential}, which the engine did not ask",
+                    credential = credential.to_string()
+                ))
+            })
+    }
+}
+
+/// The core path's host: the core's modules, PaSO's, the `zkp_req` plug-in's seeds, and no
+/// `CoseEncrypt` and no `DeviceMac` (an mdoc entry whose signals need sealing, and a Verifier
+/// that accepts a device MAC alone, fall back as the core rules).
 #[derive(Debug)]
 pub(crate) struct EngineHost {
     platform: EnginePlatform,
@@ -140,6 +173,7 @@ pub(crate) struct EngineHost {
     random_ids: EngineRandomIds,
     paso: EnginePaso,
     issuers: EngineIssuerTrust,
+    secrets: EngineSecrets,
 }
 
 /// What a flow's hosts share: the module's randomness, the keys it drew, the wallet's PaSO state
@@ -154,11 +188,13 @@ pub(crate) struct Shared {
 }
 
 impl EngineHost {
-    /// The host of a step that began at `now`, the End-User's authentication once given.
+    /// The host of a step that began at `now`, the End-User's authentication and the chosen
+    /// credentials' seeds once given.
     pub(crate) fn of(
         shared: &Shared,
         now: Timestamp,
         authentication: Option<Authentication>,
+        secrets: EngineSecrets,
     ) -> Self {
         Self {
             platform: EnginePlatform {
@@ -173,6 +209,7 @@ impl EngineHost {
                 state: shared.paso.clone(),
             },
             issuers: EngineIssuerTrust(shared.issuers.clone()),
+            secrets,
         }
     }
 }
@@ -210,6 +247,12 @@ impl Has<dyn Paso> for EngineHost {
 impl Has<dyn IssuerTrust> for EngineHost {
     fn module(&self) -> &(dyn IssuerTrust + 'static) {
         &self.issuers
+    }
+}
+
+impl Has<dyn NymSecrets> for EngineHost {
+    fn module(&self) -> &(dyn NymSecrets + 'static) {
+        &self.secrets
     }
 }
 

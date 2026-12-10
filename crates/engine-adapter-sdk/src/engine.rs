@@ -18,7 +18,7 @@ use crate::ports::{
     HostBridge, HttpClientBridge, InMemoryKv, NoopTelemetry, OsRng, PdpBridge, SystemClock,
     UnusedHost, UnusedHttp,
 };
-use crate::{Host, HttpClient, Pdp, PresentationHost, SdkError};
+use crate::{Host, HttpClient, Pdp, PresentationHost, ProofHost, SdkError};
 
 use engine_core::runtime::FlowRuntime;
 use wmp_core::context::RequestContext;
@@ -160,7 +160,7 @@ pub fn create_engine(
     host: Box<dyn Host>,
     pdp: Option<Box<dyn Pdp>>,
 ) -> Arc<WmpEngine> {
-    engine(config, http, host, pdp, None)
+    engine(config, http, host, pdp, None, None)
 }
 
 /// Creates the engine as [`create_engine`] does, with `presentation`
@@ -175,7 +175,23 @@ pub fn create_engine_with_presentation(
     pdp: Option<Box<dyn Pdp>>,
     presentation: Box<dyn PresentationHost>,
 ) -> Arc<WmpEngine> {
-    engine(config, http, host, pdp, Some(presentation))
+    engine(config, http, host, pdp, Some(presentation), None)
+}
+
+/// Creates the engine as [`create_engine_with_presentation`] does, with
+/// `proofs` answering the `zkp_req` format's asks: the seed of a held
+/// nym_auth credential, and the proof of a job the app's prover makes.
+/// The presentation core's path then registers the `zkp_req` format.
+#[uniffi::export]
+pub fn create_engine_with_proofs(
+    config: EngineConfig,
+    http: Box<dyn HttpClient>,
+    host: Box<dyn Host>,
+    pdp: Option<Box<dyn Pdp>>,
+    presentation: Box<dyn PresentationHost>,
+    proofs: Box<dyn ProofHost>,
+) -> Arc<WmpEngine> {
+    engine(config, http, host, pdp, Some(presentation), Some(proofs))
 }
 
 /// The engine over the callbacks.
@@ -185,6 +201,7 @@ fn engine(
     host: Box<dyn Host>,
     pdp: Option<Box<dyn Pdp>>,
     presentation: Option<Box<dyn PresentationHost>>,
+    proofs: Option<Box<dyn ProofHost>>,
 ) -> Arc<WmpEngine> {
     let store = Arc::new(MemorySessionStore::new());
 
@@ -239,7 +256,11 @@ fn engine(
         http: Arc::new(HttpClientBridge(http)),
         clock: Arc::new(SystemClock),
         rng: Arc::new(OsRng),
-        host: Arc::new(HostBridge { host, presentation }),
+        host: Arc::new(HostBridge {
+            host,
+            presentation,
+            proofs,
+        }),
         pdp: Arc::new(PdpBridge(pdp)),
         kv: Arc::new(InMemoryKv::default()),
         telemetry: Arc::new(NoopTelemetry),

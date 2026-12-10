@@ -1,16 +1,18 @@
 //! The core path's build (design §4.11, §10.4): HAIP 1.0's width over the engine's host, its
-//! formats, prefixes, response type and modes, with TS12's profile and, for a wallet that gave
-//! its PaSO state, PaSO's. A further mode or prefix registers here.
+//! formats, prefixes, response type and modes, with TS12's profile; PaSO's for a wallet that gave
+//! its PaSO state; and the `zkp_req` format for a host that proves. A further mode or prefix
+//! registers here.
 
 use siros_direct_post::DirectPost;
 use siros_openid4vp::hash::Sha2;
-use siros_openid4vp::ids::InvalidId;
+use siros_openid4vp::ids::{FormatId, InvalidId};
 use siros_openid4vp::modes::{DcApi, DcApiJwt, DirectPostJwt};
-use siros_openid4vp::plugins::{Registry, RegistryError};
+use siros_openid4vp::plugins::{Format as _, Registry, RegistryError};
 use siros_openid4vp::routing::VpToken;
 use siros_openid4vp::uri::{EncryptedRequests, RequestPost};
 use siros_paso::PasoProfile;
 use siros_ts12::Ts12Profile;
+use siros_zkp_catalogues::plugin::ZkpReq;
 
 use crate::host::EngineHost;
 
@@ -25,6 +27,16 @@ pub enum BuildError {
     Registry(#[from] RegistryError),
 }
 
+/// The Credential Format Identifier of siros-zkp-catalogues' `zkp_req` plug-in, which routes its
+/// asks to the host's prover.
+///
+/// # Errors
+///
+/// [`BuildError`]: the plug-in's identifier.
+pub(crate) fn zkp_req() -> Result<FormatId<'static>, BuildError> {
+    Ok(ZkpReq::new()?.id().into_owned())
+}
+
 /// The core path's registry:
 /// - `vp_token`; SHA-256 for transaction data (B.3.3.1's default);
 /// - the DC API's `dc_api` and `dc_api.jwt`, and `direct_post.jwt` for answers and errors;
@@ -33,12 +45,15 @@ pub enum BuildError {
 /// - the POST of `wallet_metadata` with encrypted Request Objects (§5.10);
 /// - SD-JWT VC and mdoc;
 /// - `x509_hash`, `x509_san_dns`, `x509_san_uri` and `decentralized_identifier`;
-/// - TS12's profile, and PaSO's when `paso` holds.
+/// - TS12's profile, and PaSO's when `paso` holds;
+/// - siros-zkp-catalogues' `zkp_req` format when `proves` holds: the host answers its seed and
+///   proof asks (`Host::proves`). Its `verifier_id` takes the `x509_san_dns` form, as `main`'s
+///   presenter takes it.
 ///
 /// # Errors
 ///
 /// [`BuildError`]: a registration the registry refuses.
-pub(crate) fn build(paso: bool) -> Result<Registry<EngineHost>, BuildError> {
+pub(crate) fn build(paso: bool, proves: bool) -> Result<Registry<EngineHost>, BuildError> {
     let mut builder = Registry::<EngineHost>::builder();
     builder.hash(Sha2::Sha256);
     builder.response_type(VpToken);
@@ -59,6 +74,9 @@ pub(crate) fn build(paso: bool) -> Result<Registry<EngineHost>, BuildError> {
     Ts12Profile::default().register(&mut builder)?;
     if paso {
         PasoProfile::default().register(&mut builder)?;
+    }
+    if proves {
+        builder.format(ZkpReq::new()?);
     }
     Ok(builder.build()?)
 }

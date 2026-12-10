@@ -406,6 +406,18 @@ typedef void (*UniffiCallbackInterfacePresentationHostMethod3)(uint64_t, RustBuf
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PROOF_HOST_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PROOF_HOST_METHOD0
+typedef void (*UniffiCallbackInterfaceProofHostMethod0)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PROOF_HOST_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PROOF_HOST_METHOD1
+typedef void (*UniffiCallbackInterfaceProofHostMethod1)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CIRCUIT_DOWNLOAD
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CIRCUIT_DOWNLOAD
 typedef struct UniffiVTableCallbackInterfaceCircuitDownload {
@@ -471,6 +483,15 @@ typedef struct UniffiVTableCallbackInterfacePresentationHost {
     UniffiCallbackInterfacePresentationHostMethod3 _Nonnull requestAct;
     UniffiCallbackInterfaceFree _Nonnull uniffiFree;
 } UniffiVTableCallbackInterfacePresentationHost;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PROOF_HOST
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PROOF_HOST
+typedef struct UniffiVTableCallbackInterfaceProofHost {
+    UniffiCallbackInterfaceProofHostMethod0 _Nonnull requestSeed;
+    UniffiCallbackInterfaceProofHostMethod1 _Nonnull requestProof;
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+} UniffiVTableCallbackInterfaceProofHost;
 
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_CLONE_WMPENGINE
@@ -603,6 +624,11 @@ void uniffi_engine_adapter_sdk_fn_init_callback_vtable_pdp(UniffiVTableCallbackI
 void uniffi_engine_adapter_sdk_fn_init_callback_vtable_presentationhost(UniffiVTableCallbackInterfacePresentationHost* _Nonnull vtable
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PROOFHOST
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PROOFHOST
+void uniffi_engine_adapter_sdk_fn_init_callback_vtable_proofhost(UniffiVTableCallbackInterfaceProofHost* _Nonnull vtable
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CIRCUIT_ARTIFACT
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CIRCUIT_ARTIFACT
 RustBuffer uniffi_engine_adapter_sdk_fn_func_circuit_artifact(RustBuffer system_id, RustBuffer files, RustBuffer download, RustCallStatus *_Nonnull out_status
@@ -616,6 +642,11 @@ void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine(RustBuffer config,
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PRESENTATION
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PRESENTATION
 void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, uint64_t presentation, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PROOFS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PROOFS
+void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, uint64_t presentation, uint64_t proofs, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_PING
@@ -927,6 +958,12 @@ uint16_t uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CREATE_ENGINE_WITH_PROOFS
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_CREATE_ENGINE_WITH_PROOFS
+uint16_t uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_PING
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_FUNC_PING
 uint16_t uniffi_engine_adapter_sdk_checksum_func_ping(void
@@ -1182,6 +1219,18 @@ uint16_t uniffi_engine_adapter_sdk_checksum_method_presentationhost_request_auth
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PRESENTATIONHOST_REQUEST_ACT
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PRESENTATIONHOST_REQUEST_ACT
 uint16_t uniffi_engine_adapter_sdk_checksum_method_presentationhost_request_act(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PROOFHOST_REQUEST_SEED
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PROOFHOST_REQUEST_SEED
+uint16_t uniffi_engine_adapter_sdk_checksum_method_proofhost_request_seed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PROOFHOST_REQUEST_PROOF
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_PROOFHOST_REQUEST_PROOF
+uint16_t uniffi_engine_adapter_sdk_checksum_method_proofhost_request_proof(void
     
 );
 #endif

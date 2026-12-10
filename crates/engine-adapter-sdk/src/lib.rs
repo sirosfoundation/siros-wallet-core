@@ -816,6 +816,27 @@ pub trait PresentationHost: Send + Sync {
     async fn request_act(&self, params: String) -> Result<String, SdkError>;
 }
 
+/// The `zkp_req` format's asks: an optional third host, given to
+/// [`create_engine_with_proofs`](crate::engine::create_engine_with_proofs)
+/// beside the [`PresentationHost`]. Each ask and each answer is JSON text
+/// in engine-ports' serde shape. An engine with it registers the `zkp_req`
+/// format on the presentation core's path; an engine without it runs a
+/// request with a `zkp_req` query on `main`'s path, through
+/// [`Host::request_vp`].
+#[uniffi::export(callback_interface)]
+#[async_trait::async_trait]
+pub trait ProofHost: Send + Sync {
+    /// The `secret_seed` of a credential the wallet holds under the
+    /// `zkp_req` format: `SeedParams` in, `SeedResult` out. A cancelled
+    /// keystore prompt is [`SdkError::Declined`].
+    async fn request_seed(&self, params: String) -> Result<String, SdkError>;
+
+    /// The app's prover's answer to a job on siros-zkp-catalogues' wire:
+    /// `ProofParams` in, `ProofResult` out. The app proves on its own
+    /// worker and answers when the proof is made.
+    async fn request_proof(&self, params: String) -> Result<String, SdkError>;
+}
+
 // ─── The smoke test target ───────────────────────────────────────────────
 
 /// Drives one flow through both ports, end to end. This is the P0.4

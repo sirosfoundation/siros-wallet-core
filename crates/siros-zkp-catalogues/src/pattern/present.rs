@@ -22,7 +22,7 @@ use siros_zkp_req::{
 use crate::age::Unencodable;
 use crate::outcome::{CredentialCode, ZkpError};
 use crate::presenter::{ProveError, Session};
-use crate::prover::{ProofJob, ProofOutput, Prover, ProverFailure, Statement};
+use crate::prover::{ProofJob, ProofOutput, Prover, Statement};
 use crate::system::Unsupported;
 use crate::verifier_id::PseudonymValue;
 
@@ -199,14 +199,7 @@ impl<R: Rulebook + ?Sized> Prepared<R> {
         prover: &dyn Prover<R>,
     ) -> Result<ZkpPresentation, ProveError> {
         let job = self.job(device_signature)?;
-        let output = prover.prove(&job).map_err(|failure| match failure {
-            ProverFailure::CredentialForm => {
-                ProveError::Rejected(vec![ZkpError::Credential(CredentialCode::CredentialForm)])
-            }
-            ProverFailure::Cancelled | ProverFailure::Unavailable | ProverFailure::Failed => {
-                ProveError::Prover(failure)
-            }
-        })?;
+        let output = prover.prove(&job)?;
         self.assemble(&output)
     }
 }

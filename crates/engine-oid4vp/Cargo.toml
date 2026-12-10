@@ -35,6 +35,10 @@ siros-did = { workspace = true }
 # Plain `direct_post`'s answers (OpenID4VP 1.0 §8.2), which `main`'s engine sends.
 siros-direct-post = { workspace = true }
 siros-paso = { path = "../siros-paso" }
+# The `zkp_req` format plug-in, registered for a host that proves (`Host::proves`), and the wire
+# of its prover's job.
+siros-zkp-catalogues = { workspace = true, features = ["plugin"] }
+zeroize = "1.8.1"
 siros-ts12 = { workspace = true }
 siros-trust = { workspace = true }
 siros-consent-ui = { workspace = true }
@@ -65,6 +69,8 @@ parking_lot = "0.12"
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
 siros-testkit = { workspace = true, features = ["paso"] }
+# nym_auth 0.7's vectors, the test prover and its verifier, and the Verifier's checks.
+siros-zkp-catalogues = { workspace = true, features = ["plugin", "test-fixtures"] }
 serde_urlencoded = { workspace = true }
 
 [lints]

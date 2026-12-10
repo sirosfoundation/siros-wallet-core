@@ -74,6 +74,21 @@ impl ProveError {
     }
 }
 
+/// A prover's refusal: `credential_form` rejects the credential (system rulebooks, Section 9),
+/// and every other refusal is the prover's.
+impl From<ProverFailure> for ProveError {
+    fn from(failure: ProverFailure) -> Self {
+        match failure {
+            ProverFailure::CredentialForm => {
+                Self::Rejected(vec![ZkpError::Credential(CredentialCode::CredentialForm)])
+            }
+            ProverFailure::Cancelled | ProverFailure::Unavailable | ProverFailure::Failed => {
+                Self::Prover(failure)
+            }
+        }
+    }
+}
+
 impl From<Unanswerable> for ProveError {
     fn from(e: Unanswerable) -> Self {
         match e {
@@ -318,14 +333,7 @@ impl Prepared {
         prover: &dyn Prover<NymAuthRulebook>,
     ) -> Result<ZkpPresentation, ProveError> {
         let job = self.job(device_signature)?;
-        let output = prover.prove(&job).map_err(|failure| match failure {
-            ProverFailure::CredentialForm => {
-                ProveError::Rejected(vec![ZkpError::Credential(CredentialCode::CredentialForm)])
-            }
-            ProverFailure::Cancelled | ProverFailure::Unavailable | ProverFailure::Failed => {
-                ProveError::Prover(failure)
-            }
-        })?;
+        let output = prover.prove(&job)?;
         self.assemble(&output)
     }
 }

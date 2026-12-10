@@ -164,6 +164,19 @@ impl ProverFailure {
             Self::Failed => "prover_failed",
         }
     }
+
+    /// The failure whose [`ProverFailure::code`] is `code`.
+    #[must_use]
+    pub fn of_code(code: &str) -> Option<Self> {
+        [
+            Self::CredentialForm,
+            Self::Cancelled,
+            Self::Unavailable,
+            Self::Failed,
+        ]
+        .into_iter()
+        .find(|failure| failure.code() == code)
+    }
 }
 
 /// A rulebook's prover: the host seam, generic over the rulebook (G4). A host library

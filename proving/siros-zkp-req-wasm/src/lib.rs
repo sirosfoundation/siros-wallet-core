@@ -5,8 +5,9 @@
 //! and loads its prover (`circuits`). `ZkpProvers` holds the loaded systems: the v1 Longfellow
 //! and Vega systems, and nym_auth 0.7's decoy-digest system. Its byte loaders take an artifact
 //! the host fetched itself. Rust code proves through it as a `Prover<NymAuthRulebook>` — the
-//! generic prover interface (G4) instantiated at the default nym_auth rulebook. `vpTokenJson`
-//! writes the `vp_token`. A refusal throws an object `{error_code, kind, code}`: `error_code` is
+//! generic prover interface (G4) instantiated at the default nym_auth rulebook. Its `answer`
+//! answers the engine's `prove` ask: a job on siros-zkp-catalogues' wire in, the answer on the
+//! wire out. `vpTokenJson` writes the `vp_token`. A refusal throws an object `{error_code, kind, code}`: `error_code` is
 //! what the wallet sends the verifier (`zkp_req`, Section 5).
 
 #![deny(missing_docs)]
@@ -37,6 +38,7 @@ use siros_zkp_catalogues::artifact::Pinned;
 use siros_zkp_catalogues::prover::{ProofJob, ProofOutput, Prover, ProverFailure};
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
 use siros_zkp_catalogues::system::NymAuthSystem;
+use siros_zkp_catalogues::wire::ProofAnswer;
 use siros_zkp_req::{ErrorCode, ZkpPresentation};
 
 pub mod circuits;
@@ -271,6 +273,21 @@ impl ZkpProvers {
     pub fn prove_job(&self, job: &JsProofJob) -> Result<JsProofOutput, JsValue> {
         let output = Prover::prove(self, &job.0).map_err(thrown_prover)?;
         Ok(JsProofOutput(output))
+    }
+
+    /// The answer to the engine's `prove` ask: `job` is the job on siros-zkp-catalogues' wire,
+    /// and the answer on the wire holds the proof of the loaded system or its refusal. A job
+    /// that does not decode gets the refusal its decoder names. The page passes the bytes of the
+    /// ask's base64url `job`, and answers the base64url of the result.
+    ///
+    /// # Errors
+    ///
+    /// Throws `{kind: "host"}` with `answer_unencodable` when the answer does not encode.
+    #[wasm_bindgen(js_name = answer)]
+    pub fn answer(&self, job: &[u8]) -> Result<Vec<u8>, JsValue> {
+        ProofAnswer::of(job, self)
+            .encode()
+            .map_err(|_| host("answer_unencodable"))
     }
 }
 

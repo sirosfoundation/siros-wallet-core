@@ -11,7 +11,8 @@
 //!
 //! Phase 2 reads the query again with the authenticated Verifier, whose `verifier_id` it derives
 //! (nym_auth rulebook, "Verifier identity"). It revalidates each credential at the platform's
-//! clock, then presents a `ZkpPresentation` the host's prover proves (Sections 4, 6.1).
+//! clock, then presents a `ZkpPresentation` of the proof the host's prover makes (Sections 4,
+//! 6.1).
 //!
 //! [`Registered`] holds a nym_auth credential under the format `zkp_req`, its IssuerSigned in the
 //! [`DOCUMENT`] the plug-in reads. No `mso_mdoc` query matches a credential of that format
@@ -19,11 +20,13 @@
 //!
 //! Its host modules (design doc, decision 13):
 //! - the core's `Platform`;
-//! - [`NymProver`], which shares the host's [`Prover`] over [`NymAuthRulebook`];
 //! - [`NymSecrets`], the store of the seeds the issuers delivered.
 //!
-//! The device key's signature is an effect of phase 2 (design decision D2): the presentation
-//! asks for it, and the host's prover proves once the keystore answers.
+//! The device key's signature and the proof are effects of phase 2 (design decision D2). The
+//! presentation asks for the signature (`SignAsk`). Once the keystore answers, it asks the
+//! host's prover for the proof (`FormatAsk`): the input is the prover's job on the wire, and the
+//! answer is the prover's on the wire ([`crate::wire`]). A host that links a
+//! `Prover<NymAuthRulebook>` answers with [`crate::wire::ProofAnswer::of`].
 
 mod option;
 mod query;
@@ -32,7 +35,6 @@ mod text;
 
 use std::borrow::Cow;
 use std::error::Error;
-use std::sync::Arc;
 
 use siros_explain::Explain;
 use siros_openid4vp::detail;
@@ -52,8 +54,6 @@ use siros_openid4vp::wallet_metadata::Placement;
 use siros_syntax::AllOf;
 
 use crate::attestation::SecretSeed;
-use crate::prover::Prover;
-use crate::rulebook::NymAuthRulebook;
 use crate::system::NymAuthSystem;
 use crate::verifier_id::VerifierIdForm;
 
@@ -83,23 +83,11 @@ pub trait NymSecrets {
     fn secret_seed(&self, credential: &CredentialId<'_>) -> Result<SecretSeed, Fault>;
 }
 
-/// The host's prover over [`NymAuthRulebook`]. A presentation's last step proves once the
-/// keystore signs, and the signature can come later than `present` (design decision D2). That
-/// step holds its own handle on the prover until then.
-///
-/// # Implementing
-///
-/// The app shares the prover of the systems it loaded. `testing::TestProver` is the double.
-pub trait NymProver {
-    /// The prover, shared with each presentation that waits on its signature.
-    fn prover(&self) -> Arc<dyn Prover<NymAuthRulebook> + Send + Sync>;
-}
+/// The modules the plug-in's phase 2 calls: the core's `Platform` for the proof time, and the
+/// host's [`NymSecrets`].
+pub trait NymHost: Has<dyn Platform> + Has<dyn NymSecrets> {}
 
-/// The modules the plug-in's phase 2 calls: the core's `Platform` for the proof time, the host's
-/// [`NymProver`], and its [`NymSecrets`].
-pub trait NymHost: Has<dyn Platform> + Has<dyn NymProver> + Has<dyn NymSecrets> {}
-
-impl<H> NymHost for H where H: Has<dyn Platform> + Has<dyn NymProver> + Has<dyn NymSecrets> {}
+impl<H> NymHost for H where H: Has<dyn Platform> + Has<dyn NymSecrets> {}
 
 /// The `zkp_req` format plug-in. Its `verifier_id` takes the one form the Verifiers' trust
 /// framework fixes (nym_auth rulebook, "Verifier identity").

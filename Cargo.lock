@@ -1592,9 +1592,11 @@ dependencies = [
  "siros-trust",
  "siros-ts12",
  "siros-x509",
+ "siros-zkp-catalogues",
  "thiserror 2.0.21",
  "tokio",
  "wmp-core",
+ "zeroize",
 ]
 
 [[package]]
