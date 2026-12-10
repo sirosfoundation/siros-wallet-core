@@ -13,7 +13,10 @@ export interface WasmEngineConfig {
   kv?: FlowStash;
   /** Each `wmp.flow.progress`, `wmp.flow.complete` and `wmp.flow.error`, as JSON-RPC text. */
   onNotification?(message: string): void;
-  /** The clock in seconds since the Unix epoch, for a fixed clock in tests. */
+  /**
+   * The clock in seconds since the Unix epoch, for a fixed clock in tests. A call that throws or
+   * answers no finite number fails the request with `-32603`.
+   */
   now?(): number;
   /** The mini host's transaction code. */
   txCode?: string;

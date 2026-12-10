@@ -215,7 +215,7 @@ fn engine(kv: &Arc<PageKv>, host: &Arc<PageHost>, sink: &Arc<Notifications>) -> 
     });
     Dispatcher::new(
         Arc::new(ports),
-        Arc::new(|| NOW),
+        Arc::new(|| Ok(NOW)),
         entropy,
         Some(sink.clone() as Arc<dyn wmp_core::transport::Transport>),
     )

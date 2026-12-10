@@ -103,11 +103,15 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 ///   page here alone.
 /// - `wording` (optional, with the mini host): `{locales, sources}`, the wording of the
 ///   presentation core's screens. The mini host gives its wallet to the core path only with it.
-/// - `now` (optional): `() -> unix seconds`, for a fixed clock in tests. A call that throws or
-///   answers no finite number fails the request with `-32603`.
+/// - `now` (optional): `() -> unix seconds`, for a fixed clock in tests. Each request reads the
+///   clock first. A call that throws or answers no finite number fails the request with
+///   `-32603`.
 /// - `policy` (optional): the deployment policies, each a setting of the Go engine
 ///   ([`policy`]). An absent member keeps its default; an unknown member or value fails the
 ///   construction.
+///
+/// A member that is `undefined` or `null` is absent. A present member of another type than its
+/// declaration's, such as a callback that is no function, fails the construction.
 #[wasm_bindgen]
 pub struct WasmEngine {
     dispatcher: Dispatcher,
@@ -131,21 +135,13 @@ impl WasmEngine {
         let mut mini_public_jwk: Option<serde_json::Value> = None;
         let host: std::sync::Arc<dyn engine_ports::Host> = match member(&config, "host") {
             Ok(host) if host.is_string() && host.as_string().as_deref() == Some("mini") => {
-                let tx_code = member(&config, "txCode")
-                    .ok()
-                    .and_then(|v| v.as_string())
-                    .unwrap_or_default();
-                let open_authorization = optional(&config, "openAuthorization");
-                // A string member — `optional` is function-typed (the
-                // host callbacks); the client key JWK is read raw.
-                let client_key_jwk = member(&config, "clientKeyJwk")
-                    .ok()
-                    .and_then(|v| v.as_string());
+                // An absent transaction code is the empty one.
+                let tx_code = text(&config, "txCode")?.unwrap_or_default();
+                let open_authorization = optional(&config, "openAuthorization")?;
+                let client_key_jwk = text(&config, "clientKeyJwk")?;
                 // The PID's signing key, when the harness carries one
                 // (the HAIP profile's x5c-chained credential).
-                let pid_signing_jwk = member(&config, "pidSigningJwk")
-                    .ok()
-                    .and_then(|v| v.as_string());
+                let pid_signing_jwk = text(&config, "pidSigningJwk")?;
                 let mini = mini::MiniHost::new(
                     tx_code,
                     client_key_jwk,
@@ -172,51 +168,48 @@ impl WasmEngine {
             }
             Ok(host) => std::sync::Arc::new(ports::JsHost {
                 sign: required(&host, "sign")?,
-                r#match: optional(&host, "match").unwrap_or_else(no_refuse),
-                consent: optional(&host, "consent").unwrap_or_else(no_refuse),
-                tx_code: optional(&host, "txCode").unwrap_or_else(no_refuse),
-                open_authorization: optional(&host, "openAuthorization").unwrap_or_else(no_refuse),
-                vp: optional(&host, "vp").unwrap_or_else(no_refuse),
-                dpop_proof: optional(&host, "dpopProof").unwrap_or_else(no_refuse),
-                attestation: optional(&host, "attestation").unwrap_or_else(no_refuse),
-                progress: optional(&host, "progress"),
-                signing_key: optional(&host, "signingKey"),
-                credential_selection: optional(&host, "credentialSelection"),
-                key_attestation: optional(&host, "keyAttestation"),
-                holder_commitment: optional(&host, "holderCommitment"),
-                auxiliary_data: optional(&host, "auxiliaryData"),
+                r#match: optional(&host, "match")?.unwrap_or_else(no_refuse),
+                consent: optional(&host, "consent")?.unwrap_or_else(no_refuse),
+                tx_code: optional(&host, "txCode")?.unwrap_or_else(no_refuse),
+                open_authorization: optional(&host, "openAuthorization")?.unwrap_or_else(no_refuse),
+                vp: optional(&host, "vp")?.unwrap_or_else(no_refuse),
+                dpop_proof: optional(&host, "dpopProof")?.unwrap_or_else(no_refuse),
+                attestation: optional(&host, "attestation")?.unwrap_or_else(no_refuse),
+                progress: optional(&host, "progress")?,
+                signing_key: optional(&host, "signingKey")?,
+                credential_selection: optional(&host, "credentialSelection")?,
+                key_attestation: optional(&host, "keyAttestation")?,
+                holder_commitment: optional(&host, "holderCommitment")?,
+                auxiliary_data: optional(&host, "auxiliaryData")?,
                 // Issue #59's client-held key callbacks, both optional
                 // (absent → the legacy engine-held mode: this engine IS
                 // the client in the browser).
-                response_encryption_key: optional(&host, "responseEncryptionKey"),
-                decrypt_credential_response: optional(&host, "decryptCredentialResponse"),
+                response_encryption_key: optional(&host, "responseEncryptionKey")?,
+                decrypt_credential_response: optional(&host, "decryptCredentialResponse")?,
                 presentation: ports::PresentationCallbacks {
-                    wallet: optional(&host, "wallet"),
-                    core_consent: optional(&host, "coreConsent"),
-                    authentication: optional(&host, "authentication"),
-                    act: optional(&host, "act"),
-                    seed: optional(&host, "seed"),
-                    prove: optional(&host, "prove"),
+                    wallet: optional(&host, "wallet")?,
+                    core_consent: optional(&host, "coreConsent")?,
+                    authentication: optional(&host, "authentication")?,
+                    act: optional(&host, "act")?,
+                    seed: optional(&host, "seed")?,
+                    prove: optional(&host, "prove")?,
                 },
             }),
             Err(err) => return Err(err),
         };
 
-        // The kv member is an object — `optional` is function-typed (the
-        // callbacks), so `member` reads it raw and the callbacks come
-        // out of it. A config that carries no kv (or no callbacks)
-        // falls back to the in-memory store inside JsKeyValue.
-        let kv_config = member(&config, "kv").ok().filter(|kv| !kv.is_undefined());
-        let (kv_get, kv_put, kv_del) = match &kv_config {
+        // The kv member is an object of callbacks. A config without it
+        // keeps the flow stash and the session records in memory.
+        let (kv_get, kv_put, kv_del) = match present(&config, "kv")? {
             Some(kv) => (
-                optional(kv, "get"),
-                optional(kv, "put"),
-                optional(kv, "del"),
+                optional(&kv, "get")?,
+                optional(&kv, "put")?,
+                optional(&kv, "del")?,
             ),
             None => (None, None, None),
         };
 
-        let now = optional(&config, "now");
+        let now = optional(&config, "now")?;
 
         let policy = member(&config, "policy")?;
         let policy: serde_json::Value = if policy.is_undefined() || policy.is_null() {
@@ -236,7 +229,7 @@ impl WasmEngine {
             host,
             pdp: std::sync::Arc::new(JsPdp::new(
                 required(&pdp, "evaluate")?,
-                optional(&pdp, "resolve"),
+                optional(&pdp, "resolve")?,
             )),
             kv: std::sync::Arc::new(JsKeyValue::new(kv_get, kv_put, kv_del)),
             telemetry: std::sync::Arc::new(NoTelemetry),
@@ -251,20 +244,21 @@ impl WasmEngine {
             ),
         });
 
-        // wmp-core's session clock is infallible, so a read that fails cannot refuse through it.
-        // The failure is named on the console and the service sees unix time 0, as the server's
-        // clock does (main's 790b7c1e).
-        let clock: wmp_core::sessionservice::Clock = match now {
+        // The dispatcher reads the clock at the start of each request, and a failed read answers
+        // -32603.
+        let clock: dispatch::PageClock = match now {
             Some(now) => std::sync::Arc::new(move || {
-                now.call0(&JsValue::NULL)
-                    .ok()
-                    .and_then(|value| value.as_f64())
+                let value = now
+                    .call0(&JsValue::NULL)
+                    .map_err(|err| format!("the page's now() threw: {err:?}"))?;
+                value
+                    .as_f64()
                     .and_then(unix_seconds)
-                    .unwrap_or_else(|| unreadable_clock("the page's now() answers no unix second"))
+                    .ok_or_else(|| format!("the page's now() answers no unix second: {value:?}"))
             }),
             None => std::sync::Arc::new(|| {
                 unix_seconds(js_sys::Date::now() / 1000.0)
-                    .unwrap_or_else(|| unreadable_clock("Date.now() answers no unix second"))
+                    .ok_or_else(|| "Date.now() answers no unix second".to_owned())
             }),
         };
 
@@ -277,7 +271,7 @@ impl WasmEngine {
         // alone never carries (the Digital Credentials API response:
         // OpenID4VP 1.0 §8.4) reach the page this way; a config without
         // the callback drops them (the legacy behaviour).
-        let outgoing = optional(&config, "onNotification").map(|sink| {
+        let outgoing = optional(&config, "onNotification")?.map(|sink| {
             std::sync::Arc::new(OutgoingTransport::new(sink))
                 as std::sync::Arc<dyn wmp_core::transport::Transport>
         });
@@ -334,27 +328,6 @@ impl WasmEngine {
     }
 }
 
-/// A JSON-RPC error object for the rejections — plain-object shaped
-/// through the same JSON round-trip.
-/// The session clock's answer to a read that fails: `reason` goes to `console.error`, and the
-/// answer is unix time 0.
-fn unreadable_clock(reason: &str) -> i64 {
-    let message = format!("engine-adapter-wasm: {reason}; the session service sees unix time 0");
-    let console = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("console"));
-    let error = console
-        .as_ref()
-        .ok()
-        .and_then(|console| js_sys::Reflect::get(console, &JsValue::from_str("error")).ok())
-        .and_then(|error| error.dyn_into::<js_sys::Function>().ok());
-    if let (Ok(console), Some(error)) = (console, error) {
-        // The console is the one place this read can report to; a console that throws hides it.
-        if error.call1(&console, &JsValue::from_str(&message)).is_err() {
-            return 0;
-        }
-    }
-    0
-}
-
 /// Whole unix seconds from a JavaScript number. `None` for a value that is
 /// not finite, or that lies outside `i64`.
 fn unix_seconds(seconds: f64) -> Option<i64> {
@@ -364,6 +337,8 @@ fn unix_seconds(seconds: f64) -> Option<i64> {
     (whole.is_finite() && whole >= -bound && whole < bound).then_some(whole as i64)
 }
 
+/// A JSON-RPC error object for the rejections — plain-object shaped
+/// through the same JSON round-trip.
 fn rpc_error(code: i32, message: &str) -> JsValue {
     let error = serde_json::json!({ "code": code, "message": message });
     let text = serde_json::to_string(&error).unwrap_or_default();
@@ -379,15 +354,37 @@ fn member(object: &JsValue, name: &str) -> Result<JsValue, JsValue> {
 
 /// A required function member of the config.
 fn required(object: &JsValue, name: &str) -> Result<js_sys::Function, JsValue> {
-    optional(object, name)
+    optional(object, name)?
         .ok_or_else(|| JsValue::from_str(&format!("the engine config is missing {name:?}")))
 }
 
-/// An optional function member of the config.
-fn optional(object: &JsValue, name: &str) -> Option<js_sys::Function> {
-    js_sys::Reflect::get(object, &JsValue::from_str(name))
-        .ok()
-        .and_then(|value| value.dyn_into::<js_sys::Function>().ok())
+/// An optional member of the config: `None` when it is `undefined` or `null`.
+fn present(object: &JsValue, name: &str) -> Result<Option<JsValue>, JsValue> {
+    let value = member(object, name)?;
+    Ok((!value.is_undefined() && !value.is_null()).then_some(value))
+}
+
+/// An optional function member of the config. A member of another type is refused: a page whose
+/// callback is misshapen must not run as one that gave none.
+fn optional(object: &JsValue, name: &str) -> Result<Option<js_sys::Function>, JsValue> {
+    present(object, name)?
+        .map(|value| {
+            value.dyn_into::<js_sys::Function>().map_err(|_| {
+                JsValue::from_str(&format!("the engine config's {name:?} is no function"))
+            })
+        })
+        .transpose()
+}
+
+/// An optional string member of the config. A member of another type is refused.
+fn text(object: &JsValue, name: &str) -> Result<Option<String>, JsValue> {
+    present(object, name)?
+        .map(|value| {
+            value.as_string().ok_or_else(|| {
+                JsValue::from_str(&format!("the engine config's {name:?} is no string"))
+            })
+        })
+        .transpose()
 }
 
 /// The peer-transport forwarder: the engine's outgoing notifications —

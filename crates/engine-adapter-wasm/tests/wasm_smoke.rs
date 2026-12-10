@@ -1100,3 +1100,60 @@ async fn the_pages_commitments_ride_the_proof() {
             "path": ["member_commitment"], "commitment": psc}])
     );
 }
+
+/// The engine's `now` documentation: "A call that throws or answers no finite number fails the
+/// request with -32603." wmp-core's session clock would otherwise read unix time 0, at which no
+/// session expires.
+#[wasm_bindgen_test]
+async fn a_clock_that_fails_answers_an_internal_error() {
+    for body in ["throw new Error('no clock');", "return 'soon';"] {
+        let config = config();
+        js_sys::Reflect::set(
+            &config,
+            &JsValue::from_str("now"),
+            &js_sys::Function::new_with_args("", body),
+        )
+        .expect("set the clock");
+        let engine = WasmEngine::new(config.into()).expect("the engine builds");
+        let refused = call(
+            &engine,
+            "wmp.session.create",
+            params(
+                r#"{
+                    "wmp": {"version": "0.1", "sender": "js-smoke"},
+                    "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                    "security": {"mode": "tls"}
+                }"#,
+            ),
+        )
+        .await
+        .expect_err("the request fails");
+        let code = js_sys::Reflect::get(&refused, &JsValue::from_str("code"))
+            .expect("a JSON-RPC error")
+            .as_f64();
+        assert_eq!(code, Some(-32603.0), "{body}: {refused:?}");
+    }
+}
+
+/// A config member of the wrong type is refused: a page whose callback is misshapen must not run
+/// as one that gave none, whose ask the engine reads as unanswered.
+#[wasm_bindgen_test]
+fn a_member_that_is_no_function_is_refused() {
+    let config = config();
+    let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+    js_sys::Reflect::set(
+        &host,
+        &JsValue::from_str("wallet"),
+        &JsValue::from_str("not a callback"),
+    )
+    .expect("set the wallet member");
+    let refused = WasmEngine::new(config.into())
+        .err()
+        .and_then(|reason| reason.as_string());
+    assert!(
+        refused
+            .as_deref()
+            .is_some_and(|reason| reason.contains("\"wallet\"")),
+        "{refused:?}"
+    );
+}
