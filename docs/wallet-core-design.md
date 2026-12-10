@@ -7611,7 +7611,15 @@ names):
 4. A request with a `zkp_req` query restarts on `main`'s path when the host does not prove
    (`Host::proves`). The check comes after the authentication and before phase 1. Such a host
    answers zkp_req through `main`'s `request_vp`, so no feature is lost.
-5. Every other refusal of the core is final.
+5. The flow's start holds a link as a string, a DC API request as an object with `origin`, or
+   `main`'s parameter form: the link's query members as an object without `origin`. The SDKs
+   start every presentation in that form.
+   - Members that are all strings, with a `request_uri` and a `client_id` (RFC 9101 §5.2), make
+     the link `openid4vp://?` and their form-encoded query. The core path reads it as any link.
+   - Any other parameter form restarts on `main`'s path before the core path reads it:
+     parameters or `request` by value, a bare `request_uri`, or a member that is no string.
+     `main`'s path reads each.
+6. Every other refusal of the core is final.
 
 **The width list.** Each rule refuses a request that `main`'s flow answers. The restart keeps
 that feature:

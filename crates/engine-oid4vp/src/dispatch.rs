@@ -6,6 +6,8 @@
 //!    core path the host does not answer, restarts the flow on `main`'s path before any reply
 //!    left. So does a request with a `zkp_req` query on a host that does not prove
 //!    (`Host::proves`), before any End-User ask: such a host presents zkp_req on `main`'s path.
+//!    So does a start in `main`'s parameter form without a `request_uri` and a `client_id`,
+//!    before the core path reads it.
 //! 3. Every other refusal is final, and its reply waits for the End-User.
 //!
 //! This file alone names `main`'s path, `engine_oid4vp_legacy`.
@@ -72,6 +74,7 @@ impl Oid4vpFlow {
         let reason = match why {
             Restart::Width(rule) => rule.name(),
             Restart::HostPort(ask) => ask,
+            Restart::Parameters => "parameters",
         };
         ctx.progress("legacy_path", &json!({ "reason": reason }))
             .await?;

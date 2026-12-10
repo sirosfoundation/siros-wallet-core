@@ -12,7 +12,8 @@
 //! 6. the delivery, which the hold point releases.
 //!
 //! A step's refusal under a width rule ends the core path with a restart on `main`'s path. So
-//! does a `zkp_req` query on a host that does not prove (`Host::proves`).
+//! does a `zkp_req` query on a host that does not prove (`Host::proves`), and a start in `main`'s
+//! parameter form without a `request_uri` and a `client_id`.
 
 use std::sync::Arc;
 
@@ -52,7 +53,7 @@ use siros_zkp_catalogues::attestation::SecretSeed;
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::{FlowStartParams, FlowStartResult};
 
-use crate::arrive::{self, Start};
+use crate::arrive::{self, Read, Start};
 use crate::decryption::{EngineRequestDecryption, Random};
 use crate::fault::fault;
 use crate::hold::{Acted, Held, Released};
@@ -92,6 +93,9 @@ pub enum Restart {
     /// The host answers no ask of the core path: the dispatcher's first rule, read at the ask.
     /// A host that does not prove answers no `request_proof`, read before phase 1.
     HostPort(&'static str),
+    /// The start is `main`'s parameter form without a `request_uri` and a `client_id`: parameters
+    /// or `request` by value, or a bare `request_uri`. `main`'s path reads it.
+    Parameters,
 }
 
 /// How the core path ended a flow.
@@ -814,7 +818,15 @@ pub(crate) async fn run(
     wallet: WalletData,
 ) -> Result<Ended, HandlerError> {
     let policy = setup.dc_api_errors;
-    let start = arrive::read(params).map_err(flow_error)?;
+    let start = match arrive::read(params).map_err(flow_error)? {
+        Read::Core(start) => start,
+        Read::Main => {
+            return Ok(Ended::Restart {
+                why: Restart::Parameters,
+                fetched: Vec::new(),
+            })
+        }
+    };
     ctx.progress(
         "parsing_request",
         &json!({ "message": "parsing the authorization request" }),

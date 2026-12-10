@@ -370,24 +370,39 @@ fn link() -> String {
 
 /// Catches an app's `Content-Type` lost at the SDK's boundary: the core path then reads no
 /// Request Object (RFC 9101 §5.2.3) and the presentation by reference never reaches the Verifier.
+/// Each start an app sends presents: the link, and its query members as an object, the form the
+/// SDKs' `startPresentation` sends.
 #[test]
 fn a_request_by_reference_presents_on_the_core_path_through_the_sdk() {
-    let presented = present(json!(link()));
-    assert_eq!(
-        presented.completion["presented"],
-        json!(true),
-        "the core path presents: {}",
-        presented.completion
-    );
-    let posts = posted(&presented.sent);
-    let [form] = posts.as_slice() else {
-        panic!("§8.2: one POST to the Response URI, got {posts:?}")
-    };
-    let mut names: Vec<&str> = form.iter().map(|(name, _)| name.as_str()).collect();
-    names.sort_unstable();
-    assert_eq!(names, ["state", "vp_token"], "§8.2: vp_token and state");
-    assert!(
-        form.contains(&("state".to_owned(), STATE.to_owned())),
-        "§5.2: state as received"
-    );
+    let starts = [
+        ("the link", json!(link())),
+        (
+            "the link's members",
+            json!({"client_id": SAN, "request_uri": REQUEST_URI}),
+        ),
+    ];
+    for (start, params) in starts {
+        let presented = present(params);
+        assert_eq!(
+            presented.completion["presented"],
+            json!(true),
+            "{start}: the core path presents: {}",
+            presented.completion
+        );
+        let posts = posted(&presented.sent);
+        let [form] = posts.as_slice() else {
+            panic!("{start}: §8.2: one POST to the Response URI, got {posts:?}")
+        };
+        let mut names: Vec<&str> = form.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["state", "vp_token"],
+            "{start}: §8.2: vp_token and state"
+        );
+        assert!(
+            form.contains(&("state".to_owned(), STATE.to_owned())),
+            "{start}: §5.2: state as received"
+        );
+    }
 }

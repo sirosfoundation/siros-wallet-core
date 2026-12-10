@@ -2,6 +2,9 @@
 //! stand-in here, before the core path sent the Verifier anything or asked the End-User. One
 //! request per class of final rule never reaches `main`'s path. The oracle is the width list
 //! (design §10.4) and the rules' specification sentences.
+//!
+//! Each form of a flow's start takes the path that reads it. The oracle is `main`'s flow, which
+//! reads every form: a link, a DC API request, and the link's query members as an object.
 
 mod common;
 
@@ -29,8 +32,8 @@ struct Ran {
     completion: Value,
 }
 
-/// The flow of the link `uri`, its `request_uri` answered by `object`.
-async fn run(uri: &str, object: Option<HttpResponse>) -> Ran {
+/// The flow of the start `params`, its `request_uri` answered by `object`.
+async fn run(params: Value, object: Option<HttpResponse>) -> Ran {
     let log = Arc::new(Log::default());
     let mut answers = vec![(RESPONSE_URI.to_owned(), ok("application/json", "{}"))];
     if let Some(object) = object {
@@ -49,7 +52,7 @@ async fn run(uri: &str, object: Option<HttpResponse>) -> Ran {
         Arc::new(Trust::permitting(Arc::clone(&log))),
         Arc::clone(&legacy),
     )
-    .start_flow(&ctx, &start(json!(uri)))
+    .start_flow(&ctx, &start(params))
     .await
     .expect("the flow ends");
     let legacy = *legacy.starts.lock().expect("starts");
@@ -138,7 +141,7 @@ async fn each_width_rule_restarts_on_mains_path_before_the_core_sends_or_asks() 
         ),
     ];
     for (row, uri, object) in rows {
-        let ran = run(&uri, object).await;
+        let ran = run(json!(uri), object).await;
         assert_eq!(ran.legacy, 1, "{row}: {:?} {:?}", ran.log, ran.completion);
         let acted = ran.log.iter().any(|line| {
             line.starts_with("http POST") || (line.starts_with("ask") && line != "ask wallet")
@@ -186,7 +189,7 @@ async fn no_final_rule_reaches_mains_path() {
         ),
     ];
     for (row, object) in rows {
-        let ran = run(&link(SAN), object).await;
+        let ran = run(json!(link(SAN)), object).await;
         assert_eq!(ran.legacy, 0, "{row}: {:?}", ran.log);
         assert_eq!(
             ran.completion["refused"],
@@ -201,4 +204,83 @@ async fn no_final_rule_reaches_mains_path() {
 fn base64_url(text: &str) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text)
+}
+
+/// Catches a start form that neither path serves. `main`'s flow reads the link's query members as
+/// an object; SDK apps start every presentation so. The core path reads those that name a
+/// `request_uri` and a `client_id` as it reads the link (RFC 9101 §5.2), and restarts the others
+/// on `main`'s path before it sends or asks anything.
+#[tokio::test]
+async fn each_start_form_takes_the_path_that_reads_it() {
+    let object = || signed("direct_post", &p256_key(), "");
+    let dc_api = json!({
+        "origin": "https://client.example.org",
+        "protocol": "openid4vp-v1-unsigned",
+        "data": {
+            "response_type": "vp_token",
+            "response_mode": "dc_api",
+            "nonce": NONCE,
+            "dcql_query": pid_query(),
+        },
+    });
+    let by_value = json!({
+        "client_id": SAN,
+        "response_type": "vp_token",
+        "response_mode": "direct_post",
+        "nonce": NONCE,
+        "response_uri": RESPONSE_URI,
+        "state": STATE,
+        "dcql_query": pid_query().to_string(),
+    });
+    let request = signed_object(&payload(SAN, "direct_post", &p256_key(), &pid_query(), ""));
+    // (row, start, the core path presents)
+    let rows: [(&str, Value, bool); 8] = [
+        ("the link", json!(link(SAN)), true),
+        (
+            "the link's members",
+            json!({"client_id": SAN, "request_uri": REQUEST_URI}),
+            true,
+        ),
+        (
+            "the link's members, request_uri_method get",
+            json!({"client_id": SAN, "request_uri": REQUEST_URI, "request_uri_method": "get"}),
+            true,
+        ),
+        ("a DC API request", dc_api, true),
+        (
+            "a bare request_uri",
+            json!({"request_uri": REQUEST_URI}),
+            false,
+        ),
+        ("parameters by value", by_value, false),
+        (
+            "request by value",
+            json!({"client_id": SAN, "request": request}),
+            false,
+        ),
+        (
+            "a member that is no string",
+            json!({"client_id": SAN, "request_uri": REQUEST_URI, "max_age": 60}),
+            false,
+        ),
+    ];
+    for (row, params, core) in rows {
+        let ran = run(params, object()).await;
+        if core {
+            assert_eq!(ran.legacy, 0, "{row}: {:?}", ran.log);
+            assert_eq!(
+                ran.completion["presented"],
+                json!(true),
+                "{row}: {:?} {:?}",
+                ran.log,
+                ran.completion
+            );
+        } else {
+            assert_eq!(ran.legacy, 1, "{row}: {:?} {:?}", ran.log, ran.completion);
+            let acted = ran.log.iter().any(|line| {
+                line.starts_with("http") || (line.starts_with("ask") && line != "ask wallet")
+            });
+            assert!(!acted, "{row}: {:?}", ran.log);
+        }
+    }
 }

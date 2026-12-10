@@ -1037,6 +1037,11 @@ All notable changes to this workspace. The format follows
   member, empty by default. The core path reads the `Content-Type` of a Request Object (RFC 9101
   §5.2.3). Without it, an SDK app's request by reference failed with "another media type".
 - engine-adapter-wasm refuses a fetch answer whose flat header array holds an odd count of items.
+- engine-oid4vp reads a flow start that is an object without `origin` as `main`'s parameter
+  form: the link's query members, which the SDKs' `startPresentation` sends. Members with a
+  `request_uri` and a `client_id` make the link `openid4vp://?<members>`, which the core path
+  reads. Any other parameter form restarts on `main`'s path. The core path read every object as a
+  DC API request, and ended these starts with -31006 "the DC API request names no origin".
 - The mini-wallet reads `seedCommits` and `credentialUsable` from the presenter wasm's module.
   It looked for them on `ZkpPresenter`, so the receipt check and the expiry filter never ran the
   wasm's check.
