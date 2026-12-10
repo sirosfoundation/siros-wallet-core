@@ -9,7 +9,7 @@ use siros_openid4vp::request::Curve;
 use siros_openid4vp::wallet::Holder;
 use siros_sdjwt::{
     HolderKeyFault, JwkCoordinate, PermanentClaim, Registered, RegistrationError, Resolved,
-    SdJwtVc, SigningAlg, ValidityClaim,
+    SdJwtVc, SdJwtVcTyp, SigningAlg, ValidityClaim,
 };
 use siros_testkit::sd_jwt_issuer;
 
@@ -129,7 +129,7 @@ fn refusals() {
 }
 
 /// SD-JWT VC §3.2.2: a disclosure of a registered claim or of a sub-claim of one refuses the
-/// credential; §3.2.1: its `typ` is `dc+sd-jwt`.
+/// credential.
 #[test]
 fn sd_jwt_vc_refusals() {
     for (claim, permanent) in [
@@ -159,13 +159,28 @@ fn sd_jwt_vc_refusals() {
             claim: PermanentClaim::Cnf
         }),
     );
-    for header in [r#"{"alg":"ES256"}"#, r#"{"alg":"ES256","typ":"JWT"}"#] {
+}
+
+/// SD-JWT VC -28 §2.2.1: the Issuer-signed JWT's `typ` is `dc+sd-jwt`. Draft -18 §2.2.1 accepts
+/// the legacy `vc+sd-jwt` beside it. Another `typ`, RFC 9901 A.4's among them, makes no view.
+#[test]
+fn the_issuer_signed_typ() {
+    let rows: [(Option<&str>, Result<SdJwtVcTyp, RegistrationError>); 5] = [
+        (Some("dc+sd-jwt"), Ok(SdJwtVcTyp::Dc)),
+        (Some("vc+sd-jwt"), Ok(SdJwtVcTyp::LegacyVc)),
+        (Some("example+sd-jwt"), Err(RegistrationError::Typ)),
+        (Some("JWT"), Err(RegistrationError::Typ)),
+        (None, Err(RegistrationError::Typ)),
+    ];
+    for (typ, expected) in rows {
+        let header = match typ {
+            Some(typ) => format!(r#"{{"alg":"ES256","typ":"{typ}"}}"#),
+            None => r#"{"alg":"ES256"}"#.to_owned(),
+        };
+        let issued = compact_under(&header, r#"{"vct":"t"}"#, &[]);
         assert_eq!(
-            Registered::of(
-                &compact_under(header, r#"{"vct":"t"}"#, &[]),
-                &Resolved::default()
-            ),
-            Err(RegistrationError::Typ),
+            Registered::of(&issued, &Resolved::default()).map(|registered| registered.typ()),
+            expected,
             "{header}"
         );
     }

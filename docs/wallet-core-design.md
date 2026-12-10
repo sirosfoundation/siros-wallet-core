@@ -3198,6 +3198,17 @@ Verifier generate the nonce (item 2) and validate the presentation's nonce bindi
 wallet's reciprocal duty is that binding (§7.1 item 10), which the Session gives every
 presentation. The core keeps no state between flows.
 
+**31. The legacy `vc+sd-jwt` typ.** SD-JWT VC -28 §2.2.1: "The typ value MUST use dc+sd-jwt."
+Draft -18 §2.2.1 adds a note: "both vc+sd-jwt and dc+sd-jwt should be accepted as the value of
+the typ header for a reasonable transitional period." Draft -19 removed the note. siros-sdjwt's
+registration keeps it (decision 22):
+- an Issuer-signed JWT of either `typ` registers under the format and document key `dc+sd-jwt`;
+- `Registered::typ` records which one it carries, as an `SdJwtVcTyp`;
+- the presentation carries the Issuer-signed JWT as issued.
+
+Any other `typ` makes no view (`RegistrationError::Typ`). `main` reads no `typ`, so it registers
+those too.
+
 ### 4.7 Established crates
 
 The design implements no standard an established crate implements as it needs. A candidate
@@ -6003,6 +6014,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `ResolvedCurve` | `sdjwt::error` | A curve a refusal names | Holds: private text; `From<Curve>` |
 | `IssuerJwt` | `sdjwt::sd_jwt` | The Issuer-signed JWT in compact form | Holds: private; only `SdJwt::issuer_jwt` makes one |
 | `JwtType` | `sdjwt::sd_jwt` | The Issuer-signed JWT's `typ` | Holds: private; only `SdJwt::typ` makes one |
+| `SdJwtVcTyp` | `sdjwt::registration` | An Issuer-signed JWT's `typ` that registers: `dc+sd-jwt`, or the legacy `vc+sd-jwt` (reading 31) | Holds: an enum of the two |
 | `KbSigningInput` | `sdjwt::key_binding` | What the holder's key signs | Holds: private; only `KeyBinding::signing_input` makes one |
 | `KbSignature` | `sdjwt::key_binding` | A Key Binding JWT's signature | Holds: private bytes in their role |
 | `SdJwtKb` | `sdjwt::key_binding` | The presentation as sent | Holds: private; only `KeyBinding::assemble` makes one |
@@ -6865,8 +6877,8 @@ downloaded apart from `dl-all.sh`.
 
 ## 9. Decisions
 
-The owner's answers of 2026-11-02 (1 to 14), 2026-11-03 (15 to 19), 2026-11-04 (20) and
-2026-11-07 to 2026-11-09 (21), in the review's numbering.
+The owner's answers of 2026-11-02 (1 to 14), 2026-11-03 (15 to 19), 2026-11-04 (20),
+2026-11-07 to 2026-11-09 (21) and 2026-12-10 (22), in the review's numbering.
 
 **1. A DC API request that fails after the End-User chose.** SIROS's caller uses
 `DcApiErrors::Cancel`; the core keeps both values. A cancelled flow looks like any platform abort,
@@ -7100,6 +7112,10 @@ The code departs from the approved design in these points:
 - `ShownDigest` hashes a text's characters, its styles left out: the matcher draws plain text and
   the wallet styled text, and both derive one record.
 
+**22. The legacy `vc+sd-jwt` typ** (reading 31). siros-sdjwt accepts an Issuer-signed `typ` of
+`vc+sd-jwt` as legacy, as `main` accepts it. `dc+sd-jwt` stays the normal form. The acceptance
+lives in the SD-JWT plug-in, outside siros-openid4vp's rules.
+
 ## 10. The repository
 
 This plan governs the presentation core of sirosfoundation/siros-wallet-core. The branch `flows`
@@ -7292,10 +7308,10 @@ the signature's bytes held as text. Milestone 6 carries over the issued SD-JWT's
 | `SdJwt::x5c` | The issuer chain siros-trust reads at registration. |
 | RFC 9901's examples A.1 to A.4 and §5 (`tests/sd_jwt/rfc9901`) | Carried over as known answers. |
 
-`Registered::of` holds SD-JWT VC's rules over S1: `typ` is `dc+sd-jwt`; no disclosure reveals a
-registered claim or its sub-claims (`SelectivelyDisclosed(PermanentClaim)`); `cnf` is an object
-whose `jwk` has its curve's `kty`, coordinate sizes and an `alg` the curve signs under, each breach
-a `HolderKeyFault`; `nbf` and `exp` are finite. The view writes each number as the issuer did.
+`Registered::of` holds SD-JWT VC's rules over S1: `typ` is `dc+sd-jwt` or the legacy `vc+sd-jwt`
+(reading 31), which `Registered::typ` gives; no disclosure reveals a registered claim or its
+sub-claims (`SelectivelyDisclosed(PermanentClaim)`); `cnf` is an object whose `jwk` has its
+curve's `kty`, coordinate sizes and an `alg` the curve signs under, each breach a `HolderKeyFault`; `nbf` and `exp` are finite. The view writes each number as the issuer did.
 `Registered::holder` gives `Facts::holder`, and `PresentFault::Holder` refuses a credential whose
 fact and document disagree. `SigningAlg` holds the `alg` of the Issuer-signed JWT and of the Key
 Binding JWT: `none` and the MAC algorithms make no value.
