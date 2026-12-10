@@ -31,6 +31,7 @@
     )
 )]
 
+pub mod anchor;
 pub mod channel_transport;
 pub mod context;
 pub mod discovery;
@@ -45,6 +46,7 @@ pub mod methods;
 pub mod mls;
 pub mod peer;
 pub mod principal;
+pub mod principal_gate;
 pub mod profile;
 pub mod proof;
 pub mod registry;

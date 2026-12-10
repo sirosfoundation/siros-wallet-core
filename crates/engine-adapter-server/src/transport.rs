@@ -55,6 +55,12 @@ pub fn router(server: Arc<EngineServer>) -> Router {
     Router::new()
         .route("/wmp", get(get_wmp_ws).post(post_wmp))
         .route("/wmp/events", get(get_events))
+        // The event-stream ticket mint (wmp-transport §4.3.1): a browser
+        // EventSource can set no Authorization header, so the stream GET
+        // authenticates by a single-use ticket this authenticated POST
+        // issues — bound to one session, one principal and the cursor it
+        // was issued for, valid for at most 60 seconds.
+        .route("/wmp/events/ticket", post(post_events_ticket))
         // Issue #77: the invitation create — the QR/deep-link the
         // counterparty consumes out-of-band to bootstrap a session.
         .route("/wmp/invitation", post(post_invitation))
@@ -232,6 +238,15 @@ async fn post_wmp(
     ) {
         Credential::Authenticated(principal) => Some(principal),
         Credential::Anonymous => None,
+        // The jti replay cache could not be consulted (wmp-core
+        // §4.4.8): 503, the proof never accepted unchecked.
+        Credential::Unavailable => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the replay cache is unavailable; retry",
+            )
+                .into_response();
+        }
         Credential::Refused(refusal) => {
             return unauthorized_response(
                 Some(refusal),
@@ -307,6 +322,15 @@ async fn get_wmp_ws(
     ) {
         Credential::Authenticated(principal) => Some(principal),
         Credential::Anonymous => None,
+        // The jti replay cache could not be consulted (wmp-core
+        // §4.4.8): 503, the proof never accepted unchecked.
+        Credential::Unavailable => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the replay cache is unavailable; retry",
+            )
+                .into_response();
+        }
         Credential::Refused(refusal) => {
             return unauthorized_response(
                 Some(refusal),
@@ -503,6 +527,190 @@ async fn ws_loop(
 /// **The redaction:** the log itself withholds `refresh_token`, `dpop_jwk`
 /// and `dpop_key_id` from `wmp.flow.complete` results (go-wmp's replay
 /// redaction), so nothing streams or replays them.
+/// `POST /wmp/events/ticket` (wmp-transport §4.3.1): mints the event
+/// stream's single-use ticket. A browser `EventSource` cannot set an
+/// `Authorization` header, so a client that cannot obtain one
+/// authenticates its stream with a ticket — minted here, authenticated
+/// like any other request, and redeemed by the `GET` that opens the
+/// stream.
+///
+/// The session is named in the `Wmp-Session-Id` header or the
+/// `session_id` query parameter (§4.5's agreement when both); the
+/// optional body `{"last_event_id": "<cursor>"` names the cursor the
+/// ticket is issued for, VALIDATED HERE (§4.3.1: "the page can observe
+/// a POST's status, which is the point of validating there") — a
+/// cursor this stream did not issue, or one past the retention window,
+/// answers `410`. The answer is `{"ticket": ..., "expires_in": ...}`;
+/// the ticket is never logged, and the URL carrying it must not be
+/// passed on in a `Referer`.
+async fn post_events_ticket(
+    State(server): State<Arc<EngineServer>>,
+    headers: HeaderMap,
+    query: axum::extract::Query<rustc_hash::FxHashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> Response {
+    // §4.5's agreement first, then the credential (§4.3.1: every POST of
+    // this binding MUST be authenticated).
+    let query_session = query.get("session_id").cloned();
+    let header_session = header_session_id(&headers);
+    if let (Some(query_id), Some(header_id)) = (&query_session, &header_session) {
+        if query_id != header_id {
+            return rpc_error_response(
+                &serde_json::Value::Null,
+                wmp_core::error::ERR_INVALID_PARAMS as i64,
+                "the Wmp-Session-Id header and the session_id parameter name different sessions",
+                StatusCode::BAD_REQUEST,
+            );
+        }
+    }
+    let session = query_session.or(header_session);
+    let principal = match authenticate(
+        &server,
+        &headers,
+        "POST",
+        "/wmp/events/ticket",
+        session.as_deref(),
+        false,
+    ) {
+        Credential::Authenticated(principal) => principal,
+        Credential::Unavailable => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the replay cache is unavailable; retry",
+            )
+                .into_response();
+        }
+        Credential::Refused(refusal) => {
+            return unauthorized_response(
+                Some(refusal),
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": wmp_core::error::ERR_NOT_AUTHORIZED as i64,
+                        "message": "the presented credential does not verify",
+                    }
+                }),
+            );
+        }
+        Credential::Anonymous => {
+            return unauthorized_response(
+                None,
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": wmp_core::error::ERR_NOT_AUTHORIZED as i64,
+                        "message": "authentication required",
+                    }
+                }),
+            );
+        }
+    };
+    let Some(session) = session else {
+        return (StatusCode::BAD_REQUEST, "session_id is required").into_response();
+    };
+    // The ownership gate, with #88's indistinguishability (§4.3.1): a
+    // session that does not exist and one owned by another principal
+    // answer the same 404.
+    match wmp_core::session::owned_session(&*server.store, &principal, &session) {
+        Ok(Some(_)) => {}
+        Ok(None) => return (StatusCode::NOT_FOUND, "no such session").into_response(),
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the session store cannot answer",
+            )
+                .into_response()
+        }
+    }
+
+    // The cursor the ticket is issued for (§4.3.1): optional, and
+    // validated HERE — the page can observe this POST's status. A
+    // cursor this stream did not issue (`0` or anything the log does
+    // not recognise), or one past the retention window, is a gap: the
+    // mint answers `410` and no ticket is issued.
+    let mut cursor = String::new();
+    if !body.is_empty() {
+        let parsed: Option<serde_json::Value> = serde_json::from_slice(&body).ok();
+        let named = parsed
+            .as_ref()
+            .and_then(|value| value.get("last_event_id"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if !named.is_empty() {
+            let last_id = match named.parse::<u64>() {
+                Ok(0) | Err(_) => {
+                    // An invented initial value such as `0` (§4.3.3:
+                    // "a client MUST NOT invent an initial value") — a
+                    // value this stream never issued.
+                    return (
+                        StatusCode::GONE,
+                        "the last event id names no event this stream issued; resume the session",
+                    )
+                        .into_response();
+                }
+                Ok(last_id) => last_id,
+            };
+            match server.outbox.replay(&session, last_id) {
+                Ok(_) => cursor = named.to_owned(),
+                Err(crate::outbox::ReplayError::Gap) => {
+                    return (
+                        StatusCode::GONE,
+                        "the event log cannot replay from the last event id; resume the session",
+                    )
+                        .into_response();
+                }
+                Err(_) => {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "the event log cannot answer; retry",
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
+
+    // The mint: at least 128 bits from the crypto source, single-use, at
+    // most 60 seconds (§4.3.1), bound to this session, this principal and
+    // the validated cursor. A source that cannot answer mints no ticket —
+    // 503, never a guessable one; the ticket itself is never logged.
+    let now = match crate::handler::unix_now() {
+        Ok(now) => now,
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the system clock does not read",
+            )
+                .into_response()
+        }
+    };
+    let (ticket, expires_in) = match server.tickets.issue(
+        &crate::handler::os_entropy(),
+        &session,
+        &principal.key(),
+        &cursor,
+        now,
+    ) {
+        Some(minted) => minted,
+        None => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the ticket source is unavailable; retry",
+            )
+                .into_response()
+        }
+    };
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        axum::Json(serde_json::json!({
+            "ticket": ticket,
+            "expires_in": expires_in,
+        })),
+    )
+        .into_response()
+}
+
 async fn get_events(
     State(server): State<Arc<EngineServer>>,
     headers: HeaderMap,
@@ -526,32 +734,98 @@ async fn get_events(
     }
     let session = query_session.or(header_session);
 
-    // wmp-transport §4.3.1: "Every POST and every GET of this binding
-    // MUST be authenticated" — the credential is demanded BEFORE the
-    // session question, so no credential (or one that fails its own
-    // verification) answers 401 and learns nothing (#280).
-    let principal = match authenticate(
-        &server,
-        &headers,
-        "GET",
-        "/wmp/events",
-        session.as_deref(),
-        false,
-    ) {
-        Credential::Authenticated(principal) => principal,
+    // The ticket path (wmp-transport §4.3.1): a GET that presents a
+    // ticket is authenticated BY THE TICKET — a browser EventSource
+    // can set no Authorization header — so the Authorization paths
+    // never run for it. Redeemed once, bound to one session and one
+    // principal, the stream replays from the cursor the ticket was
+    // issued for; no long-lived query token is accepted on the stream
+    // (the ticket is single-use and expires within 60 seconds).
+    let ticket = query.get("ticket").cloned();
+    let (principal, ticket_cursor) = match &ticket {
+        Some(ticket) if !ticket.is_empty() => {
+            let Some(session) = session.as_deref() else {
+                return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+            };
+            // The session must exist, indistinguishably (§4.3.1):
+            // unknown and expired sessions answer alike — the
+            // credential-less GET can learn nothing else, and the
+            // ownership is the ticket's own binding, checked at the
+            // redeem against the record's owner.
+            let session_record = match server.store.get(session) {
+                Ok(Some(record)) => record,
+                Ok(None) => return (StatusCode::NOT_FOUND, "no such session").into_response(),
+                Err(_) => {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "the session store cannot answer",
+                    )
+                        .into_response()
+                }
+            };
+            let now = match crate::handler::unix_now() {
+                Ok(now) => now,
+                Err(_) => {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "the system clock does not read",
+                    )
+                        .into_response()
+                }
+            };
+            match server
+                .tickets
+                .redeem(ticket, session, &session_record.owner, now)
+            {
+                // Expired, used, or bound to another session or
+                // principal (§4.3.1): refused with 401.
+                None => return (StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
+                Some(cursor) => (
+                    wmp_core::principal::Principal::new(&session_record.owner, "")
+                        .in_mode(server.config.principal_mode),
+                    // An empty cursor is NO cursor (§4.3.3): the ticket
+                    // was issued for the stream from now.
+                    (!cursor.is_empty()).then_some(cursor),
+                ),
+            }
+        }
         _ => {
-            // The no-credential challenge carries no error code
-            // (RFC 9449 §7.2's rule for unauthenticated requests):
-            // both schemes the engine serves are named.
-            return unauthorized_response(
-                None,
-                serde_json::json!({
-                    "error": {
-                        "code": wmp_core::error::ERR_NOT_AUTHORIZED as i64,
-                        "message": "authentication required",
-                    }
-                }),
-            );
+            // wmp-transport §4.3.1: "Every POST and every GET of this
+            // binding MUST be authenticated" — the credential is
+            // demanded BEFORE the session question, so no credential
+            // (or one that fails its own verification) answers 401 and
+            // learns nothing (#280).
+            match authenticate(
+                &server,
+                &headers,
+                "GET",
+                "/wmp/events",
+                session.as_deref(),
+                false,
+            ) {
+                Credential::Authenticated(principal) => (principal, None),
+                Credential::Unavailable => {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "the replay cache is unavailable; retry",
+                    )
+                        .into_response();
+                }
+                _ => {
+                    // The no-credential challenge carries no error code
+                    // (RFC 9449 §7.2's rule for unauthenticated requests):
+                    // both schemes the engine serves are named.
+                    return unauthorized_response(
+                        None,
+                        serde_json::json!({
+                            "error": {
+                                "code": wmp_core::error::ERR_NOT_AUTHORIZED as i64,
+                                "message": "authentication required",
+                            }
+                        }),
+                    );
+                }
+            }
         }
     };
 
@@ -570,58 +844,96 @@ async fn get_events(
     // — the client would discard a live session id over a backend
     // outage (#228); the stream answers the store's own failure and
     // the client retries.
-    match wmp_core::session::owned_session(&*server.store, &principal, &session) {
-        Ok(Some(_)) => {}
-        Ok(None) => return (StatusCode::NOT_FOUND, "no such session").into_response(),
-        Err(_) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the session store cannot answer",
-            )
-                .into_response()
+    //
+    // The ticket path skips this gate: the ticket's own binding IS the
+    // ownership — the redeem checked the session's stored owner — and
+    // the principal it answers here is that owner key's own
+    // reconstruction, which this gate cannot re-derive.
+    if ticket.is_none() {
+        match wmp_core::session::owned_session(&*server.store, &principal, &session) {
+            Ok(Some(_)) => {}
+            Ok(None) => return (StatusCode::NOT_FOUND, "no such session").into_response(),
+            Err(_) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the session store cannot answer",
+                )
+                    .into_response()
+            }
         }
     }
 
-    // The client's last received event id: the `Last-Event-ID` header
-    // (§4.3.2), else a fresh stream from now.
-    let last_id = headers
-        .get("last-event-id")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
+    // The cursor (wmp-transport §4.3.3): the ticket's, when one was
+    // redeemed — a client that reconnects with a new ticket opens a new
+    // EventSource and cannot send the header — else the `Last-Event-ID`
+    // header, else the `last_event_id` query parameter (§4.3.3: a server
+    // that issues stream tickets MUST accept the query form; this one
+    // does). When the request carries both, the header takes precedence.
+    let cursor: Option<String> = ticket_cursor.or_else(|| {
+        headers
+            .get("last-event-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+            .or_else(|| query.get("last_event_id").cloned())
+    });
 
-    // The replayed gap, oldest first. A gap the log cannot fill is `410
-    // Gone`: the client is behind the retention window and must resume the
-    // session (the resumption token carries the state forward). A store
-    // that cannot answer is `503`: the log may hold every event the
-    // cursor names, and the client retries the stream with the same
-    // cursor — the recovery wmp-transport §4.3.4 keeps distinct from
-    // the 410 it MUST NOT retry (#227).
-    let replayed = match server.outbox.replay(&session, last_id) {
-        Ok(events) => events,
-        Err(crate::outbox::ReplayError::Gap) => {
-            return (
-                StatusCode::GONE,
-                "the event log cannot replay from the last event id; resume the session",
-            )
-                .into_response();
-        }
-        // A poisoned log is never served as a healthy (even empty)
-        // stream (issue #237): 503, the client retries, the replay
-        // answers when the log recovers.
-        Err(crate::outbox::ReplayError::Poisoned) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the event log cannot be read; retry",
-            )
-                .into_response();
-        }
-        Err(crate::outbox::ReplayError::Store(_)) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the event log cannot answer; retry the stream",
-            )
-                .into_response();
+    // The replayed gap, oldest first — or none at all (§4.3.3: "When
+    // the request carries no cursor, the server sends no replay: the
+    // stream starts at the next event emitted, and a stream opened
+    // with no cursor never presents a gap"). A cursor the client did
+    // not receive from this stream — an invented initial value such as
+    // `0`, or one the log does not recognise — is a GAP (§4.3.4): 410,
+    // and no part of the replay is delivered. A gap past the retention
+    // window is the same 410: the client is behind it and must resume
+    // the session (the resumption token carries the state forward). A
+    // store that cannot answer is `503`: the log may hold every event
+    // the cursor names, and the client retries the stream with the same
+    // cursor — the recovery §4.3.4 keeps distinct from the 410 it MUST
+    // NOT retry (#227).
+    let replayed = match cursor.as_deref() {
+        None => Vec::new(),
+        Some(raw) => {
+            // The ids this stream issues are the positive integers the
+            // log mints (§4.3.3): a cursor that names no id it ever
+            // issued — `0`, or anything that does not parse — is a
+            // value the client did not receive from this stream.
+            let last_id = match raw.parse::<u64>() {
+                Ok(0) | Err(_) => {
+                    return (
+                        StatusCode::GONE,
+                        "the last event id names no event this stream issued; resume the session",
+                    )
+                        .into_response();
+                }
+                Ok(last_id) => last_id,
+            };
+            match server.outbox.replay(&session, last_id) {
+                Ok(events) => events,
+                Err(crate::outbox::ReplayError::Gap) => {
+                    return (
+                        StatusCode::GONE,
+                        "the event log cannot replay from the last event id; resume the session",
+                    )
+                        .into_response();
+                }
+                // A poisoned log is never served as a healthy (even
+                // empty) stream (issue #237): 503, the client retries,
+                // the replay answers when the log recovers.
+                Err(crate::outbox::ReplayError::Poisoned) => {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "the event log cannot be read; retry",
+                    )
+                        .into_response();
+                }
+                Err(crate::outbox::ReplayError::Store(_)) => {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "the event log cannot answer; retry the stream",
+                    )
+                        .into_response();
+                }
+            }
         }
     };
 
@@ -919,6 +1231,13 @@ async fn post_invitation(
                 }
             }),
         ),
+        // The jti replay cache could not be consulted (wmp-core
+        // §4.4.8): 503, the proof never accepted unchecked.
+        Credential::Unavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the replay cache is unavailable; retry",
+        )
+            .into_response(),
     }
 }
 
@@ -1283,6 +1602,11 @@ enum Credential {
     /// the HTTP-level answer for the NO-credential POST is spec
     /// question #265, open.
     Anonymous,
+    /// The proof could not be CHECKED — the `jti` replay cache could
+    /// not be consulted (wmp-core §4.4.8): the request is answered
+    /// `503`, never `401` — the proof is not wrong, the receiver cannot
+    /// check it, and it is not accepted unchecked.
+    Unavailable,
     /// The credential verified: this principal owns what it creates
     /// (wmp-core §8.7.1).
     Authenticated(wmp_core::principal::Principal),
@@ -1387,6 +1711,12 @@ fn authenticate(
                             | Err(wmp_core::proof::ProofError::TokenKeyMismatch) => {
                                 Credential::Refused(Refusal::DpopToken)
                             }
+                            // The replay cache could not be consulted
+                            // (wmp-core §4.4.8): not a refused proof —
+                            // 503, never accepted unchecked.
+                            Err(wmp_core::proof::ProofError::CacheUnavailable) => {
+                                Credential::Unavailable
+                            }
                             Err(_) => Credential::Refused(Refusal::DpopProof),
                         }
                     }
@@ -1401,6 +1731,10 @@ fn authenticate(
                     .verify_session_proof(parsed.credential, &request, mode)
                 {
                     Ok(principal) => Credential::Authenticated(principal),
+                    // The replay cache could not be consulted
+                    // (wmp-core §4.4.8): not a refused proof — 503,
+                    // never accepted unchecked.
+                    Err(wmp_core::proof::ProofError::CacheUnavailable) => Credential::Unavailable,
                     Err(_) => Credential::Refused(Refusal::DpopProof),
                 },
             }

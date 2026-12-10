@@ -741,14 +741,18 @@ async fn a_non_owners_close_keeps_the_memberships_an_owners_close_evicts() {
     assert_eq!(sse_member.status(), StatusCode::OK);
     let mut stream_member = sse_member.into_body().into_data_stream();
     let mut text_member = String::new();
-    // The replayed backlog first (transport §4.3.2): the two deliveries
-    // the member's box took before the stream opened. Once drained, the
-    // stream rests — so anything it carries after the close below is a
-    // NEW delivery, and nothing arriving is the eviction's proof.
+    // The stream opened with NO cursor (transport §4.3.3: "When the
+    // request carries no cursor, the server sends no replay: the stream
+    // starts at the next event emitted, and a stream opened with no
+    // cursor never presents a gap") — the two deliveries the member's
+    // box took before the stream opened are NOT replayed on it, and the
+    // box keeps them for the poll. The stream rests from the start, so
+    // anything it carries after the close below is a NEW delivery, and
+    // nothing arriving is the eviction's proof.
     assert_eq!(
         drained_deliver_events(&mut stream_member, &mut text_member).await,
-        2,
-        "the member's stream replays its two pre-close deliveries"
+        0,
+        "the cursorless stream replays nothing (4.3.3)"
     );
 
     // ── A close by the OWNER (the member's principal) ──────────────────

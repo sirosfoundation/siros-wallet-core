@@ -149,6 +149,12 @@ pub enum ProofError {
     /// (RFC 9449 §4.3 step 12: the key the token's `cnf.jkt` names MUST
     /// be the proof's key).
     TokenKeyMismatch,
+    /// The `jti` replay cache could not be consulted (wmp-core §4.4.8,
+    /// replay cache: "a receiver whose cache is unavailable refuses the
+    /// request with HTTP 503 and does not accept the proof unchecked").
+    /// A receiver answers it with `503`, not `401`: the proof is not
+    /// wrong, the receiver cannot check it.
+    CacheUnavailable,
 }
 
 /// The parsed Authorization header's scheme.
@@ -196,5 +202,33 @@ impl<'a> ParsedAuth<'a> {
             .map(|(_, rest)| rest)
             .unwrap_or_default();
         Some(Self { scheme, credential })
+    }
+}
+
+/// The `jti` replay cache (wmp-core §4.4.8): a receiver MUST reject a
+/// `jti` it has already accepted, so the cache is mandatory — a verifier
+/// without one refuses every proof, and a cache that cannot be consulted
+/// refuses the request too ([`ProofError::CacheUnavailable`], answered
+/// `503`), never a proof accepted unchecked.
+///
+/// The cache must live in the store shared by every instance that serves
+/// the session, so that a replay to another instance is detected; an entry
+/// is kept for twice the clock-skew tolerance (the caller passes that
+/// expiry with each key).
+pub trait JtiCache: Send + Sync {
+    /// Records `jti` until `expires_at` (unix seconds) and reports whether
+    /// it was already recorded and has not expired.
+    ///
+    /// # Errors
+    ///
+    /// [`ProofError::CacheUnavailable`] when the cache could not be
+    /// consulted — the caller refuses the request (`503`) and does not
+    /// accept the proof unchecked.
+    fn seen(&self, jti: &str, expires_at: i64) -> Result<bool, ProofError>;
+}
+
+impl JtiCache for std::sync::Arc<dyn JtiCache> {
+    fn seen(&self, jti: &str, expires_at: i64) -> Result<bool, ProofError> {
+        (**self).seen(jti, expires_at)
     }
 }
