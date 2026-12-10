@@ -31,6 +31,17 @@ All notable changes to this workspace. The format follows
 
 ### Security
 
+- **An mdoc issuance sends the issuer's IACA certificates to the PDP beside its key material**:
+  - An offer that holds an `mso_mdoc` configuration fetches the issuer's `mdoc_iacas_uri`, under
+    the issuer metadata's 10 MB limit. No published specification defines the member. The
+    engine reads go-wallet-backend's document, `{"iacas": [{"certificate": <base64 DER>}]}`.
+  - Each certificate must decode as base64 and parse as DER X.509. The PDP receives each in
+    standard base64 in `mdoc_iacas`.
+  - The IACAs replace neither the signer of a signed metadata nor the issuer's JWK Set.
+    go-wallet-backend's engine sends them in place of both, so its PDP judges no key that
+    verified the metadata.
+  - A failed fetch, a status other than 200, a body over the limit, a malformed document and an
+    empty list each refuse the flow before the PDP is asked.
 - **The issuer's trust decision reads each key the unsigned metadata publishes**, as
   go-wallet-backend's engine reads them (`internal/engine/oid4vci.go:1936-1998`):
   - The key material is the issuer's `jwks`, else its `jwks_uri`, else a configuration's `jwks`

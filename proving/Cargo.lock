@@ -870,6 +870,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "wmp-core",
+ "x509-cert 0.3.0",
 ]
 
 [[package]]

@@ -7,6 +7,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine;
 use engine_core::oid4vci::issuer_keys::{KeySource, KeySourceRefusal, Malformation};
 use engine_core::oid4vci::Oid4vciFlow;
 use engine_core::runtime::{FlowContext, FlowHandler};
@@ -18,11 +20,14 @@ use engine_ports::{
     ResolveResponse, Rng, SignParams, SignResult,
 };
 use serde_json::{json, Value};
+use siros_testkit::jose::{compact_jws, P256Scalar};
+use siros_testkit::x509::{certificate, point, x5c, Leaf};
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::FlowStartParams;
 
 const ISSUER: &str = "https://issuer.example";
 const JWKS_URI: &str = "https://issuer.example/jwks";
+const IACAS_URI: &str = "https://issuer.example/iacas";
 
 /// The limit each key source's fetch declares: the issuer metadata's, 10 MB.
 const LIMIT: usize = 10 * 1024 * 1024;
@@ -44,8 +49,8 @@ fn configuration_jwks() -> Value {
     json!({"keys": [{"kty": "EC", "crv": "P-256", "kid": "configuration", "x": "BQ", "y": "Bg"}]})
 }
 
-/// The issuer metadata of one SD-JWT VC configuration, `configuration` merged into it, and the
-/// top-level members `members`.
+/// The issuer metadata of an SD-JWT VC configuration `Degree`, `configuration` merged into it,
+/// an mdoc configuration `Mdl`, and the top-level members `members`.
 fn metadata(members: Value, configuration: Value) -> Value {
     let mut degree = json!({
         "format": "dc+sd-jwt",
@@ -56,10 +61,48 @@ fn metadata(members: Value, configuration: Value) -> Value {
         "credential_issuer": ISSUER,
         "credential_endpoint": "https://issuer.example/credential",
         "authorization_servers": ["https://as.example"],
-        "credential_configurations_supported": { "Degree": degree },
+        "credential_configurations_supported": {
+            "Degree": degree,
+            "Mdl": {"format": "mso_mdoc", "doctype": "org.iso.18013.5.1.mDL"},
+        },
     });
     merge(&mut document, members);
     document
+}
+
+/// The issuer's signing key.
+const SIGNING: [u8; 32] = [0x11; 32];
+
+/// The issuer's `x5c`: its leaf, issued by siros-testkit's root, then the root.
+fn chain() -> Vec<String> {
+    let leaf = certificate(&Leaf {
+        subject: "issuer.example",
+        point: point(&SIGNING).expect("a P-256 scalar"),
+        dns: &["issuer.example"],
+        uris: &[],
+    })
+    .expect("the test root signs");
+    x5c(&leaf).expect("the test root")
+}
+
+/// The IACA certificates: two DER X.509 certificates in standard base64, signed by p256.
+fn iacas() -> Vec<String> {
+    chain()
+}
+
+/// The `mdoc_iacas_uri` document of `certificates`, in go-wallet-backend's shape
+/// (`oid4vci.go:2018-2022`).
+fn iaca_document(certificates: &[String]) -> Value {
+    json!({"iacas": certificates.iter().map(|c| json!({"certificate": c})).collect::<Vec<_>>()})
+}
+
+/// `members` served as a signed metadata (OpenID4VCI 1.0 §12.2.3) under the issuer's chain.
+fn signed_metadata(members: Value) -> Answer {
+    let mut claims = metadata(members, json!({}));
+    merge(&mut claims, json!({"sub": ISSUER, "iat": 900}));
+    let header = json!({"alg": "ES256", "typ": "openidvci-issuer-metadata+jwt", "x5c": chain()});
+    let key = P256Scalar::new(SIGNING).expect("a P-256 scalar");
+    Answer::Jwt(compact_jws(&key, &header.to_string(), &claims.to_string()).expect("p256 signs"))
 }
 
 /// `members` merged into `target`.
@@ -80,6 +123,8 @@ enum Answer {
     Refused,
     /// The transport fails.
     Transport(&'static str),
+    /// A compact JWS served as `application/jwt` under status 200.
+    Jwt(String),
 }
 
 /// A JSON body under status 200.
@@ -101,7 +146,7 @@ type Served = Vec<(&'static str, Answer)>;
 /// The scripted HTTP: the issuer metadata, the URLs a row serves, the AS and the endpoints of a
 /// pre-authorized issuance.
 struct ScriptedHttp {
-    metadata: Value,
+    metadata: Answer,
     served: Served,
     fetches: Mutex<Vec<Fetch>>,
     credential_requests: Mutex<usize>,
@@ -111,7 +156,7 @@ struct ScriptedHttp {
 impl HttpClient for ScriptedHttp {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
         let answer = match request.url.as_str() {
-            "https://issuer.example/.well-known/openid-credential-issuer" => ok(&self.metadata),
+            "https://issuer.example/.well-known/openid-credential-issuer" => self.metadata.clone(),
             "https://as.example/.well-known/oauth-authorization-server" => ok(&json!({
                 "issuer": "https://as.example",
                 "token_endpoint": "https://as.example/token",
@@ -143,6 +188,11 @@ impl HttpClient for ScriptedHttp {
                 status,
                 headers: vec![("content-type".to_owned(), "application/json".to_owned())],
                 body,
+            }),
+            Answer::Jwt(jws) => Ok(HttpResponse {
+                status: 200,
+                headers: vec![("content-type".to_owned(), "application/jwt".to_owned())],
+                body: jws.into_bytes(),
             }),
             Answer::Refused => Err(HttpError::Refused),
             Answer::Transport(detail) => Err(HttpError::Transport(detail.to_owned())),
@@ -336,8 +386,9 @@ struct Run {
     credential_requests: usize,
 }
 
-/// Runs the issuance of the configuration `id` over `metadata` and the URLs `served`.
-async fn issue(metadata: Value, served: Served, id: &str) -> Run {
+/// Runs the issuance of the configuration `id` over the issuer metadata `metadata` and the URLs
+/// `served`.
+async fn issue(metadata: Answer, served: Served, id: &str) -> Run {
     let http = Arc::new(ScriptedHttp {
         metadata,
         served,
@@ -382,72 +433,142 @@ fn fetched(url: &str, purpose: FetchPurpose) -> Fetch {
 
 // ─── The honest paths ────────────────────────────────────────────────────
 
-/// One honest issuance per key source: the PDP receives the key material the source gives, and
-/// the issuance completes. go-wallet-backend's order decides between sources
-/// (`oid4vci.go:1937`): the issuer's `jwks`, then its `jwks_uri`; `main`'s configuration members
-/// come last.
+/// One honest issuance per key source: the PDP receives the key material and the IACAs the
+/// sources give, and the issuance completes. go-wallet-backend's order decides between sources
+/// of the key material (`oid4vci.go:1937`): the issuer's `jwks`, then its `jwks_uri`; `main`'s
+/// configuration members come last. The IACAs fill the second slot and replace no key.
 #[tokio::test]
 async fn each_key_source_reaches_the_pdp_and_the_issuance_completes() {
     struct Row {
         name: &'static str,
-        metadata: Value,
+        metadata: Answer,
         served: Served,
+        id: &'static str,
         key_material: Option<Value>,
+        iacas: Vec<String>,
         fetches: Vec<Fetch>,
     }
     let rows = [
         Row {
             name: "the issuer's jwks (oid4vci.go:1969-1979)",
-            metadata: metadata(json!({"jwks": issuer_jwks()}), json!({})),
+            metadata: ok(&metadata(json!({"jwks": issuer_jwks()}), json!({}))),
             served: Vec::new(),
+            id: "Degree",
             key_material: Some(issuer_jwks()),
+            iacas: Vec::new(),
             fetches: Vec::new(),
         },
         Row {
             name: "the issuer's jwks_uri, fetched (oid4vci.go:1981-1994)",
-            metadata: metadata(json!({"jwks_uri": JWKS_URI}), json!({})),
+            metadata: ok(&metadata(json!({"jwks_uri": JWKS_URI}), json!({}))),
             served: vec![(JWKS_URI, ok(&served_jwks()))],
+            id: "Degree",
             key_material: Some(served_jwks()),
+            iacas: Vec::new(),
             fetches: vec![fetched(JWKS_URI, FetchPurpose::Jwks)],
         },
         Row {
             name: "the issuer's jwks before its jwks_uri",
-            metadata: metadata(
+            metadata: ok(&metadata(
                 json!({"jwks": issuer_jwks(), "jwks_uri": JWKS_URI}),
                 json!({}),
-            ),
+            )),
             served: vec![(JWKS_URI, ok(&served_jwks()))],
+            id: "Degree",
             key_material: Some(issuer_jwks()),
+            iacas: Vec::new(),
             fetches: Vec::new(),
         },
         Row {
             name: "the issuer's jwks_uri before a configuration's jwks",
-            metadata: metadata(
+            metadata: ok(&metadata(
                 json!({"jwks_uri": JWKS_URI}),
                 json!({"jwks": configuration_jwks()}),
-            ),
+            )),
             served: vec![(JWKS_URI, ok(&served_jwks()))],
+            id: "Degree",
             key_material: Some(served_jwks()),
+            iacas: Vec::new(),
             fetches: vec![fetched(JWKS_URI, FetchPurpose::Jwks)],
         },
         Row {
             name: "a configuration's jwks_uri, fetched",
-            metadata: metadata(json!({}), json!({"jwks_uri": JWKS_URI})),
+            metadata: ok(&metadata(json!({}), json!({"jwks_uri": JWKS_URI}))),
             served: vec![(JWKS_URI, ok(&served_jwks()))],
+            id: "Degree",
             key_material: Some(served_jwks()),
+            iacas: Vec::new(),
             fetches: vec![fetched(JWKS_URI, FetchPurpose::Jwks)],
         },
         Row {
             name: "no key source",
-            metadata: metadata(json!({}), json!({})),
+            metadata: ok(&metadata(json!({}), json!({}))),
             served: Vec::new(),
+            id: "Degree",
             key_material: None,
+            iacas: Vec::new(),
+            fetches: Vec::new(),
+        },
+        Row {
+            name: "an mdoc offer's IACAs, fetched (oid4vci.go:1940-1952)",
+            metadata: ok(&metadata(json!({"mdoc_iacas_uri": IACAS_URI}), json!({}))),
+            served: vec![(IACAS_URI, ok(&iaca_document(&iacas())))],
+            id: "Mdl",
+            key_material: None,
+            iacas: iacas(),
+            fetches: vec![fetched(IACAS_URI, FetchPurpose::IssuerMetadata)],
+        },
+        Row {
+            name: "an mdoc offer's IACAs beside the issuer's jwks",
+            metadata: ok(&metadata(
+                json!({"mdoc_iacas_uri": IACAS_URI, "jwks": issuer_jwks()}),
+                json!({}),
+            )),
+            served: vec![(IACAS_URI, ok(&iaca_document(&iacas())))],
+            id: "Mdl",
+            key_material: Some(issuer_jwks()),
+            iacas: iacas(),
+            fetches: vec![fetched(IACAS_URI, FetchPurpose::IssuerMetadata)],
+        },
+        Row {
+            name: "an mdoc offer's IACAs beside the signer of a signed metadata",
+            metadata: signed_metadata(json!({"mdoc_iacas_uri": IACAS_URI})),
+            served: vec![(IACAS_URI, ok(&iaca_document(&iacas())))],
+            id: "Mdl",
+            key_material: Some(json!(chain())),
+            iacas: iacas(),
+            fetches: vec![fetched(IACAS_URI, FetchPurpose::IssuerMetadata)],
+        },
+        Row {
+            name: "IACAs in unpadded base64url reach the PDP in standard base64",
+            metadata: ok(&metadata(json!({"mdoc_iacas_uri": IACAS_URI}), json!({}))),
+            served: vec![(
+                IACAS_URI,
+                ok(&iaca_document(
+                    &iacas()
+                        .iter()
+                        .map(|c| URL_SAFE_NO_PAD.encode(STANDARD.decode(c).expect("base64")))
+                        .collect::<Vec<_>>(),
+                )),
+            )],
+            id: "Mdl",
+            key_material: None,
+            iacas: iacas(),
+            fetches: vec![fetched(IACAS_URI, FetchPurpose::IssuerMetadata)],
+        },
+        Row {
+            name: "an SD-JWT VC offer fetches no IACA",
+            metadata: ok(&metadata(json!({"mdoc_iacas_uri": IACAS_URI}), json!({}))),
+            served: vec![(IACAS_URI, ok(&iaca_document(&iacas())))],
+            id: "Degree",
+            key_material: None,
+            iacas: Vec::new(),
             fetches: Vec::new(),
         },
     ];
     for row in rows {
         let name = row.name;
-        let run = issue(row.metadata, row.served, "Degree").await;
+        let run = issue(row.metadata, row.served, row.id).await;
         if let Err(err) = run.outcome {
             panic!("{name}: the issuance refused: {err}");
         }
@@ -459,7 +580,7 @@ async fn each_key_source_reaches_the_pdp_and_the_issuance_completes() {
             serde_json::from_slice::<Value>(&evaluation.key_material).expect("JSON key material")
         });
         assert_eq!(material, row.key_material, "{name}: the key material");
-        assert!(evaluation.mdoc_iacas.is_empty(), "{name}: no IACA");
+        assert_eq!(evaluation.mdoc_iacas, row.iacas, "{name}: the IACAs");
         assert_eq!(run.fetches, row.fetches, "{name}: the fetches");
     }
 }
@@ -467,31 +588,44 @@ async fn each_key_source_reaches_the_pdp_and_the_issuance_completes() {
 // ─── The refusals ────────────────────────────────────────────────────────
 
 /// One row per rule a key source breaks. The flow refuses with the rule, the PDP is never
-/// asked, and no credential is requested. Each row's configuration carries a valid `jwks`, the
-/// fallback go-wallet-backend's engine would take after a failure (`oid4vci.go:1983-1987` logs
-/// the failure and goes on). The engine never takes it.
+/// asked, and no credential is requested. Each row's metadata carries a valid JWK Set as well:
+/// the fallback go-wallet-backend's engine takes after a failure (`oid4vci.go:1943-1946` and
+/// `:1983-1987` log the failure and go on). The engine never takes it.
 #[tokio::test]
 async fn a_key_source_that_fails_refuses_before_the_pdp() {
+    /// The issuer metadata, the URLs served and the configuration offered.
+    struct Case {
+        metadata: Value,
+        served: Served,
+        id: &'static str,
+    }
     let refused = |member, malformation| KeySourceRefusal::Malformed {
         member,
         malformation,
     };
-    let at_uri = |answer: Answer| {
-        (
-            metadata(
-                json!({"jwks_uri": JWKS_URI}),
-                json!({"jwks": configuration_jwks()}),
-            ),
-            vec![(JWKS_URI, answer)],
-        )
+    let at_uri = |answer: Answer| Case {
+        metadata: metadata(
+            json!({"jwks_uri": JWKS_URI}),
+            json!({"jwks": configuration_jwks()}),
+        ),
+        served: vec![(JWKS_URI, answer)],
+        id: "Degree",
     };
-    let inline = |jwks: Value| {
-        (
-            metadata(json!({"jwks": jwks}), json!({"jwks": configuration_jwks()})),
-            Vec::new(),
-        )
+    let inline = |jwks: Value| Case {
+        metadata: metadata(json!({"jwks": jwks}), json!({"jwks": configuration_jwks()})),
+        served: Vec::new(),
+        id: "Degree",
     };
-    let rows: Vec<(&str, (Value, Served), KeySourceRefusal)> = vec![
+    let at_iacas = |answer: Answer| Case {
+        metadata: metadata(
+            json!({"mdoc_iacas_uri": IACAS_URI, "jwks": issuer_jwks()}),
+            json!({}),
+        ),
+        served: vec![(IACAS_URI, answer)],
+        id: "Mdl",
+    };
+    let iaca_list = |certificates: Value| at_iacas(ok(&json!({"iacas": certificates})));
+    let rows: Vec<(&str, Case, KeySourceRefusal)> = vec![
         (
             "a jwks that is a single JWK",
             inline(json!({"kty": "EC", "crv": "P-256"})),
@@ -509,13 +643,14 @@ async fn a_key_source_that_fails_refuses_before_the_pdp() {
         ),
         (
             "a jwks_uri that is no string",
-            (
-                metadata(
+            Case {
+                metadata: metadata(
                     json!({"jwks_uri": 7}),
                     json!({"jwks": configuration_jwks()}),
                 ),
-                Vec::new(),
-            ),
+                served: Vec::new(),
+                id: "Degree",
+            },
             refused(KeySource::JwksUri, Malformation::NotAString),
         ),
         (
@@ -560,9 +695,75 @@ async fn a_key_source_that_fails_refuses_before_the_pdp() {
             at_uri(ok(&json!({"issuer": ISSUER}))),
             refused(KeySource::JwksUri, Malformation::NotAJwkSet),
         ),
+        (
+            "an mdoc_iacas_uri that is no string",
+            Case {
+                metadata: metadata(
+                    json!({"mdoc_iacas_uri": ["https://issuer.example/iacas"], "jwks": issuer_jwks()}),
+                    json!({}),
+                ),
+                served: Vec::new(),
+                id: "Mdl",
+            },
+            refused(KeySource::MdocIacasUri, Malformation::NotAString),
+        ),
+        (
+            "the IACA fetch fails",
+            at_iacas(Answer::Transport("connection reset")),
+            KeySourceRefusal::Fetch {
+                member: KeySource::MdocIacasUri,
+                detail: "connection reset".to_owned(),
+            },
+        ),
+        (
+            "the IACA fetch answers HTTP 500",
+            at_iacas(Answer::Body(500, b"{}".to_vec())),
+            KeySourceRefusal::Status {
+                member: KeySource::MdocIacasUri,
+                status: 500,
+            },
+        ),
+        (
+            "the IACA document is one byte over the limit",
+            at_iacas(Answer::Body(200, vec![b' '; LIMIT + 1])),
+            KeySourceRefusal::Oversized {
+                member: KeySource::MdocIacasUri,
+                limit: LIMIT,
+            },
+        ),
+        (
+            "the IACA document is no JSON",
+            at_iacas(Answer::Body(200, b"MIIB".to_vec())),
+            refused(KeySource::MdocIacasUri, Malformation::NotJson),
+        ),
+        (
+            "the IACA document holds no iacas list",
+            at_iacas(ok(&json!({"certificates": iacas()}))),
+            refused(KeySource::MdocIacasUri, Malformation::NotAnIacaList),
+        ),
+        (
+            "an IACA entry without a certificate string",
+            iaca_list(json!([{"certificate": iacas()[0]}, {"pem": "MIIB"}])),
+            refused(KeySource::MdocIacasUri, Malformation::NotAnIacaList),
+        ),
+        (
+            "an empty IACA list",
+            iaca_list(json!([])),
+            refused(KeySource::MdocIacasUri, Malformation::NoIaca),
+        ),
+        (
+            "an IACA that is no base64",
+            iaca_list(json!([{"certificate": "%%%"}])),
+            refused(KeySource::MdocIacasUri, Malformation::NotACertificate),
+        ),
+        (
+            "an IACA whose DER is no certificate",
+            iaca_list(json!([{"certificate": STANDARD.encode([0x30, 0x03, 0x02, 0x01, 0x01])}])),
+            refused(KeySource::MdocIacasUri, Malformation::NotACertificate),
+        ),
     ];
-    for (name, (metadata, served), refusal) in rows {
-        let run = issue(metadata, served, "Degree").await;
+    for (name, case, refusal) in rows {
+        let run = issue(ok(&case.metadata), case.served, case.id).await;
         assert_eq!(reason(run.outcome), refusal.to_string(), "{name}");
         assert!(run.evaluations.is_empty(), "{name}: the PDP is never asked");
         assert_eq!(run.credential_requests, 0, "{name}: nothing is issued");

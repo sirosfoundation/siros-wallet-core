@@ -40,8 +40,8 @@ pub enum TrustError {
 /// Evaluates the issuer's trust through the PDP port.
 ///
 /// The P0.6-verified behaviour:
-/// - The PDP receives the issuer's identifier and the key material [`IssuerKeys::gather`]
-///   read.
+/// - The PDP receives the issuer's identifier, the key material [`IssuerKeys::gather`] read,
+///   and the IACA certificates of an mdoc issuance in its second slot.
 /// - **Fail closed**: a PDP that is unreachable or answers an error fails
 ///   the flow — never a fallback to client-asserted trust. The Go code's
 ///   exact words: "A configured PDP that errors returns above and never
@@ -56,7 +56,7 @@ pub async fn evaluate_issuer_trust(
         .evaluate(EvaluationRequest {
             subject: issuer.to_owned(),
             key_material: keys.key_material(),
-            mdoc_iacas: Vec::new(),
+            mdoc_iacas: keys.mdoc_iacas().to_vec(),
             // The subject's role for the evaluator: the issuer side of
             // the issuance. The backend's proxy maps this to the
             // AuthZEN action name (credential-issuer — one of the

@@ -236,12 +236,18 @@ impl FlowHandler for Oid4vciFlow {
             )
             .await;
 
-        // The issuer's keys, read and fetched before the PDP is asked.
-        // A source that fails refuses the flow.
-        let issuer_keys =
-            issuer_keys::IssuerKeys::gather(ctx.http().as_ref(), &issuer_metadata, false)
-                .await
-                .map_err(|err| flow_error(err.to_string()))?;
+        // The issuer's keys, read and fetched before the PDP is asked:
+        // the key material and, for an offer that holds an mdoc
+        // configuration, the IACA certificates. A source that fails
+        // refuses the flow.
+        let issuer_keys = issuer_keys::IssuerKeys::gather(
+            ctx.http().as_ref(),
+            &issuer_metadata,
+            &offer.credential_configuration_ids,
+            false,
+        )
+        .await
+        .map_err(|err| flow_error(err.to_string()))?;
 
         // Fail closed: an unreachable PDP or an untrusted issuer refuses
         // the flow. No fallback to client-asserted trust.
@@ -1061,9 +1067,14 @@ async fn resume_authorization_code(
     privatedata::drop_malformed(&mut issuer_metadata);
 
     // The issuer's keys, again: the resume reads and fetches them anew.
-    let issuer_keys = issuer_keys::IssuerKeys::gather(ctx.http().as_ref(), &issuer_metadata, false)
-        .await
-        .map_err(|err| flow_error(err.to_string()))?;
+    let issuer_keys = issuer_keys::IssuerKeys::gather(
+        ctx.http().as_ref(),
+        &issuer_metadata,
+        &offer.credential_configuration_ids,
+        false,
+    )
+    .await
+    .map_err(|err| flow_error(err.to_string()))?;
 
     // Fail closed, again: the resume re-evaluates the issuer's trust.
     trust::evaluate_issuer_trust(ctx.pdp().as_ref(), &offer.credential_issuer, &issuer_keys)

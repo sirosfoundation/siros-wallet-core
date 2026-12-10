@@ -344,7 +344,7 @@ async fn resolved_metadata() -> engine_core::oid4vci::types::IssuerMetadata {
 async fn keys_of(
     metadata: &engine_core::oid4vci::types::IssuerMetadata,
 ) -> engine_core::oid4vci::issuer_keys::IssuerKeys {
-    engine_core::oid4vci::issuer_keys::IssuerKeys::gather(&ScriptedHttp, metadata, false)
+    engine_core::oid4vci::issuer_keys::IssuerKeys::gather(&ScriptedHttp, metadata, &[], false)
         .await
         .expect("the keys gather")
 }

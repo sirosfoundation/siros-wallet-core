@@ -21,7 +21,7 @@ impl engine_ports::HttpClient for NoFetch {
 
 /// The keys of [`test_metadata`].
 async fn test_keys() -> IssuerKeys {
-    IssuerKeys::gather(&NoFetch, &test_metadata(), false)
+    IssuerKeys::gather(&NoFetch, &test_metadata(), &[], false)
         .await
         .expect("the configuration's jwks is a JWK Set")
 }

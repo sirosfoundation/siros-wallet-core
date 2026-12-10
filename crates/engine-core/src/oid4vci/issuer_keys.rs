@@ -1,13 +1,17 @@
-//! The issuer's keys for its trust decision. The engine reads each source the metadata names and
+//! The issuer's keys for its trust decision: its key material, and the IACA certificates of an
+//! mdoc issuance (the PDP port's second slot). The engine reads each source the metadata names and
 //! fetches the ones it names by URL, through the HTTP port. A source that fails refuses the
 //! flow: the PDP is never asked on less than the issuer publishes.
 
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine;
 use engine_ports::{FetchPurpose, HttpClient, HttpError, HttpRequest, RedirectPolicy};
 use serde_json::Value;
+use x509_cert::der::Decode;
 
 use super::issuer::MAX_METADATA_BYTES;
 use super::signed_metadata::MetadataSigner;
-use super::types::IssuerMetadata;
+use super::types::{CredentialFormat, IssuerMetadata};
 
 /// A member of the issuer metadata that names the issuer's keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +20,8 @@ pub enum KeySource {
     Jwks,
     /// `jwks_uri`, the issuer's or a configuration's.
     JwksUri,
+    /// `mdoc_iacas_uri`, the issuer's.
+    MdocIacasUri,
 }
 
 impl std::fmt::Display for KeySource {
@@ -23,6 +29,7 @@ impl std::fmt::Display for KeySource {
         f.write_str(match self {
             Self::Jwks => "jwks",
             Self::JwksUri => "jwks_uri",
+            Self::MdocIacasUri => "mdoc_iacas_uri",
         })
     }
 }
@@ -39,6 +46,13 @@ pub enum Malformation {
     NotAJwkSet,
     /// A JWK Set whose `keys` array is empty: it names no key to evaluate.
     NoKey,
+    /// An IACA document that is no object whose `iacas` member is an array of objects, each with
+    /// a string `certificate`.
+    NotAnIacaList,
+    /// An IACA document whose `iacas` array is empty: it names no IACA to evaluate.
+    NoIaca,
+    /// An IACA `certificate` that is no base64 of a DER X.509 certificate (RFC 5280 §4.1).
+    NotACertificate,
 }
 
 impl std::fmt::Display for Malformation {
@@ -48,6 +62,9 @@ impl std::fmt::Display for Malformation {
             Self::NotJson => "no JSON text",
             Self::NotAJwkSet => "no JWK Set",
             Self::NoKey => "a JWK Set without a key",
+            Self::NotAnIacaList => "no IACA list",
+            Self::NoIaca => "an IACA list without a certificate",
+            Self::NotACertificate => "an IACA that is no base64 DER certificate",
         })
     }
 }
@@ -136,13 +153,25 @@ enum KeyMaterial {
 #[derive(Debug, Clone)]
 pub struct IssuerKeys {
     material: KeyMaterial,
+    /// The IACA certificates, each the standard base64 of its DER. Empty unless the offer holds
+    /// an `mso_mdoc` configuration and the metadata names `mdoc_iacas_uri`.
+    iacas: Vec<String>,
 }
 
 impl IssuerKeys {
-    /// Gathers the issuer's keys from `metadata`. A metadata that verified under a signature
-    /// gives that key alone. Otherwise the first source present gives the key material, in the
-    /// order of go-wallet-backend's engine (`internal/engine/oid4vci.go:1936-1998`), then of
-    /// `main`:
+    /// Gathers the issuer's keys from `metadata` for an offer of the configurations `offered`.
+    ///
+    /// The IACA certificates come from the issuer's `mdoc_iacas_uri`, fetched when an offered
+    /// configuration's format is `mso_mdoc` (OpenID4VCI 1.0 Appendix A.2). The document is
+    /// go-wallet-backend's `{"iacas": [{"certificate": ...}]}`, and each certificate must parse as
+    /// DER X.509. They fill the second slot beside the key material, which they never replace.
+    /// go-wallet-backend's engine sends them in place of the key material
+    /// (`internal/engine/oid4vci.go:1937-1952`), so its PDP judges no key that verified the
+    /// metadata.
+    ///
+    /// A metadata that verified under a signature gives that key alone as the key material.
+    /// Otherwise the first source present gives it, in the order of go-wallet-backend's engine
+    /// (`oid4vci.go:1936-1998`), then of `main`:
     /// 1. the issuer's `jwks` (`oid4vci.go:1969-1979`);
     /// 2. the issuer's `jwks_uri`, fetched (`oid4vci.go:1981-1994`);
     /// 3. a configuration's `jwks`, else its `jwks_uri`, fetched (`main`
@@ -155,45 +184,25 @@ impl IssuerKeys {
     pub async fn gather(
         http: &dyn HttpClient,
         metadata: &IssuerMetadata,
+        offered: &[String],
         allow_plaintext: bool,
     ) -> Result<Self, KeySourceRefusal> {
-        if let Some(signer) = &metadata.signer {
-            return Ok(Self {
-                material: KeyMaterial::Signer(signer.clone()),
-            });
-        }
-        let sources = &metadata.key_sources;
-        let configurations = metadata
-            .credential_configurations
-            .as_object()
-            .into_iter()
-            .flat_map(|configurations| configurations.values())
-            .map(|configuration| (configuration.get("jwks"), configuration.get("jwks_uri")));
-        for (jwks, jwks_uri) in std::iter::once((sources.jwks.as_ref(), sources.jwks_uri.as_ref()))
-            .chain(configurations)
-        {
-            if let Some(jwks) = jwks {
-                return Ok(Self {
-                    material: KeyMaterial::JwkSet(JwkSet::parse(KeySource::Jwks, jwks)?),
-                });
-            }
-            if let Some(uri) = jwks_uri {
-                let fetched = fetch_json(
+        let iacas = match &metadata.key_sources.mdoc_iacas_uri {
+            Some(uri) if offers_mdoc(metadata, offered) => {
+                let document = fetch_json(
                     http,
-                    KeySource::JwksUri,
+                    KeySource::MdocIacasUri,
                     uri,
-                    FetchPurpose::Jwks,
+                    FetchPurpose::IssuerMetadata,
                     allow_plaintext,
                 )
                 .await?;
-                return Ok(Self {
-                    material: KeyMaterial::JwkSet(JwkSet::parse(KeySource::JwksUri, &fetched)?),
-                });
+                iacas_of(&document)?
             }
-        }
-        Ok(Self {
-            material: KeyMaterial::None,
-        })
+            _ => Vec::new(),
+        };
+        let material = key_material(http, metadata, allow_plaintext).await?;
+        Ok(Self { material, iacas })
     }
 
     /// The key material the PDP receives, as JSON: the signer's `x5c` chain or JWK, or the JWK
@@ -206,6 +215,109 @@ impl IssuerKeys {
             KeyMaterial::None => Vec::new(),
         }
     }
+
+    /// The IACA certificates the PDP receives in its second slot, each the standard base64 of
+    /// one DER certificate.
+    #[must_use]
+    pub fn mdoc_iacas(&self) -> &[String] {
+        &self.iacas
+    }
+}
+
+/// Whether an offered configuration's `format` is `mso_mdoc`. An id the metadata does not hold
+/// offers nothing.
+fn offers_mdoc(metadata: &IssuerMetadata, offered: &[String]) -> bool {
+    offered.iter().any(|id| {
+        metadata
+            .credential_configurations
+            .get(id)
+            .and_then(|configuration| configuration.get("format"))
+            .and_then(Value::as_str)
+            .and_then(CredentialFormat::from_identifier)
+            == Some(CredentialFormat::MsoMdoc)
+    })
+}
+
+/// The IACA certificates of a `mdoc_iacas_uri` document, each as the standard base64 of its DER.
+///
+/// No published specification defines `mdoc_iacas_uri` or its document: OpenID4VCI 1.0 §12.2.4
+/// lists no such parameter. The document is the one go-wallet-backend's engine reads
+/// (`internal/engine/oid4vci.go:2018-2022`): `{"iacas": [{"certificate": <base64 DER>}, ...]}`.
+/// - Each `certificate` is a string, which Go skips when empty and this reader refuses.
+/// - Each decodes as standard base64 (RFC 4648 §4), the form of an `x5c` entry (RFC 7515
+///   §4.1.6), else as unpadded base64url, as go-wallet-backend's `DecodeX5CCert` reads an entry
+///   (`pkg/trust/jwtutil.go:481-495`).
+/// - Its DER parses as an X.509 certificate (RFC 5280 §4.1).
+/// - The list holds at least one certificate.
+fn iacas_of(document: &Value) -> Result<Vec<String>, KeySourceRefusal> {
+    let malformed = |malformation| KeySourceRefusal::Malformed {
+        member: KeySource::MdocIacasUri,
+        malformation,
+    };
+    let entries = document
+        .get("iacas")
+        .and_then(Value::as_array)
+        .ok_or(malformed(Malformation::NotAnIacaList))?;
+    let iacas = entries
+        .iter()
+        .map(|entry| {
+            let text = entry
+                .get("certificate")
+                .and_then(Value::as_str)
+                .ok_or(malformed(Malformation::NotAnIacaList))?;
+            let der = STANDARD
+                .decode(text)
+                .or_else(|_| URL_SAFE_NO_PAD.decode(text))
+                .map_err(|_| malformed(Malformation::NotACertificate))?;
+            x509_cert::Certificate::from_der(&der)
+                .map_err(|_| malformed(Malformation::NotACertificate))?;
+            Ok(STANDARD.encode(der))
+        })
+        .collect::<Result<Vec<String>, KeySourceRefusal>>()?;
+    if iacas.is_empty() {
+        return Err(malformed(Malformation::NoIaca));
+    }
+    Ok(iacas)
+}
+
+/// The key material of `metadata`, in [`IssuerKeys::gather`]'s order.
+async fn key_material(
+    http: &dyn HttpClient,
+    metadata: &IssuerMetadata,
+    allow_plaintext: bool,
+) -> Result<KeyMaterial, KeySourceRefusal> {
+    if let Some(signer) = &metadata.signer {
+        return Ok(KeyMaterial::Signer(signer.clone()));
+    }
+    let sources = &metadata.key_sources;
+    let configurations = metadata
+        .credential_configurations
+        .as_object()
+        .into_iter()
+        .flat_map(|configurations| configurations.values())
+        .map(|configuration| (configuration.get("jwks"), configuration.get("jwks_uri")));
+    for (jwks, jwks_uri) in
+        std::iter::once((sources.jwks.as_ref(), sources.jwks_uri.as_ref())).chain(configurations)
+    {
+        if let Some(jwks) = jwks {
+            return Ok(KeyMaterial::JwkSet(JwkSet::parse(KeySource::Jwks, jwks)?));
+        }
+        if let Some(uri) = jwks_uri {
+            let fetched = fetch_json(
+                http,
+                KeySource::JwksUri,
+                uri,
+                FetchPurpose::Jwks,
+                allow_plaintext,
+            )
+            .await?;
+            return Ok(KeyMaterial::JwkSet(JwkSet::parse(
+                KeySource::JwksUri,
+                &fetched,
+            )?));
+        }
+    }
+    Ok(KeyMaterial::None)
 }
 
 /// The JSON document at the URL `uri` that `member` names, fetched with the issuer metadata's

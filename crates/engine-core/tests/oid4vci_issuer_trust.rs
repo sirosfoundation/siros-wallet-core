@@ -221,7 +221,7 @@ impl engine_ports::HttpClient for NoFetch {
 
 /// The issuer's keys of `metadata`, gathered as the flow gathers them.
 async fn keys_of(metadata: &IssuerMetadata) -> IssuerKeys {
-    IssuerKeys::gather(&NoFetch, metadata, false)
+    IssuerKeys::gather(&NoFetch, metadata, &[], false)
         .await
         .expect("the keys gather")
 }
