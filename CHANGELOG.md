@@ -55,6 +55,10 @@ All notable changes to this workspace. The format follows
   it as `register_credential` over UniFFI, and engine-adapter-wasm as `registerCredential`. Each
   answers engine-ports' `RegisteredCredential`, or none for a format the core path holds no
   plug-in for. A nym_auth mdoc registers under `zkp_req`.
+- The npm package declares its JS surface in TypeScript: `WasmEngineConfig`, the host's
+  callbacks with each ask and answer in engine-ports' serde shapes, the PDP, the flow stash,
+  the fetch request and answer, and `registerCredential`'s `StoredCredential`. The constructor
+  takes `WasmEngineConfig`, and `request` answers `Promise<unknown>`.
 - engine-adapter-sdk exports the wire of an app's `zkp_req` prover over UniFFI.
   `decode_proof_job` reads the job of `ProofHost::request_proof` into a `ProofJob` record, each
   value checked as siros-zkp-catalogues' `ProofJob::decode` checks it. `encode_proof_answer`

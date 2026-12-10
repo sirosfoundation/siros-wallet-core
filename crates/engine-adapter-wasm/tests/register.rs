@@ -66,6 +66,22 @@ fn the_page_registers_as_the_host_projection_does() {
         "the host's registration"
     );
 
+    // Every member `StoredCredential` declares: the page's object reads whole.
+    let declared = serde_json::json!({
+        "id": "held",
+        "format": "dc+sd-jwt",
+        "data": siros_testkit::sd_jwt_issuer::issue(&view).expect("an SD-JWT"),
+        "key_id": "key-1",
+        "type_metadata": type_metadata,
+        "extends": ["https://credentials.example.com/base"],
+        "issuer_display": r#"[{"locale": "en", "name": "Issuer"}]"#,
+        "configuration": r#"{"display": [{"locale": "en", "name": "Identity"}]}"#,
+        "response": r#"{"display": [{"locale": "en", "name": "Identity"}]}"#,
+    });
+    let declared = js_sys::JSON::parse(&declared.to_string()).expect("a JS object");
+    engine_adapter_wasm::register::register_credential(declared, None, NOW)
+        .expect("every declared member reads");
+
     let unread = serde_json::json!({"id": "held", "format": "jwt_vc_json", "data": "e30"});
     let unread = js_sys::JSON::parse(&unread.to_string()).expect("a JS object");
     assert_eq!(

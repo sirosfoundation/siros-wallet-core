@@ -1,0 +1,522 @@
+/** Any JSON value (RFC 8259). */
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [member: string]: JsonValue };
+
+/** The engine's configuration: the page's callbacks behind the engine's ports. */
+export interface WasmEngineConfig {
+  /** The engine's HTTP. */
+  fetch(request: EngineHttpRequest): Promise<EngineHttpResponse>;
+  /** The wallet's callbacks, or `"mini"` for the built-in conformance host. */
+  host: WalletHost | "mini";
+  /** The trust decisions. */
+  pdp: TrustPdp;
+  /** The flow stash. Without it the stash is in-memory. */
+  kv?: FlowStash;
+  /** Each `wmp.flow.progress`, `wmp.flow.complete` and `wmp.flow.error`, as JSON-RPC text. */
+  onNotification?(message: string): void;
+  /** The clock in seconds since the Unix epoch, for a fixed clock in tests. */
+  now?(): number;
+  /** The mini host's transaction code. */
+  txCode?: string;
+  /** The mini host's navigation to the authorization URL. */
+  openAuthorization?(url: string): Promise<void>;
+  /** The mini host's client key, a private JWK as JSON text. */
+  clientKeyJwk?: string;
+  /** The mini host's PID signing key, a private JWK as JSON text. */
+  pidSigningJwk?: string;
+  /** The wording of the presentation core's screens; the mini host gives its wallet with it. */
+  wording?: Wording;
+}
+
+/** Why the engine fetches. */
+export type FetchPurpose =
+  | "IssuerMetadata"
+  | "AsMetadata"
+  | "Offer"
+  | "Nonce"
+  | "Token"
+  | "Credential"
+  | "Deferred"
+  | "Notification"
+  | "RequestObject"
+  | "ClientMetadata"
+  | "DirectPost"
+  | "Jwks"
+  | "Logo"
+  | "Pdp"
+  | "AsJwks";
+
+/** One request the page's `fetch` performs. */
+export interface EngineHttpRequest {
+  method: string;
+  url: string;
+  /** The header fields, flat: `[name, value, name, value, ...]`. */
+  headers: string[];
+  /** The body's bytes. */
+  body: number[];
+  purpose: FetchPurpose;
+  /** The most bytes the answer's body may hold. */
+  max_response_bytes: number;
+  /** `"none"`, or `"max:N"` for at most N hops. */
+  redirects: string;
+  /** Whether plain `http` is allowed. */
+  allow_plaintext: boolean;
+  timeout_ms: number;
+}
+
+/** The answer of the page's `fetch`. */
+export interface EngineHttpResponse {
+  status: number;
+  /** The header fields, flat: `[name, value, name, value, ...]`. */
+  headers: string[];
+  /** The body's bytes. */
+  body: number[];
+}
+
+/**
+ * The wallet's callbacks. Each answers in a Promise. A Promise that rejects with
+ * `{ declined: true }` is the End-User's decline; any other rejection fails the ask.
+ */
+export interface WalletHost {
+  sign(ask: SignParams): Promise<SignResult>;
+  match?(ask: MatchParams): Promise<MatchResult>;
+  consent?(ask: ConsentParams): Promise<ConsentResult>;
+  txCode?(ask: FlowAsk): Promise<string>;
+  openAuthorization?(ask: AuthorizationAsk): Promise<void>;
+  vp?(ask: VpParams): Promise<VpResult>;
+  dpopProof?(ask: DpopProofParams): Promise<DpopProofResult>;
+  attestation?(ask: AttestationParams): Promise<AttestationResult>;
+  signingKey?(ask: SigningKeyParams): Promise<SigningKeyResult>;
+  responseEncryptionKey?(ask: ResponseEncryptionKeyParams): Promise<ResponseEncryptionKeyResult>;
+  decryptCredentialResponse?(
+    ask: DecryptCredentialResponseParams,
+  ): Promise<DecryptCredentialResponseResult>;
+  /** The presentation core's asks. A host without `wallet` runs every presentation on the engine's own flow. */
+  wallet?(ask: WalletParams): Promise<WalletResult>;
+  coreConsent?(ask: CoreConsentParams): Promise<CoreConsentResult>;
+  authentication?(ask: AuthenticationParams): Promise<AuthenticationResult>;
+  act?(ask: ActParams): Promise<ActResult>;
+  /** The `zkp_req` format's asks. A host without both runs a `zkp_req` query on the engine's own flow. */
+  seed?(ask: SeedParams): Promise<SeedResult>;
+  prove?(ask: ProofParams): Promise<ProofResult>;
+}
+
+/** The decline a callback rejects with. */
+export interface Declined {
+  declined: true;
+}
+
+/** The trust decisions. */
+export interface TrustPdp {
+  evaluate(request: EvaluationRequest): Promise<EvaluationResponse>;
+}
+
+/** The flow stash: text by key. */
+export interface FlowStash {
+  get?(key: string): Promise<string | null>;
+  put?(key: string, value: string): Promise<void>;
+  del?(key: string): Promise<void>;
+}
+
+/** An ask that names its flow alone. */
+export interface FlowAsk {
+  flow_id: string;
+}
+
+/** The authorization URL the host opens. */
+export interface AuthorizationAsk {
+  flow_id: string;
+  url: string;
+}
+
+export interface SignParams {
+  flow_id: string;
+  /** The bytes to sign. */
+  to_sign: number[];
+  credential_configuration_id?: string;
+  key_id?: string | null;
+  algorithm: string;
+}
+
+export interface SignResult {
+  /** The signature's bytes. */
+  signature: number[];
+}
+
+export interface SigningKeyParams {
+  flow_id: string;
+  credential_configuration_id?: string;
+  key_id?: string | null;
+  fresh?: boolean;
+  algorithm: string;
+}
+
+export interface SigningKeyResult {
+  /** The public JWK. */
+  jwk?: JsonValue;
+}
+
+export interface ResponseEncryptionKeyParams {
+  flow_id: string;
+  credential_configuration_id: string;
+  alg: string;
+  enc: string;
+}
+
+export interface ResponseEncryptionKeyResult {
+  /** The public JWK. */
+  public_jwk?: JsonValue;
+}
+
+export interface DecryptCredentialResponseParams {
+  flow_id: string;
+  credential_configuration_id: string;
+  deferred: boolean;
+  jwe: string;
+}
+
+export interface DecryptCredentialResponseResult {
+  response?: JsonValue;
+}
+
+/** The client_id scheme, inferred from the client_id's prefix. */
+export type ClientIdScheme =
+  | "X509SanDns"
+  | "X509SanUri"
+  | "X509Hash"
+  | "DecentralizedIdentifier"
+  | "VerifierAttestation"
+  | "RedirectUri"
+  | { Unknown: string };
+
+export type RegistrationFindingCode =
+  | "unregistered"
+  | "over_request"
+  | "not_evaluated"
+  | "intended_use_mismatch";
+
+export interface RegistrationFinding {
+  code: RegistrationFindingCode;
+  over_request?: JsonValue;
+  intended_use?: JsonValue;
+}
+
+export interface VerifierInfo {
+  name: string;
+  client_id: string;
+  client_id_scheme: ClientIdScheme;
+  domain: string;
+  logo_uri?: string;
+  trusted: boolean;
+  framework?: string;
+  reason?: string;
+  trust_context?: JsonValue;
+  registration?: RegistrationFinding;
+}
+
+export interface VpSelection {
+  credential_query_id?: string;
+  credential_id: string;
+  disclosed_claims?: string[];
+}
+
+export interface MatchParams {
+  flow_id: string;
+  dcql_query?: JsonValue;
+  scope?: string;
+  verifier: VerifierInfo;
+  transaction_data?: string[];
+  client_metadata?: JsonValue;
+}
+
+export interface MatchResult {
+  selections?: VpSelection[];
+  handle?: string;
+}
+
+export interface ConsentParams {
+  flow_id: string;
+  purpose: string;
+  requested_claims: string[];
+  transaction_data: string[];
+}
+
+export interface ConsentResult {
+  consented: boolean;
+}
+
+export interface VpVerifiedRequest {
+  client_id?: string;
+  client_id_scheme?: string;
+  response_mode?: string;
+  response_uri?: string;
+  signed?: boolean;
+  signature_verification?: string;
+  request_jwt?: string;
+}
+
+export interface VpResponseEncryption {
+  jwk: JsonValue;
+  alg?: string;
+  enc?: string;
+}
+
+export interface VpParams {
+  flow_id: string;
+  audience: string;
+  nonce: string;
+  selections: VpSelection[];
+  response_uri: string;
+  verifier_jwk_thumbprint?: string;
+  verifier_session_id?: string;
+  transaction_data?: string[];
+  dcql_query?: JsonValue;
+  origin?: string;
+  selection_handle?: string;
+  verified_request?: VpVerifiedRequest;
+  response_encryption?: VpResponseEncryption;
+}
+
+export interface SignRefusal {
+  code: string;
+}
+
+export interface VpResult {
+  vp_token?: string;
+  refusal?: SignRefusal;
+}
+
+export interface DpopProofParams {
+  flow_id: string;
+  key_id?: string | null;
+  htm: string;
+  htu: string;
+  access_token?: string;
+  nonce?: string;
+}
+
+export interface DpopProofResult {
+  proof?: string;
+}
+
+export interface AttestationParams {
+  flow_id: string;
+  audience: string;
+  client_id: string;
+  challenge?: string;
+}
+
+export interface AttestationResult {
+  wia?: string;
+  pop?: string;
+}
+
+export interface EvaluationRequest {
+  subject: string;
+  /** The key material's bytes. */
+  key_material: number[];
+  resource_type?: string | null;
+  context?: JsonValue;
+}
+
+export interface EvaluationResponse {
+  trusted: boolean;
+  decision?: string | null;
+  context?: JsonValue;
+}
+
+export interface WalletParams {
+  flow_id: string;
+}
+
+export interface WalletResult {
+  credentials?: RegisteredCredential[];
+  wording: Wording;
+  paso?: PasoState;
+  /** siros-trust's record of the issuers' trust store, as JSON text. */
+  issuer_trust_store?: string;
+}
+
+/** A credential as the core reads it; `registerCredential` writes it. */
+export interface RegisteredCredential {
+  id: string;
+  format: string;
+  /** The format plug-in's view, as JSON text. */
+  view: string;
+  documents?: RegisteredDocument[];
+  bound: boolean;
+  authorities?: HeldAuthority[];
+  usable: boolean;
+}
+
+export interface RegisteredDocument {
+  key: string;
+  /** base64url without padding. */
+  content: string;
+}
+
+export interface HeldAuthority {
+  type: string;
+  values: string[];
+}
+
+export interface Wording {
+  /** BCP 47 tags, preferred first. */
+  locales: string[];
+  /** MessageFormat 2 resources, loaded in order. */
+  sources: string[];
+}
+
+export interface PasoState {
+  version: string;
+  signals?: SignalMeasurement[];
+}
+
+export interface SignalMeasurement {
+  type: string;
+  collected_at: number;
+  reading: SignalReading;
+}
+
+export type SignalReading = SignalOk | SignalUnavailable | SignalDenied;
+
+export interface SignalOk {
+  status: "ok";
+  value: JsonValue;
+}
+
+export interface SignalUnavailable {
+  status: "unavailable";
+}
+
+export interface SignalDenied {
+  status: "denied";
+}
+
+export interface CoreConsentParams {
+  flow_id: string;
+  /** siros-consent-ui's screens. */
+  consents: JsonValue;
+}
+
+export interface CoreConsentResult {
+  /** The option ids the End-User chose. */
+  ids: string[];
+}
+
+export type AuthenticationStrength = "presence" | "strong";
+
+export interface AuthenticationParams {
+  flow_id: string;
+  need: AuthenticationStrength;
+}
+
+export interface AuthenticationResult {
+  /** Seconds since the Unix epoch. */
+  completed_at: number;
+  factors: AuthenticationFactor[];
+}
+
+export type AuthenticationFactor = KnowledgeFactor | PossessionFactor | InherenceFactor;
+
+export type KnowledgeMethod = "pin" | "passphrase" | "pattern" | "unknown";
+
+export interface KnowledgeFactor {
+  category: "knowledge";
+  method: KnowledgeMethod;
+  length?: number;
+}
+
+export type KeyHolder =
+  | "remote_wscd"
+  | "local_external_wscd"
+  | "local_internal_wscd"
+  | "local_native_wscd"
+  | "software";
+
+export interface PossessionFactor {
+  category: "possession";
+  holder: KeyHolder;
+}
+
+export type InherenceModality = "fingerprint" | "face" | "iris" | "unknown";
+export type InherenceIsolation = "hardware" | "none" | "unreported";
+export type AttackDetectionReport = "present" | "absent" | "unreported";
+
+export interface InherenceFactor {
+  category: "inherence";
+  modality: InherenceModality;
+  external_sensor: boolean;
+  isolation: InherenceIsolation;
+  false_accepts_one_in?: number;
+  attack_detection: AttackDetectionReport;
+}
+
+export type Recipient = RecipientDcApi | RecipientVerifier | RecipientUnverified;
+
+export interface RecipientDcApi {
+  kind: "dc_api";
+}
+
+export interface RecipientVerifier {
+  kind: "verifier";
+  host: string;
+}
+
+export interface RecipientUnverified {
+  kind: "unverified";
+  host: string;
+}
+
+export interface ActParams {
+  flow_id: string;
+  /** The held error's code. */
+  error: string;
+  recipient: Recipient;
+}
+
+export type Act = "return" | "dismiss";
+
+export interface ActResult {
+  act: Act;
+}
+
+export interface SeedParams {
+  flow_id: string;
+  credential_id: string;
+}
+
+export interface SeedResult {
+  /** The 16-byte seed, base64url. */
+  secret_seed: string;
+}
+
+export interface ProofParams {
+  flow_id: string;
+  credential_id: string;
+  /** The job on siros-zkp-catalogues' wire, base64url. */
+  job: string;
+}
+
+export interface ProofResult {
+  /** The answer on siros-zkp-catalogues' wire, base64url. */
+  answer: string;
+}
+
+/** A credential as the page stores it, for `registerCredential`. */
+export interface StoredCredential {
+  id: string;
+  /** `dc+sd-jwt`, `vc+sd-jwt` or `mso_mdoc`. */
+  format: string;
+  /** The compact SD-JWT, or the base64url of an mdoc. */
+  data: string;
+  key_id?: string;
+  /** An SD-JWT VC's effective Type Metadata, JSON text. */
+  type_metadata?: string;
+  extends?: string[];
+  /** The Credential Issuer Metadata's `display`, JSON text. */
+  issuer_display?: string;
+  /** The configuration's `credential_metadata`, JSON text. */
+  configuration?: string;
+  /** The Credential Response's `credential_metadata`, JSON text. */
+  response?: string;
+}

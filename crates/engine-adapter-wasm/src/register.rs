@@ -55,9 +55,12 @@ struct StoredCredential {
 /// # Errors
 ///
 /// A string: the credential's shape, the trust store, the time, or the registration's refusal.
-#[wasm_bindgen(js_name = registerCredential)]
+#[wasm_bindgen(
+    js_name = registerCredential,
+    unchecked_return_type = "RegisteredCredential | null"
+)]
 pub fn register_credential(
-    credential: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "StoredCredential")] credential: JsValue,
     trust_store: Option<String>,
     now: f64,
 ) -> Result<JsValue, JsValue> {

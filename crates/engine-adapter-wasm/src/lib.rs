@@ -44,9 +44,16 @@ use wasm_bindgen::prelude::*;
 use dispatch::Dispatcher;
 use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 
+/// The TypeScript declarations of the config, its callbacks' asks and answers, and
+/// `registerCredential`'s credential, in engine-ports' serde shapes. tests/typings.rs checks
+/// them against those shapes.
+#[wasm_bindgen(typescript_custom_section)]
+const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
+
 /// The in-browser engine.
 ///
-/// The config object carries every callback:
+/// The config object carries every callback. The package's TypeScript declarations
+/// (`WasmEngineConfig` and the types it names) give each member's shape:
 ///
 /// - `fetch(request) -> Promise<{status, headers, body}>`: the engine's HTTP. The request is
 ///   `{method, url, headers, body, purpose, max_response_bytes, redirects, allow_plaintext,
@@ -69,7 +76,7 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 ///
 ///   A callback rejects with an object whose `declined` member is `true` for the End-User's
 ///   decline or cancellation (engine-ports' `HostError::Declined`); any other rejection fails
-///   the ask.
+///   the ask. A page registers each held credential for `wallet` with `registerCredential`.
 /// - `pdp`: `{evaluate(request) -> Promise<{trusted, decision?, context?}>}`.
 /// - `kv` (optional): `{get, put, del}`, the flow stash. Without it the stash is in-memory, and
 ///   the authorization-code resume does not survive a page reload.
@@ -90,7 +97,9 @@ pub struct WasmEngine {
 impl WasmEngine {
     /// Builds the engine over the page's callbacks.
     #[wasm_bindgen(constructor)]
-    pub fn new(config: JsValue) -> Result<WasmEngine, JsValue> {
+    pub fn new(
+        #[wasm_bindgen(unchecked_param_type = "WasmEngineConfig")] config: JsValue,
+    ) -> Result<WasmEngine, JsValue> {
         let fetch = required(&config, "fetch")?;
         let pdp = member(&config, "pdp")?;
 
@@ -250,7 +259,12 @@ impl WasmEngine {
     /// object exactly as the wire carries them. The Promise resolves
     /// with the method's result, or rejects with the JSON-RPC error
     /// object `{code, message, data?}`.
-    pub async fn request(&self, method: String, params: JsValue) -> Result<JsValue, JsValue> {
+    #[wasm_bindgen(unchecked_return_type = "unknown")]
+    pub async fn request(
+        &self,
+        method: String,
+        #[wasm_bindgen(unchecked_param_type = "object")] params: JsValue,
+    ) -> Result<JsValue, JsValue> {
         let params: serde_json::Value = serde_wasm_bindgen::from_value(params)
             .map_err(|err| rpc_error(wmp_core::error::ERR_INVALID_PARAMS, &err.to_string()))?;
         match self.dispatcher.request(&method, &params).await {

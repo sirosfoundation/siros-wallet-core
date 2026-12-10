@@ -84,6 +84,21 @@ const result = await engine.request('wmp.flow.start', {
 });
 ```
 
+The package's TypeScript declarations type the config (`WasmEngineConfig`), every callback's
+ask and answer in engine-ports' snake_case shapes, and `registerCredential`. A callback declines
+for the End-User by rejecting with `{ declined: true }`. A page that answers the presentation
+core's `wallet` ask registers each held credential with `registerCredential`:
+
+```js
+import { registerCredential } from '@sirosfoundation/siros-wallet-core';
+
+const registered = registerCredential(
+  { id: 'pid-1', format: 'dc+sd-jwt', data: compactSdJwt, key_id: 'key-1' },
+  trustStoreRecord, // siros-trust's record as JSON text, or undefined
+  Date.now() / 1000,
+); // null for a format the core path reads none of
+```
+
 The engine's notifications (`wmp.flow.progress`, `wmp.flow.complete`,
 `wmp.flow.error`) reach the page through the optional `onNotification`
 callback — the completion carries the flow results the resolved
