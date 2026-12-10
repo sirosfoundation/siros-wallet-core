@@ -86,8 +86,10 @@ pub struct CredentialResponse {
     #[serde(default)]
     pub credential_metadata: Option<serde_json::Value>,
     /// The first credential's Credential Auxiliary Data entries (§7): the
-    /// completion relays them to the host, which checks each `opening` and
-    /// stores it beside the credential (§7.1).
+    /// single-credential shape's own member, else the first object's of
+    /// `credentials`. The completion relays them to the host. A plain
+    /// response that carries the member refuses as
+    /// [`CredentialError::PlainSecret`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auxiliary_data: Option<Value>,
     /// Whether this response arrived ENCRYPTED (issue #59): the
@@ -134,9 +136,8 @@ pub enum CredentialError {
     /// The response is a JWE but the wallet offered no key (§7.3).
     #[error("oid4vci: the response is encrypted but no key was offered")]
     EncryptedWithoutKey,
-    /// A plain response carried auxiliary_data (Credential Auxiliary Data
-    /// v0.1 §7.1): a Secret Value travelled unencrypted — nothing was
-    /// stored, nothing logged.
+    /// A plain response carried a Secret Value in one of the members a secret
+    /// arrives in (privatedata-spec 5A.2): nothing was stored, nothing logged.
     #[error("oid4vci: auxiliary_data arrived in a plain response; the issuer must encrypt it")]
     PlainSecret,
     /// The issuer rejected the auxiliary data (§6.5): an entry
@@ -808,19 +809,17 @@ pub(super) fn settled(
             .and_then(|entry| entry.auxiliary_data.clone());
     }
 
-    // The plain-secret check (v0.1 §7.1): a PLAIN response carrying
-    // auxiliary_data travelled a Secret Value unencrypted — the flow
-    // refuses, nothing of the content logged. ENCRYPTED responses are
-    // exempt — the member is exactly what the to_wallet plan expects,
-    // delivered encrypted as required (the realeyes issuer's v0.1.3 shape:
-    // every encrypted answer carries it; an unconditional gate refused
-    // them all, found 2026-11-18 as the wall behind the "no credential"
-    // report - the decrypt path's early return never reached here, and
-    // un-conditioning the gate after re-routing it did).
-    // The current text's entries sit in each object of `credentials` (§7), and
-    // the legacy `org.siros.secret_seed` in the response's `credential_metadata`
-    // (privatedata-spec 5A.4): a plain response refuses either, whether the
-    // configuration advertised it or not.
+    // The plain-secret check (privatedata-spec 5A.2: "The wallet or its OpenID4VCI client MUST
+    // refuse a plain (unencrypted) response that carries [a Secret Value] … This applies to the
+    // Deferred Credential Response as well."). A secret arrives in one of these members, and a
+    // plain response that carries any of them refuses, whether the configuration advertised it
+    // or not:
+    // - the response-level `credential_metadata`: its `auxiliary_data` (privatedata-spec 5A.1)
+    //   or the legacy `org.siros.secret_seed`;
+    // - the response's own `auxiliary_data`, the single-credential shape, which the completion
+    //   relays;
+    // - each object of `credentials` (Credential Auxiliary Data §7).
+    // An encrypted response carries them as the to_wallet plan expects.
     if !was_encrypted {
         let plain_secret = credential_response
             .credential_metadata
@@ -829,6 +828,7 @@ pub(super) fn settled(
                 super::auxiliary::has_auxiliary_data_member(metadata)
                     || super::privatedata::delivers_secret_seed(metadata)
             })
+            || credential_response.auxiliary_data.is_some()
             || credential_response
                 .credentials
                 .iter()

@@ -363,25 +363,34 @@ async fn an_issuers_conflict_is_relayed_and_never_retried() {
     }
 }
 
-/// privatedata-spec 5A.4: a plain response never delivers a seed, whether advertised or not.
+/// privatedata-spec 5A.2: a plain response never delivers a secret, whether advertised or not.
+/// One row per member a secret arrives in: the response-level `credential_metadata`'s
+/// `auxiliary_data` (5A.1) and `org.siros.secret_seed`, the single-credential shape's own
+/// `auxiliary_data`, and an object of `credentials` (Credential Auxiliary Data §7).
 #[tokio::test]
-async fn a_plain_response_carrying_a_secret_seed_is_refused() {
-    let issuer = Issuer::answering(vec![answer(
-        200,
-        &[],
+async fn a_plain_response_carrying_a_secret_in_any_member_is_refused() {
+    let entries = json!([{"type": "commitment", "alg": "aes-128",
+        "path": ["eu.nym_auth.v1", "bsc"], "opening": "AAAAAAAAAAAAAAAAAAAAAA"}]);
+    let rows = [
+        json!({"credential": "c", "credential_metadata": {"auxiliary_data": entries}}),
         json!({"credential": "c", "credential_metadata": {"org.siros.secret_seed": {"eu.nym_auth.v1": SEED_HEX}}}),
-    )]);
-    let refused = request(
-        &issuer,
-        &Signer::default(),
-        &CredentialRequestAux::default(),
-    )
-    .await
-    .expect_err("refused");
-    assert!(
-        matches!(refused, CredentialError::PlainSecret),
-        "{refused:?}"
-    );
+        json!({"credential": "c", "auxiliary_data": entries}),
+        json!({"credentials": [{"credential": "c", "auxiliary_data": entries}]}),
+    ];
+    for body in rows {
+        let issuer = Issuer::answering(vec![answer(200, &[], body.clone())]);
+        let refused = request(
+            &issuer,
+            &Signer::default(),
+            &CredentialRequestAux::default(),
+        )
+        .await
+        .expect_err("refused");
+        assert!(
+            matches!(refused, CredentialError::PlainSecret),
+            "{body}: {refused:?}"
+        );
+    }
 }
 
 /// A request whose response delivers a secret never goes plain: when the issuer's request key set
@@ -409,32 +418,12 @@ fn a_secret_delivery_fails_closed_on_an_unusable_request_key() {
     );
 }
 
-/// Credential Auxiliary Data §7: the response's entries sit in each object of `credentials`. A
-/// plain response that carries them sent a Secret Value unencrypted (§7.1), and a response that
-/// lacks a listed `to_wallet` entry fails the issuance (§7.1).
+/// Credential Auxiliary Data §7.1: a response that lacks a listed `to_wallet` entry fails the
+/// issuance.
 #[tokio::test]
-async fn the_response_entries_come_encrypted_and_complete() {
+async fn the_response_entries_come_complete() {
     let listed = json!({"type": "commitment", "alg": "aes-128",
         "value_digest": {"namespace": "eu.nym_auth.v1", "digest_id": 0}, "required": true});
-    let opening = json!([{"type": "commitment", "alg": "aes-128",
-        "value_digest": {"namespace": "eu.nym_auth.v1", "digest_id": 0}, "opening": "AAAA"}]);
-    let issuer = Issuer::answering(vec![answer(
-        200,
-        &[],
-        json!({"credentials": [{"credential": "c", "auxiliary_data": opening}]}),
-    )]);
-    let refused = request(
-        &issuer,
-        &Signer::default(),
-        &CredentialRequestAux::default(),
-    )
-    .await
-    .expect_err("a plain secret");
-    assert!(
-        matches!(refused, CredentialError::PlainSecret),
-        "{refused:?}"
-    );
-
     let expected = [listed];
     let aux = CredentialRequestAux {
         auxiliary_data_expected: &expected,
