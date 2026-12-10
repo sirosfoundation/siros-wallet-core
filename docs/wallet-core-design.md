@@ -7681,11 +7681,13 @@ and a federation plug-in wait for the PDP mapping:
 §15.4.1; #336):
 - The consent releases the answer or the decline.
 - An error before the consent waits for the host's `request_act`. "Return" sends it once, to the
-  route's target. "Dismiss" sends nothing, and so does a host that answers no act.
+  route's target. "Dismiss" sends nothing, and so do a decline and a host that answers no act. A
+  host that cannot ask (`Cannot`) ends the flow with an error.
 - A Verifier that the registration policy refuses gets `access_denied`, as `main` answers it.
 
 On `main`'s path the registration refusal, the unmatched query and the consent policy's refusal
-wait the same way. A host that answers no act port gets them at once, as `main` sends them.
+wait the same way, and the act ask's answers read the same. A host that answers no act port gets
+them at once, as `main` sends them.
 
 **R5.** Gate R5 counts the names of the table above in the sources of engine-core and
 engine-oid4vp, and it is 0. R5-legacy counts them in engine-oid4vp-legacy's sources, and it may

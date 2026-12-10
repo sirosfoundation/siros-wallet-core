@@ -37,7 +37,7 @@ pub(crate) enum Held {
     /// The error goes to the Verifier: the End-User chose "return", or the host answers no act
     /// port.
     Send,
-    /// The End-User dismissed the error, and nothing goes to the Verifier.
+    /// The End-User dismissed or declined the error, and nothing goes to the Verifier.
     Dismissed,
 }
 
@@ -49,7 +49,7 @@ pub(crate) enum Held {
 ///
 /// # Errors
 ///
-/// The host failed the act ask for another reason than an unanswered port.
+/// The host failed the act ask (`Cannot`).
 pub(crate) async fn act(
     ctx: &FlowContext,
     target: Target<'_>,
@@ -91,7 +91,7 @@ pub(crate) async fn act(
         .await;
     match answer {
         Ok(ActResult { act: Act::Return }) | Err(HostError::Unsupported) => Ok(Held::Send),
-        Ok(ActResult { act: Act::Dismiss }) => Ok(Held::Dismissed),
-        Err(err) => Err(err),
+        Ok(ActResult { act: Act::Dismiss }) | Err(HostError::Declined) => Ok(Held::Dismissed),
+        Err(cannot @ HostError::Cannot(_)) => Err(cannot),
     }
 }

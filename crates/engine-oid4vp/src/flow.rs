@@ -691,7 +691,7 @@ async fn hold(
             recipient,
         })
         .await;
-    let Some(acted) = Acted::act(&answer) else {
+    let Some(acted) = Acted::act(answer).map_err(flow_error)? else {
         return complete(
             ctx,
             params,

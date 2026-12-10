@@ -17,11 +17,20 @@ impl Acted {
         Self(())
     }
 
-    /// The End-User's act on a held reply: `return` releases it; `dismiss`, a host that cannot
-    /// ask, and an ask the host does not answer release nothing (§15.9.2: no error without
-    /// End-User interaction).
-    pub(crate) fn act(answer: &Result<ActResult, HostError>) -> Option<Self> {
-        matches!(answer, Ok(ActResult { act: Act::Return })).then_some(Self(()))
+    /// The End-User's act on a held reply: `return` releases it. `dismiss` and the End-User's
+    /// decline release nothing, and so does a host that answers no act ask (§15.9.2: no error
+    /// without End-User interaction).
+    ///
+    /// # Errors
+    ///
+    /// The host's failure to ask (`Cannot`), which ends the flow with an error.
+    pub(crate) fn act(answer: Result<ActResult, HostError>) -> Result<Option<Self>, HostError> {
+        match answer {
+            Ok(ActResult { act: Act::Return }) => Ok(Some(Self(()))),
+            Ok(ActResult { act: Act::Dismiss })
+            | Err(HostError::Declined | HostError::Unsupported) => Ok(None),
+            Err(cannot @ HostError::Cannot(_)) => Err(cannot),
+        }
     }
 }
 

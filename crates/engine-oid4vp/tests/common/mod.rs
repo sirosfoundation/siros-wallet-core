@@ -133,6 +133,10 @@ pub enum Acts {
     Return,
     Dismiss,
     Unsupported,
+    /// The End-User declines the act ask.
+    Declined,
+    /// The host cannot ask.
+    Cannot,
 }
 
 /// A prover: a job on siros-zkp-catalogues' wire in, its answer on the wire out.
@@ -356,6 +360,8 @@ impl Host for WalletHost {
             Acts::Return => Ok(ActResult { act: Act::Return }),
             Acts::Dismiss => Ok(ActResult { act: Act::Dismiss }),
             Acts::Unsupported => Err(HostError::Unsupported),
+            Acts::Declined => Err(HostError::Declined),
+            Acts::Cannot => Err(HostError::Cannot("the host cannot ask".to_owned())),
         }
     }
 
