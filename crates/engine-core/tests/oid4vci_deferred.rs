@@ -74,6 +74,38 @@ fn test_metadata() -> IssuerMetadata {
     }
 }
 
+/// The issuer's request-encryption key: the EC private key of RFC 7517, Appendix A.2.
+fn request_key() -> jose_rs::jwk::Jwk {
+    let mut key: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+        "kty": "EC", "crv": "P-256",
+        "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+        "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+        "d": "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE",
+        "use": "enc", "kid": "1"
+    }))
+    .expect("RFC 7517's key");
+    key.alg = Some("ECDH-ES".to_owned());
+    key
+}
+
+/// The metadata of an issuer that publishes the public half of [`request_key`] as its
+/// `credential_request_encryption` (§12.2.4): a request that offers a response key is encrypted
+/// to it (§9.1).
+fn encrypting_metadata() -> IssuerMetadata {
+    IssuerMetadata {
+        credential_request_encryption: Some(serde_json::json!({
+            "jwks": {"keys": [{
+                "kty": "EC", "crv": "P-256",
+                "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+                "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+                "use": "enc", "kid": "1", "alg": "ECDH-ES"
+            }]},
+            "enc_values_supported": ["A256GCM"]
+        })),
+        ..test_metadata()
+    }
+}
+
 fn test_token() -> TokenResponse {
     TokenResponse {
         access_token: "at-deferred".to_owned(),
@@ -227,7 +259,7 @@ async fn a_deferred_request_offers_its_key_and_refuses_a_plain_answer() {
         &http,
         &TestHost,
         &InstantClock,
-        &test_metadata(),
+        &encrypting_metadata(),
         &test_token(),
         None,
         "tx-4",
@@ -236,10 +268,7 @@ async fn a_deferred_request_offers_its_key_and_refuses_a_plain_answer() {
         "flow-1",
         Some(&encryption),
         "UniversityDegree",
-        RequestEncryptionNeed {
-            response_encrypted: true,
-            ..RequestEncryptionNeed::default()
-        },
+        RequestEncryptionNeed::default(),
         &[],
     )
     .await
@@ -248,8 +277,10 @@ async fn a_deferred_request_offers_its_key_and_refuses_a_plain_answer() {
         matches!(refused, DeferredError::PlainAfterKeyOffered),
         "{refused:?}"
     );
-    let sent: serde_json::Value =
-        serde_json::from_slice(&http.sent.lock().expect("lock")[0]).expect("a JSON request");
+    let sent = String::from_utf8(http.sent.lock().expect("lock")[0].clone()).expect("UTF-8");
+    let sent = jose_rs::jwe::compact::decrypt_with_jwk(&request_key(), &sent)
+        .expect("§9.1: the request that offers a key is encrypted to the issuer's key");
+    let sent: serde_json::Value = serde_json::from_slice(&sent).expect("a JSON request");
     assert_eq!(sent["transaction_id"], "tx-4");
     assert_eq!(
         &sent["credential_response_encryption"]["jwk"],
@@ -298,7 +329,7 @@ async fn a_deferred_response_refuses_the_legacy_seed_even_encrypted() {
         &http,
         &TestHost,
         &InstantClock,
-        &test_metadata(),
+        &encrypting_metadata(),
         &test_token(),
         None,
         "tx-5",
@@ -307,10 +338,7 @@ async fn a_deferred_response_refuses_the_legacy_seed_even_encrypted() {
         "flow-1",
         Some(&encryption),
         "UniversityDegree",
-        RequestEncryptionNeed {
-            response_encrypted: true,
-            ..RequestEncryptionNeed::default()
-        },
+        RequestEncryptionNeed::default(),
         &[],
     )
     .await

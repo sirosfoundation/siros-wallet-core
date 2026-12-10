@@ -684,6 +684,17 @@ async fn serve_encrypted_issuer(seen: Arc<Seen>) -> String {
             "alg_values_supported": ["ECDH-ES"],
             "enc_values_supported": ["A256GCM"],
             "encryption_required": true,
+        },
+        // OpenID4VCI 1.0 §8.2: a request that offers a response key is encrypted, here to the
+        // public half of RFC 7517 A.2's EC key.
+        "credential_request_encryption": {
+            "jwks": {"keys": [{
+                "kty": "EC", "crv": "P-256",
+                "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+                "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+                "use": "enc", "kid": "1", "alg": "ECDH-ES"
+            }]},
+            "enc_values_supported": ["A256GCM"]
         }
     });
     let as_metadata = serde_json::json!({
@@ -736,7 +747,30 @@ async fn serve_encrypted_issuer(seen: Arc<Seen>) -> String {
                     let seen_credential = seen_credential.clone();
                     async move {
                         use axum::response::IntoResponse;
-                        let text = String::from_utf8_lossy(&body).into_owned();
+                        // The request, encrypted to the issuer's key (§8.2), opens with RFC
+                        // 7517 A.2's private half.
+                        let request_key: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+                            "kty": "EC", "crv": "P-256", "alg": "ECDH-ES",
+                            "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+                            "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+                            "d": "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE"
+                        }))
+                        .expect("RFC 7517's key");
+                        let text = match jose_rs::jwe::compact::decrypt_with_jwk(
+                            &request_key,
+                            &String::from_utf8_lossy(&body),
+                        ) {
+                            Ok(plaintext) => String::from_utf8_lossy(&plaintext).into_owned(),
+                            Err(_) => {
+                                return (
+                                    axum::http::StatusCode::BAD_REQUEST,
+                                    axum::Json(
+                                        serde_json::json!({"error": "invalid_encryption_parameters"}),
+                                    ),
+                                )
+                                    .into_response()
+                            }
+                        };
                         seen_credential.record("/credential", &text);
                         // The wallet's offered public JWK, out of the request's
                         // `credential_response_encryption` (the client-held pair's

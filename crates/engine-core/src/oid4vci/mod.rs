@@ -2142,7 +2142,6 @@ async fn request_and_deliver(
             configuration_id,
             encryption::RequestEncryptionNeed {
                 policy: ctx.ports.request_encryption,
-                response_encrypted: aux.encryption.is_some(),
                 delivers_secret: aux.delivers_secret,
             },
             aux.auxiliary_data_expected,

@@ -166,6 +166,38 @@ fn test_metadata() -> IssuerMetadata {
     }
 }
 
+/// The issuer's request-encryption key: the EC private key of RFC 7517, Appendix A.2.
+fn request_key() -> jose_rs::jwk::Jwk {
+    let mut key: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+        "kty": "EC", "crv": "P-256",
+        "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+        "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+        "d": "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE",
+        "use": "enc", "kid": "1"
+    }))
+    .expect("RFC 7517's key");
+    key.alg = Some("ECDH-ES".to_owned());
+    key
+}
+
+/// The metadata of an issuer that publishes the public half of [`request_key`] as its
+/// `credential_request_encryption` (§12.2.4): a request that offers a response key is encrypted
+/// to it (§8.2).
+fn encrypting_metadata() -> IssuerMetadata {
+    IssuerMetadata {
+        credential_request_encryption: Some(serde_json::json!({
+            "jwks": {"keys": [{
+                "kty": "EC", "crv": "P-256",
+                "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+                "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+                "use": "enc", "kid": "1", "alg": "ECDH-ES"
+            }]},
+            "enc_values_supported": ["A256GCM"]
+        })),
+        ..test_metadata()
+    }
+}
+
 fn test_token() -> TokenResponse {
     TokenResponse {
         access_token: "at-test".to_owned(),
@@ -265,7 +297,7 @@ async fn an_encrypted_batch_shaped_answer_is_the_credential() {
     let response = request_credential(
         &http,
         &FakeHost,
-        &test_metadata(),
+        &encrypting_metadata(),
         &test_token(),
         "UniversityDegree",
         "flow-1",
@@ -339,7 +371,7 @@ async fn answered_encrypted(plaintext: &Value) -> Result<CredentialResponse, Cre
     request_credential(
         &http,
         &FakeHost,
-        &test_metadata(),
+        &encrypting_metadata(),
         &test_token(),
         "UniversityDegree",
         "flow-1",
@@ -468,8 +500,13 @@ struct EncryptingHttp;
 #[async_trait::async_trait]
 impl HttpClient for EncryptingHttp {
     async fn send(&self, request: HttpRequest) -> Result<engine_ports::HttpResponse, HttpError> {
-        let body: serde_json::Value =
-            serde_json::from_slice(&request.body).expect("request body json");
+        // The request that offers a key is encrypted to the issuer's key (§8.2).
+        let body = jose_rs::jwe::compact::decrypt_with_jwk(
+            &request_key(),
+            std::str::from_utf8(&request.body).expect("UTF-8"),
+        )
+        .expect("the request opens with the issuer's key");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("request body json");
         let offer = body["credential_response_encryption"]
             .as_object()
             .expect("the offer is in the request");
@@ -527,7 +564,7 @@ async fn an_encrypted_answer_to_the_offer_decrypts() {
     let response = request_credential(
         &EncryptingHttp,
         &FakeHost,
-        &test_metadata(),
+        &encrypting_metadata(),
         &test_token(),
         "UniversityDegree",
         "flow-1",
@@ -571,7 +608,7 @@ async fn a_plain_answer_after_the_offer_refuses() {
         request_credential(
             &http,
             &FakeHost,
-            &test_metadata(),
+            &encrypting_metadata(),
             &test_token(),
             "UniversityDegree",
             "flow-1",
@@ -595,6 +632,38 @@ async fn a_plain_answer_after_the_offer_refuses() {
         .await,
         Err(CredentialError::PlainAfterKeyOffered)
     ));
+
+    // §8.2: a request the wallet cannot encrypt leaves out a key the issuer does not require.
+    // It offers none, so the plain answer stands.
+    let optional = engine_core::oid4vci::encryption::negotiate_with_key(
+        &engine_core::oid4vci::encryption::ResponseEncryptionConfig {
+            alg_values: vec!["ECDH-ES".to_owned()],
+            enc_values: vec!["A256GCM".to_owned()],
+            required: false,
+        },
+    )
+    .expect("negotiate");
+    let response = request_credential(
+        &http,
+        &FakeHost,
+        &test_metadata(),
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        Some(&CredentialRequestAux {
+            encryption: Some(&optional),
+            ..CredentialRequestAux::default()
+        }),
+        Some("nonce-1"),
+    )
+    .await
+    .expect("the plain answer to a request that offers no key");
+    assert_eq!(response.credential.as_deref(), Some("plain"));
+    let sent: Value = serde_json::from_slice(&http.last_sent()).expect("the plain request");
+    assert!(
+        sent.get("credential_response_encryption").is_none(),
+        "{sent}"
+    );
 }
 
 #[tokio::test]
@@ -1540,7 +1609,7 @@ async fn a_client_held_key_opens_the_response_through_the_decrypt_ask() {
     let response = request_credential(
         &EncryptingHttp,
         &host,
-        &test_metadata(),
+        &encrypting_metadata(),
         &test_token(),
         "UniversityDegree",
         "flow-1",
@@ -1617,7 +1686,7 @@ async fn a_refusing_host_keeps_the_engine_held_pair() {
     let response = request_credential(
         &EncryptingHttp,
         &FakeHost,
-        &test_metadata(),
+        &encrypting_metadata(),
         &test_token(),
         "UniversityDegree",
         "flow-1",
@@ -1933,6 +2002,7 @@ fn the_request_encryption_policy_encrypts_as_the_go_engine_does() {
         (WhenNeeded, false, true, "application/jwt"),
     ];
     let body = serde_json::json!({ "credential_configuration_id": "UniversityDegree" });
+    let offer = negotiated_encryption();
     for (policy, required, response_encrypted, sent) in rows {
         let mut metadata = test_metadata();
         metadata.credential_request_encryption = Some(request_encryption(required));
@@ -1941,9 +2011,9 @@ fn the_request_encryption_policy_encrypts_as_the_go_engine_does() {
             &body,
             RequestEncryptionNeed {
                 policy,
-                response_encrypted,
                 delivers_secret: false,
             },
+            response_encrypted.then_some(&offer),
         )
         .expect("a usable key encrypts");
         assert_eq!(
@@ -1956,6 +2026,54 @@ fn the_request_encryption_policy_encrypts_as_the_go_engine_does() {
             sent == "application/jwt",
             "{policy:?}: the body follows its type"
         );
+    }
+}
+
+/// OpenID4VCI 1.0 §8.2: "Credential Request encryption MUST be used if the
+/// credential_response_encryption parameter is included, to prevent it being substituted by an
+/// attacker." A request that offers a response key and cannot be encrypted leaves out a key the
+/// issuer does not require, and fails for one it requires (§12.2.4's `encryption_required`).
+#[test]
+fn a_request_that_cannot_be_encrypted_offers_no_response_key() {
+    use engine_core::oid4vci::encryption::{
+        negotiate_with_key, request_body, RequestBodyError, RequestEncryptionNeed,
+        ResponseEncryptionConfig,
+    };
+    let unencryptable = serde_json::json!({
+        "jwks": {"keys": [{"kty": "OKP", "crv": "X25519", "kid": "not-an-ec-key"}]},
+        "enc_values_supported": ["A256GCM"],
+        "encryption_required": false
+    });
+    let body = serde_json::json!({ "credential_configuration_id": "UniversityDegree" });
+    for config in [None, Some(unencryptable)] {
+        let mut metadata = test_metadata();
+        metadata.credential_request_encryption = config.clone();
+        for required in [false, true] {
+            let offer = negotiate_with_key(&ResponseEncryptionConfig {
+                alg_values: vec!["ECDH-ES".to_owned()],
+                enc_values: vec!["A256GCM".to_owned()],
+                required,
+            })
+            .expect("negotiate");
+            let sent = request_body(
+                &metadata,
+                &body,
+                RequestEncryptionNeed::default(),
+                Some(&offer),
+            );
+            let row = format!("{config:?}, response encryption required {required}");
+            match (required, sent) {
+                (true, Err(RequestBodyError::ResponseKeyUnprotected(_))) => {}
+                (false, Ok(request)) => {
+                    assert_eq!(request.content_type, "application/json", "{row}");
+                    assert!(!request.offers_response_key, "{row}");
+                    let sent: serde_json::Value =
+                        serde_json::from_slice(&request.bytes).expect("JSON");
+                    assert_eq!(sent, body, "{row}: no credential_response_encryption");
+                }
+                (_, other) => panic!("{row}: {other:?}"),
+            }
+        }
     }
 }
 

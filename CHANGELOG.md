@@ -17,6 +17,13 @@ All notable changes to this workspace. The format follows
   encrypted (OpenID4VCI 1.0 §8.2, §9.1). An issuer that delivers a seed must publish a usable
   `credential_request_encryption`. Without one, the request fails before it is sent. `main` sent
   such a request plain.
+- A request that offers a response key is encrypted, or offers none (OpenID4VCI 1.0 §8.2: "Credential
+  Request encryption MUST be used if the credential_response_encryption parameter is included").
+  When the request cannot be encrypted:
+  - an issuer that requires response encryption (§12.2.4's `encryption_required`) is refused
+    before the request is sent;
+  - otherwise the request leaves the key out and goes plain, and its response arrives plain.
+  `main` sent the key in a plain request.
 - A Deferred Credential Request that follows an encrypted offer names the response key again in
   its own `credential_response_encryption` (OpenID4VCI 1.0 §9.1), and a plain Deferred Credential
   Response to it is refused (§9.2), as the Credential Response is. `main` sent the

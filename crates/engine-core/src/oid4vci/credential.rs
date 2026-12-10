@@ -520,15 +520,6 @@ pub async fn request_credential(
         "credential_configuration_id": configuration_id,
         "proofs": proofs,
     });
-    // The encryption offer (§7.3): the negotiated alg/enc and the
-    // wallet's ephemeral public key. When offered, the issuer MUST
-    // encrypt the response.
-    if let Some(encryption) = encryption {
-        let offer = super::encryption::offer_member(encryption)?;
-        if let Some(body) = request_body.as_object_mut() {
-            body.insert("credential_response_encryption".to_owned(), offer);
-        }
-    }
     if let Some(identifier) = super::auth_params::granted_credential_identifier(
         token.authorization_details.as_ref(),
         configuration_id,
@@ -573,6 +564,9 @@ pub async fn request_credential(
     // second demand is terminal (the status check below reports it).
     let mut dpop_nonce = dpop.and_then(|dpop| dpop.dpop_nonce).map(str::to_owned);
     let mut response: Option<engine_ports::HttpResponse> = None;
+    // The response key the sent body offers: a request that cannot be encrypted drops an optional
+    // one (§8.2), and its response then arrives plain.
+    let mut offered = encryption;
     for attempt in 0..2 {
         // §11.3 request-body encryption: the issuer's
         // `credential_request_encryption` key set. When published, the
@@ -595,10 +589,13 @@ pub async fn request_credential(
             &request_body,
             super::encryption::RequestEncryptionNeed {
                 policy: aux.map(|aux| aux.request_encryption).unwrap_or_default(),
-                response_encrypted: encryption.is_some(),
                 delivers_secret: aux.is_some_and(|aux| aux.delivers_secret),
             },
+            // The encryption offer (§8.2): the negotiated alg/enc and the wallet's public key.
+            // When offered, the issuer MUST encrypt the response.
+            encryption,
         )?;
+        offered = encryption.filter(|_| request.offers_response_key);
 
         let mut headers = vec![
             ("content-type".to_owned(), request.content_type.to_owned()),
@@ -749,7 +746,7 @@ pub async fn request_credential(
 
     let was_encrypted = super::encryption::is_encrypted_response("", &response.body);
     let mut credential_response: CredentialResponse = if was_encrypted {
-        let Some(encryption) = encryption else {
+        let Some(encryption) = offered else {
             return Err(CredentialError::EncryptedWithoutKey);
         };
         let jwe = String::from_utf8_lossy(&response.body).into_owned();
@@ -791,7 +788,7 @@ pub async fn request_credential(
                 .map_err(|err| CredentialError::Decrypt(err.to_string()))?
         }
     } else {
-        if encryption.is_some() {
+        if offered.is_some() {
             return Err(CredentialError::PlainAfterKeyOffered);
         }
         serde_json::from_slice(&response.body).map_err(|_| CredentialError::NotJson)?

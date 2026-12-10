@@ -108,16 +108,7 @@ pub async fn poll_deferred_credential(
         });
     let interval_ms = interval_secs.unwrap_or(5).max(1).saturating_mul(1000) as u64;
 
-    let mut request_body = serde_json::json!({ "transaction_id": transaction_id });
-    // §9.1: the Deferred Credential Request offers the response key again. The issuer encrypts
-    // to the key this request names, and to none without it.
-    if let Some(encryption) = encryption {
-        let offer = super::encryption::offer_member(encryption)
-            .map_err(|err| DeferredError::RequestBody(err.to_string()))?;
-        if let Some(body) = request_body.as_object_mut() {
-            body.insert("credential_response_encryption".to_owned(), offer);
-        }
-    }
+    let request_body = serde_json::json!({ "transaction_id": transaction_id });
     // The §11.3 request-body encryption (OID4VCI 1.0 Final §11.3): the
     // DEFERRED Credential Request rides the same encryption as the
     // Credential Request when the issuer publishes
@@ -127,8 +118,14 @@ pub async fn poll_deferred_credential(
     // (`application/jwt` for the JWE); the `encryption_required` flag
     // fails an unsatisfiable demand, a not-required unbuildable config
     // softens to the plain body.
-    let request = super::encryption::request_body(metadata, &request_body, request_encryption)
-        .map_err(|err| DeferredError::RequestBody(err.to_string()))?;
+    // §9.1: the Deferred Credential Request offers the response key again. The issuer encrypts
+    // to the key this request names, and to none without it.
+    let request =
+        super::encryption::request_body(metadata, &request_body, request_encryption, encryption)
+            .map_err(|err| DeferredError::RequestBody(err.to_string()))?;
+    // The response key the sent body offers: a request that cannot be encrypted drops an optional
+    // one (§9.1), and its response then arrives plain.
+    let offered = encryption.filter(|_| request.offers_response_key);
     // The sender-constrained binding (RFC 9449 §4.3): a DPoP-bound
     // token authorizes with the DPoP scheme and a fresh `ath`-bound
     // proof per poll, the resource nonce threading along.
@@ -220,7 +217,7 @@ pub async fn poll_deferred_credential(
                     // (the `decrypt_credential_response` ask, `deferred:
                     // true`, #558's shape) or the engine (the legacy
                     // pair). No key offered: a JWE nothing can open.
-                    let Some(encryption) = encryption else {
+                    let Some(encryption) = offered else {
                         return Err(DeferredError::NotJson);
                     };
                     let jwe = String::from_utf8_lossy(&response.body).into_owned();
@@ -251,7 +248,7 @@ pub async fn poll_deferred_credential(
                     }
                 } else {
                     // §9.2: a request that offered a key gets an encrypted response.
-                    if encryption.is_some() {
+                    if offered.is_some() {
                         return Err(DeferredError::PlainAfterKeyOffered);
                     }
                     let value: serde_json::Value = serde_json::from_slice(&response.body)

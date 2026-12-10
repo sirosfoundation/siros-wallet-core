@@ -431,11 +431,11 @@ fn a_secret_delivery_fails_closed_without_a_usable_request_key() {
         let mut metadata = metadata();
         metadata.credential_request_encryption = config.clone();
         assert!(
-            request_body(&metadata, &body, need(true)).is_err(),
+            request_body(&metadata, &body, need(true), None).is_err(),
             "{config:?}: a secret's request goes plain"
         );
         assert_eq!(
-            request_body(&metadata, &body, need(false))
+            request_body(&metadata, &body, need(false), None)
                 .ok()
                 .map(|b| b.content_type),
             Some("application/json"),
