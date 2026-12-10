@@ -7770,7 +7770,7 @@ and no `siros-*` crate depends on it. `TrustMap::answer` maps one question:
 
 | The question | The port's request |
 | :-- | :-- |
-| `Decide` | `Pdp::evaluate`. `subject`: the subject's id. `resource_type`: the action's name. `key_material`: the resource's key, as JSON: an `x5c` resource's chain, a `jwk` resource's JWK, a `kid` resource's id. Another resource gives none. |
+| `Decide` | `Pdp::evaluate`. `subject`: the subject's id. `resource_type`: the action's name. `key_material`: the resource's key, as JSON: an `x5c` resource's chain, a `jwk` resource's JWK, a `kid` resource's id. Another resource gives none. `mdoc_iacas`: none. |
 | `Decide`'s context | `context`: each member, `dcql_query` under `query`; `client_id_scheme`, a `client_id` subject's prefix; `subject_type` and `resource_type`, the entities' types; `verifier_info`'s registration certificate as `wrprc` and its intended use as `intended_use_id`; `attestation_jwt`'s `iss` as `attestation_issuer`. These are `main`'s keys. |
 | `Resolve` | `Pdp::resolve`. `uri`: the subject's id. `resource_type`: none. The port's request holds no context. |
 
@@ -7823,6 +7823,19 @@ Without `x5c`, `resource.key` is `null`. A trusted answer without `x5c` states t
 `context.jwk`. The deployment's proxy must allow the action `verifier-attestation`. A proxy whose
 rules refuse it answers 403, and every `verifier_attestation` presentation on `main`'s path fails.
 An SDK app's `Pdp` gets the same request through `evaluate`.
+
+**The issuer's second key-material slot.** The OpenID4VCI flow asks the PDP whether it trusts
+the Credential Issuer. Beside `key_material`, the request's `mdoc_iacas` holds the IACA
+certificates of an issuance whose offer holds an `mso_mdoc` configuration. Neither slot replaces
+the other. `BackendProxyPdp` sends one `/v1/evaluate` per slot:
+
+- `key_material` as the resource its form gives, as above;
+- `mdoc_iacas` as `{ "type": "x5c", "id": <issuer>, "key": [<base64 DER>, ...] }`, as
+  go-wallet-backend's engine sends them (`internal/engine/oid4vci.go:1941-1952`).
+
+The issuer is trusted when each evaluation trusts it. The first answer that does not trust it
+decides. A request with IACAs and no key material sends the IACA evaluation alone. An SDK app's
+`Pdp` and the page's `evaluate` receive both slots in one request.
 
 **Where each phase runs.** Phase 1 and phase 2 run where the credentials and the keys are. The
 in-process engines run them: engine-adapter-sdk in the native SDKs, engine-adapter-wasm in the

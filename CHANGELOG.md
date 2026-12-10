@@ -7,6 +7,16 @@ All notable changes to this workspace. The format follows
 
 ### Deployment
 
+- The PDP port's `EvaluationRequest` holds a second key-material slot, `mdoc_iacas`: the IACA
+  certificates of an mdoc issuer, each the standard base64 of one DER certificate. It sits beside
+  `key_material`, and neither replaces the other. engine-adapter-server's `BackendProxyPdp` sends
+  the slot to the backend's `/v1/evaluate` as an evaluation of its own:
+  - `resource`: `{"type": "x5c", "id": <issuer>, "key": [<the IACAs>]}`;
+  - `action`, `subject` and `context`: those of the key material's evaluation.
+
+  The issuer is trusted when each evaluation trusts it. The SDK's `EvaluationRequest` record and
+  the page's `EvaluationRequest` gain the member, which an app's PDP reads beside
+  `key_material`. Design section 10.4 states the mapping.
 - The legacy OpenID4VP flow asks the PDP whether it trusts a Verifier Attestation's issuer, as a
   question of its own (#334). Through the backend's proxy (`/v1/evaluate`) the request holds:
   - `subject`: `{"type": "key", "id": <iss>}`;

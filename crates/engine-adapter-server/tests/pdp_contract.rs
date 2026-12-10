@@ -17,6 +17,8 @@ use engine_ports::{EntitlementRequest, EvaluationRequest, Pdp, PdpError, Resolve
 /// the requests a test reads are exactly its own.
 struct ScriptedProxy {
     evaluate_answer: &'static str,
+    /// The resource type the proxy distrusts: an evaluation of it answers `decision: false`.
+    distrusted: Option<&'static str>,
     resolve_answer: &'static str,
     seen: std::sync::Arc<Mutex<Vec<(String, String)>>>,
     /// The bearer each request carried ("" when none).
@@ -101,7 +103,16 @@ async fn serve(proxy: std::sync::Arc<ScriptedProxy>) -> String {
                 let body_text = String::from_utf8_lossy(&body).into_owned();
                 let answer = if path.ends_with("/v1/evaluate") {
                     proxy.record(&path, &body_text, Some(&bearer));
-                    proxy.evaluate_answer.to_owned()
+                    let resource = serde_json::from_str::<serde_json::Value>(&body_text)
+                        .ok()
+                        .and_then(|body| body.pointer("/resource/type").cloned());
+                    match (proxy.distrusted, resource) {
+                        (Some(distrusted), Some(kind)) if kind == distrusted => {
+                            r#"{"decision": false, "context": {"reason": [{"message": "untrusted"}]}}"#
+                                .to_owned()
+                        }
+                        _ => proxy.evaluate_answer.to_owned(),
+                    }
                 } else if path.ends_with("/v1/resolve") {
                     proxy.record(&path, &body_text, Some(&bearer));
                     proxy.resolve_answer.to_owned()
@@ -129,10 +140,16 @@ fn find_head_end(buffer: &[u8]) -> Option<usize> {
 
 /// A fresh scripted proxy (each test's own instance).
 fn scripted_proxy() -> std::sync::Arc<ScriptedProxy> {
+    distrusting(None)
+}
+
+/// A fresh scripted proxy that distrusts the resource type `distrusted`.
+fn distrusting(distrusted: Option<&'static str>) -> std::sync::Arc<ScriptedProxy> {
     std::sync::Arc::new(ScriptedProxy {
         // The backend's answer shape (gotrust.EvaluationResponse):
         // {decision, context.reason}.
         evaluate_answer: r#"{"decision": true, "context": {"reason": [{"message": "trusted: the registry allows it"}]}}"#,
+        distrusted,
         resolve_answer: r#"{"decision": true, "context": {"trust_metadata": {"verificationMethod": [{"publicKeyJwk": {"kty": "EC"}}]}}}"#,
         seen: std::sync::Arc::new(Mutex::new(Vec::new())),
         bearer: std::sync::Arc::new(Mutex::new(Vec::new())),
@@ -157,6 +174,7 @@ async fn the_evaluation_binds_the_authzen_shape_and_the_tac_bearer() {
         .evaluate(EvaluationRequest {
             subject: "https://issuer.example".to_owned(),
             key_material: br#"{"keys": [{"kty": "EC"}]}"#.to_vec(),
+            mdoc_iacas: Vec::new(),
             resource_type: Some("credential-issuer".to_owned()),
             context: serde_json::json!({"client_id_scheme": "x509_san_dns"}),
         })
@@ -204,6 +222,105 @@ async fn the_evaluation_binds_the_authzen_shape_and_the_tac_bearer() {
     assert_eq!(bearer[0], "an-as-issued-token");
 }
 
+/// The evaluations the proxy received, in order, each as JSON.
+fn bound(proxy: &ScriptedProxy) -> Vec<serde_json::Value> {
+    proxy
+        .seen
+        .lock()
+        .expect("lock")
+        .iter()
+        .map(|(_, body)| serde_json::from_str(body).expect("the body is JSON"))
+        .collect()
+}
+
+/// The second key-material slot: an mdoc issuer's IACA certificates ride an `x5c` resource of
+/// their own, as go-wallet-backend's engine sends them (`internal/engine/oid4vci.go:1941-1952`).
+/// The issuer is trusted when each evaluation trusts it. Each row names the resource type the
+/// proxy distrusts, the key material, and the resources and the verdict it expects.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_iaca_slot_is_an_x5c_evaluation_of_its_own() {
+    let iacas = vec!["MIIBiaca1".to_owned(), "MIIBiaca2".to_owned()];
+    let jwks = br#"{"keys": [{"kty": "EC"}]}"#.to_vec();
+    /// One row: the resource type the proxy distrusts, the key material, and the resources and
+    /// the verdict the row expects.
+    struct Row {
+        name: &'static str,
+        distrusted: Option<&'static str>,
+        key_material: Vec<u8>,
+        resources: &'static [&'static str],
+        trusted: bool,
+    }
+    let rows = [
+        Row {
+            name: "both trusted",
+            distrusted: None,
+            key_material: jwks.clone(),
+            resources: &["jwk", "x5c"],
+            trusted: true,
+        },
+        Row {
+            name: "the IACAs distrusted",
+            distrusted: Some("x5c"),
+            key_material: jwks.clone(),
+            resources: &["jwk", "x5c"],
+            trusted: false,
+        },
+        Row {
+            name: "the key distrusted",
+            distrusted: Some("jwk"),
+            key_material: jwks,
+            resources: &["jwk"],
+            trusted: false,
+        },
+        Row {
+            name: "IACAs without key material",
+            distrusted: None,
+            key_material: Vec::new(),
+            resources: &["x5c"],
+            trusted: true,
+        },
+    ];
+    for Row {
+        name,
+        distrusted,
+        key_material,
+        resources,
+        trusted,
+    } in rows
+    {
+        let proxy = distrusting(distrusted);
+        let base = serve(std::sync::Arc::clone(&proxy)).await;
+        let pdp = BackendProxyPdp::new(&Config {
+            pdp_url: base,
+            pdp_token: "t".to_owned(),
+            ..Config::default()
+        });
+        let answer = pdp
+            .evaluate(EvaluationRequest {
+                subject: "https://issuer.example".to_owned(),
+                key_material,
+                mdoc_iacas: iacas.clone(),
+                resource_type: Some("credential-issuer".to_owned()),
+                context: serde_json::json!({}),
+            })
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(answer.trusted, trusted, "{name}");
+        let bound = bound(&proxy);
+        let kinds: Vec<&str> = bound
+            .iter()
+            .map(|body| body["resource"]["type"].as_str().expect("a resource type"))
+            .collect();
+        assert_eq!(kinds, resources, "{name}");
+        let iaca = bound.iter().find(|body| body["resource"]["type"] == "x5c");
+        if let Some(iaca) = iaca {
+            assert_eq!(iaca["resource"]["key"], serde_json::json!(iacas), "{name}");
+            assert_eq!(iaca["resource"]["id"], "https://issuer.example", "{name}");
+            assert_eq!(iaca["action"]["name"], "credential-issuer", "{name}");
+        }
+    }
+}
+
 /// A `did:`-schemed subject binds the same as an https one (the key
 /// holder), the DID resolution's matched JWK as the resource - the
 /// scheme rides the id, the routed policy's one subject type matches
@@ -221,6 +338,7 @@ async fn a_did_subject_binds_as_the_key_type() {
     pdp.evaluate(EvaluationRequest {
         subject: "did:web:verifier.example".to_owned(),
         key_material: br#"{"kty": "EC", "crv": "P-256"}"#.to_vec(),
+        mdoc_iacas: Vec::new(),
         resource_type: Some("credential-verifier".to_owned()),
         context: serde_json::json!({}),
     })
@@ -322,6 +440,7 @@ async fn an_unauthorized_proxy_fails_closed() {
     pdp.evaluate(EvaluationRequest {
         subject: "https://issuer.example".to_owned(),
         key_material: Vec::new(),
+        mdoc_iacas: Vec::new(),
         resource_type: Some("credential-issuer".to_owned()),
         context: serde_json::json!({}),
     })
@@ -355,6 +474,7 @@ async fn an_unreachable_proxy_fails_closed() {
         .evaluate(EvaluationRequest {
             subject: "https://issuer.example".to_owned(),
             key_material: Vec::new(),
+            mdoc_iacas: Vec::new(),
             resource_type: Some("credential-issuer".to_owned()),
             context: serde_json::json!({}),
         })

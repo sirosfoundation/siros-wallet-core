@@ -524,39 +524,32 @@ impl BackendProxyPdp {
     }
 }
 
-#[async_trait::async_trait]
-impl Pdp for BackendProxyPdp {
-    async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
-        // The AuthZEN Trust Registry Profile's request shape (what the
-        // backend's proxy route binds and forwards to the PDP): the
-        // subject as {type,id}, the resource as {type,id,key} (the
-        // key material the engine extracted), the action as {name}
-        // (credential-issuer / credential-verifier — one of the
-        // proxy's default SPOCP rules' allowed set). The evaluation's
-        // context rides as the optional top-level member the profile
-        // leaves to the deployment.
-        //
-        // The subject type mirrors the SDK's own evaluation
-        // (siros-sdk-kotlin's evaluateTrust: subject {type "key", id
-        // subjectId}): the trust decision is about the KEY HOLDER the
-        // subject names, so the routed policy (go-wallet-backend's
-        // DefaultWalletRules Rule 1: subject type must be "key")
-        // matches whatever scheme the id carries — url or did: — under
-        // the one type the rule allows.
+impl BackendProxyPdp {
+    /// One AuthZEN evaluation of `request`'s subject over `resource`, through the proxy's
+    /// `/v1/evaluate`.
+    ///
+    /// The AuthZEN Trust Registry Profile's request shape (what the backend's proxy route binds
+    /// and forwards to the PDP): the subject as {type,id}, the resource as {type,id,key}, the
+    /// action as {name} (credential-issuer / credential-verifier — one of the proxy's default
+    /// SPOCP rules' allowed set). The evaluation's context rides as the optional top-level member
+    /// the profile leaves to the deployment.
+    ///
+    /// The subject type mirrors the SDK's own evaluation (siros-sdk-kotlin's evaluateTrust:
+    /// subject {type "key", id subjectId}): the trust decision is about the KEY HOLDER the
+    /// subject names, so the routed policy (go-wallet-backend's DefaultWalletRules Rule 1:
+    /// subject type must be "key") matches whatever scheme the id carries — url or did: — under
+    /// the one type the rule allows.
+    async fn evaluate_resource(
+        &self,
+        request: &EvaluationRequest,
+        resource: serde_json::Value,
+    ) -> Result<EvaluationResponse, PdpError> {
         let body = serde_json::json!({
             "subject": {
                 "type": "key",
                 "id": request.subject,
             },
-            "resource": {
-                // The key material's form: the JWK the DID resolution
-                // matched or the metadata's inline jwks, the x5c chain
-                // the JAR header carried, the x509_san_dns client_id's
-                // own chain — the proxy's allowed resource types.
-                "type": key_material_type(&request.key_material),
-                "id": request.subject,
-                "key": key_material_value(&request.key_material),
-            },
+            "resource": resource,
             "action": {
                 "name": request.resource_type.as_deref().unwrap_or("credential-issuer"),
             },
@@ -594,6 +587,48 @@ impl Pdp for BackendProxyPdp {
             // name for the subject) rides it to the verifier info.
             context: verdict.context.map(serde_json::Value::Object),
         })
+    }
+}
+
+#[async_trait::async_trait]
+impl Pdp for BackendProxyPdp {
+    /// One AuthZEN evaluation per key-material slot, each a resource of its own: the profile's
+    /// resource holds one key of one type.
+    /// - `key_material` is a resource whose type its form gives: the JWK the DID resolution
+    ///   matched or the metadata's JWK Set, the `x5c` chain the JAR header carried, the
+    ///   x509_san_dns client_id's own chain — the proxy's allowed resource types.
+    /// - `mdoc_iacas` is an `x5c` resource whose key is the IACA certificates. go-wallet-backend's
+    ///   engine sends them this way (`internal/engine/oid4vci.go:1941-1952`).
+    ///
+    /// The subject is trusted when every evaluation trusts it. The first answer that does not
+    /// decides. A request with IACAs and no key material asks the IACA evaluation alone. A
+    /// request with neither asks once, its key `null`: go-trust's resolution-only question.
+    async fn evaluate(&self, request: EvaluationRequest) -> Result<EvaluationResponse, PdpError> {
+        let iacas = (!request.mdoc_iacas.is_empty()).then(|| {
+            serde_json::json!({
+                "type": "x5c",
+                "id": request.subject,
+                "key": request.mdoc_iacas,
+            })
+        });
+        let key = (!request.key_material.is_empty() || iacas.is_none()).then(|| {
+            serde_json::json!({
+                "type": key_material_type(&request.key_material),
+                "id": request.subject,
+                "key": key_material_value(&request.key_material),
+            })
+        });
+        let mut trusted = None;
+        for resource in key.into_iter().chain(iacas) {
+            let answer = self.evaluate_resource(&request, resource).await?;
+            if !answer.trusted {
+                return Ok(answer);
+            }
+            if trusted.is_none() {
+                trusted = Some(answer);
+            }
+        }
+        trusted.ok_or_else(|| PdpError::Error("no resource to evaluate".to_owned()))
     }
 
     async fn resolve(&self, request: ResolveRequest) -> Result<ResolveResponse, PdpError> {

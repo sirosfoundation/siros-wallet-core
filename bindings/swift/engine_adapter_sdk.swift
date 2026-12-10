@@ -2717,6 +2717,12 @@ public struct EvaluationRequest {
      */
     public var keyMaterial: Data
     /**
+     * The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
+     * certificate. The issuance fills them when its offer holds an `mso_mdoc` configuration,
+     * beside `key_material`; every other evaluation leaves them empty.
+     */
+    public var mdocIacas: [String]
+    /**
      * The resource type being resolved, when there is one.
      */
     public var resourceType: String?
@@ -2736,6 +2742,11 @@ public struct EvaluationRequest {
          * The key material, as the engine extracted it.
          */keyMaterial: Data, 
         /**
+         * The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
+         * certificate. The issuance fills them when its offer holds an `mso_mdoc` configuration,
+         * beside `key_material`; every other evaluation leaves them empty.
+         */mdocIacas: [String], 
+        /**
          * The resource type being resolved, when there is one.
          */resourceType: String?, 
         /**
@@ -2744,6 +2755,7 @@ public struct EvaluationRequest {
          */context: String) {
         self.subject = subject
         self.keyMaterial = keyMaterial
+        self.mdocIacas = mdocIacas
         self.resourceType = resourceType
         self.context = context
     }
@@ -2759,6 +2771,9 @@ extension EvaluationRequest: Equatable, Hashable {
         if lhs.keyMaterial != rhs.keyMaterial {
             return false
         }
+        if lhs.mdocIacas != rhs.mdocIacas {
+            return false
+        }
         if lhs.resourceType != rhs.resourceType {
             return false
         }
@@ -2771,6 +2786,7 @@ extension EvaluationRequest: Equatable, Hashable {
     public func hash(into hasher: inout Hasher) {
         hasher.combine(subject)
         hasher.combine(keyMaterial)
+        hasher.combine(mdocIacas)
         hasher.combine(resourceType)
         hasher.combine(context)
     }
@@ -2786,6 +2802,7 @@ public struct FfiConverterTypeEvaluationRequest: FfiConverterRustBuffer {
             try EvaluationRequest(
                 subject: FfiConverterString.read(from: &buf), 
                 keyMaterial: FfiConverterData.read(from: &buf), 
+                mdocIacas: FfiConverterSequenceString.read(from: &buf), 
                 resourceType: FfiConverterOptionString.read(from: &buf), 
                 context: FfiConverterString.read(from: &buf)
         )
@@ -2794,6 +2811,7 @@ public struct FfiConverterTypeEvaluationRequest: FfiConverterRustBuffer {
     public static func write(_ value: EvaluationRequest, into buf: inout [UInt8]) {
         FfiConverterString.write(value.subject, into: &buf)
         FfiConverterData.write(value.keyMaterial, into: &buf)
+        FfiConverterSequenceString.write(value.mdocIacas, into: &buf)
         FfiConverterOptionString.write(value.resourceType, into: &buf)
         FfiConverterString.write(value.context, into: &buf)
     }
