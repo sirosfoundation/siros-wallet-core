@@ -348,7 +348,6 @@ impl From<MatchResult> for engine_ports::MatchResult {
     fn from(r: MatchResult) -> Self {
         Self {
             selections: r.selections.into_iter().map(Into::into).collect(),
-            handle: r.handle,
         }
     }
 }

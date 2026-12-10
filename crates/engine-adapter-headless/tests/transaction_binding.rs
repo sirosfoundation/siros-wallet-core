@@ -163,7 +163,6 @@ fn ask(entries: &[String], query: Value, credential_id: &str) -> VpParams {
         transaction_data: entries.to_vec(),
         dcql_query: Some(query),
         origin: String::new(),
-        selection_handle: None,
         verified_request: Some(VpVerifiedRequest {
             client_id: "x509_hash:Kh5otZVorg9029W8m40wPRa0azxV8f-rA7NNI8_HgVY".to_owned(),
             client_id_scheme: "x509_hash".to_owned(),

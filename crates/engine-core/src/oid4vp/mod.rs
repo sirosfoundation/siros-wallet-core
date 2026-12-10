@@ -492,10 +492,6 @@ impl FlowHandler for Oid4vpFlow {
                 // the transport's caller, validated against the
                 // expected_origins at the parse (empty otherwise).
                 origin: auth_req.dc_api_origin.clone(),
-                // The transport's selection handle, unchanged (WMP
-                // OpenID4x 3.2.3.1): the answer's correlation rides
-                // back so the transport's ask matches its answer.
-                selection_handle: match_result.handle.clone(),
                 // The request as the engine verified it: the wallet's ZK
                 // policy gate (signed + encrypted response), the JARM aud
                 // (the certificate's client_id, never the audience), the

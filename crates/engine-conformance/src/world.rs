@@ -573,8 +573,6 @@ impl engine_ports::Host for ScriptedHost {
                 Ok(engine_ports::MatchResult {
                     selections,
                     // The scripted conformance host has no transport
-                    // handle: the ask is answered in-process.
-                    handle: None,
                 })
             }
             Err(reason) => {

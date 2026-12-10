@@ -819,7 +819,6 @@ impl Host for MiniHost {
             selections,
             // The mini host has no transport handle: the ask is
             // answered in-process.
-            handle: None,
         })
     }
 

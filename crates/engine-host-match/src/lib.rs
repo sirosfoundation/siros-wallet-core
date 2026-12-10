@@ -459,10 +459,7 @@ impl Match {
                 disclosed_claims: candidate.disclosed_claims.clone(),
             });
         }
-        Ok(MatchResult {
-            selections,
-            handle: None,
-        })
+        Ok(MatchResult { selections })
     }
 }
 

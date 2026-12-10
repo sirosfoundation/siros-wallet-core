@@ -96,7 +96,6 @@ mod auth_code_flow_tests {
                     credential_id: "cred-1".to_owned(),
                     disclosed_claims: Vec::new(),
                 }],
-                handle: None,
             })
         }
         async fn request_consent(&self, _p: ConsentParams) -> Result<ConsentResult, HostError> {

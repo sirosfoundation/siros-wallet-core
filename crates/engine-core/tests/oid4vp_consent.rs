@@ -951,7 +951,6 @@ async fn an_enforced_violation_refuses_the_presentation() {
     let host = Arc::new(ScriptedHost {
         answer: MatchResult {
             selections: vec![sel("pid-query", &["SECRET_CLAIM_NAME"])],
-            handle: None,
         },
         consents: true,
         vps: Mutex::new(Vec::new()),
@@ -981,33 +980,4 @@ async fn an_enforced_violation_refuses_the_presentation() {
     assert_eq!(completions.len(), 1);
     assert_eq!(completions[0]["refused"], true);
     assert_eq!(completions[0]["reason"], REASON_CLAIM_OUTSIDE);
-}
-
-/// The transport's selection handle rides the match answer into the
-/// presentation ask, unchanged (WMP OpenID4x 3.2.3.1): what the host
-/// returns as its answer's handle is what the sign ask carries.
-#[tokio::test]
-async fn the_selection_handle_rides_into_the_presentation_ask() {
-    let host = Arc::new(ScriptedHost {
-        answer: MatchResult {
-            selections: vec![sel("pid-query", &["given_name"])],
-            handle: Some("selection-handle-7".to_owned()),
-        },
-        consents: true,
-        vps: Mutex::new(Vec::new()),
-        consents_asked: Mutex::new(0),
-    });
-    let (ctx, _http, _transport) = flow_context(ConsentCheckMode::Enforce, host.clone());
-    let flow = Oid4vpFlow;
-    flow.start_flow(&ctx, &dcql_start_params())
-        .await
-        .expect("the presentation completes");
-
-    let vps = host.vps.lock().expect("lock");
-    assert_eq!(vps.len(), 1, "one presentation ask");
-    assert_eq!(
-        vps[0].selection_handle.as_deref(),
-        Some("selection-handle-7"),
-        "the handle rides unchanged"
-    );
 }
