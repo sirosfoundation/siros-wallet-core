@@ -124,12 +124,18 @@ export interface WalletHost {
   holderCommitment?(ask: HolderCommitmentParams): Promise<HolderCommitmentResult>;
   /** The values of the `to_issuer` Credential Auxiliary Data entries. */
   auxiliaryData?(ask: AuxiliaryDataParams): Promise<AuxiliaryDataResult>;
-  /** The presentation core's asks. A host without `wallet` runs every presentation on the engine's own flow. */
+  /**
+   * The presentation core's asks, all four or none; a partial set fails the construction. A host
+   * without them runs every presentation on the engine's own flow.
+   */
   wallet?(ask: WalletParams): Promise<WalletResult>;
   coreConsent?(ask: CoreConsentParams): Promise<CoreConsentResult>;
   authentication?(ask: AuthenticationParams): Promise<AuthenticationResult>;
   act?(ask: ActParams): Promise<ActResult>;
-  /** The `zkp_req` format's asks. A host without both runs a `zkp_req` query on the engine's own flow. */
+  /**
+   * The `zkp_req` format's asks, both or neither, beside the presentation core's four. A host
+   * without them runs a `zkp_req` query on the engine's own flow.
+   */
   seed?(ask: SeedParams): Promise<SeedResult>;
   prove?(ask: ProofParams): Promise<ProofResult>;
 }

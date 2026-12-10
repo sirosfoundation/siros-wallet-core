@@ -326,7 +326,7 @@ async fn the_host_asks_cross_as_plain_objects_never_maps() {
 /// as `access_denied` (OpenID4VP 1.0 §8.5). Any other rejection is a failure of the ask.
 #[wasm_bindgen_test]
 async fn a_rejection_marked_declined_is_the_end_users_decline() {
-    use engine_adapter_wasm::ports::{JsHost, PresentationCallbacks};
+    use engine_adapter_wasm::ports::{CoreAsks, JsHost, PresentationCallbacks};
     use engine_ports::{CoreConsentParams, Host, HostError};
 
     let noop =
@@ -349,8 +349,13 @@ async fn a_rejection_marked_declined_is_the_end_users_decline() {
         holder_commitment: None,
         auxiliary_data: None,
         presentation: PresentationCallbacks {
-            core_consent: Some(js_sys::Function::new_with_args("params", consent)),
-            ..PresentationCallbacks::default()
+            core: Some(CoreAsks {
+                wallet: noop.clone(),
+                core_consent: js_sys::Function::new_with_args("params", consent),
+                authentication: noop.clone(),
+                act: noop.clone(),
+                zkp: None,
+            }),
         },
     };
     let ask = || CoreConsentParams {
@@ -470,6 +475,43 @@ fn an_unknown_policy_value_fails_the_construction() {
         refused.contains("policy.consentCheck"),
         "the construction answered {refused:?}"
     );
+}
+
+/// Catches a partial set of the core path's callbacks, which the core path would meet only after
+/// the End-User consented (design §10.4): the construction refuses it and names what it lacks.
+#[wasm_bindgen_test]
+fn a_partial_set_of_the_core_paths_callbacks_fails_the_construction() {
+    let core = ["wallet", "coreConsent", "authentication", "act"];
+    for (given, lacking) in [
+        (
+            &["wallet", "coreConsent"][..],
+            "[\"authentication\", \"act\"]",
+        ),
+        (&[core.as_slice(), &["seed"]].concat()[..], "[\"prove\"]"),
+        (
+            &["seed", "prove"][..],
+            "[\"wallet\", \"coreConsent\", \"authentication\", \"act\"]",
+        ),
+    ] {
+        let config = config();
+        let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+        for name in given {
+            js_sys::Reflect::set(
+                &host,
+                &JsValue::from_str(name),
+                &js_sys::Function::new_with_args("", "return Promise.resolve({});"),
+            )
+            .expect("set the callback");
+        }
+        let refused = WasmEngine::new(config.into())
+            .err()
+            .and_then(|err| err.as_string())
+            .unwrap_or_default();
+        assert!(
+            refused.contains(&format!("without {lacking}")),
+            "{given:?}: the construction answered {refused:?}"
+        );
+    }
 }
 
 /// A page whose issuer offers two configurations, `Degree` and `Diploma`. The fetch records

@@ -278,26 +278,56 @@ pub struct JsHost {
     pub presentation: PresentationCallbacks,
 }
 
-/// The page's optional callbacks for the presentation core's asks.
+/// The page's optional callbacks for the presentation core's asks: the core path's set, given
+/// whole or not at all.
 #[derive(Default)]
 pub struct PresentationCallbacks {
+    /// The core path's asks; `None` runs every presentation on `main`'s path.
+    pub core: Option<CoreAsks>,
+}
+
+/// The core path's asks. The core path asks each of the four once the End-User acts, so a page
+/// gives all four or none (design §10.4: a host that answers the core consent answers the rest).
+pub struct CoreAsks {
     /// `wallet(params) -> Promise<WalletResult>`: the held credentials and their wording.
-    pub wallet: Option<js_sys::Function>,
+    pub wallet: js_sys::Function,
     /// `coreConsent(params) -> Promise<{ids}>`: the End-User's consent on siros-consent-ui's
     /// screens.
-    pub core_consent: Option<js_sys::Function>,
+    pub core_consent: js_sys::Function,
     /// `authentication(params) -> Promise<AuthenticationResult>`: the End-User's
     /// authentication at the strength the presentation needs.
-    pub authentication: Option<js_sys::Function>,
+    pub authentication: js_sys::Function,
     /// `act(params) -> Promise<{act}>`: the End-User's act on a held error.
-    pub act: Option<js_sys::Function>,
+    pub act: js_sys::Function,
+    /// The `zkp_req` format's asks; `None` runs a request with a `zkp_req` query on `main`'s
+    /// path.
+    pub zkp: Option<ZkpAsks>,
+}
+
+/// The `zkp_req` format's asks, given both or neither.
+pub struct ZkpAsks {
     /// `seed(params) -> Promise<{secret_seed}>`: the `secret_seed` of a credential the wallet
     /// holds under the `zkp_req` format, base64url.
-    pub seed: Option<js_sys::Function>,
+    pub seed: js_sys::Function,
     /// `prove(params) -> Promise<{answer}>`: the answer of the page's prover, such as the
     /// proving module in its Web Worker, to the job on siros-zkp-catalogues' wire, both
     /// base64url. The page answers once the proof is made; the engine awaits it.
-    pub prove: Option<js_sys::Function>,
+    pub prove: js_sys::Function,
+}
+
+impl PresentationCallbacks {
+    /// The core path's ask `pick` names, when the page gave the core path's set.
+    fn core(&self, pick: fn(&CoreAsks) -> &js_sys::Function) -> Option<&js_sys::Function> {
+        self.core.as_ref().map(pick)
+    }
+
+    /// The `zkp_req` format's ask `pick` names, when the page gave both.
+    fn zkp(&self, pick: fn(&ZkpAsks) -> &js_sys::Function) -> Option<&js_sys::Function> {
+        self.core
+            .as_ref()
+            .and_then(|core| core.zkp.as_ref())
+            .map(pick)
+    }
 }
 
 /// How a callback's answer is read.
@@ -501,41 +531,41 @@ impl Host for JsHost {
         &self,
         params: engine_ports::WalletParams,
     ) -> Result<engine_ports::WalletResult, HostError> {
-        Self::optional_json(self.presentation.wallet.as_ref(), &params).await
+        Self::optional_json(self.presentation.core(|asks| &asks.wallet), &params).await
     }
 
     async fn request_core_consent(
         &self,
         params: engine_ports::CoreConsentParams,
     ) -> Result<engine_ports::CoreConsentResult, HostError> {
-        Self::optional_json(self.presentation.core_consent.as_ref(), &params).await
+        Self::optional_json(self.presentation.core(|asks| &asks.core_consent), &params).await
     }
 
     async fn request_authentication(
         &self,
         params: engine_ports::AuthenticationParams,
     ) -> Result<engine_ports::AuthenticationResult, HostError> {
-        Self::optional_json(self.presentation.authentication.as_ref(), &params).await
+        Self::optional_json(self.presentation.core(|asks| &asks.authentication), &params).await
     }
 
     async fn request_act(
         &self,
         params: engine_ports::ActParams,
     ) -> Result<engine_ports::ActResult, HostError> {
-        Self::optional_json(self.presentation.act.as_ref(), &params).await
+        Self::optional_json(self.presentation.core(|asks| &asks.act), &params).await
     }
 
-    /// Whether the page gave both `seed` and `prove`.
+    /// Whether the page gave both `seed` and `prove`, beside the core path's set.
     fn proves(&self) -> bool {
-        self.presentation.seed.is_some() && self.presentation.prove.is_some()
+        self.presentation.zkp(|asks| &asks.seed).is_some()
     }
 
     async fn request_seed(&self, params: SeedParams) -> Result<SeedResult, HostError> {
-        Self::optional_json(self.presentation.seed.as_ref(), &params).await
+        Self::optional_json(self.presentation.zkp(|asks| &asks.seed), &params).await
     }
 
     async fn request_proof(&self, params: ProofParams) -> Result<ProofResult, HostError> {
-        Self::optional_json(self.presentation.prove.as_ref(), &params).await
+        Self::optional_json(self.presentation.zkp(|asks| &asks.prove), &params).await
     }
 
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>) {

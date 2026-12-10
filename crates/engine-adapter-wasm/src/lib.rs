@@ -79,12 +79,15 @@ const ENGINE_TYPES: &'static str = include_str!("engine.d.ts");
 ///   - `auxiliaryData` (`{flow_id, credential_configuration_id, credential_issuer,
 ///     credential_type, entries} -> Promise<{values: [{entry, value}]}>`): the values of the
 ///     `to_issuer` auxiliary data;
-///   - the presentation core's asks `wallet`, `coreConsent`, `authentication` and `act`. A page
-///     without `wallet` runs every presentation on `main`'s path;
+///   - the presentation core's asks `wallet`, `coreConsent`, `authentication` and `act`, all four
+///     or none. A page without them runs every presentation on `main`'s path;
 ///   - `seed` (`{flow_id, credential_id} -> Promise<{secret_seed}>`) and `prove` (`{flow_id,
 ///     credential_id, job} -> Promise<{answer}>`): the `zkp_req` format's asks, `job` and
-///     `answer` on siros-zkp-catalogues' wire in base64url. A page without both runs a request
-///     with a `zkp_req` query on `main`'s path.
+///     `answer` on siros-zkp-catalogues' wire in base64url, both or neither, and only beside the
+///     core path's four. A page without them runs a request with a `zkp_req` query on `main`'s
+///     path.
+///
+///   A partial set fails the construction, naming the members it lacks.
 ///
 ///   A callback rejects with an object whose `declined` member is `true` for the End-User's
 ///   decline or cancellation (engine-ports' `HostError::Declined`); any other rejection fails
@@ -187,12 +190,7 @@ impl WasmEngine {
                 response_encryption_key: optional(&host, "responseEncryptionKey")?,
                 decrypt_credential_response: optional(&host, "decryptCredentialResponse")?,
                 presentation: ports::PresentationCallbacks {
-                    wallet: optional(&host, "wallet")?,
-                    core_consent: optional(&host, "coreConsent")?,
-                    authentication: optional(&host, "authentication")?,
-                    act: optional(&host, "act")?,
-                    seed: optional(&host, "seed")?,
-                    prove: optional(&host, "prove")?,
+                    core: core_asks(&host)?,
                 },
             }),
             Err(err) => return Err(err),
@@ -374,6 +372,75 @@ fn optional(object: &JsValue, name: &str) -> Result<Option<js_sys::Function>, Js
             })
         })
         .transpose()
+}
+
+/// The core path's asks of the host member: `wallet`, `coreConsent`, `authentication` and `act`,
+/// all four or none, and `seed` and `prove` beside them, both or neither. The core path asks each
+/// once the End-User acts, so a partial set fails a flow after the End-User consented; it fails
+/// the construction instead, naming what is missing.
+fn core_asks(host: &JsValue) -> Result<Option<ports::CoreAsks>, JsValue> {
+    let refused = |given: &[(&str, bool)], wanting: &str| {
+        let named = |present: bool| -> Vec<&str> {
+            given
+                .iter()
+                .filter(|(_, is)| *is == present)
+                .map(|(name, _)| *name)
+                .collect()
+        };
+        JsValue::from_str(&format!(
+            "the engine config's host gives {:?} without {:?}: {wanting}",
+            named(true),
+            named(false)
+        ))
+    };
+    let core = (
+        optional(host, "wallet")?,
+        optional(host, "coreConsent")?,
+        optional(host, "authentication")?,
+        optional(host, "act")?,
+    );
+    let zkp = match (optional(host, "seed")?, optional(host, "prove")?) {
+        (Some(seed), Some(prove)) => Some(ports::ZkpAsks { seed, prove }),
+        (None, None) => None,
+        (seed, prove) => {
+            return Err(refused(
+                &[("seed", seed.is_some()), ("prove", prove.is_some())],
+                "the zkp_req format asks both",
+            ))
+        }
+    };
+    match core {
+        (Some(wallet), Some(core_consent), Some(authentication), Some(act)) => {
+            Ok(Some(ports::CoreAsks {
+                wallet,
+                core_consent,
+                authentication,
+                act,
+                zkp,
+            }))
+        }
+        (None, None, None, None) if zkp.is_none() => Ok(None),
+        (None, None, None, None) => Err(refused(
+            &[
+                ("seed", true),
+                ("prove", true),
+                ("wallet", false),
+                ("coreConsent", false),
+                ("authentication", false),
+                ("act", false),
+            ],
+            "the zkp_req format runs on the core path",
+        )),
+        (wallet, core_consent, authentication, act) => Err(refused(
+            &[
+                ("wallet", wallet.is_some()),
+                ("coreConsent", core_consent.is_some()),
+                ("authentication", authentication.is_some()),
+                ("act", act.is_some()),
+            ],
+            "the core path asks all four",
+        )),
+    }
 }
 
 /// An optional string member of the config. A member of another type is refused.
