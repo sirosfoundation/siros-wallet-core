@@ -7,6 +7,10 @@ All notable changes to this workspace. The format follows
 
 ### Deployment
 
+- A Credential Request or Deferred Credential Request whose response delivers a secret is always
+  encrypted (OpenID4VCI 1.0 §8.2, §9.1). An issuer that delivers a seed must publish a usable
+  `credential_request_encryption`. Without one, the request fails before it is sent. `main` sent
+  such a request plain.
 - engine-adapter-server's `BackendProxyPdp` sends every key id as a `kid` resource:
   `{"type": "kid", "id": <subject>, "key": [<kid>]}`. It sent a key id that is no DID URL as an
   `x5c` resource. The issuer's federation question for a signed metadata's `kid` rides it.

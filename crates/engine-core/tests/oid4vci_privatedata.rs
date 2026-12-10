@@ -393,29 +393,48 @@ async fn a_plain_response_carrying_a_secret_in_any_member_is_refused() {
     }
 }
 
-/// A request whose response delivers a secret never goes plain: when the issuer's request key set
-/// cannot be used, it fails (Go `oid4vci.go:3248-3268`: "Seed delivery and encryption_required
-/// fail closed"). Without a secret, the same config softens to the plain body.
+/// A request whose response delivers a secret never goes plain (OpenID4VCI 1.0 §8.2: "Credential
+/// Request encryption MUST be used if the `credential_response_encryption` parameter is
+/// included"). Each `credential_request_encryption` that gives the request no usable key fails
+/// it: absent, malformed, without a key set or an `enc` value, or with a key set the wallet
+/// cannot encrypt to. Without a secret, the same metadata softens to the plain body, as `main`
+/// sends it.
 #[test]
-fn a_secret_delivery_fails_closed_on_an_unusable_request_key() {
-    let mut metadata = metadata();
-    metadata.credential_request_encryption = Some(json!({
-        "jwks": {"keys": [{"kty": "OKP", "crv": "X25519", "kid": "not-an-ec-key"}]},
-        "enc_values_supported": ["A256GCM"],
-        "encryption_required": false
-    }));
+fn a_secret_delivery_fails_closed_without_a_usable_request_key() {
+    let configs = [
+        None,
+        Some(
+            json!({"jwks": {"keys": []}, "enc_values_supported": ["A256GCM"],
+            "encryption_required": "yes"}),
+        ),
+        Some(json!({"enc_values_supported": ["A256GCM"]})),
+        Some(json!({"jwks": {"keys": [{"kty": "EC", "crv": "P-256", "kid": "k"}]}})),
+        Some(json!({
+            "jwks": {"keys": [{"kty": "OKP", "crv": "X25519", "kid": "not-an-ec-key"}]},
+            "enc_values_supported": ["A256GCM"],
+            "encryption_required": false
+        })),
+    ];
     let body = json!({"credential_configuration_id": "pid"});
     let need = |delivers_secret| RequestEncryptionNeed {
         delivers_secret,
         ..RequestEncryptionNeed::default()
     };
-    assert!(request_body(&metadata, &body, need(true)).is_err());
-    assert_eq!(
-        request_body(&metadata, &body, need(false))
-            .ok()
-            .map(|b| b.content_type),
-        Some("application/json")
-    );
+    for config in configs {
+        let mut metadata = metadata();
+        metadata.credential_request_encryption = config.clone();
+        assert!(
+            request_body(&metadata, &body, need(true)).is_err(),
+            "{config:?}: a secret's request goes plain"
+        );
+        assert_eq!(
+            request_body(&metadata, &body, need(false))
+                .ok()
+                .map(|b| b.content_type),
+            Some("application/json"),
+            "{config:?}"
+        );
+    }
 }
 
 /// Credential Auxiliary Data §7.1: a response that lacks a listed `to_wallet` entry fails the

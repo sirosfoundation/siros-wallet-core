@@ -133,6 +133,34 @@ fn issuer_metadata_plain_config(encryption: serde_json::Value) -> serde_json::Va
     })
 }
 
+/// The issuer's request-encryption key: the EC private key of RFC 7517, Appendix A.2.
+fn request_key() -> jose_rs::jwk::Jwk {
+    let mut key: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+        "kty": "EC", "crv": "P-256",
+        "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+        "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+        "d": "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE",
+        "use": "enc", "kid": "1"
+    }))
+    .expect("RFC 7517's key");
+    key.alg = Some("ECDH-ES".to_owned());
+    key
+}
+
+/// The issuer's `credential_request_encryption` (OpenID4VCI 1.0 §12.2.4): the public half of
+/// [`request_key`]. A request that offers a response key is encrypted to it (§8.2).
+fn request_encryption() -> serde_json::Value {
+    serde_json::json!({
+        "jwks": {"keys": [{
+            "kty": "EC", "crv": "P-256",
+            "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+            "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+            "use": "enc", "kid": "1", "alg": "ECDH-ES"
+        }]},
+        "enc_values_supported": ["A256GCM"]
+    })
+}
+
 /// The scripted HTTP: dispatches by URL, recording the credential requests.
 struct ScriptedHttp {
     metadata: serde_json::Value,
@@ -151,7 +179,9 @@ impl HttpClient for ScriptedHttp {
         }
         let body = match request.url.as_str() {
             "https://issuer.example/.well-known/openid-credential-issuer" => {
-                self.metadata.to_string()
+                let mut metadata = self.metadata.clone();
+                metadata["credential_request_encryption"] = request_encryption();
+                metadata.to_string()
             }
             "https://as.example/.well-known/oauth-authorization-server" => serde_json::json!({
                 "issuer": "https://as.example",
@@ -194,6 +224,15 @@ impl ScriptedHttp {
     /// §7.3), plain otherwise.
     fn answer_credential(&self, request: &HttpRequest) -> Result<HttpResponse, HttpError> {
         let form = String::from_utf8_lossy(&request.body).into_owned();
+        // The request encrypted to the issuer's key (§8.2) opens with its private half.
+        let form = match form.starts_with('{') {
+            true => form,
+            false => String::from_utf8(
+                jose_rs::jwe::compact::decrypt_with_jwk(&request_key(), &form)
+                    .expect("the request opens with the issuer's key"),
+            )
+            .expect("the request is UTF-8"),
+        };
         self.credential_requests
             .lock()
             .expect("lock")

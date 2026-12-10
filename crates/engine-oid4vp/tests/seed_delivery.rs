@@ -62,6 +62,21 @@ struct NymIssuer {
     sent_entries: Mutex<Vec<Option<Value>>>,
 }
 
+/// The issuer's request-encryption key: the EC private key of RFC 7517, Appendix A.2, whose
+/// public half its metadata's `credential_request_encryption` publishes.
+fn request_key() -> jose_rs::jwk::Jwk {
+    let mut key: jose_rs::jwk::Jwk = serde_json::from_value(json!({
+        "kty": "EC", "crv": "P-256",
+        "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+        "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+        "d": "870MB6gfuTJ4HtUnUvYMyJpr5eUZNP4Bk43bVdj3eAE",
+        "use": "enc", "kid": "1"
+    }))
+    .expect("RFC 7517's key");
+    key.alg = Some("ECDH-ES".to_owned());
+    key
+}
+
 fn json_reply(body: &Value) -> HttpResponse {
     HttpResponse {
         status: 200,
@@ -103,7 +118,11 @@ impl NymIssuer {
 
     /// The Credential Response, encrypted to the request's key.
     fn credential(&self, request: &HttpRequest) -> Result<HttpResponse, HttpError> {
-        let body: Value = serde_json::from_slice(&request.body)
+        // The request comes encrypted to the issuer's key (OpenID4VCI 1.0 §8.2).
+        let jwe = String::from_utf8_lossy(&request.body).into_owned();
+        let plaintext = jose_rs::jwe::compact::decrypt_with_jwk(&request_key(), &jwe)
+            .map_err(|e| HttpError::Transport(format!("the request is no JWE to my key: {e}")))?;
+        let body: Value = serde_json::from_slice(&plaintext)
             .map_err(|e| HttpError::Transport(format!("the request is no JSON: {e}")))?;
         // The wallet's `to_issuer` entries ride its proof (Credential Auxiliary Data §6.1).
         let proof = body["proofs"]["jwt"][0].as_str().unwrap_or_default();
@@ -170,6 +189,15 @@ impl HttpClient for NymIssuer {
                     "alg_values_supported": ["ECDH-ES"],
                     "enc_values_supported": ["A256GCM"],
                     "encryption_required": true
+                },
+                "credential_request_encryption": {
+                    "jwks": {"keys": [{
+                        "kty": "EC", "crv": "P-256",
+                        "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+                        "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+                        "use": "enc", "kid": "1", "alg": "ECDH-ES"
+                    }]},
+                    "enc_values_supported": ["A256GCM"]
                 },
                 "credential_configurations_supported": { "nym": self.configuration() }
             }))),
