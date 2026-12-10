@@ -69,12 +69,12 @@ fn a_stored_session_reads_back() {
     sessions.delete(&id).expect("delete answers");
 }
 
-/// A nonce the store holds none of answers unknown, a held one consumes
-/// exactly once, and the replay answers the §2.4 tombstone — kept, not
-/// deleted, so the replay is told from an unknown nonce
-/// (wmp-invitation §2.4).
+/// A nonce the store holds none of answers unknown, a held one reserves
+/// exactly once, the reservation's consume tombstones, and the replay
+/// answers the §2.4 tombstone — kept, not deleted, so the replay is told
+/// from an unknown nonce (wmp-invitation §2.4, §5.2).
 #[test]
-fn a_nonce_consumes_once_and_answers_the_tombstone_on_replay() {
+fn a_nonce_reserves_once_consumes_and_answers_the_tombstone_on_replay() {
     let Some((_, invitations)) = stores() else {
         return;
     };
@@ -82,9 +82,9 @@ fn a_nonce_consumes_once_and_answers_the_tombstone_on_replay() {
     assert!(
         matches!(
             invitations
-                .consume(1_730_000_000, &nonce)
+                .reserve(1_730_000_000, &nonce)
                 .expect("the store answers"),
-            wmp_core::invitation::ConsumeOutcome::Unknown
+            wmp_core::invitation::ReserveOutcome::Unknown
         ),
         "a nonce the store holds none of"
     );
@@ -92,22 +92,42 @@ fn a_nonce_consumes_once_and_answers_the_tombstone_on_replay() {
         nonce: nonce.clone(),
         ..Invitation::default()
     };
-    invitations.put(&nonce, &invitation).expect("put answers");
+    invitations
+        .put(1_730_000_000, &nonce, &invitation)
+        .expect("put answers");
     match invitations
-        .consume(1_730_000_000, &nonce)
+        .reserve(1_730_000_000, &nonce)
         .expect("the store answers")
     {
-        wmp_core::invitation::ConsumeOutcome::Valid(consumed) => {
-            assert_eq!(consumed.nonce, nonce)
+        wmp_core::invitation::ReserveOutcome::Valid(reserved) => {
+            assert_eq!(reserved.nonce, nonce)
         }
-        other => panic!("the held nonce consumes, not {other:?}"),
+        other => panic!("the held nonce reserves, not {other:?}"),
     }
+    // §4.2 Step 6 item 3: exactly one create proceeds — the concurrent
+    // reserve of the held nonce answers reserved.
     assert!(
         matches!(
             invitations
-                .consume(1_730_000_000, &nonce)
+                .reserve(1_730_000_000, &nonce)
                 .expect("the store answers"),
-            wmp_core::invitation::ConsumeOutcome::Consumed
+            wmp_core::invitation::ReserveOutcome::Reserved
+        ),
+        "the concurrent create does not proceed"
+    );
+    // The spend: the reservation's consume tombstones the nonce (§5.2
+    // rules 1 and 2), and rule 3's release of the spent hold changes
+    // nothing (a release never un-consumes).
+    invitations
+        .consume(&nonce)
+        .expect("the consume is recorded");
+    invitations.release(&nonce);
+    assert!(
+        matches!(
+            invitations
+                .reserve(1_730_000_000, &nonce)
+                .expect("the store answers"),
+            wmp_core::invitation::ReserveOutcome::Consumed
         ),
         "the replay answers the tombstone, not an unknown nonce"
     );
@@ -126,9 +146,44 @@ fn a_stored_nonce_refuses_a_duplicate_put() {
         nonce: nonce.clone(),
         ..Invitation::default()
     };
-    invitations.put(&nonce, &invitation).expect("put answers");
+    invitations
+        .put(1_730_000_000, &nonce, &invitation)
+        .expect("put answers");
     assert!(
-        invitations.put(&nonce, &invitation).is_err(),
+        invitations.put(1_730_000_000, &nonce, &invitation).is_err(),
         "a stored nonce is never overwritten"
+    );
+}
+
+/// Rule 3 (§5.2): a released reservation returns its nonce to available —
+/// the next create reserves it again, valid until `expires_at`.
+#[test]
+fn a_released_reservation_returns_the_nonce_to_available() {
+    let Some((_, invitations)) = stores() else {
+        return;
+    };
+    let nonce = format!("inv-valkey-rel-{}", std::process::id());
+    let invitation = Invitation {
+        nonce: nonce.clone(),
+        ..Invitation::default()
+    };
+    invitations
+        .put(1_730_000_000, &nonce, &invitation)
+        .expect("put answers");
+    assert!(matches!(
+        invitations
+            .reserve(1_730_000_000, &nonce)
+            .expect("the store answers"),
+        wmp_core::invitation::ReserveOutcome::Valid(_)
+    ));
+    invitations.release(&nonce);
+    assert!(
+        matches!(
+            invitations
+                .reserve(1_730_000_000, &nonce)
+                .expect("the store answers"),
+            wmp_core::invitation::ReserveOutcome::Valid(_)
+        ),
+        "the released nonce is available again"
     );
 }

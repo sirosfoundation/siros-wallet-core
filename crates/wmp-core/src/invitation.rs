@@ -1,7 +1,7 @@
 //! Invitations: self-contained, signed objects that bootstrap a WMP session
 //! — the mirror of go-wmp's `invitation.go` (wmp-invitation.md §2).
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
 
@@ -278,15 +278,39 @@ pub fn decode_base64url(encoded: &str) -> Result<Vec<u8>, InvitationError> {
     Ok(out)
 }
 
-/// What an [`InvitationStore::consume`] found: the live invitation a
-/// create may proceed with, and the three states wmp-invitation §5.2
-/// tells apart on the wire (`-31002`, each with its own `data.reason`).
+/// The refusal reasons of an invited create (wmp-invitation §5.2, §5.3,
+/// §5.4): the `data.reason` of the `-31002` the responder answers.
+pub const INVITATION_REASON_INVALID_NONCE: &str = "invalid_invitation_nonce";
+/// The nonce is past the invitation's `expires_at` (§5.2).
+pub const INVITATION_REASON_EXPIRED: &str = "invitation_expired";
+/// The nonce's tombstone: an earlier create consumed it, and it is kept
+/// until `expires_at` so the replay is told from an unknown nonce (§2.4,
+/// §5.2).
+pub const INVITATION_REASON_CONSUMED: &str = "invitation_consumed";
+/// The invitee's inline credential is missing or failed; the create is
+/// never run anonymously (§5.4).
+pub const INVITATION_REASON_CREDENTIAL_INVALID: &str = "invitation_credential_invalid";
+
+/// Builds the `-31002` (Not authorized) of a refused invited create,
+/// carrying `data.reason` (wmp-invitation §5.2).
+pub fn invitation_refusal(reason: &str) -> HandlerError {
+    RpcError::new(
+        ERR_NOT_AUTHORIZED,
+        Some(serde_json::json!({ "reason": reason })),
+    )
+    .into()
+}
+
+/// What [`InvitationStore::reserve`] found: the live invitation a create
+/// may proceed with, and the four states wmp-invitation §5.2 tells
+/// apart on the wire (`-31002`, each with its own `data.reason`) before
+/// the create runs.
 #[derive(Debug, Clone)]
-pub enum ConsumeOutcome {
-    /// The nonce is live: the consume has taken it — the record is the
-    /// §2.4 tombstone now — and the create that asked may proceed.
-    /// Boxed: the other variants carry nothing, and the invitation is
-    /// the whole payload.
+pub enum ReserveOutcome {
+    /// The nonce is live and now held by this create: of concurrent
+    /// creates naming the nonce, exactly one proceeds (§4.2 Step 6
+    /// item 3). Boxed: the other variants carry nothing, and the
+    /// invitation is the whole payload.
     Valid(Box<Invitation>),
     /// No record answers the nonce: never issued, or removed once its
     /// `expires_at` passed (§2.4's cleanup allowance) — §5.2's "not
@@ -296,34 +320,84 @@ pub enum ConsumeOutcome {
     /// §5.2's "expired".
     Expired,
     /// An earlier create consumed the nonce; the §2.4 tombstone, kept
-    /// until `expires_at`, answers the replay.
+    /// until `expires_at`, answers the replay. Past the expiry the
+    /// tombstone answers as unknown again (§2.4).
     Consumed,
+    /// Another create holds the nonce right now: it is not available to
+    /// this one, which retries (§4.2 Step 6 item 3's exactly-one).
+    Reserved,
 }
 
-/// A stored nonce's record: its invitation and whether an earlier
-/// create consumed it. A consumed record is the §2.4 tombstone — kept,
-/// not deleted, so a replay is told from an unknown nonce — held until
-/// the invitation's `expires_at` has passed.
+/// A stored nonce's record: its invitation, whether an earlier create
+/// consumed it, and whether one holds it now. A consumed record is the
+/// §2.4 tombstone — kept, not deleted, so a replay is told from an
+/// unknown nonce — held until the invitation's `expires_at` has
+/// passed. The reservation is process state and never persists: a
+/// restart releases it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredInvitation {
     invitation: Invitation,
     consumed: bool,
+    #[serde(skip)]
+    reserved: bool,
 }
 
-/// Tracks issued invitation nonces.
+/// Tracks issued invitation nonces through the lifecycle of
+/// wmp-invitation §2.4 and §5.2: issued (available), reserved by a
+/// create in flight, or consumed — a consumed nonce is a tombstone kept
+/// until the invitation's `expires_at`, never deleted on consumption.
+///
+/// The store's duties, in the order a create meets them (§4.2 Step 6):
+///
+/// - [`reserve`](InvitationStore::reserve) is the atomic gate: exactly
+///   one concurrent create with a nonce proceeds. It reports the
+///   nonce's state as a [`ReserveOutcome`], or a store failure as
+///   [`InvitationError::Store`] — a failure the responder cannot
+///   classify answers `-32603` and the nonce stays as it was (§5.2,
+///   store failure).
+/// - [`consume`](InvitationStore::consume) is the spend: success (§5.2
+///   rule 1), or a refusal that rests on the request or the invitee
+///   (rule 2). It tombstones the nonce; an error means the consume may
+///   or may not have been recorded, and the nonce must then never
+///   become valid again — the responder answers `-32603` and the
+///   invitation has to be reissued (§5.2, store failure). A shared or
+///   replicated store records the consume durably before the responder
+///   sends the result that activates the session.
+/// - [`release`](InvitationStore::release) returns a reservation to
+///   available (rule 3: the refusal rests on the responder). It never
+///   un-consumes and never resurrects an expired nonce.
+/// - [`cleanup`](InvitationStore::cleanup) drops expired nonces and
+///   expired tombstones (§2.4); the embedder calls it periodically,
+///   from the same ticker that sweeps its sessions.
 pub trait InvitationStore: Send + Sync {
-    /// Stores a nonce with its invitation, refusing one that already exists.
-    fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError>;
+    /// Stores a newly issued nonce with its invitation. It fails when
+    /// the nonce exists in any state, with the one exception of an
+    /// expired tombstone (§2.4): the name may be re-issued once the
+    /// record's `expires_at` has passed at `now` and nothing else holds
+    /// it.
+    fn put(&self, now: i64, nonce: &str, inv: &Invitation) -> Result<(), InvitationError>;
 
-    /// Atomically takes the nonce and answers its state at `now`:
-    /// [`ConsumeOutcome::Valid`] for a live nonce (the atomic take is §4.2
-    /// Step 6's reservation — of concurrent creates naming the nonce,
-    /// exactly one proceeds, §8.3), and the refusal states — unknown,
-    /// expired, already consumed — each with its §5.2 reason on the
-    /// wire. A backend failure is [`InvitationError::Store`]: never a
-    /// nonce answer, the caller answers `-32603` (wmp-core §3.8), never
+    /// Atomically holds the nonce for one create in flight (§4.2 Step 6
+    /// item 3) and answers the invitation it was issued with, or the
+    /// refusal states — unknown, expired, already consumed, held by a
+    /// concurrent create — each with its §5.2 reason on the wire. A
+    /// backend failure is [`InvitationError::Store`]: never a nonce
+    /// answer, the caller answers `-32603` (wmp-core §3.8), never
     /// `-31002`, or a store outage reads as a burnt invitation (#228).
-    fn consume(&self, now: i64, nonce: &str) -> Result<ConsumeOutcome, InvitationError>;
+    fn reserve(&self, now: i64, nonce: &str) -> Result<ReserveOutcome, InvitationError>;
+
+    /// Tombstones the nonce (§2.4, §5.2 rules 1 and 2): the spend of a
+    /// reservation [`reserve`](InvitationStore::reserve) granted. An
+    /// error means the store could not confirm the recording — the
+    /// consume may or may not have been recorded — so the nonce must
+    /// never become valid again: the caller answers `-32603` and the
+    /// invitation has to be reissued (§5.2, store failure).
+    fn consume(&self, nonce: &str) -> Result<(), InvitationError>;
+
+    /// Returns a reserved nonce to available (§5.2 rule 3: the refusal
+    /// rests on the responder). It never un-consumes a tombstone and
+    /// never resurrects an expired nonce.
+    fn release(&self, nonce: &str);
 
     /// Removes expired nonces — consumed tombstones and never-consumed
     /// records alike, both past `expires_at` (§2.4) — and answers how
@@ -345,49 +419,98 @@ impl MemoryInvitationStore {
 }
 
 impl InvitationStore for MemoryInvitationStore {
-    fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
+    fn put(&self, now: i64, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
         let Ok(mut nonces) = self.nonces.lock() else {
             return Err(InvitationError::Store(
                 "the store's lock is poisoned".to_owned(),
             ));
         };
-        if nonces.contains_key(nonce) {
-            return Err(InvitationError::Nonce(format!(
-                "nonce {nonce:?} already exists"
-            )));
+        if let Some(record) = nonces.get_mut(nonce) {
+            // The one state that may be re-issued (§2.4): the tombstone
+            // expired and nothing else holds the name.
+            if !(record.consumed && record.invitation.is_expired(now)) {
+                return Err(InvitationError::Nonce(format!(
+                    "nonce {nonce:?} already exists"
+                )));
+            }
+            *record = StoredInvitation {
+                invitation: inv.clone(),
+                consumed: false,
+                reserved: false,
+            };
+            return Ok(());
         }
         nonces.insert(
             nonce.to_owned(),
             StoredInvitation {
                 invitation: inv.clone(),
                 consumed: false,
+                reserved: false,
             },
         );
         Ok(())
     }
 
-    fn consume(&self, now: i64, nonce: &str) -> Result<ConsumeOutcome, InvitationError> {
+    fn reserve(&self, now: i64, nonce: &str) -> Result<ReserveOutcome, InvitationError> {
         let Ok(mut nonces) = self.nonces.lock() else {
             return Err(InvitationError::Store(
                 "the store's lock is poisoned".to_owned(),
             ));
         };
         let Some(record) = nonces.get_mut(nonce) else {
-            return Ok(ConsumeOutcome::Unknown);
+            return Ok(ReserveOutcome::Unknown);
         };
         if record.consumed {
             // The §2.4 tombstone: kept until `expires_at`, past which a
             // request naming the nonce is answered as an unknown one.
             if record.invitation.is_expired(now) {
-                return Ok(ConsumeOutcome::Unknown);
+                return Ok(ReserveOutcome::Unknown);
             }
-            return Ok(ConsumeOutcome::Consumed);
+            return Ok(ReserveOutcome::Consumed);
         }
         if record.invitation.is_expired(now) {
-            return Ok(ConsumeOutcome::Expired);
+            // A nonce that was never consumed is cleaned up at expiry
+            // (§2.4).
+            nonces.remove(nonce);
+            return Ok(ReserveOutcome::Expired);
         }
+        if record.reserved {
+            return Ok(ReserveOutcome::Reserved);
+        }
+        record.reserved = true;
+        Ok(ReserveOutcome::Valid(Box::new(record.invitation.clone())))
+    }
+
+    fn consume(&self, nonce: &str) -> Result<(), InvitationError> {
+        let Ok(mut nonces) = self.nonces.lock() else {
+            return Err(InvitationError::Store(
+                "the store's lock is poisoned".to_owned(),
+            ));
+        };
+        let Some(record) = nonces.get_mut(nonce) else {
+            return Err(InvitationError::Nonce(format!(
+                "nonce {nonce:?} is not reserved"
+            )));
+        };
+        if record.consumed || !record.reserved {
+            return Err(InvitationError::Nonce(format!(
+                "nonce {nonce:?} is not reserved"
+            )));
+        }
+        // The tombstone (§2.4): consumed, not deleted; the record leaves
+        // with cleanup once `expires_at` has passed.
         record.consumed = true;
-        Ok(ConsumeOutcome::Valid(Box::new(record.invitation.clone())))
+        record.reserved = false;
+        Ok(())
+    }
+
+    fn release(&self, nonce: &str) {
+        let Ok(mut nonces) = self.nonces.lock() else {
+            return;
+        };
+        if let Some(record) = nonces.get_mut(nonce) {
+            record.reserved = false;
+        }
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError> {
@@ -409,73 +532,139 @@ impl InvitationStore for MemoryInvitationStore {
     }
 }
 
-/// Checks the `invitation_nonce` of a `wmp.session.create` request
-/// (wmp-invitation §4.2 Step 6: the store is consulted first, before
-/// the invitee's authentication): the three refusal states of §5.2 each
-/// answer `-31002` with their own `data.reason` — unknown is
-/// `"invalid_invitation_nonce"`, expired `"invitation_expired"`,
-/// consumed `"invitation_consumed"` — and a live nonce answers its
-/// invitation for the create. A signature verifier, when given, must
-/// verify (§2.3); a failed verification is treated the same as an
-/// invalid nonce: `-31002`. A store failure is not an invalid nonce: it
-/// answers `-31002`'s sibling internal error `-32603` (wmp-core §3.8),
-/// so a backend outage never burns a client's invitation (#228).
-pub fn validate_invitation_nonce(
-    store: &dyn InvitationStore,
+/// The settle of one invited create's nonce (wmp-invitation §5.2):
+/// [`start_invitation_create`] hands it out reserved, and the create
+/// settles it exactly once, by the rules of §5.2:
+///
+/// - [`consume`](NonceReservation::consume) is the spend (rules 1 and
+///   2): the create succeeded, or it was refused for a reason that
+///   rests on the request or the invitee. A `Ok(())` return tombstones
+///   the nonce. An `Err` means the consume may or may not have been
+///   recorded: the nonce must never become valid again — answer `-32603`
+///   (Internal error) and reissue the invitation.
+/// - [`release`](NonceReservation::release) is rule 3: the create was
+///   refused for a reason that rests on the responder (the join session
+///   or group is not live, the store or a dependency is unavailable, the
+///   request is rate limited), and the nonce stays valid until
+///   `expires_at`.
+///
+/// After a consume — successful or not — a release is a no-op: a
+/// consumed nonce never becomes valid again (§5.2, store failure). The
+/// reservation holds its store behind an [`Arc`] so it can outlive the
+/// call that built it — a challenge-response create's reservation lives
+/// until its `wmp.session.authenticate` settles it (§5.4).
+pub struct NonceReservation {
+    store: Arc<dyn InvitationStore>,
+    nonce: String,
+    done: bool,
+}
+
+impl std::fmt::Debug for NonceReservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NonceReservation")
+            .field("nonce", &self.nonce)
+            .field("settled", &self.done)
+            .finish()
+    }
+}
+
+impl NonceReservation {
+    /// Tombstones the nonce (wmp-invitation §2.4, §5.2 rules 1 and 2).
+    /// The reservation settles exactly once: a second consume is a no-op
+    /// that reports the first settlement's outcome.
+    pub fn consume(&mut self) -> Result<(), InvitationError> {
+        if self.done {
+            return Ok(());
+        }
+        self.done = true;
+        self.store.consume(&self.nonce)
+    }
+
+    /// Returns the nonce to valid (wmp-invitation §5.2 rule 3). It is a
+    /// no-op once the reservation has settled.
+    pub fn release(&mut self) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        self.store.release(&self.nonce);
+    }
+}
+
+/// Validates the `invitation_nonce` of a `wmp.session.create` the way
+/// wmp-invitation §4.2 Step 6 and §5.2 order it: the store is consulted
+/// first, so a replaying or unknown nonce is refused by its own state;
+/// the nonce is then reserved atomically — concurrent creates with the
+/// same nonce let exactly one proceed — and the returned
+/// [`NonceReservation`] is the settle the create owes.
+///
+/// The refusals, each `-31002` with its `data.reason` (§5.2): an unknown
+/// nonce (or a create that carries none) → `invalid_invitation_nonce`;
+/// expired → `invitation_expired`; a consumed tombstone →
+/// `invitation_consumed`; a nonce held by a concurrent create →
+/// `invalid_invitation_nonce` (it is not available to this create;
+/// retry). A store failure the store cannot classify is `-32603`: the
+/// nonce stays as it was (§5.2, store failure).
+///
+/// When `verifier` is given, the stored invitation's signature is
+/// verified while the nonce is only reserved; a failed verification
+/// consumes the nonce (rule 2) and refuses with
+/// `invalid_invitation_nonce`.
+pub fn start_invitation_create(
+    store: Arc<dyn InvitationStore>,
     now: i64,
     nonce: &str,
     verifier: Option<&dyn InvitationVerifier>,
-) -> Result<Invitation, HandlerError> {
+) -> Result<(Invitation, NonceReservation), HandlerError> {
     if nonce.is_empty() {
-        return Err(RpcError::new(
-            ERR_NOT_AUTHORIZED,
-            Some(serde_json::json!({ "reason": "missing invitation_nonce" })),
-        )
-        .into());
+        return Err(invitation_refusal(INVITATION_REASON_INVALID_NONCE));
     }
-    let inv = match store.consume(now, nonce) {
-        Ok(ConsumeOutcome::Valid(inv)) => *inv,
+    let mut reservation = NonceReservation {
+        store: Arc::clone(&store),
+        nonce: nonce.to_owned(),
+        done: false,
+    };
+    let inv = match store.reserve(now, nonce) {
+        Ok(ReserveOutcome::Valid(inv)) => *inv,
         // §5.2: not found — never issued, or cleaned once its expiry
         // passed (§2.4).
-        Ok(ConsumeOutcome::Unknown) => {
-            return Err(RpcError::new(
-                ERR_NOT_AUTHORIZED,
-                Some(serde_json::json!({ "reason": "invalid_invitation_nonce" })),
-            )
-            .into())
+        Ok(ReserveOutcome::Unknown) => {
+            return Err(invitation_refusal(INVITATION_REASON_INVALID_NONCE))
         }
         // §5.2: the record's `expires_at` has passed and no create
         // consumed it.
-        Ok(ConsumeOutcome::Expired) => {
-            return Err(RpcError::new(
-                ERR_NOT_AUTHORIZED,
-                Some(serde_json::json!({ "reason": "invitation_expired" })),
-            )
-            .into())
-        }
+        Ok(ReserveOutcome::Expired) => return Err(invitation_refusal(INVITATION_REASON_EXPIRED)),
         // §5.2 + §2.4: an earlier create consumed the nonce; the
         // tombstone's replay is told from an unknown nonce.
-        Ok(ConsumeOutcome::Consumed) => {
-            return Err(RpcError::new(
-                ERR_NOT_AUTHORIZED,
-                Some(serde_json::json!({ "reason": "invitation_consumed" })),
-            )
-            .into())
+        Ok(ReserveOutcome::Consumed) => return Err(invitation_refusal(INVITATION_REASON_CONSUMED)),
+        // §4.2 Step 6 item 3: a concurrent create holds the nonce; this
+        // one is refused and may retry.
+        Ok(ReserveOutcome::Reserved) => {
+            return Err(invitation_refusal(INVITATION_REASON_INVALID_NONCE))
         }
-        // The store cannot answer: the nonce's validity is not known, and
-        // the create must not run on the guess (wmp-invitation §2.4's
-        // single-use is only safe when the store's answer is).
-        Err(_) => return Err(RpcError::code(ERR_INTERNAL_ERROR).into()),
+        // The store cannot answer: the nonce's validity is not known,
+        // and the create must not run on the guess (§2.4's single-use is
+        // only safe when the store's answer is) — a backend outage never
+        // burns a client's invitation (#228).
+        Err(_) => return Err(HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR))),
     };
-    if let Some(verifier) = verifier {
-        verifier.verify_invitation(&inv).map_err(|_| {
-            RpcError::new(
-                ERR_NOT_AUTHORIZED,
-                Some(serde_json::json!({ "reason": "invitation signature verification failed" })),
-            )
-        })?;
+    // The store's own expiry check may have missed it (a store that does
+    // not look at `expires_at` on reserve): the refusal is §5.2's
+    // expired case, and the nonce is spent — it is past its life in any
+    // case.
+    if inv.is_expired(now) {
+        let _ = reservation.consume();
+        return Err(invitation_refusal(INVITATION_REASON_EXPIRED));
     }
-    Ok(inv)
+    if let Some(verifier) = verifier {
+        if verifier.verify_invitation(&inv).is_err() {
+            // The invitation the nonce names does not verify: a refusal
+            // that rests on the request, so the nonce is spent (rule 2).
+            let _ = reservation.consume();
+            return Err(invitation_refusal(INVITATION_REASON_INVALID_NONCE));
+        }
+    }
+    Ok((inv, reservation))
 }
 
 /// Minimal RFC 3339 (`YYYY-MM-DDTHH:MM:SS(.fff)?Z`) to unix seconds, for
@@ -604,64 +793,109 @@ impl FileInvitationStore {
 }
 
 impl InvitationStore for FileInvitationStore {
-    fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
+    fn put(&self, now: i64, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
         let Ok(mut nonces) = self.nonces.lock() else {
             return Err(InvitationError::Store(
                 "the store's lock is poisoned".to_owned(),
             ));
         };
-        if nonces.contains_key(nonce) {
-            return Err(InvitationError::Nonce(format!(
-                "nonce {nonce:?} already exists"
-            )));
+        if let Some(record) = nonces.get_mut(nonce) {
+            // The one state that may be re-issued (§2.4): the tombstone
+            // expired and nothing else holds the name.
+            if !(record.consumed && record.invitation.is_expired(now)) {
+                return Err(InvitationError::Nonce(format!(
+                    "nonce {nonce:?} already exists"
+                )));
+            }
         }
         nonces.insert(
             nonce.to_owned(),
             StoredInvitation {
                 invitation: inv.clone(),
                 consumed: false,
+                reserved: false,
             },
         );
         self.flush(&nonces)?;
         Ok(())
     }
 
-    fn consume(&self, now: i64, nonce: &str) -> Result<ConsumeOutcome, InvitationError> {
+    fn reserve(&self, now: i64, nonce: &str) -> Result<ReserveOutcome, InvitationError> {
+        let Ok(mut nonces) = self.nonces.lock() else {
+            return Err(InvitationError::Store(
+                "the store's lock is poisoned".to_owned(),
+            ));
+        };
+        let Some(record) = nonces.get_mut(nonce) else {
+            return Ok(ReserveOutcome::Unknown);
+        };
+        if record.consumed {
+            // The §2.4 tombstone, kept until `expires_at`; past it a
+            // request naming the nonce is answered as an unknown one.
+            if record.invitation.is_expired(now) {
+                return Ok(ReserveOutcome::Unknown);
+            }
+            return Ok(ReserveOutcome::Consumed);
+        }
+        if record.invitation.is_expired(now) {
+            // A nonce that was never consumed is cleaned up at expiry
+            // (§2.4) — the sweeper's cleanup removes the record; the
+            // reserve only refuses it.
+            return Ok(ReserveOutcome::Expired);
+        }
+        if record.reserved {
+            return Ok(ReserveOutcome::Reserved);
+        }
+        record.reserved = true;
+        Ok(ReserveOutcome::Valid(Box::new(record.invitation.clone())))
+    }
+
+    fn consume(&self, nonce: &str) -> Result<(), InvitationError> {
         let mut nonces = self
             .nonces
             .lock()
             .map_err(|_| InvitationError::Store("the store's lock is poisoned".to_owned()))?;
-        let invitation = {
+        {
             let Some(record) = nonces.get_mut(nonce) else {
-                return Ok(ConsumeOutcome::Unknown);
+                return Err(InvitationError::Nonce(format!(
+                    "nonce {nonce:?} is not reserved"
+                )));
             };
-            if record.consumed {
-                // The §2.4 tombstone, kept until `expires_at`; past it a
-                // request naming the nonce is answered as an unknown one.
-                if record.invitation.is_expired(now) {
-                    return Ok(ConsumeOutcome::Unknown);
-                }
-                return Ok(ConsumeOutcome::Consumed);
-            }
-            if record.invitation.is_expired(now) {
-                return Ok(ConsumeOutcome::Expired);
+            if record.consumed || !record.reserved {
+                return Err(InvitationError::Nonce(format!(
+                    "nonce {nonce:?} is not reserved"
+                )));
             }
             record.consumed = true;
-            record.invitation.clone()
-        };
+            record.reserved = false;
+        }
         // The consume persists or it never happened (wmp-invitation §2.4:
-        // a nonce MUST be consumed after a *successful* session creation):
-        // the tombstone is flushed whole, and a failed flush puts the
-        // record back live — memory and file keep the same truth, and the
+        // a nonce MUST be consumed after a *successful* session creation;
+        // §5.2's store failure: the tmp+rename flush is all-or-nothing, so
+        // a failed flush means the consume was NOT recorded): the
+        // tombstone is flushed whole, and a failed flush puts the record
+        // back live — memory and file keep the same truth, and the
         // invitation is neither burnt (the client may retry once the disk
         // recovers) nor resurrected after a restart (#231).
         if let Err(err) = self.flush(&nonces) {
             if let Some(record) = nonces.get_mut(nonce) {
                 record.consumed = false;
+                record.reserved = true;
             }
             return Err(err);
         }
-        Ok(ConsumeOutcome::Valid(Box::new(invitation)))
+        Ok(())
+    }
+
+    fn release(&self, nonce: &str) {
+        let Ok(mut nonces) = self.nonces.lock() else {
+            return;
+        };
+        if let Some(record) = nonces.get_mut(nonce) {
+            // The reservation is process state (§4.2 Step 6 item 3): it
+            // never persists, so a release never flushes.
+            record.reserved = false;
+        }
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError> {

@@ -167,6 +167,7 @@ struct FailingInvitations {
 impl InvitationStore for FailingInvitations {
     fn put(
         &self,
+        now: i64,
         nonce: &str,
         inv: &Invitation,
     ) -> Result<(), wmp_core::invitation::InvitationError> {
@@ -175,20 +176,33 @@ impl InvitationStore for FailingInvitations {
                 "the store is down".to_owned(),
             ));
         }
-        self.inner.put(nonce, inv)
+        self.inner.put(now, nonce, inv)
     }
 
-    fn consume(
+    fn reserve(
         &self,
         now: i64,
         nonce: &str,
-    ) -> Result<wmp_core::invitation::ConsumeOutcome, wmp_core::invitation::InvitationError> {
+    ) -> Result<wmp_core::invitation::ReserveOutcome, wmp_core::invitation::InvitationError> {
         if self.fail.load(Ordering::SeqCst) {
             return Err(wmp_core::invitation::InvitationError::Store(
                 "the store is down".to_owned(),
             ));
         }
-        self.inner.consume(now, nonce)
+        self.inner.reserve(now, nonce)
+    }
+
+    fn consume(&self, nonce: &str) -> Result<(), wmp_core::invitation::InvitationError> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(wmp_core::invitation::InvitationError::Store(
+                "the store is down".to_owned(),
+            ));
+        }
+        self.inner.consume(nonce)
+    }
+
+    fn release(&self, nonce: &str) {
+        self.inner.release(nonce);
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, wmp_core::invitation::InvitationError> {
@@ -355,7 +369,8 @@ fn a_create_under_a_store_failure_answers_the_internal_error() {
 /// A nonce check whose store cannot answer answers `-32603`, never `-31002`
 /// Not authorized — the invalid-nonce answer burns the client's invitation,
 /// and wmp-invitation §2.4's single-use is only safe when the store's
-/// answer is (#228).
+/// answer is (#228): a reserve under an outage answers the internal
+/// error, never the `-31002` a client would read as a burnt invitation.
 #[test]
 fn a_nonce_check_under_a_store_failure_answers_the_internal_error() {
     let invitations = Arc::new(FailingInvitations {
@@ -367,12 +382,12 @@ fn a_nonce_check_under_a_store_failure_answers_the_internal_error() {
         ..Invitation::default()
     };
     invitations
-        .put(&inv.nonce, &inv)
+        .put(1_730_000_000, &inv.nonce, &inv)
         .expect("the healthy store puts");
 
     // A genuinely unknown nonce: the caller's own refusal.
-    let refusal = wmp_core::invitation::validate_invitation_nonce(
-        &*invitations,
+    let refusal = wmp_core::invitation::start_invitation_create(
+        invitations.clone(),
         1_730_000_000,
         "inv-unknown",
         None,
@@ -382,8 +397,8 @@ fn a_nonce_check_under_a_store_failure_answers_the_internal_error() {
 
     // The outage: the same check answers the internal error.
     invitations.fail.store(true, Ordering::SeqCst);
-    let refusal = wmp_core::invitation::validate_invitation_nonce(
-        &*invitations,
+    let refusal = wmp_core::invitation::start_invitation_create(
+        invitations.clone(),
         1_730_000_000,
         &inv.nonce,
         None,

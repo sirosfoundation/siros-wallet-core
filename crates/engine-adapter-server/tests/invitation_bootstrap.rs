@@ -194,3 +194,72 @@ async fn invitation_bootstrap_foreign_token() {
 
     println!("invitation bootstrap (foreign token): ✓ session created");
 }
+
+/// wmp-transport §4.3.1: a `wmp.session.create` MUST NOT carry a session
+/// id — in the `Wmp-Session-Id` header or in the `wmp` metadata object;
+/// the server assigns it, and one that arrives anyway is refused with
+/// `-32602` and creates nothing (wmp-invitation §5.3 names its join
+/// session by `join_session_id` only).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_create_with_a_session_id_refuses() {
+    for (name, header, member) in [
+        ("the Wmp-Session-Id header", true, false),
+        ("the wmp metadata", false, true),
+    ] {
+        let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+            dev_no_as_trust_raw_bearer: true,
+            listen_addr: "127.0.0.1:0".to_owned(),
+            allow_plaintext: true,
+            public_url: "https://relay.example.com".to_owned(),
+            ..Config::default()
+        }));
+        let app = router(server.clone());
+        let metadata = if member {
+            serde_json::json!({"version": "0.1", "session_id": "ses-smuggled"})
+        } else {
+            serde_json::json!({"version": "0.1"})
+        };
+        let body = serde_json::json!({
+            "jsonrpc": "2.0", "id": "c1", "method": "wmp.session.create",
+            "params": {"wmp": metadata, "security": {"mode": "tls"}},
+        });
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/wmp")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-inviter")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        if header {
+            request.headers_mut().insert(
+                "Wmp-Session-Id",
+                axum::http::HeaderValue::from_static("ses-smuggled"),
+            );
+        }
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::BAD_REQUEST,
+            "{name}"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            answer.pointer("/error/code"),
+            Some(&serde_json::json!(-32602)),
+            "{name}: the server assigns the session id"
+        );
+        // And nothing was created: no session exists under the
+        // smuggled id.
+        assert!(
+            server
+                .store
+                .get("ses-smuggled")
+                .expect("the store answers")
+                .is_none(),
+            "{name}: the smuggled id created nothing"
+        );
+    }
+}
