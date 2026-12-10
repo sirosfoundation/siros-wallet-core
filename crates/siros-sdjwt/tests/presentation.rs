@@ -315,7 +315,8 @@ fn every_presentation_binds_what_it_shows() {
             &TestHost::at(now),
         )
         .expect("presentation");
-        let text = Node::parse(presentation.as_str()).expect("json");
+        let json = presentation.json();
+        let text = Node::parse(&json).expect("json");
         let read = read(text.as_str().expect("a string")).expect("a Verifier takes it");
         let issued = std::str::from_utf8(&held.documents[0].1).expect("text");
         assert_eq!(issued.split('~').next(), Some(read.issuer_jwt.as_str()));
@@ -549,7 +550,7 @@ fn what_cannot_be_presented_is_a_fault() {
         let fault = match (result, why) {
             (Ok(_), Why::Presented) => continue,
             (Err(PresentError::Fault(fault)), why) => (fault, why),
-            (other, _) => panic!("{name}: {:?}", other.map(|p| p.as_str().to_owned())),
+            (other, _) => panic!("{name}: {:?}", other.map(|p| p.json().into_owned())),
         };
         let (fault, why) = fault;
         let cause = fault

@@ -1,9 +1,14 @@
 //! The values the host's modules exchange with the core and the plug-ins: instants and
 //! durations, a credential's usability, signatures and presentations.
 
+use std::borrow::Cow;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use siros_explain::Explain;
 
 use crate::json::{Node, quote};
+use crate::plugins::members::Item;
 use crate::wallet::Credential;
 
 /// Seconds since the Unix epoch.
@@ -52,10 +57,20 @@ impl Signature {
     }
 }
 
-/// A presentation in a VP Token (§8.1: "a string or a JSON object"), as its JSON text. Only
-/// [`Presentation::text`] and [`Presentation::object`] make one.
+/// A presentation in a VP Token (§8.1: "a string or a JSON object"): its JSON text, or a CBOR data
+/// item. Only [`Presentation::text`], [`Presentation::object`] and [`Presentation::cbor`] make
+/// one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Presentation(String);
+pub struct Presentation(Form);
+
+/// A presentation's form as its format made it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Form {
+    /// The JSON text of a string or an object.
+    Json(String),
+    /// A CBOR data item, which JSON carries as the base64url of its encoding.
+    Cbor(Item),
+}
 
 /// A presentation's value that is no JSON object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Explain)]
@@ -67,7 +82,7 @@ impl Presentation {
     /// A presentation that is a string: an SD-JWT, a base64url DeviceResponse.
     #[must_use]
     pub fn text(text: &str) -> Self {
-        Self(quote(text))
+        Self(Form::Json(quote(text)))
     }
 
     /// A presentation that is a JSON object, its text kept as written.
@@ -78,14 +93,35 @@ impl Presentation {
     /// member named twice included).
     pub fn object(object: &str) -> Result<Self, NotPresentation> {
         match Node::parse(object) {
-            Ok(Node::Object(_)) => Ok(Self(object.to_owned())),
+            Ok(Node::Object(_)) => Ok(Self(Form::Json(object.to_owned()))),
             _ => Err(NotPresentation),
         }
     }
 
-    /// The JSON text.
+    /// A presentation that is a CBOR data item, such as zkp_req's `ZkpPresentation` (zkp_req
+    /// §6.1): "In CBOR, a `ZkpPresentation` is the map itself", and "In JSON, ... the base64url
+    /// (without padding) of its CBOR encoding".
     #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub const fn cbor(item: Item) -> Self {
+        Self(Form::Cbor(item))
+    }
+
+    /// The JSON text: a string's or an object's as made, a CBOR item's base64url of its encoding
+    /// as a string.
+    #[must_use]
+    pub fn json(&self) -> Cow<'_, str> {
+        match &self.0 {
+            Form::Json(text) => Cow::Borrowed(text),
+            Form::Cbor(item) => Cow::Owned(quote(&URL_SAFE_NO_PAD.encode(item.as_bytes()))),
+        }
+    }
+
+    /// The CBOR data item of a presentation made as one; `None` for a JSON presentation.
+    #[must_use]
+    pub const fn item(&self) -> Option<&Item> {
+        match &self.0 {
+            Form::Cbor(item) => Some(item),
+            Form::Json(_) => None,
+        }
     }
 }

@@ -4482,7 +4482,11 @@ The `# Implementing` sections state these contracts:
   C6. `encryption` chooses once among the request's `VerifierKeys` under the sealing
   statement it receives, and returns C7 when its rule accepts none; a mode registered with
   `mode` returns `Plain`, one registered with `jwe_mode` `Jwe`, and the core checks the choice
-  and seals. `wallet_metadata` writes the declared names from the same statement. `answer`
+  and seals. A mode registered with `sealing_mode` returns `Own` under its own statement
+  (`ModeHost::sealer`): the core checks the choice and binds the key to the session, and the
+  mode seals the clear answer to the route's key itself, as its error mode seals each error.
+  This is decision 14's sealing extension point beside the core's JWE sealing.
+  `wallet_metadata` writes the declared names from the same statement. `answer`
   wraps the `AnswerContent` in a `Body` of the mode's channel: a DC API body through
   `DcApiData::of`, a POST body through `FormBody::of` and `PostBody::form`, or `PostBody::of` for
   another media type. `error`, for a URI mode registered with `error_mode`, wraps the
@@ -7679,8 +7683,9 @@ that feature:
 engine-oid4vp-legacy's `REQUEST_OBJECT_ALGORITHMS` lists the algorithms A7 restarts, and
 `main`'s path verifies under them alone. An `alg` outside the list, such as an HMAC, is final.
 
-The core path registers siros-x509, siros-did and siros-direct-post, and siros-zkp-catalogues'
-`zkp_req` format for a host that proves. siros-direct-post's
+The core path registers siros-x509, siros-did and siros-direct-post, siros-zkp-req's
+`direct_post.cwt` (zkp_req §6.2) with `sealing_mode` over the engine's `CwtEncrypt`, and
+siros-zkp-catalogues' `zkp_req` format for a host that proves. siros-direct-post's
 `DirectPost` answers plain `direct_post` in §8.2's form, as `main`'s engine does. siros-attestation
 and a federation plug-in wait for the PDP mapping:
 - The PDP proxy refuses the verifier-attestation action.
@@ -8194,16 +8199,16 @@ siros-zkp-catalogues' `plugin` implements `Format` and `FormatHost` for `zkp_req
 Each part below leaves the flows design and waits for zkp_req's own plan, which builds on the
 core's traits as any extension does:
 
-- `direct_post.cwt` (zkp_req §6.2): a mode in zkp_req's crates, registered as any extension's mode
-  and bound by `Has<dyn CoseEncrypt>` (decision 14); its flow; KA25 and KA26; Peter Altmann's
-  `direct_post.cwt` vectors (Appendix C) as `CoseEncrypt`'s known answers; RFC 8392's account.
-- `AuthorizationResponse::cbor` and `encode` (zkp_req §6.1's CBOR map), and `Presentation::Cbor`.
+- `direct_post.cwt` (zkp_req §6.2) is carried: siros-zkp-req's `DirectPostCwt`, registered with
+  `sealing_mode` and bound by `Has<dyn CwtEncrypt>` (decision 14), writes §6.1's CBOR map, and
+  `Presentation::cbor` carries a `ZkpPresentation` as its item. Waiting: KA25 and KA26; Peter
+  Altmann's `direct_post.cwt` vectors (Appendix C) as `CwtEncrypt`'s known answers; RFC 8392's
+  account.
 - siros-zkp-req's `ProofSystems`, `BackendId` and `SystemId`.
 - M12: a choice's options served as an array of disclosures.
 - the proof backends behind the `Prover` module, and decision 15's interface split.
 - The zkp_req proposal's M6 to M9 on this plan's types, and its M1 and M5 credits in the
   formats' refusals and in `PresentError`.
-- A sealing extension point beside the core's JWE sealing, for `direct_post.cwt`'s COSE.
 - `Handover::of(&Session)` for siros-zkp-catalogues' Verifier side (`CheckedRequest::transcript`)
   and for `NymAuthRequest::new`: each builds a `Handover` from its own request, with the key
   `KeyChoice::of` chooses under the channel's JWE mode, `DcApiJwt` or `DirectPostJwt`. nym_auth's

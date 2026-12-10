@@ -1,11 +1,10 @@
 //! An answerable option in phase 2: its revalidation at the platform's clock, and its
 //! presentation through the host's prover.
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine as _;
 use siros_explain::Explain;
 use siros_mdoc::stored::StoredMdoc;
 use siros_mdoc::{Handover, SessionTranscript};
+use siros_openid4vp::cbor::Item;
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
     self, AnsweredOption, Awaiting, FormatAsk, PresentError, Presentation, Presented, SignAsk,
@@ -227,8 +226,9 @@ fn signed(
 }
 
 /// The last step of [`AnsweredOption::present`], which the host's prover resumes: its answer on
-/// the wire, and the `ZkpPresentation` of its proof (`zkp_req`, Section 6.1). The presentation
-/// is the base64url, without padding, of its CBOR.
+/// the wire, and the `ZkpPresentation` of its proof (`zkp_req`, Section 6.1), as a CBOR
+/// presentation: JSON carries the base64url, without padding, of its encoding, and
+/// `direct_post.cwt` the map itself.
 fn proved(prepared: &registry::Prepared, answer: &[u8]) -> Result<Presentation, PresentError> {
     let output = match ProofAnswer::decode(answer)
         .map_err(|e| caused(detail!("the host prover's answer"), e))?
@@ -240,7 +240,8 @@ fn proved(prepared: &registry::Prepared, answer: &[u8]) -> Result<Presentation, 
     let bytes = presentation
         .encode()
         .map_err(|e| caused(detail!("the ZkpPresentation"), e))?;
-    Ok(Presentation::text(&URL_SAFE_NO_PAD.encode(bytes)))
+    let item = Item::parse(bytes).map_err(|e| caused(detail!("the ZkpPresentation's CBOR"), e))?;
+    Ok(Presentation::cbor(item))
 }
 
 /// The error of a failed proof. A prover that made no proof or refused the credential gives

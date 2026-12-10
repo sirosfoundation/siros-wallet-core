@@ -355,12 +355,12 @@ fn constructors_refuse_what_their_rule_excludes() {
     );
     // §8.1: a presentation is "a string or a JSON object".
     assert_eq!(
-        Presentation::text("eyJ0.e30.c2ln~").as_str(),
+        Presentation::text("eyJ0.e30.c2ln~").json(),
         r#""eyJ0.e30.c2ln~""#
     );
     let object = r#"{"proof": {"nonce": "n"}}"#;
     assert_eq!(
-        Presentation::object(object).map(|p| p.as_str().to_owned()),
+        Presentation::object(object).map(|p| p.json().into_owned()),
         Ok(object.to_owned())
     );
     for refused in [r#""eyJ0.e30.c2ln~""#, "[1]", r#"{"a": 1, "a": 2}"#] {

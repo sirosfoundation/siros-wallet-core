@@ -13,6 +13,7 @@ use siros_openid4vp::uri::{EncryptedRequests, RequestPost};
 use siros_paso::PasoProfile;
 use siros_ts12::Ts12Profile;
 use siros_zkp_catalogues::plugin::ZkpReq;
+use siros_zkp_req::cwt::DirectPostCwt;
 
 use crate::host::EngineHost;
 
@@ -42,6 +43,8 @@ pub(crate) fn zkp_req() -> Result<FormatId<'static>, BuildError> {
 /// - the DC API's `dc_api` and `dc_api.jwt`, and `direct_post.jwt` for answers and errors;
 /// - siros-direct-post's `direct_post` for answers and errors, which `main`'s engine answers in
 ///   §8.2's plain form;
+/// - siros-zkp-req's `direct_post.cwt` for answers and errors (zkp_req §6.2), which seals itself
+///   through the engine's module, as `main`'s zkp_req answered;
 /// - the POST of `wallet_metadata` with encrypted Request Objects (§5.10);
 /// - SD-JWT VC and mdoc;
 /// - `x509_hash`, `x509_san_dns`, `x509_san_uri` and `decentralized_identifier`;
@@ -63,6 +66,8 @@ pub(crate) fn build(paso: bool, proves: bool) -> Result<Registry<EngineHost>, Bu
     builder.error_mode(DirectPostJwt);
     builder.mode(DirectPost);
     builder.error_mode(DirectPost);
+    builder.sealing_mode(DirectPostCwt);
+    builder.error_mode(DirectPostCwt);
     builder.request_post(RequestPost);
     builder.request_encryption(EncryptedRequests);
     builder.format(siros_sdjwt::SdJwtVc::new()?);

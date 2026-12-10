@@ -622,12 +622,15 @@ impl<H: Build> Clone for RegisteredParameters<H> {
 }
 
 /// A registered mode by its registration: answers in the clear (`mode`), answers the core seals
-/// as JWEs through the host's `Haip` (`jwe_mode`), or a URI mode's errors alone (`error_mode`).
+/// as JWEs through the host's `Haip` (`jwe_mode`), answers the mode seals itself
+/// (`sealing_mode`), or a URI mode's errors alone (`error_mode`).
 pub(crate) enum RegisteredMode<H: Build> {
     /// Answers in the clear.
     Clear(Box<<H as Plugins>::Mode>),
     /// Answers the core seals, and how the registration reaches the sealing module.
     Jwe(Box<<H as Plugins>::Mode>, <H as Plugins>::Sealing),
+    /// Answers the mode seals itself.
+    Sealing(Box<<H as Plugins>::Mode>),
     /// A URI route's errors.
     Errors(Box<<H as Plugins>::ErrorMode>),
 }
@@ -636,7 +639,7 @@ impl<H: Build> RegisteredMode<H> {
     /// The mode as phase 1 reads it.
     pub(crate) fn mode(&self) -> &dyn Mode {
         match self {
-            Self::Clear(mode) | Self::Jwe(mode, _) => mode.upcast(),
+            Self::Clear(mode) | Self::Jwe(mode, _) | Self::Sealing(mode) => mode.upcast(),
             Self::Errors(mode) => mode.upcast(),
         }
     }
@@ -646,11 +649,11 @@ impl<H: Build> RegisteredMode<H> {
         matches!(self, Self::Errors(_))
     }
 
-    /// Whether the core seals its answers. Each registration kind answers, so a sealing a later
-    /// kind adds, such as decision 14's COSE for `direct_post.cwt`, states it here.
+    /// Whether its answers go sealed: by the core (`jwe_mode`) or by the mode itself
+    /// (`sealing_mode`, decision 14's COSE for `direct_post.cwt`).
     pub(crate) const fn sealed(&self) -> bool {
         match self {
-            Self::Jwe(..) => true,
+            Self::Jwe(..) | Self::Sealing(_) => true,
             Self::Clear(_) | Self::Errors(_) => false,
         }
     }
@@ -661,6 +664,7 @@ impl<H: Build> Clone for RegisteredMode<H> {
         match self {
             Self::Clear(mode) => Self::Clear(dyn_clone::clone_box(&**mode)),
             Self::Jwe(mode, access) => Self::Jwe(dyn_clone::clone_box(&**mode), *access),
+            Self::Sealing(mode) => Self::Sealing(dyn_clone::clone_box(&**mode)),
             Self::Errors(mode) => Self::Errors(dyn_clone::clone_box(&**mode)),
         }
     }
@@ -849,6 +853,18 @@ impl<H: Build> RegistryBuilder<H> {
         H: JweHost,
     {
         let registered = RegisteredMode::Jwe(mode.stored(), H::sealing());
+        self.modes.push(ModeRegistration::of::<M>(registered));
+    }
+
+    /// A response mode that seals its answers itself to a key of the request, keyed by its name
+    /// and channel: the sealing extension point beside the core's JWE sealing (design decision
+    /// 14), such as `direct_post.cwt`'s `COSE_Encrypt` (zkp_req §6.2). The core checks the key
+    /// and `enc` the mode chooses under the mode's own statement (`ModeHost::sealer`) and binds
+    /// the key to the session (§8.3's `jwkThumbprint`). The mode receives the clear answer and
+    /// the key on its route; the mode registered for the name's errors seals each error to that
+    /// key.
+    pub fn sealing_mode<M: HostedMode<H>>(&mut self, mode: M) {
+        let registered = RegisteredMode::Sealing(mode.stored());
         self.modes.push(ModeRegistration::of::<M>(registered));
     }
 
@@ -1222,8 +1238,8 @@ impl<H: Build> Registry<H> {
         RegistryBuilder::default()
     }
 
-    /// Whether the core seals the answers of the mode registered under the name on the channel
-    /// (OpenID4VP 1.0 §8.3): a `jwe_mode` registration.
+    /// Whether the answers of the mode registered under the name on the channel go sealed
+    /// (OpenID4VP 1.0 §8.3): a `jwe_mode` or a `sealing_mode` registration.
     #[must_use]
     pub fn seals(&self, channel: ChannelKind, name: &str) -> bool {
         self.modes.iter().any(|registered| {
@@ -1362,7 +1378,7 @@ impl<H: Build> Registry<H> {
 impl<H: Has<dyn Platform>> Registry<H> {
     /// Each registered URI mode's `wallet_metadata` members with the names it declared, in
     /// registration order, each written under what its registration seals with: the `Haip`
-    /// statement of a JWE mode, none of a mode in the clear.
+    /// statement of a JWE mode, its own of a mode that seals itself, none of a mode in the clear.
     ///
     /// # Errors
     ///
@@ -1375,6 +1391,7 @@ impl<H: Has<dyn Platform>> Registry<H> {
             .filter_map(|registered| {
                 let (mode, sealer) = match registered {
                     RegisteredMode::Jwe(mode, access) => (mode, access(host).agreements()),
+                    RegisteredMode::Sealing(mode) => (mode, mode.sealer(host)),
                     RegisteredMode::Clear(mode) => (mode, Agreements::NONE),
                     RegisteredMode::Errors(_) => return None,
                 };

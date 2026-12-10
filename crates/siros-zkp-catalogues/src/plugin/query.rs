@@ -20,6 +20,7 @@ use siros_openid4vp::routing::{ChannelKind, Mode, QueryContext};
 use siros_openid4vp::rows::{CardImage, DisplayItem, DisplayValue, Env};
 use siros_openid4vp::wallet::Credential;
 use siros_syntax::AllOf;
+use siros_zkp_req::cwt::DirectPostCwt;
 use siros_zkp_req::{ZkpFormats, ZkpReqQuery};
 
 use super::option::NymOption;
@@ -33,16 +34,18 @@ use crate::policy::{admitted, signed_and_encrypted, Seals, Verified};
 use crate::system::NymAuthSystem;
 use crate::verifier_id::{VerifierId, VerifierIdForm};
 
-/// The core's JWE modes, which seal every answer (OpenID4VP 1.0, Section 8.3): `dc_api.jwt` over
-/// the DC API and `direct_post.jwt` by URI. A format reads its query without the registry, so
-/// nym_auth's mode rule reads these. `present` refuses a route the core seals nothing on.
-struct CoreJweModes;
+/// The modes that seal every answer: the core's JWE modes (OpenID4VP 1.0, Section 8.3),
+/// `dc_api.jwt` over the DC API and `direct_post.jwt` by URI, and `direct_post.cwt` by URI
+/// (`zkp_req`, Section 6.2), which seals itself. A format reads its query without the registry,
+/// so nym_auth's mode rule reads these.
+struct SealedModes;
 
-impl Seals for CoreJweModes {
+impl Seals for SealedModes {
     fn seals(&self, channel: ChannelKind, name: &str) -> bool {
         [
             (DcApiJwt.channel(), DcApiJwt.name()),
             (DirectPostJwt.channel(), DirectPostJwt.name()),
+            (DirectPostCwt.channel(), DirectPostCwt.name()),
         ]
         .iter()
         .any(|(sealed, mode)| *sealed == channel && mode.as_str() == name)
@@ -80,7 +83,7 @@ impl<'q> Read<'q> {
             Catalogued::NymAuth(nym) => nym,
             Catalogued::OtherType(_) => return Ok(Self::OtherType(OtherQuery { options })),
         };
-        signed_and_encrypted(context.request().envelope(), &CoreJweModes)
+        signed_and_encrypted(context.request().envelope(), &SealedModes)
             .map_err(|refusal| refused(QueryRule::Policy(refusal)))?;
         Ok(Self::NymAuth(Box::new(NymQuery {
             query,
@@ -152,7 +155,7 @@ impl<'q> NymQuery<'q> {
         context: &AnsweredContext<'q>,
         form: VerifierIdForm,
     ) -> Result<Answering<'q>, AllOf<Refusal>> {
-        let verifier_id = admitted(&Verified::of(context), form, &CoreJweModes)
+        let verifier_id = admitted(&Verified::of(context), form, &SealedModes)
             .map_err(|refusal| refused(QueryRule::Policy(refusal)))?;
         Ok(Answering {
             read: self,

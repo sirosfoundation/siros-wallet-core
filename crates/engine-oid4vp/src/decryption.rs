@@ -41,7 +41,7 @@ impl Random {
     }
 
     /// A fresh P-256 secret: a scalar drawn by rejection sampling (FIPS 186-5 A.4.2).
-    fn secret(&self) -> SecretKey {
+    pub(crate) fn secret(&self) -> SecretKey {
         loop {
             let mut candidate = [0u8; 32];
             self.fill(&mut candidate);

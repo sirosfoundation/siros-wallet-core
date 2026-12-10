@@ -12,6 +12,8 @@ rust-version.workspace = true
 [features]
 # Reading the presentations of a query from a JSON `vp_token`.
 vp-token = []
+# The Response Mode `direct_post.cwt` (Section 6.2), a mode plug-in that seals its own answers.
+direct-post-cwt = ["siros-openid4vp/uri", "dep:siros-explain", "dep:siros-syntax"]
 
 [dependencies]
 # The core's DCQL reader, CBOR, JSON with unique member names and identifiers.
@@ -19,6 +21,9 @@ siros-openid4vp = { workspace = true, features = ["resolve", "cbor"] }
 # The mdoc document type `meta.doctype_value` names, without the format's phase 2.
 siros-mdoc = { path = "../siros-mdoc", default-features = false }
 base64 = { workspace = true }
+# The mode plug-in's errors and names (feature `direct-post-cwt`).
+siros-explain = { workspace = true, optional = true }
+siros-syntax = { workspace = true, optional = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 

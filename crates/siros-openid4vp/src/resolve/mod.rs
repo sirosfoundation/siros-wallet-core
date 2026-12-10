@@ -123,6 +123,11 @@ pub enum RouteBreach {
     #[error("a mode wrote a body of another channel than the request's")]
     #[explain(id = "route_breach.body_channel")]
     BodyChannel,
+    /// A mode chose the other sealing than its registration's: its own under `jwe_mode`, or the
+    /// core's under `sealing_mode`.
+    #[error("a mode chose the other sealing than its registration's")]
+    #[explain(id = "route_breach.sealing")]
+    Sealing,
 }
 
 /// How a registered part of the Authorization Response's parameters breaks its registration, the

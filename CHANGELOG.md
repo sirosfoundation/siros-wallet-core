@@ -147,6 +147,17 @@ All notable changes to this workspace. The format follows
 
 ### Added
 
+- The Response Mode `direct_post.cwt` (zkp_req §6.2), which `main`'s zkp_req answered with:
+  - siros-zkp-req's `DirectPostCwt` (feature `direct-post-cwt`) POSTs an `application/cwt`
+    `COSE_Encrypt` of §6.1's CBOR Authorization Response. A `ZkpPresentation` is the map itself.
+    An error is the CBOR error map, sealed the same way, or the plain form on a route with no key.
+  - siros-openid4vp's `sealing_mode` registers a mode that seals itself under its own statement
+    (`ModeHost::sealer`, `Encrypting::Own`). The core binds the key to the session, so
+    `jwkThumbprint` names the key the wallet encrypted to.
+  - `Presentation::cbor` makes a presentation of a CBOR item; JSON carries its base64url.
+    `Presentation::json` replaces `as_str`.
+  - engine-oid4vp registers the mode on the core path, sealed by its `CwtEncrypt` module:
+    ECDH-ES + HKDF-256 to the Verifier's P-256 key, A128GCM, A192GCM or A256GCM.
 - The registration of an app's stored credential, as `request_wallet` answers it: engine-host-match's
   `register`, with the display metadata the app resolved (`Resolved`). engine-adapter-sdk exports
   it as `register_credential` over UniFFI, and engine-adapter-wasm as `registerCredential`. Each

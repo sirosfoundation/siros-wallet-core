@@ -887,6 +887,7 @@ dependencies = [
  "engine-oid4vp-legacy",
  "engine-ports",
  "engine-trust-map",
+ "hkdf",
  "jose-rs",
  "miniz_oxide 0.8.9",
  "p256 0.14.0",
@@ -910,6 +911,7 @@ dependencies = [
  "siros-ts12",
  "siros-x509",
  "siros-zkp-catalogues",
+ "siros-zkp-req",
  "thiserror 2.0.21",
  "wmp-core",
  "zeroize",
@@ -3048,8 +3050,10 @@ version = "0.11.0"
 dependencies = [
  "base64",
  "serde_json",
+ "siros-explain",
  "siros-mdoc",
  "siros-openid4vp",
+ "siros-syntax",
  "thiserror 2.0.21",
 ]
 

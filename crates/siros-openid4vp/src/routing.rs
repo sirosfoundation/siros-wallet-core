@@ -851,15 +851,23 @@ impl<'q> AnsweredContext<'q> {
     }
 }
 
-/// How a mode's route seals its answer: in the clear, or as a JWE the core seals to one of the
-/// Verifier's keys under a content encryption the sealing module states.
+/// How a mode's route seals its answer: in the clear, as a JWE the core seals to one of the
+/// Verifier's keys under a content encryption the sealing module states, or by the mode itself to
+/// such a key under a content encryption it states ([`ModeHost::sealer`]).
 #[cfg(feature = "resolve")]
 #[derive(Debug, Clone, Copy)]
 pub enum Encrypting<'k> {
     /// In the clear.
     Plain,
-    /// Sealed to the key with `enc`.
+    /// Sealed by the core to the key with `enc`.
     Jwe {
+        /// One of the request's keys.
+        key: VerifierKey<'k>,
+        /// The content encryption.
+        enc: ContentEncryption<'static>,
+    },
+    /// Sealed by the mode itself to the key with `enc`: a mode registered with `sealing_mode`.
+    Own {
         /// One of the request's keys.
         key: VerifierKey<'k>,
         /// The content encryption.
@@ -873,17 +881,21 @@ pub enum Encrypting<'k> {
 /// # Implementing
 ///
 /// `encryption` chooses among the request's keys alone ([`VerifierMetadata::keys`]) under
-/// `sealer`, the sealing module's statement (`Haip::agreements`), and refuses with the mode's
-/// rule when it finds none. A mode registered with `mode` returns [`Encrypting::Plain`]; the
-/// core refuses a key the statement does not admit or whose `enc` the Verifier does not list, a
-/// key on a route in the clear, and no key on a sealed route, with a `Fault`. `wallet_metadata`
-/// writes the members [`Mode::metadata_names`] declares, from the same statement
-/// ([`Agreements::NONE`] for a mode registered with `mode`); the core refuses another name
-/// (`MetadataRefused::Undeclared`). `answer` writes the [`Body`] of the mode's channel around
-/// the [`AnswerContent`]: the clear response on a route in the clear, the JWE the core sealed to
-/// the route's key on a sealed one, so no plaintext of a sealed route reaches the mode. The core
-/// refuses a body of the other channel with a `Fault` and sends a body to the route's endpoint
-/// alone.
+/// `sealer`, the sealing statement, and refuses with the mode's rule when it finds none. The
+/// statement is the sealing module's (`Haip::agreements`) for a mode registered with `jwe_mode`,
+/// the mode's own ([`ModeHost::sealer`]) for one registered with `sealing_mode`, and
+/// [`Agreements::NONE`] for one registered with `mode`. A mode registered with `mode` returns
+/// [`Encrypting::Plain`], one registered with `jwe_mode` [`Encrypting::Jwe`], and one registered
+/// with `sealing_mode` [`Encrypting::Own`]. The core refuses a key the statement does not admit
+/// or whose `enc` the Verifier does not list, a key on a route in the clear, no key on a sealed
+/// route, and the other sealing than the registration's, with a `Fault`. `wallet_metadata`
+/// writes the members [`Mode::metadata_names`] declares, from the same statement; the core
+/// refuses another name (`MetadataRefused::Undeclared`). `answer` writes the [`Body`] of the
+/// mode's channel around the [`AnswerContent`]: the clear response on a route in the clear, the
+/// JWE the core sealed to the route's key on a route the core seals. A mode registered with
+/// `sealing_mode` receives the clear response, and the route's key on its [`ModeRoute`]: it seals
+/// the response to that key itself. The core refuses a body of the other channel with a `Fault`
+/// and sends a body to the route's endpoint alone.
 #[cfg(feature = "resolve")]
 pub trait ModeHost<H>: Mode {
     /// The route's encryption.
@@ -905,6 +917,13 @@ pub trait ModeHost<H>: Mode {
     /// The mode cannot write them: its bug, or a module it calls failed.
     fn wallet_metadata(&self, sealer: &Agreements, host: &H) -> Result<Vec<MetadataMember>, Fault>;
 
+    /// What the mode seals its own answers to, through a module of `host`: the statement the core
+    /// checks its key and `enc` under when the mode is registered with `sealing_mode`.
+    /// [`Agreements::NONE`] for a mode the core seals or that answers in the clear.
+    fn sealer(&self, _host: &H) -> Agreements {
+        Agreements::NONE
+    }
+
     /// The body around an answer.
     ///
     /// # Errors
@@ -924,8 +943,10 @@ pub trait ModeHost<H>: Mode {
 /// # Implementing
 ///
 /// `error` writes the [`PostBody`] around the [`ErrorContent`]: the clear error on a route the
-/// core seals nothing on, the JWE the core sealed the error in to the route's key on a sealed
-/// one. The core sends the body to the route's `response_uri`; over the DC API it writes A.4's
+/// core seals nothing on, the JWE the core sealed the error in to the route's key on a route the
+/// core seals. On a route whose answering mode seals itself (`sealing_mode`) the error is clear
+/// and the route's key is on the [`ModeRoute`]: the mode registered for the name's errors seals
+/// it to that key itself. The core sends the body to the route's `response_uri`; over the DC API it writes A.4's
 /// error itself, and the registry refuses a DC API mode registered for errors
 /// (`RegistryError::ErrorModeChannel`). A mode registered with `error_mode` alone carries
 /// errors alone: C5 refuses a request naming it.

@@ -40,8 +40,9 @@ impl<H: Build> Seals for Registry<H> {
 /// rulebook names the mode on the channel (nym_auth catalogue, "Response confidentiality"):
 /// `direct_post.cwt` (`zkp_req`, Section 6.2) or `direct_post.jwt` over redirects, `dc_api.jwt`
 /// over the Digital Credentials API. `seals` states that its answers go sealed (OpenID4VP 1.0,
-/// Section 8.3). The core seals `direct_post.jwt` and `dc_api.jwt`. `direct_post.cwt` passes
-/// once a registration seals it (design doc, decision 14).
+/// Section 8.3). The core seals `direct_post.jwt` and `dc_api.jwt`, and siros-zkp-req's
+/// `DirectPostCwt` seals `direct_post.cwt` itself once a build registers it with `sealing_mode`
+/// (design doc, decision 14).
 #[must_use]
 pub fn encrypted_mode<S: Seals + ?Sized>(seals: &S, channel: ChannelKind, name: &str) -> bool {
     RESPONSE_MODES.contains(&(channel, name)) && seals.seals(channel, name)

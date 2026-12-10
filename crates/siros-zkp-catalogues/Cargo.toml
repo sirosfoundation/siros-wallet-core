@@ -27,6 +27,7 @@ request = ["credential"]
 # prover and seed store, its card's statements and its registration.
 plugin = [
     "request",
+    "siros-zkp-req/direct-post-cwt",
     "dep:siros-i18n",
     "dep:siros-syntax",
     "siros-i18n?/derive",
