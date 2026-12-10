@@ -239,7 +239,8 @@ order, and loads only a file that matches the pin:
    (`circuits.zst`) under any name. The realeyes example serves it as
    `public/circuits/mdoc-circuits.zst`.
 3. `presenter.mirrors`: base URLs, each ending in `/`. A system's file is
-   a base followed by its pinned name, such as `nym_auth_mdoc_v07.lfa2.zst`.
+   a base followed by its pinned name, such as `nym_auth_mdoc_v07.lfa2.zst` or
+   `nym_auth_mdoc_v07_item.lfa2.zst`.
    A mirror's copy that matches is kept in the cache.
 
 The provers of `presenter.systems` load with the wasm, before any

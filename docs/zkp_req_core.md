@@ -5,9 +5,9 @@ layer and of the nym_auth function catalogue, for the matcher, the wallet hosts 
 They implement the draft of the nym_auth rulebook repository at commit `e65861c`:
 `zkp_req.md` (0.1), `nym_auth_rulebook.md` (0.5), `systems/longfellow-nym_auth-v1.md` and
 `systems/vega-nym_auth-v1.md`. They also implement nym_auth 0.7 at commit `8fafd9c`:
-`nym_auth_rulebook.md` and `systems/longfellow-nym_auth-0.7.md`. The item layout follows
-`systems/longfellow-nym_auth-0.7-item.md`, whose artifact is not published yet. The BBS-CD
-system is outside this version.
+`nym_auth_rulebook.md` and `systems/longfellow-nym_auth-0.7.md`, and the item layout's system at
+commit `f65ebd8`: `systems/longfellow-nym_auth-0.7-item.md`. The BBS-CD system is outside this
+version.
 
 The attestation's layout selects the system (nym_auth 0.7, "Systems"):
 
@@ -15,11 +15,17 @@ The attestation's layout selects the system (nym_auth 0.7, "Systems"):
 | :-- | :-- | :-- |
 | v1 items | `birth_date`, `ssc` and `psc` under the nym_auth `docType`'s namespace | `urn:circuits:longfellow:nym_auth:v1`, `urn:circuits:vega:nym_auth:v1` |
 | decoy-digest | `bsc` and `psc` as the MSO's digests under `eu.nym_auth.v1`, in the compact profile | `urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd` |
-| item | `bsc` and `psc` items of `eu.nym_auth.v1`, in a credential of any `docType` | none until its artifact is published: `credential_form` |
+| item | `bsc` and `psc` items of `eu.nym_auth.v1`, in a credential of any `docType` | `urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173` |
+
+A `zkp_req` query for `mso_mdoc` is a nym_auth query for any `doctype_value`: the nym_auth
+`docType`, or the `docType` of a credential in the item layout (nym_auth 0.7, "Credential
+Query"). The device signature binds the query's `doctype_value`, and only the item system proves
+over a `docType` other than nym_auth's.
 
 `siros-zkp-req` holds no prover. The zk-cred repositories hold the provers and the witness
 builders; `proving/siros-zkp-backend-longfellow` and `proving/siros-zkp-backend-vega` put them
-behind the nym_auth prover interface and the rulebooks' artifact pins.
+behind the nym_auth prover interface and the rulebooks' artifact pins. The 0.7 systems run on
+google/longfellow-zk's runtime with the backend's own witness programs.
 
 ## Crates
 
@@ -29,7 +35,7 @@ behind the nym_auth prover interface and the rulebooks' artifact pins.
 | `siros-zkp-catalogues` | The catalogue (`pseudonym`, `age_check` with E and C), `verifier_id`, the Longfellow and Vega systems, the session binding, the request policy. With the default feature `credential`: the nym_auth form of an mdoc, the Wallet's credential tests, the prover interface and the verifier (`siros-mdoc`'s stored mdoc, `siros-trust`, `zeroize`). With `request`: the nym_auth request of the core's authenticated request, the answer of an option and its presentation. With `test-fixtures`: a test issuer, signed requests through the core and `siros-x509`, and a test host. | 1.89 |
 | `siros-dc-matcher-core` | The matcher. It plans `zkp_req` with the two crates above, without `credential`. | 1.82 |
 | `siros-dc-matcher-ffi` | Module `zkp_req`: the session, the `vp_token` and the verifier for Kotlin and Swift (UniFFI), around a host's proof verifier. | 1.88 |
-| `siros-zkp-backend-longfellow` | `urn:circuits:longfellow:nym_auth:v1` on `longfellow-libzk-v1`: `LongfellowProver` and `LongfellowVerifier` over zk-cred-longfellow. nym_auth 0.7's decoy-digest system: `v07::V07Prover` and `v07::V07Verifier` over google/longfellow-zk's runtime, with the crate's own witness program, the module `witness`. | 1.95 |
+| `siros-zkp-backend-longfellow` | `urn:circuits:longfellow:nym_auth:v1` on `longfellow-libzk-v1`: `LongfellowProver` and `LongfellowVerifier` over zk-cred-longfellow. nym_auth 0.7's decoy-digest system: `v07::V07Prover` and `v07::V07Verifier`; its item-layout system: `v07::V07ItemProver` and `v07::V07ItemVerifier`. Both run over google/longfellow-zk's runtime, with the crate's own witness programs, the module `witness`. | 1.95 |
 | `siros-zkp-backend-vega` | `urn:circuits:vega:nym_auth:v1` on `vega-v1`: `VegaNymAuth` over zk-cred-vega. | 1.95 |
 | `siros-zkp-req-wasm` | The browser's provers over both backends and the `vp_token` (`wasm-bindgen`). | 1.95 |
 
@@ -157,10 +163,13 @@ loader. `proving/scripts/fetch-artifacts.sh` downloads every artifact from its r
 | Longfellow v1 | `circuits.zst` | 395,608 | `6c4b96ed…5c3b` |
 | Vega v1 | `shapes.zst` | 361,395 | `b457ba53…b4df` |
 | Longfellow 0.7, decoy-digest | `nym_auth_mdoc_v07.lfa2.zst` | 152,142 | `218a72de…34bd` |
+| Longfellow 0.7, item | `nym_auth_mdoc_v07_item.lfa2.zst` | 2,579,703 | `8f4da417…c173` |
 
-The 0.7 artifact is one zstd frame of an LFA2 archive of two LFC2 circuits. The Longfellow
+Each 0.7 artifact is one zstd frame of an LFA2 archive of two LFC2 circuits. siros-zkp-catalogues
+pins each archive's table (`system::V07_ARCHIVE`, `system::V07_ITEM_ARCHIVE`). The Longfellow
 backend reads the archive and checks each entry's offset, field, circuit id, size and SHA-256
-against the system rulebook's table (`v07::ARCHIVE`). The circuit reader recomputes each id.
+against the table. The circuit reader recomputes each id. The item artifact lies in the rulebook
+repository itself; `fetch-artifacts.sh` takes it at commit `f65ebd8`.
 
 ## API
 

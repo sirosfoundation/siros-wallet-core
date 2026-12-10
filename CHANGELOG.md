@@ -83,6 +83,15 @@ All notable changes to this workspace. The format follows
     pseudonym and the opening of `bsc`;
   - the attestation's layout selects the system;
   - the item layout's wallet side records its private positions, behind its unpublished pin.
+- nym_auth 0.7's item-layout system `urn:circuits:sha256:8f4da417…` proves and verifies
+  (`systems/longfellow-nym_auth-0.7-item.md`, nym_auth rulebook #12 at `f65ebd8`):
+  - siros-zkp-catalogues pins `nym_auth_mdoc_v07_item.lfa2.zst`, its archive and each entry of
+    §8, and `proving/scripts/fetch-artifacts.sh` fetches it;
+  - siros-zkp-backend-longfellow builds §7.1's input vectors (`witness::item`), and
+    `v07::V07ItemProver` and `v07::V07ItemVerifier` compose both circuits;
+  - the item layout selects the system, a credential of any `docType` included;
+  - the wasm's `loadLongfellowV07Item` and `obtainProver`, and the SDK's `circuit_artifact`,
+    obtain it like the other systems.
 - `siros-openid4vp::host::AnsweredContext::verifier` gives a format's phase 2 the Verifier the core
   authenticated: its id and the trust decision's facts.
 - siros-zkp-catalogues' feature `plugin` is the `zkp_req` format plug-in of the core's flows:
@@ -761,6 +770,12 @@ All notable changes to this workspace. The format follows
   with its own witness program, the public module `witness` (`systems/longfellow-nym_auth-0.7.md`
   §7). Its SHA-256, AES-128, plucker, ECDSA and MAC parts serve every 0.7 layout. The proving
   workspace drops the public reference's `nym-auth-zk-v07`.
+- The 0.7 witness programs pack four bits with the four Cantor basis elements that
+  `systems/longfellow-nym_auth-0.7-item.md` §7.1 lists. The ECDSA advice follows §7.1's formulas
+  for every signature in range, so the signature circuit judges one that does not verify.
+- A `zkp_req` query for `mso_mdoc` is a nym_auth query for any `doctype_value` (nym_auth 0.7,
+  "Credential Query"). The item-layout reader refuses S above 8,183 bytes and an item above 183
+  with `credential_form` (`systems/longfellow-nym_auth-0.7-item.md` §2).
 - siros-openid4vp signs as an effect of phase 2 (decision D2): `Prepared::respond` gives
   `Signing`, whose `asks` the host answers, asynchronously if it must, before `Signing::sign`
   builds the delivery. A profile's `present` gives `Presented::Unsigned` with its `SignAsk`.
