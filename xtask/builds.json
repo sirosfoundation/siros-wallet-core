@@ -417,7 +417,8 @@
         "engine-ports",
         "engine-trust-map",
         "engine-oid4vp",
-        "engine-oid4vp-legacy"
+        "engine-oid4vp-legacy",
+        "wmp-core"
       ],
       "exact": [
         {
@@ -871,7 +872,8 @@
         "engine-ports",
         "engine-trust-map",
         "engine-oid4vp",
-        "engine-oid4vp-legacy"
+        "engine-oid4vp-legacy",
+        "wmp-core"
       ],
       "exact": [
         {
@@ -920,7 +922,8 @@
         "engine-ports",
         "engine-oid4vp",
         "engine-oid4vp-legacy",
-        "engine-trust-map"
+        "engine-trust-map",
+        "wmp-core"
       ],
       "exact": [
         {
