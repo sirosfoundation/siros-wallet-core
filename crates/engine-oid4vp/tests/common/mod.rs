@@ -139,6 +139,22 @@ pub enum Acts {
     Cannot,
 }
 
+/// How the host fails an ask it names.
+#[derive(Clone, Copy, Debug)]
+pub enum Fails {
+    Declined,
+    Unsupported,
+}
+
+impl Fails {
+    fn error(self) -> HostError {
+        match self {
+            Self::Declined => HostError::Declined,
+            Self::Unsupported => HostError::Unsupported,
+        }
+    }
+}
+
 /// A prover: a job on siros-zkp-catalogues' wire in, its answer on the wire out.
 pub type Prove = Box<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
 
@@ -165,6 +181,8 @@ pub struct WalletHost {
     pub legacy_birthdate: Option<String>,
     /// The seeds, device keys and prover of a host that proves.
     pub proofs: Option<Proofs>,
+    /// The ask the host fails, by its log name (`match`, `consent`, `authentication`), and how.
+    pub fails: Option<(&'static str, Fails)>,
 }
 
 impl WalletHost {
@@ -178,7 +196,23 @@ impl WalletHost {
             consents: Mutex::new(Vec::new()),
             legacy_birthdate: None,
             proofs: None,
+            fails: None,
         }
+    }
+
+    /// The host that fails the ask `kind` as `fails` says.
+    pub fn failing(self, kind: &'static str, fails: Fails) -> Self {
+        Self {
+            fails: Some((kind, fails)),
+            ..self
+        }
+    }
+
+    /// How the host fails the ask `kind`, logged as the ask.
+    fn failed(&self, kind: &str) -> Option<HostError> {
+        self.fails
+            .filter(|(failing, _)| *failing == kind)
+            .map(|(_, fails)| fails.error())
     }
 
     /// The host that proves with `proofs`.
@@ -243,6 +277,9 @@ impl Host for WalletHost {
             return Err(HostError::Cannot("the core path asks no match".to_owned()));
         };
         self.log.push("match".to_owned());
+        if let Some(error) = self.failed("match") {
+            return Err(error);
+        }
         let query = params.dcql_query.unwrap_or(Value::Null);
         let selections = query["credentials"]
             .as_array()
@@ -280,6 +317,9 @@ impl Host for WalletHost {
             ));
         }
         self.ask("consent");
+        if let Some(error) = self.failed("consent") {
+            return Err(error);
+        }
         Ok(ConsentResult {
             consented: matches!(self.acts, Acts::Return),
         })

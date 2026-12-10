@@ -290,7 +290,7 @@ impl FlowHandler for Oid4vpFlow {
         // there), exactly the Go engine's credentials_matched
         // contract. An empty answer ends the flow: nothing to present
         // is not an error.
-        let match_result = ctx
+        let match_result = match ctx
             .host()
             .request_match(engine_ports::MatchParams {
                 flow_id: params.flow_id.clone(),
@@ -307,7 +307,15 @@ impl FlowHandler for Oid4vpFlow {
                 client_metadata: auth_req.client_metadata.clone(),
             })
             .await
-            .map_err(|err| flow_error(err.to_string()))?;
+        {
+            Ok(result) => result,
+            // The End-User's decline at the selection: `access_denied` (OpenID4VP 1.0 §8.5), as
+            // a declined consent answers.
+            Err(engine_ports::HostError::Declined) => {
+                return refuse_verifier(ctx, &auth_req, "access_denied").await;
+            }
+            Err(other) => return Err(flow_error(other.to_string()).into()),
+        };
 
         if match_result.selections.is_empty()
             || !dcql::unsatisfied_required_queries(
@@ -500,7 +508,7 @@ impl FlowHandler for Oid4vpFlow {
         }
 
         // Ask the host's user for consent.
-        let consent = ctx
+        let consent = match ctx
             .host()
             .request_consent(engine_ports::ConsentParams {
                 flow_id: params.flow_id.clone(),
@@ -513,7 +521,15 @@ impl FlowHandler for Oid4vpFlow {
                 transaction_data: auth_req.transaction_data_raw.clone(),
             })
             .await
-            .map_err(|err| flow_error(err.to_string()))?;
+        {
+            Ok(consent) => consent,
+            // A rejected consent ask is the End-User's decline: `access_denied` (OpenID4VP 1.0
+            // §8.5), as `consented: false` answers.
+            Err(engine_ports::HostError::Declined) => {
+                return refuse_verifier(ctx, &auth_req, "access_denied").await;
+            }
+            Err(other) => return Err(flow_error(other.to_string()).into()),
+        };
 
         if !consent.consented {
             // The decline: the Digital Credentials API channel answers
