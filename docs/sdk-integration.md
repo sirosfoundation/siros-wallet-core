@@ -232,6 +232,13 @@ val credentials = store.all().mapNotNull { held ->
   is siros-trust's record: an array of `{type, value, certificates}`.
 - The display metadata the app resolved is optional: SD-JWT VC Type Metadata and `extends`, and
   OpenID4VCI's issuer `display` and `credential_metadata`.
+- A PaSO Credential holds its signed credential metadata JWT (PaSO Proof Metadata §4). The app
+  adds it to the registration's `documents` under the key `paso.jwt`, its content the base64url
+  of `{"jwt", "served_from", "iss", "keys"?}`: the JWT as served, the URL that served it, the
+  Credential Issuer Identifier, and the issuer's key set by `kid` for an issuer without an `x5c`
+  chain. The core path verifies the JWT at each `requestWallet` answer (§6, §7). A JWT that fails
+  a step leaves its credential out of the flow: the flow reports `credential_excluded` with the
+  credential and the step.
 - An SCA attestation's Type Metadata (TS12 §4.1) carries its `transaction_data_types`. The
   registration then writes the `ts12` document, and the core path presents TS12's four types for
   the credential. The app resolves each `claims_uri` and `ui_labels_uri` into its member before it
@@ -250,14 +257,14 @@ loaded in order:
 
 1. each locale's formats module, which siros-cldr writes from CLDR 49.0.0;
 2. the statements of the screens: 74 ids;
-3. the errors: 771 ids, each under `err.`.
+3. the errors: 784 ids, each under `err.`.
 
 The rows are each crate's `#[message(id` and `#[explain(id` attributes that the SDK links:
 
 | Scope | Statements | Errors |
 | --- | --- | --- |
 | `openid4vp` | 15 | 305 |
-| `paso` | 49 | 122 |
+| `paso` | 49 | 135 |
 | `zkp` | 10 | 13 |
 | `mdoc` | | 109 |
 | `i18n` | | 72 |
@@ -273,7 +280,7 @@ The minimal complete set in English holds four reviewed resources and the app's 
 - `crates/siros-testkit/locales/cldr/en.mf2`, the formats;
 - `crates/siros-testkit/locales/en/openid4vp.mf2`, `paso.mf2` and `zkp.mf2`, which word each
   statement;
-- a module the app writes for the 771 error ids.
+- a module the app writes for the 784 error ids.
 
 The test app words no error: its tests word each error row themselves. An app proves its wording
 complete with siros-i18n's `Context::check`, under the features `siros-i18n/check` and

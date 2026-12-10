@@ -120,6 +120,13 @@ impl RandomIds for EngineRandomIds {
 #[derive(Debug)]
 pub(crate) struct EngineIssuerTrust(Option<TrustStore>);
 
+impl EngineIssuerTrust {
+    /// The module over the wallet's store; none anchors no chain.
+    pub(crate) const fn of(store: Option<TrustStore>) -> Self {
+        Self(store)
+    }
+}
+
 impl IssuerTrust for EngineIssuerTrust {
     /// RFC 5280 §6.1's path from the chain, leaf first, to an entry of the store at `at`.
     fn anchor(&self, chain: &X5c, at: Timestamp) -> Option<RootCertificate> {

@@ -509,6 +509,17 @@ impl Transport for Sink {
 }
 
 impl Sink {
+    /// The flow's progress notes of `step`, each its payload.
+    pub fn progress(&self, step: &str) -> Vec<Value> {
+        self.0
+            .lock()
+            .expect("messages")
+            .iter()
+            .filter(|message| message["params"]["step"] == step)
+            .map(|message| message["params"].clone())
+            .collect()
+    }
+
     /// The flow's completion: the result of its `wmp.flow.complete`.
     pub fn completion(&self) -> Option<Value> {
         self.0

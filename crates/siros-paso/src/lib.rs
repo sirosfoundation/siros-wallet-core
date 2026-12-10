@@ -19,7 +19,9 @@
 )]
 //!
 //! A credential's registration holds its PaSO document under [`document::DOCUMENT`]: the
-//! signed credential metadata the wallet verified at issuance. The renderer reads each label from
+//! signed credential metadata the wallet verified (Proof Metadata §7). The wallet holds the JWT
+//! and verifies it at each load, which writes the document (`signed`, with the feature
+//! `resolve`). The renderer reads each label from
 //! the metadata, registered or ad-hoc, and words each value through the context's statements
 //! ([`render`]). The wallet renders through its own context and the matcher through its
 //! registration's catalog, by one code path.
@@ -102,6 +104,8 @@ pub mod rules;
 pub mod sca;
 #[cfg(feature = "scheme")]
 pub mod scheme;
+#[cfg(feature = "resolve")]
+pub mod signed;
 pub mod template;
 pub mod value;
 

@@ -6159,6 +6159,11 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `Read` | `paso::adhoc` | A JWT read: its JWS, payload and metadata | Holds: private fields; only `Read::parse` makes one |
 | `Verified` | `paso::adhoc` | A request's JWTs verified for each credential, with the refusals | Holds: private fields; only `Verified::of` makes one |
 | `VerifiedApi` | `paso::adhoc` | Verifies what a request carries | Holds: the inherent methods of `Verified` |
+| `SignedFailure` | `paso::signed` | The §7 or §8 step a signed credential metadata JWT fails | Holds: a refusal enum, one variant per step |
+| `Held`, `HeldError` | `paso::signed` | The JWT the wallet holds under `paso.jwt`, the URL that served it, the issuer and its key set; the member a held document lacks | Holds: public fields borrowed from the document; only `Held::read` makes one |
+| `HeldCredential`, `CredentialKeys` | `paso::signed` | The credential a JWT binds to: its issuer, type, format, and its own chain or its issuer's key set | Holds: public fields |
+| `SignedDocument` | `paso::signed` | The PaSO document of a JWT that verified | Holds: private; only `verify` makes one |
+| `Modules` | `paso::signed` | The modules a metadata JWT verifies through: `Haip`, `IssuerTrust`, the time | Holds: public fields of module handles |
 | `NotRootCertificate` | `paso::modules` | A body that is no certificate | Holds: a unit refusal |
 | `RootCertificate` | `paso::modules` | A root of the wallet's store | Holds: private bytes; only `parse` makes one |
 | `RootCertificateApi` | `paso::modules` | Parses and reads a root | Holds: the inherent methods of `RootCertificate` |
@@ -6736,10 +6741,11 @@ code) and the member its text names, so a crash or another rule fails it.
 | TS12's settings, request | `SchemeRule::{NoHashes, Second, CredentialIds, Hashes, Multiple}`; PaSO's `PayloadNotObject` and `Unsigned` over a TS12 entry | 7 |
 | siros-ts12, writer | `MetadataError::{Affirmative, ClaimsForm, CatalogueForm, Labels, NoClaimPath, ClaimPath, Level, ClaimLabels, UiLabels}`; `ComposeError::{Types, Both, UriForm, Unfetched}`; no document without SCA's `category` or a configured type | 15 |
 | siros-ts12, requirements | `NotCompatible::Required` for each of `REQUIREMENTS`' seven rows | 7 |
+| siros-paso, signed metadata | `SignedFailure::{Typ, Signature, UnknownKey, Untrusted, Issuer, Expired, ForeignChain, CredentialChain, Uri}`; `Binding` for `sub`, `format` and Core §6.3's namespace; `Member` for `credential_metadata` and `transaction_data_types` | 14 |
 | Authentication | a `Strong` need answered with one category (`AuthenticationTooWeak`) | 1 |
 | Constructors | `FailedStatus::new` of 200; `MediaType::parse` of a text without `/`; `SealedJwe::parse` of four parts; `SealedCose::parse` of an untagged item; `ErrorDescription::parse` of a `"`; `Keyed::new` of a repeated key; `PublicJwk::parse` of a JWK holding `d`; `AgreeableKey::of` of a coordinate that is no base64url; `EntityId::parse` of an empty text; the schema `count` reading `12a`; the schema `date_time` reading `23:59:60Z` off a month's last day; `DeviceNameSpacesBytes::of` of an element twice; `Presentation::object` of a string | 13 |
 | Bounds (`tests/limits.rs`) | `JsonError::TooDeep` (65 levels, and `client_metadata` one level too deep inside its request); `JsonError::TooLong` (`MAX_TEXT` + 1 bytes); `UriError::TooLong` (an Authorization Request URI of `MAX_TEXT` + 1 bytes; the heaviest URI at the bound read within `uri::HEAP_PER_BYTE` per byte); `CborError::Depth` (33 levels); `CborError::TooLong` (`MAX_INPUT` + 1 bytes); `DcqlRule::Alternatives` (11 optional sets that share a query; 2048 alternatives in 11 groups of 2 read); `Unplanned::TooMany` (a consent of 2^21 plans, refused within the slots of `MAX_PLANS` plans); `JwsError::Signatures` (17 signatures); `JwsError::TooLong` (a part of `jose::MAX_PART` + 1 bytes); `JwsError::Structure` (8 MiB of dots, within four slices); `ClaimsError::Options` (1025 options); `CborError::RepeatedKey` (the heaviest input at `MAX_INPUT`, within `cbor::HEAP_PER_BYTE` per byte); `Sign1Fault::Label` (a COSE_Sign1 of 4,097 labels that are maps, decoded and read within the same budget). An honest input at each bound reads. The heaviest request at `MAX_TEXT` reads within `request::HEAP_PER_BYTE` per byte and `request::HEAP_BASE`. A counting allocator bounds the heap of a hostile input. | 13 |
-| **Total** | | **267** |
+| **Total** | | **281** |
 
 The existing `every_parse_refuses_a_member_named_twice` covers the parameters, DCQL,
 `client_metadata` (C6) and the transaction data entries (C0), and keeps running; the existing
@@ -7564,7 +7570,7 @@ SIROS crate.
 | `Entry::parse` (T1) | The core's `request::entry` (C0) and siros-paso's `entry`. |
 | `check_request`: PaSO entries in signed requests (Core §3); one credential set, transposable (Core §7.4.1) | siros-paso's `entry` and `rules`. |
 | `Definition`, `ClaimDefinition`, `UiLabels`, `LabelText`, `ValueType`, `LabelRules` (Proof Metadata §3, §3.3; TS12 §3.3.3) | siros-paso's `metadata` and `labels`; siros-ts12's limits. |
-| `sources`: the signed credential metadata JWT, the ad-hoc metadata JWT, TS12 type metadata, `HeldMetadata`, `HeldDocument`, `HeldJwt::admit`, `HeldMetadata::wanted`, `Renewal`, issuer key sets, ES256 and ES384 JWS | siros-paso's `document` and `adhoc`; siros-ts12's `compose`; `ProfileHost::wanted`. Holding and renewing the metadata is the caller's (Proof Metadata §6, §8). |
+| `sources`: the signed credential metadata JWT, the ad-hoc metadata JWT, TS12 type metadata, `HeldMetadata`, `HeldDocument`, `HeldJwt::admit`, `HeldMetadata::wanted`, `Renewal`, issuer key sets, ES256 and ES384 JWS | siros-paso's `document`, `adhoc` and `signed`; siros-ts12's `compose`; `ProfileHost::wanted`. `signed::verify` holds §7's and §8's steps, which `adhoc` shares (`signed::steps`). The app holds the JWT under `paso.jwt`, and the core path verifies it at each read (§6): one that verifies gives the `paso` document, one that does not leaves its credential out (`credential_excluded`). Fetching and renewing the JWT is the caller's (Proof Metadata §6, §8). |
 | `Configuration::parse` (T2's host configuration) | Superseded: siros-paso binds a type through the credential's own metadata or the entry's (Proof Metadata §4, §5), and siros-ts12 through the type metadata (TS12 §4.1). A deployment adds a type as a profile. |
 | `Definition::project`, `Projected`, `ProjectionError`, `Unmatched` (T3) | siros-paso's renderer, which shows the entries View §4 selects through the wallet's context (section 4.14). |
 | `PayloadFault`, `Scalar`, the conformance of Core §7.4.2 | siros-paso's `conform`. |

@@ -349,6 +349,13 @@ All notable changes to this workspace. The format follows
 - engine-host-match's `register` writes an SCA attestation's `ts12` document from its Type
   Metadata (TS12 §3, §4.1), so an app's credential presents TS12's four types on the core path.
   Type Metadata siros-ts12 cannot compose makes the credential unusable (`ProjectionError::Ts12`).
+- siros-paso verifies a signed credential metadata JWT (PaSO Proof Metadata §7, §8;
+  `signed::verify`), ported from `main`'s `siros-transaction-data` sources: `typ`, the signature,
+  the key's trust, `iss`, `exp`, the credential binding and `credential_metadata_uri`. A JWT that
+  verifies gives the credential's `paso` document. The ad-hoc metadata JWT shares the steps
+  (`signed::steps`). An app holds the JWT under the registration document `paso.jwt`, and the
+  core path verifies it at each read (§6). A JWT that fails a step leaves its credential out of
+  the flow, which reports `credential_excluded` with the step.
 - The core path serves `owf_payment_initiation` (decision O8): siros-paso's scheme of that one
   type, its metadata engine-oid4vp's document `types/owf_payment_initiation.json`. It displays no
   claim and binds OpenID4VP's hashes alone, as `main`'s hosts bind them. `SchemeProfile`'s own
