@@ -902,7 +902,7 @@ impl Peer {
             }
             METHOD_SESSION_CLOSE => {
                 let ps: SessionCloseParams = params_of!(SessionCloseParams);
-                self.close_session(ctx, &ps);
+                self.close_session(ctx, &ps)?;
                 Ok(None)
             }
             METHOD_SESSION_AUTHENTICATE => {
@@ -1594,22 +1594,38 @@ impl Peer {
     /// answered by the store's own state, which the next read reports. A
     /// peer without a store holds no session record, so its close forgets
     /// the flow ids alone.
-    fn close_session(&self, ctx: &RequestContext, ps: &SessionCloseParams) {
+    ///
+    /// Each store read that fails is the dispatch's error, as every other
+    /// store failure is: the middleware chain sees it, and a notification
+    /// answers nothing.
+    fn close_session(
+        &self,
+        ctx: &RequestContext,
+        ps: &SessionCloseParams,
+    ) -> Result<(), HandlerError> {
         let id = &ps.wmp.session_id;
         let Some(store) = self.store() else {
             self.handler.session_close(ctx, ps);
             self.forget_version(id);
             self.registry.forget_flows(id);
-            return;
+            return Ok(());
         };
         let closing = store.get(id);
         self.handler.session_close(ctx, ps);
         self.forget_version(id);
-        if let Ok(None) = store.get(id) {
-            if let Ok(Some(session)) = closing {
-                self.registry.run_session_close_hooks(ctx, &session, ps);
+        let closed = store.get(id);
+        if let Ok(None) = closed {
+            if let Ok(Some(session)) = &closing {
+                self.registry.run_session_close_hooks(ctx, session, ps);
             }
             self.registry.forget_flows(id);
+        }
+        match (closing, closed) {
+            (Ok(_), Ok(_)) => Ok(()),
+            (closing, closed) => Err(HandlerError::Internal(Box::new(CloseReadFailure {
+                before: closing.err(),
+                after: closed.err(),
+            }))),
         }
     }
 
@@ -1626,6 +1642,28 @@ impl Peer {
         self.registry.resolve_identifier(ctx, identifier)
     }
 }
+
+/// The store reads of a `wmp.session.close` that failed: the read of the
+/// session before the close, and the one after it.
+#[derive(Debug)]
+struct CloseReadFailure {
+    before: Option<StoreError>,
+    after: Option<StoreError>,
+}
+
+impl std::fmt::Display for CloseReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("wmp: the session close's store reads failed")?;
+        for (read, failure) in [("before", &self.before), ("after", &self.after)] {
+            if let Some(failure) = failure {
+                write!(f, "; {read} the close: {failure}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for CloseReadFailure {}
 
 impl crate::profile::FlowRouter for Peer {
     fn claim_flow(

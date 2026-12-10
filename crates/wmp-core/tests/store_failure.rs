@@ -490,3 +490,50 @@ fn the_file_store_rotation_answers_the_contract_not_the_fallback_trigger() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A close whose store reads fail keeps its fail-safe (no hook runs, the
+/// record stays), and each failed read reaches the dispatch's report: the
+/// middleware chain sees it, and the notification answers nothing.
+#[test]
+fn a_close_under_a_store_failure_reports_each_failed_read() {
+    let (peer, store) = failing_peer();
+    let ctx = ctx();
+    let create = create_session(&peer, &ctx);
+    let session_id = create["result"]["wmp"]["session_id"]
+        .as_str()
+        .expect("the session id")
+        .to_owned();
+    let reported: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&reported);
+    let outage = Arc::clone(&store);
+    // The outage begins once the peer read the session into the request's
+    // context: the close's own reads meet it.
+    peer.use_middleware(Arc::new(move |ctx, method, params, next| {
+        if method == "wmp.session.close" {
+            outage.fail();
+        }
+        let result = next(ctx, method, params);
+        if method == "wmp.session.close" {
+            if let Err(wmp_core::handler::HandlerError::Internal(source)) = &result {
+                seen.lock().expect("the report").push(source.to_string());
+            }
+        }
+        result
+    }));
+
+    let close = json!({
+        "jsonrpc": "2.0",
+        "method": "wmp.session.close",
+        "params": { "wmp": { "version": "0.1", "session_id": session_id } },
+    });
+    let answer = peer
+        .handle_request_sync(&ctx, &serde_json::to_vec(&close).expect("serializes"))
+        .expect("the peer takes the notification");
+    assert!(answer.is_none(), "a notification answers nothing");
+    assert_eq!(
+        *reported.lock().expect("the report"),
+        ["wmp: the session close's store reads failed; \
+          before the close: wmp: the session store failed: the store is down; \
+          after the close: wmp: the session store failed: the store is down"]
+    );
+}
