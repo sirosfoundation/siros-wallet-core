@@ -346,68 +346,93 @@ impl Handler for EngineHandler {
         } else {
             ctx
         };
-        // Issue #77: an `invitation_nonce` consumes single-use here — the
-        // store's consume IS the single-use, the expiry and signature the
-        // same validation (`validate_invitation_nonce`, the core's rule:
-        // every failure is -31002).
+        // Issue #77 + the December §5.2 lifecycle: an invited create
+        // validates its nonce through `start_invitation_create` — the
+        // store's reserve is the single-use, the expiry and signature
+        // the same validation — and the returned reservation settles by
+        // the rules of §5.2: the create's success and every refusal that
+        // rests on the request consume it; a refusal that rests on the
+        // responder (the join session not live, the store unavailable,
+        // rate limited) releases it; a consume the store could not
+        // confirm answers `-32603` and undoes the session the create
+        // made (§5.2, store failure: everything the create did is
+        // provisional until the consume is recorded).
         let mut joined_group = None;
+        let mut invitation_reservation = None;
         if !params.invitation_nonce.is_empty() {
             // The clock read is fallible (issue #237): unix time 0 would
             // validate every expired invitation, so a failed read refuses
             // the create with an internal error instead.
             let now = unix_now().map_err(|err| HandlerError::Internal(Box::new(err)))?;
-            let invitation = wmp_core::invitation::validate_invitation_nonce(
-                &*self.invitations,
+            let (invitation, reservation) = wmp_core::invitation::start_invitation_create(
+                self.invitations.clone(),
                 now,
                 &params.invitation_nonce,
                 self.invitation_verifier.as_deref(),
             )?;
+            let mut reservation = reservation;
             // The `join` purpose (issue #77's group shape): the invitation
-            // names the group session the consume joins. Validated before
+            // names the group session the create joins. Validated before
             // the create runs (a create that joins nothing must not mint a
             // session), registered after (the joiner's session id is the
             // create's answer).
             if invitation.purpose == wmp_core::invitation::INVITATION_PURPOSE_JOIN {
                 let group = invitation.session_id.clone();
                 if group.is_empty() {
-                    return Err(RpcError::new(
-                        wmp_core::error::ERR_NOT_AUTHORIZED,
-                        Some(serde_json::json!({
-                            "reason": "the join invitation names no session",
-                        })),
-                    )
-                    .into());
+                    // The invitation names no session: the request's own
+                    // shape, so the nonce is spent (§5.2 rule 2).
+                    return Err(wmp_core::invitation::invitation_refusal(
+                        "the join invitation names no session",
+                    ));
                 }
                 // The group session the invitation names must genuinely
-                // exist. A store that cannot answer is not "unknown
-                // session" (`-31002`) — the join would fail over a
-                // backend outage on a false answer (#228) — it is the
-                // engine's own internal error.
+                // exist (§5.2 rule 3: a join session that is not live
+                // rests on the responder, so the nonce is released). A
+                // store that cannot answer is not "unknown session" — the
+                // join would fail over a backend outage on a false answer
+                // (#228) — it is the engine's own internal error, and the
+                // reservation releases too.
                 match self.session_store.get(&group) {
                     Ok(Some(_)) => {}
                     Ok(None) => {
-                        return Err(RpcError::new(
-                            wmp_core::error::ERR_NOT_AUTHORIZED,
-                            Some(serde_json::json!({
-                                "reason": "the join invitation names an unknown session",
-                            })),
-                        )
-                        .into());
+                        reservation.release();
+                        return Err(RpcError::code(wmp_core::error::ERR_SESSION_NOT_FOUND).into());
                     }
                     Err(_) => {
-                        return Err(RpcError::new(
-                            wmp_core::error::ERR_INTERNAL_ERROR,
-                            Some(serde_json::json!({
-                                "reason": "the session store cannot answer",
-                            })),
-                        )
-                        .into());
+                        reservation.release();
+                        return Err(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR).into());
                     }
                 }
                 joined_group = Some(group);
             }
+            invitation_reservation = Some(reservation);
         }
-        let result = self.session.session_create(ctx, params)?;
+        let result = match self.session.session_create(ctx, params) {
+            Ok(result) => result,
+            Err(err) => {
+                // The settlement of a refused create (§5.2): by who the
+                // refusal rests on.
+                if let Some(mut reservation) = invitation_reservation {
+                    let code = err.to_rpc().code;
+                    if wmp_core::invitation_gate::rests_on_responder(code) {
+                        reservation.release();
+                    } else {
+                        let _ = reservation.consume();
+                    }
+                }
+                return Err(err);
+            }
+        };
+        // The settlement of the successful create (§5.2): the consume is
+        // recorded before the result that activates the session leaves
+        // this handler; a consume the store could not confirm answers
+        // `-32603` and undoes the session — none of it has happened.
+        if let Some(mut reservation) = invitation_reservation {
+            if reservation.consume().is_err() {
+                let _ = self.session_store.delete(&result.wmp.session_id);
+                return Err(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR).into());
+            }
+        }
         if let Some(group) = joined_group {
             // The group registration after the create: a poison here does
             // not refuse the create (the session exists — a client retry

@@ -183,13 +183,13 @@ async fn the_sweep_expires_sessions_cleans_nonces_and_releases_state() {
     let expired = invitation(1, -3600);
     let live = invitation(90, 7200);
     nonces
-        .put(&expired.nonce, &expired)
+        .put(unix_now(), &expired.nonce, &expired)
         .expect("the expired nonce stores");
     nonces
-        .put(&live.nonce, &live)
+        .put(unix_now(), &live.nonce, &live)
         .expect("the live nonce stores");
     assert!(
-        InvitationStore::put(&*nonces, &expired.nonce, &expired).is_err(),
+        InvitationStore::put(&*nonces, unix_now(), &expired.nonce, &expired).is_err(),
         "the expired nonce is stored before the sweep"
     );
 
@@ -235,10 +235,10 @@ async fn the_sweep_expires_sessions_cleans_nonces_and_releases_state() {
 
     // The nonce oracle after the sweep: the expired nonce is gone (its
     // re-put succeeds), the live one stays (its re-put still refuses).
-    InvitationStore::put(&*nonces, &expired.nonce, &expired)
+    InvitationStore::put(&*nonces, unix_now(), &expired.nonce, &expired)
         .expect("the expired nonce was cleaned, the re-put is fresh");
     assert!(
-        InvitationStore::put(&*nonces, &live.nonce, &live).is_err(),
+        InvitationStore::put(&*nonces, unix_now(), &live.nonce, &live).is_err(),
         "the live nonce stays stored"
     );
 }

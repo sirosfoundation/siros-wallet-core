@@ -435,15 +435,8 @@ fn fixed_clock() -> wmp_core::sessionservice::Clock {
     Arc::new(|| 1_730_000_000)
 }
 
-fn service_peer_with_versions(
-    versions: Vec<Version>,
-) -> (Arc<Peer>, Arc<dyn SessionStore>, Arc<MemoryInvitationStore>) {
+fn service_peer_with_versions(versions: Vec<Version>) -> (Arc<Peer>, Arc<dyn SessionStore>) {
     let store = Arc::new(MemorySessionStore::new());
-    // The invitation nonce store (wmp-invitation §5.2): the vectors
-    // this harness runs against the peer (the vectors-README's rpc
-    // kind) reach the implementation's real create path, so the
-    // invited create must find its store wired there.
-    let invitations = Arc::new(MemoryInvitationStore::new());
     let supported = Capabilities(
         [(
             "messaging".to_owned(),
@@ -459,7 +452,6 @@ fn service_peer_with_versions(
             supported,
             versions,
             entropy: Some(counter_entropy()),
-            invitations: Some(invitations.clone()),
             ..SessionServiceConfig::default()
         })
         .expect("service"),
@@ -468,10 +460,10 @@ fn service_peer_with_versions(
     let peer = PeerBuilder::new(handler)
         .session_store(store.clone())
         .build();
-    (peer, store, invitations)
+    (peer, store)
 }
 
-fn service_peer() -> (Arc<Peer>, Arc<dyn SessionStore>, Arc<MemoryInvitationStore>) {
+fn service_peer() -> (Arc<Peer>, Arc<dyn SessionStore>) {
     service_peer_with_versions(Vec::new())
 }
 
@@ -509,7 +501,7 @@ fn session_create_vectors() {
         // the peer is rebuilt when they differ from the current one.
         let setup_versions = setup_versions(&vector);
         if peer.is_none() || configured_for != setup_versions {
-            let (built, _store, _invitations) = service_peer_with_versions(setup_versions.clone());
+            let (built, _store) = service_peer_with_versions(setup_versions.clone());
             peer = Some(built);
             configured_for = setup_versions;
         }
@@ -584,13 +576,20 @@ fn session_create_vectors() {
 /// The `wmp.session.create` vectors of errors.json: an offer no supported
 /// version answers is `-31013` whose `data` lists every supported version,
 /// and a malformed offer is `-32602` (core §2.2.2). The invitation
-/// vectors run their §5.2/§5.4/§5.3 refusals against the same peer.
+/// vectors run their §5.2/§5.4/§5.3 refusals against the gate's own
+/// harness ([`invitation_vectors`]).
 #[test]
 fn session_create_version_errors() {
     let vectors: Vec<TestVector> = load_vectors("errors.json")
         .into_iter()
         .filter(|vector| {
             vector.input.get("method").and_then(Value::as_str) == Some(METHOD_SESSION_CREATE)
+                && vector
+                    .input
+                    .pointer("/params/invitation_nonce")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .is_empty()
         })
         .collect();
     assert!(
@@ -603,18 +602,21 @@ fn session_create_version_errors() {
             .as_ref()
             .and_then(|expected| expected.get("error"))
             .unwrap_or_else(|| panic!("{}: expected_error.error missing", vector.id));
-        let (peer, _store, invitations) = service_peer_with_versions(setup_versions(&vector));
+        let (peer, _store) = service_peer_with_versions(setup_versions(&vector));
         // The vectors-README contract for errors.json is the `rpc` kind:
         // "structural checks of each message today; an implementation
         // MAY also run the vector against a peer" — this harness chooses
         // to run them, and the choice makes each vector's precondition
         // (the state its notes describe, which no vector JSON carries)
         // the harness's to arrange.
-        let ctx = arrange_invitation_preconditions(&vector, &peer, &invitations);
+        let ctx = RequestContext {
+            principal: Some(Principal::new("alice", "")),
+            ..RequestContext::default()
+        };
         let data = serde_json::to_vec(&vector.input).expect("serialize input");
         let response = peer
             .handle_request_sync(&ctx, &data)
-            .unwrap_or_else(|err| panic!("{}: {err}", vector.id))
+            .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id))
             .unwrap_or_else(|| panic!("{}: expected a response", vector.id));
         let actual: Value =
             serde_json::from_slice(&response).unwrap_or_else(|e| panic!("{}: {e}", vector.id));
@@ -633,89 +635,129 @@ fn session_create_version_errors() {
     }
 }
 
-/// The invitation vectors' preconditions and transports, per each
-/// vector's own notes (the state a real responder would already hold or
-/// a real transport would have established when the request arrived).
-/// Answers the request context the vector's request rides.
-fn arrange_invitation_preconditions(
-    vector: &TestVector,
-    peer: &Arc<Peer>,
-    invitations: &Arc<MemoryInvitationStore>,
-) -> RequestContext {
-    // The default transport: an authenticated principal (the version
-    // vectors must pass the caller check to reach the negotiation their
-    // `-31013` names).
-    let mut ctx = RequestContext {
-        principal: Some(Principal::new("alice", "")),
-        ..RequestContext::default()
-    };
-    let Some(nonce) = vector
-        .input
-        .pointer("/params/invitation_nonce")
-        .and_then(Value::as_str)
-    else {
-        return ctx;
-    };
-    match vector.id.as_str() {
-        // The notes: "A nonce that an earlier create consumed is refused
-        // as consumed, not as unknown." The earlier create runs here —
-        // through the peer, the way the first one really did — and its
-        // success is what spends the nonce (wmp-invitation §2.4: the
-        // consume follows a successful create). The vector's own request
-        // is the replay, riding no transport credential: its sender is a
-        // `did:key` whose credential is the challenge-response §5.4
-        // carries, none of which a transport presents.
-        "error-invitation-consumed" => {
-            invitations
-                .put(nonce, &seeded_invitation(nonce, None))
-                .expect("the precondition seeds");
-            let earlier_bytes = peer
-                .handle_request_sync(
-                    &ctx,
-                    &serde_json::to_vec(&vector.input).expect("serialize the earlier create"),
-                )
-                .expect("the earlier create answers")
-                .expect("the earlier create answers a payload");
-            let earlier: Value = serde_json::from_slice(&earlier_bytes)
-                .unwrap_or_else(|e| panic!("{}: the earlier create: {e}", vector.id));
-            assert!(
-                earlier.pointer("/result/wmp/session_id").is_some(),
-                "{}: the earlier create succeeded — this is the create that consumes: {earlier}",
+/// The invited-create vectors of errors.json (wmp-invitation §5.2, §5.3,
+/// §5.4), run against the peer the gate serves — the reference
+/// responder-side lifecycle, the mirror of go-wmp #85's harness: a
+/// replayed nonce answers `invitation_consumed` (the §2.4 tombstone,
+/// kept until `expires_at` so the replay is told from an unknown nonce);
+/// a create whose inline credential is missing answers
+/// `invitation_credential_invalid` and never runs anonymously; a join
+/// create whose `join_session_id` differs from the session stored with
+/// the invitation answers the nonce's own reason, spent.
+///
+/// Each vector's notes describe the responder state it needs, which the
+/// harness seeds: a tombstone, a live nonce with no client certificate
+/// on the connection, a live nonce naming `ses-join001` with the
+/// invitee's certificate verified.
+#[test]
+fn invitation_vectors() {
+    let mut ran = 0;
+    for vector in load_vectors("errors.json") {
+        if !vector.id.starts_with("error-invitation-") {
+            continue;
+        }
+        let expected = vector
+            .expected_error
+            .as_ref()
+            .and_then(|expected| expected.get("error"))
+            .unwrap_or_else(|| panic!("{}: expected_error.error missing", vector.id));
+        ran += 1;
+        let nonce = vector
+            .input
+            .pointer("/params/invitation_nonce")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{}: the vector names no nonce", vector.id))
+            .to_owned();
+        let sender = vector
+            .input
+            .pointer("/params/wmp/sender")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+
+        // The state each vector's notes describe (the responder a real
+        // transport would have established when the request arrived).
+        let invitations: Arc<MemoryInvitationStore> = Arc::new(MemoryInvitationStore::new());
+        let invitation;
+        let mut ctx = RequestContext::default();
+        match vector.id.as_str() {
+            // "A nonce that an earlier create consumed": the tombstone is
+            // kept until expires_at (§2.4, §5.2).
+            "error-invitation-consumed" => {
+                invitation = seeded_invitation(&nonce, None);
+                invitations
+                    .put(1_730_000_000, &nonce, &invitation)
+                    .expect("the precondition seeds");
+                use wmp_core::invitation::InvitationStore as _;
+                assert!(matches!(
+                    invitations.reserve(1_730_000_000, &nonce),
+                    Ok(wmp_core::invitation::ReserveOutcome::Valid(_))
+                ));
+                invitations
+                    .consume(&nonce)
+                    .expect("the earlier create consumed");
+            }
+            // "The TLS connection presented no client certificate"
+            // (§5.4): a live nonce, and no authenticated principal.
+            "error-invitation-credential-invalid" => {
+                invitation = seeded_invitation(&nonce, None);
+                invitations
+                    .put(1_730_000_000, &nonce, &invitation)
+                    .expect("the precondition seeds");
+            }
+            // "The invitation stored with the nonce names session
+            // ses-join001 and the TLS client certificate verifies"
+            // (§5.3): a live join invitation naming that session, riding
+            // the principal the verified certificate establishes.
+            "error-invitation-join-session-mismatch" => {
+                invitation = seeded_invitation(&nonce, Some("ses-join001"));
+                invitations
+                    .put(1_730_000_000, &nonce, &invitation)
+                    .expect("the precondition seeds");
+                ctx = RequestContext {
+                    principal: Some(Principal::new(&sender, "")),
+                    ..RequestContext::default()
+                };
+            }
+            other => panic!("{other}: no precondition arranged for its invitation nonce"),
+        }
+
+        // The gate peer: the service's own session handler under the
+        // reference invited-create lifecycle (the go #85 harness's
+        // shape).
+        let (peer, store) = service_peer();
+        let gate = wmp_core::invitation_gate::InvitationGate::new(
+            wmp_core::invitation_gate::InvitationGateConfig {
+                store: invitations,
+                sessions: Some(store),
+                clock: fixed_clock(),
+                ..wmp_core::invitation_gate::InvitationGateConfig::new(Arc::new(
+                    MemoryInvitationStore::new(),
+                ))
+            },
+        );
+        peer.use_middleware(gate.middleware());
+
+        let data = serde_json::to_vec(&vector.input).expect("serialize input");
+        let response = peer
+            .handle_request_sync(&ctx, &data)
+            .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id))
+            .unwrap_or_else(|| panic!("{}: expected a response", vector.id));
+        let actual: Value =
+            serde_json::from_slice(&response).unwrap_or_else(|e| panic!("{}: {e}", vector.id));
+        let error = actual
+            .get("error")
+            .unwrap_or_else(|| panic!("{}: expected an error, got {actual}", vector.id));
+        for member in ["code", "data"] {
+            assert_eq!(
+                error.get(member),
+                expected.get(member),
+                "{}: error {member}",
                 vector.id
             );
-            ctx = RequestContext::default();
         }
-        // The notes: "The sender is an x509 identifier and the create
-        // asks for mtls authentication, but the TLS connection
-        // presented no client certificate" — the nonce is live (the
-        // refusal must be the credential's, §5.4), and no certificate
-        // means the transport carries no authenticated principal.
-        "error-invitation-credential-invalid" => {
-            invitations
-                .put(nonce, &seeded_invitation(nonce, None))
-                .expect("the precondition seeds");
-            ctx = RequestContext::default();
-        }
-        // The notes: "The invitation stored with the nonce names session
-        // ses-join001 and the TLS client certificate of
-        // x509:san:dns:bob.example.com verifies" — a live join
-        // invitation naming that session, riding the principal the
-        // verified certificate establishes.
-        "error-invitation-join-session-mismatch" => {
-            invitations
-                .put(nonce, &seeded_invitation(nonce, Some("ses-join001")))
-                .expect("the precondition seeds");
-            ctx = RequestContext {
-                principal: Some(Principal::new("x509:san:dns:bob.example.com", "")),
-                ..RequestContext::default()
-            };
-        }
-        other => panic!(
-            "{}: no precondition arranged for its invitation nonce",
-            other
-        ),
     }
-    ctx
+    assert!(ran >= 3, "errors.json holds no invitation vector");
 }
 
 /// A live invitation for `nonce`, valid at the fixed clock's instant —
@@ -1039,7 +1081,7 @@ fn match_result_refusal_rules() {
 /// member is required, even empty).
 #[test]
 fn session_create_result_has_capabilities() {
-    let (peer, _store, _invitations) = service_peer();
+    let (peer, _store) = service_peer();
     let ctx = RequestContext {
         principal: Some(Principal::new("alice", "")),
         ..RequestContext::default()

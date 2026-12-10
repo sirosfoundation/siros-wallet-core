@@ -2,8 +2,8 @@
 //! the nonce store.
 
 use wmp_core::invitation::{
-    new_invitation, parse_invitation_json, parse_invitation_uri, ConsumeOutcome, Invitation,
-    InvitationError, InvitationStore, MemoryInvitationStore,
+    new_invitation, parse_invitation_json, parse_invitation_uri, Invitation, InvitationError,
+    InvitationStore, MemoryInvitationStore, ReserveOutcome,
 };
 use wmp_core::sessionservice::EntropyFn;
 
@@ -117,62 +117,115 @@ fn expiry_reads_rfc3339_and_refuses_the_unreadable() {
     assert!(!unbounded.is_expired(1_000_000_000));
 }
 
-/// The nonce lifecycle wmp-invitation §2.4 defines: a consume is a
-/// tombstone kept until `expires_at`, so a replay is told from an unknown
-/// nonce; an expired record answers expired; past `expires_at` the
+/// The nonce lifecycle wmp-invitation §2.4 and §5.2 define: the
+/// reserve/consume/release settlement — a reservation holds the nonce
+/// for exactly one create, the consume is a tombstone kept until
+/// `expires_at` (so a replay is told from an unknown nonce), and a
+/// rule-3 release returns the nonce to available; past `expires_at` the
 /// tombstone answers as an unknown nonce, and the sweep removes both
 /// kinds of expired record.
 #[test]
-fn the_nonce_store_tombstones_consumes_and_cleans_up() {
-    // One entropy source across the mints, as one inviter's service
-    // would hold: two invitations, two distinct nonces.
+fn the_nonce_store_reserves_consumes_releases_and_cleans_up() {
     let entropy = entropy();
     let store = MemoryInvitationStore::new();
     let inv = new_invitation("p", "s", 60, 1_730_000_000, &entropy).expect("invitation");
-    store.put(&inv.nonce, &inv).expect("put");
-    assert!(store.put(&inv.nonce, &inv).is_err());
+    store.put(1_730_000_000, &inv.nonce, &inv).expect("put");
+    assert!(
+        store.put(1_730_000_000, &inv.nonce, &inv).is_err(),
+        "a mint never overwrites a stored nonce (§2.4's uniqueness)"
+    );
 
-    // A live nonce consumes, answering its invitation.
+    // A live nonce reserves, answering its invitation (§4.2 Step 6 item
+    // 3): the create that holds it may proceed.
     match store
-        .consume(1_730_000_010, &inv.nonce)
+        .reserve(1_730_000_010, &inv.nonce)
         .expect("the store answers")
     {
-        ConsumeOutcome::Valid(consumed) => assert_eq!(consumed.nonce, inv.nonce),
+        ReserveOutcome::Valid(reserved) => assert_eq!(reserved.nonce, inv.nonce),
         other => panic!("a live nonce is valid, not {other:?}"),
     }
+
+    // Exactly one create proceeds (§8.3): a concurrent reserve of the
+    // held nonce is refused as reserved, not consumed — the answer names
+    // its own state.
+    assert!(matches!(
+        store
+            .reserve(1_730_000_010, &inv.nonce)
+            .expect("the store answers"),
+        ReserveOutcome::Reserved
+    ));
+
+    // The spend (§5.2 rules 1 and 2): the reservation's consume
+    // tombstones the nonce.
+    store.consume(&inv.nonce).expect("the consume is recorded");
 
     // The replay before `expires_at`: the tombstone answers consumed —
     // §5.2's three-way refusal distinguishes it from an unknown nonce.
     assert!(matches!(
         store
-            .consume(1_730_000_010, &inv.nonce)
+            .reserve(1_730_000_010, &inv.nonce)
             .expect("the store answers"),
-        ConsumeOutcome::Consumed
+        ReserveOutcome::Consumed
     ));
 
     // Past `expires_at` the tombstone is answered as an unknown nonce
     // (§2.4: after the expiry the nonce MAY be removed).
     assert!(matches!(
         store
-            .consume(1_730_000_100, &inv.nonce)
+            .reserve(1_730_000_100, &inv.nonce)
             .expect("the store answers"),
-        ConsumeOutcome::Unknown
+        ReserveOutcome::Unknown
+    ));
+
+    // Rule 3 (§5.2): a released reservation returns its nonce to
+    // available — valid again until `expires_at`.
+    let released = new_invitation("p", "s", 60, 1_730_000_000, &entropy).expect("invitation");
+    store
+        .put(1_730_000_000, &released.nonce, &released)
+        .expect("put");
+    assert!(matches!(
+        store
+            .reserve(1_730_000_010, &released.nonce)
+            .expect("the store answers"),
+        ReserveOutcome::Valid(_)
+    ));
+    store.release(&released.nonce);
+    assert!(matches!(
+        store
+            .reserve(1_730_000_010, &released.nonce)
+            .expect("the store answers"),
+        ReserveOutcome::Valid(_)
+    ));
+
+    // A release never un-consumes a tombstone (§5.2): the spent nonce
+    // stays consumed whatever a release says about it.
+    store.release(&inv.nonce);
+    assert!(matches!(
+        store
+            .reserve(1_730_000_010, &inv.nonce)
+            .expect("the store answers"),
+        ReserveOutcome::Consumed
     ));
 
     // An expired record no create consumed answers expired (§5.2), and
-    // the sweep removes it together with the spent tombstone.
+    // the sweep removes it together with the spent tombstones.
     let expired = new_invitation("p", "s", 1, 1_730_000_000, &entropy).expect("invitation");
-    store.put(&expired.nonce, &expired).expect("put");
+    store
+        .put(1_730_000_000, &expired.nonce, &expired)
+        .expect("put");
     assert!(matches!(
         store
-            .consume(1_730_000_100, &expired.nonce)
+            .reserve(1_730_000_100, &expired.nonce)
             .expect("the store answers"),
-        ConsumeOutcome::Expired
+        ReserveOutcome::Expired
     ));
+    // The expired record left with its own reserve (the memory store
+    // cleans a never-consumed nonce at expiry, §2.4); the sweep takes
+    // the two expired tombstones.
     assert_eq!(
         store.cleanup(1_730_000_100).expect("cleanup"),
         2,
-        "the expired record and the expired tombstone both go"
+        "the two expired tombstones go"
     );
 }
 

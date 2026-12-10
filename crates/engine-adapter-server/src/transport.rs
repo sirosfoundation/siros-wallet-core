@@ -199,6 +199,21 @@ async fn post_wmp(
     }
     let session_id = named.first().map(|id| (*id).to_owned());
 
+    // wmp-transport §4.3.1: a `wmp.session.create` MUST NOT carry a
+    // session id — in the `Wmp-Session-Id` header or in the `wmp`
+    // metadata object; the server assigns it, and one that arrives
+    // anyway is refused with `-32602` and creates nothing
+    // (wmp-invitation §5.3 names its join session by `join_session_id`
+    // only).
+    if is_session_create && session_id.is_some() {
+        return rpc_error_response(
+            &request_id,
+            wmp_core::error::ERR_INVALID_PARAMS as i64,
+            "session id is assigned by the server",
+            StatusCode::BAD_REQUEST,
+        );
+    }
+
     // The principal: the credential the Authorization header carries —
     // a bearer token validated against the AS's JWKS, or a DPoP proof
     // verified per wmp-core §4.4.8. A presented credential that fails
@@ -1098,7 +1113,7 @@ async fn invitation_route(
             StatusCode::INTERNAL_SERVER_ERROR,
         );
     }
-    if let Err(err) = server.invitations.put(&invitation.nonce, &invitation) {
+    if let Err(err) = server.invitations.put(now, &invitation.nonce, &invitation) {
         return error_response(
             wmp_core::error::ERR_INTERNAL_ERROR as i64,
             &err.to_string(),

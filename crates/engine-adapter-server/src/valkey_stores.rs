@@ -19,7 +19,7 @@
 //! (#228); and it never reads as [`StoreError::Unsupported`], which makes
 //! the session service run its non-atomic fallback paths.
 
-use wmp_core::invitation::{ConsumeOutcome, Invitation, InvitationError, InvitationStore};
+use wmp_core::invitation::{Invitation, InvitationError, InvitationStore, ReserveOutcome};
 use wmp_core::session::{Session, SessionStore, StoreError};
 use wmp_core::token::tokens_equal;
 
@@ -279,19 +279,48 @@ pub struct ValkeyInvitationStore {
 /// byte string can never collide with a stored invitation.
 const TOMBSTONE: &str = "wmp-tombstone";
 
-/// One atomic consume (wmp-invitation §4.2 Step 6's reservation — §8.3:
-/// of concurrent creates naming the nonce, exactly one proceeds) that is
-/// also the §2.4 tombstone write: `unknown` (nil), the tombstone's
-/// `consumed`, or the live record — which the script tombstones in place,
-/// `KEEPTTL` carrying the put-time TTL forward. A script that fails leaves
-/// the record untouched, so a store failure before the consume keeps the
-/// nonce valid (§5.2's store-failure ordering).
-const CONSUME_SCRIPT: &str = "\
+/// One atomic reservation (wmp-invitation §4.2 Step 6 item 3, §8.3: of
+/// concurrent creates naming the nonce, exactly one proceeds): the hold is
+/// a key of its own, `SET NX` with the record's own TTL — the hold dies
+/// with the invitation, so a reservation can never outlive it. The
+/// answers: `unknown` (nil), `consumed` (the §2.4 tombstone), `reserved`
+/// (the hold exists: another create), or the live record — held by this
+/// create. A script that fails leaves the record and the hold untouched,
+/// so a store failure before the reservation keeps the nonce as it was
+/// (§5.2's store-failure ordering).
+const RESERVE_SCRIPT: &str = "\
 local value = redis.call('GET', KEYS[1])
 if not value then return false end
 if value == ARGV[1] then return 'consumed' end
-redis.call('SET', KEYS[1], ARGV[1], 'KEEPTTL')
+local ttl = redis.call('TTL', KEYS[1])
+if ttl <= 0 then ttl = 1 end
+local held = redis.call('SET', KEYS[2], 'r', 'EX', ttl, 'NX')
+if not held then return 'reserved' end
 return value
+";
+
+/// The spend: the §2.4 tombstone write (`KEEPTTL` carrying the put-time
+/// TTL forward) and the hold's release, in one script — the consume is
+/// recorded and the hold freed together, or neither happened. A script
+/// that fails leaves the record untouched, so the consume was not
+/// recorded and the caller's `-32603` keeps the nonce never-valid-again
+/// only through the reservation the caller still holds (§5.2, store
+/// failure). No hold means the consume is not this reservation's: it
+/// refuses rather than tombstone another create's nonce.
+const CONSUME_SCRIPT: &str = "\
+local held = redis.call('GET', KEYS[2])
+if not held then return false end
+redis.call('SET', KEYS[1], ARGV[1], 'KEEPTTL')
+redis.call('DEL', KEYS[2])
+return true
+";
+
+/// Rule 3's release (§5.2): the hold goes and the nonce is valid again
+/// until `expires_at`. The record itself is never touched — a release
+/// never un-consumes a tombstone.
+const RELEASE_SCRIPT: &str = "\
+redis.call('DEL', KEYS[2])
+return true
 ";
 
 impl ValkeyInvitationStore {
@@ -305,6 +334,14 @@ impl ValkeyInvitationStore {
 
     fn key(nonce: &str) -> String {
         format!("{INVITATION_PREFIX}{nonce}")
+    }
+
+    /// The reservation hold's key: its own record beside the nonce's,
+    /// `SET NX` with the nonce record's own TTL by the reserve script —
+    /// the hold dies with the invitation, so a reservation can never
+    /// outlive it (§4.2 Step 6 item 3).
+    fn hold_key(nonce: &str) -> String {
+        format!("{INVITATION_PREFIX}hold:{nonce}")
     }
 
     /// The record's TTL: the distance from `now` to the invitation's
@@ -322,19 +359,17 @@ impl ValkeyInvitationStore {
 }
 
 impl InvitationStore for ValkeyInvitationStore {
-    fn put(&self, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
+    fn put(&self, now: i64, nonce: &str, inv: &Invitation) -> Result<(), InvitationError> {
         let key = Self::key(nonce);
         let value = serde_json::to_vec(inv).map_err(|err| {
             InvitationError::Store(format!("the invitation does not serialize: {err}"))
         })?;
-        // The TTL from the wall clock, never a failed read's 0 (issue
-        // #237), where the record would outlive the invitation by days.
-        let now = crate::handler::unix_now()
-            .map_err(|err| InvitationError::Store(format!("clock: {err}")))?;
         let expire = Expiration::EX(Self::ttl_secs(inv, now));
         // NX: a mint never overwrites a stored nonce (§2.4's uniqueness —
         // the memory store's mirror), so it never resurrects a consumed
-        // one (§5.2: a consumed nonce is not made valid again).
+        // one (§5.2: a consumed nonce is not made valid again). An
+        // expired record's Valkey TTL has removed it by now, so the name
+        // is free again exactly when §2.4 allows the re-issue.
         let set: Option<()> = self
             .valkey
             .runtime
@@ -355,23 +390,31 @@ impl InvitationStore for ValkeyInvitationStore {
         Ok(())
     }
 
-    fn consume(&self, now: i64, nonce: &str) -> Result<ConsumeOutcome, InvitationError> {
+    fn reserve(&self, now: i64, nonce: &str) -> Result<ReserveOutcome, InvitationError> {
         let key = Self::key(nonce);
+        let hold = Self::hold_key(nonce);
         let answer: Option<Vec<u8>> = self
             .valkey
             .runtime
             .block_on(async {
                 self.valkey
                     .client
-                    .eval(CONSUME_SCRIPT, vec![key.clone()], vec![TOMBSTONE])
+                    .eval(
+                        RESERVE_SCRIPT,
+                        vec![key.clone(), hold],
+                        vec![TOMBSTONE.to_owned()],
+                    )
                     .await
             })
             .map_err(|err| InvitationError::Store(format!("read: {err}")))?;
         let Some(bytes) = answer else {
-            return Ok(ConsumeOutcome::Unknown);
+            return Ok(ReserveOutcome::Unknown);
         };
         if bytes == b"consumed" {
-            return Ok(ConsumeOutcome::Consumed);
+            return Ok(ReserveOutcome::Consumed);
+        }
+        if bytes == b"reserved" {
+            return Ok(ReserveOutcome::Reserved);
         }
         // A record that does not decode is a corrupt one, not a missing
         // nonce (#228).
@@ -379,19 +422,53 @@ impl InvitationStore for ValkeyInvitationStore {
             InvitationError::Store("the stored invitation does not decode".to_owned())
         })?;
         if inv.is_expired(now) {
-            // The record reached the consume window with its expiry
-            // already passed (Valkey's TTL works at second granularity),
-            // and the take above tombstoned it: the §2.4 cleanup runs
-            // now, so a later request naming the nonce is answered as an
-            // unknown one.
-            let _: () = self
-                .valkey
-                .runtime
-                .block_on(async { self.valkey.client.del(&key).await })
-                .map_err(|err| InvitationError::Store(format!("delete: {err}")))?;
-            return Ok(ConsumeOutcome::Expired);
+            // The record reached the reserve window with its expiry
+            // already passed (Valkey's TTL works at second granularity).
+            // The hold the script took dies with the record's own TTL,
+            // and the caller's expiry refusal spends the nonce
+            // (start_invitation_create's double check) — a later request
+            // naming the nonce is answered as an unknown one once the
+            // TTL fires.
+            return Ok(ReserveOutcome::Expired);
         }
-        Ok(ConsumeOutcome::Valid(Box::new(inv)))
+        Ok(ReserveOutcome::Valid(Box::new(inv)))
+    }
+
+    fn consume(&self, nonce: &str) -> Result<(), InvitationError> {
+        let key = Self::key(nonce);
+        let hold = Self::hold_key(nonce);
+        let recorded: Option<Vec<u8>> = self
+            .valkey
+            .runtime
+            .block_on(async {
+                self.valkey
+                    .client
+                    .eval(CONSUME_SCRIPT, vec![key, hold], vec![TOMBSTONE.to_owned()])
+                    .await
+            })
+            .map_err(|err| InvitationError::Store(format!("write: {err}")))?;
+        match recorded {
+            Some(_) => Ok(()),
+            // No hold: the consume is not this reservation's (a second
+            // settle, or a hold whose TTL fired) — a misuse the caller
+            // reports, never a tombstone of another create's nonce.
+            None => Err(InvitationError::Nonce(format!(
+                "nonce {nonce:?} is not reserved"
+            ))),
+        }
+    }
+
+    fn release(&self, nonce: &str) {
+        // Rule 3 (§5.2): the hold goes and nothing else is touched. A
+        // release that fails leaves the hold to its TTL — the nonce
+        // answers `reserved` until then, never wrongly `valid`.
+        let hold = Self::hold_key(nonce);
+        let _: std::result::Result<Vec<u8>, _> = self.valkey.runtime.block_on(async {
+            self.valkey
+                .client
+                .eval(RELEASE_SCRIPT, vec![hold], vec![TOMBSTONE.to_owned()])
+                .await
+        });
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError> {
