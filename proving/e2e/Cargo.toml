@@ -31,6 +31,10 @@ async-trait = "0.1"
 serde_urlencoded = "=0.7.1"
 base64 = "0.23.1"
 p256 = { version = "=0.14.0", default-features = false, features = ["arithmetic", "ecdsa"] }
+# The circuit evaluation the ZK prover runs first, over the circuits' fields: the item tests judge
+# each circuit apart.
+runtime-algebra = { workspace = true }
+runtime-sumcheck = { workspace = true }
 
 [lints]
 workspace = true
