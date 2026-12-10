@@ -16,6 +16,9 @@ use crate::issuer::IssueError;
 /// The document key under which a registration holds its SD-JWT.
 pub const DOCUMENT: &str = "dc+sd-jwt";
 
+/// The Issuer-signed JWT's `typ` (SD-JWT VC -28 §2.2.1).
+const TYP: &str = "dc+sd-jwt";
+
 /// The names RFC 9901 §4 reserves.
 const RESERVED: [&str; 3] = ["_sd", "...", "_sd_alg"];
 
@@ -189,7 +192,16 @@ impl Issuing {
 /// The view lacks `type`, `alg` or an object `values`, or a claim name of `values` is reserved or
 /// permanent.
 pub fn issue(view: &Node<'_>) -> Result<String, IssueError> {
-    issued(view, &[])
+    issued(view, &[], TYP)
+}
+
+/// [`issue`] whose header's `typ` is `typ`.
+///
+/// # Errors
+///
+/// As [`issue`].
+pub fn issue_typed(view: &Node<'_>, typ: &str) -> Result<String, IssueError> {
+    issued(view, &[], typ)
 }
 
 /// [`issue`] whose header holds `x5c` (RFC 7515 §4.1.6): the DER certificates `chain`, the
@@ -199,10 +211,10 @@ pub fn issue(view: &Node<'_>) -> Result<String, IssueError> {
 ///
 /// As [`issue`].
 pub fn issue_chained(view: &Node<'_>, chain: &[Vec<u8>]) -> Result<String, IssueError> {
-    issued(view, chain)
+    issued(view, chain, TYP)
 }
 
-fn issued(view: &Node<'_>, chain: &[Vec<u8>]) -> Result<String, IssueError> {
+fn issued(view: &Node<'_>, chain: &[Vec<u8>], typ: &str) -> Result<String, IssueError> {
     let values = view
         .get("values")
         .filter(|values| values.as_object().is_some())
@@ -225,7 +237,7 @@ fn issued(view: &Node<'_>, chain: &[Vec<u8>]) -> Result<String, IssueError> {
     payload.push(("_sd".into(), digests));
     let mut header: Members = vec![
         (Cow::Borrowed("alg"), text(member(view, "alg")?)),
-        (Cow::Borrowed("typ"), text(DOCUMENT)),
+        (Cow::Borrowed("typ"), text(typ)),
     ];
     if !chain.is_empty() {
         let certificates = chain.iter().map(|der| text(&STANDARD.encode(der)));
