@@ -40,6 +40,14 @@ All notable changes to this workspace. The format follows
 
 ### Security
 
+- A delivered nym_auth seed that the receipt check cannot judge is an error (privatedata-spec
+  5A.2: "The wallet MUST verify the commitment … before storing the seed"):
+  - siros-zkp-catalogues' `seed_opens` and `pattern::receipt::seed_commits` answer a `Result`.
+    The error names the missing attestation or the reader's refusal.
+  - `SeedLocation` names nym_auth's seed locations: `bsc` and `psc` in either layout, and the v1
+    items' `ssc`. `SeedLocation::opens` checks an opening there, `psc` included.
+  - siros-zkp-req-wasm's `seedCommits` throws its refusal shape where it answered `null`.
+  - The mini-wallet stores a delivered seed only when the check answers `true`.
 - **A signed Credential Issuer Metadata may name its key by `kid` or `trust_chain`** (OpenID4VCI
   1.0 §12.2.3: "JOSE header parameters like x5c, kid or trust_chain"):
   - The engine asks the PDP about the issuer, with the `kid` as the key and the header's

@@ -68,10 +68,10 @@ interface PresenterModule {
   credentialUsable?(credential: string): { usable: boolean; code?: string } | null;
   /** G8 (#198): whether a delivered seed opens the credential's own
    * commitment — the receipt-time check: the v1 items' ssc through the
-   * rulebook's declared seed-path, or nym_auth 0.7's bsc. Null when the
-   * check cannot judge (another doctype, a form it cannot read); the
-   * caller decides what that means. Absent when the build predates it. */
-  seedCommits?(credential: string, seed: Uint8Array): { commits: boolean } | null;
+   * rulebook's declared seed-path, or nym_auth 0.7's bsc. Throws the
+   * refusal shape when the check cannot judge (another doctype, a form
+   * its reader refuses). Absent when the build predates it. */
+  seedCommits?(credential: string, seed: Uint8Array): { commits: boolean };
   ZkpProvers: new () => PresenterProvers;
   /** Obtains a system's circuit artifact through the wasm's sources and
    *  loads its prover; throws the refusal shape when no source gives the
@@ -736,13 +736,13 @@ export class ZkpPresenterPort {
    * hardwired name — and this module's `ssc` walk is the fallback for a
    * presenter build that predates the export or a load that failed (a
    * failed import is not a verdict; the walk judges what it can read).
-   * Null when nothing can judge: the seam fails open, the store takes
-   * the record as delivered, the proving step validates the document.
+   * Null when the walk cannot judge, and a throw when the export cannot:
+   * either way the store refuses the record.
    */
   async seedCommitsToRecordSsc(seed: Uint8Array, credential: string): Promise<boolean | null> {
     const loaded = await this.ready();
-    const answered = loaded?.module.seedCommits?.(credential, seed);
-    if (answered != null) return answered.commits;
+    const exported = loaded?.module.seedCommits;
+    if (exported) return exported(credential, seed).commits;
     return seedCommitsToRecordSsc(seed, credential);
   }
 

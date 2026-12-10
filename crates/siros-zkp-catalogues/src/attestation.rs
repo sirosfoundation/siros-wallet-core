@@ -19,9 +19,10 @@ use siros_trust::{AdmittedIssuer, Certificate, CertificateError};
 use zeroize::Zeroizing;
 
 use crate::catalogue::NymAuthQuery;
+use crate::catalogue::MDOC_DOCTYPE;
 use crate::curve::Curve;
 use crate::date::Date;
-use crate::layout::{Attested, DecoyFault, DecoyMdoc, ItemFault, ItemMdoc, Layout};
+use crate::layout::{Attested, DecoyFault, DecoyMdoc, ItemFault, ItemMdoc, Layout, V07_NAMESPACE};
 use crate::mdoc::{self, FormError, Reading};
 use crate::outcome::CredentialCode;
 use crate::pattern::receipt;
@@ -514,6 +515,44 @@ impl OpenedSeed {
     }
 }
 
+/// Why the receipt check cannot judge a delivered seed against a credential. A seed stored
+/// unjudged fails at proof time, so each is an error (privatedata-spec 5A.2: "The wallet MUST
+/// verify the commitment (below) before storing the seed"; Credential Auxiliary Data §7.1).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{}", self.code())]
+pub enum SeedCheckError {
+    /// The credential holds no nym_auth attestation: another `docType`, without an item-layout
+    /// `bsc`.
+    NoAttestation,
+    /// The credential's layout is another than the one the opening's location names.
+    Layout {
+        /// The layout the location names.
+        expected: Layout,
+        /// The credential's layout.
+        found: Option<Layout>,
+    },
+    /// The credential's reader refuses it: `credential_form`.
+    Unreadable(#[source] Unreadable),
+    /// The rulebook's claims table names no seed row.
+    NoSeedRow,
+    /// The opening has this many bytes, where a seed has 16.
+    OpeningLength(usize),
+}
+
+impl SeedCheckError {
+    /// A stable identifier.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoAttestation => "other_doc_type",
+            Self::Layout { .. } => "seed_location_layout",
+            Self::Unreadable(e) => e.code(),
+            Self::NoSeedRow => "seed_row",
+            Self::OpeningLength(_) => "seed_length",
+        }
+    }
+}
+
 /// Whether `secret_seed` opens the commitment of `mdoc`'s nym_auth attestation: the
 /// receipt-time check of a delivered seed.
 ///
@@ -522,18 +561,167 @@ impl OpenedSeed {
 /// - The v1 items read `ssc` through the rulebook's seed path
 ///   ([`receipt::seed_commits`]).
 ///
-/// `None` when the check cannot judge the mdoc: another `docType`, or a form its reader refuses.
-#[must_use]
-pub fn seed_opens(mdoc: &StoredMdoc, secret_seed: &SecretSeed) -> Option<bool> {
-    match Layout::of(mdoc)? {
-        Layout::DecoyDigest => DecoyMdoc::read(mdoc)
-            .ok()
-            .map(|decoy| open_bsc(&secret_seed.0, decoy.bsc()).is_ok()),
-        Layout::Item => ItemMdoc::read(mdoc)
-            .ok()
-            .map(|item| open_bsc(&secret_seed.0, item.bsc()).is_ok()),
-        Layout::V1Items => receipt::seed_commits::<NymAuthRulebook>(mdoc, &secret_seed.0),
+/// # Errors
+///
+/// [`SeedCheckError`] when the check cannot judge the mdoc: another `docType`, or a form its
+/// reader refuses.
+pub fn seed_opens(mdoc: &StoredMdoc, secret_seed: &SecretSeed) -> Result<bool, SeedCheckError> {
+    match Layout::of(mdoc).ok_or(SeedCheckError::NoAttestation)? {
+        Layout::DecoyDigest => SeedLocation::DecoyDigest(SeedCommitment::Bsc),
+        Layout::Item => SeedLocation::Item(SeedCommitment::Bsc),
+        Layout::V1Items => SeedLocation::V1Ssc,
     }
+    .opens(mdoc, secret_seed.as_bytes())
+}
+
+/// A commitment of nym_auth that a seed opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SeedCommitment {
+    /// `bsc`, which `secret_seed` opens with `birth_date`.
+    Bsc,
+    /// `psc`, which `private_seed` opens.
+    Psc,
+}
+
+/// A location of a Credential Auxiliary Data entry that holds a nym_auth seed's commitment, with
+/// the `alg` the rulebook gives it. nym_auth is the location's specification (Credential
+/// Auxiliary Data §4.1), and it fixes the commitment's constant blocks (§4.1.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SeedLocation {
+    /// A data element of [`V07_NAMESPACE`] in the item layout, in a credential of any `docType`
+    /// (nym_auth 0.7, "Layouts"). `alg` `aes-128`.
+    Item(SeedCommitment),
+    /// The MSO's digest 0 (`bsc`) or 1 (`psc`) of [`V07_NAMESPACE`] in the decoy-digest layout,
+    /// whose `docType` is nym_auth's. `alg` `aes-128`.
+    DecoyDigest(SeedCommitment),
+    /// `ssc` of the v1 items, in nym_auth's `docType` namespace. `alg` `sha-256`.
+    V1Ssc,
+}
+
+impl SeedLocation {
+    /// The location an entry's `path` names in a credential of `doc_type`, when it holds a seed's
+    /// commitment of `alg`: `["eu.nym_auth.v1", "bsc"]` or `["eu.nym_auth.v1", "psc"]` with
+    /// `aes-128` (nym_auth 0.7, "Issuance of the seeds"), or the v1 items' seed path with
+    /// `sha-256` ([`receipt::seed_path`]).
+    #[must_use]
+    pub fn of_element(doc_type: &str, alg: &str, namespace: &str, element: &str) -> Option<Self> {
+        let v1 = receipt::seed_path::<NymAuthRulebook>();
+        match (alg, namespace, element) {
+            ("aes-128", V07_NAMESPACE, "bsc") => Some(Self::Item(SeedCommitment::Bsc)),
+            ("aes-128", V07_NAMESPACE, "psc") => Some(Self::Item(SeedCommitment::Psc)),
+            ("sha-256", _, _)
+                if v1 == Some((namespace, element)) && v1.map(|(d, _)| d) == Some(doc_type) =>
+            {
+                Some(Self::V1Ssc)
+            }
+            _ => None,
+        }
+    }
+
+    /// The location an entry's `value_digest` names in a credential of `doc_type`, when it holds
+    /// a seed's commitment of `alg`: digest 0 (`bsc`) or 1 (`psc`) of `eu.nym_auth.v1` with
+    /// `aes-128`, in the decoy-digest layout's `docType` (nym_auth 0.7, "Decoy-digest layout").
+    #[must_use]
+    pub fn of_value_digest(
+        doc_type: &str,
+        alg: &str,
+        namespace: &str,
+        digest_id: u64,
+    ) -> Option<Self> {
+        if alg != "aes-128" || namespace != V07_NAMESPACE || doc_type != MDOC_DOCTYPE {
+            return None;
+        }
+        match digest_id {
+            0 => Some(Self::DecoyDigest(SeedCommitment::Bsc)),
+            1 => Some(Self::DecoyDigest(SeedCommitment::Psc)),
+            _ => None,
+        }
+    }
+
+    /// The layout of a credential that holds this location.
+    #[must_use]
+    pub fn layout(self) -> Layout {
+        match self {
+            Self::Item(_) => Layout::Item,
+            Self::DecoyDigest(_) => Layout::DecoyDigest,
+            Self::V1Ssc => Layout::V1Items,
+        }
+    }
+
+    /// Whether `opening` opens the commitment this location holds in `mdoc` (Credential
+    /// Auxiliary Data §4.1: "The Wallet MUST check the opening against the commitment that the
+    /// entry's location holds in the Credential the entry accompanies").
+    ///
+    /// - `aes-128` (§4.1.2): `opening` decrypts the commitment to blocks that hold the constant
+    ///   blocks of nym_auth 0.7's "Issuance of the seeds". `bsc`'s first block also holds a
+    ///   calendar date.
+    /// - `sha-256` (§4.1.1): `SHA-256(opening)` is the v1 items' `ssc`.
+    ///
+    /// # Errors
+    ///
+    /// [`SeedCheckError`] when the check cannot judge: the credential is in another layout, its
+    /// reader refuses it, or the opening is no 16 bytes.
+    pub fn opens(self, mdoc: &StoredMdoc, opening: &[u8]) -> Result<bool, SeedCheckError> {
+        let found = Layout::of(mdoc);
+        if found != Some(self.layout()) {
+            return Err(match found {
+                None => SeedCheckError::NoAttestation,
+                Some(_) => SeedCheckError::Layout {
+                    expected: self.layout(),
+                    found,
+                },
+            });
+        }
+        let seed = Zeroizing::new(
+            <[u8; 16]>::try_from(opening)
+                .map_err(|_| SeedCheckError::OpeningLength(opening.len()))?,
+        );
+        let unreadable = SeedCheckError::Unreadable;
+        Ok(match self {
+            Self::DecoyDigest(commitment) => {
+                let decoy = DecoyMdoc::read(mdoc).map_err(|e| unreadable(Unreadable::Decoy(e)))?;
+                opens(&seed, commitment, decoy.bsc(), decoy.psc())
+            }
+            Self::Item(commitment) => {
+                let item = ItemMdoc::read(mdoc).map_err(|e| unreadable(Unreadable::Item(e)))?;
+                opens(&seed, commitment, item.bsc(), item.psc())
+            }
+            Self::V1Ssc => match receipt::seed_commits::<NymAuthRulebook>(mdoc, &seed) {
+                Ok(commits) => commits,
+                Err(receipt::ReceiptError::OtherDocType) => {
+                    return Err(SeedCheckError::NoAttestation);
+                }
+                Err(receipt::ReceiptError::Form(e)) => return Err(unreadable(Unreadable::Form(e))),
+                Err(receipt::ReceiptError::NoSeedRow) => return Err(SeedCheckError::NoSeedRow),
+            },
+        })
+    }
+}
+
+/// Whether `seed` opens `commitment`, of nym_auth 0.7's `bsc` and `psc`.
+fn opens(seed: &[u8; 16], commitment: SeedCommitment, bsc: &[u8; 32], psc: &[u8; 32]) -> bool {
+    match commitment {
+        SeedCommitment::Bsc => open_bsc(seed, bsc).is_ok(),
+        SeedCommitment::Psc => opens_psc(seed, psc),
+    }
+}
+
+/// `"nym/p"`, the 5 ASCII bytes of `psc`'s blocks (nym_auth 0.7, "Attributes").
+const PSC_TAG: &[u8; 5] = b"nym/p";
+
+/// Whether `private_seed` opens `psc = AES-128-Enc(private_seed, "nym/p" ‖ 0x01 ‖ 0x00×10) ‖
+/// AES-128-Enc(private_seed, "nym/p" ‖ 0x02 ‖ 0x00×10)` (nym_auth 0.7, "Attributes"). Both
+/// blocks are constant.
+fn opens_psc(private_seed: &[u8; 16], psc: &[u8; 32]) -> bool {
+    let block = |counter: u8| {
+        let mut block = [0u8; 16];
+        for (to, from) in block.iter_mut().zip(PSC_TAG.iter().chain(&[counter])) {
+            *to = *from;
+        }
+        aes128(private_seed, &block)
+    };
+    let [first, second] = halves(psc);
+    block(0x01) == first && block(0x02) == second
 }
 
 /// The `birth_date` that `secret_seed` opens `bsc` with.

@@ -489,7 +489,7 @@ test("sscOf survives the shared-walk refactor — the #168 behavior unchanged", 
  *  wallet, its storage, the events the page saw, and the `receive`
  *  driver for re-receives on the SAME wallet (the engine instance is
  *  the wallet's own: the second flow is a second start on it). */
-async function receiveHarness() {
+async function receiveHarness(presenter) {
   const events = [];
   const storage = new MemoryWalletStorage();
   let entries = [];
@@ -510,6 +510,7 @@ async function receiveHarness() {
     pdp: new AlwaysTrustedPlugin(),
     engine: { init: async () => {}, WasmEngine: FakeEngine },
     onEvent: (e) => events.push(e),
+    ...(presenter ? { presenter } : {}),
   });
   const receive = (next) => {
     entries = next;
@@ -562,10 +563,10 @@ test("a delivered seed committing to the record's ssc stores (#186's receipt che
   assert.equal(events.filter((e) => e.type === "credential-received").length, 1, "the page hears the record");
 });
 
-test("a delivery whose ssc does not read stores fail-open — the receipt check judges only what it can read", async () => {
-  // The credential "AAECAw" decodes but is no mdoc: the receipt check
-  // fails OPEN exactly as #168's present-time check does — the proving
-  // step validates the document itself.
+test("a delivered seed the receipt check cannot judge never stores", async () => {
+  // privatedata-spec 5A.2: the wallet verifies the commitment before it
+  // stores the seed. The credential "AAECAw" decodes but is no mdoc, so
+  // its ssc does not read and the seed cannot be checked.
   const seed = Buffer.alloc(16, 7);
   const { wallet, events, receive } = await receiveHarness();
   await receive([{
@@ -574,8 +575,10 @@ test("a delivery whose ssc does not read stores fail-open — the receipt check 
     credential: "AAECAw",
     credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
   }]);
-  assert.equal((await wallet.credentials()).length, 1, "the unreadable-ssc record stores as delivered");
-  assert.equal(events.filter((e) => e.type === "flow-error").length, 0, "no loss named");
+  assert.equal((await wallet.credentials()).length, 0, "the unjudged record was not stored");
+  const losses = events.filter((e) => e.type === "flow-error");
+  assert.equal(losses.length, 1, "exactly one flow-error names the refusal");
+  assert.match(losses[0].message, /cannot be checked/);
 });
 
 test("a delivery with no seed stores as before — the record class answers at present time", async () => {
@@ -851,5 +854,32 @@ export const vpTokenJson = () => "{}";`;
   );
   assert.equal(await port.seedCommitsToRecordSsc(seed, credential), true, "the walk answers for the committing seed");
   assert.equal(await port.seedCommitsToRecordSsc(Buffer.alloc(16, 9), credential), false, "and refuses a foreign seed");
-  assert.equal(await port.seedCommitsToRecordSsc(seed, "AAECAw"), null, "garbage stays fail-open");
+  assert.equal(await port.seedCommitsToRecordSsc(seed, "AAECAw"), null, "the walk cannot judge garbage");
+});
+
+test("a presenter whose seedCommits throws refuses the record at the store", async () => {
+  // The wasm's seedCommits throws its refusal shape when its reader refuses
+  // the credential: the store seam takes nothing.
+  const seed = Buffer.alloc(16, 7);
+  const credential = await buildMdocWithSsc(seed);
+  const moduleText = `export default async () => {};
+export const ZkpPresenter = { prepare() {} };
+export const seedCommits = () => { throw { error_code: "access_denied", kind: "host", code: "shortest_heads" }; };
+export class ZkpProvers { add() {} systems() { return []; } }
+export const obtainProver = async (input) => ({ system: () => input.system });
+export const vpTokenJson = () => "{}";`;
+  const { wallet, events, receive } = await receiveHarness({
+    wasmUrl: `data:text/javascript;base64,${Buffer.from(moduleText).toString("base64")}`,
+    circuitsUrl: "data:application/octet-stream,AAAA",
+  });
+  await receive([{
+    format: "mso_mdoc",
+    credential_configuration_id: "nym_auth",
+    credential,
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
+  }]);
+  assert.equal((await wallet.credentials()).length, 0, "the refused record was not stored");
+  const losses = events.filter((e) => e.type === "flow-error");
+  assert.equal(losses.length, 1);
+  assert.match(losses[0].message, /shortest_heads/, "the message carries the reader's code");
 });

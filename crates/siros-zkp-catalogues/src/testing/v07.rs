@@ -131,6 +131,13 @@ impl Vector {
         self.hex("/holder_openings/secret_seed").try_into().unwrap()
     }
 
+    /// `holder_openings.private_seed`; `None` for the `psc` of 32 zero bytes.
+    pub fn private_seed(&self) -> Option<[u8; 16]> {
+        self.json["holder_openings"]["private_seed"]
+            .as_str()
+            .map(|seed| unhex(seed).try_into().unwrap())
+    }
+
     /// `expected.age_check.proof_time`.
     pub fn proof_time(&self) -> DateTime {
         DateTime::parse(

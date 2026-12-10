@@ -447,6 +447,7 @@ pub struct ItemMdoc {
     valid_from: DateTime,
     valid_until: DateTime,
     bsc: [u8; 32],
+    psc: [u8; 32],
     bsc_item: Vec<u8>,
     psc_item: Vec<u8>,
     positions: ItemPositions,
@@ -478,7 +479,7 @@ impl ItemMdoc {
         };
         let (bsc_item, psc_item) = (item("bsc")?, item("psc")?);
         let bsc = commitment(bsc_item.value()).ok_or(ItemFault::Commitment("bsc"))?;
-        commitment(psc_item.value()).ok_or(ItemFault::Commitment("psc"))?;
+        let psc = commitment(psc_item.value()).ok_or(ItemFault::Commitment("psc"))?;
         let positions = mdoc
             .item_positions(&namespace, bsc_item, psc_item)
             .map_err(ItemFault::Positions)?;
@@ -521,6 +522,7 @@ impl ItemMdoc {
             valid_from: time(positions.valid_from())?,
             valid_until: time(positions.valid_until())?,
             bsc,
+            psc,
             bsc_item: bsc_item.bytes().to_vec(),
             psc_item: psc_item.bytes().to_vec(),
             positions,
@@ -573,6 +575,12 @@ impl ItemMdoc {
     #[must_use]
     pub fn bsc(&self) -> &[u8; 32] {
         &self.bsc
+    }
+
+    /// `psc`.
+    #[must_use]
+    pub fn psc(&self) -> &[u8; 32] {
+        &self.psc
     }
 
     /// I_b, the `IssuerSignedItemBytes` of `bsc`, a private input of the hash circuit.

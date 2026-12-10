@@ -330,7 +330,7 @@ fn stored_seed(completion: &Value, delivery: Delivery) -> [u8; 16] {
         StoredMdoc::parse(entry["credential"].as_str().expect("the credential")).expect("an mdoc");
     assert_eq!(
         seed_opens(&mdoc, &SecretSeed::new(Zeroizing::new(seed))),
-        Some(true),
+        Ok(true),
         "the delivered seed opens bsc"
     );
     seed
