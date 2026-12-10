@@ -7646,8 +7646,11 @@ names):
    The engine replays the Request Object fetches, so a single-use `request_uri` serves both
    paths.
 4. A request with a `zkp_req` query restarts on `main`'s path when the host does not prove
-   (`Host::proves`). The check comes after the authentication and before phase 1. Such a host
-   answers zkp_req through `main`'s `request_vp`, so no feature is lost.
+   (`Host::proves`). The check comes after the authentication. Phase 1's request rules run
+   first: C1 to C4, C8, the routing's, C6, the mode's, each format's and each profile's
+   (`Accepted::new`). A refusal they make ends as on a host that proves: final, or a restart
+   under the width list. Such a host answers zkp_req through `main`'s `request_vp`, so no
+   feature is lost.
 5. The flow's start holds a link as a string, a DC API request as an object with `origin`, or
    `main`'s parameter form: the link's query members as an object without `origin`. The SDKs
    start every presentation in that form.
