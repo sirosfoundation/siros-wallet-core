@@ -715,6 +715,15 @@ internal interface UniffiCallbackInterfaceHostMethod12 : com.sun.jna.Callback {
 internal interface UniffiCallbackInterfaceHttpClientMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`request`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,)
 }
+internal interface UniffiCallbackInterfaceIssuanceHostMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,)
+}
+internal interface UniffiCallbackInterfaceIssuanceHostMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,)
+}
+internal interface UniffiCallbackInterfaceIssuanceHostMethod2 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,)
+}
 internal interface UniffiCallbackInterfacePdpMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`request`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,)
 }
@@ -844,6 +853,28 @@ internal open class UniffiVTableCallbackInterfaceHttpClient(
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceHttpClient) {
         `send` = other.`send`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
+}
+@Structure.FieldOrder("requestKeyAttestation", "requestHolderCommitment", "requestAuxiliaryData", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceIssuanceHost(
+    @JvmField internal var `requestKeyAttestation`: UniffiCallbackInterfaceIssuanceHostMethod0? = null,
+    @JvmField internal var `requestHolderCommitment`: UniffiCallbackInterfaceIssuanceHostMethod1? = null,
+    @JvmField internal var `requestAuxiliaryData`: UniffiCallbackInterfaceIssuanceHostMethod2? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `requestKeyAttestation`: UniffiCallbackInterfaceIssuanceHostMethod0? = null,
+        `requestHolderCommitment`: UniffiCallbackInterfaceIssuanceHostMethod1? = null,
+        `requestAuxiliaryData`: UniffiCallbackInterfaceIssuanceHostMethod2? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceIssuanceHost(`requestKeyAttestation`,`requestHolderCommitment`,`requestAuxiliaryData`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceIssuanceHost) {
+        `requestKeyAttestation` = other.`requestKeyAttestation`
+        `requestHolderCommitment` = other.`requestHolderCommitment`
+        `requestAuxiliaryData` = other.`requestAuxiliaryData`
         `uniffiFree` = other.`uniffiFree`
     }
 
@@ -1060,6 +1091,10 @@ internal open class UniffiVTableCallbackInterfaceProofHost(
 
 
 
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1074,6 +1109,7 @@ internal interface UniffiLib : Library {
                 uniffiCallbackInterfaceCircuitFiles.register(lib)
                 uniffiCallbackInterfaceHost.register(lib)
                 uniffiCallbackInterfaceHttpClient.register(lib)
+                uniffiCallbackInterfaceIssuanceHost.register(lib)
                 uniffiCallbackInterfacePdp.register(lib)
                 uniffiCallbackInterfacePresentationHost.register(lib)
                 uniffiCallbackInterfaceProofHost.register(lib)
@@ -1134,6 +1170,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_engine_adapter_sdk_fn_init_callback_vtable_httpclient(`vtable`: UniffiVTableCallbackInterfaceHttpClient,
     ): Unit
+    fun uniffi_engine_adapter_sdk_fn_init_callback_vtable_issuancehost(`vtable`: UniffiVTableCallbackInterfaceIssuanceHost,
+    ): Unit
     fun uniffi_engine_adapter_sdk_fn_init_callback_vtable_pdp(`vtable`: UniffiVTableCallbackInterfacePdp,
     ): Unit
     fun uniffi_engine_adapter_sdk_fn_init_callback_vtable_presentationhost(`vtable`: UniffiVTableCallbackInterfacePresentationHost,
@@ -1142,11 +1180,11 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_engine_adapter_sdk_fn_func_circuit_artifact(`systemId`: RustBuffer.ByValue,`files`: RustBuffer.ByValue,`download`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    fun uniffi_engine_adapter_sdk_fn_func_create_engine(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    fun uniffi_engine_adapter_sdk_fn_func_create_engine(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,`issuance`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
-    fun uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,`presentation`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    fun uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,`presentation`: Long,`issuance`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
-    fun uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,`presentation`: Long,`proofs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    fun uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(`config`: RustBuffer.ByValue,`http`: Long,`host`: Long,`pdp`: RustBuffer.ByValue,`presentation`: Long,`proofs`: Long,`issuance`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
     fun uniffi_engine_adapter_sdk_fn_func_decode_proof_job(`job`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1356,6 +1394,12 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_method_httpclient_send(
     ): Short
+    fun uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_key_attestation(
+    ): Short
+    fun uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_holder_commitment(
+    ): Short
+    fun uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_auxiliary_data(
+    ): Short
     fun uniffi_engine_adapter_sdk_checksum_method_pdp_evaluate(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_method_pdp_resolve(
@@ -1394,13 +1438,13 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 33987.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine() != 40731.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine() != 5230.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 241.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 44083.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 38034.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 5146.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_decode_proof_job() != 26155.toShort()) {
@@ -1518,6 +1562,15 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_method_httpclient_send() != 49403.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_key_attestation() != 54804.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_holder_commitment() != 15884.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_auxiliary_data() != 41735.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_method_pdp_evaluate() != 16147.toShort()) {
@@ -3398,7 +3451,8 @@ data class EngineConfig (
     /**
      * The presentation consent check's mode (`warn`, `enforce`,
      * `off`): how a match answer that does not fit the DCQL query it
-     * was sent is treated. An unrecognised value is warn, never off.
+     * was sent is treated. The empty value is warn; any other value
+     * fails the construction, as the Go engine refuses it at startup.
      */
     var `consentCheck`: kotlin.String
 ) {
@@ -3659,12 +3713,6 @@ data class EvaluationRequest (
      */
     var `keyMaterial`: kotlin.ByteArray, 
     /**
-     * The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
-     * certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
-     * empty; every other evaluation leaves them empty.
-     */
-    var `mdocIacas`: List<kotlin.String>, 
-    /**
      * The resource type being resolved, when there is one.
      */
     var `resourceType`: kotlin.String?, 
@@ -3672,7 +3720,13 @@ data class EvaluationRequest (
      * The evaluation's context, as JSON text (the client_id scheme,
      * the response/redirect URIs, the trust chain, the attestation).
      */
-    var `context`: kotlin.String
+    var `context`: kotlin.String, 
+    /**
+     * The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
+     * certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
+     * empty; every other evaluation leaves them empty.
+     */
+    var `mdocIacas`: List<kotlin.String> = listOf()
 ) {
     
     companion object
@@ -3686,26 +3740,26 @@ public object FfiConverterTypeEvaluationRequest: FfiConverterRustBuffer<Evaluati
         return EvaluationRequest(
             FfiConverterString.read(buf),
             FfiConverterByteArray.read(buf),
-            FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
         )
     }
 
     override fun allocationSize(value: EvaluationRequest) = (
             FfiConverterString.allocationSize(value.`subject`) +
             FfiConverterByteArray.allocationSize(value.`keyMaterial`) +
-            FfiConverterSequenceString.allocationSize(value.`mdocIacas`) +
             FfiConverterOptionalString.allocationSize(value.`resourceType`) +
-            FfiConverterString.allocationSize(value.`context`)
+            FfiConverterString.allocationSize(value.`context`) +
+            FfiConverterSequenceString.allocationSize(value.`mdocIacas`)
     )
 
     override fun write(value: EvaluationRequest, buf: ByteBuffer) {
             FfiConverterString.write(value.`subject`, buf)
             FfiConverterByteArray.write(value.`keyMaterial`, buf)
-            FfiConverterSequenceString.write(value.`mdocIacas`, buf)
             FfiConverterOptionalString.write(value.`resourceType`, buf)
             FfiConverterString.write(value.`context`, buf)
+            FfiConverterSequenceString.write(value.`mdocIacas`, buf)
     }
 }
 
@@ -4439,6 +4493,58 @@ public object FfiConverterTypeProofJob: FfiConverterRustBuffer<ProofJob> {
 
 
 /**
+ * The engine's finding on a Verifier's registration certificate. Mirrors
+ * `engine_ports::RegistrationFinding`.
+ */
+data class RegistrationFinding (
+    /**
+     * The finding's code.
+     */
+    var `code`: RegistrationFindingCode, 
+    /**
+     * The PDP's over-request report as JSON text, for [`RegistrationFindingCode::OverRequest`]:
+     * go-trust's `reason.over_request_warnings`.
+     */
+    var `overRequest`: kotlin.String?, 
+    /**
+     * The PDP's intended-use report as JSON text, for
+     * [`RegistrationFindingCode::IntendedUseMismatch`]: go-trust's
+     * `reason.intended_use_warnings`.
+     */
+    var `intendedUse`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRegistrationFinding: FfiConverterRustBuffer<RegistrationFinding> {
+    override fun read(buf: ByteBuffer): RegistrationFinding {
+        return RegistrationFinding(
+            FfiConverterTypeRegistrationFindingCode.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RegistrationFinding) = (
+            FfiConverterTypeRegistrationFindingCode.allocationSize(value.`code`) +
+            FfiConverterOptionalString.allocationSize(value.`overRequest`) +
+            FfiConverterOptionalString.allocationSize(value.`intendedUse`)
+    )
+
+    override fun write(value: RegistrationFinding, buf: ByteBuffer) {
+            FfiConverterTypeRegistrationFindingCode.write(value.`code`, buf)
+            FfiConverterOptionalString.write(value.`overRequest`, buf)
+            FfiConverterOptionalString.write(value.`intendedUse`, buf)
+    }
+}
+
+
+
+/**
  * The metadata resolution request. Mirrors
  * `engine_ports::ResolveRequest`.
  */
@@ -4878,8 +4984,9 @@ data class StoredCredential (
     var `id`: kotlin.String, 
     /**
      * The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
-     * or `mso_mdoc`. A nym_auth mdoc registers under `zkp_req` alone (nym_auth rulebook,
-     * "Non-disclosure").
+     * or `mso_mdoc`. The nym_auth rulebook, "Non-disclosure", decides where a nym_auth mdoc
+     * registers: one of the nym_auth `docType` under `zkp_req` alone, and an item-layout mdoc of
+     * another `docType` under `mso_mdoc` and `zkp_req`.
      */
     var `format`: kotlin.String, 
     /**
@@ -5007,7 +5114,12 @@ data class VerifierInfo (
      * a nym_auth pseudonym) and the registry's `display_name` ride it
      * verbatim. Absent when the PDP answered with no context.
      */
-    var `trustContext`: kotlin.String?
+    var `trustContext`: kotlin.String?, 
+    /**
+     * What the engine decided about the Verifier's registration certificate (issue #194).
+     * Absent when the request stays within its registration, or when the policy is off.
+     */
+    var `registration`: RegistrationFinding? = null
 ) {
     
     companion object
@@ -5028,6 +5140,7 @@ public object FfiConverterTypeVerifierInfo: FfiConverterRustBuffer<VerifierInfo>
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeRegistrationFinding.read(buf),
         )
     }
 
@@ -5040,7 +5153,8 @@ public object FfiConverterTypeVerifierInfo: FfiConverterRustBuffer<VerifierInfo>
             FfiConverterBoolean.allocationSize(value.`trusted`) +
             FfiConverterString.allocationSize(value.`framework`) +
             FfiConverterString.allocationSize(value.`reason`) +
-            FfiConverterOptionalString.allocationSize(value.`trustContext`)
+            FfiConverterOptionalString.allocationSize(value.`trustContext`) +
+            FfiConverterOptionalTypeRegistrationFinding.allocationSize(value.`registration`)
     )
 
     override fun write(value: VerifierInfo, buf: ByteBuffer) {
@@ -5053,6 +5167,7 @@ public object FfiConverterTypeVerifierInfo: FfiConverterRustBuffer<VerifierInfo>
             FfiConverterString.write(value.`framework`, buf)
             FfiConverterString.write(value.`reason`, buf)
             FfiConverterOptionalString.write(value.`trustContext`, buf)
+            FfiConverterOptionalTypeRegistrationFinding.write(value.`registration`, buf)
     }
 }
 
@@ -5119,7 +5234,13 @@ data class VpParams (
      * direct_post.jwt's JARM). Absent for a plain response mode.
      * Mirrors `engine_ports::VpResponseEncryption`.
      */
-    var `responseEncryption`: VpResponseEncryption?
+    var `responseEncryption`: VpResponseEncryption?, 
+    /**
+     * The Digital Credentials API channel's origin (OpenID4VP 1.0 §8.4): the KB-JWT's `aud`
+     * and the mdoc `OpenID4VPDCAPIHandover`'s origin (B.2.6.2). Empty for the redirect response
+     * modes.
+     */
+    var `origin`: kotlin.String = ""
 ) {
     
     companion object
@@ -5143,6 +5264,7 @@ public object FfiConverterTypeVpParams: FfiConverterRustBuffer<VpParams> {
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalTypeVpVerifiedRequest.read(buf),
             FfiConverterOptionalTypeVpResponseEncryption.read(buf),
+            FfiConverterString.read(buf),
         )
     }
 
@@ -5158,7 +5280,8 @@ public object FfiConverterTypeVpParams: FfiConverterRustBuffer<VpParams> {
             FfiConverterOptionalString.allocationSize(value.`dcqlQuery`) +
             FfiConverterOptionalString.allocationSize(value.`selectionHandle`) +
             FfiConverterOptionalTypeVpVerifiedRequest.allocationSize(value.`verifiedRequest`) +
-            FfiConverterOptionalTypeVpResponseEncryption.allocationSize(value.`responseEncryption`)
+            FfiConverterOptionalTypeVpResponseEncryption.allocationSize(value.`responseEncryption`) +
+            FfiConverterString.allocationSize(value.`origin`)
     )
 
     override fun write(value: VpParams, buf: ByteBuffer) {
@@ -5174,6 +5297,7 @@ public object FfiConverterTypeVpParams: FfiConverterRustBuffer<VpParams> {
             FfiConverterOptionalString.write(value.`selectionHandle`, buf)
             FfiConverterOptionalTypeVpVerifiedRequest.write(value.`verifiedRequest`, buf)
             FfiConverterOptionalTypeVpResponseEncryption.write(value.`responseEncryption`, buf)
+            FfiConverterString.write(value.`origin`, buf)
     }
 }
 
@@ -6326,14 +6450,15 @@ public object FfiConverterTypeRedirectPolicy : FfiConverterRustBuffer<RedirectPo
 sealed class Registration {
     
     /**
-     * The credential as the core reads it: engine-ports' `RegisteredCredential` as JSON text,
-     * one member of the `credentials` of the app's `request_wallet` answer.
+     * The credential as the core reads it, under each format it registers under, its own
+     * format's first.
      */
     data class Registered(
         /**
-         * The registration.
+         * Each form: engine-ports' `RegisteredCredential` as JSON text, one member of the
+         * `credentials` of the app's `request_wallet` answer.
          */
-        val `credential`: kotlin.String) : Registration() {
+        val `credentials`: List<kotlin.String>) : Registration() {
         companion object
     }
     
@@ -6361,7 +6486,7 @@ public object FfiConverterTypeRegistration : FfiConverterRustBuffer<Registration
     override fun read(buf: ByteBuffer): Registration {
         return when(buf.getInt()) {
             1 -> Registration.Registered(
-                FfiConverterString.read(buf),
+                FfiConverterSequenceString.read(buf),
                 )
             2 -> Registration.Unusable(
                 FfiConverterString.read(buf),
@@ -6375,7 +6500,7 @@ public object FfiConverterTypeRegistration : FfiConverterRustBuffer<Registration
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
                 4UL
-                + FfiConverterString.allocationSize(value.`credential`)
+                + FfiConverterSequenceString.allocationSize(value.`credentials`)
             )
         }
         is Registration.Unusable -> {
@@ -6391,7 +6516,7 @@ public object FfiConverterTypeRegistration : FfiConverterRustBuffer<Registration
         when(value) {
             is Registration.Registered -> {
                 buf.putInt(1)
-                FfiConverterString.write(value.`credential`, buf)
+                FfiConverterSequenceString.write(value.`credentials`, buf)
                 Unit
             }
             is Registration.Unusable -> {
@@ -6517,6 +6642,55 @@ public object FfiConverterTypeRegistrationError : FfiConverterRustBuffer<Registr
     }
 
 }
+
+
+
+/**
+ * Why the engine recorded a registration finding. Mirrors
+ * `engine_ports::RegistrationFindingCode`.
+ */
+
+enum class RegistrationFindingCode {
+    
+    /**
+     * The request carried no registration certificate (ETSI TS 119 472-2 RO-13).
+     */
+    UNREGISTERED,
+    /**
+     * The request goes beyond the registration: the PDP reported over-requested claims.
+     */
+    OVER_REQUEST,
+    /**
+     * The request carried a registration certificate that nobody evaluated.
+     */
+    NOT_EVALUATED,
+    /**
+     * The intended use the request names is not the one its registration certificate
+     * describes (ETSI TS 119 475 Table 9 `intended_use_id`).
+     */
+    INTENDED_USE_MISMATCH;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRegistrationFindingCode: FfiConverterRustBuffer<RegistrationFindingCode> {
+    override fun read(buf: ByteBuffer) = try {
+        RegistrationFindingCode.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: RegistrationFindingCode) = 4UL
+
+    override fun write(value: RegistrationFindingCode, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
 
 
 
@@ -7547,6 +7721,181 @@ public object FfiConverterTypeHttpClient: FfiConverterCallbackInterface<HttpClie
 
 
 /**
+ * The issuance asks a page answers through its optional callbacks `keyAttestation`,
+ * `holderCommitment` and `auxiliaryData`: an optional host, given to a constructor's `issuance`
+ * argument. Each ask and each answer is JSON text in engine-ports' serde shape. An engine
+ * without it answers each ask `Unsupported`, and the issuance proceeds as the engine-ports
+ * defaults state.
+ */
+public interface IssuanceHost {
+    
+    /**
+     * The Key Attestation of `count` fresh WSCD keys for an `attestation` key proof
+     * (OpenID4VCI 1.0 Appendix F.3): `KeyAttestationParams` in, `KeyAttestationResult` out.
+     */
+    suspend fun `requestKeyAttestation`(`params`: kotlin.String): kotlin.String
+    
+    /**
+     * The `psc` commitment of the SIROS `org.siros.holder_commitments` extension:
+     * `HolderCommitmentParams` in, `HolderCommitmentResult` out.
+     */
+    suspend fun `requestHolderCommitment`(`params`: kotlin.String): kotlin.String
+    
+    /**
+     * The values of the `to_issuer` Credential Auxiliary Data entries (Credential Auxiliary Data
+     * §6), such as nym_auth's `psc` commitment: `AuxiliaryDataParams` in, `AuxiliaryDataResult`
+     * out.
+     */
+    suspend fun `requestAuxiliaryData`(`params`: kotlin.String): kotlin.String
+    
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceIssuanceHost {
+    internal object `requestKeyAttestation`: UniffiCallbackInterfaceIssuanceHostMethod0 {
+        override fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,) {
+            val uniffiObj = FfiConverterTypeIssuanceHost.handleMap.get(uniffiHandle)
+            val makeCall = suspend { ->
+                uniffiObj.`requestKeyAttestation`(
+                    FfiConverterString.lift(`params`),
+                )
+            }
+            val uniffiHandleSuccess = { returnValue: kotlin.String ->
+                val uniffiResult = UniffiForeignFutureStructRustBuffer.UniffiByValue(
+                    FfiConverterString.lower(returnValue),
+                    UniffiRustCallStatus.ByValue()
+                )
+                uniffiResult.write()
+                uniffiFutureCallback.callback(uniffiCallbackData, uniffiResult)
+            }
+            val uniffiHandleError = { callStatus: UniffiRustCallStatus.ByValue ->
+                uniffiFutureCallback.callback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer.UniffiByValue(
+                        RustBuffer.ByValue(),
+                        callStatus,
+                    ),
+                )
+            }
+
+            uniffiOutReturn.uniffiSetValue(
+                uniffiTraitInterfaceCallAsyncWithError(
+                    makeCall,
+                    uniffiHandleSuccess,
+                    uniffiHandleError,
+                    { e: SdkException -> FfiConverterTypeSdkError.lower(e) }
+                )
+            )
+        }
+    }
+    internal object `requestHolderCommitment`: UniffiCallbackInterfaceIssuanceHostMethod1 {
+        override fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,) {
+            val uniffiObj = FfiConverterTypeIssuanceHost.handleMap.get(uniffiHandle)
+            val makeCall = suspend { ->
+                uniffiObj.`requestHolderCommitment`(
+                    FfiConverterString.lift(`params`),
+                )
+            }
+            val uniffiHandleSuccess = { returnValue: kotlin.String ->
+                val uniffiResult = UniffiForeignFutureStructRustBuffer.UniffiByValue(
+                    FfiConverterString.lower(returnValue),
+                    UniffiRustCallStatus.ByValue()
+                )
+                uniffiResult.write()
+                uniffiFutureCallback.callback(uniffiCallbackData, uniffiResult)
+            }
+            val uniffiHandleError = { callStatus: UniffiRustCallStatus.ByValue ->
+                uniffiFutureCallback.callback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer.UniffiByValue(
+                        RustBuffer.ByValue(),
+                        callStatus,
+                    ),
+                )
+            }
+
+            uniffiOutReturn.uniffiSetValue(
+                uniffiTraitInterfaceCallAsyncWithError(
+                    makeCall,
+                    uniffiHandleSuccess,
+                    uniffiHandleError,
+                    { e: SdkException -> FfiConverterTypeSdkError.lower(e) }
+                )
+            )
+        }
+    }
+    internal object `requestAuxiliaryData`: UniffiCallbackInterfaceIssuanceHostMethod2 {
+        override fun callback(`uniffiHandle`: Long,`params`: RustBuffer.ByValue,`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,`uniffiCallbackData`: Long,`uniffiOutReturn`: UniffiForeignFuture,) {
+            val uniffiObj = FfiConverterTypeIssuanceHost.handleMap.get(uniffiHandle)
+            val makeCall = suspend { ->
+                uniffiObj.`requestAuxiliaryData`(
+                    FfiConverterString.lift(`params`),
+                )
+            }
+            val uniffiHandleSuccess = { returnValue: kotlin.String ->
+                val uniffiResult = UniffiForeignFutureStructRustBuffer.UniffiByValue(
+                    FfiConverterString.lower(returnValue),
+                    UniffiRustCallStatus.ByValue()
+                )
+                uniffiResult.write()
+                uniffiFutureCallback.callback(uniffiCallbackData, uniffiResult)
+            }
+            val uniffiHandleError = { callStatus: UniffiRustCallStatus.ByValue ->
+                uniffiFutureCallback.callback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer.UniffiByValue(
+                        RustBuffer.ByValue(),
+                        callStatus,
+                    ),
+                )
+            }
+
+            uniffiOutReturn.uniffiSetValue(
+                uniffiTraitInterfaceCallAsyncWithError(
+                    makeCall,
+                    uniffiHandleSuccess,
+                    uniffiHandleError,
+                    { e: SdkException -> FfiConverterTypeSdkError.lower(e) }
+                )
+            )
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeIssuanceHost.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceIssuanceHost.UniffiByValue(
+        `requestKeyAttestation`,
+        `requestHolderCommitment`,
+        `requestAuxiliaryData`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_engine_adapter_sdk_fn_init_callback_vtable_issuancehost(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeIssuanceHost: FfiConverterCallbackInterface<IssuanceHost>()
+
+
+
+
+
+/**
  * The engine's trust port: the policy decision point the engine
  * evaluates issuer, verifier and entitlement trust through. The
  * Kotlin/Swift implementation is the adapter's `engine_ports::Pdp` —
@@ -8136,6 +8485,38 @@ public object FfiConverterOptionalByteArray: FfiConverterRustBuffer<kotlin.ByteA
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeRegistrationFinding: FfiConverterRustBuffer<RegistrationFinding?> {
+    override fun read(buf: ByteBuffer): RegistrationFinding? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRegistrationFinding.read(buf)
+    }
+
+    override fun allocationSize(value: RegistrationFinding?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRegistrationFinding.allocationSize(value)
+        }
+    }
+
+    override fun write(value: RegistrationFinding?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRegistrationFinding.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeSignRefusal: FfiConverterRustBuffer<SignRefusal?> {
     override fun read(buf: ByteBuffer): SignRefusal? {
         if (buf.get().toInt() == 0) {
@@ -8318,6 +8699,38 @@ public object FfiConverterOptionalTypeCircuitFiles: FfiConverterRustBuffer<Circu
         } else {
             buf.put(1)
             FfiConverterTypeCircuitFiles.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeIssuanceHost: FfiConverterRustBuffer<IssuanceHost?> {
+    override fun read(buf: ByteBuffer): IssuanceHost? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeIssuanceHost.read(buf)
+    }
+
+    override fun allocationSize(value: IssuanceHost?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeIssuanceHost.allocationSize(value)
+        }
+    }
+
+    override fun write(value: IssuanceHost?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeIssuanceHost.write(value, buf)
         }
     }
 }
@@ -8595,12 +9008,21 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
          * key custody;
          * - `pdp`: the trust port, the app's trust stack. `None` is an
          * unconfigured PDP: the engine's trust evaluation fails closed on
-         * it, so no flow passes the trust step until the app supplies one.
-         */ fun `createEngine`(`config`: EngineConfig, `http`: HttpClient, `host`: Host, `pdp`: Pdp?): WmpEngine {
+         * it, so no flow passes the trust step until the app supplies one;
+         * - `issuance` (optional): the asks of a key attestation, a holder
+         * commitment and auxiliary data. `None` answers each `Unsupported`.
+         *
+         * # Errors
+         *
+         * [`SdkError::Cannot`] names what failed: an unknown `consent_check`,
+         * the async runtime, the session service or a flow family's
+         * registration.
+         */
+    @Throws(SdkException::class) fun `createEngine`(`config`: EngineConfig, `http`: HttpClient, `host`: Host, `pdp`: Pdp?, `issuance`: IssuanceHost? = null): WmpEngine {
             return FfiConverterTypeWmpEngine.lift(
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(SdkException) { _status ->
     UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_create_engine(
-        FfiConverterTypeEngineConfig.lower(`config`),FfiConverterTypeHttpClient.lower(`http`),FfiConverterTypeHost.lower(`host`),FfiConverterOptionalTypePdp.lower(`pdp`),_status)
+        FfiConverterTypeEngineConfig.lower(`config`),FfiConverterTypeHttpClient.lower(`http`),FfiConverterTypeHost.lower(`host`),FfiConverterOptionalTypePdp.lower(`pdp`),FfiConverterOptionalTypeIssuanceHost.lower(`issuance`),_status)
 }
     )
     }
@@ -8611,11 +9033,16 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
          * answering the presentation core's asks: the wallet's credentials, the
          * core consent, the End-User's authentication and the act on a held
          * error. An engine without it runs every presentation on `main`'s path.
-         */ fun `createEngineWithPresentation`(`config`: EngineConfig, `http`: HttpClient, `host`: Host, `pdp`: Pdp?, `presentation`: PresentationHost): WmpEngine {
+         *
+         * # Errors
+         *
+         * As [`create_engine`].
+         */
+    @Throws(SdkException::class) fun `createEngineWithPresentation`(`config`: EngineConfig, `http`: HttpClient, `host`: Host, `pdp`: Pdp?, `presentation`: PresentationHost, `issuance`: IssuanceHost? = null): WmpEngine {
             return FfiConverterTypeWmpEngine.lift(
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(SdkException) { _status ->
     UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(
-        FfiConverterTypeEngineConfig.lower(`config`),FfiConverterTypeHttpClient.lower(`http`),FfiConverterTypeHost.lower(`host`),FfiConverterOptionalTypePdp.lower(`pdp`),FfiConverterTypePresentationHost.lower(`presentation`),_status)
+        FfiConverterTypeEngineConfig.lower(`config`),FfiConverterTypeHttpClient.lower(`http`),FfiConverterTypeHost.lower(`host`),FfiConverterOptionalTypePdp.lower(`pdp`),FfiConverterTypePresentationHost.lower(`presentation`),FfiConverterOptionalTypeIssuanceHost.lower(`issuance`),_status)
 }
     )
     }
@@ -8626,11 +9053,16 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
          * `proofs` answering the `zkp_req` format's asks: the seed of a held
          * nym_auth credential, and the proof of a job the app's prover makes.
          * The presentation core's path then registers the `zkp_req` format.
-         */ fun `createEngineWithProofs`(`config`: EngineConfig, `http`: HttpClient, `host`: Host, `pdp`: Pdp?, `presentation`: PresentationHost, `proofs`: ProofHost): WmpEngine {
+         *
+         * # Errors
+         *
+         * As [`create_engine`].
+         */
+    @Throws(SdkException::class) fun `createEngineWithProofs`(`config`: EngineConfig, `http`: HttpClient, `host`: Host, `pdp`: Pdp?, `presentation`: PresentationHost, `proofs`: ProofHost, `issuance`: IssuanceHost? = null): WmpEngine {
             return FfiConverterTypeWmpEngine.lift(
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(SdkException) { _status ->
     UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(
-        FfiConverterTypeEngineConfig.lower(`config`),FfiConverterTypeHttpClient.lower(`http`),FfiConverterTypeHost.lower(`host`),FfiConverterOptionalTypePdp.lower(`pdp`),FfiConverterTypePresentationHost.lower(`presentation`),FfiConverterTypeProofHost.lower(`proofs`),_status)
+        FfiConverterTypeEngineConfig.lower(`config`),FfiConverterTypeHttpClient.lower(`http`),FfiConverterTypeHost.lower(`host`),FfiConverterOptionalTypePdp.lower(`pdp`),FfiConverterTypePresentationHost.lower(`presentation`),FfiConverterTypeProofHost.lower(`proofs`),FfiConverterOptionalTypeIssuanceHost.lower(`issuance`),_status)
 }
     )
     }
