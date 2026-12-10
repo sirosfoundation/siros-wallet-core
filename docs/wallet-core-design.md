@@ -4141,8 +4141,10 @@ holds no TS12 code: TS12 enters as the values of a `Scheme`.
   rules hold `Reserves`. Under `resolve`, its inherent `wanted`, `revalidate` and `informed` are PaSO's
   phase 2 over the payload's https images. A matcher registers the profile itself. A wallet
   registers the scheme's wallet profile, siros-ts12's `Ts12Profile` for TS12, whose `ProfileHost`
-  calls those three and writes the authentication need and the response members. The profile
-  implements `Profile` alone, so the compiler refuses its registration over a wallet's host.
+  calls those three and writes the authentication need and the response members. The profile's
+  own `ProfileHost` serves a scheme whose entries bind OpenID4VP's hashes alone: it calls the
+  same three, asks the End-User's presence, and writes `transaction_data_hashes` and, for an entry
+  that lists algorithms, `transaction_data_hashes_alg` (B.3.3.1).
 - A scheme's claim metadata may hold `value_template`, a string, beside no `value_type` (its
   interpolation shows as text) or a `template:` one (its inner type reads the interpolation). The
   claim's payload value is then data, and the metadata's template interpolates it under View §3's
@@ -7706,7 +7708,22 @@ that feature:
 
 The core path registers siros-x509, siros-did and siros-direct-post, and siros-zkp-catalogues'
 `zkp_req` format for a host that proves. siros-direct-post's
-`DirectPost` answers plain `direct_post` in §8.2's form, as `main`'s engine does. siros-attestation
+`DirectPost` answers plain `direct_post` in §8.2's form, as `main`'s engine does.
+
+The core path serves the transaction data types `main`'s allow-list names (owner decision D4:
+"soft coded using paso metadata"):
+- TS12 §4.3's four types, through siros-ts12's base documents (section 4.10.2);
+- `owf_payment_initiation` (decision O8): siros-paso's scheme of that one type
+  (`Types::Exact`), its metadata the engine's document `types/owf_payment_initiation.json`
+  (`Source::Deployment`). No specification defines the type. The document displays no claim, as
+  `main` displayed none. Its internal claims cover TS12 §4.3.1's payment members, the shape of
+  each fixture of `main`. The entry binds OpenID4VP's hashes alone, through `SchemeProfile`'s
+  phase 2.
+
+An `owf_payment_initiation` entry is narrower on the core path than on `main`'s:
+- PaSO's entry rules hold: a signed request, and no entry member beyond the four of §5.1.
+- A payload member outside TS12 §4.3.1's is not covered (Core §7.4.2 step 2).
+- TS12's `Reserves` keeps an SCA attestation for TS12's entries. siros-attestation
 and a federation plug-in wait for the PDP mapping:
 - The PDP proxy refuses the verifier-attestation action.
 - A resolve by URL fits no request of the server's mapping.

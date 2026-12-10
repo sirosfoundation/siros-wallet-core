@@ -34,7 +34,9 @@ siros-x509 = { workspace = true }
 siros-did = { workspace = true }
 # Plain `direct_post`'s answers (OpenID4VP 1.0 §8.2), which `main`'s engine sends.
 siros-direct-post = { workspace = true }
-siros-paso = { path = "../siros-paso" }
+# PaSO's profile, and its scheme, which serves `owf_payment_initiation` from the deployment's
+# document (decision O8).
+siros-paso = { path = "../siros-paso", features = ["scheme"] }
 # The `zkp_req` format plug-in, registered for a host that proves (`Host::proves`), and the wire
 # of its prover's job.
 siros-zkp-catalogues = { workspace = true, features = ["plugin"] }

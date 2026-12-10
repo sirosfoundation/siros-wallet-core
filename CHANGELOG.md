@@ -346,6 +346,10 @@ All notable changes to this workspace. The format follows
   hashes. The matcher links no siros-ts12. TS12's amounts, JSON numbers, show with the payment's
   `currency` at its minor digits through value templates, and `recurrence.number`,
   `initial_amount_number` and `apr` as their exact decimal values.
+- The core path serves `owf_payment_initiation` (decision O8): siros-paso's scheme of that one
+  type, its metadata engine-oid4vp's document `types/owf_payment_initiation.json`. It displays no
+  claim and binds OpenID4VP's hashes alone, as `main`'s hosts bind them. `SchemeProfile`'s own
+  phase 2 writes those hashes (B.3.3.1).
 - `checked!` takes a type with a destructor; `DocumentKey::new` and `TypePrefix::new` are `const`.
 - `siros-integration` holds the WE BUILD build beside HAIP's: `x509_hash` alone,
   `DcApiProtocols::SIGNED`, siros-paso and siros-ts12, CS-02's rules, a host without `CoseEncrypt`

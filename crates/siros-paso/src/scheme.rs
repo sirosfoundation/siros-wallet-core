@@ -26,10 +26,12 @@ use siros_i18n::Context;
 use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::detail;
 use siros_openid4vp::hash::{self, HashesAlgRule};
+#[cfg(feature = "resolve")]
+use siros_openid4vp::host::{Authentication, AuthenticationNeed, ProfileHost};
 use siros_openid4vp::ids::{InvalidId, QueryId, TransactionType, TypePrefix};
 use siros_openid4vp::json::{Node, Object};
 #[cfg(feature = "resolve")]
-use siros_openid4vp::plugins::{Answered, FetchedRecord};
+use siros_openid4vp::plugins::{Answered, FetchedRecord, Members};
 use siros_openid4vp::plugins::{
     Attested, Binding, Bound, Build, Carriage, Exclude, Fault, HostedProfile, Member, NoCandidate,
     Profile, ProfileHandle, RegistryBuilder, ViewAdditions,
@@ -616,5 +618,55 @@ impl SchemeProfile {
         let mut informed = self.clone();
         informed.resources.failed(findings);
         informed
+    }
+}
+
+/// The phase 2 of a scheme whose entries bind OpenID4VP's hashes alone (B.3.3.1); a scheme with
+/// its own response members wraps the profile with its own phase 2, as siros-ts12 does. Its
+/// metadata's https images are revalidated as PaSO's are (View §3).
+#[cfg(feature = "resolve")]
+impl<H> ProfileHost<H> for SchemeProfile {
+    fn wanted(&self, record: Answered<'_>, _host: &H) -> Result<Vec<HttpsUrl>, Fault> {
+        SchemeProfile::wanted(self, &record)
+    }
+
+    fn informed(&self, findings: &[&PasoFinding]) -> Self {
+        SchemeProfile::informed(self, findings)
+    }
+
+    /// The hashes alone ask the End-User's presence.
+    fn authentication(&self, _record: Answered<'_>) -> Result<AuthenticationNeed, Fault> {
+        Ok(AuthenticationNeed::Presence)
+    }
+
+    fn revalidate(
+        &self,
+        record: FetchedRecord<'_>,
+        _host: &H,
+    ) -> Result<Option<PasoFinding>, Fault> {
+        SchemeProfile::revalidate(self, &record)
+    }
+
+    /// `transaction_data_hashes` over the bound entries as received, and
+    /// `transaction_data_hashes_alg` when an entry lists algorithms (B.3.3.1).
+    fn respond(
+        &self,
+        record: Answered<'_>,
+        _host: &H,
+        _authentication: &Authentication,
+    ) -> Result<Members, Fault> {
+        let request = record.request();
+        let entries = record
+            .entries()
+            .entries()
+            .iter()
+            .map(|index| {
+                request
+                    .entry(*index)
+                    .ok_or_else(|| fault(detail!("a bound entry the request lacks")))
+            })
+            .collect::<Result<Vec<_>, Fault>>()?;
+        hash::members(&entries, request.envelope().hashes())
+            .map_err(|e| caused(detail!("B.3.3.1 hashes"), e))
     }
 }

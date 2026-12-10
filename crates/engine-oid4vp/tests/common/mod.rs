@@ -622,9 +622,21 @@ pub fn context_with(
     context_at(host, http, sink, pdp, policy, NOW)
 }
 
+/// The flow's context over the ports of any host, as [`context`] gives it.
+pub fn context_ports(host: Arc<dyn Host>, http: Arc<Http>, sink: Arc<Sink>) -> FlowContext {
+    context_at(
+        host,
+        http,
+        sink,
+        Arc::new(Permitting),
+        engine_ports::RegistrationPolicyMode::Notify,
+        NOW,
+    )
+}
+
 /// The flow's context of [`context_with`], its clock reading `now`.
 pub fn context_at(
-    host: Arc<WalletHost>,
+    host: Arc<dyn Host>,
     http: Arc<Http>,
     sink: Arc<Sink>,
     pdp: Arc<dyn Pdp>,
