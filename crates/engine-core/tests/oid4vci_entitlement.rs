@@ -340,6 +340,15 @@ async fn resolved_metadata() -> engine_core::oid4vci::types::IssuerMetadata {
     .expect("the issuer metadata resolves")
 }
 
+/// The issuer's keys, gathered from `metadata` the way the flow gathers them.
+async fn keys_of(
+    metadata: &engine_core::oid4vci::types::IssuerMetadata,
+) -> engine_core::oid4vci::issuer_keys::IssuerKeys {
+    engine_core::oid4vci::issuer_keys::IssuerKeys::gather(&ScriptedHttp, metadata, false)
+        .await
+        .expect("the keys gather")
+}
+
 /// The `trust_evaluated` progress notifications the transport captured,
 /// as JSON payload values.
 fn trust_evaluated_progresses(transport: &CaptureTransport) -> Vec<serde_json::Value> {
@@ -468,6 +477,7 @@ async fn the_evaluator_receives_the_document_and_the_offers() {
         &ctx,
         "https://issuer.example",
         &metadata,
+        &keys_of(&metadata).await,
         &["edu_mdoc".to_owned(), "degree_sdjwt".to_owned()],
     )
     .await;
@@ -533,6 +543,7 @@ async fn the_findings_ride_the_additive_trust_evaluated_progress() {
         &ctx,
         "https://issuer.example",
         &metadata,
+        &keys_of(&metadata).await,
         &["edu_mdoc".to_owned()],
     )
     .await;
@@ -578,6 +589,7 @@ async fn an_unimplemented_check_leaves_the_flow_unevaluated() {
         &ctx,
         "https://issuer.example",
         &metadata,
+        &keys_of(&metadata).await,
         &["edu_mdoc".to_owned()],
     )
     .await;

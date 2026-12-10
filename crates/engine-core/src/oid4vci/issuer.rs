@@ -12,7 +12,7 @@ use super::types::{IssuerMetadata, IssuerMetadataError, MetadataType};
 /// The maximum size of an issuer metadata document: 10 MB (the P0.6
 /// correction: `maxResponseBodyBytes` in the Go resolver is 10 MB; 1 MiB is
 /// the AS-metadata limit).
-const MAX_METADATA_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const MAX_METADATA_BYTES: usize = 10 * 1024 * 1024;
 
 /// Resolves the issuer metadata for the given `credential_issuer` URL.
 ///

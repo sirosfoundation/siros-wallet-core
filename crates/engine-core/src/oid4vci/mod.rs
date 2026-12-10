@@ -13,6 +13,7 @@ pub mod dpop;
 pub mod encryption;
 pub mod entitlement;
 pub mod issuer;
+pub mod issuer_keys;
 pub mod key_algorithm;
 pub mod key_attestation;
 pub mod nonce;
@@ -235,12 +236,19 @@ impl FlowHandler for Oid4vciFlow {
             )
             .await;
 
+        // The issuer's keys, read and fetched before the PDP is asked.
+        // A source that fails refuses the flow.
+        let issuer_keys =
+            issuer_keys::IssuerKeys::gather(ctx.http().as_ref(), &issuer_metadata, false)
+                .await
+                .map_err(|err| flow_error(err.to_string()))?;
+
         // Fail closed: an unreachable PDP or an untrusted issuer refuses
         // the flow. No fallback to client-asserted trust.
         let trust_info = trust::evaluate_issuer_trust(
             ctx.pdp().as_ref(),
             &offer.credential_issuer,
-            &issuer_metadata,
+            &issuer_keys,
         )
         .await
         .map_err(|err| match &err {
@@ -280,6 +288,7 @@ impl FlowHandler for Oid4vciFlow {
             ctx,
             &offer.credential_issuer,
             &issuer_metadata,
+            &issuer_keys,
             &offer.credential_configuration_ids,
         )
         .await;
@@ -1051,25 +1060,26 @@ async fn resume_authorization_code(
     // A configuration with a malformed SIROS advertisement is not offered.
     privatedata::drop_malformed(&mut issuer_metadata);
 
+    // The issuer's keys, again: the resume reads and fetches them anew.
+    let issuer_keys = issuer_keys::IssuerKeys::gather(ctx.http().as_ref(), &issuer_metadata, false)
+        .await
+        .map_err(|err| flow_error(err.to_string()))?;
+
     // Fail closed, again: the resume re-evaluates the issuer's trust.
-    trust::evaluate_issuer_trust(
-        ctx.pdp().as_ref(),
-        &offer.credential_issuer,
-        &issuer_metadata,
-    )
-    .await
-    .map_err(|err| match &err {
-        // The typed -31006 data (go-wmp's NewUntrustedIssuerData): the
-        // class reason, the refused issuer, the PDP's detail, and the
-        // retryable flag.
-        TrustError::Untrusted { issuer, reason } => {
-            HandlerError::Rpc(wmp_core::error::RpcError::new(
-                wmp_core::error::ERR_FLOW_ERROR,
-                Some(trust::untrusted_issuer_data(issuer, reason)),
-            ))
-        }
-        _ => flow_error(err.to_string()),
-    })?;
+    trust::evaluate_issuer_trust(ctx.pdp().as_ref(), &offer.credential_issuer, &issuer_keys)
+        .await
+        .map_err(|err| match &err {
+            // The typed -31006 data (go-wmp's NewUntrustedIssuerData): the
+            // class reason, the refused issuer, the PDP's detail, and the
+            // retryable flag.
+            TrustError::Untrusted { issuer, reason } => {
+                HandlerError::Rpc(wmp_core::error::RpcError::new(
+                    wmp_core::error::ERR_FLOW_ERROR,
+                    Some(trust::untrusted_issuer_data(issuer, reason)),
+                ))
+            }
+            _ => flow_error(err.to_string()),
+        })?;
 
     // The entitlement check, again, on the resume (ARF 6.6.2.3): the
     // same additive question after the same fail-closed trust
@@ -1079,6 +1089,7 @@ async fn resume_authorization_code(
         ctx,
         &offer.credential_issuer,
         &issuer_metadata,
+        &issuer_keys,
         &offer.credential_configuration_ids,
     )
     .await;

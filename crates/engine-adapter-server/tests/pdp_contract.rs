@@ -208,6 +208,11 @@ async fn the_evaluation_binds_the_authzen_shape_and_the_tac_bearer() {
         "the keys object is a jwk resource: {bound}"
     );
     assert_eq!(
+        bound["resource"]["key"],
+        serde_json::json!([{"kty": "EC"}]),
+        "a JWK Set's keys are the key array, as go-wallet-backend's NormalizeJWKS flattens it: {bound}"
+    );
+    assert_eq!(
         bound["action"],
         serde_json::json!({"name": "credential-issuer"}),
         "the issuance side names its action: {bound}"

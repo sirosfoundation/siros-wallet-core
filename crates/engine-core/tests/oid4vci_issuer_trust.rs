@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use engine_core::oid4vci::issuer::resolve_issuer_metadata;
+use engine_core::oid4vci::issuer_keys::IssuerKeys;
 use engine_core::oid4vci::signed_metadata::SignedMetadataRefusal;
 use engine_core::oid4vci::trust::evaluate_issuer_trust;
 use engine_core::oid4vci::types::{IssuerMetadata, IssuerMetadataError, MetadataType};
@@ -205,12 +206,32 @@ async fn resolve(
     resolve_issuer_metadata(http, issuer, policy, true, NOW).await
 }
 
+/// The HTTP port of metadata that names no key by URL: nothing is fetched.
+struct NoFetch;
+
+#[async_trait::async_trait]
+impl engine_ports::HttpClient for NoFetch {
+    async fn send(
+        &self,
+        request: engine_ports::HttpRequest,
+    ) -> Result<engine_ports::HttpResponse, engine_ports::HttpError> {
+        panic!("unexpected fetch of {}", request.url)
+    }
+}
+
+/// The issuer's keys of `metadata`, gathered as the flow gathers them.
+async fn keys_of(metadata: &IssuerMetadata) -> IssuerKeys {
+    IssuerKeys::gather(&NoFetch, metadata, false)
+        .await
+        .expect("the keys gather")
+}
+
 /// The key material the trust decision on `metadata` sends the PDP.
 async fn key_material(metadata: &IssuerMetadata) -> Value {
     let pdp = CapturingPdp {
         request: Mutex::new(None),
     };
-    evaluate_issuer_trust(&pdp, &metadata.credential_issuer, metadata)
+    evaluate_issuer_trust(&pdp, &metadata.credential_issuer, &keys_of(metadata).await)
         .await
         .expect("the PDP trusts");
     let request = pdp
@@ -593,7 +614,7 @@ async fn an_unsigned_document_without_key_members_sends_empty_material() {
     let pdp = CapturingPdp {
         request: Mutex::new(None),
     };
-    evaluate_issuer_trust(&pdp, ISSUER, &metadata)
+    evaluate_issuer_trust(&pdp, ISSUER, &keys_of(&metadata).await)
         .await
         .expect("trusted");
     let request = pdp

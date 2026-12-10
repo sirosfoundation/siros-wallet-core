@@ -712,16 +712,20 @@ fn key_material_type(key_material: &[u8]) -> &'static str {
 /// shape: an ARRAY (go-trust's golden testdata: `key: [ {...the JWK...} ]`,
 /// `key: ["<x5c cert>", ...]`; the backend proxy binds `[]interface{}` and a
 /// bare object fails it with a 400, found driving a JWK-keyed issuer through
-/// the same route the app-side adapter hit on-device). Empty/unparseable
+/// the same route the app-side adapter hit on-device). A JWK Set gives its
+/// `keys`, each a JWK of the array, as go-wallet-backend's `NormalizeJWKS`
+/// flattens one (`pkg/trust/service.go:91-121`). Empty/unparseable
 /// material stays null — go-trust treats a null key as a resolution-only
 /// request (the registry question), which is the adapter's own answer for
 /// material it could not extract.
 fn key_material_value(key_material: &[u8]) -> serde_json::Value {
     match serde_json::from_slice::<serde_json::Value>(key_material) {
         Ok(serde_json::Value::Array(items)) => serde_json::Value::Array(items),
-        Ok(value @ (serde_json::Value::Object(_) | serde_json::Value::String(_))) => {
-            serde_json::Value::Array(vec![value])
-        }
+        Ok(serde_json::Value::Object(set)) => match set.get("keys") {
+            Some(keys @ serde_json::Value::Array(_)) => keys.clone(),
+            _ => serde_json::Value::Array(vec![serde_json::Value::Object(set)]),
+        },
+        Ok(value @ serde_json::Value::String(_)) => serde_json::Value::Array(vec![value]),
         Ok(_) => serde_json::Value::Null,
         Err(_) => serde_json::Value::Null,
     }

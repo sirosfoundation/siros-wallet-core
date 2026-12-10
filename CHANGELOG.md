@@ -31,6 +31,18 @@ All notable changes to this workspace. The format follows
 
 ### Security
 
+- **The issuer's trust decision reads each key the unsigned metadata publishes**, as
+  go-wallet-backend's engine reads them (`internal/engine/oid4vci.go:1936-1998`):
+  - The key material is the issuer's `jwks`, else its `jwks_uri`, else a configuration's `jwks`
+    or `jwks_uri`. A signed metadata gives the key its signature verified under, alone.
+  - The engine fetches a `jwks_uri` under the issuer metadata's 10 MB limit. The PDP receives the
+    fetched JWK Set in place of the URI text.
+  - A source that is no JWK Set refuses the flow before the PDP is asked. So does a fetch that
+    fails, answers a status other than 200, exceeds the limit or holds no JWK Set. Go logs such a
+    failure and takes the next source.
+  - The entitlement evaluation receives the same key material.
+  - engine-adapter-server sends a JWK Set's keys as the AuthZEN resource's key array, as
+    go-wallet-backend's `NormalizeJWKS` flattens one.
 - **siros-mdoc never discloses nym_auth's `bsc` and `psc` (nym_auth rulebook, "Non-disclosure")**:
   - An `mso_mdoc` query that asks for `bsc` or `psc` of `eu.nym_auth.v1` is invalid
     (`invalid_request`, `Undisclosable`). A PID in the item layout carries both beside its other
