@@ -8,9 +8,10 @@ use siros_mdoc::stored::StoredMdoc;
 use siros_mdoc::{Handover, SessionTranscript};
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
-    self, AnsweredOption, PresentError, Presentation, Presented, SignAsk, SigningAlgorithm,
-    Timestamp, Unsigned, Usable,
+    self, AnsweredOption, Awaiting, FormatAsk, PresentError, Presentation, Presented, SignAsk,
+    SigningAlgorithm, Timestamp, Unsigned, Usable,
 };
+use siros_openid4vp::ids::{CredentialId, FormatId};
 use siros_openid4vp::plugins::{Fault, FindingData, Members, OptionIndex};
 use siros_openid4vp::request::Query;
 use siros_openid4vp::session::Session;
@@ -19,14 +20,13 @@ use siros_trust::{AdmittedIssuer, IssuerChain, TrustStore, Unadmitted};
 
 use super::query::{stored, Answering};
 use super::text::Unproved;
-use super::{caused, fault, NymHost, NymProver, NymSecrets};
+use super::{caused, fault, NymHost, NymSecrets};
 use crate::date::DateTime;
 use crate::outcome::{CredentialCode, ZkpError};
 use crate::presenter::{self, ProveError};
-use crate::prover::Prover;
 use crate::registry::{self, Shape};
-use crate::rulebook::NymAuthRulebook;
 use crate::signature::{Signature, SignatureAlgorithm};
+use crate::wire::ProofAnswer;
 
 /// What phase 2 finds of a credential and an option at the platform's clock, which phase 1 could
 /// not check: the option's finding (`Finding::Format`).
@@ -204,19 +204,39 @@ fn admitted(
     Ok(AdmittedIssuer::resolve(query, Some(&chain), &store, time))
 }
 
-/// The last step of [`AnsweredOption::present`], which the keystore's signature resumes (design
-/// decision D2): the prover's job from the device signature, the host's proof, and the
-/// `ZkpPresentation` (`zkp_req`, Section 6.1). The presentation is the base64url, without
-/// padding, of its CBOR. The device key is on P-256, and signs ES256 (nym_auth rulebook,
-/// "Binding").
-fn proved(
-    prepared: &registry::Prepared,
+/// The step of [`AnsweredOption::present`] that the keystore's signature resumes (design
+/// decision D2): the prover's job from the device signature, asked of the host's prover as the
+/// format's ask. Its input is the job on the wire ([`crate::wire`]). The device key is on P-256,
+/// and signs ES256 (nym_auth rulebook, "Binding").
+fn signed(
+    prepared: registry::Prepared,
+    format: &FormatId<'_>,
+    credential: &CredentialId<'_>,
     signature: host::Signature,
-    prover: &dyn Prover<NymAuthRulebook>,
-) -> Result<Presentation, PresentError> {
+) -> Result<Presented, PresentError> {
     let signature = Signature::parse(SignatureAlgorithm::Es256, &signature.into_bytes())
         .map_err(|e| caused(detail!("the keystore's device signature"), e))?;
-    let presentation = prepared.prove(&signature, prover).map_err(unproved)?;
+    let job = prepared.job(&signature).map_err(unproved)?;
+    let input = job
+        .encode()
+        .map_err(|e| caused(detail!("the prover's job on the wire"), e))?;
+    let ask = FormatAsk::new(format, credential, input);
+    Ok(Presented::Awaiting(Awaiting::new(ask, move |answer| {
+        proved(&prepared, &answer).map(Presented::Ready)
+    })))
+}
+
+/// The last step of [`AnsweredOption::present`], which the host's prover resumes: its answer on
+/// the wire, and the `ZkpPresentation` of its proof (`zkp_req`, Section 6.1). The presentation
+/// is the base64url, without padding, of its CBOR.
+fn proved(prepared: &registry::Prepared, answer: &[u8]) -> Result<Presentation, PresentError> {
+    let output = match ProofAnswer::decode(answer)
+        .map_err(|e| caused(detail!("the host prover's answer"), e))?
+    {
+        ProofAnswer::Proved(output) => output,
+        ProofAnswer::Refused(failure) => return Err(unproved(ProveError::from(failure))),
+    };
+    let presentation = prepared.assemble(&output).map_err(unproved)?;
     let bytes = presentation
         .encode()
         .map_err(|e| caused(detail!("the ZkpPresentation"), e))?;
@@ -271,26 +291,27 @@ impl<H: NymHost> AnsweredOption<H> for NymOption<'_> {
 
     /// [`NymOption::statement`] prepares the data to sign. The presentation then waits on the
     /// device key's ES256 signature over it (nym_auth rulebook, "Binding"). Once the keystore
-    /// signs, [`proved`] proves through the host's prover and assembles.
+    /// signs, [`signed`] asks the host's prover for the proof, and [`proved`] assembles its
+    /// answer (design decision D2).
     fn present(
         &self,
         members: &Members,
         session: &Session<'_>,
         host: &H,
     ) -> Result<Presented, PresentError> {
-        use siros_openid4vp::host::Host;
         let prepared = self.statement(members, session, host)?;
         let es256 = SignatureAlgorithm::Es256.jose_name();
         let algorithm = SigningAlgorithm::parse(es256)
             .ok_or_else(|| fault(detail!("{es256} is no signing algorithm", es256 = es256)))?;
+        let credential = self.credential.credential().id.clone().into_owned();
         let ask = SignAsk::new(
-            &self.credential.credential().id,
+            &credential,
             algorithm,
             prepared.data_to_sign().as_bytes().to_vec(),
         );
-        let prover = host.get::<dyn NymProver>().prover();
-        Ok(Presented::Unsigned(Unsigned::new(ask, move |signature| {
-            proved(&prepared, signature, prover.as_ref())
+        let format = self.answering.read().query().format().clone().into_owned();
+        Ok(Presented::Unsigned(Unsigned::then(ask, move |signature| {
+            signed(prepared, &format, &credential, signature)
         })))
     }
 }

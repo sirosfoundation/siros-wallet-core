@@ -1,7 +1,8 @@
 //! The `zkp_req` plug-in through the core's flows. The request is signed, by URI, under
 //! `x509_san_dns`, answered in `direct_post.jwt`. Phase 1 matches and consents; phase 2 presents
-//! in the `vp_token` the core seals. The Verifier's checks (`verify::verify`) accept each presentation with the test
-//! prover's verifier. Its pseudonym is the one each source of truth gives:
+//! in the `vp_token` the core seals. The test prover answers the plug-in's proof ask over the wire.
+//! The Verifier's checks (`verify::verify`) accept each presentation with the test prover's
+//! verifier. Its pseudonym is the one each source of truth gives:
 //! - the v1 items: the `sha-256` PRF written out (`testing::expected_pseudonym`);
 //! - nym_auth 0.7's decoy-digest layout: the rulebook's vector,
 //!   `expected.pseudonyms_aes128.known-offender-matching-ssc`.
@@ -28,7 +29,7 @@ use siros_explain::Explain;
 use siros_mdoc::{Handover, HandoverUri, SessionTranscript};
 use siros_openid4vp::arrival::{DcApiProtocols, Received};
 use siros_openid4vp::envelope::Envelope;
-use siros_openid4vp::host::{Haip, Platform, RequestDecryption, Timestamp};
+use siros_openid4vp::host::{Haip, Platform, RequestDecryption, SignFailed, Timestamp};
 use siros_openid4vp::ids::Origin;
 use siros_openid4vp::ids::{ClientId, Nonce, QueryId};
 use siros_openid4vp::json::{Node, Object};
@@ -46,23 +47,23 @@ use siros_x509::X509SanDns;
 use siros_zkp_catalogues::catalogue::CatalogueRule;
 use siros_zkp_catalogues::date::DateTime;
 use siros_zkp_catalogues::plugin::{
-    NymProver, NymSecrets, QueryRule, Registered, RegistrationError, Unpaired, ZkpReq, DOCUMENT,
+    NymSecrets, QueryRule, Registered, RegistrationError, Unpaired, ZkpReq, DOCUMENT,
 };
 use siros_zkp_catalogues::policy::{PolicyRule, RequestRefusal};
 use siros_zkp_catalogues::presenter::Session;
 use siros_zkp_catalogues::testing::v07::{client_metadata07, query07, vectors};
 use siros_zkp_catalogues::verifier_id::{Intermediary, VerifierId, VerifierIdForm, VerifierIdRule};
 use siros_zkp_catalogues::verify::{verify, Tolerance, VerifyInput};
+use siros_zkp_catalogues::wire::ProofAnswer;
 use support::*;
 
 siros_testkit::test_host! {
-    /// The wallet's host: the platform at the proof time, the holders' device keys, the test
-    /// prover and the seeds the issuers delivered.
+    /// The wallet's host: the platform at the proof time, the holders' device keys and the seeds
+    /// the issuers delivered.
     pub struct Wallet {
         handles {
             platform: TestPlatform => Platform,
             keystore: DeviceHaip => Haip,
-            prover: TestProver => NymProver,
             secrets: TestSecrets => NymSecrets,
         }
         zero_sized { TestRequestDecryption => RequestDecryption }
@@ -107,7 +108,6 @@ fn host(now: i64, holdings: &[&Holding]) -> Wallet {
                 .map(|holding| (holding.id.to_owned(), holding.device.clone()))
                 .collect(),
         },
-        prover: TestProver { fail: None },
         secrets: TestSecrets {
             seeds: holdings
                 .iter()
@@ -175,7 +175,20 @@ fn respond(
             host,
         )?
         .respond(|resource| Published::default().answer(resource), host)?
-        .sign(|ask| host.keystore.sign(ask), host)?;
+        .complete(
+            |ask| host.keystore.sign(ask),
+            |ask| {
+                ProofAnswer::of(ask.input(), &TestProver { fail: None })
+                    .encode()
+                    .map_err(|e| {
+                        SignFailed::Fault(siros_testkit::caused(
+                            siros_openid4vp::detail!("the test prover's answer"),
+                            e,
+                        ))
+                    })
+            },
+            host,
+        )?;
         Ok(sealed(built.delivery(), &built.response().json()))
     })
 }
