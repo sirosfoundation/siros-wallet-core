@@ -28,6 +28,11 @@ impl BitString {
         Self(Vec::with_capacity(bits))
     }
 
+    /// Appends one bit.
+    pub fn push_bit(&mut self, bit: bool) {
+        self.0.push(bit);
+    }
+
     /// Appends the bits of `bytes`, bit j of byte d at offset 8d + j of the run.
     pub fn push_bytes(&mut self, bytes: &[u8]) {
         for byte in bytes {

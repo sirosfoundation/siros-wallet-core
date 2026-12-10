@@ -157,7 +157,7 @@ pub enum Refusal {
     /// The statement does not prepare in the session: the prove error's own code.
     Prove(#[from] ProveError),
     /// No system reads the credential's layout for the Verifier: the selection's own code
-    /// (`credential_form`, or `system_not_listed`).
+    /// (`system_not_listed`).
     Selection(#[from] Selection),
 }
 

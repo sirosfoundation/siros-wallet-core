@@ -382,8 +382,6 @@ enum Rule {
     NoLayout,
     /// The Verifier lists no system that reads the credential's layout: excluded.
     NotListed,
-    /// nym_auth 0.7's item layout, which no system reads yet: excluded as `credential_form`.
-    CredentialForm,
     /// A query for another credential type, which no system proves over: excluded.
     OtherType,
     /// `proof_backend_values` is empty (`zkp_req`, Section 1.2): `invalid_request`.
@@ -409,7 +407,6 @@ fn the_plugin_refuses_by_its_rules() {
         Rule::UnsupportedOption,
         Rule::NoLayout,
         Rule::NotListed,
-        Rule::CredentialForm,
         Rule::OtherType,
         Rule::Formats,
         Rule::Items,
@@ -421,7 +418,6 @@ fn the_plugin_refuses_by_its_rules() {
             Rule::UnsupportedOption => unsupported_option(&holding),
             Rule::NoLayout => no_layout(&holding, &ds),
             Rule::NotListed => not_listed(&holding),
-            Rule::CredentialForm => credential_form(&ds),
             Rule::OtherType => other_type(&holding),
             Rule::Formats => formats(&holding),
             Rule::Items => items(&holding),
@@ -518,30 +514,12 @@ fn not_listed(holding: &Holding) {
 
 /// The item layout: `bsc` as a data element of `eu.nym_auth.v1` (nym_auth 0.7, "Layouts"). The
 /// registration takes it; no system reads it until its system file pins an artifact.
-fn credential_form(ds: &Issuer) {
-    let spec = Spec {
-        namespace: siros_zkp_catalogues::layout::V07_NAMESPACE,
-        seed_element: "bsc",
-        ..Spec::default()
-    };
-    let holding = Holding {
-        id: "nym-item",
-        stored: issue(ds, &spec),
-        device: key(spec.device),
-        seed: spec.seed,
-    };
-    excluded_alone(
-        &signed_request(&query(Some("18+"), true), NONCE),
-        &host(NOW, &[&holding]),
-        holding.held(),
-        Unpaired::CredentialForm,
-    );
-}
-
-/// A `zkp_req` query whose `doctype_value` is no nym_auth `docType`.
+/// A `zkp_req` query for a `bbs_cd` schema of no rulebook of the wallet. An `mso_mdoc` query of
+/// any `docType` is a nym_auth query (nym_auth 0.7, "Credential Query").
 fn other_type(holding: &Holding) {
     let mut query = query(Some("18+"), true);
-    query["meta"]["doctype_value"] = json!("org.example.membership.1");
+    query["meta"] =
+        json!({"source_format": "bbs_cd", "schema_id_value": "org.example.membership.1"});
     excluded_alone(
         &signed_request(&query, NONCE),
         &host(NOW, &[holding]),

@@ -77,9 +77,7 @@ impl Layout {
         match self {
             Self::V1Items => &[NymAuthSystem::LongfellowV1, NymAuthSystem::VegaV1],
             Self::DecoyDigest => &[NymAuthSystem::LongfellowV07],
-            // `systems/longfellow-nym_auth-0.7-item.md` publishes no artifact yet (its
-            // Section 8): no system reads the item layout until its pin exists.
-            Self::Item => &[],
+            Self::Item => &[NymAuthSystem::LongfellowV07Item],
         }
     }
 }
@@ -88,19 +86,15 @@ impl Layout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("{}", self.code())]
 pub enum Selection {
-    /// No registered system reads the attestation's layout: `credential_form` (the system
-    /// rulebooks, Section 9).
-    NoSystem,
     /// The Verifier lists no system that reads the layout on a listed proof backend.
     NotListed,
 }
 
 impl Selection {
-    /// A stable identifier: `credential_form`, or `system_not_listed`.
+    /// A stable identifier: `system_not_listed`.
     #[must_use]
     pub fn code(self) -> &'static str {
         match self {
-            Self::NoSystem => "credential_form",
             Self::NotListed => "system_not_listed",
         }
     }
@@ -113,12 +107,9 @@ impl Layout {
     ///
     /// # Errors
     ///
-    /// [`Selection`]: no system reads the layout, or the Verifier lists none that does.
+    /// [`Selection`]: the Verifier lists no system that reads the layout.
     pub fn select(self, formats: &siros_zkp_req::ZkpFormats) -> Result<NymAuthSystem, Selection> {
         let systems = self.systems();
-        if systems.is_empty() {
-            return Err(Selection::NoSystem);
-        }
         formats
             .systems()
             .iter()
@@ -397,6 +388,32 @@ pub enum ItemFault {
     Validity,
     /// The issuer's signature has another length than ES256's.
     Signature,
+    /// S, I_b or I_p has more bytes than the circuits read.
+    TooLong(ItemPart),
+}
+
+/// A byte string the item system's circuits hash (`systems/longfellow-nym_auth-0.7-item.md`,
+/// Section 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ItemPart {
+    /// S, the issuer's `Sig_structure`: at most L_S,max = 8,183 bytes.
+    SigStructure,
+    /// I_b, the `IssuerSignedItemBytes` of `bsc`: at most L_I,max = 183 bytes.
+    BscItem,
+    /// I_p, the `IssuerSignedItemBytes` of `psc`: at most L_I,max = 183 bytes.
+    PscItem,
+}
+
+impl ItemPart {
+    /// The most bytes the circuits hash: 128 SHA-256 blocks for S and 3 for an item, less the
+    /// 9 bytes of padding (`systems/longfellow-nym_auth-0.7-item.md`, Section 2).
+    #[must_use]
+    pub fn max_len(self) -> usize {
+        match self {
+            Self::SigStructure => 8_183,
+            Self::BscItem | Self::PscItem => 183,
+        }
+    }
 }
 
 impl ItemFault {
@@ -413,6 +430,7 @@ impl ItemFault {
             Self::Positions(_) => "item_layout",
             Self::Validity => "validity",
             Self::Signature => "issuer_signature_length",
+            Self::TooLong(_) => "item_length",
         }
     }
 }
@@ -437,9 +455,9 @@ pub struct ItemMdoc {
 impl ItemMdoc {
     /// Reads `mdoc` in the item layout, as Section 2 gives its form: `issuerAuth` in ES256, a
     /// P-256 device key with exactly the labels 1, -1, -2 and -3, the `bsc` and `psc` items,
-    /// every data item of the MSO and of both items with the shortest head, and the validity
-    /// fields as date-times. It records the
-    /// positions of Section 4.1 where the issuer's bytes hold the values.
+    /// every data item of the MSO and of both items with the shortest head, S and both items
+    /// within the lengths the circuits hash, and the validity fields as date-times. It records
+    /// the positions of Section 4.1 where the issuer's bytes hold the values.
     ///
     /// # Errors
     ///
@@ -474,6 +492,15 @@ impl ItemMdoc {
         }
         .ok_or(ItemFault::DeviceKey)?;
         let sig_structure = auth.sig_structure().as_bytes();
+        for (part, bytes) in [
+            (ItemPart::SigStructure, sig_structure),
+            (ItemPart::BscItem, bsc_item.bytes()),
+            (ItemPart::PscItem, psc_item.bytes()),
+        ] {
+            if bytes.len() > part.max_len() {
+                return Err(ItemFault::TooLong(part));
+            }
+        }
         let time = |at: usize| {
             sig_structure
                 .get(at..at + 20)

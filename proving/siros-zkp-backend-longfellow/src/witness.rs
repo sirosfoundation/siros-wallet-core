@@ -11,19 +11,25 @@
 //! - [`digits`]: dates and date-times as digit strings, and their public slots;
 //! - [`mac`]: the linked values, the MAC keys, the challenge and the tags (Section 3);
 //! - [`ecdsa_advice`]: the advice of one ECDSA P-256 verification;
-//! - [`signature_circuit`]: the vectors of the signature circuit, which every layout proves.
+//! - [`signature_circuit`]: the vectors of the signature circuit, which every layout proves;
+//! - [`opening`]: the opening of `bsc` and the pseudonym, under one AES-128 key schedule;
+//! - [`statement`]: the public values of Section 4, which both layouts share.
 //!
-//! [`decoy`] composes them for the decoy-digest layout (Sections 2, 4 and 7).
+//! [`decoy`] composes them for the decoy-digest layout (Sections 2, 4 and 7), and [`item`] for
+//! the item layout (`systems/longfellow-nym_auth-0.7-item.md`, Section 7.1).
 
 pub mod aes128;
 pub mod bits;
 pub mod decoy;
 pub mod digits;
 pub mod ecdsa_advice;
+pub mod item;
 pub mod mac;
+pub mod opening;
 pub mod plucker;
 pub mod sha256;
 pub mod signature_circuit;
+pub mod statement;
 
 use runtime_algebra::gf2_128::Gf2_128Field;
 use runtime_algebra::p256::P256Field;

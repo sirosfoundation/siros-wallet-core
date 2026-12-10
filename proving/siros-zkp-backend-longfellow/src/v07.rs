@@ -1,12 +1,18 @@
-//! `urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd`, the
-//! decoy-digest system of `systems/longfellow-nym_auth-0.7.md`, on `longfellow-libzk-v1`: its
-//! artifact and the two circuits it holds.
+//! nym_auth 0.7's systems on `longfellow-libzk-v1`: their artifacts, the two circuits each
+//! archive holds, and the composition of both circuits on one transcript.
 //!
-//! [`Circuits::load`] reads both circuits from the pinned archive. It checks the decompressed
-//! archive against its pin, each entry against the system file's table (Section 8), and each
-//! circuit's id, which the circuit reader recomputes. [`V07Prover`] and [`V07Verifier`] compose
-//! them as `longfellow-libzk-v1` defines, with Section 3's parameters. Their input vectors come
-//! from the witness program of [`crate::witness::decoy`] (Section 7).
+//! - `urn:circuits:sha256:218a72dea317cfcde2e715860e6b3a5dda2c67260f4cf9e8311c62ef900c34bd`, the
+//!   decoy-digest system of `systems/longfellow-nym_auth-0.7.md`: [`V07Prover`] and
+//!   [`V07Verifier`], over the witness program of [`crate::witness::decoy`].
+//! - `urn:circuits:sha256:8f4da4177413586c2c54fe0ec358fb2b3ae8dc83c5d4ffd8453066a62cb6c173`, the
+//!   item-layout system of `systems/longfellow-nym_auth-0.7-item.md`: [`V07ItemProver`] and
+//!   [`V07ItemVerifier`], over the witness program of [`crate::witness::item`].
+//!
+//! [`Circuits::load`] reads both circuits from a pinned archive. It checks the decompressed
+//! archive against its pin, each entry against the system rulebook's table (Section 8), and each
+//! circuit's id, which the circuit reader recomputes. The provers and verifiers compose the
+//! circuits as `longfellow-libzk-v1` defines, with Section 3's parameters. Both systems share
+//! the signature circuit and the public slots of Section 4.
 
 use core_algebra::proto::GF2_16_BASIS_V1;
 use core_proto::circuit::{Circuit, FieldID};
@@ -17,211 +23,94 @@ use runtime_algebra::lch14_reed_solomon::Lch14InterpolatorFactory;
 use runtime_algebra::p256::{P256Field, P256Subfield};
 use runtime_algebra::reed_solomon::FftInterpolatorFactory;
 use runtime_algebra::subfield::BinarySubfield;
+use runtime_algebra::subfield::Subfield as _;
 use runtime_algebra::SupportsFFT as _;
 use runtime_ligero::param::LigeroConfig;
-use runtime_proto::ZkProof as CircuitProof;
+use runtime_proto::{ZkProof as CircuitProof, ZkProofGeometry};
 use runtime_random::secure::SecureRandomEngine;
 use runtime_random::{RandomEngine as _, Transcript};
 use runtime_zk::common::ZkContext;
 use runtime_zk::{ZkProver, ZkVerifier};
-use siros_zkp_catalogues::artifact::{ArtifactPin, Pinned, Unobtained};
+use siros_zkp_catalogues::artifact::{ArchivePin, ArtifactPin, EntryPin, Pinned, Unobtained};
 use siros_zkp_catalogues::attestation::Opening;
+use siros_zkp_catalogues::layout::Attested;
 use siros_zkp_catalogues::prover::{
     ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,
 };
 use siros_zkp_catalogues::rulebook::NymAuthRulebook;
-use siros_zkp_catalogues::system::{NymAuthSystem, V07_ARTIFACT};
+use siros_zkp_catalogues::system::{NymAuthSystem, V07_ARCHIVE, V07_ITEM_ARCHIVE};
 use siros_zkp_catalogues::verifier_id::{pseudonym_aes128, PseudonymValue};
 use siros_zkp_req::ZkProof;
 
-use crate::lfa2::{Archive, ArchiveError, HeaderError, Lfc2Header};
-use crate::witness::decoy::{DecoyCredential, DecoyStatement, DecoyWitness};
-use crate::witness::mac::{Challenge, MacKeys, Tags, LINKED};
-use crate::witness::CircuitFields;
+use crate::lfa2::{Archive, ArchiveError, ArchiveMismatch};
+use crate::witness::decoy::{DecoyCredential, DecoyWitness};
+use crate::witness::item::{ItemParts, ItemWitness, Positions, WitnessError};
+use crate::witness::mac::{Challenge, LinkedValues, MacKeys, Tags, LINKED};
+use crate::witness::statement::V07Statement;
+use crate::witness::{CircuitFields, HashInput, SignatureInput};
 
-/// The LFC2 field id of GF(2^128).
-pub const GF2_128: u64 = 4;
-/// The LFC2 field id of P-256's base field.
-pub const P256: u64 = 1;
-
-/// The archive header and entry table of Section 8.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArchivePin {
-    /// The creation time.
-    pub created_at: &'static str,
-    /// The author.
-    pub author: &'static str,
-    /// The generator.
-    pub generator: &'static str,
-    /// The SHA-256 of the entries' circuit ids.
-    pub combined_id: [u8; 32],
-    /// The entries, in archive order: `hash`, then `sig`.
-    pub entries: [EntryPin; 2],
+/// A system of nym_auth 0.7 on `longfellow-libzk-v1`, by the layout it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum V07Layout {
+    /// `systems/longfellow-nym_auth-0.7.md`.
+    DecoyDigest,
+    /// `systems/longfellow-nym_auth-0.7-item.md`.
+    Item,
 }
 
-/// One entry of Section 8's table: where the circuit lies, and what it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EntryPin {
-    /// The offset of the LFC2 circuit in the decompressed archive.
-    pub offset: usize,
-    /// The LFC2 field id.
-    pub field: u64,
-    /// The circuit id.
-    pub circuit_id: [u8; 32],
-    /// The LFC2 circuit: its entry name, length and SHA-256.
-    pub lfc2: ArtifactPin,
-    /// The inputs, the constant 1 included.
-    pub inputs: u64,
-    /// The public inputs, the constant 1 included.
-    pub public_inputs: u64,
-    /// The subfield boundary.
-    pub subfield_boundary: u64,
-    /// The layers.
-    pub layers: u64,
-}
+impl V07Layout {
+    /// The system.
+    #[must_use]
+    pub fn system(self) -> NymAuthSystem {
+        match self {
+            Self::DecoyDigest => NymAuthSystem::LongfellowV07,
+            Self::Item => NymAuthSystem::LongfellowV07Item,
+        }
+    }
 
-/// `systems/longfellow-nym_auth-0.7.md`, Section 8.
-pub static ARCHIVE: ArchivePin = ArchivePin {
-    created_at: "2026-11-02T00:00:00Z",
-    author: "SIROS Foundation",
-    generator: "nym-auth-zk-v07 circuits v1",
-    combined_id: [
-        0x77, 0x48, 0x18, 0x99, 0xad, 0x14, 0x3c, 0xff, 0x93, 0xee, 0xca, 0x2e, 0x6f, 0x4c, 0xb7,
-        0x78, 0x79, 0xed, 0x8e, 0xc4, 0x44, 0x05, 0x0b, 0xd8, 0x71, 0x9f, 0x4c, 0x91, 0x9f, 0x63,
-        0xeb, 0x10,
-    ],
-    entries: [
-        EntryPin {
-            offset: 489,
-            field: GF2_128,
-            circuit_id: [
-                0x18, 0xd5, 0x04, 0xfe, 0x83, 0x93, 0xd4, 0xeb, 0x3f, 0xd8, 0xf5, 0x52, 0x86, 0x81,
-                0xf9, 0x4a, 0xe5, 0xfe, 0xab, 0xf8, 0x8e, 0x36, 0xea, 0xb9, 0xee, 0x3c, 0x30, 0x24,
-                0x7e, 0xe0, 0xb0, 0x73,
-            ],
-            lfc2: ArtifactPin {
-                name: "hash",
-                len: 489_438,
-                sha256: [
-                    0x23, 0x8c, 0x78, 0xa3, 0xbe, 0xe8, 0x7b, 0xd5, 0xec, 0xe3, 0xeb, 0x53, 0xca,
-                    0x53, 0x9c, 0x34, 0x44, 0xdf, 0xee, 0x7e, 0x0f, 0x5b, 0xcc, 0xe6, 0x46, 0xa0,
-                    0x47, 0xf4, 0x47, 0xee, 0xbb, 0x4c,
-                ],
-            },
-            inputs: 9_183,
-            public_inputs: 267,
-            subfield_boundary: 9_175,
-            layers: 16,
-        },
-        EntryPin {
-            offset: 489_927,
-            field: P256,
-            circuit_id: [
-                0x55, 0xcd, 0x9b, 0x6e, 0x51, 0x5d, 0xf8, 0x3d, 0x21, 0x54, 0x09, 0x81, 0x86, 0x55,
-                0xda, 0xcc, 0x78, 0xe4, 0x52, 0x0f, 0x78, 0x95, 0xe7, 0x58, 0x10, 0x80, 0x54, 0xa5,
-                0x7f, 0x11, 0xa3, 0x44,
-            ],
-            lfc2: ArtifactPin {
-                name: "sig",
-                len: 74_805,
-                sha256: [
-                    0xdf, 0x01, 0x50, 0x50, 0x4f, 0x77, 0x75, 0x8f, 0x18, 0xac, 0xe2, 0x79, 0x0c,
-                    0x9a, 0xba, 0xb2, 0xe4, 0x52, 0xb4, 0x80, 0x61, 0x8c, 0xd0, 0x6f, 0x7d, 0x71,
-                    0x05, 0x9c, 0x5a, 0x64, 0x50, 0x0f,
-                ],
-            },
-            inputs: 4_508,
-            public_inputs: 899,
-            subfield_boundary: 4_508,
-            layers: 9,
-        },
-    ],
-};
+    /// The table of the system's archive (Section 8).
+    #[must_use]
+    pub fn archive(self) -> &'static ArchivePin {
+        match self {
+            Self::DecoyDigest => &V07_ARCHIVE,
+            Self::Item => &V07_ITEM_ARCHIVE,
+        }
+    }
 
-/// What of an archive differs from Section 8's table.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ArchiveMismatch {
-    /// The creation time, the author or the generator.
-    #[error("the archive header differs")]
-    Header,
-    /// The combined id.
-    #[error("the combined id differs")]
-    CombinedId,
-    /// The archive holds another number of entries.
-    #[error("the archive holds {0} entries")]
-    Entries(usize),
-    /// The entry at this position has another name.
-    #[error("entry {0} has another name")]
-    Name(usize),
-    /// The entry lies at another offset.
-    #[error("entry {0} lies at another offset")]
-    Offset(usize),
-    /// The archive states another circuit id for the entry.
-    #[error("the archive states another circuit id for entry {0}")]
-    StatedId(usize),
-    /// The entry's LFC2 bytes are not the pinned circuit.
-    #[error("entry {0} is not the pinned circuit")]
-    Circuit(usize, #[source] Unobtained),
-    /// The entry has no LFC2 header.
-    #[error("entry {0} has no LFC2 header")]
-    Lfc2(usize, #[source] HeaderError),
-    /// The entry's LFC2 header states another field, size or depth.
-    #[error("the LFC2 header of entry {0} differs")]
-    Geometry(usize),
-}
+    /// The Ligero parameters of the hash circuit (Section 3): `rateinv` 7, `nreq` 132, and
+    /// `block_enc` 2,555 for the decoy-digest circuit and 8,189 for the item circuit.
+    fn hash_ligero(self) -> LigeroConfig {
+        let block_enc = match self {
+            Self::DecoyDigest => 2_555,
+            Self::Item => 8_189,
+        };
+        LigeroConfig {
+            rateinv: 7,
+            nreq: 132,
+            block_enc,
+        }
+    }
 
-impl ArchivePin {
-    /// Checks `archive` against the table.
-    ///
-    /// # Errors
-    ///
-    /// [`ArchiveMismatch`]: the first field that differs.
-    pub fn check(&self, archive: &Archive<'_>) -> Result<(), ArchiveMismatch> {
-        if (archive.created_at, archive.author, archive.generator)
-            != (self.created_at, self.author, self.generator)
-        {
-            return Err(ArchiveMismatch::Header);
+    /// The Ligero parameters of the signature circuit (Section 3).
+    fn sig_ligero(self) -> LigeroConfig {
+        LigeroConfig {
+            rateinv: 7,
+            nreq: 132,
+            block_enc: 4_031,
         }
-        if archive.combined_id != self.combined_id {
-            return Err(ArchiveMismatch::CombinedId);
+    }
+
+    /// The transcript seed's ASCII bytes, which e2 follows (Section 3).
+    fn transcript(self) -> &'static [u8] {
+        match self {
+            Self::DecoyDigest => b"nym_auth/v1/mdoc-v07/longfellow",
+            Self::Item => b"nym_auth/v1/mdoc-v07-item/longfellow",
         }
-        if archive.entries.len() != self.entries.len() {
-            return Err(ArchiveMismatch::Entries(archive.entries.len()));
-        }
-        for (index, (entry, pin)) in archive.entries.iter().zip(&self.entries).enumerate() {
-            if entry.name != pin.lfc2.name {
-                return Err(ArchiveMismatch::Name(index));
-            }
-            if entry.offset != pin.offset {
-                return Err(ArchiveMismatch::Offset(index));
-            }
-            if entry.circuit_id != pin.circuit_id {
-                return Err(ArchiveMismatch::StatedId(index));
-            }
-            pin.lfc2
-                .check(entry.lfc2)
-                .map_err(|e| ArchiveMismatch::Circuit(index, e))?;
-            let header =
-                Lfc2Header::read(entry.lfc2).map_err(|e| ArchiveMismatch::Lfc2(index, e))?;
-            let stated = (
-                header.field,
-                header.inputs,
-                header.public_inputs,
-                header.subfield_boundary,
-                header.layers,
-            );
-            let pinned = (
-                pin.field,
-                pin.inputs,
-                pin.public_inputs,
-                pin.subfield_boundary,
-                pin.layers,
-            );
-            if stated != pinned {
-                return Err(ArchiveMismatch::Geometry(index));
-            }
-        }
-        Ok(())
+    }
+
+    /// Whether the statement is one of this system on this backend.
+    fn serves(self, statement: &Statement<NymAuthSystem>) -> bool {
+        statement.system == self.system() && self.system().runs_on(&statement.proof_backend)
     }
 }
 
@@ -253,7 +142,7 @@ pub enum ArtifactError {
     },
 }
 
-/// The two circuits of the system.
+/// The two circuits of a system.
 pub struct Circuits {
     /// `hash`, over GF(2^128).
     pub hash: Circuit<Gf2_128Field>,
@@ -262,24 +151,26 @@ pub struct Circuits {
 }
 
 impl Circuits {
-    /// Reads both circuits from the pinned `nym_auth_mdoc_v07.lfa2.zst`.
+    /// Reads both circuits of `layout`'s system from its pinned archive.
     ///
     /// # Errors
     ///
     /// [`ArtifactError`]: the first check the file fails.
-    pub fn load(archive: &Pinned) -> Result<Self, ArtifactError> {
-        if *archive.pin() != V07_ARTIFACT.compressed {
-            return Err(ArtifactError::Pin(V07_ARTIFACT.compressed));
+    pub fn load(layout: V07Layout, archive: &Pinned) -> Result<Self, ArtifactError> {
+        let artifact = layout.system().circuit_artifact();
+        if *archive.pin() != artifact.compressed {
+            return Err(ArtifactError::Pin(artifact.compressed));
         }
-        let content = zstd::bulk::decompress(archive.bytes(), V07_ARTIFACT.content.len)
+        let content = zstd::bulk::decompress(archive.bytes(), artifact.content.len)
             .map_err(ArtifactError::Decompress)?;
-        V07_ARTIFACT
+        artifact
             .content
             .check(&content)
             .map_err(ArtifactError::Content)?;
         let read = Archive::read(&content).map_err(ArtifactError::Archive)?;
-        ARCHIVE.check(&read).map_err(ArtifactError::Table)?;
-        let [hash_pin, sig_pin] = &ARCHIVE.entries;
+        let table = layout.archive();
+        read.check(table).map_err(ArtifactError::Table)?;
+        let [hash_pin, sig_pin] = &table.entries;
         let [hash_entry, sig_entry] = read.entries.as_slice() else {
             return Err(ArtifactError::Table(ArchiveMismatch::Entries(
                 read.entries.len(),
@@ -321,31 +212,90 @@ fn circuit<F: core_algebra::SerializableField>(
     Ok(circuit)
 }
 
-/// The Ligero parameters of the hash circuit (Section 3).
-const HASH_LIGERO: LigeroConfig = LigeroConfig {
-    rateinv: 7,
-    nreq: 132,
-    block_enc: 2_555,
-};
-
-/// The Ligero parameters of the signature circuit (Section 3).
-const SIG_LIGERO: LigeroConfig = LigeroConfig {
-    rateinv: 7,
-    nreq: 132,
-    block_enc: 4_031,
-};
-
-/// The transcript seed's 31 ASCII bytes, which e2 follows (Section 3).
-const TRANSCRIPT: &[u8; 31] = b"nym_auth/v1/mdoc-v07/longfellow";
-
 /// `longfellow-libzk-v1`, "Transcript": the Verifier rejects a `zk_proof` over 1 MiB before
 /// reading it.
 const MAX_ZK_PROOF: usize = 1 << 20;
 
-/// Whether the statement is one of this system on this backend.
-fn serves(statement: &Statement<NymAuthSystem>) -> bool {
-    statement.system == NymAuthSystem::LongfellowV07
-        && NymAuthSystem::LongfellowV07.runs_on(&statement.proof_backend)
+/// The private values of one proof, the MAC keys aside: what a witness program gives the
+/// composition (Section 7).
+pub trait PrivateInputs {
+    /// The hash circuit's private inputs under `keys`.
+    fn hash_private(&self, field: &Gf2_128Field, keys: &MacKeys) -> Vec<HashInput>;
+    /// The signature circuit's private inputs under `keys`.
+    fn sig_private(&self, field: &P256Field, keys: &MacKeys) -> Vec<SignatureInput>;
+    /// m_1 … m_4 (Section 3).
+    fn linked(&self) -> &LinkedValues;
+    /// The pseudonym, a public input of the hash circuit (Section 4).
+    fn pseudonym(&self) -> &[u8; 32];
+}
+
+impl PrivateInputs for DecoyWitness {
+    fn hash_private(&self, field: &Gf2_128Field, keys: &MacKeys) -> Vec<HashInput> {
+        DecoyWitness::hash_private(self, field, keys)
+    }
+
+    fn sig_private(&self, field: &P256Field, keys: &MacKeys) -> Vec<SignatureInput> {
+        DecoyWitness::sig_private(self, field, keys)
+    }
+
+    fn linked(&self) -> &LinkedValues {
+        DecoyWitness::linked(self)
+    }
+
+    fn pseudonym(&self) -> &[u8; 32] {
+        DecoyWitness::pseudonym(self)
+    }
+}
+
+impl PrivateInputs for ItemWitness {
+    fn hash_private(&self, field: &Gf2_128Field, keys: &MacKeys) -> Vec<HashInput> {
+        ItemWitness::hash_private(self, field, keys)
+    }
+
+    fn sig_private(&self, field: &P256Field, keys: &MacKeys) -> Vec<SignatureInput> {
+        ItemWitness::sig_private(self, field, keys)
+    }
+
+    fn linked(&self) -> &LinkedValues {
+        ItemWitness::linked(self)
+    }
+
+    fn pseudonym(&self) -> &[u8; 32] {
+        ItemWitness::pseudonym(self)
+    }
+}
+
+/// A circuit of a system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CircuitName {
+    /// The hash circuit, over GF(2^128).
+    Hash,
+    /// The signature circuit, over P-256's base field.
+    Signature,
+}
+
+/// Why the composition made no proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ProveError {
+    /// The CSPRNG gave no MAC key.
+    #[error("no MAC key")]
+    Keys,
+    /// An input vector has another length than its circuit takes.
+    #[error("the {0:?} circuit's inputs have another length")]
+    Length(CircuitName),
+    /// The transcript gave no challenge.
+    #[error("no challenge")]
+    Challenge,
+    /// The field refused a coordinate of the issuer key.
+    #[error("the issuer key's coordinates")]
+    IssuerKey,
+    /// The witness does not satisfy the circuit: an output is not zero, or a gate's constraint
+    /// fails (`longfellow-libzk-v1`, "Proof generation").
+    #[error("the witness does not satisfy the {0:?} circuit")]
+    Unsatisfied(CircuitName),
+    /// The proof does not encode.
+    #[error("the {0:?} circuit's proof does not encode")]
+    Encoding(CircuitName),
 }
 
 /// The fields of both circuits and the hash circuit's commitment subfield (`longfellow-libzk-v1`,
@@ -372,9 +322,9 @@ impl Fields {
     }
 }
 
-/// The transcript, seeded with Section 3's 31 bytes and e2.
-fn transcript(e2: &[u8; 32]) -> Transcript {
-    let mut seed = TRANSCRIPT.to_vec();
+/// The transcript, seeded with Section 3's bytes and e2.
+fn transcript(layout: V07Layout, e2: &[u8; 32]) -> Transcript {
+    let mut seed = layout.transcript().to_vec();
     seed.extend_from_slice(e2);
     Transcript::new(&seed)
 }
@@ -386,81 +336,50 @@ fn challenge(transcript: &mut Transcript) -> Option<Challenge> {
         .map(Challenge::from_le_bytes)
 }
 
-/// The prover of the system.
-pub struct V07Prover {
-    hash: ZkProver<2, Gf2_128Field>,
-    sig: ZkProver<4, P256Field>,
-}
-
-impl V07Prover {
-    /// Loads the prover from the pinned `nym_auth_mdoc_v07.lfa2.zst`.
-    ///
-    /// # Errors
-    ///
-    /// [`ArtifactError`]: the first check the file fails ([`Circuits::load`]).
-    pub fn load(archive: &Pinned) -> Result<Self, ArtifactError> {
-        let circuits = Circuits::load(archive)?;
-        Ok(Self {
-            hash: ZkProver::new(circuits.hash, HASH_LIGERO),
-            sig: ZkProver::new(circuits.sig, SIG_LIGERO),
-        })
-    }
-}
-
 /// The private inputs of one circuit: their count is the circuit's inputs less its public
 /// inputs, which the runtime asserts.
 fn private_count<F: core_algebra::SerializableField>(circuit: &Circuit<F>) -> usize {
     circuit.raw.ninput.saturating_sub(circuit.raw.npublic_input)
 }
 
-impl Prover<NymAuthRulebook> for V07Prover {
-    /// Section 7: the tests of step 1, the input vectors of step 2 from
-    /// [`crate::witness::decoy`], and the proof of step 3: both commitments on one transcript,
-    /// the challenge, the tags, then both proofs. `zk_proof` is t_1 ‖ … ‖ t_4 ‖ π_1 ‖ π_2.
-    ///
-    /// A credential outside the form of Section 2 gives [`ProverFailure::CredentialForm`]. Every
-    /// other failure gives [`ProverFailure::Failed`].
-    fn prove(&self, job: &ProofJob<NymAuthRulebook>) -> Result<ProofOutput, ProverFailure> {
-        let statement = job.statement();
-        if !serves(statement) {
-            return Err(ProverFailure::Unavailable);
-        }
-        let Opening::Bsc(birth_date) = job.opening() else {
-            return Err(ProverFailure::CredentialForm);
-        };
-        let publics = DecoyStatement::new(statement).map_err(|_| ProverFailure::Failed)?;
-        let credential = DecoyCredential::read(job.issuer_signed())
-            .map_err(|_| ProverFailure::CredentialForm)?;
-        let device_signature = <[u8; 64]>::try_from(job.device_signature().as_bytes())
-            .map_err(|_| ProverFailure::Failed)?;
-        let fields = Fields::new();
-        let witness = DecoyWitness::check(
-            &fields.circuit,
-            &publics,
-            &credential,
-            job.secret_seed(),
-            birth_date.as_bytes(),
-            &device_signature,
-        )
-        .map_err(|_| ProverFailure::Failed)?;
-        // `ProofOutput`: the pseudonym equals the catalogue's value.
-        let pseudonym = *witness.pseudonym();
-        if pseudonym_aes128(job.secret_seed(), publics.aes_block()).as_bytes() != &pseudonym {
-            return Err(ProverFailure::Failed);
-        }
+/// The provers of a system's two circuits.
+struct Composer {
+    layout: V07Layout,
+    hash: ZkProver<2, Gf2_128Field>,
+    sig: ZkProver<4, P256Field>,
+}
 
+impl Composer {
+    fn load(layout: V07Layout, archive: &Pinned) -> Result<Self, ArtifactError> {
+        let circuits = Circuits::load(layout, archive)?;
+        Ok(Self {
+            layout,
+            hash: ZkProver::new(circuits.hash, layout.hash_ligero()),
+            sig: ZkProver::new(circuits.sig, layout.sig_ligero()),
+        })
+    }
+
+    /// `longfellow-libzk-v1`, "Transcript": both commitments on one transcript, the challenge,
+    /// the tags, then both proofs. `zk_proof` is t_1 ‖ … ‖ t_4 ‖ π_1 ‖ π_2 (Section 3).
+    fn prove(
+        &self,
+        publics: &V07Statement,
+        witness: &dyn PrivateInputs,
+    ) -> Result<ZkProof, ProveError> {
+        let fields = Fields::new();
         let mut rng = SecureRandomEngine::new();
         let mut keys = [[0; 16]; LINKED];
         for key in &mut keys {
-            *key = <[u8; 16]>::try_from(rng.bytes(16)).map_err(|_| ProverFailure::Failed)?;
+            *key = <[u8; 16]>::try_from(rng.bytes(16)).map_err(|_| ProveError::Keys)?;
         }
         let keys = MacKeys::from_le_bytes(keys);
         let hash_private = witness.hash_private(fields.gf2(), &keys);
         let sig_private = witness.sig_private(fields.p256(), &keys);
-        if hash_private.len() != private_count(&self.hash.circuit)
-            || sig_private.len() != private_count(&self.sig.circuit)
-        {
-            return Err(ProverFailure::Failed);
+        if hash_private.len() != private_count(&self.hash.circuit) {
+            return Err(ProveError::Length(CircuitName::Hash));
+        }
+        if sig_private.len() != private_count(&self.sig.circuit) {
+            return Err(ProveError::Length(CircuitName::Signature));
         }
 
         let hash_interpolator = Lch14InterpolatorFactory::new(fields.gf2(), &fields.hash_subfield);
@@ -481,7 +400,7 @@ impl Prover<NymAuthRulebook> for V07Prover {
         };
         let sig_subfield = P256Subfield::new(fields.p256());
 
-        let mut transcript = transcript(publics.e2());
+        let mut transcript = transcript(self.layout, publics.e2());
         let (hash_commitment, hash_geometry) = self.hash.commit(
             &hash_private,
             &hash_context,
@@ -496,16 +415,17 @@ impl Prover<NymAuthRulebook> for V07Prover {
             &mut rng,
             &sig_subfield,
         );
-        let c = challenge(&mut transcript).ok_or(ProverFailure::Failed)?;
+        let c = challenge(&mut transcript).ok_or(ProveError::Challenge)?;
         let tags = keys.tags(fields.gf2(), witness.linked(), &c);
-        let hash_public = publics.hash_public(fields.gf2(), &pseudonym, &c, &tags);
+        let hash_public = publics.hash_public(fields.gf2(), witness.pseudonym(), &c, &tags);
         let sig_public = publics
             .sig_public(fields.p256(), &c, &tags)
-            .map_err(|_| ProverFailure::Failed)?;
-        if hash_public.len() != self.hash.circuit.raw.npublic_input
-            || sig_public.len() != self.sig.circuit.raw.npublic_input
-        {
-            return Err(ProverFailure::Failed);
+            .map_err(|_| ProveError::IssuerKey)?;
+        if hash_public.len() != self.hash.circuit.raw.npublic_input {
+            return Err(ProveError::Length(CircuitName::Hash));
+        }
+        if sig_public.len() != self.sig.circuit.raw.npublic_input {
+            return Err(ProveError::Length(CircuitName::Signature));
         }
         let hash_proof = self
             .hash
@@ -516,7 +436,7 @@ impl Prover<NymAuthRulebook> for V07Prover {
                 &mut transcript,
                 &hash_context,
             )
-            .map_err(|_| ProverFailure::Failed)?;
+            .map_err(|_| ProveError::Unsatisfied(CircuitName::Hash))?;
         let sig_proof = self
             .sig
             .prove(
@@ -526,7 +446,7 @@ impl Prover<NymAuthRulebook> for V07Prover {
                 &mut transcript,
                 &sig_context,
             )
-            .map_err(|_| ProverFailure::Failed)?;
+            .map_err(|_| ProveError::Unsatisfied(CircuitName::Signature))?;
 
         let mut zk_proof = tags.to_le_bytes().to_vec();
         hash_proof
@@ -536,62 +456,132 @@ impl Prover<NymAuthRulebook> for V07Prover {
                 fields.gf2(),
                 &fields.hash_subfield,
             )
-            .map_err(|_| ProverFailure::Failed)?;
+            .map_err(|_| ProveError::Encoding(CircuitName::Hash))?;
         sig_proof
             .write_to_buf(&mut zk_proof, &sig_geometry, fields.p256(), &sig_subfield)
-            .map_err(|_| ProverFailure::Failed)?;
-        Ok(ProofOutput {
-            zk_proof: ZkProof::new(zk_proof),
-            pseudonym: PseudonymValue::new(pseudonym),
-        })
+            .map_err(|_| ProveError::Encoding(CircuitName::Signature))?;
+        Ok(ZkProof::new(zk_proof))
     }
 }
 
-/// The verifier of the system.
-pub struct V07Verifier {
+/// The verifiers of a system's two circuits, and the geometry of each circuit's proof.
+struct Checker {
+    layout: V07Layout,
     hash: ZkVerifier<2, Gf2_128Field>,
     sig: ZkVerifier<4, P256Field>,
+    hash_geometry: ZkProofGeometry,
+    sig_geometry: ZkProofGeometry,
 }
 
-impl V07Verifier {
-    /// Loads the verifier from the pinned `nym_auth_mdoc_v07.lfa2.zst`.
-    ///
-    /// # Errors
-    ///
-    /// [`ArtifactError`]: the first check the file fails ([`Circuits::load`]).
-    pub fn load(archive: &Pinned) -> Result<Self, ArtifactError> {
-        let circuits = Circuits::load(archive)?;
-        Ok(Self {
-            hash: ZkVerifier::new(circuits.hash, HASH_LIGERO),
-            sig: ZkVerifier::new(circuits.sig, SIG_LIGERO),
-        })
+/// A `zk_proof`, read: the tags and both circuits' proofs.
+struct Parsed {
+    tags: Tags,
+    hash: CircuitProof<2, Gf2_128Field>,
+    sig: CircuitProof<4, P256Field>,
+}
+
+/// What of a `zk_proof`'s length the transcript chooses (`longfellow-libzk-v1`, "Proof format").
+/// Each circuit's Ligero proof opens `nreq` columns at positions the transcript draws, and its
+/// Merkle multi-proof holds one 32-byte node per sibling the opened columns do not give. The
+/// rest of the proof has the same length for every witness of the circuits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProofShape {
+    /// The Merkle nodes of the hash circuit's proof, then of the signature circuit's.
+    pub merkle_nodes: [usize; 2],
+    /// The opened entries encoded in the commitment's subfield, in each circuit's proof.
+    pub subfield_entries: [usize; 2],
+}
+
+impl ProofShape {
+    /// The bytes of one Merkle node.
+    pub const NODE: usize = 32;
+
+    /// The proof's length less its Merkle nodes.
+    #[must_use]
+    pub fn fixed_len(&self, zk_proof: &ZkProof) -> usize {
+        let [hash, sig] = self.merkle_nodes;
+        zk_proof
+            .as_bytes()
+            .len()
+            .saturating_sub(Self::NODE * (hash + sig))
     }
 }
 
-impl ProofVerifier<NymAuthSystem> for V07Verifier {
-    /// `longfellow-libzk-v1`, "Transcript": the Verifier reads the four tags and both proofs,
-    /// rejects leftover bytes, replays both commitments, derives c, and verifies both proofs
-    /// on the public inputs of Section 4.
-    fn verify(
-        &self,
-        statement: &Statement<NymAuthSystem>,
-        pseudonym: &PseudonymValue,
-        zk_proof: &ZkProof,
-    ) -> Result<(), ProofFailure> {
-        if !serves(statement) {
-            return Err(ProofFailure::Internal);
-        }
+impl Checker {
+    fn load(layout: V07Layout, archive: &Pinned) -> Result<Self, ArtifactError> {
+        let circuits = Circuits::load(layout, archive)?;
+        let hash = ZkVerifier::new(circuits.hash, layout.hash_ligero());
+        let sig = ZkVerifier::new(circuits.sig, layout.sig_ligero());
+        let fields = Fields::new();
+        let hash_interpolator = Lch14InterpolatorFactory::new(fields.gf2(), &fields.hash_subfield);
+        let p256_2 = Fp2Field::new(fields.p256());
+        let sig_interpolator = FftInterpolatorFactory::new(
+            fields.p256(),
+            &p256_2,
+            p256_2.omega(),
+            p256_2.omega_order(),
+        );
+        let hash_geometry = hash.geometry(&ZkContext {
+            f: fields.gf2(),
+            make_interpolator: &hash_interpolator,
+        });
+        let sig_geometry = sig.geometry(&ZkContext {
+            f: fields.p256(),
+            make_interpolator: &sig_interpolator,
+        });
+        Ok(Self {
+            layout,
+            hash,
+            sig,
+            hash_geometry,
+            sig_geometry,
+        })
+    }
+
+    /// `longfellow-libzk-v1`, "Proof format": the four tags, then both proofs, and no byte
+    /// after them. The Verifier rejects a `zk_proof` over 1 MiB before reading it.
+    fn read(&self, fields: &Fields, zk_proof: &ZkProof) -> Result<Parsed, ProofFailure> {
         let bytes = zk_proof.as_bytes();
         if bytes.len() > MAX_ZK_PROOF {
             return Err(ProofFailure::Encoding);
         }
-        let publics = DecoyStatement::new(statement).map_err(|_| ProofFailure::Internal)?;
         let (tag_bytes, mut rest) = bytes
             .split_first_chunk::<{ 16 * LINKED }>()
             .ok_or(ProofFailure::Encoding)?;
-        let tags = Tags::from_le_bytes(tag_bytes);
+        let hash = CircuitProof::read(
+            &mut rest,
+            &self.hash_geometry,
+            fields.gf2(),
+            &fields.hash_subfield,
+        )
+        .map_err(|_| ProofFailure::Encoding)?;
+        let sig = CircuitProof::read(
+            &mut rest,
+            &self.sig_geometry,
+            fields.p256(),
+            &P256Subfield::new(fields.p256()),
+        )
+        .map_err(|_| ProofFailure::Encoding)?;
+        if !rest.is_empty() {
+            return Err(ProofFailure::Encoding);
+        }
+        Ok(Parsed {
+            tags: Tags::from_le_bytes(tag_bytes),
+            hash,
+            sig,
+        })
+    }
 
+    /// `longfellow-libzk-v1`, "Transcript": the Verifier reads `zk_proof`, replays both
+    /// commitments, derives c, and verifies both proofs on the public inputs of Section 4.
+    fn verify(
+        &self,
+        publics: &V07Statement,
+        pseudonym: &PseudonymValue,
+        zk_proof: &ZkProof,
+    ) -> Result<(), ProofFailure> {
         let fields = Fields::new();
+        let parsed = self.read(&fields, zk_proof)?;
         let hash_interpolator = Lch14InterpolatorFactory::new(fields.gf2(), &fields.hash_subfield);
         let hash_context = ZkContext {
             f: fields.gf2(),
@@ -608,41 +598,287 @@ impl ProofVerifier<NymAuthSystem> for V07Verifier {
             f: fields.p256(),
             make_interpolator: &sig_interpolator,
         };
-        let sig_subfield = P256Subfield::new(fields.p256());
 
-        let hash_proof = CircuitProof::read(
-            &mut rest,
-            &self.hash.geometry(&hash_context),
-            fields.gf2(),
-            &fields.hash_subfield,
-        )
-        .map_err(|_| ProofFailure::Encoding)?;
-        let sig_proof = CircuitProof::read(
-            &mut rest,
-            &self.sig.geometry(&sig_context),
-            fields.p256(),
-            &sig_subfield,
-        )
-        .map_err(|_| ProofFailure::Encoding)?;
-        if !rest.is_empty() {
-            return Err(ProofFailure::Encoding);
-        }
-
-        let mut transcript = transcript(publics.e2());
+        let mut transcript = transcript(self.layout, publics.e2());
         self.hash
-            .recv_commitment(&hash_proof, &mut transcript, &hash_context);
+            .recv_commitment(&parsed.hash, &mut transcript, &hash_context);
         self.sig
-            .recv_commitment(&sig_proof, &mut transcript, &sig_context);
+            .recv_commitment(&parsed.sig, &mut transcript, &sig_context);
         let c = challenge(&mut transcript).ok_or(ProofFailure::Internal)?;
-        let hash_public = publics.hash_public(fields.gf2(), pseudonym.as_bytes(), &c, &tags);
+        let hash_public = publics.hash_public(fields.gf2(), pseudonym.as_bytes(), &c, &parsed.tags);
         let sig_public = publics
-            .sig_public(fields.p256(), &c, &tags)
+            .sig_public(fields.p256(), &c, &parsed.tags)
             .map_err(|_| ProofFailure::Internal)?;
         self.hash
-            .verify(hash_public, &hash_proof, &mut transcript, &hash_context)
+            .verify(hash_public, &parsed.hash, &mut transcript, &hash_context)
             .map_err(|_| ProofFailure::Invalid)?;
         self.sig
-            .verify(sig_public, &sig_proof, &mut transcript, &sig_context)
+            .verify(sig_public, &parsed.sig, &mut transcript, &sig_context)
             .map_err(|_| ProofFailure::Invalid)
+    }
+
+    /// The shape of `zk_proof`.
+    fn shape(&self, zk_proof: &ZkProof) -> Result<ProofShape, ProofFailure> {
+        let fields = Fields::new();
+        let parsed = self.read(&fields, zk_proof)?;
+        let sig_subfield = P256Subfield::new(fields.p256());
+        let in_subfield = |entries: &[HashInput]| {
+            entries
+                .iter()
+                .filter(|entry| fields.hash_subfield.contains(entry))
+                .count()
+        };
+        Ok(ProofShape {
+            merkle_nodes: [
+                parsed.hash.com_proof.merkle.path.len(),
+                parsed.sig.com_proof.merkle.path.len(),
+            ],
+            subfield_entries: [
+                in_subfield(&parsed.hash.com_proof.req),
+                parsed
+                    .sig
+                    .com_proof
+                    .req
+                    .iter()
+                    .filter(|entry| sig_subfield.contains(entry))
+                    .count(),
+            ],
+        })
+    }
+}
+
+/// The proof output of `zk_proof` with the witness's pseudonym, which must equal the
+/// catalogue's value for the job (`ProofOutput`).
+fn output(
+    job: &ProofJob<NymAuthRulebook>,
+    publics: &V07Statement,
+    pseudonym: [u8; 32],
+    zk_proof: ZkProof,
+) -> Result<ProofOutput, ProverFailure> {
+    if pseudonym_aes128(job.secret_seed(), publics.aes_block()).as_bytes() != &pseudonym {
+        return Err(ProverFailure::Failed);
+    }
+    Ok(ProofOutput {
+        zk_proof,
+        pseudonym: PseudonymValue::new(pseudonym),
+    })
+}
+
+/// The prover of the decoy-digest system.
+pub struct V07Prover(Composer);
+
+impl V07Prover {
+    /// Loads the prover from the pinned `nym_auth_mdoc_v07.lfa2.zst`.
+    ///
+    /// # Errors
+    ///
+    /// [`ArtifactError`]: the first check the file fails ([`Circuits::load`]).
+    pub fn load(archive: &Pinned) -> Result<Self, ArtifactError> {
+        Composer::load(V07Layout::DecoyDigest, archive).map(Self)
+    }
+}
+
+impl Prover<NymAuthRulebook> for V07Prover {
+    /// Section 7: the tests of step 1, the input vectors of step 2 from
+    /// [`crate::witness::decoy`], and the proof of step 3.
+    ///
+    /// A credential outside the form of Section 2 gives [`ProverFailure::CredentialForm`]. Every
+    /// other failure gives [`ProverFailure::Failed`].
+    fn prove(&self, job: &ProofJob<NymAuthRulebook>) -> Result<ProofOutput, ProverFailure> {
+        let statement = job.statement();
+        if !V07Layout::DecoyDigest.serves(statement) {
+            return Err(ProverFailure::Unavailable);
+        }
+        let Opening::Bsc(birth_date) = job.opening() else {
+            return Err(ProverFailure::CredentialForm);
+        };
+        let publics = V07Statement::new(statement).map_err(|_| ProverFailure::Failed)?;
+        let credential = DecoyCredential::read(job.issuer_signed())
+            .map_err(|_| ProverFailure::CredentialForm)?;
+        let device_signature = <[u8; 64]>::try_from(job.device_signature().as_bytes())
+            .map_err(|_| ProverFailure::Failed)?;
+        let witness = DecoyWitness::check(
+            &CircuitFields::new(),
+            &publics,
+            &credential,
+            job.secret_seed(),
+            birth_date.as_bytes(),
+            &device_signature,
+        )
+        .map_err(|_| ProverFailure::Failed)?;
+        let zk_proof = self
+            .0
+            .prove(&publics, &witness)
+            .map_err(|_| ProverFailure::Failed)?;
+        output(job, &publics, *witness.pseudonym(), zk_proof)
+    }
+}
+
+/// The verifier of the decoy-digest system.
+pub struct V07Verifier(Checker);
+
+impl V07Verifier {
+    /// Loads the verifier from the pinned `nym_auth_mdoc_v07.lfa2.zst`.
+    ///
+    /// # Errors
+    ///
+    /// [`ArtifactError`]: the first check the file fails ([`Circuits::load`]).
+    pub fn load(archive: &Pinned) -> Result<Self, ArtifactError> {
+        Checker::load(V07Layout::DecoyDigest, archive).map(Self)
+    }
+}
+
+impl ProofVerifier<NymAuthSystem> for V07Verifier {
+    fn verify(
+        &self,
+        statement: &Statement<NymAuthSystem>,
+        pseudonym: &PseudonymValue,
+        zk_proof: &ZkProof,
+    ) -> Result<(), ProofFailure> {
+        if !V07Layout::DecoyDigest.serves(statement) {
+            return Err(ProofFailure::Internal);
+        }
+        let publics = V07Statement::new(statement).map_err(|_| ProofFailure::Internal)?;
+        self.0.verify(&publics, pseudonym, zk_proof)
+    }
+}
+
+/// The prover of the item-layout system.
+pub struct V07ItemProver(Composer);
+
+impl V07ItemProver {
+    /// Loads the prover from the pinned `nym_auth_mdoc_v07_item.lfa2.zst`.
+    ///
+    /// # Errors
+    ///
+    /// [`ArtifactError`]: the first check the file fails ([`Circuits::load`]).
+    pub fn load(archive: &Pinned) -> Result<Self, ArtifactError> {
+        Composer::load(V07Layout::Item, archive).map(Self)
+    }
+
+    /// The proof of `witness` under `publics`: the composition of Section 3 alone, for a
+    /// witness of [`ItemWitness::build`].
+    ///
+    /// # Errors
+    ///
+    /// [`ProveError`]: why no proof was made. A witness the circuits refuse gives
+    /// [`ProveError::Unsatisfied`].
+    pub fn prove_witness(
+        &self,
+        publics: &V07Statement,
+        witness: &dyn PrivateInputs,
+    ) -> Result<ZkProof, ProveError> {
+        self.0.prove(publics, witness)
+    }
+}
+
+impl Prover<NymAuthRulebook> for V07ItemProver {
+    /// Section 7: the tests of step 1 on the item-layout credential the job carries, the input
+    /// vectors of Section 7.1 from [`crate::witness::item`], and the proof.
+    ///
+    /// A credential outside the form of Section 2 gives [`ProverFailure::CredentialForm`]. Every
+    /// other failure gives [`ProverFailure::Failed`].
+    fn prove(&self, job: &ProofJob<NymAuthRulebook>) -> Result<ProofOutput, ProverFailure> {
+        let statement = job.statement();
+        if !V07Layout::Item.serves(statement) {
+            return Err(ProverFailure::Unavailable);
+        }
+        let (Attested::Item(item), Opening::Bsc(birth_date)) = (job.attestation(), job.opening())
+        else {
+            return Err(ProverFailure::CredentialForm);
+        };
+        let publics = V07Statement::new(statement).map_err(|_| ProverFailure::Failed)?;
+        let fixed = |bytes: &[u8]| <[u8; 64]>::try_from(bytes).map_err(|_| ProverFailure::Failed);
+        let issuer_signature = fixed(item.issuer_signature().as_bytes())?;
+        let device_signature = fixed(job.device_signature().as_bytes())?;
+        let device_y = item
+            .device_key()
+            .as_ec()
+            .and_then(|key| <[u8; 32]>::try_from(key.y()).ok())
+            .ok_or(ProverFailure::CredentialForm)?;
+        let recorded = item.positions();
+        let parts = ItemParts {
+            sig_structure: item.sig_structure(),
+            bsc_item: item.bsc_item(),
+            psc_item: item.psc_item(),
+            positions: Positions {
+                bsc_digest: recorded.bsc_digest(),
+                psc_digest: recorded.psc_digest(),
+                device_key_x: recorded.device_key_x(),
+                valid_from: recorded.valid_from(),
+                valid_until: recorded.valid_until(),
+                bsc_identifier: recorded.bsc_identifier(),
+                bsc_value: recorded.bsc_value(),
+                psc_identifier: recorded.psc_identifier(),
+            },
+            secret_seed: job.secret_seed(),
+            birth_date: birth_date.as_bytes(),
+            device_y: &device_y,
+            issuer_signature: &issuer_signature,
+            device_signature: &device_signature,
+        };
+        let witness =
+            ItemWitness::check(&CircuitFields::new(), &publics, &parts).map_err(|e| match e {
+                WitnessError::CredentialForm => ProverFailure::CredentialForm,
+                _ => ProverFailure::Failed,
+            })?;
+        let zk_proof = self
+            .0
+            .prove(&publics, &witness)
+            .map_err(|_| ProverFailure::Failed)?;
+        output(job, &publics, *witness.pseudonym(), zk_proof)
+    }
+}
+
+/// The verifier of the item-layout system.
+pub struct V07ItemVerifier(Checker);
+
+impl V07ItemVerifier {
+    /// Loads the verifier from the pinned `nym_auth_mdoc_v07_item.lfa2.zst`.
+    ///
+    /// # Errors
+    ///
+    /// [`ArtifactError`]: the first check the file fails ([`Circuits::load`]).
+    pub fn load(archive: &Pinned) -> Result<Self, ArtifactError> {
+        Checker::load(V07Layout::Item, archive).map(Self)
+    }
+
+    /// Verifies `zk_proof` and `pseudonym` against `publics`: the Verifier's checks of
+    /// `longfellow-libzk-v1` alone.
+    ///
+    /// # Errors
+    ///
+    /// [`ProofFailure`]: `zk_proof` does not encode, or a circuit's proof fails.
+    pub fn verify_statement(
+        &self,
+        publics: &V07Statement,
+        pseudonym: &PseudonymValue,
+        zk_proof: &ZkProof,
+    ) -> Result<(), ProofFailure> {
+        self.0.verify(publics, pseudonym, zk_proof)
+    }
+
+    /// The shape of `zk_proof`: what of its length the transcript chooses.
+    ///
+    /// # Errors
+    ///
+    /// [`ProofFailure::Encoding`]: `zk_proof` breaks the format of `longfellow-libzk-v1`.
+    pub fn shape(&self, zk_proof: &ZkProof) -> Result<ProofShape, ProofFailure> {
+        self.0.shape(zk_proof)
+    }
+}
+
+impl ProofVerifier<NymAuthSystem> for V07ItemVerifier {
+    fn verify(
+        &self,
+        statement: &Statement<NymAuthSystem>,
+        pseudonym: &PseudonymValue,
+        zk_proof: &ZkProof,
+    ) -> Result<(), ProofFailure> {
+        if !V07Layout::Item.serves(statement) {
+            return Err(ProofFailure::Internal);
+        }
+        let publics = V07Statement::new(statement).map_err(|_| ProofFailure::Internal)?;
+        self.0.verify(&publics, pseudonym, zk_proof)
     }
 }

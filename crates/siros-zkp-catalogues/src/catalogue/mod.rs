@@ -38,7 +38,7 @@ pub const UNDISCLOSABLE: [&str; 4] = ["ssc", "psc", "secret_seed", "birth_date"]
 /// The form of the attestation a query asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Form {
-    /// `mso_mdoc`, `doctype_value` [`MDOC_DOCTYPE`].
+    /// `mso_mdoc`, `doctype_value` [`MDOC_DOCTYPE`] or any `docType` in the item layout.
     Mdoc,
     /// `bbs_cd`, `schema_id_value` [`BBS_SCHEMA_ID`].
     BbsCd,
@@ -407,11 +407,11 @@ impl NymAuthQuery {
     }
 }
 
+/// The form a query asks for. nym_auth 0.7, "Credential Query": for `mso_mdoc`,
+/// `doctype_value` is `"eu.europa.ec.eudi.nym_auth.1"`, or any `docType` in the item layout.
 fn form_of(credential_type: &CredentialType) -> Result<Option<Form>, CatalogueRule> {
     match credential_type {
-        CredentialType::MsoMdoc { doctype } => {
-            Ok((doctype.as_str() == MDOC_DOCTYPE).then_some(Form::Mdoc))
-        }
+        CredentialType::MsoMdoc { .. } => Ok(Some(Form::Mdoc)),
         CredentialType::Profiled {
             source_format,
             meta,

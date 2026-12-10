@@ -1,10 +1,11 @@
 //! The `zkp_req` format on the engine (design §10.4, decision D2). A host that proves answers the
-//! seed and proof asks: nym_auth 0.7's decoy-digest vectors present on the core path, the proof
-//! asked after the device key's signature, and the Verifier's checks (`verify::verify`) accept
-//! each presentation against the statement the Verifier rebuilds from its own request. A host that
-//! does not prove keeps `main`'s path for the same request, before any End-User ask.
+//! seed and proof asks: nym_auth 0.7's decoy-digest vectors and the item-layout PID present on the
+//! core path, the proof asked after the device key's signature, and the Verifier's checks
+//! (`verify::verify`) accept each presentation against the statement the Verifier rebuilds from
+//! its own request. A host that does not prove keeps `main`'s path for the same request, before
+//! any End-User ask.
 //!
-//! The test prover answers here; proving's `engine_v07` runs the same flow with the 0.7 prover.
+//! The test prover answers here; proving's `engine_v07` runs the same flow with the 0.7 provers.
 
 mod common;
 
@@ -12,14 +13,15 @@ use std::sync::Arc;
 
 use common::zkp::{nym_host, run, verifier_session, zkp_metadata, zkp_query};
 use common::Log;
-use siros_zkp_catalogues::testing::v07::vectors;
+use siros_zkp_catalogues::testing::v07::{item_vectors, vectors};
 use siros_zkp_catalogues::testing::{TestProver, TestVerifier};
 use siros_zkp_catalogues::verify::{verify, Tolerance, VerifyInput};
 use siros_zkp_catalogues::wire::ProofAnswer;
 
 #[tokio::test]
 async fn a_host_that_proves_presents_nym_auth_0_7_on_the_core_path() {
-    for vector in vectors() {
+    let [_, _, pid] = item_vectors();
+    for vector in vectors().into_iter().chain([pid]) {
         let name = vector.name;
         let log = Arc::new(Log::default());
         let prove: common::Prove = Box::new(|job| {
@@ -47,8 +49,8 @@ async fn a_host_that_proves_presents_nym_auth_0_7_on_the_core_path() {
         );
         verify(
             &VerifyInput {
-                query: &zkp_query(),
-                client_metadata: &zkp_metadata(),
+                query: &zkp_query(&vector),
+                client_metadata: &zkp_metadata(&vector),
                 session: &verifier_session(),
                 presentation: &run.presentation(),
                 now: vector.proof_time(),

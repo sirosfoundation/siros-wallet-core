@@ -3007,6 +3007,8 @@ dependencies = [
  "engine-oid4vp",
  "engine-ports",
  "p256 0.14.0",
+ "runtime-algebra",
+ "runtime-sumcheck",
  "serde_json",
  "serde_urlencoded",
  "siros-mdoc",

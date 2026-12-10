@@ -17,6 +17,7 @@
 //! The inputs and the public inputs count the constant 1.
 
 use sha2::{Digest, Sha256};
+use siros_zkp_catalogues::artifact::{ArchivePin, Unobtained};
 
 /// The magic of an archive.
 const LFA2: &[u8; 4] = b"LFA2";
@@ -236,6 +237,94 @@ impl<'a> Archive<'a> {
     pub fn entry(&self, name: &str) -> Option<&Entry<'a>> {
         self.entries.iter().find(|entry| entry.name == name)
     }
+
+    /// Checks the archive against the table `pin` of a system rulebook's Section 8: the header,
+    /// the combined id, then each entry's name, offset, stated circuit id, LFC2 bytes and LFC2
+    /// header.
+    ///
+    /// # Errors
+    ///
+    /// [`ArchiveMismatch`]: the first field that differs.
+    pub fn check(&self, pin: &ArchivePin) -> Result<(), ArchiveMismatch> {
+        if (self.created_at, self.author, self.generator)
+            != (pin.created_at, pin.author, pin.generator)
+        {
+            return Err(ArchiveMismatch::Header);
+        }
+        if self.combined_id != pin.combined_id {
+            return Err(ArchiveMismatch::CombinedId);
+        }
+        if self.entries.len() != pin.entries.len() {
+            return Err(ArchiveMismatch::Entries(self.entries.len()));
+        }
+        for (index, (entry, pinned)) in self.entries.iter().zip(&pin.entries).enumerate() {
+            if entry.name != pinned.lfc2.name {
+                return Err(ArchiveMismatch::Name(index));
+            }
+            if entry.offset != pinned.offset {
+                return Err(ArchiveMismatch::Offset(index));
+            }
+            if entry.circuit_id != pinned.circuit_id {
+                return Err(ArchiveMismatch::StatedId(index));
+            }
+            pinned
+                .lfc2
+                .check(entry.lfc2)
+                .map_err(|e| ArchiveMismatch::Circuit(index, e))?;
+            let header =
+                Lfc2Header::read(entry.lfc2).map_err(|e| ArchiveMismatch::Lfc2(index, e))?;
+            let stated = (
+                header.field,
+                header.inputs,
+                header.public_inputs,
+                header.subfield_boundary,
+                header.layers,
+            );
+            let table = (
+                pinned.field.lfc2_id(),
+                pinned.inputs,
+                pinned.public_inputs,
+                pinned.subfield_boundary,
+                pinned.layers,
+            );
+            if stated != table {
+                return Err(ArchiveMismatch::Geometry(index));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What of an archive differs from its table.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ArchiveMismatch {
+    /// The creation time, the author or the generator.
+    #[error("the archive header differs")]
+    Header,
+    /// The combined id.
+    #[error("the combined id differs")]
+    CombinedId,
+    /// The archive holds another number of entries.
+    #[error("the archive holds {0} entries")]
+    Entries(usize),
+    /// The entry at this position has another name.
+    #[error("entry {0} has another name")]
+    Name(usize),
+    /// The entry lies at another offset.
+    #[error("entry {0} lies at another offset")]
+    Offset(usize),
+    /// The archive states another circuit id for the entry.
+    #[error("the archive states another circuit id for entry {0}")]
+    StatedId(usize),
+    /// The entry's LFC2 bytes are not the pinned circuit.
+    #[error("entry {0} is not the pinned circuit")]
+    Circuit(usize, #[source] Unobtained),
+    /// The entry has no LFC2 header.
+    #[error("entry {0} has no LFC2 header")]
+    Lfc2(usize, #[source] HeaderError),
+    /// The entry's LFC2 header states another field, size or depth.
+    #[error("the LFC2 header of entry {0} differs")]
+    Geometry(usize),
 }
 
 impl Lfc2Header {

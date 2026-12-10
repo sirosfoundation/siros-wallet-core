@@ -1,6 +1,7 @@
-//! The `zkp_req` flow of the engine tests, which proving's real-proof test runs too: the test
-//! Verifier's request for nym_auth 0.7's decoy-digest system, a vector's credential as the wallet
-//! registers it, a host that proves it, the flow, and the presentation the Verifier reads.
+//! The `zkp_req` flow of the engine tests, which proving's real-proof tests run too: the test
+//! Verifier's request for a nym_auth 0.7 vector's `docType` and system, the vector's credential as
+//! the wallet registers it, a host that proves it, the flow, and the presentation the Verifier
+//! reads.
 
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use siros_testkit::TestRequestDecryption;
 use siros_zkp_catalogues::plugin::{Registered, DOCUMENT};
 use siros_zkp_catalogues::presenter::Session;
 use siros_zkp_catalogues::request_object::ec_jwk_thumbprint;
-use siros_zkp_catalogues::testing::v07::{client_metadata07, query07, Vector};
+use siros_zkp_catalogues::testing::v07::Vector;
 use siros_zkp_catalogues::verifier_id::{Intermediary, VerifierId};
 
 use super::{
@@ -32,20 +33,22 @@ pub const NYM: &str = "nym";
 /// The range the query's `age_check` asks.
 pub const RANGE: &str = "13-17";
 
-/// The query of 0.7's system, `pseudonym` returned as `nym` and `age_check` over [`RANGE`].
-pub fn zkp_query() -> Value {
-    query07(Some(RANGE))
+/// The query for the vector's `docType`, `pseudonym` returned as `nym` and `age_check` over
+/// [`RANGE`].
+pub fn zkp_query(vector: &Vector) -> Value {
+    vector.query(Some(RANGE))
 }
 
-/// `client_metadata` listing 0.7's system, its `jwks` the Verifier's answer key.
-pub fn zkp_metadata() -> Value {
-    let mut metadata = client_metadata07();
+/// `client_metadata` listing the vector's system, its `jwks` the Verifier's answer key.
+pub fn zkp_metadata(vector: &Vector) -> Value {
+    let mut metadata = vector.client_metadata();
     metadata["jwks"] = json!({"keys": [verifier_key()]});
     metadata
 }
 
-/// The test Verifier's request by URI: `direct_post.jwt` to its Response URI, sealed to its key.
-pub fn zkp_request() -> String {
+/// The test Verifier's request by URI for the vector: `direct_post.jwt` to its Response URI,
+/// sealed to its key.
+pub fn zkp_request(vector: &Vector) -> String {
     let payload = json!({
         "client_id": SAN,
         "response_type": "vp_token",
@@ -53,8 +56,8 @@ pub fn zkp_request() -> String {
         "nonce": NONCE,
         "response_uri": RESPONSE_URI,
         "state": STATE,
-        "client_metadata": zkp_metadata(),
-        "dcql_query": {"credentials": [zkp_query()]},
+        "client_metadata": zkp_metadata(vector),
+        "dcql_query": {"credentials": [zkp_query(vector)]},
     });
     signed_object(&payload.to_string())
 }
@@ -144,7 +147,7 @@ pub async fn run(log: Arc<Log>, host: WalletHost, vector: &Vector) -> Run {
         vec![
             (
                 REQUEST_URI.to_owned(),
-                ok("application/oauth-authz-req+jwt", zkp_request()),
+                ok("application/oauth-authz-req+jwt", zkp_request(vector)),
             ),
             (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
         ],

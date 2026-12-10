@@ -38,6 +38,7 @@ runtime-ligero = { git = "https://github.com/google/longfellow-zk", rev = "61a8a
 runtime-proto = { git = "https://github.com/google/longfellow-zk", rev = "61a8a735964d1b22bccf79bf14ef6767249cdf92" }
 runtime-random = { git = "https://github.com/google/longfellow-zk", rev = "61a8a735964d1b22bccf79bf14ef6767249cdf92" }
 runtime-zk = { git = "https://github.com/google/longfellow-zk", rev = "61a8a735964d1b22bccf79bf14ef6767249cdf92" }
+runtime-sumcheck = { git = "https://github.com/google/longfellow-zk", rev = "61a8a735964d1b22bccf79bf14ef6767249cdf92" }
 # P-256's points and scalars, and ECDSA verification: the 0.7 witness program's tests and advice.
 p256 = { version = "0.13.2", default-features = false, features = ["arithmetic", "ecdsa"] }
 sha2 = "0.10.9"

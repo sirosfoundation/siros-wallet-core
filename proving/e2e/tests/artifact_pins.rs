@@ -3,7 +3,9 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use siros_zkp_backend_longfellow::v07::{self, V07Prover, V07Verifier};
+use siros_zkp_backend_longfellow::v07::{
+    self, V07ItemProver, V07ItemVerifier, V07Prover, V07Verifier,
+};
 use siros_zkp_backend_longfellow::{self as longfellow, LongfellowProver, LongfellowVerifier};
 use siros_zkp_backend_vega::{self as vega, VegaNymAuth};
 use siros_zkp_catalogues::artifact::{ArtifactPin, Pinned, Unobtained};
@@ -44,6 +46,14 @@ fn a_loader_takes_its_own_pinned_file() {
     let lf = Pinned::check(lf_pin, read("longfellow/circuits.zst")).unwrap();
     let vg = Pinned::check(vg_pin, read("vega/shapes.zst")).unwrap();
     let v07 = Pinned::check(v07_pin, read("longfellow-v07/nym_auth_mdoc_v07.lfa2.zst")).unwrap();
+    let item_pin = &NymAuthSystem::LongfellowV07Item
+        .circuit_artifact()
+        .compressed;
+    let item = Pinned::check(
+        item_pin,
+        read("longfellow-v07-item/nym_auth_mdoc_v07_item.lfa2.zst"),
+    )
+    .unwrap();
 
     let longfellow_pin = |e| match e {
         longfellow::ArtifactError::Pin(pin) => Some(pin),
@@ -57,7 +67,7 @@ fn a_loader_takes_its_own_pinned_file() {
         v07::ArtifactError::Pin(pin) => Some(pin),
         _ => None,
     };
-    let refusals: [(&str, Option<ArtifactPin>, &ArtifactPin); 10] = [
+    let refusals: [(&str, Option<ArtifactPin>, &ArtifactPin); 14] = [
         (
             "Longfellow prover, Vega's file",
             LongfellowProver::load(&vg).err().and_then(longfellow_pin),
@@ -109,6 +119,27 @@ fn a_loader_takes_its_own_pinned_file() {
             "0.7 verifier, Vega's file",
             V07Verifier::load(&vg).err().and_then(v07_refusal),
             v07_pin,
+        ),
+        // The archives of both 0.7 systems share their format.
+        (
+            "0.7 prover, the item system's file",
+            V07Prover::load(&item).err().and_then(v07_refusal),
+            v07_pin,
+        ),
+        (
+            "0.7 verifier, the item system's file",
+            V07Verifier::load(&item).err().and_then(v07_refusal),
+            v07_pin,
+        ),
+        (
+            "0.7 item prover, the decoy-digest system's file",
+            V07ItemProver::load(&v07).err().and_then(v07_refusal),
+            item_pin,
+        ),
+        (
+            "0.7 item verifier, the decoy-digest system's file",
+            V07ItemVerifier::load(&v07).err().and_then(v07_refusal),
+            item_pin,
         ),
     ];
     for (name, refused, own) in refusals {

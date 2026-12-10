@@ -184,7 +184,6 @@ impl<'q> NymQuery<'q> {
             .ok_or(Unpaired::NoLayout)?
             .select(&self.formats)
             .map_err(|selection| match selection {
-                Selection::NoSystem => Unpaired::CredentialForm,
                 Selection::NotListed => Unpaired::NotListed,
             })
     }

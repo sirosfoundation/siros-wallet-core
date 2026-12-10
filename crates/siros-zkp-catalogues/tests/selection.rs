@@ -1,9 +1,9 @@
 //! The system an attestation's layout selects (nym_auth 0.7, "Systems": "A Wallet Unit selects
 //! a system whose rulebook names the version and the layout of its attestation"). One table:
 //! a decoy-digest attestation selects `systems/longfellow-nym_auth-0.7.md`; the v1 items select
-//! the v1 systems; an item-layout attestation gets `credential_form` while no system reads it
-//! (`systems/longfellow-nym_auth-0.7-item.md`, Section 8 publishes no artifact); a credential of
-//! no form a system reads gets `credential_form` (the system rulebooks, Section 9).
+//! the v1 systems; an item-layout attestation of any `docType` selects
+//! `systems/longfellow-nym_auth-0.7-item.md`; a credential of no form a system reads gets
+//! `credential_form` (the system rulebooks, Section 9).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -16,7 +16,7 @@ use siros_zkp_catalogues::date::DateTime;
 use siros_zkp_catalogues::layout::Layout;
 use siros_zkp_catalogues::registry::select;
 use siros_zkp_catalogues::system::NymAuthSystem;
-use siros_zkp_catalogues::testing::v07::{vectors, SYSTEM_ID};
+use siros_zkp_catalogues::testing::v07::{vectors, ITEM_SYSTEM_ID, SYSTEM_ID};
 use siros_zkp_catalogues::testing::{encryption_jwk, issue, Issuer, Spec, NOW};
 use siros_zkp_req::ZkpFormats;
 
@@ -37,7 +37,8 @@ fn the_layout_selects_the_system() {
             "system_id_values": [
                 "urn:circuits:longfellow:nym_auth:v1",
                 "urn:circuits:vega:nym_auth:v1",
-                SYSTEM_ID
+                SYSTEM_ID,
+                ITEM_SYSTEM_ID
             ]
         }}
     }))
@@ -46,6 +47,9 @@ fn the_layout_selects_the_system() {
     let decoy = &vectors()[0];
     let item = URL_SAFE_NO_PAD.encode(include_bytes!(
         "vectors/nym_auth_v0.7_item/issuer_signed_item_iso.cbor"
+    ));
+    let pid = URL_SAFE_NO_PAD.encode(include_bytes!(
+        "vectors/nym_auth_v0.7_item/issuer_signed_pid.cbor"
     ));
     let rows = [
         (
@@ -67,7 +71,14 @@ fn the_layout_selects_the_system() {
             item,
             decoy.proof_time(),
             Some(Layout::Item),
-            Expected::Refused("credential_form"),
+            Expected::Selects(NymAuthSystem::LongfellowV07Item),
+        ),
+        (
+            "item layout in a PID",
+            pid,
+            decoy.proof_time(),
+            Some(Layout::Item),
+            Expected::Selects(NymAuthSystem::LongfellowV07Item),
         ),
         (
             "v1 items under an ES384 issuer, which no circuit reads",
