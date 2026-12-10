@@ -166,16 +166,20 @@ impl<'j> Read<'j> {
     }
 }
 
-/// Each entry's ad-hoc metadata JWT read as a signed request is read, with the entry's type.
+/// Each PaSO entry's ad-hoc metadata JWT as received, with the entry's type, read as a signed
+/// request is read, or why it does not read (§5.2). An entry of another scheme, and an entry
+/// whose `metadata` is no string, which PaSO's entry rules refuse, give none.
 #[cfg(feature = "resolve")]
-fn jwts<'r>(request: &'r Request<'r>) -> Vec<(PasoType<'r>, Read<'r>)> {
+fn jwts<'r>(
+    request: &'r Request<'r>,
+) -> Vec<(PasoType<'r>, &'r str, Result<Read<'r>, AdhocFailure>)> {
     request
         .entries()
         .iter()
         .filter_map(|entry| {
             let jwt = entry.members().get("metadata").and_then(Node::as_str)?;
             let kind = PasoType::parse(entry.kind().as_str()).ok()?;
-            Read::parse(jwt).ok().map(|read| (kind, read))
+            Some((kind, jwt, Read::parse(jwt)))
         })
         .collect()
 }
@@ -274,7 +278,8 @@ mod verify {
 
     /// The wallet's ad-hoc metadata JWTs of a request, each verified for each credential holding
     /// a PaSO document (§5.3): the credentials each verifies for, and the refusals, each JWT for
-    /// each credential it fails for. A profile given them ([`PasoProfile::with_verified`]) relies
+    /// each credential it fails for. A JWT that does not read (§5.2) fails for every such
+    /// credential. A profile given them ([`PasoProfile::with_verified`]) relies
     /// in the URI flow on a JWT for the credentials it verified for alone.
     ///
     /// [`PasoProfile::with_verified`]: crate::PasoProfile::with_verified
@@ -330,22 +335,26 @@ mod verify {
                 .collect::<Result<Vec<_>, Fault>>()?;
             let mut relied = Vec::new();
             let mut refusals = Vec::new();
-            for (kind, jwt) in jwts {
+            for (kind, text, read) in jwts {
                 for (credential, document) in &documents {
                     let binding = Binding {
                         document,
                         format: &credential.format,
                         kind: &kind,
                     };
-                    match jwt.verify(&binding, modules) {
+                    let verified = match &read {
+                        Ok(jwt) => jwt.verify(&binding, modules),
+                        Err(unread) => Err(unread.clone()),
+                    };
+                    match verified {
                         Ok(()) => {
                             relied.push(Relied {
-                                jwt: AdhocJwt::new(jwt.text()),
+                                jwt: AdhocJwt::new(text),
                                 credential: credential.id.clone().into_owned(),
                             });
                         }
                         Err(failure) => refusals.push(AdhocRefusal {
-                            jwt: AdhocJwt::new(jwt.text()),
+                            jwt: AdhocJwt::new(text),
                             credential: credential.id.clone().into_owned(),
                             failure,
                         }),

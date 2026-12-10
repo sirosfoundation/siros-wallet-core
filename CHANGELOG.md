@@ -1383,6 +1383,9 @@ agreement:
 
 ### Fixed
 
+- siros-paso's `Verified::of` refuses an ad-hoc metadata JWT that does not read (Proof Metadata
+  §5.2) for each credential holding a PaSO document, with the reason. It left the entry out, so
+  the URI flow refused it as unverified and the reason was lost.
 - siros-i18n's `Context::compile` refuses a message whose text the catalog would hold and that
   does not resolve: a message that names no argument, and a held message, its argument that
   does not display included (`CompileError::Unresolved`). It compiled the catalog without the

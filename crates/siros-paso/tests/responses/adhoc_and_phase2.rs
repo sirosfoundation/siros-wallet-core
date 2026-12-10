@@ -197,6 +197,28 @@ pub(super) fn ad_hoc_metadata_renders_a_type_the_stored_metadata_lacks() {
         Some(AdhocFailure::Unverified),
         "unverified"
     );
+    // §5.2: a JWT that does not read is refused for the credential, with the reason it does
+    // not read.
+    let unread_parameters = adhoc_parameters("no.jws");
+    siros_testkit::signed_request!(let unread = &unread_parameters);
+    let verified = Verified::of(&unread, &[&credential], &PasoHost::at(Timestamp(NOW)))
+        .expect("the PaSO document reads");
+    let failures: Vec<&AdhocFailure> = verified.refusals().iter().map(|r| &r.failure).collect();
+    assert!(
+        matches!(failures.as_slice(), [AdhocFailure::Jws(_)]),
+        "{failures:?}"
+    );
+    assert!(
+        matches!(
+            uri_rendering(
+                &PasoProfile::default().with_verified(&verified),
+                &unread,
+                &card
+            ),
+            Err(AdhocFailure::Jws(_))
+        ),
+        "the URI flow names the reason"
+    );
 }
 
 /// The parameters of a request whose one payment entry carries the ad-hoc metadata JWT.
