@@ -314,13 +314,22 @@ fn one_request_per_presentation(own: &[(EntryIndex, &Entry<'_>)]) -> Vec<Refusal
 /// Needs no module.
 impl<H> ProfileHost<H> for QesProfile {
     /// CSC §6.3: each linked document with a checksum the profile does not hold, whose
-    /// `href` is an https URL.
+    /// `href` is an https URL. A link of another scheme came with the request.
+    ///
+    /// # Errors
+    ///
+    /// A link that is no URL of another scheme, as the approval's rendering refuses it.
     fn wanted(&self, record: Answered<'_>, _host: &H) -> Result<Vec<HttpsUrl>, Fault> {
         let (_, _, approval) = approval_of(record.request(), record.entries().entries())?;
-        Ok(self
-            .unheld(&approval)
-            .filter_map(|document| HttpsUrl::parse(document.href).ok())
-            .collect())
+        let mut wanted = Vec::new();
+        for document in self.unheld(&approval) {
+            match render::Target::of(document.href) {
+                Ok(render::Target::Url(url)) => wanted.push(url),
+                Ok(render::Target::Embedded) => {}
+                Err(e) => return Err(caused(detail!("a QES document's link"), e)),
+            }
+        }
+        Ok(wanted)
     }
 
     /// The profile holding the failed documents too: binding then excludes the credential

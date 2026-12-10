@@ -110,11 +110,27 @@ struct Linked {
 }
 
 /// Where a document's link leads.
-enum Target {
+pub(crate) enum Target {
     /// An https URL, shown in its ASCII form.
     Url(HttpsUrl),
-    /// A link other than https: the document came with the request.
+    /// A link of a scheme other than https: the document came with the request.
     Embedded,
+}
+
+impl Target {
+    /// Where the link `href` leads: an https URL, or the document that came with the request
+    /// for a URL of another scheme.
+    ///
+    /// # Errors
+    ///
+    /// The link is no URL of another scheme: [`NotHttpsUrl`] but [`NotHttpsUrl::Scheme`].
+    pub(crate) fn of(href: &str) -> Result<Self, NotHttpsUrl> {
+        match HttpsUrl::parse(href) {
+            Ok(url) => Ok(Self::Url(url)),
+            Err(NotHttpsUrl::Scheme) => Ok(Self::Embedded),
+            Err(other) => Err(other),
+        }
+    }
 }
 
 /// Whether a document's integrity was checked.
@@ -220,13 +236,8 @@ const fn key(name: &'static str) -> Concrete<'static> {
 /// Document `n`'s link as the approval shows it. Excluded when the wallet holds the document and
 /// it fails its checksum (§6.3, abort).
 fn linked(link: Link<'_>, n: DocumentNumber, held: &Held) -> Result<Linked, NoCandidate> {
-    let target = match HttpsUrl::parse(link.href) {
-        Ok(url) => Target::Url(url),
-        Err(e @ (NotHttpsUrl::LabelOverflow | NotHttpsUrl::NotRegName)) => {
-            return Err(crate::caused(detail!("QES document {n}: its link"), e).into());
-        }
-        Err(_) => Target::Embedded,
-    };
+    let target = Target::of(link.href)
+        .map_err(|e| crate::caused(detail!("QES document {n}: its link"), e))?;
     let integrity = match link.checksum {
         None => None,
         Some(checksum) => Some(match held.get(link.href) {

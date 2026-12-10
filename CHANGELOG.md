@@ -1383,6 +1383,11 @@ agreement:
 
 ### Fixed
 
+- siros-qes reads a document's link through one reader at the approval's rendering and at phase
+  2's fetches. A URL of another scheme is a document that came with the request. A link that is
+  no such URL, such as `https://` without a host or text that is no URL, fails with the link's
+  fault. The rendering showed such a link as included in the request, and phase 2 neither
+  fetched nor refused it.
 - siros-paso's `Verified::of` refuses an ad-hoc metadata JWT that does not read (Proof Metadata
   §5.2) for each credential holding a PaSO document, with the reason. It left the entry out, so
   the URI flow refused it as unverified and the reason was lost.
