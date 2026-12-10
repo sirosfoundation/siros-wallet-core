@@ -7751,9 +7751,11 @@ its contract and ends the flow with an error.
   Appendix F.3), when the flow start's `proof_types` prefers it.
 - engine-adapter-wasm's optional `holderCommitment` and `auxiliaryData` callbacks answer
   `request_holder_commitment` and `request_auxiliary_data`: the SIROS `psc`, and the values of
-  the `to_issuer` Credential Auxiliary Data entries. The completion relays each credential's
-  `auxiliary_data`, and the page checks each opening before it stores the seed (the proving
-  module's `seedCommits`). The page's `seed` callback then answers that stored seed.
+  the `to_issuer` Credential Auxiliary Data entries. engine-core checks each delivered nym_auth
+  seed against its credential, and the completion relays each credential's `auxiliary_data`. The
+  page checks the opening again before it stores the seed (the proving module's `seedCommits`),
+  and stores nothing that check cannot judge. The page's `seed` callback then answers that stored
+  seed.
 - engine-adapter-wasm's `sign` callback signs a client assertion (RFC 7523) when the ask's key id
   is the flow start's `client_key_kid`, or `client-auth` without one. The page picks that signer
   per tenant: its backend's signing endpoint, or its WSCD (the web plan's decision D2). The ask
