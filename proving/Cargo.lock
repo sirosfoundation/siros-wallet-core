@@ -928,6 +928,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "siros-mdoc",
  "siros-openid4vp",
  "thiserror 2.0.21",
  "wmp-core",
