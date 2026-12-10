@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::signed_metadata::{MetadataSigner, SignedMetadataRefusal};
+
 // ─── Credential Offer (OpenID4VCI §4.1) ────────────────────────────────────
 
 /// A parsed credential offer.
@@ -177,28 +179,16 @@ pub struct IssuerMetadata {
         skip_serializing_if = "Option::is_none"
     )]
     pub batch_credential_issuance: Option<BatchCredentialIssuance>,
-    /// The signed metadata JWT, when the document was served as a JWT.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signed_metadata: Option<String>,
-    /// The signed envelope's signer key material (go-wallet-backend #540's
-    /// class): when the document was served as `application/jwt`, the JWS
-    /// header's `x5c` chain (RFC 7515 §4.1.6) or its `jwk` — the material
-    /// a chain-deciding PDP reads. A JWT-served document's payload has no
-    /// `signed_metadata` member of its own and may carry no `jwks` either,
-    /// so without this the trust evaluation would send the PDP empty key
-    /// material and a chain-deciding PDP could never answer for the
-    /// issuer. Extracted at parse time; used by the trust evaluation only
-    /// when the payload's own members carry nothing (the body wins).
-    #[serde(default, skip_serializing)]
-    pub envelope_key_material: Option<Vec<u8>>,
-    /// Whether the document was served in the signed form.
-    #[serde(default, skip_serializing)]
-    pub is_signed: bool,
-    /// The document as resolved — the JSON text (the signed form: the
-    /// verified payload) — carrying every member as published, including
-    /// the members this type does not model (`issuer_info`, ETSI TS
-    /// 119 472-3): the ports that evaluate them (the entitlement PDP)
-    /// receive the document, not the model.
+    /// The key the metadata's signature verified under, for a document served as a JWT or one
+    /// that carries a `signed_metadata` member. `None` for metadata without a signature.
+    #[serde(skip)]
+    pub signer: Option<MetadataSigner>,
+    /// The document as resolved, as JSON text. It carries every member as published, including
+    /// the members this type does not model (`issuer_info`, ETSI TS 119 472-3). The ports that
+    /// evaluate them (the entitlement PDP) receive the document.
+    /// - A served JWT gives its verified payload.
+    /// - A `signed_metadata` member gives the plain members under the member's verified ones.
+    /// - A document without a signature gives the body as fetched.
     #[serde(default, skip_serializing)]
     pub raw: Vec<u8>,
 }
@@ -217,9 +207,11 @@ pub enum IssuerMetadataError {
         /// What the document said.
         actual: String,
     },
-    /// A signed document failed verification (terminal; never a fallback).
-    #[error("oid4vci: signed metadata verification failed")]
-    SignedVerificationFailed,
+    /// A document served as a JWT, or its `signed_metadata` member, failed verification. The
+    /// refusal is terminal under every `metadata_type` policy: the engine never falls back to
+    /// the plain values.
+    #[error("oid4vci: signed metadata verification failed: {0}")]
+    SignedVerificationFailed(#[from] SignedMetadataRefusal),
     /// The transport failed.
     #[error("oid4vci: metadata fetch failed: {0}")]
     Fetch(String),

@@ -62,11 +62,9 @@ fn test_metadata() -> IssuerMetadata {
         credential_issuer: "https://issuer.example".to_owned(),
         authorization_servers: Vec::new(),
         credential_configurations: serde_json::json!({}),
-        signed_metadata: None,
-        is_signed: false,
+        signer: None,
         raw: Vec::new(),
         batch_credential_issuance: None,
-        envelope_key_material: None,
     }
 }
 

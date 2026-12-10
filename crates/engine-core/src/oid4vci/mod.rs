@@ -18,6 +18,7 @@ pub mod nonce;
 pub mod notification;
 pub mod offer;
 pub mod selection;
+pub mod signed_metadata;
 pub mod token;
 pub mod trust;
 pub mod types;
@@ -187,6 +188,7 @@ impl FlowHandler for Oid4vciFlow {
             &offer.credential_issuer,
             metadata_type,
             false,
+            ctx.clock().now_unix(),
         )
         .await
         .map_err(|err| flow_error(err.to_string()))?;
@@ -196,7 +198,7 @@ impl FlowHandler for Oid4vciFlow {
                 "metadata_fetched",
                 &serde_json::json!({
                     "credential_issuer": issuer_metadata.credential_issuer,
-                    "is_signed": issuer_metadata.is_signed,
+                    "is_signed": issuer_metadata.signer.is_some(),
                 }),
             )
             .await;
@@ -1031,6 +1033,7 @@ async fn resume_authorization_code(
         &offer.credential_issuer,
         MetadataType::PreferSigned,
         false,
+        ctx.clock().now_unix(),
     )
     .await
     .map_err(|err| flow_error(err.to_string()))?;

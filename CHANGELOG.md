@@ -7,6 +7,19 @@ All notable changes to this workspace. The format follows
 
 ### Security
 
+- **The OpenID4VCI flow verifies signed Credential Issuer Metadata before it reads it (#364)**:
+  - A document served as a JWT and a `signed_metadata` member must verify with ES256 (HAIP 1.0 §7).
+    The key is the header's `x5c` leaf, else its `jwk`.
+  - `sub` must equal the Credential Issuer Identifier, and `iat` must be present (OpenID4VCI 1.0
+    §12.2.3).
+  - A served document's `typ` must be `openidvci-issuer-metadata+jwt` (§12.2.3).
+  - A member must carry `iss` and must not nest `signed_metadata` (OpenID4VCI draft 13 §11.2.3).
+  - A passed `exp` or a future `nbf` refuses it (RFC 7519 §4.1.4, §4.1.5).
+  - A failure answers `SignedVerificationFailed` with the broken rule under every `metadata_type`
+    policy. The engine never falls back to the plain values.
+  - The member's verified values replace the plain values of the same name.
+  - The PDP receives the key that the signature verified under. A key that the payload names
+    never replaces it.
 - **The DPoP per-request proof is verified (wmp-core §4.4.8)**:
   - The ES256 signature must verify under the key of the `x5c` leaf.
   - The `x5c` chain holds at most 4 certificates. It needs an RFC 5280 path to a certificate in `ENGINE_DPOP_TRUST_ANCHORS_PEM`.

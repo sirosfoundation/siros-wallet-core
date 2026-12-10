@@ -115,11 +115,9 @@ fn metadata(algs: Value) -> IssuerMetadata {
                 "proof_types_supported": {"jwt": {"proof_signing_alg_values_supported": algs}}
             }
         }),
-        signed_metadata: None,
-        is_signed: false,
+        signer: None,
         raw: Vec::new(),
         batch_credential_issuance: None,
-        envelope_key_material: None,
     }
 }
 
