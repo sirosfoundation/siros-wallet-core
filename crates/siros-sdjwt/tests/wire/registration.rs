@@ -219,6 +219,11 @@ fn the_holder_key() {
             HolderKeyFault::Jwk,
         ),
         (
+            "no kty",
+            format!(r#"{{"jwk":{{"crv":"P-256","x":"{x}","y":"{y}"}}}}"#),
+            HolderKeyFault::KeyType,
+        ),
+        (
             "no crv",
             r#"{"jwk":{"kty":"EC"}}"#.to_owned(),
             HolderKeyFault::Curve,
@@ -238,6 +243,27 @@ fn the_holder_key() {
             format!(r#"{{"jwk":{{"kty":"EC","crv":"P-256","x":"{x}"}}}}"#),
             HolderKeyFault::Coordinate {
                 coordinate: JwkCoordinate::Y,
+            },
+        ),
+        (
+            "an Ed25519 key without x",
+            r#"{"jwk":{"kty":"OKP","crv":"Ed25519"}}"#.to_owned(),
+            HolderKeyFault::Coordinate {
+                coordinate: JwkCoordinate::X,
+            },
+        ),
+        (
+            "an x in standard base64, not base64url (RFC 7518 §6.2.1.2)",
+            r#"{"jwk":{"kty":"OKP","crv":"Ed25519","x":"A+"}}"#.to_owned(),
+            HolderKeyFault::Coordinate {
+                coordinate: JwkCoordinate::X,
+            },
+        ),
+        (
+            "an Ed25519 x of 3 bytes (RFC 8032 §5.1.5: 32)",
+            r#"{"jwk":{"kty":"OKP","crv":"Ed25519","x":"AAAA"}}"#.to_owned(),
+            HolderKeyFault::Coordinate {
+                coordinate: JwkCoordinate::X,
             },
         ),
         (

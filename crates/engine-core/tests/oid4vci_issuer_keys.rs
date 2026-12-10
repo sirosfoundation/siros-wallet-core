@@ -582,6 +582,14 @@ async fn each_key_set_is_judged_for_what_it_vouches_for() {
             fetches: vec![fetched(JWKS_URI, FetchPurpose::Jwks)],
         },
         Row {
+            name: "a configuration's jwks, by value (main's the_jwks_from_the_configurations_is_the_key_material)",
+            metadata: ok(&metadata(json!({}), json!({"jwks": configuration_jwks()}))),
+            served: Vec::new(),
+            ids: &["Degree"],
+            judged: vec![Judged::key(configuration_jwks())],
+            fetches: Vec::new(),
+        },
+        Row {
             name: "a configuration's jwks_uri, fetched",
             metadata: ok(&metadata(json!({}), json!({"jwks_uri": JWKS_URI}))),
             served: vec![(JWKS_URI, ok(&served_jwks()))],
