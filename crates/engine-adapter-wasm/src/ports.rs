@@ -112,6 +112,18 @@ pub(crate) fn to_js_value<T: serde::Serialize + ?Sized>(value: &T) -> Result<JsV
     js_sys::JSON::parse(&text).map_err(|err| format!("JSON.parse refused the value: {err:?}"))
 }
 
+/// The value `value` holds, read through `JSON.stringify` and serde_json: a type that denies
+/// unknown fields refuses a member it does not declare. serde_wasm_bindgen's struct reader
+/// visits the declared members alone, so it reads an unknown member as absent. A member whose
+/// value is `undefined` is absent (ECMA-262 §25.5.2.2).
+pub(crate) fn from_js_value<T: serde::de::DeserializeOwned>(value: &JsValue) -> Result<T, String> {
+    let text = js_sys::JSON::stringify(value)
+        .map_err(|err| format!("JSON.stringify refused the value: {err:?}"))?
+        .as_string()
+        .ok_or_else(|| "the value has no JSON text".to_owned())?;
+    serde_json::from_str(&text).map_err(|err| err.to_string())
+}
+
 /// Whether a callback's rejection is the End-User's decline or cancellation: an object whose
 /// `declined` member is `true`. The engine reads it as [`HostError::Declined`].
 fn declined(rejection: &JsValue) -> bool {

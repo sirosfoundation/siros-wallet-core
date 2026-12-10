@@ -92,7 +92,7 @@ pub fn register_credential(
         issuer_display,
         configuration,
         response,
-    } = serde_wasm_bindgen::from_value(credential)
+    } = crate::ports::from_js_value(&credential)
         .map_err(|e| refused(format!("the stored credential: {e}")))?;
     let trust = TrustStore::parse(trust_store.as_deref().unwrap_or("[]"))
         .map_err(|e| refused(format!("the trust store: {e}")))?;
