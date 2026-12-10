@@ -7,8 +7,8 @@ use siros_mdoc::{Handover, SessionTranscript};
 use siros_openid4vp::cbor::Item;
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
-    self, AnsweredOption, Awaiting, FormatAsk, PresentError, Presentation, Presented, SignAsk,
-    SigningAlgorithm, Timestamp, Unsigned, Usable,
+    self, AnsweredOption, Awaiting, FormatAsk, HolderKey, PresentError, Presentation, Presented,
+    SignAsk, SigningAlgorithm, Timestamp, Unsigned, Usable,
 };
 use siros_openid4vp::ids::{CredentialId, FormatId};
 use siros_openid4vp::plugins::{Fault, FindingData, Members, OptionIndex};
@@ -304,11 +304,19 @@ impl<H: NymHost> AnsweredOption<H> for NymOption<'_> {
         let es256 = SignatureAlgorithm::Es256.jose_name();
         let algorithm = SigningAlgorithm::parse(es256)
             .ok_or_else(|| fault(detail!("{es256} is no signing algorithm", es256 = es256)))?;
+        let key = HolderKey::Cose(
+            stored(self.credential.credential())?
+                .mso()
+                .device_key()
+                .encoded()
+                .to_vec(),
+        );
         let credential = self.credential.credential().id.clone().into_owned();
         let ask = SignAsk::new(
             &credential,
             algorithm,
             prepared.data_to_sign().as_bytes().to_vec(),
+            key,
         );
         let format = self.answering.read().query().format().clone().into_owned();
         Ok(Presented::Unsigned(Unsigned::then(ask, move |signature| {

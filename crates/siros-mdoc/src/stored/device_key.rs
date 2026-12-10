@@ -16,6 +16,7 @@ use super::error::DeviceKeyFault;
 pub struct DeviceKey {
     point: DevicePoint,
     alg: Option<SignatureAlgorithm>,
+    encoded: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -49,6 +50,35 @@ impl DeviceKey {
     /// X25519 and X448 sign nothing (RFC 9053 §7.1).
     pub(crate) fn read(key: Option<&Value>) -> Result<Self, DeviceKeyFault> {
         let key = key.ok_or(DeviceKeyFault::Absent)?;
+        let encoded = siros_openid4vp::cbor::encode(key).map_err(|_| DeviceKeyFault::Encoding)?;
+        let (point, alg) = Self::parts(key)?;
+        Ok(Self {
+            point,
+            alg,
+            encoded,
+        })
+    }
+
+    /// The device key of an encoded `COSE_Key`, read as [`Mso::device_key`](super::Mso::device_key)
+    /// reads the MSO's: a caller that receives a key as [`DeviceKey::encoded`] writes it, such as
+    /// a verifier of the device's signature.
+    ///
+    /// # Errors
+    ///
+    /// [`DeviceKeyFault`]: the bytes are no CBOR data item, or the key a rule refuses.
+    pub fn of_cose(encoded: &[u8]) -> Result<Self, DeviceKeyFault> {
+        let key = siros_openid4vp::cbor::decode(encoded).map_err(|_| DeviceKeyFault::Encoding)?;
+        Self::read(Some(&key))
+    }
+
+    /// The key's `COSE_Key`, encoded.
+    #[must_use]
+    pub fn encoded(&self) -> &[u8] {
+        &self.encoded
+    }
+
+    /// The point and the algorithm of a `COSE_Key`.
+    fn parts(key: &Value) -> Result<(DevicePoint, Option<SignatureAlgorithm>), DeviceKeyFault> {
         let int = |label: i64| key.get_int(label).and_then(|v| v.as_int());
         if int(1) == Some(AKP) {
             return Self::akp(key);
@@ -111,13 +141,13 @@ impl DeviceKey {
             },
             None => signature_algorithm(curve),
         };
-        Ok(Self { point, alg })
+        Ok((point, alg))
     }
 
     /// An AKP `COSE_Key` (RFC 9964 §8.1): `{1: 7, 3: alg, -1: pub}`. `alg` is required and names
     /// the ML-DSA parameter set the key signs with (§8.1.1). `pub` holds the public key, of the
     /// size §5's Table 1 gives the set.
-    fn akp(key: &Value) -> Result<Self, DeviceKeyFault> {
+    fn akp(key: &Value) -> Result<(DevicePoint, Option<SignatureAlgorithm>), DeviceKeyFault> {
         let alg = key
             .get_int(3)
             .and_then(|v| v.as_int())
@@ -131,12 +161,12 @@ impl DeviceKey {
         if public.len() != size {
             return Err(DeviceKeyFault::Public);
         }
-        Ok(Self {
-            point: DevicePoint::Akp {
+        Ok((
+            DevicePoint::Akp {
                 public: public.to_vec(),
             },
-            alg: Some(alg),
-        })
+            Some(alg),
+        ))
     }
 
     /// The point, on P-256 with both coordinates.

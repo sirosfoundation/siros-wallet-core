@@ -69,6 +69,13 @@ impl IssuerSigned {
         self.0.doc_type()
     }
 
+    /// The MSO's `deviceKey` (ISO/IEC 18013-5 §9.1.2.4), which the device signature verifies
+    /// under.
+    #[must_use]
+    pub fn device_key(&self) -> &crate::stored::DeviceKey {
+        self.0.mso().device_key()
+    }
+
     /// The IssuerSigned a presentation holds: the disclosed elements' items as issued, by name
     /// space in the order each first comes, `nameSpaces` left out when none is disclosed; and
     /// IssuerAuth as stored. Each issued value, read by RFC 8949 §6.1, equals the view's. The

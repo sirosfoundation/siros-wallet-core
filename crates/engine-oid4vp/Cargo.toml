@@ -59,6 +59,8 @@ siros-explain = { workspace = true }
 # aes-gcm and miniz_oxide's DEFLATE (RFC 1951).
 jose-rs = { version = "0.13.1", default-features = false }
 p256 = { workspace = true, features = ["ecdsa", "ecdh"] }
+# The host's ES384 signatures, checked under the holder key (RFC 7518 §3.4), as `main` checked them.
+p384 = { workspace = true, features = ["ecdsa"] }
 sha2 = { workspace = true }
 aes-gcm = { workspace = true }
 miniz_oxide = { workspace = true }

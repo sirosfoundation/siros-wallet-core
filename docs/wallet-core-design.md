@@ -1778,9 +1778,12 @@ pub trait AnsweredOption<H> {
 pub enum Presented { Ready(Presentation), Unsigned(Unsigned), Awaiting(Awaiting) }
 /// The JWS algorithm a signature takes (RFC 7518 §3.1), or a COSE algorithm's JOSE name.
 pub struct SigningAlgorithm(String);
-/// The credential, the algorithm, and the bytes its key signs.
+/// The public key a credential binds to its holder, as its format writes it.
+pub enum HolderKey { Jwk(VerificationKey), Cose(Vec<u8>) }
+/// The credential, the algorithm, the bytes its key signs, and the holder key the signature
+/// verifies under; a caller that does not trust its keystore checks the signature under it.
 pub struct SignAsk { credential: CredentialId<'static>, algorithm: SigningAlgorithm,
-                     input: Vec<u8> }
+                     input: Vec<u8>, key: HolderKey }
 /// The ask and the format's step that writes the presentation, or its next effect, from the
 /// signature; the step owns what it writes (`Send + 'static`), so the caller can hold it across
 /// its own wait.
@@ -7618,7 +7621,7 @@ SIROS crate.
 | `Offers`, `Offer`, `Member`, `Addition`, `Selection`, `Subset`, `MAX_OFFERS`, `MAX_ADDITIONS`, `MAX_EXAMINED` (A3) | The core's consent plans, their slots and options, and siros-credman's `display`. |
 | `Transactions`, `BoundEntry`, `RequestEntries`, `TransactionSource`, `NoOffer` (T4) | Each profile's binding; the core's C3 and C4. |
 | `ConsentView::digest`, `PlanDigest`, `Planned::choose`, `Chosen` (A4) | The records (`matching::record`), which commit to the request's digest. Phase 2 derives them again with the matcher's code. |
-| `Chosen::prepare`, `Sign`, `Prepared::finish` (A5) | The `SignAsk` of `Signing::asks`, answered through `Signing::answer` or `Signing::sign`. |
+| `Chosen::prepare`, `Sign`, `Prepared::finish` (A5) | The `SignAsk` of `Signing::asks`, answered through `Signing::answer` or `Signing::sign`. `SignAsk::key` holds the holder key, and the engine checks each signature under it before the core reads it (section 10.4), as `Sign::verified` did. |
 | The SD-JWT `aud` (A6); the SessionTranscript (A7) | The session's audience (KA18); siros-mdoc. |
 | One `vp_token`, `access_denied` on a decline, the record of the instances used (A8) | `AuthorizationResponse`; the recourse's `access_denied`; siros-wallet-state's `PresentationRecord`. |
 | `WalletDisplay::of`, `Fulfilment` (A9), `WalletDisplayNeeded`, and the picker's delegation (K4) | Carried over into siros-credman. `SetFacts::of` reads a field's length through a text function, and `Fulfilment::check` refuses a background fulfilment of a set that needs the wallet's display with `WalletDisplayNeeded`, whose `code` is `access_denied`. A Credential Manager set takes `Full` delegation when its entries need no wallet display, read from the consent entries and the credentials the app declares presentable in the background. |
@@ -7796,7 +7799,12 @@ not grow.
 - `Haip` verifies ES256 through p256 and seals JWEs through jose-rs.
 - `RequestDecryption` draws a P-256 key per POST from the `Rng` port and opens the Request Object
   (RFC 7516 §5.2), `zip` `DEF` included.
-- The host's `request_sign` answers each `SignAsk`, with the credential's id as the key id.
+- The host's `request_sign` answers each `SignAsk`, with the credential's id as the key id. The
+  engine checks the signature under the ask's holder key before the core reads it, as `main`'s
+  `Sign::verified` did: ES256 on P-256 and ES384 on P-384, the algorithms `main` verified. An
+  SD-JWT VC's key is its `cnf.jwk`, and an mdoc's is its `deviceKey`, which siros-mdoc's
+  `DeviceKey::of_cose` reads. Another algorithm, or a signature that does not verify, ends the
+  flow with an error.
 - `NymSecrets` answers from the seeds the host's `request_seed` gave for the chosen `zkp_req`
   credentials, after the End-User's authentication and before `Prepared::prepare`.
 - The host's `request_proof` answers each `FormatAsk` of the `zkp_req` format. The ask's input is

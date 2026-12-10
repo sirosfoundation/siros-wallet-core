@@ -58,8 +58,8 @@ fn key_curve<'v>(view: &'v Node<'_>, alg: &'v str) -> Result<&'v str, IssueError
     }
 }
 
-/// The holder key as a `cnf.jwk` (RFC 7800 §3.2), its coordinates zero at the curve's size (RFC 7518
-/// §6.2.1.2; RFC 8037 §2).
+/// The holder key as a `cnf.jwk` (RFC 7800 §3.2): the test holder key on P-256 and P-384
+/// ([`crate::holder`]), else coordinates zero at the curve's size (RFC 7518 §6.2.1.2; RFC 8037 §2).
 fn confirmation(view: &Node<'_>) -> Result<Option<Node<'static>>, IssueError> {
     let Some(alg) = view.get("key_alg") else {
         return Ok(None);
@@ -75,10 +75,14 @@ fn confirmation(view: &Node<'_>) -> Result<Option<Node<'static>>, IssueError> {
     let zero = URL_SAFE_NO_PAD.encode(vec![0u8; size]);
     let mut jwk: Members = vec![("crv".into(), text(curve)), ("alg".into(), text(alg))];
     if !matches!(curve, "Ed25519" | "Ed448") {
+        let (x, y) = match crate::holder::coordinates(curve)? {
+            Some(key) => (URL_SAFE_NO_PAD.encode(key.x), URL_SAFE_NO_PAD.encode(key.y)),
+            None => (zero.clone(), zero),
+        };
         jwk.extend([
             ("kty".into(), text("EC")),
-            ("x".into(), text(&zero)),
-            ("y".into(), text(&zero)),
+            ("x".into(), text(&x)),
+            ("y".into(), text(&y)),
         ]);
     } else {
         jwk.extend([("kty".into(), text("OKP")), ("x".into(), text(&zero))]);

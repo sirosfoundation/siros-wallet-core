@@ -491,6 +491,11 @@ pub enum PresentFault {
     #[error("a selected path: {0}")]
     #[explain(id = "present.selected")]
     Selected(#[source] SelectError),
+    /// The document's `cnf` holds no public `jwk` (RFC 7800 §3.2), which the Key Binding JWT's
+    /// signature verifies under.
+    #[error("the document's cnf holds no public jwk: {0}")]
+    #[explain(id = "present.holder_key")]
+    HolderKey(#[source] siros_openid4vp::jose::NotPublicJwk),
     /// The view's `key_alg` signs with no private key (RFC 9901 §4.3).
     #[error("the view's key_alg signs with no private key")]
     #[explain(id = "present.key_alg")]

@@ -183,6 +183,8 @@ pub struct WalletHost {
     pub proofs: Option<Proofs>,
     /// The ask the host fails, by its log name (`match`, `consent`, `authentication`), and how.
     pub fails: Option<(&'static str, Fails)>,
+    /// Whether the host's keystore signs another input than the ask's.
+    pub forges: bool,
 }
 
 impl WalletHost {
@@ -197,6 +199,15 @@ impl WalletHost {
             legacy_birthdate: None,
             proofs: None,
             fails: None,
+            forges: false,
+        }
+    }
+
+    /// The host whose keystore signs another input than each ask's.
+    pub fn forging(self) -> Self {
+        Self {
+            forges: true,
+            ..self
         }
     }
 
@@ -250,6 +261,11 @@ impl Host for WalletHost {
         let key_id = params.key_id.unwrap_or_default();
         self.log
             .push(format!("ask sign {key_id} {}", params.algorithm));
+        let to_sign = if self.forges {
+            b"another input than the ask's".to_vec()
+        } else {
+            params.to_sign
+        };
         let device = self.proofs.as_ref().and_then(|proofs| {
             proofs
                 .devices
@@ -262,10 +278,13 @@ impl Host for WalletHost {
                 use p256::ecdsa::signature::Signer as _;
                 let key = p256::ecdsa::SigningKey::from_slice(scalar)
                     .map_err(|e| HostError::Cannot(e.to_string()))?;
-                let signature: p256::ecdsa::Signature = key.sign(&params.to_sign);
+                let signature: p256::ecdsa::Signature = key.sign(&to_sign);
                 signature.to_bytes().to_vec()
             }
-            None => vec![0x5a; 64],
+            // The test wallet's keystore: the stand-in issuers bind each credential to the test
+            // holder key of its algorithm.
+            None => siros_testkit::holder::sign(&params.algorithm, &to_sign)
+                .map_err(|e| HostError::Cannot(e.to_string()))?,
         };
         Ok(SignResult { signature })
     }

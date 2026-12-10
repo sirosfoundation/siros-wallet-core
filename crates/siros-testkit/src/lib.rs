@@ -43,6 +43,7 @@ pub mod cose;
 mod doubles;
 pub mod fixtures;
 mod format;
+pub mod holder;
 mod host;
 pub mod issuer;
 pub mod jose;

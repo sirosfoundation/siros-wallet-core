@@ -11,8 +11,10 @@ use siros_openid4vp::claims::kit::Presenting;
 use siros_openid4vp::claims::{Concrete, ConcretePath};
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
-    Has, Host, Platform, PresentError, Presentation, Presented, SignAsk, SigningAlgorithm, Unsigned,
+    Has, HolderKey, Host, Platform, PresentError, Presentation, Presented, SignAsk,
+    SigningAlgorithm, Unsigned,
 };
+use siros_openid4vp::jose::{NotPublicJwk, PublicJwk, VerificationKey};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::{Fault, Member, MemberValue};
 use siros_openid4vp::wallet::{Credential, Holder};
@@ -22,6 +24,7 @@ use crate::error::PresentFault;
 use crate::key_binding::{Audience, Binding, KbNonce, KbSignature, NumericDate};
 use crate::registration::DOCUMENT;
 use crate::sd_jwt::SdJwt;
+use crate::tree::{ClaimValue, IssuedClaim};
 use crate::view::SdJwtMembers;
 
 /// A fault of `credential` for the cause `why`.
@@ -79,10 +82,13 @@ pub(crate) fn present<H: Has<dyn Platform>>(
                 .map_err(|e| fault(credential, PresentFault::KeyBinding(e)))?;
             let algorithm = SigningAlgorithm::parse(key_alg.as_str())
                 .ok_or_else(|| fault(credential, PresentFault::KeyAlg))?;
+            let key =
+                holder_jwk(&sd_jwt).map_err(|e| fault(credential, PresentFault::HolderKey(e)))?;
             let ask = SignAsk::new(
                 &credential.id,
                 algorithm,
                 binding.signing_input().as_bytes().to_vec(),
+                HolderKey::Jwk(VerificationKey::of(key)),
             );
             Ok(Presented::Unsigned(Unsigned::new(ask, move |signature| {
                 Ok(Presentation::text(
@@ -92,6 +98,21 @@ pub(crate) fn present<H: Has<dyn Platform>>(
                 ))
             })))
         }
+    }
+}
+
+/// The `cnf.jwk` of the issued SD-JWT (RFC 7800 §3.2): the key the Key Binding JWT's signature
+/// verifies under.
+fn holder_jwk(sd_jwt: &SdJwt) -> Result<PublicJwk, NotPublicJwk> {
+    let cnf = object(sd_jwt.claims().get("cnf"))?;
+    PublicJwk::parse(object(cnf.get("jwk"))?.node())
+}
+
+/// The object a claim holds.
+fn object(claim: Option<&IssuedClaim>) -> Result<&crate::tree::Object, NotPublicJwk> {
+    match claim.map(IssuedClaim::value) {
+        Some(ClaimValue::Object(object)) => Ok(object),
+        _ => Err(NotPublicJwk::Object),
     }
 }
 

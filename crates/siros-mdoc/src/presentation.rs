@@ -17,7 +17,8 @@ use siros_openid4vp::claims::Concrete;
 use siros_openid4vp::claims::kit::{Presenting, Revalidating};
 use siros_openid4vp::detail;
 use siros_openid4vp::host::{
-    Host, MayHave, PresentError, Presentation, Presented, SignAsk, SigningAlgorithm, Slot, Unsigned,
+    HolderKey, Host, MayHave, PresentError, Presentation, Presented, SignAsk, SigningAlgorithm,
+    Slot, Unsigned,
 };
 use siros_openid4vp::ids::CredentialId;
 use siros_openid4vp::json::Node;
@@ -267,7 +268,8 @@ pub(crate) fn present<H: MayHave<dyn DeviceMac>>(
                     id = id.to_string()
                 ))
             })?;
-            let ask = SignAsk::new(id, algorithm, input);
+            let key = HolderKey::Cose(issued.device_key().encoded().to_vec());
+            let ask = SignAsk::new(id, algorithm, input, key);
             Ok(Presented::Unsigned(Unsigned::new(ask, move |signature| {
                 let mut sign1 = sign1;
                 sign1.signature = signature.into_bytes();

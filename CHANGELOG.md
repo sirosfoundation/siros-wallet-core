@@ -200,6 +200,13 @@ agreement:
   - #336 stays open on engine-adapter-server. The server runs `main`'s path (decision O1), and
     its host bridge answers no `request_act`, so the three refusals leave at once. The server
     moves when Leif Johansson decides the WMP replay (O1).
+- **The engine checks the holder's signature (siros-presentation's `Sign::verified`, a426d3fc)**:
+  the core's `SignAsk` carries the credential's holder key (`HolderKey`): an SD-JWT VC's
+  `cnf.jwk`, or an mdoc's encoded `deviceKey`. engine-oid4vp checks the host's signature under it
+  before the core reads it: ES256 on P-256 and ES384 on P-384. A signature that does not verify,
+  or one under another algorithm, ends the flow with an error, and no presentation leaves.
+  siros-testkit's stand-in issuers bind a P-256 or P-384 credential to its test holder keys
+  (`siros_testkit::holder`), which the test hosts sign with.
 - **The legacy OpenID4VP flow authenticates what it trusts**:
   - The PDP receives only a key that the request's signature verified under. An unsigned request
     gives no key, and the PDP judges its identifier alone. A signed request whose prefix yields no

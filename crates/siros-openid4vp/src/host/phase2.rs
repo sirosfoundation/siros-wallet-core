@@ -165,25 +165,50 @@ impl SigningAlgorithm {
     }
 }
 
+/// The public key a credential binds to its holder, as its format writes it: the key a
+/// signature that [`SignAsk`] asks for verifies under.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HolderKey {
+    /// A JWK (RFC 7517): an SD-JWT VC's `cnf.jwk` (RFC 7800 §3.2).
+    Jwk(crate::jose::VerificationKey),
+    /// A `COSE_Key` (RFC 9052 §7), encoded: an mdoc's `deviceKey` (ISO/IEC 18013-5 §9.1.2.4).
+    Cose(Vec<u8>),
+}
+
 /// A signature phase 2 asks its caller for (design decision D2): the input the credential's key
-/// signs under the algorithm its presentation names. The caller signs with whatever keystore holds
-/// the key, synchronously or later, and answers with the signature's bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// signs under the algorithm its presentation names, and the holder key the signature verifies
+/// under. The caller signs with whatever keystore holds the key, synchronously or later, and
+/// answers with the signature's bytes. A caller whose keystore it does not trust checks the
+/// signature under [`SignAsk::key`] before it answers.
+#[derive(Debug, Clone, PartialEq)]
 pub struct SignAsk {
     credential: CredentialId<'static>,
     algorithm: SigningAlgorithm,
     input: Vec<u8>,
+    key: HolderKey,
 }
 
 impl SignAsk {
-    /// The ask for the credential's signature over `input`.
+    /// The ask for the signature over `input` by the credential's key, whose public half is `key`.
     #[must_use]
-    pub fn new(credential: &CredentialId<'_>, algorithm: SigningAlgorithm, input: Vec<u8>) -> Self {
+    pub fn new(
+        credential: &CredentialId<'_>,
+        algorithm: SigningAlgorithm,
+        input: Vec<u8>,
+        key: HolderKey,
+    ) -> Self {
         Self {
             credential: credential.clone().into_owned(),
             algorithm,
             input,
+            key,
         }
+    }
+
+    /// The holder key the signature verifies under.
+    #[must_use]
+    pub const fn key(&self) -> &HolderKey {
+        &self.key
     }
 
     /// The credential whose key signs.

@@ -353,6 +353,10 @@ pub enum DeviceKeyFault {
     #[error("an AKP key's `pub` (label -1) is no byte string of its parameter set's size")]
     #[explain(id = "stored.device_key_fault.public")]
     Public,
+    /// The key's CBOR does not encode, or an encoded key does not decode (RFC 8949).
+    #[error("the key's CBOR does not encode or decode")]
+    #[explain(id = "stored.device_key_fault.encoding")]
+    Encoding,
 }
 
 /// Why a list of names in `keyAuthorizations` is refused.

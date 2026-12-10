@@ -41,6 +41,10 @@ pub enum IssueError {
     #[error("IssuerAuth")]
     #[explain(id = "issue.cose")]
     Cose(#[source] coset::CoseError),
+    /// The test holder key does not read.
+    #[error("the test holder key")]
+    #[explain(id = "issue.holder_key")]
+    HolderKey(#[from] crate::holder::HolderKeyError),
 }
 
 /// `#6.24(bstr .cbor item)`: an embedded data item.
@@ -49,7 +53,8 @@ fn embedded(bytes: Vec<u8>) -> Value {
 }
 
 /// RFC 9053 §7.1's key type and curve of a curve name the view states, as a COSE_Key with
-/// members of the curve's size (RFC 9053 §7.1.1, §7.2), and the algorithm the view states.
+/// members of the curve's size (RFC 9053 §7.1.1, §7.2), and the algorithm the view states: the
+/// test holder key on P-256 and P-384 ([`crate::holder`]), else zero coordinates.
 fn device_key(curve: &str, alg: Option<i64>) -> Result<Vec<(Value, Value)>, IssueError> {
     let (kty, crv, size) = match curve {
         "P-256" => (iana::KeyType::EC2, iana::EllipticCurve::P_256, 32),
@@ -70,16 +75,20 @@ fn device_key(curve: &str, alg: Option<i64>) -> Result<Vec<(Value, Value)>, Issu
         }
     };
     let int = |value: i64| Value::Integer(value.into());
+    let (x, y) = match crate::holder::coordinates(curve)? {
+        Some(key) => (key.x, key.y),
+        None => (vec![0; size], vec![0; size]),
+    };
     let mut key = vec![
         (int(1), int(kty.to_i64())),
         (int(-1), int(crv.to_i64())),
-        (int(-2), Value::Bytes(vec![0; size])),
+        (int(-2), Value::Bytes(x)),
     ];
     if let Some(alg) = alg {
         key.push((int(3), int(alg)));
     }
     if kty == iana::KeyType::EC2 {
-        key.push((int(-3), Value::Bytes(vec![0; size])));
+        key.push((int(-3), Value::Bytes(y)));
     }
     Ok(key)
 }

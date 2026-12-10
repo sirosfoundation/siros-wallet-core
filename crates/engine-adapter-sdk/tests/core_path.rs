@@ -66,9 +66,12 @@ struct AppHost;
 #[async_trait::async_trait]
 impl Host for AppHost {
     /// The Key Binding JWT's signature: 64 bytes, which the scripted Verifier does not check.
-    async fn request_sign(&self, _params: SignParams) -> Result<SignResult, SdkError> {
+    /// The test wallet's keystore: the stand-in issuers bind each credential to the test holder
+    /// key of its algorithm, and the engine checks the signature under it.
+    async fn request_sign(&self, params: SignParams) -> Result<SignResult, SdkError> {
         Ok(SignResult {
-            signature: vec![0x5a; 64],
+            signature: siros_testkit::holder::sign(&params.algorithm, &params.to_sign)
+                .map_err(|e| SdkError::Cannot(e.to_string()))?,
         })
     }
 

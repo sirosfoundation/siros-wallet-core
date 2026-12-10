@@ -1437,7 +1437,8 @@ fn resource_request_of(url: &HttpsUrl) -> HttpRequest {
 }
 
 /// The host's signature for an ask: the credential's key over the input, as JOSE writes it
-/// (RFC 7518 §3.4: R and S); a decline is the End-User's cancellation.
+/// (RFC 7518 §3.4: R and S), verified under the ask's holder key; a decline is the End-User's
+/// cancellation.
 async fn sign(ctx: &FlowContext, ask: &SignAsk) -> Result<Signature, SignFailed> {
     match ctx
         .host()
@@ -1450,7 +1451,16 @@ async fn sign(ctx: &FlowContext, ask: &SignAsk) -> Result<Signature, SignFailed>
         })
         .await
     {
-        Ok(result) => Ok(Signature::new(result.signature)),
+        Ok(result) => {
+            crate::holder::verified(ask, &result.signature).map_err(|e| {
+                SignFailed::Fault(crate::fault::fault(siros_openid4vp::detail!(
+                    "{credential}: {cause}",
+                    credential = ask.credential().to_string(),
+                    cause = e.to_string()
+                )))
+            })?;
+            Ok(Signature::new(result.signature))
+        }
         Err(HostError::Declined) => Err(SignFailed::Cancelled),
         Err(other) => Err(SignFailed::Fault(crate::fault::caused(
             siros_openid4vp::detail!("the host's signature"),

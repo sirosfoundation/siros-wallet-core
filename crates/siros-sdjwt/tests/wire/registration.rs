@@ -438,7 +438,9 @@ fn a_withheld_exp_is_no_exp() {
 /// the permanent claims in `values`, `cnf` holding its key, `validity` the written dates.
 #[test]
 fn issued_view_returns() {
-    const ZERO: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    // The stand-in binds a P-256 credential to the test holder key, RFC 7517 Appendix A.2's.
+    const X: &str = "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4";
+    const Y: &str = "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM";
     // (validity as written, `nbf` and `exp` as the payload's).
     let dates = [
         (r#"{"not_before":1,"not_after":2}"#, r#""nbf":1,"exp":2,"#),
@@ -453,8 +455,8 @@ fn issued_view_returns() {
         );
         let expected = format!(
             r#"{{"type":"t","metadata":{{}},"values":{{"vct":"t","iss":"https://issuer.example",
-                {permanent}"cnf":{{"jwk":{{"crv":"P-256","alg":"ES256","kty":"EC","x":"{ZERO}",
-                "y":"{ZERO}"}}}},"name":"Ada","grp":{{"c":1.5,"d":null}},
+                {permanent}"cnf":{{"jwk":{{"crv":"P-256","alg":"ES256","kty":"EC","x":"{X}",
+                "y":"{Y}"}}}},"name":"Ada","grp":{{"c":1.5,"d":null}},
                 "list":[1,{{"e":true}},[2,3]]}},"issuer":"https://issuer.example","alg":"EdDSA",
                 "curve":"Ed25519","key_alg":"ES256","key_curve":"P-256","validity":{validity}}}"#,
         );

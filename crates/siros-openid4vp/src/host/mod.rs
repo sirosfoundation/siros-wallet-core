@@ -30,8 +30,8 @@ pub use ciphertext::{NotSealed, SealedJwe};
 #[cfg(feature = "uri")]
 pub use ephemeral::{EphemeralKey, KeyHandle};
 pub use phase2::{
-    AnsweredOption, AnsweredQuery, Awaiting, FormatAsk, FormatHost, PresentError, Presented,
-    ProfileHost, SignAsk, SigningAlgorithm, Unsigned,
+    AnsweredOption, AnsweredQuery, Awaiting, FormatAsk, FormatHost, HolderKey, PresentError,
+    Presented, ProfileHost, SignAsk, SigningAlgorithm, Unsigned,
 };
 pub use values::{NotPresentation, Presentation, Seconds, Signature, Timestamp, Usable};
 

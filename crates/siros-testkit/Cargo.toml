@@ -38,6 +38,8 @@ siros-i18n-formats = { workspace = true, features = ["write"] }
 siros-qes = { path = "../siros-qes" }
 siros-paso = { path = "../siros-paso", optional = true, default-features = false }
 p256 = { workspace = true, features = ["ecdsa", "ecdh"] }
+# The test holder key on P-384, which signs as a wallet's ES384 key signs.
+p384 = { workspace = true, features = ["ecdsa"] }
 aes-gcm = { workspace = true }
 miniz_oxide = { workspace = true }
 
