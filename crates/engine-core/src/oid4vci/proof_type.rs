@@ -4,7 +4,8 @@
 //! The wallet's preference orders the types: the flow start's `proof_types`, `jwt` alone by
 //! default. The first preferred type the configuration's `proof_types_supported` lists wins. A
 //! configuration that lists none of them is refused; the wallet never sends a proof type the
-//! issuer does not list. A configuration without `proof_types_supported` gets a `jwt` proof.
+//! issuer does not list. A configuration without `proof_types_supported` gets a `jwt` proof, and
+//! one whose member is malformed is refused.
 
 use serde_json::Value;
 
@@ -46,6 +47,10 @@ pub enum ProofTypeError {
     /// The flow start's `proof_types` is not a non-empty array of supported names.
     #[error("proof_types must be a non-empty array of jwt and attestation, got {0}")]
     Preference(String),
+    /// The configuration's `proof_types_supported` is neither an object (OpenID4VCI 1.0
+    /// §12.2.4) nor an array of strings (draft 12 §10.2.3).
+    #[error("the proof_types_supported advertised is malformed: {0}")]
+    Malformed(String),
     /// The configuration lists none of the wallet's proof types.
     #[error("the proof_types_supported advertised ({advertised:?}) names none of the wallet's proof types ({preference:?})")]
     NoCommon {
@@ -98,18 +103,30 @@ impl ProofTypePreference {
     }
 
     /// The proof type for `configuration`: the most preferred one its `proof_types_supported`
-    /// lists (OpenID4VCI 1.0 §8.2: the proofs are of a type the configuration supports). A
-    /// configuration without the member, or with an empty one, gets `jwt`.
+    /// lists (OpenID4VCI 1.0 §8.2: the proofs are of a type the configuration supports). The
+    /// member names the types as the keys of an object (OpenID4VCI 1.0 §12.2.4), or as an array
+    /// of strings (draft 12 §10.2.3: "A JSON array of case sensitive strings, each representing
+    /// proof_type that the Credential Issuer supports"). A configuration without the member, or
+    /// with an empty one, gets `jwt` (draft 12 §10.2.3: "If omitted, the default value is
+    /// `jwt`").
     ///
     /// # Errors
     ///
+    /// [`ProofTypeError::Malformed`] for a member of another form, and
     /// [`ProofTypeError::NoCommon`] when the configuration lists none of the wallet's types.
     pub fn negotiate(&self, configuration: &Value) -> Result<ProofType, ProofTypeError> {
-        let advertised: Vec<String> = configuration
-            .get("proof_types_supported")
-            .and_then(Value::as_object)
-            .map(|types| types.keys().cloned().collect())
-            .unwrap_or_default();
+        let advertised: Vec<String> = match configuration.get("proof_types_supported") {
+            None => Vec::new(),
+            Some(Value::Object(types)) => types.keys().cloned().collect(),
+            Some(Value::Array(names)) => names
+                .iter()
+                .map(|name| name.as_str().map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or_else(|| {
+                    ProofTypeError::Malformed(Value::Array(names.clone()).to_string())
+                })?,
+            Some(other) => return Err(ProofTypeError::Malformed(other.to_string())),
+        };
         if advertised.is_empty() {
             return Ok(ProofType::Jwt);
         }

@@ -21,6 +21,7 @@ pub mod notification;
 pub mod offer;
 pub mod privatedata;
 pub mod proof_type;
+pub mod seeds;
 pub mod selection;
 pub mod signed_metadata;
 pub mod token;
@@ -195,7 +196,8 @@ impl FlowHandler for Oid4vciFlow {
         )
         .await
         .map_err(|err| flow_error(err.to_string()))?;
-        // A configuration with a malformed SIROS advertisement is not offered.
+        // A configuration with a malformed `org.siros.secret_seed` advertisement is not offered
+        // (privatedata-spec 2.5, §5A.3).
         let mut issuer_metadata = issuer_metadata;
         privatedata::drop_malformed(&mut issuer_metadata);
 
@@ -362,8 +364,7 @@ impl FlowHandler for Oid4vciFlow {
         // wallet cannot handle (a to_wallet alg/encoding, a required
         // to_issuer entry) or a malformed advertisement fails that
         // configuration's issuance (reported, never aborting the
-        // others), and the engine never handles a secret value: the
-        // gate reads the advertisement alone.
+        // others). The gate reads the advertisement alone.
 
         // ── S2: negotiate the response encryption, when the issuer supports it
         // The alg/enc pair from the issuer's credential_response_encryption
@@ -1064,7 +1065,8 @@ async fn resume_authorization_code(
     )
     .await
     .map_err(|err| flow_error(err.to_string()))?;
-    // A configuration with a malformed SIROS advertisement is not offered.
+    // A configuration with a malformed `org.siros.secret_seed` advertisement is not offered
+    // (privatedata-spec 2.5, §5A.3).
     privatedata::drop_malformed(&mut issuer_metadata);
 
     // The issuer's keys, again: the resume reads and fetches them anew.
@@ -1607,8 +1609,7 @@ async fn issue_the_set(
         // the advertisement is read before the request — an entry the
         // wallet cannot handle or a malformed advertisement fails THIS
         // configuration's issuance, reported, never aborting the
-        // others. The engine never handles a secret value: the gate
-        // reads the advertisement alone.
+        // others. The gate reads the advertisement alone.
         let delivery = match auxiliary::secret_delivery_of(&configuration) {
             Ok(delivery) => delivery,
             Err(err) => {
@@ -1895,8 +1896,9 @@ fn issuance_completion(
                 }
             }
             // Credential Auxiliary Data §7: the credential's entries, the
-            // `to_wallet` openings among them. The host checks each opening
-            // against the credential before it stores it (§7.1).
+            // `to_wallet` openings among them. The engine checked each seed
+            // against the credential (`seeds`), and the host checks the
+            // openings of the other entries it recognises (§7.1).
             if let Some(entries) = entry.response.auxiliary_data.as_ref() {
                 if let Some(target) = object.as_object_mut() {
                     target.insert("auxiliary_data".to_owned(), entries.clone());

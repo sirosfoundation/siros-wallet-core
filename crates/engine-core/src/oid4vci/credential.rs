@@ -86,8 +86,10 @@ pub struct CredentialResponse {
     #[serde(default)]
     pub credential_metadata: Option<serde_json::Value>,
     /// The first credential's Credential Auxiliary Data entries (§7): the
-    /// completion relays them to the host, which checks each `opening` and
-    /// stores it beside the credential (§7.1).
+    /// single-credential shape's own member, else the first object's of
+    /// `credentials`. The completion relays them to the host. A plain
+    /// response that carries the member refuses as
+    /// [`CredentialError::PlainSecret`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auxiliary_data: Option<Value>,
     /// Whether this response arrived ENCRYPTED (issue #59): the
@@ -134,9 +136,8 @@ pub enum CredentialError {
     /// The response is a JWE but the wallet offered no key (§7.3).
     #[error("oid4vci: the response is encrypted but no key was offered")]
     EncryptedWithoutKey,
-    /// A plain response carried auxiliary_data (Credential Auxiliary Data
-    /// v0.1 §7.1): a Secret Value travelled unencrypted — nothing was
-    /// stored, nothing logged.
+    /// A plain response carried a Secret Value in one of the members a secret
+    /// arrives in (privatedata-spec 5A.2): nothing was stored, nothing logged.
     #[error("oid4vci: auxiliary_data arrived in a plain response; the issuer must encrypt it")]
     PlainSecret,
     /// The issuer rejected the auxiliary data (§6.5): an entry
@@ -153,6 +154,11 @@ pub enum CredentialError {
     /// and nothing of the response is stored.
     #[error("oid4vci: the response lacks a to_wallet auxiliary_data entry it lists")]
     AuxiliaryDataMissing,
+    /// A delivered nym_auth seed opens no commitment of its credential, or cannot be checked
+    /// against it (privatedata-spec 5A.2): the issuance fails, and nothing of the response is
+    /// stored.
+    #[error(transparent)]
+    Seed(#[from] super::seeds::SeedError),
     /// The wallet offered a key and the issuer answered plain (§7.3:
     /// the issuer MUST encrypt when a key was offered). The P0.6
     /// verification found the Go engine accepts this; the Rust core
@@ -475,15 +481,9 @@ pub async fn request_credential(
     // wallet's ephemeral public key. When offered, the issuer MUST
     // encrypt the response.
     if let Some(encryption) = encryption {
-        let offer = super::encryption::build_encryption_request(
-            &encryption.negotiated,
-            encryption.key.public_jwk().clone(),
-        );
+        let offer = super::encryption::offer_member(encryption)?;
         if let Some(body) = request_body.as_object_mut() {
-            body.insert(
-                "credential_response_encryption".to_owned(),
-                serde_json::to_value(&offer).unwrap_or(Value::Null),
-            );
+            body.insert("credential_response_encryption".to_owned(), offer);
         }
     }
     if let Some(identifier) = super::auth_params::granted_credential_identifier(
@@ -770,8 +770,9 @@ pub async fn request_credential(
 ///
 /// # Errors
 ///
-/// [`CredentialError::PlainSecret`] for a plain response that carries a secret, and
-/// [`CredentialError::AuxiliaryDataMissing`] for a `to_wallet` entry of `expected` missing.
+/// [`CredentialError::PlainSecret`] for a plain response that carries a secret,
+/// [`CredentialError::AuxiliaryDataMissing`] for a `to_wallet` entry of `expected` missing, and
+/// [`CredentialError::Seed`] for a seed that does not open its credential's commitment.
 pub(super) fn settled(
     credential_response: CredentialResponse,
     was_encrypted: bool,
@@ -808,19 +809,17 @@ pub(super) fn settled(
             .and_then(|entry| entry.auxiliary_data.clone());
     }
 
-    // The plain-secret check (v0.1 §7.1): a PLAIN response carrying
-    // auxiliary_data travelled a Secret Value unencrypted — the flow
-    // refuses, nothing of the content logged. ENCRYPTED responses are
-    // exempt — the member is exactly what the to_wallet plan expects,
-    // delivered encrypted as required (the realeyes issuer's v0.1.3 shape:
-    // every encrypted answer carries it; an unconditional gate refused
-    // them all, found 2026-11-18 as the wall behind the "no credential"
-    // report - the decrypt path's early return never reached here, and
-    // un-conditioning the gate after re-routing it did).
-    // The current text's entries sit in each object of `credentials` (§7), and
-    // the legacy `org.siros.secret_seed` in the response's `credential_metadata`
-    // (privatedata-spec 5A.4): a plain response refuses either, whether the
-    // configuration advertised it or not.
+    // The plain-secret check (privatedata-spec 5A.2: "The wallet or its OpenID4VCI client MUST
+    // refuse a plain (unencrypted) response that carries [a Secret Value] … This applies to the
+    // Deferred Credential Response as well."). A secret arrives in one of these members, and a
+    // plain response that carries any of them refuses, whether the configuration advertised it
+    // or not:
+    // - the response-level `credential_metadata`: its `auxiliary_data` (privatedata-spec 5A.1)
+    //   or the legacy `org.siros.secret_seed`;
+    // - the response's own `auxiliary_data`, the single-credential shape, which the completion
+    //   relays;
+    // - each object of `credentials` (Credential Auxiliary Data §7).
+    // An encrypted response carries them as the to_wallet plan expects.
     if !was_encrypted {
         let plain_secret = credential_response
             .credential_metadata
@@ -829,6 +828,7 @@ pub(super) fn settled(
                 super::auxiliary::has_auxiliary_data_member(metadata)
                     || super::privatedata::delivers_secret_seed(metadata)
             })
+            || credential_response.auxiliary_data.is_some()
             || credential_response
                 .credentials
                 .iter()
@@ -852,6 +852,10 @@ pub(super) fn settled(
             return Err(CredentialError::AuxiliaryDataMissing);
         }
     }
+
+    // privatedata-spec 5A.2: each seed opens its credential's commitment before the host
+    // receives it.
+    super::seeds::check(&credential_response)?;
 
     Ok(credential_response)
 }
@@ -917,15 +921,28 @@ async fn attestation_proof(
         .configuration
         .get("proof_types_supported")
         .and_then(|types| types.get("attestation"));
-    let signing_algorithms: Option<Vec<String>> = proof_type
+    // OpenID4VCI 1.0 Appendix F.3, §12.2.4: `proof_signing_alg_values_supported` is an array of
+    // case sensitive strings.
+    let signing_algorithms: Option<Vec<String>> = match proof_type
         .and_then(|proof_type| proof_type.get("proof_signing_alg_values_supported"))
-        .and_then(Value::as_array)
-        .map(|names| {
-            names
-                .iter()
-                .filter_map(|name| name.as_str().map(str::to_owned))
-                .collect()
-        });
+    {
+        None => None,
+        Some(member) => Some(
+            member
+                .as_array()
+                .and_then(|names| {
+                    names
+                        .iter()
+                        .map(|name| name.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or_else(|| {
+                    CredentialError::ProofType(format!(
+                        "the attestation proof type's proof_signing_alg_values_supported is no array of strings: {member}"
+                    ))
+                })?,
+        ),
+    };
     let answer = host
         .request_key_attestation(engine_ports::KeyAttestationParams {
             flow_id: ask.flow_id.to_owned(),
@@ -1112,17 +1129,17 @@ fn public_jwk_for_header(jwk: &Value) -> Result<Value, CredentialError> {
 /// `jose.calculateJwkThumbprint(jwk, "sha256")` convention. The `kid`
 /// is always this thumbprint, never a random or conventional name.
 ///
-/// The members are [`crate::jwk_thumbprint`]'s — EC, RSA and
-/// `oct` (RFC 7638 §3.2), OKP (RFC 8037 §2) and AKP (RFC 9964 §6, the
-/// ML-DSA thumbprint, #351) — and a JWK has this thumbprint only when
+/// The members are siros-mdoc's [`siros_mdoc::Thumbprint`]'s — EC,
+/// RSA and `oct` (RFC 7638 §3.2), OKP (RFC 8037 §2) and AKP (RFC 9964 §6,
+/// the ML-DSA thumbprint, #351) — and a JWK has this thumbprint only when
 /// its key type's members are named and every one of them is present.
 /// Anything else refuses: the `kid` is data, and a key the engine
 /// cannot name must fail the request, never carry an empty string for
 /// a `kid` (#350).
 fn rfc7638_thumbprint(jwk: &Value) -> Result<String, CredentialError> {
-    let digest = crate::jwk_thumbprint::rfc7638_thumbprint(jwk)
+    let thumbprint = siros_mdoc::Thumbprint::of_text(&jwk.to_string())
         .map_err(|fault| CredentialError::Thumbprint(fault.to_string()))?;
-    Ok(base64url(&digest))
+    Ok(base64url(thumbprint.as_bytes()))
 }
 
 /// The engine-held key of a [super::encryption::ResponseKey], for the

@@ -448,29 +448,31 @@ struct UsableAnswer {
 /// Whether the delivered `seed` opens the credential's own commitment: the
 /// receipt-time check (#186's class) of `attestation::seed_opens`.
 ///
-/// - A decoy-digest credential: the seed opens `bsc` (nym_auth 0.7,
-///   "Issuance of the seeds").
+/// - A decoy-digest or item-layout credential: the seed opens `bsc` (nym_auth
+///   0.7, "Issuance of the seeds").
 /// - The v1 items: `SHA-256(seed)` equals the `ssc` row of the rulebook's
 ///   declared seed-path (G8, #198; privatedata v0.1 §7).
 ///
-/// Answers `{commits: true}` or `{commits: false}`, or `null` when the check
-/// cannot judge: the credential is no nym_auth attestation, its form breaks a
-/// reading rule, or the seed is not 16 bytes. The caller interprets the
-/// `null`: the store takes the record as delivered, and the proving step
-/// validates the document itself.
+/// Answers `{commits: true}` or `{commits: false}`.
+///
+/// # Errors
+///
+/// Throws the crate's refusal shape when the check cannot judge the seed, and
+/// the host stores nothing (privatedata-spec 5A.2: "The wallet MUST verify the
+/// commitment … before storing the seed"):
+/// - `seed_not_16`: the seed is no 16 bytes;
+/// - the mdoc's parse code: the credential is no mdoc;
+/// - the receipt check's code: the credential holds no nym_auth attestation, or
+///   its reader refuses it (`attestation::SeedCheckError::code`).
 #[wasm_bindgen(js_name = seedCommits)]
-pub fn seed_commits(credential_b64: &str, seed: Vec<u8>) -> JsValue {
-    let Ok(seed) = <[u8; 16]>::try_from(seed) else {
-        return JsValue::NULL;
-    };
-    let Ok(mdoc) = StoredMdoc::parse(credential_b64) else {
-        return JsValue::NULL;
-    };
+pub fn seed_commits(credential_b64: &str, seed: Vec<u8>) -> Result<JsValue, JsValue> {
+    let seed = <[u8; 16]>::try_from(seed).map_err(|_| host("seed_not_16"))?;
+    let mdoc = StoredMdoc::parse(credential_b64).map_err(|e| host(e.code()))?;
     let seed = SecretSeed::new(Zeroizing::new(seed));
-    let Some(commits) = siros_zkp_catalogues::attestation::seed_opens(&mdoc, &seed) else {
-        return JsValue::NULL;
-    };
-    serde_wasm_bindgen::to_value(&SeedCommitsAnswer { commits }).unwrap_or(JsValue::NULL)
+    let commits =
+        siros_zkp_catalogues::attestation::seed_opens(&mdoc, &seed).map_err(|e| host(e.code()))?;
+    serde_wasm_bindgen::to_value(&SeedCommitsAnswer { commits })
+        .map_err(|_| host("answer_not_serialized"))
 }
 
 /// `seedCommits`'s answer, serialized to the host.

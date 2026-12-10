@@ -7,6 +7,7 @@ use engine_adapter_wasm::policy::{Policy, PolicyError};
 use engine_core::oid4vci::encryption::RequestEncryptionPolicy;
 use engine_core::oid4vci::selection::SelectionPolicy;
 use engine_core::oid4vci::types::MetadataType;
+use engine_core::setting::UnknownSetting;
 use engine_ports::{ConsentCheckMode, RegistrationPolicyMode};
 
 /// The defaults are the Go engine's: `prefer-signed` (`config.go:2757`), no required `iss`
@@ -119,19 +120,31 @@ fn each_member_names_the_go_engines_values() {
 /// engine refuses an unknown value, an unknown member and a mistyped member at construction.
 #[test]
 fn an_unknown_value_or_member_is_refused() {
-    let unknown = [
-        ("metadataType", "signed"),
-        ("consentCheck", "strict"),
-        ("registrationPolicy", "warn"),
-        ("issuanceSelection", "ask"),
+    // Each refusal names the values the Go engine's setting accepts.
+    let unknown: [(&str, &str, &[&str]); 4] = [
+        (
+            "metadataType",
+            "signed",
+            &[
+                "prefer-signed",
+                "require-signed",
+                "prefer-unsigned",
+                "require-unsigned",
+                "any",
+            ],
+        ),
+        ("consentCheck", "strict", &["off", "warn", "enforce"]),
+        ("registrationPolicy", "warn", &["off", "notify", "enforce"]),
+        ("issuanceSelection", "ask", &["issue_all", "user_selects"]),
     ];
-    for (member, value) in unknown {
+    for (member, value, accepted) in unknown {
         assert_eq!(
             Policy::parse(&serde_json::json!({ member: value })),
-            Err(PolicyError::UnknownValue {
-                member,
-                value: value.to_owned()
-            })
+            Err(PolicyError::UnknownValue(UnknownSetting {
+                setting: member,
+                value: value.to_owned(),
+                accepted: accepted.to_vec(),
+            }))
         );
     }
     for malformed in [

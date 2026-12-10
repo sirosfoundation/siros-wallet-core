@@ -14,12 +14,13 @@ use base64::Engine as _;
 use serde_json::Value;
 use siros_mdoc::stored::StoredMdoc;
 use siros_zkp_catalogues::attestation::{
-    seed_opens, OpenedSeed, Opening, SecretSeed, TestedAttestation,
+    seed_opens, OpenedSeed, Opening, SecretSeed, SeedCheckError, SeedCommitment, SeedLocation,
+    TestedAttestation, Unreadable,
 };
 use siros_zkp_catalogues::catalogue::Config;
 use siros_zkp_catalogues::date::DateTime;
 use siros_zkp_catalogues::layout::{Attested, Layout};
-use siros_zkp_catalogues::testing::v07::unhex;
+use siros_zkp_catalogues::testing::v07::{item_vectors, unhex, vectors};
 use siros_zkp_catalogues::verifier_id::{
     aes_block, pseudonym_aes128, verifier_input, Intermediary, ProverInput, VerifierId,
 };
@@ -108,7 +109,7 @@ fn the_honest_credentials_give_the_reference_statement() {
         flipped[0] ^= 0x01;
         assert_eq!(
             [seed, flipped].map(|s| seed_opens(&mdoc, &SecretSeed::new(Zeroizing::new(s)))),
-            [Some(true), Some(false)],
+            [Ok(true), Ok(false)],
             "{name}"
         );
         assert_eq!(
@@ -190,4 +191,90 @@ fn a_device_key_with_more_labels_is_credential_form() {
         "{refused:?}"
     );
     assert_eq!(refused.code(), "credential_form");
+}
+
+/// Credential Auxiliary Data §4.1.2 with nym_auth 0.7's constant blocks ("Issuance of the
+/// seeds"): each layout's `bsc` opens with the vector's `holder_openings.secret_seed`, and its
+/// `psc` with `holder_openings.private_seed`. A seed with one bit flipped opens neither, and no
+/// seed opens the `psc` of 32 zero bytes. The location is the entry's: a `path` into
+/// `eu.nym_auth.v1` in a credential of any `docType`, the PID among them, or a `value_digest`
+/// in the decoy-digest layout's `docType` alone.
+#[test]
+fn each_seed_location_opens_with_the_vectors_seeds() {
+    let flip = |mut seed: [u8; 16]| {
+        seed[0] ^= 0x01;
+        seed
+    };
+    let located = vectors()
+        .into_iter()
+        .map(|v| {
+            let at = |id| {
+                SeedLocation::of_value_digest(v.doc_type(), "aes-128", "eu.nym_auth.v1", id)
+                    .unwrap()
+            };
+            (at(0), at(1), v)
+        })
+        .chain(item_vectors().into_iter().map(|v| {
+            let at = |element| {
+                SeedLocation::of_element(v.doc_type(), "aes-128", "eu.nym_auth.v1", element)
+                    .unwrap()
+            };
+            (at("bsc"), at("psc"), v)
+        }));
+    for (bsc, psc, vector) in located {
+        let name = vector.name;
+        let mdoc = StoredMdoc::parse(&vector.data()).unwrap();
+        assert!(
+            matches!(
+                bsc,
+                SeedLocation::Item(SeedCommitment::Bsc)
+                    | SeedLocation::DecoyDigest(SeedCommitment::Bsc)
+            ),
+            "{name}"
+        );
+        let secret = vector.secret_seed();
+        assert_eq!(bsc.opens(&mdoc, &secret), Ok(true), "{name}");
+        assert_eq!(bsc.opens(&mdoc, &flip(secret)), Ok(false), "{name}");
+        match vector.private_seed() {
+            Some(private) => {
+                assert_eq!(psc.opens(&mdoc, &private), Ok(true), "{name}");
+                assert_eq!(psc.opens(&mdoc, &flip(private)), Ok(false), "{name}");
+            }
+            None => assert_eq!(psc.opens(&mdoc, &secret), Ok(false), "{name}"),
+        }
+    }
+    // The decoy-digest location exists in nym_auth's `docType` alone, and `aes-128` locates no
+    // other element.
+    assert_eq!(
+        SeedLocation::of_value_digest("eu.europa.ec.eudi.pid.1", "aes-128", "eu.nym_auth.v1", 0),
+        None
+    );
+    assert_eq!(
+        SeedLocation::of_element(
+            "eu.europa.ec.eudi.pid.1",
+            "aes-128",
+            "eu.nym_auth.v1",
+            "ssc"
+        ),
+        None
+    );
+}
+
+/// A reader's refusal is an error, never "cannot judge": the `long_head` credential breaks the
+/// item layout's shortest heads, and the receipt check refuses to judge its seed.
+#[test]
+fn the_receipt_check_refuses_a_credential_its_reader_refuses() {
+    use siros_mdoc::stored::PositionFault;
+    use siros_zkp_catalogues::layout::ItemFault;
+
+    let mdoc = StoredMdoc::parse(&URL_SAFE_NO_PAD.encode(include_bytes!(
+        "vectors/nym_auth_v0.7_item/issuer_signed_long_head.cbor"
+    )))
+    .unwrap();
+    assert_eq!(
+        seed_opens(&mdoc, &SecretSeed::new(Zeroizing::new([0; 16]))),
+        Err(SeedCheckError::Unreadable(Unreadable::Item(
+            ItemFault::Positions(PositionFault::Heads)
+        )))
+    );
 }

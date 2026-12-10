@@ -54,6 +54,7 @@ pub enum OfferError {
 /// The `metadata_type` policy: how the engine negotiates signed vs unsigned. Deployment
 /// policy: the Go engine's `http_client.metadata_type`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum MetadataType {
     /// Try signed first; fall back to unsigned on HTTP 406 (default).
     #[default]
@@ -69,18 +70,23 @@ pub enum MetadataType {
 }
 
 impl MetadataType {
-    /// The policy a deployment names: one of the Go engine's `http_client.metadata_type` values.
-    /// `None` for another name, which a deployment's configuration refuses.
-    #[must_use]
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "prefer-signed" => Some(Self::PreferSigned),
-            "require-signed" => Some(Self::RequireSigned),
-            "prefer-unsigned" => Some(Self::PreferUnsigned),
-            "require-unsigned" => Some(Self::RequireUnsigned),
-            "any" => Some(Self::Any),
-            _ => None,
-        }
+    /// Each policy with the name a deployment gives it: the Go engine's
+    /// `http_client.metadata_type` values. The serde form writes the same names.
+    pub const NAMES: [(&'static str, Self); 5] = [
+        ("prefer-signed", Self::PreferSigned),
+        ("require-signed", Self::RequireSigned),
+        ("prefer-unsigned", Self::PreferUnsigned),
+        ("require-unsigned", Self::RequireUnsigned),
+        ("any", Self::Any),
+    ];
+
+    /// The policy a deployment names.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::setting::UnknownSetting`] for another name, which names the accepted ones.
+    pub fn parse(name: &str) -> Result<Self, crate::setting::UnknownSetting> {
+        crate::setting::UnknownSetting::lookup("metadata_type", &Self::NAMES, name)
     }
 
     /// Whether the policy admits a document served signed (`true`) or unsigned (`false`).

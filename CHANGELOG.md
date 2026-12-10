@@ -7,6 +7,20 @@ All notable changes to this workspace. The format follows
 
 ### Deployment
 
+- engine-adapter-server refuses to start when `ENGINE_METADATA_TYPE`, or `metadata_type` in the
+  `ENGINE_CONFIG` file, names no issuer metadata policy. The error names the accepted values:
+  `prefer-signed`, `require-signed`, `prefer-unsigned`, `require-unsigned` and `any`. The server
+  ran `prefer-signed` for an unknown name. `Config::from_env` answers a `Result`, and
+  `Config::metadata_type` is a `MetadataType`. engine-adapter-wasm's refusal of a `policy` value
+  names the accepted values too.
+- A Credential Request or Deferred Credential Request whose response delivers a secret is always
+  encrypted (OpenID4VCI 1.0 §8.2, §9.1). An issuer that delivers a seed must publish a usable
+  `credential_request_encryption`. Without one, the request fails before it is sent. `main` sent
+  such a request plain.
+- A Deferred Credential Request that follows an encrypted offer names the response key again in
+  its own `credential_response_encryption` (OpenID4VCI 1.0 §9.1), and a plain Deferred Credential
+  Response to it is refused (§9.2), as the Credential Response is. `main` sent the
+  `transaction_id` alone and accepted a plain answer.
 - engine-adapter-server's `BackendProxyPdp` sends every key id as a `kid` resource:
   `{"type": "kid", "id": <subject>, "key": [<kid>]}`. It sent a key id that is no DID URL as an
   `x5c` resource. The issuer's federation question for a signed metadata's `kid` rides it.
@@ -35,6 +49,22 @@ All notable changes to this workspace. The format follows
 
 ### Security
 
+- A delivered nym_auth seed that the receipt check cannot judge is an error (privatedata-spec
+  5A.2: "The wallet MUST verify the commitment … before storing the seed"):
+  - siros-zkp-catalogues' `seed_opens` and `pattern::receipt::seed_commits` answer a `Result`.
+    The error names the missing attestation or the reader's refusal.
+  - `SeedLocation` names nym_auth's seed locations: `bsc` and `psc` in either layout, and the v1
+    items' `ssc`. `SeedLocation::opens` checks an opening there, `psc` included.
+  - siros-zkp-req-wasm's `seedCommits` throws its refusal shape where it answered `null`.
+  - The mini-wallet stores a delivered seed only when the check answers `true`.
+  - engine-core checks each delivered nym_auth seed against its credential before the
+    completion hands it to the host: an `opening` at a seed location, in the response's
+    `auxiliary_data`, an object of `credentials` or `credential_metadata`, and each value of the
+    legacy `org.siros.secret_seed`. A seed that opens no commitment, or that the check cannot
+    judge, fails the issuance as `CredentialError::Seed`. Every other entry passes to the host,
+    which recognises its type.
+  - A Deferred Credential Response that carries the legacy `org.siros.secret_seed` is refused,
+    encrypted or not, as privatedata-spec 2.5 §5A.2 requires of the member it defines.
 - **A signed Credential Issuer Metadata may name its key by `kid` or `trust_chain`** (OpenID4VCI
   1.0 §12.2.3: "JOSE header parameters like x5c, kid or trust_chain"):
   - The engine asks the PDP about the issuer, with the `kid` as the key and the header's
@@ -192,6 +222,10 @@ All notable changes to this workspace. The format follows
     `sha-256` and `aes-128`, `value_digest`, `claim_value`, and the entries in each object of
     `credentials`. engine-ports adds `Host::request_auxiliary_data` for the `to_issuer` values.
     nym_auth's seed reaches the host's `seed` store (G4).
+  - The engine recognises an `aes-128` commitment at nym_auth's seed locations alone: `bsc` and
+    `psc` of `eu.nym_auth.v1` by `path` in a credential of any `docType`, and digests 0 and 1 by
+    `value_digest` in nym_auth's `docType` (Credential Auxiliary Data §4.1.2; nym_auth 0.7,
+    "Issuance of the seeds"). An item-layout PID issues with its seed.
   - The engine creates no `to_issuer` value. The host's `auxiliaryData` ask names every
     announced `to_issuer` entry, whatever its type, and the issuer receives only the entries the
     host answers. An optional entry the host leaves unanswered is omitted, and a `required` one
@@ -200,6 +234,13 @@ All notable changes to this workspace. The format follows
   - The Go engine's `org.siros.secret_seed` and `org.siros.holder_commitments` with `psc` carry
     over, with the `PSC_CONFLICT` relay. engine-ports adds `Host::request_holder_commitment`
     (G4).
+  - A configuration whose `org.siros.secret_seed` advertisement is malformed is not offered
+    (privatedata-spec 2.5, §5A.3). A malformed `org.siros.holder_commitments` advertisement keeps
+    its configuration, whose request fails with the advertisement's error.
+  - A `proof_types_supported` that is neither an object (OpenID4VCI 1.0 §12.2.4) nor an array of
+    strings (draft 12 §10.2.3) refuses its configuration's request. The array form names the
+    types. The engine read any other form as absent and sent a `jwt` proof. An `attestation`
+    proof type whose `proof_signing_alg_values_supported` holds a non-string refuses too.
 - engine-host-match registers a host's stored credentials as the core path's wallet, the
   credentials of its `request_wallet` answer. `store_wallet` reads a credential store and
   `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).

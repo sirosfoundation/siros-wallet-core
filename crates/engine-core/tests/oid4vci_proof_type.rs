@@ -92,6 +92,31 @@ fn the_preference_picks_the_first_listed_proof_type() {
     }
 }
 
+/// `proof_types_supported` names the types as an object's keys (OpenID4VCI 1.0 §12.2.4) or as an
+/// array of strings (draft 12 §10.2.3). A member of another form is refused, never read as absent.
+#[test]
+fn the_proof_types_supported_member_reads_by_its_specified_forms() {
+    let preference =
+        ProofTypePreference::of_params(&json!({ "proof_types": ["attestation", "jwt"] }))
+            .expect("a preference");
+    let negotiate =
+        |member: Value| preference.negotiate(&json!({ "proof_types_supported": member }));
+    assert_eq!(negotiate(json!(["jwt"])), Ok(ProofType::Jwt));
+    assert_eq!(
+        negotiate(json!(["jwt", "attestation"])),
+        Ok(ProofType::Attestation)
+    );
+    for malformed in [json!("jwt"), json!(7), json!(null), json!(["jwt", 7])] {
+        assert!(
+            matches!(
+                negotiate(malformed.clone()),
+                Err(ProofTypeError::Malformed(_))
+            ),
+            "{malformed}"
+        );
+    }
+}
+
 /// One fixture per rule a Key Attestation must keep before the engine sends it.
 #[test]
 fn a_key_attestation_that_breaks_a_rule_is_refused() {

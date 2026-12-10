@@ -8,9 +8,10 @@
 //!   commitment as the `org.siros.psc` claim, and the issuer's conflict is relayed as
 //!   `PSC_CONFLICT`.
 //!
-//! A configuration whose advertisement of either member is malformed is not offered. Credential
-//! Auxiliary Data supersedes both members; the engine carries them for the issuers that still
-//! advertise them.
+//! A configuration whose `org.siros.secret_seed` advertisement is malformed is not offered
+//! (privatedata-spec 2.5, §5A.3). A malformed `org.siros.holder_commitments` advertisement fails
+//! its configuration's request. Credential Auxiliary Data supersedes both members; the engine
+//! carries them for the issuers that still advertise them.
 
 use serde_json::Value;
 
@@ -132,7 +133,7 @@ fn names<'a>(
 
 /// A seed namespace: 1 to 64 bytes, and not `namespaces`, the advertisement's own member
 /// (privatedata-spec 5A.1).
-fn valid_seed_namespace(name: &str) -> bool {
+pub(super) fn valid_seed_namespace(name: &str) -> bool {
     !name.is_empty() && name != "namespaces" && name.len() <= MAX_SEED_NAMESPACE_BYTES
 }
 
@@ -146,11 +147,17 @@ fn valid_holder_commitment_name(name: &str) -> bool {
     starts && rest && name.len() <= MAX_HOLDER_COMMITMENT_NAME_BYTES && !hex_like
 }
 
-/// Drops from `metadata` each configuration whose advertisement is malformed: such a
-/// configuration is not offered (privatedata-spec 5A.3). The rest stay.
+/// Drops from `metadata` each configuration whose `org.siros.secret_seed` advertisement is
+/// malformed. The specification that defines the member states it (privatedata-spec 2.5,
+/// §5A.3): "An issuer metadata entry that is malformed is treated as if the configuration were
+/// not offered." The rest stay. A malformed `org.siros.holder_commitments` advertisement keeps
+/// its configuration, whose request then fails with [`Malformed::HolderCommitments`]: no
+/// specification drops it.
 pub fn drop_malformed(metadata: &mut IssuerMetadata) {
     if let Some(configurations) = metadata.credential_configurations.as_object_mut() {
-        configurations.retain(|_, configuration| advertisement_of(configuration).is_ok());
+        configurations.retain(|_, configuration| {
+            !matches!(advertisement_of(configuration), Err(Malformed::SecretSeed))
+        });
     }
 }
 

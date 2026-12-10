@@ -56,9 +56,10 @@ pub struct Config {
     /// Whether plain `http` fetches are allowed (never in production; the
     /// Go engine's `http_client.allow_plaintext`).
     pub allow_plaintext: bool,
-    /// The `metadata_type` policy: `prefer-signed` (default),
-    /// `require-signed`, `prefer-unsigned`, `require-unsigned`, `any`.
-    pub metadata_type: String,
+    /// The `metadata_type` policy (`ENGINE_METADATA_TYPE`): `prefer-signed`
+    /// (default), `require-signed`, `prefer-unsigned`, `require-unsigned`,
+    /// `any`. Another name refuses the start.
+    pub metadata_type: engine_core::oid4vci::types::MetadataType,
     /// Whether the RFC 9207 `iss` is REQUIRED on every authorization
     /// response (`ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER`, the Go
     /// `WALLET_SECURITY_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER`): FAPI
@@ -183,7 +184,7 @@ impl Default for Config {
             pdp_url: String::new(),
             pdp_token: String::new(),
             allow_plaintext: false,
-            metadata_type: "prefer-signed".to_owned(),
+            metadata_type: engine_core::oid4vci::types::MetadataType::PreferSigned,
             require_authorization_response_issuer: false,
             max_concurrent_flows: 16,
             principal_mode: wmp_core::principal::PrincipalMode::User,
@@ -218,13 +219,19 @@ impl Config {
     /// unparseable one is the default rather than a refusal — a
     /// misconfigured scaler's pod still starts and serves its
     /// probes, exactly as the Go engine's config treats its
-    /// environment.
+    /// environment. `ENGINE_METADATA_TYPE` is the exception: a name it
+    /// does not define would run a weaker issuer metadata policy, so it
+    /// refuses, as the Go engine refuses an unknown policy value.
+    ///
+    /// # Errors
+    ///
+    /// [`engine_core::setting::UnknownSetting`] for an
+    /// `ENGINE_METADATA_TYPE` that names no policy.
     ///
     /// A `ENGINE_CONFIG`-named JSON file remains the full-fidelity
     /// form (`main_entry` reads it); the variables are the container
     /// platform's deployment shape.
-    #[must_use]
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, engine_core::setting::UnknownSetting> {
         let mut config = Self::default();
         let text = |name: &str| {
             std::env::var(name)
@@ -364,7 +371,11 @@ impl Config {
             );
         }
         if let Some(value) = text("ENGINE_METADATA_TYPE") {
-            config.metadata_type = value;
+            config.metadata_type = engine_core::oid4vci::types::MetadataType::parse(&value)
+                .map_err(|unknown| engine_core::setting::UnknownSetting {
+                    setting: "ENGINE_METADATA_TYPE",
+                    ..unknown
+                })?;
         }
         if let Some(value) = text("ENGINE_MAX_CONCURRENT_FLOWS") {
             if let Ok(parsed) = value.trim().parse() {
@@ -382,6 +393,6 @@ impl Config {
                 _ => wmp_core::principal::PrincipalMode::User,
             };
         }
-        config
+        Ok(config)
     }
 }

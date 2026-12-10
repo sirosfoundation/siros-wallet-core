@@ -12,11 +12,12 @@
 //! | `issuanceSelection` | `server.engine_issuance_selection_policy` | `issue_all`, `user_selects` | `issue_all` |
 //!
 //! The Go engine refuses an unknown value at startup. The engine refuses an unknown member or
-//! value at construction.
+//! value at construction, and the refusal of a value names the values its member accepts.
 
 use engine_core::oid4vci::encryption::RequestEncryptionPolicy;
 use engine_core::oid4vci::selection::SelectionPolicy;
 use engine_core::oid4vci::types::MetadataType;
+use engine_core::setting::UnknownSetting;
 use engine_ports::{ConsentCheckMode, RegistrationPolicyMode};
 
 /// The deployment policies of one engine.
@@ -48,20 +49,36 @@ struct Configured {
     issuance_selection: Option<String>,
 }
 
+/// The names of `consentCheck`: the Go engine's `presentation.dcql_consent_check` values.
+const CONSENT_CHECK: [(&str, ConsentCheckMode); 3] = [
+    ("off", ConsentCheckMode::Off),
+    ("warn", ConsentCheckMode::Warn),
+    ("enforce", ConsentCheckMode::Enforce),
+];
+
+/// The names of `registrationPolicy`: the backend proxy's registration policy values.
+const REGISTRATION_POLICY: [(&str, RegistrationPolicyMode); 3] = [
+    ("off", RegistrationPolicyMode::Off),
+    ("notify", RegistrationPolicyMode::Notify),
+    ("enforce", RegistrationPolicyMode::Enforce),
+];
+
+/// The names of `issuanceSelection`: the Go engine's `server.engine_issuance_selection_policy`
+/// values.
+const ISSUANCE_SELECTION: [(&str, SelectionPolicy); 2] = [
+    ("issue_all", SelectionPolicy::IssueAll),
+    ("user_selects", SelectionPolicy::UserSelects),
+];
+
 /// Why the page's `policy` object is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PolicyError {
     /// The object holds an unknown member, or a member of the wrong JSON type.
     #[error("the engine config's policy is malformed: {0}")]
     Malformed(String),
-    /// A member names no value of its setting.
-    #[error("the engine config's policy.{member} names no value of its setting: {value:?}")]
-    UnknownValue {
-        /// The member.
-        member: &'static str,
-        /// The value it names.
-        value: String,
-    },
+    /// A member names no value of its setting. The error names the accepted values.
+    #[error("the engine config's policy.{0}")]
+    UnknownValue(UnknownSetting),
 }
 
 impl Policy {
@@ -82,7 +99,7 @@ impl Policy {
             metadata_type: named(
                 "metadataType",
                 configured.metadata_type,
-                MetadataType::parse,
+                &MetadataType::NAMES,
                 defaults.metadata_type,
             )?,
             require_authorization_response_issuer: configured
@@ -96,48 +113,37 @@ impl Policy {
             consent_check: named(
                 "consentCheck",
                 configured.consent_check,
-                |name| match name {
-                    "off" => Some(ConsentCheckMode::Off),
-                    "warn" => Some(ConsentCheckMode::Warn),
-                    "enforce" => Some(ConsentCheckMode::Enforce),
-                    _ => None,
-                },
+                &CONSENT_CHECK,
                 defaults.consent_check,
             )?,
             registration_policy: named(
                 "registrationPolicy",
                 configured.registration_policy,
-                |name| match name {
-                    "off" => Some(RegistrationPolicyMode::Off),
-                    "notify" => Some(RegistrationPolicyMode::Notify),
-                    "enforce" => Some(RegistrationPolicyMode::Enforce),
-                    _ => None,
-                },
+                &REGISTRATION_POLICY,
                 defaults.registration_policy,
             )?,
             issuance_selection: named(
                 "issuanceSelection",
                 configured.issuance_selection,
-                |name| match name {
-                    "issue_all" => Some(SelectionPolicy::IssueAll),
-                    "user_selects" => Some(SelectionPolicy::UserSelects),
-                    _ => None,
-                },
+                &ISSUANCE_SELECTION,
                 defaults.issuance_selection,
             )?,
         })
     }
 }
 
-/// The value a member names, or the default when the member is absent.
-fn named<T>(
+/// The value a member names in its setting's table `names`, or the default when the member is
+/// absent.
+fn named<T: Copy>(
     member: &'static str,
     value: Option<String>,
-    parse: impl Fn(&str) -> Option<T>,
+    names: &[(&'static str, T)],
     default: T,
 ) -> Result<T, PolicyError> {
     match value {
         None => Ok(default),
-        Some(value) => parse(&value).ok_or(PolicyError::UnknownValue { member, value }),
+        Some(value) => {
+            UnknownSetting::lookup(member, names, &value).map_err(PolicyError::UnknownValue)
+        }
     }
 }

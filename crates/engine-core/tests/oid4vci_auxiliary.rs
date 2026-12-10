@@ -573,6 +573,59 @@ fn an_aes_128_commitment_of_an_unknown_type_is_unrecognised() {
     );
 }
 
+/// §4.1.2: "A Wallet recognizes `aes-128` in an entry only when it knows these constant
+/// blocks." nym_auth fixes them for `eu.nym_auth.v1` "in every Credential that carries them,
+/// whatever its type" (nym_auth 0.7, "Issuance of the seeds"): the item layout's `bsc` and `psc`
+/// by `path` in any `docType`, and the decoy-digest layout's digests 0 and 1 by `value_digest`
+/// in nym_auth's `docType`, which that layout requires ("Document type and namespace"). A
+/// required `to_wallet` entry anywhere else forbids the request (§5).
+#[test]
+fn aes_128_is_recognised_at_nyms_seed_locations_alone() {
+    let nym = "eu.europa.ec.eudi.nym_auth.1";
+    let pid = "eu.europa.ec.eudi.pid.1";
+    let at_path =
+        |namespace: &str, element: &str| serde_json::json!({"path": [namespace, element]});
+    let at_digest = |digest_id: u64| serde_json::json!({"value_digest": {"namespace": "eu.nym_auth.v1", "digest_id": digest_id}});
+    let rows = [
+        (nym, at_digest(0), true),
+        (nym, at_digest(1), true),
+        (nym, at_path("eu.nym_auth.v1", "bsc"), true),
+        (pid, at_path("eu.nym_auth.v1", "bsc"), true),
+        (
+            "org.example.membership.1",
+            at_path("eu.nym_auth.v1", "psc"),
+            true,
+        ),
+        (pid, at_digest(0), false),
+        (nym, at_digest(2), false),
+        (
+            nym,
+            at_path("org.example.membership.1", "member_commitment"),
+            false,
+        ),
+        (pid, at_path("eu.nym_auth.v1", "ssc"), false),
+    ];
+    for (doc_type, location, recognised) in rows {
+        let mut entry =
+            serde_json::json!({"type": "commitment", "alg": "aes-128", "required": true});
+        if let (Some(entry), Some(location)) = (entry.as_object_mut(), location.as_object()) {
+            entry.extend(location.clone());
+        }
+        let mut config = nym_auth(serde_json::json!({ "to_wallet": [entry] }));
+        config["doctype"] = serde_json::json!(doc_type);
+        let delivery = secret_delivery_of(&config).expect("parses");
+        let expected = match recognised {
+            true => Ok(()),
+            false => Err(UnsupportedReason::ToWallet(Unrecognised::Alg)),
+        };
+        assert_eq!(
+            usable(&delivery, &config).map_err(|refusal| refusal.reason),
+            expected,
+            "{doc_type} {location}"
+        );
+    }
+}
+
 #[test]
 fn a_malformed_current_entry_fails_closed() {
     let digest = serde_json::json!({ "namespace": "eu.nym_auth.v1", "digest_id": 0 });

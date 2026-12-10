@@ -203,10 +203,8 @@ impl EngineServer {
             // The FAPI `iss` knob (ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER,
             // go-wallet-backend#551's WALLET_SECURITY_* twin): off by default.
             require_authorization_response_issuer: config.require_authorization_response_issuer,
-            // ENGINE_METADATA_TYPE. An unrecognised name is the default, like the rest of the
-            // container's variables (`Config::from_env`).
-            metadata_type: engine_core::oid4vci::types::MetadataType::parse(&config.metadata_type)
-                .unwrap_or_default(),
+            // ENGINE_METADATA_TYPE, parsed where the configuration loads.
+            metadata_type: config.metadata_type,
             request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
             ),
             issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
@@ -335,10 +333,8 @@ impl EngineServer {
             consent_check: engine_ports::ConsentCheckMode::Warn,
             registration_policy: engine_ports::RegistrationPolicyMode::Notify,
             require_authorization_response_issuer: config.require_authorization_response_issuer,
-            // ENGINE_METADATA_TYPE. An unrecognised name is the default, like the rest of the
-            // container's variables (`Config::from_env`).
-            metadata_type: engine_core::oid4vci::types::MetadataType::parse(&config.metadata_type)
-                .unwrap_or_default(),
+            // ENGINE_METADATA_TYPE, parsed where the configuration loads.
+            metadata_type: config.metadata_type,
             request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
             ),
             issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
@@ -711,7 +707,13 @@ async fn async_main() {
                 }
             }
         }
-        _ => config::Config::from_env(),
+        _ => match config::Config::from_env() {
+            Ok(config) => config,
+            Err(unknown) => {
+                eprintln!("engine-server: {unknown}");
+                std::process::exit(1);
+            }
+        },
     };
 
     let server = Arc::new(EngineServer::new(config.clone()));

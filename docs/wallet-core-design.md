@@ -1420,8 +1420,8 @@ unchanged: `origin:<Origin>` over the DC API, the full Client Identifier by URI 
 Each format binds a presentation from these facts: siros-mdoc builds B.2.6's handover, its RFC
 7638 thumbprint of the sealed-to key, and ISO/IEC 18013-5's `SessionTranscript` (reading 10);
 siros-sdjwt writes the Key Binding JWT's `aud` and `nonce`. `Handover::of(&Session)` returns a
-`Fault` for a sealed-to key RFC 7638 gives no thumbprint of (`Thumbprint::of` is `None` for a
-`kty` other than `EC` and `OKP`), which no sealing statement admits. `Handover` is a public enum
+`Fault` for a sealed-to key RFC 7638 gives no thumbprint of (`Thumbprint::of` refuses a `kty`
+other than `EC`, `RSA`, `oct`, `OKP` and `AKP`), which no sealing statement admits. `Handover` is a public enum
 with public fields: siros-zkp-catalogues builds a Verifier's handover from its own request
 (`CheckedRequest::transcript`), and its wallet side one before the core's `Session` exists
 (`NymAuthRequest::new`); Appendix A lists its move onto `Handover::of(&Session)`. A
@@ -3240,7 +3240,7 @@ date from 2026-11-02 (`crates/survey/`).
 | JWS compact serialization | own code over the core's `json` module and base64 | Each JOSE crate tested accepts a repeated member at some level. The core's path costs the matcher 3,830 bytes; a crate adds 41,213 to 258,936 bytes more, or does not build for wasm32-wasip1. |
 | JWS JSON Serialization | own code, as for compact | The same reasons. RFC 7515 §7.2.1's disjoint headers too: jose-jws accepts a name in both headers, and josekit, which refuses it, keeps the last of every repeated member. |
 | JWK (RFC 7517) | the core's `AgreeableKey` over its `json` module (existing) | Each JWK type tested drops or keeps a repeated unknown member. |
-| JWK thumbprint (RFC 7638) | siros-mdoc's `Thumbprint::of`, over the core's `json` module | Over sha2; B.2.6's handover is its one reader. KA1 checks it. |
+| JWK thumbprint (RFC 7638) | siros-mdoc's `Thumbprint::of` and `Thumbprint::of_text`, over the core's `json` module | Over sha2; the one RFC 7638 implementation. B.2.6's handover, engine-core's proof `kid` and engine-oid4vp-legacy's handover read it. KA1 and RFC 7638 §3.1 check it. |
 | JWT claim checks (RFC 7519) | own code: `NumericDate`, `Skew`, `Validity` | The crates bind their claim checks to their own decoding, which accepts repeated members. The fraction of a NumericDate and the skew bound are a few lines. |
 | URIs (RFC 3986), IRIs (RFC 3987) | fluent-uri 0.4.1: default features under `match` for `HttpsUrl` (section 4.9.3), feature `net` under the core's `uri`; siros-federation's `signed` reads the Entity Identifier with it; siros-x509 compares `x509_san_uri`'s URIs in its normal form (`Uri::normalize`) | Strict RFC 3986 and RFC 3987, the text kept as received, the host typed as IPv4, IPv6 or a registered name; no panic over 20,000 generated URIs. iri-string would serve too; fluent-uri's typed host tips it. |
 | application/x-www-form-urlencoded | serde_urlencoded 0.7.1 behind the core's `uri`, to read the URI's query through the core's `QueryRead` and to write the forms through `FormBody::of` | The most used: axum, reqwest and actix-web read forms with it. It refuses a struct field given twice and accepts an unknown name's repeats, so the core's `Deserialize` refuses any name given twice (U4) and reads a parameter without a value as omitted. It decodes an escape that is no UTF-8 as U+FFFD, which each parameter the core reads refuses. Its serializer leaves `None` out and escapes as RFC 6749 Appendix B says. |
@@ -4439,7 +4439,10 @@ siros-trust nor zeroize. The row "the zkp_req plug-in" is the wallet's link of t
 compiles `plugin` with `credential` and `request`, and none of siros-testkit and siros-x509.
 
 The row "the native hosts' circuit files" is engine-adapter-server's link of siros-zkp-catalogues.
-The server and headless hosts take the pins and `Sources` from it, without `credential`.
+The server and headless hosts take the pins and `Sources` from it. engine-core's issuance links
+`credential` for nym_auth's seed locations, whose `aes-128` commitments it recognises (Credential
+Auxiliary Data §4.1.2). It checks each delivered seed against its credential before the host
+receives it (privatedata-spec 5A.2). The row compiles no `plugin`.
 The row "the mobile SDK's circuit sources and zkp_req plug-in" is engine-adapter-sdk's link. Its
 `circuit_artifact` takes the pins and `Sources`. engine-oid4vp, whose core path the SDK runs,
 registers the plug-in for a host that proves (section 10.4). So the SDK compiles `plugin` with
@@ -5742,7 +5745,7 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `OptionIndex` | `kept` | A position in its query's options | Fixed (constrained primitive in a public field): private; only the query's `options` and the core's slots make one (section 2) |
 | `OptionIndexApi` | `kept` | The position | Holds: the inherent methods of `OptionIndex` |
 | `Options` | `plugins` | A Credential Query's options, in the Verifier's order | Holds: private `Vec`; `indexed` is the only way to an `OptionIndex`; `consider` faults on a list of another order or of another query's options |
-| `Thumbprint` | `plugins` | A JWK SHA-256 thumbprint (RFC 7638) of the key the core sealed to | Fixed (public field): siros-mdoc's, private; only `Thumbprint::of` makes one, from an `EC` or `OKP` key |
+| `Thumbprint` | `plugins` | A JWK SHA-256 thumbprint (RFC 7638) of the key the core sealed to | Fixed (public field): siros-mdoc's, private; only `Thumbprint::of` and `Thumbprint::of_text` make one, from a key of a type RFC 7638, RFC 8037 or RFC 9964 names |
 | `ThumbprintApi` | `plugins` | The thumbprint of a key | Holds: the inherent methods of `Thumbprint` |
 | `Authentication` | `kept` | When the End-User authenticated, and each factor applied, one or more | Fixed (non-empty `Vec`): `factors` an `AllOf<Factor>`; private fields |
 | `AuthenticationApi` | `kept` | The accessors of `Authentication` | Holds: the inherent methods of `Authentication` |
@@ -7828,9 +7831,11 @@ its contract and ends the flow with an error.
   Appendix F.3), when the flow start's `proof_types` prefers it.
 - engine-adapter-wasm's optional `holderCommitment` and `auxiliaryData` callbacks answer
   `request_holder_commitment` and `request_auxiliary_data`: the SIROS `psc`, and the values of
-  the `to_issuer` Credential Auxiliary Data entries. The completion relays each credential's
-  `auxiliary_data`, and the page checks each opening before it stores the seed (the proving
-  module's `seedCommits`). The page's `seed` callback then answers that stored seed.
+  the `to_issuer` Credential Auxiliary Data entries. engine-core checks each delivered nym_auth
+  seed against its credential, and the completion relays each credential's `auxiliary_data`. The
+  page checks the opening again before it stores the seed (the proving module's `seedCommits`),
+  and stores nothing that check cannot judge. The page's `seed` callback then answers that stored
+  seed.
 - engine-adapter-wasm's `sign` callback signs a client assertion (RFC 7523) when the ask's key id
   is the flow start's `client_key_kid`, or `client-auth` without one. The page picks that signer
   per tenant: its backend's signing endpoint, or its WSCD (the web plan's decision D2). The ask
@@ -8284,9 +8289,8 @@ taking the `&Query`, and `point.as_bytes()` over `P256Point` in `attestation.rs`
 siros-zkp-req keeps what the core's API changes force on the existing crate: its `Prover` module,
 `QueryContext`, `AllOf` refusals, an empty `wallet_formats`, `placement` `None`, and the core's
 `cbor`. siros-zkp-catalogues keeps its forced edges: the core's `cbor`, `dc-api` and `uri`; a
-public `Handover` it builds itself; `jwk_thumbprint` returning `None` for a JWK the wallet
-cannot agree a key with (no `kid`, `use` other than `enc`), as `Thumbprint::of(&AgreeableKey)`
-reads only such keys and the wallet chooses only such keys; and `verifier_id::prefix`'s own
+public `Handover` it builds itself; `jwk_thumbprint`, which is siros-mdoc's
+`Thumbprint::of_text` for every key type RFC 7638, RFC 8037 or RFC 9964 names; and `verifier_id::prefix`'s own
 `split_once(':')`, which no API of the core forces onto `ClientId::prefixed`.
 
 **M8** (`Request::client_id`) stays this plan's: it reads the envelope's `client_id`, a

@@ -197,7 +197,7 @@ pub fn verifier_session() -> Session {
     let transcript = SessionTranscript::of(&Handover::Redirect {
         client_id: &client_id,
         nonce: &nonce,
-        thumbprint: jwk_thumbprint(&verifier_key()),
+        thumbprint: Some(jwk_thumbprint(&verifier_key()).expect("the key's thumbprint")),
         response_uri: HandoverUri::new(RESPONSE_URI),
     })
     .expect("the transcript");

@@ -249,11 +249,10 @@ proceeds.
 The Go implementation (`feat/aux-data-secret-members`,
 `internal/engine/auxiliary_data.go`, 583 lines + a 1084-line test)
 surveyed against this core. Spec: nym_auth_rulebook PR #12 (Credential
-Auxiliary Data v0.1) §§3–7. **The engine never handles a secret value**:
-an issuer delivers it in an encrypted response the client decrypts;
-`auxiliary_data` is the one credential_metadata member that carries
-Secret Values (§8.4) — the engine decides from the advertisement alone
-whether the response MUST be encrypted.
+Auxiliary Data v0.1) §§3–7. An issuer delivers a Secret Value in an
+encrypted response. The engine decides from the advertisement alone
+whether the response MUST be encrypted. It reads a delivered nym_auth
+seed only to check it against its credential (engine-core's `seeds`).
 
 **The pieces to port (the W4 wave):**
 
@@ -411,7 +410,8 @@ three refusals (unusable, required-without-proof-type, plain-secret).
    ask carrying `auxiliary_data_to_issuer`/`_to_wallet` (§6 — the engine
    builds the proof TBS, so no opening can enter structurally); the
    §7 metadata rule and the plain-secret check (§7.1); the conflict
-   relay (§8). The engine never handles a secret value. Design survey
+   relay (§8). The engine checks a delivered nym_auth seed against its
+   credential, and logs none. Design survey
    §6.12. **The strict offer decode landed (W9)**: the third-party
    offer documents (the `credential_offer` URI parameter, the fetched
    offer, the inline form) refuse unknown members

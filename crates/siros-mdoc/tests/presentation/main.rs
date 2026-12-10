@@ -6,8 +6,6 @@
 use std::borrow::Cow;
 use std::error::Error as _;
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use sha2::{Digest, Sha256};
@@ -54,6 +52,7 @@ siros_testkit::test_host! {
 
 mod as_written;
 mod device_auth;
+mod thumbprint;
 
 const P256: &str = r#"{"kty": "EC", "crv": "P-256", "kid": "reader-p256", "x": "AA", "y": "AQ", "use": "enc", "alg": "ECDH-ES"}"#;
 const P384: &str = r#"{"kty": "EC", "crv": "P-384", "kid": "reader-p384", "x": "AA", "y": "AQ"}"#;
@@ -310,20 +309,6 @@ fn a_held_transcript_is_one_array_of_three() {
         };
         assert_eq!(got, rule, "{bytes:02x?}");
     }
-}
-
-/// RFC 8037 A.3: the thumbprint of an OKP key covers `crv`, `kty` and `x` alone.
-#[test]
-fn an_okp_thumbprint_follows_rfc_8037_a_3() {
-    let key = Node::parse(
-        r#"{"kty": "OKP", "crv": "Ed25519", "kid": "k", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}"#,
-    )
-    .expect("jwk");
-    let key = AgreeableKey::of(&key).expect("agreeable");
-    assert_eq!(
-        URL_SAFE_NO_PAD.encode(Thumbprint::of(&key).expect("an OKP key").as_bytes()),
-        "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
-    );
 }
 
 #[test]

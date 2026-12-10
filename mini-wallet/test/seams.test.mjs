@@ -303,7 +303,7 @@ test("an https offer URI resolves through the page's fetch port into the flow's 
  *  answers BEFORE the load (the honest-first order), except the load
  *  failure itself. The engine constructs lazily, so the harness warms it
  *  with a throwaway issuance flow before handing the ports over. */
-async function presenterHarness() {
+async function presenterHarness(presenter = { wasmUrl: "./nonexistent.wasm", circuitsUrl: "./nonexistent.zst" }) {
   const events = [];
   const ports = {};
   class FakeEngine {
@@ -326,7 +326,7 @@ async function presenterHarness() {
     storage,
     pdp: new AlwaysTrustedPlugin(),
     engine: { init: async () => {}, WasmEngine: FakeEngine },
-    presenter: { wasmUrl: "./nonexistent.wasm", circuitsUrl: "./nonexistent.zst" },
+    presenter,
     onEvent: (e) => events.push(e),
   });
   // The warm-up: constructs the engine (the ports capture). The
@@ -417,29 +417,42 @@ test("a seed committing to the record's ssc passes the check — the flow procee
   assert.equal(mismatch.length, 0, "a committing seed never refuses the mismatch class");
 });
 
-test("a document whose ssc does not parse fails OPEN — the check judges only what it can read", async () => {
-  const { storage, ports, events } = await presenterHarness();
+test("a record whose seed no check can judge never proves", async () => {
+  // privatedata-spec 5A.2: a seed is verified before each use. The fake
+  // credential "AAECAw" decodes but is no mdoc: the walk cannot read its
+  // ssc, and the presenter's seedCommits throws its refusal shape.
+  const moduleText = `export default async () => {};
+export const ZkpPresenter = { prepare() { throw new Error("never reached"); } };
+export const seedCommits = () => { throw { error_code: "access_denied", kind: "host", code: "mdoc_cbor" }; };
+export class ZkpProvers { add() {} systems() { return []; } }
+export const obtainProver = async (input) => ({ system: () => input.system });
+export const vpTokenJson = () => "{}";`;
+  const { storage, ports, events } = await presenterHarness({
+    wasmUrl: `data:text/javascript;base64,${Buffer.from(moduleText).toString("base64")}`,
+    circuitsUrl: "data:application/octet-stream,AAAA",
+  });
   await ports.match({
-    flow_id: "flow-failopen",
+    flow_id: "flow-unjudged",
     dcql_query: { credentials: [{ id: "q1", format: "zkp_req", meta: { source_format: "mso_mdoc" } }] },
   });
-  // The fake credential "AAECAw" decodes but is no mdoc: sscOf answers
-  // null and the flow proceeds (the proving step validates the document).
   const seed = Buffer.alloc(16, 7);
   await storage.put("credential:deadbeef", JSON.stringify({
     format: "mso_mdoc",
     credential: "AAECAw",
     credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
   }));
-  await ports.vp({
-    flow_id: "flow-failopen",
+  const answer = await ports.vp({
+    flow_id: "flow-unjudged",
     audience: "https://verifier.example",
     nonce: "n",
     response_uri: "https://verifier.example/response",
+    verified_request: { client_id: "x509_san_dns:verifier.example" },
     selections: [{ credential_query_id: "q1", credential_id: "credential:deadbeef", disclosed_claims: [] }],
   });
-  const mismatch = events.filter((e) => e.type === "presenter-refusal" && e.cause === "record-seed-mismatch");
-  assert.equal(mismatch.length, 0, "an unreadable ssc never refuses the mismatch class — fail open, as the usable filter does");
+  assert.ok(answer.refusal, "the ask refuses");
+  const refusals = events.filter((e) => e.type === "presenter-refusal");
+  assert.equal(refusals.length, 1);
+  assert.equal(refusals[0].cause, "record-seed-unjudged");
 });
 
 test("extractClaims answers the textual claims — the byte-valued commitments are not claims", async () => {
@@ -489,7 +502,7 @@ test("sscOf survives the shared-walk refactor — the #168 behavior unchanged", 
  *  wallet, its storage, the events the page saw, and the `receive`
  *  driver for re-receives on the SAME wallet (the engine instance is
  *  the wallet's own: the second flow is a second start on it). */
-async function receiveHarness() {
+async function receiveHarness(presenter) {
   const events = [];
   const storage = new MemoryWalletStorage();
   let entries = [];
@@ -510,6 +523,7 @@ async function receiveHarness() {
     pdp: new AlwaysTrustedPlugin(),
     engine: { init: async () => {}, WasmEngine: FakeEngine },
     onEvent: (e) => events.push(e),
+    ...(presenter ? { presenter } : {}),
   });
   const receive = (next) => {
     entries = next;
@@ -562,10 +576,10 @@ test("a delivered seed committing to the record's ssc stores (#186's receipt che
   assert.equal(events.filter((e) => e.type === "credential-received").length, 1, "the page hears the record");
 });
 
-test("a delivery whose ssc does not read stores fail-open — the receipt check judges only what it can read", async () => {
-  // The credential "AAECAw" decodes but is no mdoc: the receipt check
-  // fails OPEN exactly as #168's present-time check does — the proving
-  // step validates the document itself.
+test("a delivered seed the receipt check cannot judge never stores", async () => {
+  // privatedata-spec 5A.2: the wallet verifies the commitment before it
+  // stores the seed. The credential "AAECAw" decodes but is no mdoc, so
+  // its ssc does not read and the seed cannot be checked.
   const seed = Buffer.alloc(16, 7);
   const { wallet, events, receive } = await receiveHarness();
   await receive([{
@@ -574,8 +588,10 @@ test("a delivery whose ssc does not read stores fail-open — the receipt check 
     credential: "AAECAw",
     credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
   }]);
-  assert.equal((await wallet.credentials()).length, 1, "the unreadable-ssc record stores as delivered");
-  assert.equal(events.filter((e) => e.type === "flow-error").length, 0, "no loss named");
+  assert.equal((await wallet.credentials()).length, 0, "the unjudged record was not stored");
+  const losses = events.filter((e) => e.type === "flow-error");
+  assert.equal(losses.length, 1, "exactly one flow-error names the refusal");
+  assert.match(losses[0].message, /cannot be checked/);
 });
 
 test("a delivery with no seed stores as before — the record class answers at present time", async () => {
@@ -851,5 +867,32 @@ export const vpTokenJson = () => "{}";`;
   );
   assert.equal(await port.seedCommitsToRecordSsc(seed, credential), true, "the walk answers for the committing seed");
   assert.equal(await port.seedCommitsToRecordSsc(Buffer.alloc(16, 9), credential), false, "and refuses a foreign seed");
-  assert.equal(await port.seedCommitsToRecordSsc(seed, "AAECAw"), null, "garbage stays fail-open");
+  assert.equal(await port.seedCommitsToRecordSsc(seed, "AAECAw"), null, "the walk cannot judge garbage");
+});
+
+test("a presenter whose seedCommits throws refuses the record at the store", async () => {
+  // The wasm's seedCommits throws its refusal shape when its reader refuses
+  // the credential: the store seam takes nothing.
+  const seed = Buffer.alloc(16, 7);
+  const credential = await buildMdocWithSsc(seed);
+  const moduleText = `export default async () => {};
+export const ZkpPresenter = { prepare() {} };
+export const seedCommits = () => { throw { error_code: "access_denied", kind: "host", code: "shortest_heads" }; };
+export class ZkpProvers { add() {} systems() { return []; } }
+export const obtainProver = async (input) => ({ system: () => input.system });
+export const vpTokenJson = () => "{}";`;
+  const { wallet, events, receive } = await receiveHarness({
+    wasmUrl: `data:text/javascript;base64,${Buffer.from(moduleText).toString("base64")}`,
+    circuitsUrl: "data:application/octet-stream,AAAA",
+  });
+  await receive([{
+    format: "mso_mdoc",
+    credential_configuration_id: "nym_auth",
+    credential,
+    credential_metadata: { auxiliary_data: [{ path: ["ssc"], opening: seed.toString("base64url") }] },
+  }]);
+  assert.equal((await wallet.credentials()).length, 0, "the refused record was not stored");
+  const losses = events.filter((e) => e.type === "flow-error");
+  assert.equal(losses.length, 1);
+  assert.match(losses[0].message, /shortest_heads/, "the message carries the reader's code");
 });

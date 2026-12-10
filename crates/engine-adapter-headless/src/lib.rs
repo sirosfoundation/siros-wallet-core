@@ -257,7 +257,7 @@ impl Holder {
             amr,
         ));
 
-        let mut server_config = ServerConfig::from_env();
+        let mut server_config = ServerConfig::from_env().map_err(|e| e.to_string())?;
         server_config.listen_addr = config.listen_addr.clone();
         if !config.engine_pdp_url.is_empty() {
             server_config.pdp_url = config.engine_pdp_url.clone();

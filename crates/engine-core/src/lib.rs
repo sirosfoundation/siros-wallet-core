@@ -35,9 +35,9 @@
 )]
 
 pub mod claims_path;
-pub mod jwk_thumbprint;
 pub mod oid4vci;
 pub mod runtime;
+pub mod setting;
 
 /// The engine's configuration, supplied by the adapter — a struct, never
 /// read from the environment inside the core. Mirrors the Go engine's

@@ -113,10 +113,13 @@ fn the_holder_commitments_advertisement_reads_as_the_go_engine_reads_it() {
     }
 }
 
-/// privatedata-spec 5A.3: a configuration whose advertisement is malformed is not offered, and
-/// the others stay (Go's `TestCredentialConfigurations_MalformedSeedAdvertisementNotOffered`).
+/// privatedata-spec 2.5, §5A.3: a configuration whose `org.siros.secret_seed` advertisement is
+/// malformed is not offered, and the others stay (Go's
+/// `TestCredentialConfigurations_MalformedSeedAdvertisementNotOffered`). No specification drops a
+/// malformed `org.siros.holder_commitments` advertisement: its configuration stays, and its
+/// advertisement refuses where the request reads it.
 #[test]
-fn a_configuration_with_a_malformed_advertisement_is_not_offered() {
+fn a_configuration_with_a_malformed_seed_advertisement_is_not_offered() {
     let mut metadata: IssuerMetadata = serde_json::from_value(json!({
         "credential_issuer": "https://issuer.example",
         "credential_configurations_supported": {
@@ -135,7 +138,11 @@ fn a_configuration_with_a_malformed_advertisement_is_not_offered() {
         .map(|configurations| configurations.keys().collect())
         .unwrap_or_default();
     offered.sort();
-    assert_eq!(offered, ["good", "none"]);
+    assert_eq!(offered, ["good", "none", "psc"]);
+    assert_eq!(
+        advertisement_of(&metadata.credential_configurations["psc"]),
+        Err(Malformed::HolderCommitments)
+    );
 }
 
 /// Go's `verifyProofCarriesPSC`: the canonical unpadded base64url of exactly 32 bytes.
@@ -363,78 +370,86 @@ async fn an_issuers_conflict_is_relayed_and_never_retried() {
     }
 }
 
-/// privatedata-spec 5A.4: a plain response never delivers a seed, whether advertised or not.
+/// privatedata-spec 5A.2: a plain response never delivers a secret, whether advertised or not.
+/// One row per member a secret arrives in: the response-level `credential_metadata`'s
+/// `auxiliary_data` (5A.1) and `org.siros.secret_seed`, the single-credential shape's own
+/// `auxiliary_data`, and an object of `credentials` (Credential Auxiliary Data §7).
 #[tokio::test]
-async fn a_plain_response_carrying_a_secret_seed_is_refused() {
-    let issuer = Issuer::answering(vec![answer(
-        200,
-        &[],
+async fn a_plain_response_carrying_a_secret_in_any_member_is_refused() {
+    let entries = json!([{"type": "commitment", "alg": "aes-128",
+        "path": ["eu.nym_auth.v1", "bsc"], "opening": "AAAAAAAAAAAAAAAAAAAAAA"}]);
+    let rows = [
+        json!({"credential": "c", "credential_metadata": {"auxiliary_data": entries}}),
         json!({"credential": "c", "credential_metadata": {"org.siros.secret_seed": {"eu.nym_auth.v1": SEED_HEX}}}),
-    )]);
-    let refused = request(
-        &issuer,
-        &Signer::default(),
-        &CredentialRequestAux::default(),
-    )
-    .await
-    .expect_err("refused");
-    assert!(
-        matches!(refused, CredentialError::PlainSecret),
-        "{refused:?}"
-    );
+        json!({"credential": "c", "auxiliary_data": entries}),
+        json!({"credentials": [{"credential": "c", "auxiliary_data": entries}]}),
+    ];
+    for body in rows {
+        let issuer = Issuer::answering(vec![answer(200, &[], body.clone())]);
+        let refused = request(
+            &issuer,
+            &Signer::default(),
+            &CredentialRequestAux::default(),
+        )
+        .await
+        .expect_err("refused");
+        assert!(
+            matches!(refused, CredentialError::PlainSecret),
+            "{body}: {refused:?}"
+        );
+    }
 }
 
-/// A request whose response delivers a secret never goes plain: when the issuer's request key set
-/// cannot be used, it fails (Go `oid4vci.go:3248-3268`: "Seed delivery and encryption_required
-/// fail closed"). Without a secret, the same config softens to the plain body.
+/// A request whose response delivers a secret never goes plain (OpenID4VCI 1.0 §8.2: "Credential
+/// Request encryption MUST be used if the `credential_response_encryption` parameter is
+/// included"). Each `credential_request_encryption` that gives the request no usable key fails
+/// it: absent, malformed, without a key set or an `enc` value, or with a key set the wallet
+/// cannot encrypt to. Without a secret, the same metadata softens to the plain body, as `main`
+/// sends it.
 #[test]
-fn a_secret_delivery_fails_closed_on_an_unusable_request_key() {
-    let mut metadata = metadata();
-    metadata.credential_request_encryption = Some(json!({
-        "jwks": {"keys": [{"kty": "OKP", "crv": "X25519", "kid": "not-an-ec-key"}]},
-        "enc_values_supported": ["A256GCM"],
-        "encryption_required": false
-    }));
+fn a_secret_delivery_fails_closed_without_a_usable_request_key() {
+    let configs = [
+        None,
+        Some(
+            json!({"jwks": {"keys": []}, "enc_values_supported": ["A256GCM"],
+            "encryption_required": "yes"}),
+        ),
+        Some(json!({"enc_values_supported": ["A256GCM"]})),
+        Some(json!({"jwks": {"keys": [{"kty": "EC", "crv": "P-256", "kid": "k"}]}})),
+        Some(json!({
+            "jwks": {"keys": [{"kty": "OKP", "crv": "X25519", "kid": "not-an-ec-key"}]},
+            "enc_values_supported": ["A256GCM"],
+            "encryption_required": false
+        })),
+    ];
     let body = json!({"credential_configuration_id": "pid"});
     let need = |delivers_secret| RequestEncryptionNeed {
         delivers_secret,
         ..RequestEncryptionNeed::default()
     };
-    assert!(request_body(&metadata, &body, need(true)).is_err());
-    assert_eq!(
-        request_body(&metadata, &body, need(false))
-            .ok()
-            .map(|b| b.content_type),
-        Some("application/json")
-    );
+    for config in configs {
+        let mut metadata = metadata();
+        metadata.credential_request_encryption = config.clone();
+        assert!(
+            request_body(&metadata, &body, need(true)).is_err(),
+            "{config:?}: a secret's request goes plain"
+        );
+        assert_eq!(
+            request_body(&metadata, &body, need(false))
+                .ok()
+                .map(|b| b.content_type),
+            Some("application/json"),
+            "{config:?}"
+        );
+    }
 }
 
-/// Credential Auxiliary Data §7: the response's entries sit in each object of `credentials`. A
-/// plain response that carries them sent a Secret Value unencrypted (§7.1), and a response that
-/// lacks a listed `to_wallet` entry fails the issuance (§7.1).
+/// Credential Auxiliary Data §7.1: a response that lacks a listed `to_wallet` entry fails the
+/// issuance.
 #[tokio::test]
-async fn the_response_entries_come_encrypted_and_complete() {
+async fn the_response_entries_come_complete() {
     let listed = json!({"type": "commitment", "alg": "aes-128",
         "value_digest": {"namespace": "eu.nym_auth.v1", "digest_id": 0}, "required": true});
-    let opening = json!([{"type": "commitment", "alg": "aes-128",
-        "value_digest": {"namespace": "eu.nym_auth.v1", "digest_id": 0}, "opening": "AAAA"}]);
-    let issuer = Issuer::answering(vec![answer(
-        200,
-        &[],
-        json!({"credentials": [{"credential": "c", "auxiliary_data": opening}]}),
-    )]);
-    let refused = request(
-        &issuer,
-        &Signer::default(),
-        &CredentialRequestAux::default(),
-    )
-    .await
-    .expect_err("a plain secret");
-    assert!(
-        matches!(refused, CredentialError::PlainSecret),
-        "{refused:?}"
-    );
-
     let expected = [listed];
     let aux = CredentialRequestAux {
         auxiliary_data_expected: &expected,

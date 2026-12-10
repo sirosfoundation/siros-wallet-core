@@ -4,6 +4,8 @@
 //! the chart).
 
 use engine_adapter_server::config::Config;
+use engine_core::oid4vci::types::MetadataType;
+use engine_core::setting::UnknownSetting;
 
 /// Serializes the env-mutating tests: cargo runs a binary's tests in
 /// parallel by default, and the environment is process-wide. Other
@@ -13,7 +15,7 @@ static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// One variable set, one config built, one field read.
 fn with_var(name: &str, value: &str, read: impl Fn(&Config) -> bool) {
     std::env::set_var(name, value);
-    let config = Config::from_env();
+    let config = Config::from_env().expect("the variables configure the engine");
     std::env::remove_var(name);
     assert!(read(&config), "{name}={value}: {config:?}");
 }
@@ -98,7 +100,7 @@ fn the_engine_variables_over_the_defaults() {
     with_var("ENGINE_ALLOW_PLAINTEXT", "false", |c| !c.allow_plaintext);
     with_var("ENGINE_ALLOW_PLAINTEXT", "TRUE", |c| c.allow_plaintext);
     with_var("ENGINE_METADATA_TYPE", "require-signed", |c| {
-        c.metadata_type == "require-signed"
+        c.metadata_type == MetadataType::RequireSigned
     });
     with_var("ENGINE_MAX_CONCURRENT_FLOWS", "32", |c| {
         c.max_concurrent_flows == 32
@@ -159,7 +161,7 @@ fn the_defaults_with_nothing_set() {
         "ENGINE_INVITATION_MINT_LIMIT",
     ];
     clear(&vars);
-    let config = Config::from_env();
+    let config = Config::from_env().expect("the defaults");
     assert_eq!(config.listen_addr, "0.0.0.0:8780");
     assert_eq!(config.max_message_size, 1 << 20);
     assert_eq!(config.default_session_ttl_secs, 3600);
@@ -169,7 +171,7 @@ fn the_defaults_with_nothing_set() {
     assert_eq!(config.as_audiences, ["wallet-engine"]);
     assert_eq!(config.pdp_url, "");
     assert!(!config.allow_plaintext);
-    assert_eq!(config.metadata_type, "prefer-signed");
+    assert_eq!(config.metadata_type, MetadataType::PreferSigned);
     assert_eq!(config.max_concurrent_flows, 16);
     assert_eq!(
         config.principal_mode,
@@ -209,4 +211,37 @@ fn an_unparseable_number_is_the_default() {
         c.invitation_mint_limit == engine_adapter_server::config::DEFAULT_INVITATION_MINT_LIMIT
     });
     clear(&vars);
+}
+
+/// A misspelt `ENGINE_METADATA_TYPE` would run a weaker issuer metadata policy: the start refuses
+/// it, in either configuration form, and names the Go engine's values (`http_client.metadata_type`).
+#[test]
+fn an_unknown_metadata_type_refuses_the_start() {
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let accepted = vec![
+        "prefer-signed",
+        "require-signed",
+        "prefer-unsigned",
+        "require-unsigned",
+        "any",
+    ];
+    clear(&["ENGINE_METADATA_TYPE"]);
+    std::env::set_var("ENGINE_METADATA_TYPE", "require_signed");
+    let refused = Config::from_env();
+    clear(&["ENGINE_METADATA_TYPE"]);
+    assert_eq!(
+        refused.map(|config| config.metadata_type),
+        Err(UnknownSetting {
+            setting: "ENGINE_METADATA_TYPE",
+            value: "require_signed".to_owned(),
+            accepted,
+        })
+    );
+    // The `ENGINE_CONFIG` file's form.
+    let mut file = serde_json::to_value(Config::default()).expect("the defaults serialize");
+    assert_eq!(file["metadata_type"], "prefer-signed");
+    file["metadata_type"] = serde_json::json!("require_signed");
+    assert!(serde_json::from_value::<Config>(file).is_err());
 }
