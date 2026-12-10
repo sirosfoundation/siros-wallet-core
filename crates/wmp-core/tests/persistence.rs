@@ -77,18 +77,23 @@ fn invitations_survive_a_restart() {
 
     // Reopen: the nonce survived.
     let reopened = FileInvitationStore::open(&path);
-    let inv = reopened
+    match reopened
         .consume(999_999_999_999, "nonce-persist-1")
         .expect("the store answers")
-        .expect("the invitation survived the restart");
-    assert_eq!(inv.nonce, "nonce-persist-1");
-    assert!(
+    {
+        wmp_core::invitation::ConsumeOutcome::Valid(inv) => {
+            assert_eq!(inv.nonce, "nonce-persist-1")
+        }
+        other => panic!("the invitation survived the restart, not {other:?}"),
+    }
+    // The §2.4 tombstone survived the restart too: the replay answers
+    // consumed, still told from an unknown nonce.
+    assert!(matches!(
         reopened
             .consume(999_999_999_999, "nonce-persist-1")
-            .expect("the store answers")
-            .is_none(),
-        "the consume was single-use"
-    );
+            .expect("the store answers"),
+        wmp_core::invitation::ConsumeOutcome::Consumed
+    ));
 }
 
 /// A consume whose persistence fails neither burns nor resurrects the
@@ -129,16 +134,21 @@ fn a_consume_whose_flush_fails_neither_burns_nor_resurrects_the_nonce() {
     // The disk answers again: the same nonce consumes — the failed attempt
     // burnt nothing.
     std::fs::remove_dir_all(&blocked).expect("unblock the flush target");
-    let consumed = store
+    match store
         .consume(999_999_999_999, "nonce-flush-1")
         .expect("the retrying flush")
-        .expect("the nonce was never consumed");
-    assert_eq!(consumed.nonce, "nonce-flush-1");
-    assert!(
+    {
+        wmp_core::invitation::ConsumeOutcome::Valid(consumed) => {
+            assert_eq!(consumed.nonce, "nonce-flush-1")
+        }
+        other => panic!("the nonce was never consumed, not {other:?}"),
+    }
+    // The consume was single-use: the tombstone answers the replay
+    // (§2.4).
+    assert!(matches!(
         store
             .consume(999_999_999_999, "nonce-flush-1")
-            .expect("the store answers")
-            .is_none(),
-        "the consume was single-use"
-    );
+            .expect("the store answers"),
+        wmp_core::invitation::ConsumeOutcome::Consumed
+    ));
 }

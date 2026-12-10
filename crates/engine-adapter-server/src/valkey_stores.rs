@@ -19,7 +19,7 @@
 //! (#228); and it never reads as [`StoreError::Unsupported`], which makes
 //! the session service run its non-atomic fallback paths.
 
-use wmp_core::invitation::{Invitation, InvitationError, InvitationStore};
+use wmp_core::invitation::{ConsumeOutcome, Invitation, InvitationError, InvitationStore};
 use wmp_core::session::{Session, SessionStore, StoreError};
 use wmp_core::token::tokens_equal;
 
@@ -264,9 +264,35 @@ impl SessionStore for ValkeySessionStore {
 }
 
 /// The Valkey-backed [`InvitationStore`]: nonces as keys with TTLs.
+///
+/// A consumed nonce is not deleted but tombstoned in place (wmp-invitation
+/// §2.4): the record's value becomes a marker a serialized invitation can
+/// never be, kept under the TTL `put` set from the invitation's
+/// `expires_at`, so a replay answers `consumed` until the expiry — past
+/// which Valkey's own TTL removes the record and the nonce is answered as
+/// an unknown one.
 pub struct ValkeyInvitationStore {
     valkey: Arc<Valkey>,
 }
+
+/// The §2.4 tombstone's in-store marker: JSON begins with `{`, so this
+/// byte string can never collide with a stored invitation.
+const TOMBSTONE: &str = "wmp-tombstone";
+
+/// One atomic consume (wmp-invitation §4.2 Step 6's reservation — §8.3:
+/// of concurrent creates naming the nonce, exactly one proceeds) that is
+/// also the §2.4 tombstone write: `unknown` (nil), the tombstone's
+/// `consumed`, or the live record — which the script tombstones in place,
+/// `KEEPTTL` carrying the put-time TTL forward. A script that fails leaves
+/// the record untouched, so a store failure before the consume keeps the
+/// nonce valid (§5.2's store-failure ordering).
+const CONSUME_SCRIPT: &str = "\
+local value = redis.call('GET', KEYS[1])
+if not value then return false end
+if value == ARGV[1] then return 'consumed' end
+redis.call('SET', KEYS[1], ARGV[1], 'KEEPTTL')
+return value
+";
 
 impl ValkeyInvitationStore {
     /// Connects to the Valkey store at `url` (the same URL as the session
@@ -281,13 +307,17 @@ impl ValkeyInvitationStore {
         format!("{INVITATION_PREFIX}{nonce}")
     }
 
-    fn ttl_secs(inv: &Invitation) -> i64 {
+    /// The record's TTL: the distance from `now` to the invitation's
+    /// `expires_at` — the record answers until the expiry, a live one and
+    /// later a §2.4 tombstone alike. An invitation that names no readable
+    /// expiry (§2.1 requires one) gets an hour of store validity, never an
+    /// unbounded record.
+    fn ttl_secs(inv: &Invitation, now: i64) -> i64 {
         inv.expires_at
             .as_deref()
             .and_then(wmp_core::invitation::rfc3339_to_unix)
-            .map(|exp| exp.max(0))
+            .map(|expires| (expires - now).max(1))
             .unwrap_or(3600)
-            .min(86400)
     }
 }
 
@@ -297,42 +327,71 @@ impl InvitationStore for ValkeyInvitationStore {
         let value = serde_json::to_vec(inv).map_err(|err| {
             InvitationError::Store(format!("the invitation does not serialize: {err}"))
         })?;
-        let expire = Expiration::EX(Self::ttl_secs(inv));
-        self.valkey
+        // The TTL from the wall clock, never a failed read's 0 (issue
+        // #237), where the record would outlive the invitation by days.
+        let now = crate::handler::unix_now()
+            .map_err(|err| InvitationError::Store(format!("clock: {err}")))?;
+        let expire = Expiration::EX(Self::ttl_secs(inv, now));
+        // NX: a mint never overwrites a stored nonce (§2.4's uniqueness —
+        // the memory store's mirror), so it never resurrects a consumed
+        // one (§5.2: a consumed nonce is not made valid again).
+        let set: Option<()> = self
+            .valkey
             .runtime
             .block_on(async {
-                let _: () = self
-                    .valkey
+                self.valkey
                     .client
-                    .set(key, value, Some(expire), None, false)
-                    .await?;
-                Ok::<(), fred::error::Error>(())
+                    .set(&key, value, Some(expire), Some(SetOptions::NX), false)
+                    .await
             })
             // A store failure is never a nonce failure: the caller answers
             // `-32603`, not `-31002` (wmp-core §3.8, #226).
-            .map_err(|err| InvitationError::Store(format!("write: {err}")))
+            .map_err(|err| InvitationError::Store(format!("write: {err}")))?;
+        if set.is_none() {
+            return Err(InvitationError::Nonce(format!(
+                "nonce {nonce:?} already exists"
+            )));
+        }
+        Ok(())
     }
 
-    fn consume(&self, now: i64, nonce: &str) -> Result<Option<Invitation>, InvitationError> {
+    fn consume(&self, now: i64, nonce: &str) -> Result<ConsumeOutcome, InvitationError> {
         let key = Self::key(nonce);
-        // GETDEL: the atomic single-use consume.
-        let value: Option<Vec<u8>> = self
+        let answer: Option<Vec<u8>> = self
             .valkey
             .runtime
-            .block_on(async { self.valkey.client.getdel(key).await })
+            .block_on(async {
+                self.valkey
+                    .client
+                    .eval(CONSUME_SCRIPT, vec![key.clone()], vec![TOMBSTONE])
+                    .await
+            })
             .map_err(|err| InvitationError::Store(format!("read: {err}")))?;
-        let Some(bytes) = value else {
-            return Ok(None);
+        let Some(bytes) = answer else {
+            return Ok(ConsumeOutcome::Unknown);
         };
+        if bytes == b"consumed" {
+            return Ok(ConsumeOutcome::Consumed);
+        }
         // A record that does not decode is a corrupt one, not a missing
         // nonce (#228).
         let inv: Invitation = serde_json::from_slice(&bytes).map_err(|_| {
             InvitationError::Store("the stored invitation does not decode".to_owned())
         })?;
         if inv.is_expired(now) {
-            return Ok(None);
+            // The record reached the consume window with its expiry
+            // already passed (Valkey's TTL works at second granularity),
+            // and the take above tombstoned it: the §2.4 cleanup runs
+            // now, so a later request naming the nonce is answered as an
+            // unknown one.
+            let _: () = self
+                .valkey
+                .runtime
+                .block_on(async { self.valkey.client.del(&key).await })
+                .map_err(|err| InvitationError::Store(format!("delete: {err}")))?;
+            return Ok(ConsumeOutcome::Expired);
         }
-        Ok(Some(inv))
+        Ok(ConsumeOutcome::Valid(Box::new(inv)))
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, InvitationError> {

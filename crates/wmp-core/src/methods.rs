@@ -91,6 +91,16 @@ pub struct SessionCreateParams {
         skip_serializing_if = "String::is_empty"
     )]
     pub invitation_nonce: String,
+    /// The session a `join` invitation's create joins (wmp-invitation
+    /// §5.3): the responder compares it against the session the nonce's
+    /// invitation names and refuses a mismatch. `null_default` for the
+    /// same drop-in parity reason as `invitation_nonce` above.
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub join_session_id: String,
     /// The initiator's nonce for mutual authentication (core §4.4.5,
     /// PR #61): the responder signs it in its `auth` response, the
     /// signature constructed as §4.4.3's — the nonce as `challenge`,

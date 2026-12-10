@@ -182,7 +182,7 @@ impl InvitationStore for FailingInvitations {
         &self,
         now: i64,
         nonce: &str,
-    ) -> Result<Option<Invitation>, wmp_core::invitation::InvitationError> {
+    ) -> Result<wmp_core::invitation::ConsumeOutcome, wmp_core::invitation::InvitationError> {
         if self.fail.load(Ordering::SeqCst) {
             return Err(wmp_core::invitation::InvitationError::Store(
                 "the store is down".to_owned(),
