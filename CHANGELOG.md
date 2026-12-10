@@ -730,6 +730,10 @@ All notable changes to this workspace. The format follows
 
 ### Changed
 
+- siros-zkp-backend-longfellow builds the input vectors of nym_auth 0.7's decoy-digest system
+  with its own witness program, the public module `witness` (`systems/longfellow-nym_auth-0.7.md`
+  §7). Its SHA-256, AES-128, plucker, ECDSA and MAC parts serve every 0.7 layout. The proving
+  workspace drops the public reference's `nym-auth-zk-v07`.
 - siros-openid4vp signs as an effect of phase 2 (decision D2): `Prepared::respond` gives
   `Signing`, whose `asks` the host answers, asynchronously if it must, before `Signing::sign`
   builds the delivery. A profile's `present` gives `Presented::Unsigned` with its `SignAsk`.

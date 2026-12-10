@@ -1314,25 +1314,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nym-auth-zk-v07"
-version = "0.1.0"
-source = "git+https://github.com/AltmannPeter/readdit-demo?rev=ee003eebbf9b49e475a697290cbd9798bf250dc7#ee003eebbf9b49e475a697290cbd9798bf250dc7"
-dependencies = [
- "core-algebra",
- "core-proto",
- "p256 0.13.2",
- "runtime-algebra",
- "runtime-ligero",
- "runtime-merkle",
- "runtime-proto",
- "runtime-random",
- "runtime-sumcheck",
- "runtime-zk",
- "sha2 0.10.9",
- "zstd",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2259,7 +2240,6 @@ dependencies = [
 name = "siros-zkp-proving-e2e"
 version = "0.0.0"
 dependencies = [
- "nym-auth-zk-v07",
  "serde_json",
  "siros-mdoc",
  "siros-openid4vp",
