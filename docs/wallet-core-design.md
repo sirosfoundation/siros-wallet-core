@@ -7293,7 +7293,7 @@ proving/              the colleague's: the proof backends and the browser presen
 | engine-adapter-sdk, engine-adapter-wasm, engine-conformance | their own | the engine crates |
 | engine-adapter-server | its own | the engine crates; siros-trust and siros-openid4vp, for the RFC 5280 path of a DPoP proof's `x5c` chain (wmp-core §4.4.8) |
 | engine-adapter-headless | its own | the engine crates; siros-openid4vp (`claims`, `transaction-data`), siros-sdjwt and siros-ts12, for the legacy port's presenter |
-| engine-host-match | its own | engine-ports; siros-openid4vp (`resolve`), siros-sdjwt, siros-mdoc, siros-zkp-catalogues (`plugin`), siros-trust and siros-wallet-state, for the registration of a host's stored credentials |
+| engine-host-match | its own | engine-ports; siros-openid4vp (`resolve`), siros-sdjwt, siros-mdoc, siros-zkp-catalogues (`plugin`), siros-ts12 (no default features), siros-syntax, siros-trust and siros-wallet-state, for the registration of a host's stored credentials |
 | `proving/`: siros-zkp-backend-longfellow, siros-zkp-backend-vega, siros-zkp-req-wasm, e2e | their own | siros-openid4vp, siros-zkp-req, siros-zkp-catalogues, siros-trust, siros-mdoc |
 
 The plan's crate table names siros-zkp-req as "zkp_req's existing format, until the zkp_req
@@ -7787,7 +7787,11 @@ its contract and ends the flow with an error.
   Each is engine-host-match's `register` over one stored credential: its view and document, its
   Trusted Authorities values from the app's trust store, its binding and its validity at a time.
   The app may add the display metadata it resolved: SD-JWT VC Type Metadata and `extends`, and
-  OpenID4VCI's display. The answer is a registration, one member of `WalletResult::credentials`.
+  OpenID4VCI's display. An SCA attestation's Type Metadata also gives the `ts12` document that
+  siros-ts12's `compose` writes for every SCA attestation (TS12 §3, §4.1), so TS12's types present
+  on the core path. The app resolves each `claims_uri` and `ui_labels_uri` into its member; a
+  member it left unresolved, or a definition that breaks TS12 §3.3, makes the credential
+  `Unusable`. The answer is a registration, one member of `WalletResult::credentials`.
   A credential that does not register gives `Unusable` with the reason, and the app leaves it out.
 - engine-adapter-sdk exports the wire of an app's prover: `decode_proof_job` reads and checks a
   job as `ProofJob::decode` does, and `encode_proof_answer` writes the answer as

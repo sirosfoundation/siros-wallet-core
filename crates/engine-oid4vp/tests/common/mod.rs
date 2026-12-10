@@ -718,9 +718,8 @@ pub fn pid(birthdate: &str) -> Held {
 
 /// The host's wallet: the credentials as registered, the test app's English wording.
 pub fn wallet(held: &[Held]) -> WalletResult {
-    WalletResult {
-        credentials: held
-            .iter()
+    wallet_of(
+        held.iter()
             .map(|held| RegisteredCredential {
                 id: held.id.clone(),
                 format: held.format.clone(),
@@ -738,6 +737,13 @@ pub fn wallet(held: &[Held]) -> WalletResult {
                 usable: true,
             })
             .collect(),
+    )
+}
+
+/// The host's wallet of these registrations, with the test app's English wording.
+pub fn wallet_of(credentials: Vec<RegisteredCredential>) -> WalletResult {
+    WalletResult {
+        credentials,
         wording: Wording {
             locales: vec!["en".to_owned()],
             sources: Language::English

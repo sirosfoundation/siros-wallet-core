@@ -346,6 +346,9 @@ All notable changes to this workspace. The format follows
   hashes. The matcher links no siros-ts12. TS12's amounts, JSON numbers, show with the payment's
   `currency` at its minor digits through value templates, and `recurrence.number`,
   `initial_amount_number` and `apr` as their exact decimal values.
+- engine-host-match's `register` writes an SCA attestation's `ts12` document from its Type
+  Metadata (TS12 §3, §4.1), so an app's credential presents TS12's four types on the core path.
+  Type Metadata siros-ts12 cannot compose makes the credential unusable (`ProjectionError::Ts12`).
 - The core path serves `owf_payment_initiation` (decision O8): siros-paso's scheme of that one
   type, its metadata engine-oid4vp's document `types/owf_payment_initiation.json`. It displays no
   claim and binds OpenID4VP's hashes alone, as `main`'s hosts bind them. `SchemeProfile`'s own

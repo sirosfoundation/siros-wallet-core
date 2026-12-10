@@ -1,5 +1,6 @@
-//! F4: the three transaction data types `main` passed to the host present on the core path. Each
-//! request runs twice: on the core path, and on `main`'s path for a host that gives no wallet.
+//! F4: the three transaction data types `main` passed to the host present on the core path, to an
+//! app whose credential registers as engine-host-match's `register` registers it. Each request
+//! runs twice: on the core path, and on `main`'s path for a host that gives no wallet.
 //!
 //! The oracles:
 //! - OpenID4VP 1.0 B.3.3.1: `transaction_data_hashes` holds the SHA-256 of each entry as received,
@@ -17,19 +18,20 @@ use std::sync::{Arc, Mutex};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use common::{
-    context, flow, link, ok, payload, signed_object, start, verifier_key, wallet, Acts, Http,
+    context, flow, link, ok, payload, signed_object, start, verifier_key, wallet_of, Acts, Http,
     Legacy, Log, Sink, Trust, WalletHost, NONCE, REQUEST_URI, RESPONSE_URI, SAN,
 };
 use engine_core::runtime::FlowHandler;
+use engine_host_match::{Provisioned, Registration, Resolved, StoreCredential};
 use engine_ports::{
-    ConsentParams, ConsentResult, Host, HostError, MatchParams, MatchResult, SignParams,
-    SignResult, VpParams, VpResult, VpSelection,
+    ConsentParams, ConsentResult, Host, HostError, MatchParams, MatchResult, RegisteredCredential,
+    SignParams, SignResult, VpParams, VpResult, VpSelection,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::json::Node;
-use siros_syntax::Keyed;
-use siros_testkit::fixtures::Held;
+use siros_trust::TrustStore;
 
 /// The SCA attestation's type.
 const VCT: &str = "https://bank.example/sca/account/1.0";
@@ -68,32 +70,35 @@ const EMANDATE: &str = r#"{"type":"urn:eudi:sca:emandate:1","credential_ids":["s
 /// `main`'s fixture of the type (`engine-oid4vp-legacy/tests/ts12/verifier.rs`).
 const OWF: &str = r#"{"type":"owf_payment_initiation","credential_ids":["sca"],"payload":{"transaction_id":"tx-0002","payee":{"name":"Example Shop AB","id":"SE1234567890"},"currency":"EUR","amount":49.99}}"#;
 
-/// The SCA attestation: an SD-JWT VC of [`VCT`], with the `ts12` document its metadata writes when
-/// `sca` holds. Without it, the credential answers an `owf_payment_initiation` entry: TS12's
-/// `Reserves` keeps an SCA attestation for TS12's entries (CS-12 §7.3 item 7), and `main`'s
-/// fixtures name a payment account that is none.
-fn attestation(sca: bool) -> Held {
-    let mut held = Held::new(
-        "sca",
-        "dc+sd-jwt",
-        format!(
-            r#"{{"type": "{VCT}", "metadata": {{}}, "values": {{"iban": "NL91ABNA0417164300"}}, "alg": "ES256", "curve": "P-256", "key_alg": "ES256", "key_curve": "P-256"}}"#
-        ),
-    )
-    .with_issued()
-    .expect("the issued SD-JWT");
-    if !sca {
-        return held;
+/// The SCA attestation, an SD-JWT VC of [`VCT`], as an app registers it with its Type Metadata
+/// when `sca` holds. Without the metadata, the credential answers an `owf_payment_initiation`
+/// entry: TS12's `Reserves` keeps an SCA attestation for TS12's entries (CS-12 §7.3 item 7), and
+/// `main`'s fixtures name a payment account that is none.
+fn attestation(sca: bool) -> RegisteredCredential {
+    let view = Node::parse(&format!(
+        r#"{{"type": "{VCT}", "metadata": {{}}, "values": {{"iban": "NL91ABNA0417164300"}}, "alg": "ES256", "curve": "P-256", "key_alg": "ES256", "key_curve": "P-256"}}"#
+    ))
+    .expect("a view")
+    .into_owned();
+    let stored = StoreCredential {
+        store_id: "sca".to_owned(),
+        format: "dc+sd-jwt".to_owned(),
+        data: siros_testkit::sd_jwt_issuer::issue(&view).expect("the issued SD-JWT"),
+        binding_kid: Some("key-sca".to_owned()),
+    };
+    let resolved = Resolved {
+        type_metadata: sca.then_some(METADATA),
+        ..Resolved::default()
+    };
+    let trust = TrustStore::parse("[]").expect("the empty store");
+    let provisioned = Provisioned {
+        trust: &trust,
+        now: Timestamp(u64::try_from(common::NOW).expect("seconds")),
+    };
+    match engine_host_match::register(&stored, &resolved, provisioned) {
+        Some(Registration::Registered(registered)) => registered,
+        other => panic!("the attestation registers: {other:?}"),
     }
-    let own = Node::parse(METADATA).expect("the metadata");
-    let document = siros_ts12::compose(&own, &[VCT], siros_ts12::Served::Every, &Keyed::empty())
-        .expect("composes")
-        .expect("an SCA attestation");
-    held.documents.push((
-        siros_ts12::DOCUMENT.to_owned(),
-        document.content().as_bytes().to_vec(),
-    ));
-    held
 }
 
 /// The query for the attestation.
@@ -159,7 +164,7 @@ async fn core(raw: &str, sca: bool) -> Core {
     ));
     let host = Arc::new(WalletHost::new(
         Arc::clone(&log),
-        Some(wallet(&[attestation(sca)])),
+        Some(wallet_of(vec![attestation(sca)])),
         Acts::Return,
     ));
     let legacy = Arc::new(Legacy::default());

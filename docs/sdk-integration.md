@@ -232,6 +232,11 @@ val credentials = store.all().mapNotNull { held ->
   is siros-trust's record: an array of `{type, value, certificates}`.
 - The display metadata the app resolved is optional: SD-JWT VC Type Metadata and `extends`, and
   OpenID4VCI's issuer `display` and `credential_metadata`.
+- An SCA attestation's Type Metadata (TS12 §4.1) carries its `transaction_data_types`. The
+  registration then writes the `ts12` document, and the core path presents TS12's four types for
+  the credential. The app resolves each `claims_uri` and `ui_labels_uri` into its member before it
+  registers. A member left unresolved, or a definition that breaks TS12 §3.3, makes the
+  credential `Unusable`, its reason naming the rule.
 
 #### The wording
 
