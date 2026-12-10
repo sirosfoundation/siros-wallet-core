@@ -283,6 +283,14 @@ pub struct ResponseEncryptionKeyParams {
     /// negotiation): `A128GCM`/`A192GCM`/`A256GCM` (and the CBC-HS
     /// family).
     pub enc: String,
+    /// Whether the client may decline the key (WMP OpenID4x §3.1.5.1,
+    /// spec #32): `true` when the issuer requires encryption, or when
+    /// the configuration's `auxiliary_data_supported.to_wallet` lists
+    /// a type whose entries carry a Secret Value (Credential Auxiliary
+    /// Data §7.1); `false` otherwise, and the client MAY answer with
+    /// no key.
+    #[serde(default)]
+    pub required: bool,
 }
 
 /// The response-encryption key answer: the public JWK the credential

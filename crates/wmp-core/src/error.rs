@@ -4,6 +4,19 @@
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+/// The lowest code of the WMP error range (wmp-core §3.8): the range
+/// -31000 to -31099 holds the codes of the base protocol and the `wmp`
+/// profile alike; a profile such as the EBW profile registers its own
+/// range above it (-31100 up).
+pub const ERR_CODE_MIN: i32 = -31099;
+/// The highest code of the WMP error range (wmp-core §3.8).
+pub const ERR_CODE_MAX: i32 = -31000;
+/// -31021: reserved, assigned to no meaning (wmp-core §3.8, spec #91).
+/// This is the marker for the reservation, not an error to answer with:
+/// no code path may return it, and [`error_message`] deliberately has no
+/// entry for it.
+pub const RESERVED_ERROR_CODE: i32 = -31021;
+
 /// The session does not exist (or is unknown to this peer).
 pub const ERR_SESSION_NOT_FOUND: i32 = -31000;
 /// The session exists but its TTL has passed.

@@ -94,7 +94,6 @@ pub struct OpenMlsProvider {
     /// basic credential (the `did`/`opaque` schemes).
     certificate_chain: Vec<Vec<u8>>,
     groups: Mutex<BTreeMap<String, MlsGroup>>,
-    next: Mutex<u64>,
 }
 
 /// A staged join (issue #127): a Welcome processed — its key material
@@ -185,7 +184,6 @@ impl OpenMlsProvider {
             identity: identity.to_owned(),
             certificate_chain: certificate_chain_der.unwrap_or_default(),
             groups: Mutex::new(BTreeMap::new()),
-            next: Mutex::new(1),
         })
     }
 
@@ -400,13 +398,13 @@ impl MlsProvider for OpenMlsProvider {
             .key_package()
             .tls_serialize_detached()
             .map_err(|e| mls_error(&e.to_string()))?;
-        let id = {
-            // A poisoned counter answers -32603 (#296).
-            let mut next = self.locked_next()?;
-            let id = format!("kp-{:04}", *next);
-            *next += 1;
-            id
-        };
+        // The id is the KeyPackageRef (RFC 9420 §5.2) of the encoded
+        // package — base64url without padding (wmp-mls §2.3, spec #63):
+        // the value a Welcome names the package by, and the id a
+        // recipient recomputes from `key_package`, never trusting the
+        // one the list carries. A provider-local counter mint would
+        // name nothing but its own counter.
+        let id = wmp_core::mls::key_package_ref(&bytes)?;
         Ok(WmpKeyPackage {
             id,
             cipher_suite,
@@ -827,15 +825,6 @@ impl OpenMlsProvider {
             return Err(poisoned());
         };
         Ok(groups)
-    }
-
-    /// The id counter under its lock; a poisoned lock answers `-32603`
-    /// (#296).
-    fn locked_next(&self) -> Result<std::sync::MutexGuard<'_, u64>, HandlerError> {
-        let Ok(next) = self.next.lock() else {
-            return Err(poisoned());
-        };
-        Ok(next)
     }
 }
 

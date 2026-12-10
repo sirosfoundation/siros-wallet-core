@@ -219,8 +219,12 @@ pub struct NegotiatedResponseEncryption {
     /// host's (#59, the client-held pair it generated) or the engine's
     /// (the legacy ephemeral pair).
     pub key: ResponseKey,
-    /// Whether the issuer required encryption (the metadata's
-    /// `encryption_required`).
+    /// Whether the client may decline the key (WMP OpenID4x §3.1.5.1,
+    /// spec #32): `true` when the issuer requires encryption (the
+    /// metadata's `encryption_required`), or when the configuration's
+    /// `auxiliary_data_supported.to_wallet` lists a type whose entries
+    /// carry a Secret Value (Credential Auxiliary Data §7.1); `false`
+    /// otherwise.
     pub required: bool,
 }
 
@@ -287,11 +291,18 @@ pub fn negotiate_with_key(
 /// public JWK, client-held — falling back to the engine-held ephemeral
 /// pair when the host cannot answer (the legacy mode, so every existing
 /// host keeps working). `None` when no pair overlaps.
+///
+/// `required` is whether the client may decline the key (WMP OpenID4x
+/// §3.1.5.1, spec #32): the issuer's `encryption_required` flag OR the
+/// configuration's `to_wallet` Secret Value delivery (Credential
+/// Auxiliary Data §7.1) — the caller holds both, and the ask carries
+/// the member so the host can decide.
 pub async fn negotiate_with_host(
     host: &dyn engine_ports::Host,
     flow_id: &str,
     configuration_id: &str,
     config: &ResponseEncryptionConfig,
+    required: bool,
 ) -> Option<NegotiatedResponseEncryption> {
     let negotiated = negotiate_encryption(config)?;
     let key = match host
@@ -303,6 +314,7 @@ pub async fn negotiate_with_host(
             // generates the pair FOR IT, and the JWE must use it.
             alg: negotiated.alg.clone(),
             enc: negotiated.enc.clone(),
+            required,
         })
         .await
     {
@@ -326,7 +338,7 @@ pub async fn negotiate_with_host(
     Some(NegotiatedResponseEncryption {
         negotiated,
         key,
-        required: config.required,
+        required,
     })
 }
 
