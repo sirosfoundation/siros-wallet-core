@@ -21,6 +21,12 @@ All notable changes to this workspace. The format follows
 
 ### Security
 
+- **siros-mdoc never discloses nym_auth's `bsc` and `psc` (nym_auth rulebook, "Non-disclosure")**:
+  - An `mso_mdoc` query that asks for `bsc` or `psc` of `eu.nym_auth.v1` is invalid
+    (`invalid_request`, `Undisclosable`). A PID in the item layout carries both beside its other
+    data elements, which it still presents.
+  - No `mso_mdoc` query matches a credential of `docType` `eu.europa.ec.eudi.nym_auth.1`, with or
+    without `claims`. In the decoy-digest layout its MSO's digests are `bsc` and `psc`.
 - **The OpenID4VCI flow verifies signed Credential Issuer Metadata before it reads it (#364)**:
   - A document served as a JWT and a `signed_metadata` member must verify with ES256 (HAIP 1.0 §7).
     The key is the header's `x5c` leaf, else its `jwk`.

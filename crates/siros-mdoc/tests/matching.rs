@@ -3,12 +3,13 @@
 //! (`siros-openid4vp/tests/data/openid4vci-credential_metadata_mso_mdoc.json`, OpenID4VCI commit
 //! d57324db70), the format's request rules with their error codes, the Verifier's algorithms
 //! (B.2.4 and its table of device MAC identifiers, RFC 9864's fully-specified algorithms), and
-//! the KeyAuthorizations that admit response members (B.2.1, ISO/IEC 18013-5 §9.1.2.4).
+//! the KeyAuthorizations that admit response members (B.2.1, ISO/IEC 18013-5 §9.1.2.4), and the
+//! nym_auth rulebook's "Non-disclosure".
 
 use std::error::Error;
 
 use siros_i18n::Context;
-use siros_mdoc::{Mdoc, MdocRule};
+use siros_mdoc::{Mdoc, MdocRule, Undisclosable};
 use siros_openid4vp::claims::kit::{KitRule, QueryRule};
 use siros_openid4vp::matching::{Accepted, Match};
 use siros_openid4vp::plugins::{Member, Registry, Shown};
@@ -111,6 +112,22 @@ fn the_doctype_value_decides_and_claims_are_name_space_and_element() {
         ],
     );
     assert_eq!(found, [("car".to_owned(), vec![0])]);
+    // The nym_auth rulebook, "Non-disclosure": "A Credential Query of another format, with or
+    // without claims, matches no such credential" of docType eu.europa.ec.eudi.nym_auth.1.
+    let nym_auth = "eu.europa.ec.eudi.nym_auth.1";
+    let text = parameters(
+        &format!(
+            r#"{{"credentials": [{{"id": "q", "format": "mso_mdoc", "meta": {{"doctype_value": "{nym_auth}"}}}}]}}"#
+        ),
+        "",
+    );
+    siros_testkit::unsigned_request!(let request = &text);
+    let values = r#"{"eu.europa.ec.eudi.nym_auth.1": {"birth_date": "1990-01-01"}}"#;
+    let (found, _) = matched(
+        &request,
+        &[mdoc("nym", nym_auth, values, (-7, "P-256"), "{}")],
+    );
+    assert_eq!(found, [], "a nym_auth attestation");
 }
 
 #[test]
@@ -231,10 +248,17 @@ enum Rule {
     Doctype,
     VpFormats,
     Pointer { claim: usize },
+    Undisclosable { claim: usize, element: &'static str },
 }
 
 fn rule(refusal: &Refusal) -> Rule {
     let rule: &dyn Error = refusal.rule();
+    if let Some(Undisclosable { claim, element, .. }) = rule.downcast_ref() {
+        return Rule::Undisclosable {
+            claim: *claim,
+            element,
+        };
+    }
     match rule
         .downcast_ref::<QueryRule<KitRule>>()
         .map(|rule| &rule.rule)
@@ -316,6 +340,23 @@ fn each_format_rule_refuses_with_its_code() {
             ),
             [(Rule::Pointer { claim: 1 }, ErrorCode::INVALID_REQUEST)],
             "{path}"
+        );
+    }
+    // The nym_auth rulebook, "Non-disclosure": "A Wallet Unit MUST NOT disclose bsc or psc in a
+    // presentation. A query that asks for either is invalid." "Outcomes": `invalid_request`.
+    for element in ["bsc", "psc"] {
+        assert_eq!(
+            refusals(
+                &query(&format!(
+                    r#"{meta}, "claims": [{{"path": ["ns", "ok"]}}, {{"path": ["eu.nym_auth.v1", "{element}"]}}]"#
+                )),
+                ""
+            ),
+            [(
+                Rule::Undisclosable { claim: 1, element },
+                ErrorCode::INVALID_REQUEST
+            )],
+            "{element}"
         );
     }
     assert_eq!(

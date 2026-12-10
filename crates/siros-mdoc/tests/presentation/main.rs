@@ -527,6 +527,27 @@ fn the_document_holds_the_disclosed_elements_and_the_members() {
     }
 }
 
+/// The nym_auth rulebook, "Non-disclosure": "A Wallet Unit MAY present the other data elements of
+/// an item-layout credential of another docType in that credential's own format." A PID that
+/// carries `bsc` and `psc` presents the element a query asks for, and no element of
+/// `eu.nym_auth.v1`.
+#[test]
+fn an_item_layout_pid_presents_its_other_elements() {
+    let pid = r#"{"type": "eu.europa.ec.eudi.pid.1", "metadata": {}, "values": {"eu.europa.ec.eudi.pid.1": {"given_name": "Jane", "family_name": "Doe"}, "eu.nym_auth.v1": {"bsc": "commitment", "psc": "commitment"}}, "issuer_alg": -7, "issuer_curve": "P-256", "device_alg": -7, "device_curve": "P-256"}"#;
+    let query = r#"{"id": "q", "format": "mso_mdoc", "meta": {"doctype_value": "eu.europa.ec.eudi.pid.1"}, "claims": [{"path": ["eu.europa.ec.eudi.pid.1", "given_name"]}]}"#;
+    let presentation =
+        present(query, "{}", &issued(pid), Vec::new(), false).expect("the PID presents");
+    let document = document(&read(&presentation));
+    assert_eq!(
+        elements(&document, "issuerSigned"),
+        [(
+            "eu.europa.ec.eudi.pid.1".to_owned(),
+            "given_name".to_owned(),
+            Node::String("Jane".into())
+        )]
+    );
+}
+
 /// The stored IssuerSigned's refusal behind a fault.
 fn issued_error(fault: &Fault) -> Option<&IssuedError> {
     fault.source()?.downcast_ref::<IssuedError>()

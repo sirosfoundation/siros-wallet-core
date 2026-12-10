@@ -75,13 +75,13 @@ use siros_explain::Explain;
 use siros_openid4vp::claims::kit::{
     self, ClaimsFormat, ClaimsPlugin, ClaimsView, Constraint, VpFormatsMember,
 };
-use siros_openid4vp::claims::{Claim, ClaimPath, Step};
-use siros_openid4vp::ids::{CredentialType, FormatId, FormatName, InvalidId};
+use siros_openid4vp::claims::{Claim, ClaimPath, Claims, Step};
+use siros_openid4vp::ids::{CredentialType, FormatId, FormatName, InvalidId, QueryId};
 use siros_openid4vp::json::Node;
 use siros_openid4vp::plugins::{
     Carriage, Clause, Detail, Fault, Format, FormatQuery, Member, ViewAdditions,
 };
-use siros_openid4vp::refusal::Refusal;
+use siros_openid4vp::refusal::{ErrorCode, Refusal, RequestRule};
 use siros_openid4vp::request::{AgreeableKey, Query};
 use siros_openid4vp::routing::EntryNaming;
 use siros_openid4vp::wallet::Credential;
@@ -98,6 +98,23 @@ const NAME: FormatName = siros_syntax::checked!(FormatName, "mso_mdoc");
 const ID: &str = NAME.as_str();
 /// The claim display member holding the label (OpenID4VCI Appendix B.2).
 const LABEL: &str = "name";
+
+/// The name space of nym_auth's `bsc` and `psc` (nym_auth rulebook, "Document type and
+/// namespace": "The namespace of bsc and psc MUST be eu.nym_auth.v1 in both layouts").
+const NYM_AUTH_NAMESPACE: &str = "eu.nym_auth.v1";
+
+/// The data elements of [`NYM_AUTH_NAMESPACE`] no presentation discloses. The nym_auth rulebook,
+/// "Non-disclosure": "A Wallet Unit MUST NOT disclose bsc or psc in a presentation. A query that
+/// asks for either is invalid." An item-layout credential, such as a PID, carries them beside
+/// its other data elements.
+const UNDISCLOSABLE: [&str; 2] = ["bsc", "psc"];
+
+/// The `docType` of a nym_auth attestation that no `mso_mdoc` query matches. The nym_auth
+/// rulebook, "Non-disclosure": "A Wallet Unit MUST NOT present a credential of docType
+/// eu.europa.ec.eudi.nym_auth.1 other than in zkp_req. A Credential Query of another format, with
+/// or without claims, matches no such credential." In the decoy-digest layout its MSO's digests
+/// are `bsc` and `psc`, so any presentation discloses them.
+const NYM_AUTH_DOCTYPE: &str = "eu.europa.ec.eudi.nym_auth.1";
 
 /// The plug-in's fault error: the log line, and the error that caused the fault.
 #[derive(Debug, thiserror::Error, Explain)]
@@ -137,6 +154,30 @@ pub enum MdocRule {
     #[error("is not [name space, data element identifier] (OpenID4VP §7.2)")]
     #[explain(id = "rules.pointer")]
     Pointer,
+}
+
+/// A claim asks for `bsc` or `psc` of `eu.nym_auth.v1`, which no presentation discloses. The
+/// nym_auth rulebook makes such a query invalid, which its "Outcomes" answer with
+/// `invalid_request`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Explain)]
+#[explain(id = "rules.undisclosable")]
+#[error(
+    "mso_mdoc {query}: claims[{claim}] asks for {element} of eu.nym_auth.v1, which no presentation \
+     discloses (nym_auth rulebook, Non-disclosure)"
+)]
+pub struct Undisclosable {
+    /// The query's id.
+    pub query: QueryId<'static>,
+    /// The claim's position.
+    pub claim: usize,
+    /// The data element.
+    pub element: &'static str,
+}
+
+impl RequestRule for Undisclosable {
+    fn code(&self) -> ErrorCode {
+        ErrorCode::INVALID_REQUEST
+    }
 }
 
 /// The mdoc format plug-in. A transaction's response members are data elements of the
@@ -232,11 +273,14 @@ impl ClaimsFormat for Mdoc {
             .ok_or_else(|| fault(siros_openid4vp::detail!("a view without a doctype")))
     }
 
-    /// B.2.3: `doctype_value` is the credential's doctype.
+    /// B.2.3: `doctype_value` is the credential's doctype. A credential of `docType`
+    /// `eu.europa.ec.eudi.nym_auth.1` matches no query (nym_auth rulebook, "Non-disclosure").
     fn meta_matches(&self, meta: &Node<'_>, types: &[CredentialType<'_>]) -> bool {
         meta.get("doctype_value")
             .and_then(Node::as_str)
-            .is_some_and(|doctype| matches!(types, [kind] if *kind == *doctype))
+            .is_some_and(|doctype| {
+                doctype != NYM_AUTH_DOCTYPE && matches!(types, [kind] if *kind == *doctype)
+            })
     }
 
     /// A `DeviceSigned` data element the transaction writes answers a claim naming it, unless the
@@ -259,9 +303,31 @@ impl ClaimsFormat for Mdoc {
 }
 
 impl ClaimsPlugin for Mdoc {
-    /// None beyond the kit's.
-    fn rules(&self, _query: &Query<'_>, _naming: EntryNaming) -> Vec<Refusal> {
-        Vec::new()
+    /// A claim that asks for a data element no presentation discloses makes the query invalid
+    /// ([`Undisclosable`]). A claim set or `values` changes nothing: every claim of the query
+    /// counts. The kit refuses claims that break DCQL's structure, so no claim is read then.
+    fn rules(&self, query: &Query<'_>, _naming: EntryNaming) -> Vec<Refusal> {
+        let Ok(claims) = Claims::parse(query.object()) else {
+            return Vec::new();
+        };
+        claims
+            .claims()
+            .iter()
+            .enumerate()
+            .filter_map(|(claim, asked)| {
+                let [Step::Key(namespace), Step::Key(element)] = asked.path().steps() else {
+                    return None;
+                };
+                let element = UNDISCLOSABLE.into_iter().find(|undisclosable| {
+                    namespace == NYM_AUTH_NAMESPACE && element == undisclosable
+                })?;
+                Some(Refusal::new(Undisclosable {
+                    query: query.id().clone().into_owned(),
+                    claim,
+                    element,
+                }))
+            })
+            .collect()
     }
 
     /// B.2.4: IssuerAuth's algorithm under `issuerauth_alg_values`; the device key's signature

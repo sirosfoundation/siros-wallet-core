@@ -74,8 +74,16 @@ system: its `system_id` param is the system, its `system` the proof backend, and
 
 ## Non-disclosure
 
-`ssc`, `psc`, `secret_seed` and `birth_date` of a nym_auth attestation
-(`eu.europa.ec.eudi.nym_auth.1`, `eu.europa.ec.eudi.nym_auth.bbs.1`) are never disclosed. A request
-through any format other than `zkp_req` that names one of them, uses a wildcard path, or has no
-`claims` at all does not match that attestation. `birth_date` of any other credential is an
-ordinary claim.
+The nym_auth rulebook's "Non-disclosure" section holds these rules, and siros-mdoc, the
+`mso_mdoc` plug-in, applies them:
+- No presentation discloses `bsc` or `psc`, the data elements of `eu.nym_auth.v1`. An `mso_mdoc`
+  query that asks for either is invalid, and siros-mdoc refuses it with `invalid_request`
+  (`Undisclosable`).
+- No `mso_mdoc` query matches a credential of `docType` `eu.europa.ec.eudi.nym_auth.1`, with or
+  without `claims`. In the decoy-digest layout its MSO's digests are `bsc` and `psc`.
+- An item-layout credential of another `docType`, such as a PID, may present its other data
+  elements in `mso_mdoc`. siros-mdoc presents them. engine-host-match registers every nym_auth
+  attestation under `zkp_req` alone.
+
+The `bbs_cd` form signs `secret_seed` and `birth_date` as hidden attributes. `birth_date` of any
+other credential is an ordinary claim.

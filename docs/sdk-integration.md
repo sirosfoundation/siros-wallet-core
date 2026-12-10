@@ -245,7 +245,7 @@ loaded in order:
 
 1. each locale's formats module, which siros-cldr writes from CLDR 49.0.0;
 2. the statements of the screens: 74 ids;
-3. the errors: 764 ids, each under `err.`.
+3. the errors: 765 ids, each under `err.`.
 
 The rows are each crate's `#[message(id` and `#[explain(id` attributes that the SDK links:
 
@@ -254,7 +254,7 @@ The rows are each crate's `#[message(id` and `#[explain(id` attributes that the 
 | `openid4vp` | 15 | 305 |
 | `paso` | 49 | 120 |
 | `zkp` | 10 | 13 |
-| `mdoc` | | 108 |
+| `mdoc` | | 109 |
 | `i18n` | | 72 |
 | `sdjwt` | | 71 |
 | `syntax` | | 26 |
@@ -268,7 +268,7 @@ The minimal complete set in English holds four reviewed resources and the app's 
 - `crates/siros-testkit/locales/cldr/en.mf2`, the formats;
 - `crates/siros-testkit/locales/en/openid4vp.mf2`, `paso.mf2` and `zkp.mf2`, which word each
   statement;
-- a module the app writes for the 764 error ids.
+- a module the app writes for the 765 error ids.
 
 The test app words no error: its tests word each error row themselves. An app proves its wording
 complete with siros-i18n's `Context::check`, under the features `siros-i18n/check` and
