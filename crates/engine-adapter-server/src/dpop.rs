@@ -74,15 +74,40 @@ const JTI_RETENTION_SECS: i64 = 2 * CLOCK_SKEW_SECS;
 /// end, which changes nothing.
 const REPLAY_CACHE_CAP: usize = 4096;
 
+/// The `x5c` chain-length bound a receiver must at least accept
+/// (wmp-core §4.4.8, chain length): chains of up to
+/// [`DEFAULT_MAX_CHAIN_LEN`] certificates, leaf first — the receiver MAY
+/// accept more by raising [`DpopVerifier::max_chain_len`].
+pub const DEFAULT_MAX_CHAIN_LEN: usize = 4;
+
 /// The DPoP verifier: the shared `jti` replay cache plus the
 /// stateless checks. One instance lives on the
 /// [`EngineServer`](crate::EngineServer); every transport route that
 /// accepts a proof goes through it.
 pub struct DpopVerifier {
-    /// The `jti` values this server has already accepted, with the
-    /// unix time each was accepted. Bounded by [`REPLAY_CACHE_CAP`] and
-    /// by age: an entry only outlives its proof's acceptance window.
-    replay: parking_lot::Mutex<FxHashMap<String, i64>>,
+    /// The `jti` replay cache — mandatory (wmp-core §4.4.8: a receiver
+    /// MUST reject a `jti` it has already accepted): the verifier holds
+    /// it behind the [`JtiCache`](wmp_core::proof::JtiCache) seam, so a
+    /// multi-replica deployment shares one store and a replay to
+    /// another instance is detected. The in-process
+    /// [`MemoryJtiCache`] is the single-replica default; a cache whose
+    /// consultation fails refuses the request
+    /// ([`ProofError::CacheUnavailable`], answered `503`), never a
+    /// proof accepted unchecked.
+    cache: std::sync::Arc<dyn wmp_core::proof::JtiCache>,
+    /// The trust anchors of `x5c` chains (wmp-core §8.2.2): when set,
+    /// the anchor that vouches for a chain is the one whose root
+    /// terminates it, each link's signature verified, and the leaf's
+    /// identifiers must be inside that anchor's entries — an anchor
+    /// with no entries vouches for nothing. Empty (the default) keeps
+    /// #274's documented posture: the proof establishes possession of
+    /// the leaf's key, and the anchor question is the deployment's to
+    /// configure.
+    anchors: Vec<wmp_core::anchor::Anchor>,
+    /// The `x5c` chain-length bound (wmp-core §4.4.8: the receiver MUST
+    /// bound it). Zero means [`DEFAULT_MAX_CHAIN_LEN`]; a deployment
+    /// MAY accept more by raising it.
+    pub max_chain_len: usize,
 }
 
 impl Default for DpopVerifier {
@@ -92,12 +117,49 @@ impl Default for DpopVerifier {
 }
 
 impl DpopVerifier {
-    /// An empty verifier: no proof has been seen yet.
+    /// A verifier over the in-process replay cache: the single-replica
+    /// form. A multi-replica deployment shares one cache through
+    /// [`DpopVerifier::with_cache`].
     #[must_use]
     pub fn new() -> Self {
         Self {
-            replay: parking_lot::Mutex::new(FxHashMap::default()),
+            cache: std::sync::Arc::new(MemoryJtiCache::default()),
+            anchors: Vec::new(),
+            max_chain_len: 0,
         }
+    }
+
+    /// The verifier over the deployment's shared `jti` cache
+    /// (wmp-core §4.4.8): the store every replica of this session's
+    /// server consults, so a replay to another instance is detected.
+    #[must_use]
+    pub fn with_cache(cache: std::sync::Arc<dyn wmp_core::proof::JtiCache>) -> Self {
+        Self {
+            cache,
+            anchors: Vec::new(),
+            max_chain_len: 0,
+        }
+    }
+
+    /// Sets the trust anchors of `x5c` chains (wmp-core §8.2.2): each
+    /// anchor roots chains and lists the identifiers it may vouch for
+    /// — a literal prefix or, for the DNS-based scheme, a domain entry
+    /// on a label boundary — and an anchor whose list is empty vouches
+    /// for nothing. With anchors set, the leaf's identifiers must be
+    /// inside the vouching anchor's entries; without any, #274's
+    /// documented possession posture stands.
+    #[must_use]
+    pub fn with_anchors(mut self, anchors: Vec<wmp_core::anchor::Anchor>) -> Self {
+        self.anchors = anchors;
+        self
+    }
+
+    /// Raises the `x5c` chain-length bound (wmp-core §4.4.8: the
+    /// receiver MAY accept more than the default it must).
+    #[must_use]
+    pub fn with_max_chain_len(mut self, max_chain_len: usize) -> Self {
+        self.max_chain_len = max_chain_len;
+        self
     }
 
     /// Verifies a WMP per-request proof (wmp-core §4.4.8) — the
@@ -270,9 +332,30 @@ impl DpopVerifier {
         // 9449 `jwk` header member (§4.2). A `kid` alone names a key
         // this build has no resolver for — refused, never faked.
         let (jwk, subject) = match (header.x5c.as_ref(), header.jwk.as_ref()) {
-            (Some(_), _) => {
-                let leaf = jose_rs::jws::x5::leaf_cert_der_from_x5c(&header)
-                    .map_err(|_| ProofError::UntrustedChain)?;
+            (Some(chain_entries), _) => {
+                // wmp-core §4.4.8, chain length: the receiver bounds the
+                // chain — up to the bound it must accept (4 by default),
+                // MAY accept more by raising it, and a longer chain is
+                // refused as any failed check.
+                let bound = if self.max_chain_len == 0 {
+                    DEFAULT_MAX_CHAIN_LEN
+                } else {
+                    self.max_chain_len
+                };
+                if chain_entries.len() > bound {
+                    return Err(ProofError::UntrustedChain);
+                }
+                let chain = x5c_chain_der(&header).ok_or(ProofError::UntrustedChain)?;
+                // §8.2.2: the anchor that vouches for the chain is the one
+                // whose root terminates it, each link's signature verified,
+                // and the leaf's identifiers must be inside its entries.
+                // Without anchors configured, #274's documented posture
+                // stands (possession of the leaf's key).
+                if !self.anchors.is_empty() {
+                    self.vouching_anchor(&chain, request.now)
+                        .ok_or(ProofError::UntrustedChain)?;
+                }
+                let leaf = chain.first().ok_or(ProofError::UntrustedChain)?.clone();
                 let jwk = jose_rs::jwk::cert::public_jwk_from_certificate_der(&leaf)
                     .map_err(|_| ProofError::UntrustedChain)?;
                 let subject = leaf_san_uri(&leaf, request.now).ok_or(ProofError::UntrustedChain)?;
@@ -331,8 +414,17 @@ impl DpopVerifier {
         }
         // RFC 9449 §4.3's `jti` (§4.2: unique within the validity
         // window) — the replay cache remembers what has been spent.
-        if !self.remember_jti(&payload.jti, request.now) {
-            return Err(ProofError::Replay);
+        // The cache is mandatory (wmp-core §4.4.8): the verifier holds
+        // one behind the shared seam, and a consultation that fails
+        // refuses the request (503), never a proof accepted unchecked.
+        // Last, so that only an otherwise valid proof consumes its jti.
+        match self
+            .cache
+            .seen(&payload.jti, payload.iat + JTI_RETENTION_SECS)
+        {
+            Ok(false) => {}
+            Ok(true) => return Err(ProofError::Replay),
+            Err(_) => return Err(ProofError::CacheUnavailable),
         }
         Ok(VerifiedProof {
             payload,
@@ -340,35 +432,215 @@ impl DpopVerifier {
             subject,
         })
     }
+}
 
-    /// Records `jti` as spent at `now`, answering whether it was
-    /// fresh. A `jti` seen inside the acceptance window is a replay
-    /// (RFC 9449 §11.1); the cache is bounded by age and count, so a
-    /// client cannot grow it without limit.
-    fn remember_jti(&self, jti: &str, now: i64) -> bool {
-        let mut replay = self.replay.lock();
-        if replay.contains_key(jti) {
-            return false;
+/// The in-process `jti` replay cache (wmp-core §4.4.8): the
+/// single-replica form, bounded by age — an entry only outlives its
+/// proof's acceptance window — and by count, so a client cannot grow
+/// it without limit. A multi-replica deployment supplies its shared
+/// store through the same
+/// [`JtiCache`](wmp_core::proof::JtiCache) seam.
+pub struct MemoryJtiCache {
+    /// The `jti` values already accepted, with the unix time each was
+    /// accepted.
+    seen: parking_lot::Mutex<FxHashMap<String, i64>>,
+}
+
+impl Default for MemoryJtiCache {
+    fn default() -> Self {
+        Self {
+            seen: parking_lot::Mutex::new(FxHashMap::default()),
         }
-        if replay.len() >= REPLAY_CACHE_CAP {
-            // Evict the expired first (wmp-core §4.4.8: "the `iat`
-            // window bounds the cache"); if nothing expired, the
-            // oldest remembered entry gives way — the window, not the
-            // cache, is the replay defence.
-            replay.retain(|_, seen| now - *seen <= JTI_RETENTION_SECS);
-            if replay.len() >= REPLAY_CACHE_CAP {
-                if let Some(oldest) = replay
+    }
+}
+
+impl wmp_core::proof::JtiCache for MemoryJtiCache {
+    /// Records `jti` until `expires_at`, answering whether it was
+    /// already recorded and has not expired. A `jti` seen inside the
+    /// acceptance window is a replay (RFC 9449 §11.1); the cache is
+    /// bounded by age and count.
+    fn seen(&self, jti: &str, expires_at: i64) -> Result<bool, ProofError> {
+        // The retention clock the eviction runs on: the acceptance
+        // window's both edges (wmp-core §4.4.8: "the `iat` window
+        // bounds the cache"), counted back from the expiry the caller
+        // passed.
+        let now = expires_at - JTI_RETENTION_SECS;
+        let mut seen = self.seen.lock();
+        if let Some(accepted) = seen.get(jti) {
+            if now - *accepted <= JTI_RETENTION_SECS {
+                return Ok(true);
+            }
+        }
+        if seen.len() >= REPLAY_CACHE_CAP {
+            // Evict the expired first; if nothing expired, the oldest
+            // remembered entry gives way — the window, not the cache,
+            // is the replay defence.
+            seen.retain(|_, accepted| now - *accepted <= JTI_RETENTION_SECS);
+            if seen.len() >= REPLAY_CACHE_CAP {
+                if let Some(oldest) = seen
                     .iter()
-                    .min_by_key(|(_, seen)| **seen)
+                    .min_by_key(|(_, accepted)| **accepted)
                     .map(|(key, _)| key.clone())
                 {
-                    replay.remove(&oldest);
+                    seen.remove(&oldest);
                 }
             }
         }
-        replay.insert(jti.to_owned(), now);
-        true
+        seen.insert(jti.to_owned(), now);
+        Ok(false)
     }
+}
+
+/// Decodes the full `x5c` chain (RFC 7515 §4.1.6: standard-alphabet base64
+/// DER, leaf first) — the verifier's chain for the §8.2.2 anchor rule.
+fn x5c_chain_der(header: &jose_rs::header::JoseHeader) -> Option<Vec<Vec<u8>>> {
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine as _;
+    let chain = header.x5c.as_ref()?;
+    chain
+        .iter()
+        .map(|entry| BASE64.decode(entry.as_bytes()).ok())
+        .collect()
+}
+
+impl DpopVerifier {
+    /// The §8.2.2 anchor rule (spec #77): the anchor that vouches for
+    /// `chain` is the one whose root terminates it, each link's
+    /// signature verified under the next certificate's key (the
+    /// registry-limited ECDSA families this verifier itself serves —
+    /// anything else fails closed), every certificate's validity window
+    /// enclosing `now`, and the leaf's identifiers all inside that
+    /// anchor's entries. `None` is a refused proof; the anchor that
+    /// vouched names nothing back to the caller — the rule is pass/refuse.
+    ///
+    /// No chain verification (revocation, name constraints, path
+    /// construction per RFC 5280 §6.1) beyond the link signatures and the
+    /// pinned-root match: the roots are pinned DER certificates, and a
+    /// chain terminates in one or it does not vouch at all — the trust
+    /// decision the anchor configuration states.
+    fn vouching_anchor(&self, chain: &[Vec<u8>], now: i64) -> Option<()> {
+        use x509_cert::der::Decode;
+        let parsed: Vec<x509_cert::Certificate> = chain
+            .iter()
+            .map(|der| x509_cert::Certificate::from_der(der).ok())
+            .collect::<Option<Vec<_>>>()?;
+        // Every link: certificate i signed by certificate i+1's key
+        // (RFC 5280 §6.1.2's chaining), every window enclosing now
+        // (§6.1.3 g).
+        for pair in parsed.windows(2) {
+            let [cert, issuer] = pair.first_chunk::<2>()?;
+            if !window_encloses(cert, now) || !window_encloses(issuer, now) {
+                return None;
+            }
+            verify_link_signature(cert, issuer)?;
+        }
+        // The terminal must BE one of the anchor's pinned roots (DER
+        // equality), and the leaf's identifiers must be inside that
+        // anchor's entries (§8.2.2: an empty list vouches for nothing).
+        let terminal = chain.last()?;
+        let leaf = &parsed.first()?;
+        for anchor in &self.anchors {
+            let vouches = anchor.roots.iter().any(|root| root == terminal)
+                && !anchor.identifiers.0.is_empty()
+                && identifiers_of(leaf)
+                    .iter()
+                    .all(|identifier| anchor.identifiers.vouches_for(identifier));
+            if vouches {
+                return Some(());
+            }
+        }
+        None
+    }
+}
+
+/// Whether a certificate's validity window encloses `now` (RFC 5280
+/// §6.1.3 g), unix seconds.
+fn window_encloses(certificate: &x509_cert::Certificate, now: i64) -> bool {
+    let not_before = certificate
+        .tbs_certificate
+        .validity
+        .not_before
+        .to_system_time();
+    let not_after = certificate
+        .tbs_certificate
+        .validity
+        .not_after
+        .to_system_time();
+    let now_time = std::time::SystemTime::UNIX_EPOCH
+        .checked_add(std::time::Duration::from_secs(
+            u64::try_from(now).unwrap_or(0),
+        ))
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    now_time >= not_before && now_time <= not_after
+}
+
+/// The WMP participant identifiers a certificate's subject alternative
+/// names spell (wmp-core §8.2.2 with §7.4's forms): DNS names as
+/// `x509:san:dns:<name>`, URIs as `x509:san:uri:<uri>`.
+fn identifiers_of(leaf: &x509_cert::Certificate) -> Vec<String> {
+    let mut out = Vec::new();
+    let san: Option<x509_cert::ext::pkix::SubjectAltName> = leaf
+        .tbs_certificate
+        .extensions
+        .as_ref()
+        .and_then(|extensions| {
+            extensions.iter().find_map(|extension| {
+                use x509_cert::der::Decode;
+                x509_cert::ext::pkix::SubjectAltName::from_der(extension.extn_value.as_bytes()).ok()
+            })
+        });
+    if let Some(san) = san {
+        for name in san.0.iter() {
+            match name {
+                x509_cert::ext::pkix::name::GeneralName::DnsName(dns) => {
+                    out.push(format!("x509:san:dns:{dns}"));
+                }
+                x509_cert::ext::pkix::name::GeneralName::UniformResourceIdentifier(uri) => {
+                    out.push(format!("x509:san:uri:{uri}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Verifies one chain link: `certificate`'s signature under `issuer`'s
+/// key (RFC 5280 §6.1.2/§6.1.3), the ECDSA families this verifier
+/// itself serves (P-256 with SHA-256, P-384 with SHA-384 — wmp-core
+/// §5.4a's registry-limited posture, everything else failing closed).
+fn verify_link_signature(
+    certificate: &x509_cert::Certificate,
+    issuer: &x509_cert::Certificate,
+) -> Option<()> {
+    use x509_cert::der::Encode;
+    let tbs = certificate.tbs_certificate.to_der().ok()?;
+    let signature = certificate.signature.as_bytes().unwrap_or(&[]);
+    let spki_bytes = issuer
+        .tbs_certificate
+        .subject_public_key_info
+        .subject_public_key
+        .as_bytes()
+        .unwrap_or(&[]);
+    // The SPKI's curve names the family; the signature algorithm names
+    // the digest (RFC 5280 §4.1.2.3).
+    let signed_by_p256 = || -> Option<()> {
+        use p256::ecdsa::signature::Verifier as _;
+        use p256::ecdsa::{Signature, VerifyingKey};
+        let key = VerifyingKey::from_sec1_bytes(spki_bytes).ok()?;
+        let signature = Signature::from_der(signature).ok()?;
+        key.verify(&tbs, &signature).ok()?;
+        Some(())
+    }();
+    let signed_by_p384 = || -> Option<()> {
+        use p384::ecdsa::signature::Verifier as _;
+        use p384::ecdsa::{Signature, VerifyingKey};
+        let key = VerifyingKey::from_sec1_bytes(spki_bytes).ok()?;
+        let signature = Signature::from_der(signature).ok()?;
+        key.verify(&tbs, &signature).ok()?;
+        Some(())
+    }();
+    signed_by_p256.or(signed_by_p384)
 }
 
 /// A proof that passed every check of [`DpopVerifier::verify_proof`]:

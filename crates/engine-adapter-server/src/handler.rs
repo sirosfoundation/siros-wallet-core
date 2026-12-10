@@ -1116,7 +1116,7 @@ pub(crate) fn unix_now() -> Result<i64, std::time::SystemTimeError> {
 }
 
 /// The OS entropy source.
-fn os_entropy() -> wmp_core::sessionservice::EntropyFn {
+pub(crate) fn os_entropy() -> wmp_core::sessionservice::EntropyFn {
     Arc::new(|bytes: &mut [u8]| {
         use std::io::Read;
         match std::fs::File::open("/dev/urandom") {

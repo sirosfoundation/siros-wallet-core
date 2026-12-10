@@ -31,7 +31,9 @@
 #![allow(clippy::disallowed_types)]
 
 pub mod config;
+pub mod dev_mode;
 pub mod dpop;
+pub mod events_ticket;
 pub mod groups;
 pub mod handler;
 pub mod host_bridge;
@@ -91,6 +93,11 @@ pub struct EngineServer {
     /// The engine's per-token revocation list (engine-parity.md §8 G2):
     /// `revoke` a `jti` and every later bearer of that token is refused.
     pub revocation: Arc<token::JtiBlacklist>,
+    /// The event-stream tickets (wmp-transport §4.3.1): single-use,
+    /// at most 60 seconds, bound to one session, one principal and
+    /// the cursor they were issued for. Minted by the authenticated
+    /// `POST /wmp/events/ticket`, redeemed by the stream GET.
+    pub tickets: Arc<events_ticket::TicketBox>,
     /// The invitation store (issue #77): the issued nonces, consumed
     /// single-use at the `wmp.session.create` that answers them.
     pub invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
@@ -280,6 +287,7 @@ impl EngineServer {
             runtime,
             outbox,
             dpop: dpop::DpopVerifier::new(),
+            tickets: Arc::new(events_ticket::TicketBox::new()),
             revocation,
             invitations,
             invitation_key,
@@ -375,6 +383,7 @@ impl EngineServer {
             runtime,
             outbox,
             dpop: dpop::DpopVerifier::new(),
+            tickets: Arc::new(events_ticket::TicketBox::new()),
             revocation,
             invitations,
             invitation_key,
@@ -548,6 +557,24 @@ fn build_peer(
                 std::process::exit(1);
             }
         }
+    };
+    // The no-authorization-server development mode's own constraints
+    // (wmp-core 8.2.1): the start warning, and the gate that refuses the
+    // mls security modes and the authentication-resting capabilities,
+    // warning per session. The mode itself (the raw-bearer acceptance)
+    // is the token validator's — this is everything the mode must not
+    // serve, registered so it cannot.
+    let peer = if config.dev_no_as_trust_raw_bearer {
+        dev_mode::warn_start();
+        match peer.profile(Arc::new(dev_mode::DevModeGate)) {
+            Ok(peer) => peer,
+            Err(err) => {
+                eprintln!("engine-server: register the dev-mode gate: {err}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        peer
     };
     let peer = peer.build();
     runtime.set_peer(peer.clone());

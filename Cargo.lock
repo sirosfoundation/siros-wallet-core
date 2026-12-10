@@ -1530,6 +1530,8 @@ dependencies = [
  "futures-util",
  "jose-rs",
  "kryptering",
+ "p256 0.14.0",
+ "p384 0.14.0",
  "parking_lot",
  "rcgen",
  "reqwest",
