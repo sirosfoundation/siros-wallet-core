@@ -2,15 +2,21 @@
 //! the nonce store.
 
 use wmp_core::invitation::{
-    new_invitation, parse_invitation_json, parse_invitation_uri, Invitation, InvitationError,
-    InvitationStore, MemoryInvitationStore,
+    new_invitation, parse_invitation_json, parse_invitation_uri, ConsumeOutcome, Invitation,
+    InvitationError, InvitationStore, MemoryInvitationStore,
 };
 use wmp_core::sessionservice::EntropyFn;
 
 fn entropy() -> EntropyFn {
-    std::sync::Arc::new(|bytes: &mut [u8]| {
+    // A counter, not a fixed pattern: each mint a distinct nonce — the
+    // store keeps its records now (§2.4's tombstone), so two mints of
+    // the same pattern would collide where the delete-on-consume once
+    // hid it.
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    std::sync::Arc::new(move |bytes: &mut [u8]| {
+        let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         for (i, b) in bytes.iter_mut().enumerate() {
-            *b = i as u8;
+            *b = ((n + 1) >> (i % 8)) as u8;
         }
         true
     })
@@ -111,28 +117,63 @@ fn expiry_reads_rfc3339_and_refuses_the_unreadable() {
     assert!(!unbounded.is_expired(1_000_000_000));
 }
 
+/// The nonce lifecycle wmp-invitation §2.4 defines: a consume is a
+/// tombstone kept until `expires_at`, so a replay is told from an unknown
+/// nonce; an expired record answers expired; past `expires_at` the
+/// tombstone answers as an unknown nonce, and the sweep removes both
+/// kinds of expired record.
 #[test]
-fn the_nonce_store_consumes_once_and_cleans_up() {
+fn the_nonce_store_tombstones_consumes_and_cleans_up() {
+    // One entropy source across the mints, as one inviter's service
+    // would hold: two invitations, two distinct nonces.
+    let entropy = entropy();
     let store = MemoryInvitationStore::new();
-    let inv = new_invitation("p", "s", 60, 1_730_000_000, &entropy()).expect("invitation");
+    let inv = new_invitation("p", "s", 60, 1_730_000_000, &entropy).expect("invitation");
     store.put(&inv.nonce, &inv).expect("put");
     assert!(store.put(&inv.nonce, &inv).is_err());
-    assert!(store
-        .consume(1_730_000_010, &inv.nonce)
-        .expect("the store answers")
-        .is_some());
-    assert!(store
-        .consume(1_730_000_010, &inv.nonce)
-        .expect("the store answers")
-        .is_none());
 
-    let expired = new_invitation("p", "s", 1, 1_730_000_000, &entropy()).expect("invitation");
-    store.put(&expired.nonce, &expired).expect("put");
-    assert!(store
-        .consume(1_730_000_100, &expired.nonce)
+    // A live nonce consumes, answering its invitation.
+    match store
+        .consume(1_730_000_010, &inv.nonce)
         .expect("the store answers")
-        .is_none());
-    assert_eq!(store.cleanup(1_730_000_100).expect("cleanup"), 0);
+    {
+        ConsumeOutcome::Valid(consumed) => assert_eq!(consumed.nonce, inv.nonce),
+        other => panic!("a live nonce is valid, not {other:?}"),
+    }
+
+    // The replay before `expires_at`: the tombstone answers consumed —
+    // §5.2's three-way refusal distinguishes it from an unknown nonce.
+    assert!(matches!(
+        store
+            .consume(1_730_000_010, &inv.nonce)
+            .expect("the store answers"),
+        ConsumeOutcome::Consumed
+    ));
+
+    // Past `expires_at` the tombstone is answered as an unknown nonce
+    // (§2.4: after the expiry the nonce MAY be removed).
+    assert!(matches!(
+        store
+            .consume(1_730_000_100, &inv.nonce)
+            .expect("the store answers"),
+        ConsumeOutcome::Unknown
+    ));
+
+    // An expired record no create consumed answers expired (§5.2), and
+    // the sweep removes it together with the spent tombstone.
+    let expired = new_invitation("p", "s", 1, 1_730_000_000, &entropy).expect("invitation");
+    store.put(&expired.nonce, &expired).expect("put");
+    assert!(matches!(
+        store
+            .consume(1_730_000_100, &expired.nonce)
+            .expect("the store answers"),
+        ConsumeOutcome::Expired
+    ));
+    assert_eq!(
+        store.cleanup(1_730_000_100).expect("cleanup"),
+        2,
+        "the expired record and the expired tombstone both go"
+    );
 }
 
 /// An expiry read as `t` is expired exactly from `t + 1` on; an unreadable
