@@ -1,6 +1,7 @@
 //! The `zkp_req` parts of the browser presenter, with the Longfellow and Vega provers, built
 //! with `wasm-pack build --target web` and run in a Web Worker. It proves on one thread.
 //!
+//! `reviewZkpReqRequest` reads a request on its own — the step before a credential is in hand.
 //! `ZkpProvers` loads the circuit artifacts the host fetched and names the loaded systems; Rust
 //! code proves through it as a `Prover<NymAuthRulebook>` — the generic prover interface (G4)
 //! instantiated at the default nym_auth rulebook. `vpTokenJson` writes the `vp_token`. A refusal
@@ -87,6 +88,38 @@ fn host(code: &str) -> JsValue {
 
 fn from_js<T: for<'de> Deserialize<'de>>(value: JsValue, what: &str) -> Result<T, JsValue> {
     serde_wasm_bindgen::from_value(value).map_err(|_| host(what))
+}
+
+/// Reads a `zkp_req` Credential Query and the Verifier's `client_metadata`: the step a host
+/// takes BEFORE it looks for a credential, and the one a credential matcher needs on its own.
+///
+/// Answers `{valid: {options, req_sets}}` — each option's `_req` indexes in the Verifier's order
+/// of preference — or `{error, item?, option?}` naming the first rule the request breaks and
+/// where, with the code the Wallet sends the Verifier (`zkp_req`, Section 5). The whole reading
+/// is `siros_zkp_req::review_request`, whose own vectors pin every case.
+///
+/// Unlike [`ZkpPresenter::prepare`] this needs no credential, no seed and no key, and a refused
+/// request is an ordinary answer rather than a throw: a matcher asks about requests it will
+/// often decline, and an exception is the wrong shape for that.
+///
+/// An input that is not JSON reads as `null`, which the review answers for: a query that is no
+/// object breaks DCQL's rules, and absent metadata breaks Section 1.2.
+#[wasm_bindgen(js_name = reviewZkpReqRequest)]
+pub fn review_zkp_req_request(
+    query: JsValue,
+    client_metadata: JsValue,
+) -> Result<JsValue, JsValue> {
+    let review = siros_zkp_req::review_request(&as_json(query), &as_json(client_metadata));
+    review
+        .to_json()
+        .serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// A JS value as JSON. What does not read as JSON reads as `null`, the one input the review
+/// answers for without a caller having to pre-check it.
+fn as_json(value: JsValue) -> serde_json::Value {
+    serde_wasm_bindgen::from_value(value).unwrap_or(serde_json::Value::Null)
 }
 
 /// The provers of the systems whose artifacts the host loaded.
