@@ -206,18 +206,12 @@ impl ProtectedHeader {
         self.typ.as_ref()
     }
 
-    /// Whether `typ` names the media type: compared as RFC 7515 §4.1.9 says, `application/`
-    /// prefixed when it holds no `/`, case-insensitively.
+    /// Whether `typ` names the media type `application/<subtype>` ([`typ_names`]).
     #[must_use]
     pub fn typ_is(&self, subtype: &str) -> bool {
-        self.typ.as_ref().is_some_and(|typ| {
-            let typ = typ.as_str();
-            let bare = match typ.split_once('/') {
-                None => Some(typ),
-                Some((kind, rest)) => kind.eq_ignore_ascii_case("application").then_some(rest),
-            };
-            bare.is_some_and(|bare| bare.eq_ignore_ascii_case(subtype))
-        })
+        self.typ
+            .as_ref()
+            .is_some_and(|typ| typ_names(typ.as_str(), subtype))
     }
 
     /// `kid`, a case-sensitive string.
@@ -590,6 +584,18 @@ impl<'t> CompactJwe<'t> {
     pub const fn header(&self) -> &Object<'static> {
         &self.header
     }
+}
+
+/// Whether the `typ` header value `typ` names the media type `application/<subtype>`. RFC 7515
+/// §4.1.9: a value that holds no `/` takes the prefix `application/`, and media type names compare
+/// case-insensitively.
+#[must_use]
+pub fn typ_names(typ: &str, subtype: &str) -> bool {
+    let bare = match typ.split_once('/') {
+        None => Some(typ),
+        Some((kind, rest)) => kind.eq_ignore_ascii_case("application").then_some(rest),
+    };
+    bare.is_some_and(|bare| bare.eq_ignore_ascii_case(subtype))
 }
 
 /// The payload of a compact serialization's three parts, decoded to UTF-8 whatever the rest

@@ -388,8 +388,9 @@ pub enum RegistrationError {
     /// The text is no issued SD-JWT.
     #[error(transparent)]
     Parse(#[from] ParseError),
-    /// The Issuer-signed JWT's `typ` is not `dc+sd-jwt` (SD-JWT VC §3.2.1).
-    #[error("the Issuer-signed JWT's typ is not dc+sd-jwt (SD-JWT VC §3.2.1)")]
+    /// The Issuer-signed JWT's `typ` is neither `dc+sd-jwt` nor the legacy `vc+sd-jwt`
+    /// ([`crate::SdJwtVcTyp`]).
+    #[error("the Issuer-signed JWT's typ is neither dc+sd-jwt nor vc+sd-jwt (SD-JWT VC §3.2.1)")]
     #[explain(id = "registration.typ")]
     Typ,
     /// A disclosure reveals this registered claim or one of its sub-claims (SD-JWT VC §3.2.2).

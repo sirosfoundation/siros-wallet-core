@@ -436,8 +436,8 @@ All notable changes to this workspace. The format follows
   the `dc+sd-jwt` document and its view: the processed payload at its issued
   array positions, the issuer's and holder key's algorithms and curves, and
   `validity`, each number as the issuer wrote it. It holds SD-JWT VC's rules:
-  `typ` is `dc+sd-jwt`, no disclosure reveals a registered claim, `cnf` is a
-  `jwk` of its curve. `Registered::holder` gives `Facts::holder`. Phase 2
+  `typ` is `dc+sd-jwt` or the legacy `vc+sd-jwt`, no disclosure reveals a
+  registered claim, `cnf` is a `jwk` of its curve. `Registered::holder` gives `Facts::holder`. Phase 2
   presents from the document: the option's disclosures with their parents and
   descendants, and a compact Key Binding JWT whose `sd_hash` covers the SD-JWT
   as sent; `PresentFault` is a presentation fault's source. RFC 9901 A.1 to A.4
@@ -757,6 +757,15 @@ All notable changes to this workspace. The format follows
 
 ### Changed
 
+- siros-sdjwt registers an SD-JWT whose Issuer-signed `typ` is the legacy `vc+sd-jwt`, as `main`
+  does (SD-JWT VC -18 §2.2.1's transition note; design decision 22).
+  - `Registered::typ` gives the `SdJwtVcTyp` the credential carries.
+  - `dc+sd-jwt` stays the normal form. Any other media type stays refused.
+  - The registration compares `typ` as RFC 7515 §4.1.9 says, so `application/dc+sd-jwt` and
+    `DC+SD-JWT` name `dc+sd-jwt`. siros-openid4vp's new `jose::typ_names` holds the comparison,
+    and `ProtectedHeader::typ_is` calls it too.
+  - engine-host-match's `store_wallet` and `state_wallet` register such a credential, and the
+    core path presents it with its Key Binding JWT.
 - engine-adapter-headless presents through siros-openid4vp, siros-sdjwt and siros-ts12, and links
   no legacy crate. It keeps `main`'s presentations and refusals. `host::Amr` holds siros-ts12's
   `AmrMethod`s. `/keys/sign` reads and writes base64url through the base64 crate.

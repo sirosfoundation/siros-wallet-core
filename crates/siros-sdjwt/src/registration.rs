@@ -8,6 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use siros_openid4vp::claims::kit::{IssuedMetadata, IssuedShape, merge_metadata};
 use siros_openid4vp::ids::CredentialType;
+use siros_openid4vp::jose::typ_names;
 use siros_openid4vp::json::{self, JsonError, Node};
 use siros_openid4vp::known_object;
 use siros_openid4vp::request::Curve;
@@ -20,9 +21,44 @@ use crate::error::{
 use crate::sd_jwt::{JwtType, SdJwt};
 use crate::tree::{ClaimValue, Element, IssuedClaim, Object};
 
-/// The key of the document a registration holds, and the Issuer-signed JWT's `typ` (SD-JWT VC
-/// §3.2.1).
+/// The key of the document a registration holds: the Credential Format Identifier (OpenID4VP 1.0
+/// B.3).
 pub const DOCUMENT: &str = "dc+sd-jwt";
+
+/// An Issuer-signed JWT's `typ` that registers, compared as RFC 7515 §4.1.9 says
+/// ([`siros_openid4vp::jose::typ_names`]).
+///
+/// SD-JWT VC -28 §2.2.1 (§3.2.1 of -14) states: "The typ value MUST use dc+sd-jwt." Draft -18
+/// §2.2.1 adds that the draft "used vc+sd-jwt as the value of the typ header from its inception in
+/// July 2023 until November 2024". Its note continues: "both vc+sd-jwt and dc+sd-jwt should be
+/// accepted as the value of the typ header for a reasonable transitional period." Draft -19
+/// removed the note. The wallet keeps it by the owner's decision (design, decision 22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdJwtVcTyp {
+    /// `dc+sd-jwt`.
+    Dc,
+    /// `vc+sd-jwt`, the legacy value.
+    LegacyVc,
+}
+
+impl SdJwtVcTyp {
+    /// The `typ` value as SD-JWT VC writes it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dc => "dc+sd-jwt",
+            Self::LegacyVc => "vc+sd-jwt",
+        }
+    }
+
+    /// The value the header's `typ` names; `None` for another media type, and for no `typ`.
+    fn of(typ: Option<JwtType<'_>>) -> Option<Self> {
+        let typ = typ?;
+        [Self::Dc, Self::LegacyVc]
+            .into_iter()
+            .find(|value| typ_names(typ.as_str(), value.as_str()))
+    }
+}
 
 /// The members of an OpenID4VCI display entry that SD-JWT VC §8.1.1 holds under
 /// `rendering.simple`.
@@ -89,6 +125,7 @@ pub struct Registered {
     view: Vec<u8>,
     document: Vec<u8>,
     holder: Holder,
+    typ: SdJwtVcTyp,
 }
 
 impl Registered {
@@ -100,9 +137,7 @@ impl Registered {
     /// claims make no view.
     pub fn of(issued: &str, resolved: &Resolved<'_>) -> Result<Self, RegistrationError> {
         let sd_jwt = SdJwt::parse(issued)?;
-        if sd_jwt.typ().map(JwtType::as_str) != Some(DOCUMENT) {
-            return Err(RegistrationError::Typ);
-        }
+        let typ = SdJwtVcTyp::of(sd_jwt.typ()).ok_or(RegistrationError::Typ)?;
         if let Some(claim) = PermanentClaim::ALL
             .into_iter()
             .find(|claim| sd_jwt.claims().get(claim.name()).is_some_and(disclosed))
@@ -118,6 +153,7 @@ impl Registered {
             view: view.json_compact().to_string().into_bytes(),
             document: issued.as_bytes().to_vec(),
             holder,
+            typ,
         })
     }
 
@@ -139,6 +175,12 @@ impl Registered {
     #[must_use]
     pub fn holder(&self) -> Holder {
         self.holder
+    }
+
+    /// The Issuer-signed JWT's `typ`.
+    #[must_use]
+    pub fn typ(&self) -> SdJwtVcTyp {
+        self.typ
     }
 }
 
