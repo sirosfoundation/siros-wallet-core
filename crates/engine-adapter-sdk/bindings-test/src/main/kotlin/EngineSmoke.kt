@@ -36,14 +36,16 @@ fun engineSmoke() {
     check(reply.contains("\"capabilities\"")) { "capabilities present: $reply" }
     check(reply.contains("\"mode\":\"tls\"")) { "security mode: $reply" }
 
-    // A flow start whose session negotiated nothing answers -31005
-    // (core §10.3): the families are registered now, but the flows
-    // capability was not negotiated by this session-less start.
+    // A flow start that names no session is refused -32602 before
+    // anything runs (wmp-core §3.2's no-session rule, PR #100): a
+    // session-scoped request names its session on every binding, and
+    // the responder does not choose one for it — not even when the
+    // principal owns exactly one. This start names none.
     val flowMessage = """{"jsonrpc":"2.0","id":"engine-2","method":"wmp.flow.start","params":{"wmp":{"version":"0.1"},"flow_type":"oid4vci","flow_id":"flow-test"}}"""
         .toByteArray()
     val flowReply = String(engine.send(flowMessage) ?: throw IllegalStateException("no reply"))
-    check(flowReply.contains("\"code\":-31005")) { "flow refused with -31005: $flowReply" }
-    check(flowReply.contains("\"unsupported\":\"oid4vci\"")) { "the refused type is named: $flowReply" }
+    check(flowReply.contains("\"code\":-32602")) { "flow refused with -32602: $flowReply" }
+    check(flowReply.contains("\"reason\":\"session id required\"")) { "the refusal names the rule: $flowReply" }
 
     // The engine is ready.
     check(engine.isReady()) { "engine ready" }
@@ -51,5 +53,5 @@ fun engineSmoke() {
     // The notification channel answers (nothing queued yet).
     check(engine.takeNotifications().isEmpty()) { "no notifications queued" }
 
-    println("in-process-engine-smoke: ok — session created, capability-less flow refused with -31005")
+    println("in-process-engine-smoke: ok — session created, sessionless flow refused with -32602")
 }
