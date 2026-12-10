@@ -3,7 +3,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use engine_host_match::{register, Provisioned, Resolved, StoreCredential};
+use engine_host_match::{register, Provisioned, Registration, Resolved, StoreCredential};
 use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::json::Node;
 use siros_trust::TrustStore;
@@ -42,7 +42,7 @@ fn the_page_registers_as_the_host_projection_does() {
     .expect("JSON");
 
     let trust = TrustStore::parse("[]").expect("the empty store");
-    let host = register(
+    let host = match register(
         &StoreCredential {
             store_id: "held".to_owned(),
             format: "dc+sd-jwt".to_owned(),
@@ -57,12 +57,13 @@ fn the_page_registers_as_the_host_projection_does() {
             trust: &trust,
             now: Timestamp(1_796_860_800),
         },
-    )
-    .expect("the host registers")
-    .expect("the format registers");
+    ) {
+        Some(Registration::Registered(host)) => host,
+        other => panic!("the host registers, got {other:?}"),
+    };
     assert_eq!(
         registered,
-        serde_json::to_value(&host).expect("JSON"),
+        serde_json::json!({"registered": serde_json::to_value(&host).expect("JSON")}),
         "the host's registration"
     );
 

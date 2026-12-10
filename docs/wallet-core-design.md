@@ -3209,7 +3209,9 @@ registration keeps it (decision 22):
 
 The registration compares `typ` as RFC 7515 §4.1.9 says, through `jose::typ_names`. So
 `application/dc+sd-jwt` and `DC+SD-JWT` name `dc+sd-jwt`. Any other media type makes no view
-(`RegistrationError::Typ`). `main` reads no `typ`, so it registers those too.
+(`RegistrationError::Typ`). `main` reads no `typ`, so it registers those too. The host's
+registration reports such a credential as unusable with that reason, and the wallet's other
+credentials register (decision 22).
 
 ### 4.7 Established crates
 
@@ -7116,7 +7118,9 @@ The code departs from the approved design in these points:
 
 **22. The legacy `vc+sd-jwt` typ** (reading 31). siros-sdjwt accepts an Issuer-signed `typ` of
 `vc+sd-jwt` as legacy, as `main` accepts it. `dc+sd-jwt` stays the normal form. The acceptance
-lives in the SD-JWT plug-in, outside siros-openid4vp's rules.
+lives in the SD-JWT plug-in, outside siros-openid4vp's rules. Any other `typ` is "refused at
+registration as unusable (with its reason), so other credentials keep working". engine-host-match
+applies that rule to every refusal of a registration (section 10.3).
 
 ## 10. The repository
 
@@ -7565,7 +7569,9 @@ SIROS crate.
 The app composes a registration from these pieces, as section 4.3's credential registration row
 assigns it. Each rule a registration applies has one implementation, in the crate named above.
 engine-host-match composes them for a host that keeps its credentials in a store or in the wallet
-state, and gives the engine's `request_wallet` answer.
+state, and gives the engine's `request_wallet` answer. Each refusal is the credential's own
+(decision 22). `register` gives `Registration::Unusable` with the refusal, and `store_wallet` and
+`state_wallet` list it in `Projection::unusable`. The other credentials register.
 
 ### 10.4 The engine and the core
 
@@ -7719,7 +7725,8 @@ its contract and ends the flow with an error.
   Each is engine-host-match's `register` over one stored credential: its view and document, its
   Trusted Authorities values from the app's trust store, its binding and its validity at a time.
   The app may add the display metadata it resolved: SD-JWT VC Type Metadata and `extends`, and
-  OpenID4VCI's display. The answer is one member of `WalletResult::credentials`.
+  OpenID4VCI's display. The answer is a registration, one member of `WalletResult::credentials`.
+  A credential that does not register gives `Unusable` with the reason, and the app leaves it out.
 - engine-adapter-sdk exports the wire of an app's prover: `decode_proof_job` reads and checks a
   job as `ProofJob::decode` does, and `encode_proof_answer` writes the answer as
   `ProofAnswer::encode` does. An unreadable job gives the refusal the app's prover answers.

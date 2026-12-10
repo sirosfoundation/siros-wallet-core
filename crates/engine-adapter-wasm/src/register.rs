@@ -2,7 +2,8 @@
 //! `credentials` member of the page's `wallet` answer (design §10.4). engine-host-match holds
 //! every rule, as engine-adapter-sdk's `register_credential` exports them to the native apps.
 
-use engine_host_match::{register, Provisioned, Resolved, StoreCredential};
+use engine_host_match::{register, Provisioned, Registration, Resolved, StoreCredential};
+use engine_ports::RegisteredCredential;
 use siros_openid4vp::host::Timestamp;
 use siros_trust::TrustStore;
 use wasm_bindgen::prelude::*;
@@ -40,10 +41,23 @@ struct StoredCredential {
     response: Option<String>,
 }
 
+/// `registerCredential`'s answer for a format the core path reads, as the page receives it:
+/// `{registered}` or `{unusable}`.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Answer {
+    /// The credential as the core reads it.
+    Registered(RegisteredCredential),
+    /// The credential, or a document resolved beside it, does not register, so the credential
+    /// is unusable: the rule the registration found broken.
+    Unusable(String),
+}
+
 /// `registerCredential(credential, trustStore, now)`: the registration of the page's stored
-/// credential as the core reads it, engine-ports' `RegisteredCredential`. `null` for a format
-/// the core path holds no plug-in for: the page leaves that credential out, and so does it a
-/// credential its status check revokes.
+/// credential as the core reads it, `{registered}` with engine-ports' `RegisteredCredential`, or
+/// `{unusable}` with the reason the credential does not register. `null` for a format the core
+/// path holds no plug-in for. The page leaves out each credential that gives no `registered`,
+/// and each credential its status check revokes.
 ///
 /// - `credential`: `{id, format, data, key_id?, type_metadata?, extends?, issuer_display?,
 ///   configuration?, response?}`, each resolved document JSON text.
@@ -54,10 +68,10 @@ struct StoredCredential {
 ///
 /// # Errors
 ///
-/// A string: the credential's shape, the trust store, the time, or the registration's refusal.
+/// A string: the credential's shape, the trust store, or the time.
 #[wasm_bindgen(
     js_name = registerCredential,
-    unchecked_return_type = "RegisteredCredential | null"
+    unchecked_return_type = "Registration | null"
 )]
 pub fn register_credential(
     #[wasm_bindgen(unchecked_param_type = "StoredCredential")] credential: JsValue,
@@ -96,9 +110,10 @@ pub fn register_credential(
         data,
         binding_kid: key_id,
     };
-    match register(&store, &resolved, Provisioned { trust: &trust, now }) {
-        Ok(Some(registered)) => crate::ports::to_js_value(&registered).map_err(refused),
-        Ok(None) => Ok(JsValue::NULL),
-        Err(e) => Err(refused(e.to_string())),
-    }
+    let answer = match register(&store, &resolved, Provisioned { trust: &trust, now }) {
+        Some(Registration::Registered(registered)) => Answer::Registered(registered),
+        Some(Registration::Unusable(refusal)) => Answer::Unusable(refusal.to_string()),
+        None => return Ok(JsValue::NULL),
+    };
+    crate::ports::to_js_value(&answer).map_err(refused)
 }

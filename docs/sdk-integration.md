@@ -203,7 +203,7 @@ ask:
 
 ```kotlin
 val credentials = store.all().mapNotNull { held ->
-    registerCredential(
+    val registration = registerCredential(
         StoredCredential(
             id = held.id,                 // the id requestSign's key_id names
             format = held.format,         // dc+sd-jwt, vc+sd-jwt or mso_mdoc
@@ -214,11 +214,19 @@ val credentials = store.all().mapNotNull { held ->
         trustStore,                       // siros-trust's record, or null
         Instant.now().epochSecond,
     )
+    when (registration) {
+        is Registration.Registered -> registration.credential
+        is Registration.Unusable -> null  // registration.reason names the broken rule
+        null -> null
+    }
 }
 ```
 
 - `null` marks a format the core path reads none of. The app leaves that credential out, and
   also each credential its status check revokes.
+- `Unusable` marks a credential that does not register, with the reason. An Issuer-signed `typ`
+  other than `dc+sd-jwt` and `vc+sd-jwt` is one case. The app leaves that credential out, and
+  the other credentials register.
 - A nym_auth mdoc registers under `zkp_req`. No `mso_mdoc` query then presents it.
 - The registration computes `bound`, the Trusted Authorities values and `usable`. The trust store
   is siros-trust's record: an array of `{type, value, certificates}`.

@@ -10,7 +10,9 @@
 //! - any other `mso_mdoc`: siros-mdoc's registration.
 //!
 //! The core holds no plug-in for another format, so no such credential registers. A credential of
-//! the formats above that does not register is an error.
+//! the formats above that its plug-in refuses is unusable ([`Registration::Unusable`]). The
+//! registration reports it with its reason, and the other credentials register (design, decision
+//! 22).
 //!
 //! Beside the view and the document, the registration records:
 //! - whether the credential is bound: the store names a key for it, and the credential binds one
@@ -96,6 +98,50 @@ pub struct Resolved<'a> {
     pub response: Option<&'a str>,
 }
 
+/// What the registration makes of a stored credential of a format the core holds a plug-in for.
+#[derive(Debug)]
+pub enum Registration {
+    /// The credential as the core reads it: one member of the `credentials` of the host's
+    /// `request_wallet` answer.
+    Registered(RegisteredCredential),
+    /// The registration refuses the credential, so it is unusable. The refusal names the
+    /// credential and gives the reason. The host leaves it out of its answer.
+    Unusable(ProjectionError),
+}
+
+impl Registration {
+    /// The registration of a credential that `registered` registered, refused, or left to no
+    /// plug-in.
+    fn of(registered: Result<Option<RegisteredCredential>, ProjectionError>) -> Option<Self> {
+        match registered {
+            Ok(registered) => registered.map(Self::Registered),
+            Err(refusal) => Some(Self::Unusable(refusal)),
+        }
+    }
+}
+
+/// A host's stored credentials as the registration reads them, each in the store's order.
+#[derive(Debug, Default)]
+pub struct Projection {
+    /// The credentials that register: the `credentials` of the host's `request_wallet` answer.
+    pub credentials: Vec<RegisteredCredential>,
+    /// The credentials the registration refuses, each with its reason.
+    pub unusable: Vec<ProjectionError>,
+}
+
+impl FromIterator<Registration> for Projection {
+    fn from_iter<I: IntoIterator<Item = Registration>>(registrations: I) -> Self {
+        let mut projection = Self::default();
+        for registration in registrations {
+            match registration {
+                Registration::Registered(credential) => projection.credentials.push(credential),
+                Registration::Unusable(refusal) => projection.unusable.push(refusal),
+            }
+        }
+        projection
+    }
+}
+
 /// A credential the registration refuses, by its id in the wallet.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectionError {
@@ -155,32 +201,19 @@ pub enum ProjectionError {
     },
 }
 
-/// The store's credentials as the core's wallet, each its own batch, in the store's order.
-///
-/// # Errors
-///
-/// [`ProjectionError`]: the first credential that does not register.
-pub fn store_wallet(
-    store: &[StoreCredential],
-    provisioned: Provisioned<'_>,
-) -> Result<Vec<RegisteredCredential>, ProjectionError> {
+/// The store's credentials as the core's wallet, each its own batch. A credential that does not
+/// register is unusable, and the others register.
+pub fn store_wallet(store: &[StoreCredential], provisioned: Provisioned<'_>) -> Projection {
     store
         .iter()
-        .filter_map(|record| register(record, &Resolved::default(), provisioned).transpose())
+        .filter_map(|record| register(record, &Resolved::default(), provisioned))
         .collect()
 }
 
 /// The wallet state's credentials as the core's wallet: of each batch the instance the fewest
 /// presentation records name, the lowest `instanceId` on a tie (C5), each under its
-/// `credentialId`.
-///
-/// # Errors
-///
-/// [`ProjectionError`]: the first credential that does not register.
-pub fn state_wallet(
-    state: &WalletState,
-    provisioned: Provisioned<'_>,
-) -> Result<Vec<RegisteredCredential>, ProjectionError> {
+/// `credentialId`. A credential that does not register is unusable, and the others register.
+pub fn state_wallet(state: &WalletState, provisioned: Provisioned<'_>) -> Projection {
     state
         .least_used(state.credentials())
         .into_iter()
@@ -188,21 +221,20 @@ pub fn state_wallet(
             let id = entry.credential_id().value().to_string();
             let format = entry.format()?.as_str();
             let key = entry.key_id().is_some();
-            registered(
+            Registration::of(registered(
                 &id,
                 format,
                 entry.data().as_str(),
                 key,
                 &Resolved::default(),
                 provisioned,
-            )
-            .transpose()
+            ))
         })
         .collect()
 }
 
 /// A registration's parts: its format, view and document, and what its stored form states.
-struct Registration {
+struct Parts {
     format: &'static str,
     view: Vec<u8>,
     document: (&'static str, Vec<u8>),
@@ -212,25 +244,21 @@ struct Registration {
 }
 
 /// The store's credential as its format's plug-in registers it, with what the host resolved
-/// beside it: the registration of the module documentation. `None` for a format the core holds
-/// no plug-in for.
-///
-/// # Errors
-///
-/// [`ProjectionError`]: the credential, or a resolved document, does not register.
+/// beside it: the registration of the module documentation. The credential is unusable when it,
+/// or a resolved document, does not register. `None` for a format the core holds no plug-in for.
 pub fn register(
     credential: &StoreCredential,
     resolved: &Resolved<'_>,
     provisioned: Provisioned<'_>,
-) -> Result<Option<RegisteredCredential>, ProjectionError> {
-    registered(
+) -> Option<Registration> {
+    Registration::of(registered(
         &credential.store_id,
         &credential.format,
         &credential.data,
         credential.binding_kid.is_some(),
         resolved,
         provisioned,
-    )
+    ))
 }
 
 /// The credential `id` as its format's plug-in registers it, `None` for a format the core holds
@@ -332,7 +360,7 @@ fn issued<'d>(id: &str, resolved: &Resolved<'d>) -> Result<IssuedMetadata<'d>, P
 }
 
 /// The SD-JWT VC registration, its `x5c` chain and the `validity` of its view.
-fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Registration, ProjectionError> {
+fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, ProjectionError> {
     let refused = |cause: siros_sdjwt::RegistrationError| ProjectionError::SdJwt {
         credential: id.to_owned(),
         cause,
@@ -362,7 +390,7 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Registration,
     };
     let view = registered.view().as_bytes().to_vec();
     let validity = view_validity(id, &view)?;
-    Ok(Registration {
+    Ok(Parts {
         format: SD_JWT_VC,
         document: (
             siros_sdjwt::DOCUMENT,
@@ -379,7 +407,7 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Registration,
 /// the MSO's validity and the `x5chain`. An mdoc binds its device key (ISO/IEC 18013-5 §9.1.2.4).
 /// SD-JWT VC's Type Metadata and `extends` belong to no mdoc. A nym_auth credential's view holds
 /// its docType alone, so no display metadata registers with it.
-fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Registration, ProjectionError> {
+fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, ProjectionError> {
     let misplaced = |member: &'static str| ProjectionError::Resolved {
         credential: id.to_owned(),
         member,
@@ -447,7 +475,7 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Registration, P
                 })
             }
         };
-    Ok(Registration {
+    Ok(Parts {
         format,
         view,
         document,

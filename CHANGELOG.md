@@ -67,11 +67,14 @@ All notable changes to this workspace. The format follows
   `register`, with the display metadata the app resolved (`Resolved`). engine-adapter-sdk exports
   it as `register_credential` over UniFFI, and engine-adapter-wasm as `registerCredential`. Each
   answers engine-ports' `RegisteredCredential`, or none for a format the core path holds no
-  plug-in for. A nym_auth mdoc registers under `zkp_req`.
+  plug-in for. A credential that does not register is unusable: the answer gives the reason,
+  and the app's other credentials register (design decision 22). A nym_auth mdoc registers under
+  `zkp_req`.
 - The npm package declares its JS surface in TypeScript: `WasmEngineConfig`, the host's
   callbacks with each ask and answer in engine-ports' serde shapes, the PDP, the flow stash,
-  the fetch request and answer, and `registerCredential`'s `StoredCredential`. The constructor
-  takes `WasmEngineConfig`, and `request` answers `Promise<unknown>`.
+  the fetch request and answer, and `registerCredential`'s `StoredCredential` and
+  `Registration`. The constructor takes `WasmEngineConfig`, and `request` answers
+  `Promise<unknown>`.
 - engine-adapter-sdk exports the wire of an app's `zkp_req` prover over UniFFI.
   `decode_proof_job` reads the job of `ProofHost::request_proof` into a `ProofJob` record, each
   value checked as siros-zkp-catalogues' `ProofJob::decode` checks it. `encode_proof_answer`
@@ -81,6 +84,8 @@ All notable changes to this workspace. The format follows
   `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).
   Each credential carries siros-trust's Trusted Authorities values from its issuer chain, and
   whether the host holds its key and it is valid now. A nym_auth mdoc registers under `zkp_req`.
+  Each answer is a `Projection`: a credential that does not register is unusable, listed with its
+  reason, and the others register.
 - The engine presents `zkp_req` on the core path for a host that proves (design §10.4, decision
   D2):
   - engine-ports adds `Host::proves` and the asks `request_seed` and `request_proof`, each
@@ -800,7 +805,9 @@ All notable changes to this workspace. The format follows
 - siros-sdjwt registers an SD-JWT whose Issuer-signed `typ` is the legacy `vc+sd-jwt`, as `main`
   does (SD-JWT VC -18 §2.2.1's transition note; design decision 22).
   - `Registered::typ` gives the `SdJwtVcTyp` the credential carries.
-  - `dc+sd-jwt` stays the normal form. Any other media type stays refused.
+  - `dc+sd-jwt` stays the normal form. Any other media type stays refused. Such a credential is
+    unusable: engine-host-match reports it with `Typ`, and the wallet's other credentials
+    register.
   - The registration compares `typ` as RFC 7515 §4.1.9 says, so `application/dc+sd-jwt` and
     `DC+SD-JWT` name `dc+sd-jwt`. siros-openid4vp's new `jose::typ_names` holds the comparison,
     and `ProtectedHeader::typ_is` calls it too.

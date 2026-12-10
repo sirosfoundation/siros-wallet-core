@@ -348,6 +348,12 @@ export interface RegisteredCredential {
   usable: boolean;
 }
 
+/**
+ * `registerCredential`'s answer for a format the core path reads: the registration, or the
+ * reason the credential is unusable. The page leaves an unusable credential out of `wallet`.
+ */
+export type Registration = { registered: RegisteredCredential } | { unusable: string };
+
 export interface RegisteredDocument {
   key: string;
   /** base64url without padding. */

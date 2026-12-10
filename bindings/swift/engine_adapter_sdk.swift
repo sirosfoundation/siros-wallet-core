@@ -7305,9 +7305,96 @@ extension RedirectPolicy: Equatable, Hashable {}
 
 
 
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What the registration makes of a credential of a format the core path reads.
+ */
+
+public enum Registration {
+    
+    /**
+     * The credential as the core reads it: engine-ports' `RegisteredCredential` as JSON text,
+     * one member of the `credentials` of the app's `request_wallet` answer.
+     */
+    case registered(
+        /**
+         * The registration.
+         */credential: String
+    )
+    /**
+     * The credential, or a document resolved beside it, does not register, so the credential
+     * is unusable. The app leaves it out of the answer.
+     */
+    case unusable(
+        /**
+         * The rule the registration found broken.
+         */reason: String
+    )
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRegistration: FfiConverterRustBuffer {
+    typealias SwiftType = Registration
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Registration {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .registered(credential: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .unusable(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Registration, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .registered(credential):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(credential, into: &buf)
+            
+        
+        case let .unusable(reason):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRegistration_lift(_ buf: RustBuffer) throws -> Registration {
+    return try FfiConverterTypeRegistration.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRegistration_lower(_ value: Registration) -> RustBuffer {
+    return FfiConverterTypeRegistration.lower(value)
+}
+
+
+
+extension Registration: Equatable, Hashable {}
+
+
+
 
 /**
- * Why a credential gave no registration.
+ * Why the call gave no registration.
  */
 public enum RegistrationError {
 
@@ -7324,9 +7411,9 @@ public enum RegistrationError {
     case BeforeEpoch(Int64
     )
     /**
-     * The credential, or a document resolved beside it, does not register: the reason.
+     * The registration does not serialize as JSON: serde_json's reason.
      */
-    case Refused(String
+    case Encoding(String
     )
 }
 
@@ -7350,7 +7437,7 @@ public struct FfiConverterTypeRegistrationError: FfiConverterRustBuffer {
         case 2: return .BeforeEpoch(
             try FfiConverterInt64.read(from: &buf)
             )
-        case 3: return .Refused(
+        case 3: return .Encoding(
             try FfiConverterString.read(from: &buf)
             )
 
@@ -7375,7 +7462,7 @@ public struct FfiConverterTypeRegistrationError: FfiConverterRustBuffer {
             FfiConverterInt64.write(v1, into: &buf)
             
         
-        case let .Refused(v1):
+        case let .Encoding(v1):
             writeInt(&buf, Int32(3))
             FfiConverterString.write(v1, into: &buf)
             
@@ -9416,6 +9503,30 @@ fileprivate struct FfiConverterOptionTypeVpVerifiedRequest: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeRegistration: FfiConverterRustBuffer {
+    typealias SwiftType = Registration?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRegistration.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRegistration.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionCallbackInterfaceCircuitDownload: FfiConverterRustBuffer {
     typealias SwiftType = CircuitDownload?
 
@@ -9906,10 +10017,9 @@ public func ping()async  -> String {
         )
 }
 /**
- * The registration of `credential` as the core reads it: engine-ports' `RegisteredCredential`
- * as JSON text, one member of the `credentials` of the app's `request_wallet` answer. `None`
- * for a format the core path holds no plug-in for: the app leaves that credential out, and so
- * does it a credential its status check revokes.
+ * The registration of `credential` as the core reads it, or the reason it is unusable. `None`
+ * for a format the core path holds no plug-in for. The app leaves out each credential that
+ * gives no `Registered`, and each credential its status check revokes.
  *
  * `trust_store` is the app's trust store of credential issuers, siros-trust's record: an array
  * of `{type, value, certificates}`. Without it, no issuer chain reaches a Trusted List. `now`
@@ -9918,10 +10028,10 @@ public func ping()async  -> String {
  *
  * # Errors
  *
- * [`RegistrationError`]: the trust store, the time, or the credential's first refusal.
+ * [`RegistrationError`]: the trust store, or the time.
  */
-public func registerCredential(credential: StoredCredential, trustStore: String?, now: Int64)throws  -> String? {
-    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeRegistrationError.lift) {
+public func registerCredential(credential: StoredCredential, trustStore: String?, now: Int64)throws  -> Registration? {
+    return try  FfiConverterOptionTypeRegistration.lift(try rustCallWithError(FfiConverterTypeRegistrationError.lift) {
     uniffi_engine_adapter_sdk_fn_func_register_credential(
         FfiConverterTypeStoredCredential.lower(credential),
         FfiConverterOptionString.lower(trustStore),
@@ -9984,7 +10094,7 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_func_ping() != 18660) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_func_register_credential() != 51896) {
+    if (uniffi_engine_adapter_sdk_checksum_func_register_credential() != 45563) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow() != 61542) {

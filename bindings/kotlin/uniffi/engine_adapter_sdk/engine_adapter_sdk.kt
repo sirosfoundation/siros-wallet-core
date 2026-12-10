@@ -1412,7 +1412,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_engine_adapter_sdk_checksum_func_ping() != 18660.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_engine_adapter_sdk_checksum_func_register_credential() != 51896.toShort()) {
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_register_credential() != 45563.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow() != 61542.toShort()) {
@@ -6300,10 +6300,97 @@ public object FfiConverterTypeRedirectPolicy : FfiConverterRustBuffer<RedirectPo
 
 
 
+/**
+ * What the registration makes of a credential of a format the core path reads.
+ */
+sealed class Registration {
+    
+    /**
+     * The credential as the core reads it: engine-ports' `RegisteredCredential` as JSON text,
+     * one member of the `credentials` of the app's `request_wallet` answer.
+     */
+    data class Registered(
+        /**
+         * The registration.
+         */
+        val `credential`: kotlin.String) : Registration() {
+        companion object
+    }
+    
+    /**
+     * The credential, or a document resolved beside it, does not register, so the credential
+     * is unusable. The app leaves it out of the answer.
+     */
+    data class Unusable(
+        /**
+         * The rule the registration found broken.
+         */
+        val `reason`: kotlin.String) : Registration() {
+        companion object
+    }
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRegistration : FfiConverterRustBuffer<Registration>{
+    override fun read(buf: ByteBuffer): Registration {
+        return when(buf.getInt()) {
+            1 -> Registration.Registered(
+                FfiConverterString.read(buf),
+                )
+            2 -> Registration.Unusable(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: Registration) = when(value) {
+        is Registration.Registered -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`credential`)
+            )
+        }
+        is Registration.Unusable -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
+        }
+    }
+
+    override fun write(value: Registration, buf: ByteBuffer) {
+        when(value) {
+            is Registration.Registered -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`credential`, buf)
+                Unit
+            }
+            is Registration.Unusable -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
 
 
 /**
- * Why a credential gave no registration.
+ * Why the call gave no registration.
  */
 sealed class RegistrationException: kotlin.Exception() {
     
@@ -6330,9 +6417,9 @@ sealed class RegistrationException: kotlin.Exception() {
     }
     
     /**
-     * The credential, or a document resolved beside it, does not register: the reason.
+     * The registration does not serialize as JSON: serde_json's reason.
      */
-    class Refused(
+    class Encoding(
         
         val v1: kotlin.String
         ) : RegistrationException() {
@@ -6362,7 +6449,7 @@ public object FfiConverterTypeRegistrationError : FfiConverterRustBuffer<Registr
             2 -> RegistrationException.BeforeEpoch(
                 FfiConverterLong.read(buf),
                 )
-            3 -> RegistrationException.Refused(
+            3 -> RegistrationException.Encoding(
                 FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
@@ -6381,7 +6468,7 @@ public object FfiConverterTypeRegistrationError : FfiConverterRustBuffer<Registr
                 4UL
                 + FfiConverterLong.allocationSize(value.v1)
             )
-            is RegistrationException.Refused -> (
+            is RegistrationException.Encoding -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
                 + FfiConverterString.allocationSize(value.v1)
@@ -6401,7 +6488,7 @@ public object FfiConverterTypeRegistrationError : FfiConverterRustBuffer<Registr
                 FfiConverterLong.write(value.v1, buf)
                 Unit
             }
-            is RegistrationException.Refused -> {
+            is RegistrationException.Encoding -> {
                 buf.putInt(3)
                 FfiConverterString.write(value.v1, buf)
                 Unit
@@ -8125,6 +8212,38 @@ public object FfiConverterOptionalTypeVpVerifiedRequest: FfiConverterRustBuffer<
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeRegistration: FfiConverterRustBuffer<Registration?> {
+    override fun read(buf: ByteBuffer): Registration? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRegistration.read(buf)
+    }
+
+    override fun allocationSize(value: Registration?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRegistration.allocationSize(value)
+        }
+    }
+
+    override fun write(value: Registration?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRegistration.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeCircuitDownload: FfiConverterRustBuffer<CircuitDownload?> {
     override fun read(buf: ByteBuffer): CircuitDownload? {
         if (buf.get().toInt() == 0) {
@@ -8553,10 +8672,9 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
     }
 
         /**
-         * The registration of `credential` as the core reads it: engine-ports' `RegisteredCredential`
-         * as JSON text, one member of the `credentials` of the app's `request_wallet` answer. `None`
-         * for a format the core path holds no plug-in for: the app leaves that credential out, and so
-         * does it a credential its status check revokes.
+         * The registration of `credential` as the core reads it, or the reason it is unusable. `None`
+         * for a format the core path holds no plug-in for. The app leaves out each credential that
+         * gives no `Registered`, and each credential its status check revokes.
          *
          * `trust_store` is the app's trust store of credential issuers, siros-trust's record: an array
          * of `{type, value, certificates}`. Without it, no issuer chain reaches a Trusted List. `now`
@@ -8565,10 +8683,10 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
          *
          * # Errors
          *
-         * [`RegistrationError`]: the trust store, the time, or the credential's first refusal.
+         * [`RegistrationError`]: the trust store, or the time.
          */
-    @Throws(RegistrationException::class) fun `registerCredential`(`credential`: StoredCredential, `trustStore`: kotlin.String?, `now`: kotlin.Long): kotlin.String? {
-            return FfiConverterOptionalString.lift(
+    @Throws(RegistrationException::class) fun `registerCredential`(`credential`: StoredCredential, `trustStore`: kotlin.String?, `now`: kotlin.Long): Registration? {
+            return FfiConverterOptionalTypeRegistration.lift(
     uniffiRustCallWithError(RegistrationException) { _status ->
     UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_register_credential(
         FfiConverterTypeStoredCredential.lower(`credential`),FfiConverterOptionalString.lower(`trustStore`),FfiConverterLong.lower(`now`),_status)

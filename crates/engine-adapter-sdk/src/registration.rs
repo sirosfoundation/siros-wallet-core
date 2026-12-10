@@ -1,7 +1,8 @@
 //! The registration of an app's stored credentials as the presentation core's wallet: the
 //! `credentials` member of the app's `request_wallet` answer (design §10.4). engine-host-match
 //! holds every rule: each format's view and document, the Trusted Authorities values siros-trust
-//! resolves from the issuer chain, the binding, and the validity at `now`.
+//! resolves from the issuer chain, the binding, and the validity at `now`. A credential that does
+//! not register is unusable, with its reason, and the app's other credentials register.
 
 use std::fmt;
 
@@ -43,15 +44,32 @@ pub struct StoredCredential {
     pub response: Option<String>,
 }
 
-/// Why a credential gave no registration.
+/// What the registration makes of a credential of a format the core path reads.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum Registration {
+    /// The credential as the core reads it: engine-ports' `RegisteredCredential` as JSON text,
+    /// one member of the `credentials` of the app's `request_wallet` answer.
+    Registered {
+        /// The registration.
+        credential: String,
+    },
+    /// The credential, or a document resolved beside it, does not register, so the credential
+    /// is unusable. The app leaves it out of the answer.
+    Unusable {
+        /// The rule the registration found broken.
+        reason: String,
+    },
+}
+
+/// Why the call gave no registration.
 #[derive(uniffi::Error, Clone, Debug, PartialEq, Eq)]
 pub enum RegistrationError {
     /// The trust store is no siros-trust record: the reason.
     TrustStore(String),
     /// `now` lies before the Unix epoch.
     BeforeEpoch(i64),
-    /// The credential, or a document resolved beside it, does not register: the reason.
-    Refused(String),
+    /// The registration does not serialize as JSON: serde_json's reason.
+    Encoding(String),
 }
 
 impl fmt::Display for RegistrationError {
@@ -59,15 +77,14 @@ impl fmt::Display for RegistrationError {
         match self {
             Self::TrustStore(reason) => write!(f, "the trust store: {reason}"),
             Self::BeforeEpoch(now) => write!(f, "{now} lies before the Unix epoch"),
-            Self::Refused(reason) => f.write_str(reason),
+            Self::Encoding(reason) => write!(f, "the registration's JSON: {reason}"),
         }
     }
 }
 
-/// The registration of `credential` as the core reads it: engine-ports' `RegisteredCredential`
-/// as JSON text, one member of the `credentials` of the app's `request_wallet` answer. `None`
-/// for a format the core path holds no plug-in for: the app leaves that credential out, and so
-/// does it a credential its status check revokes.
+/// The registration of `credential` as the core reads it, or the reason it is unusable. `None`
+/// for a format the core path holds no plug-in for. The app leaves out each credential that
+/// gives no `Registered`, and each credential its status check revokes.
 ///
 /// `trust_store` is the app's trust store of credential issuers, siros-trust's record: an array
 /// of `{type, value, certificates}`. Without it, no issuer chain reaches a Trusted List. `now`
@@ -76,13 +93,13 @@ impl fmt::Display for RegistrationError {
 ///
 /// # Errors
 ///
-/// [`RegistrationError`]: the trust store, the time, or the credential's first refusal.
+/// [`RegistrationError`]: the trust store, or the time.
 #[uniffi::export]
 pub fn register_credential(
     credential: StoredCredential,
     trust_store: Option<String>,
     now: i64,
-) -> Result<Option<String>, RegistrationError> {
+) -> Result<Option<Registration>, RegistrationError> {
     let trust = TrustStore::parse(trust_store.as_deref().unwrap_or("[]"))
         .map_err(|e| RegistrationError::TrustStore(e.to_string()))?;
     let now = u64::try_from(now)
@@ -112,10 +129,16 @@ pub fn register_credential(
         data,
         binding_kid: key_id,
     };
-    let registered = register(&store, &resolved, Provisioned { trust: &trust, now })
-        .map_err(|e| RegistrationError::Refused(e.to_string()))?;
-    registered
-        .map(|registered| serde_json::to_string(&registered))
+    register(&store, &resolved, Provisioned { trust: &trust, now })
+        .map(|registration| match registration {
+            engine_host_match::Registration::Registered(registered) => {
+                serde_json::to_string(&registered)
+                    .map(|credential| Registration::Registered { credential })
+                    .map_err(|e| RegistrationError::Encoding(e.to_string()))
+            }
+            engine_host_match::Registration::Unusable(refusal) => Ok(Registration::Unusable {
+                reason: refusal.to_string(),
+            }),
+        })
         .transpose()
-        .map_err(|e| RegistrationError::Refused(e.to_string()))
 }

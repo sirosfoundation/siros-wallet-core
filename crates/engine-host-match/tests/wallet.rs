@@ -1,13 +1,13 @@
 // Copyright 2026 SIROS Foundation. BSD 2-Clause License.
 //! The store's credentials as the core reads them: the seven OpenID4VP 1.0 DCQL examples
 //! (`siros-openid4vp/tests/data/spec_vectors`) answered as §6.1 to §6.4 and §7 state, issuer
-//! admission by the trust store (§6.1.1), the least-used instance of a batch (C5), and the legacy
-//! `vc+sd-jwt` typ presented.
+//! admission by the trust store (§6.1.1), the least-used instance of a batch (C5), the legacy
+//! `vc+sd-jwt` typ presented, and another typ unusable beside a credential that registers.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use engine_host_match::{
-    state_wallet, store_wallet, ProjectionError, Provisioned, StoreCredential,
+    state_wallet, store_wallet, Projection, ProjectionError, Provisioned, StoreCredential,
 };
 use engine_ports::RegisteredCredential;
 use serde_json::{json, Value};
@@ -396,6 +396,16 @@ fn stored(held: &Held, chained: bool) -> StoreCredential {
     }
 }
 
+/// The credentials of a projection in which every credential registers.
+fn every(projection: Projection) -> Vec<RegisteredCredential> {
+    assert!(
+        projection.unusable.is_empty(),
+        "every credential registers: {:?}",
+        projection.unusable
+    );
+    projection.credentials
+}
+
 /// The documents of a registration, decoded as the engine decodes them.
 fn documents(registered: &RegisteredCredential) -> Vec<(String, Vec<u8>)> {
     registered
@@ -609,7 +619,7 @@ fn the_store_answers_the_dcql_examples_as_the_specification_states() {
     for row in &TABLE {
         let store: Vec<StoreCredential> =
             row.wallet.iter().map(|held| stored(held, true)).collect();
-        let registered = store_wallet(&store, provisioned).expect("every credential registers");
+        let registered = every(store_wallet(&store, provisioned));
         let dcql = spec_vector(row.vector).expect("a published vector");
         assert_eq!(
             answered(&dcql, &registered),
@@ -648,28 +658,26 @@ fn the_trust_store_admits_the_issuer_a_query_names() {
     }]})
     .to_string();
     let admitting = TrustStore::parse(&record).expect("the store");
-    let registered = store_wallet(
+    let registered = every(store_wallet(
         &store,
         Provisioned {
             trust: &admitting,
             now: NOW,
         },
-    )
-    .expect("both register");
+    ));
     let admitted: Vec<String> = answered(&dcql, &registered)
         .into_iter()
         .map(|(id, ..)| id)
         .collect();
     assert_eq!(admitted, ["chained"]);
     let empty = TrustStore::parse("[]").expect("the empty store");
-    let registered = store_wallet(
+    let registered = every(store_wallet(
         &store,
         Provisioned {
             trust: &empty,
             now: NOW,
         },
-    )
-    .expect("both register");
+    ));
     assert!(
         answered(&dcql, &registered).is_empty(),
         "an empty store admits no issuer"
@@ -707,34 +715,41 @@ fn the_wallet_state_registers_the_least_used_instance_of_each_batch() {
     )
     .unwrap_or_else(|_| panic!("the wallet state parses"));
     let trust = TrustStore::parse("[]").expect("the empty store");
-    let registered = state_wallet(
+    let registered = every(state_wallet(
         &state,
         Provisioned {
             trust: &trust,
             now: NOW,
         },
-    )
-    .expect("each registers");
+    ));
     let ids: Vec<&str> = registered.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["12", "21"]);
 }
 
 /// SD-JWT VC -28 §2.2.1: the Issuer-signed JWT's `typ` is `dc+sd-jwt`; -18 §2.2.1 accepts the
 /// legacy `vc+sd-jwt` too (design, reading 31). From the store and from the wallet state, a legacy
-/// credential registers and the core presents it with its Key Binding JWT. Another `typ` refuses
-/// the host's answer.
+/// credential registers and the core presents it with its Key Binding JWT. Another `typ` makes the
+/// credential unusable with `Typ`, and the wallet's other credential registers and presents
+/// (design, decision 22).
 #[test]
 fn the_legacy_typ_registers_and_presents() {
-    let view = Node::parse(&format!(
-        r#"{{"type": "{IDC}", "metadata": {{}}, "values": {{"given_name": "Jane"}}, "alg": "ES256", "key_alg": "ES256"}}"#
-    ))
-    .expect("a view")
-    .into_owned();
-    let dcql = json!({"credentials": [{
-        "id": "pid", "format": "dc+sd-jwt", "meta": {"vct_values": [IDC]},
-        "claims": [{"path": ["given_name"]}],
-    }]})
-    .to_string();
+    let view = |kind: &str, name: &str| {
+        Node::parse(&format!(
+            r#"{{"type": "{kind}", "metadata": {{}}, "values": {{"given_name": "{name}"}}, "alg": "ES256", "key_alg": "ES256"}}"#
+        ))
+        .expect("a view")
+        .into_owned()
+    };
+    // The wallet's other credential, of a type the typed credential's query does not ask.
+    const OTHER: &str = "https://credentials.example.com/other";
+    let query = |kind: &str| {
+        json!({"credentials": [{
+            "id": "pid", "format": "dc+sd-jwt", "meta": {"vct_values": [kind]},
+            "claims": [{"path": ["given_name"]}],
+        }]})
+        .to_string()
+    };
+    let other = siros_testkit::sd_jwt_issuer::issue(&view(OTHER, "John")).expect("an SD-JWT");
     let trust = TrustStore::parse("[]").expect("the empty store");
     let provisioned = Provisioned {
         trust: &trust,
@@ -743,20 +758,32 @@ fn the_legacy_typ_registers_and_presents() {
     // (the Issuer-signed JWT's typ, whether it registers).
     let rows = [("vc+sd-jwt", true), ("example+sd-jwt", false)];
     for (typ, registers) in rows {
-        let data = siros_testkit::sd_jwt_issuer::issue_typed(&view, typ).expect("an SD-JWT");
-        let store = [StoreCredential {
-            store_id: "pid".to_owned(),
-            format: "dc+sd-jwt".to_owned(),
-            data: data.clone(),
-            binding_kid: Some("key".to_owned()),
-        }];
-        // A wallet state names the format of such a credential `vc+sd-jwt`.
+        let data =
+            siros_testkit::sd_jwt_issuer::issue_typed(&view(IDC, "Jane"), typ).expect("an SD-JWT");
+        let store = [
+            StoreCredential {
+                store_id: "typed".to_owned(),
+                format: "dc+sd-jwt".to_owned(),
+                data: data.clone(),
+                binding_kid: Some("key".to_owned()),
+            },
+            StoreCredential {
+                store_id: "other".to_owned(),
+                format: "dc+sd-jwt".to_owned(),
+                data: other.clone(),
+                binding_kid: Some("key".to_owned()),
+            },
+        ];
+        // A wallet state names the format of a legacy credential `vc+sd-jwt`.
+        let entry = |id: u64, format: &str, data: &str| {
+            json!({"credentialId": id, "format": format, "data": data, "kid": "key",
+                "instanceId": 0, "batchId": id, "credentialIssuerIdentifier": "",
+                "credentialConfigurationId": ""})
+        };
         let state = WalletState::parse(
             &json!({
                 "schemaVersion": 4,
-                "credentials": [{"credentialId": 1, "format": "vc+sd-jwt", "data": data,
-                    "kid": "key", "instanceId": 0, "batchId": 1,
-                    "credentialIssuerIdentifier": "", "credentialConfigurationId": ""}],
+                "credentials": [entry(1, "vc+sd-jwt", &data), entry(2, "dc+sd-jwt", &other)],
                 "keypairs": [],
                 "presentations": [],
             })
@@ -764,38 +791,54 @@ fn the_legacy_typ_registers_and_presents() {
         )
         .unwrap_or_else(|_| panic!("the wallet state parses"));
         let answers = [
-            ("store", store_wallet(&store, provisioned)),
-            ("wallet state", state_wallet(&state, provisioned)),
+            ("store", "typed", "other", store_wallet(&store, provisioned)),
+            ("wallet state", "1", "2", state_wallet(&state, provisioned)),
         ];
-        for (source, answer) in answers {
-            match (registers, answer) {
-                (true, Ok(registered)) => {
-                    let read = presented(&dcql, "pid", &registered);
-                    assert_eq!(
-                        read.header.get("typ").and_then(Node::as_str),
-                        Some(typ),
-                        "{source}: the Issuer-signed JWT as issued"
-                    );
-                    assert_eq!(
-                        read.claims.get("given_name").and_then(Node::as_str),
-                        Some("Jane"),
-                        "{source}: the disclosed claim"
-                    );
-                    let binding = read.key_binding.expect("RFC 9901 §4.3: a Key Binding JWT");
-                    assert_eq!(
-                        binding.payload.get("nonce").and_then(Node::as_str),
-                        Some(NONCE),
-                        "{source}: B.3.6: the request's nonce"
-                    );
-                }
-                (
-                    false,
-                    Err(ProjectionError::SdJwt {
+        for (source, typed, other, projection) in answers {
+            let ids: Vec<&str> = projection
+                .credentials
+                .iter()
+                .map(|registered| registered.id.as_str())
+                .collect();
+            if registers {
+                assert_eq!(ids, [typed, other], "{typ} from the {source}");
+                assert!(
+                    projection.unusable.is_empty(),
+                    "{typ} from the {source}: {:?}",
+                    projection.unusable
+                );
+                let read = presented(&query(IDC), "pid", &projection.credentials);
+                assert_eq!(
+                    read.header.get("typ").and_then(Node::as_str),
+                    Some(typ),
+                    "{source}: the Issuer-signed JWT as issued"
+                );
+                assert_eq!(
+                    read.claims.get("given_name").and_then(Node::as_str),
+                    Some("Jane"),
+                    "{source}: the disclosed claim"
+                );
+                let binding = read.key_binding.expect("RFC 9901 §4.3: a Key Binding JWT");
+                assert_eq!(
+                    binding.payload.get("nonce").and_then(Node::as_str),
+                    Some(NONCE),
+                    "{source}: B.3.6: the request's nonce"
+                );
+            } else {
+                assert_eq!(ids, [other], "{typ} from the {source}: the other registers");
+                match projection.unusable.as_slice() {
+                    [ProjectionError::SdJwt {
+                        credential,
                         cause: RegistrationError::Typ,
-                        ..
-                    }),
-                ) => {}
-                (_, other) => panic!("{typ} from the {source}: {other:?}"),
+                    }] if credential == typed => {}
+                    unusable => panic!("{typ} from the {source}: unusable {unusable:?}"),
+                }
+                let read = presented(&query(OTHER), "pid", &projection.credentials);
+                assert_eq!(
+                    read.claims.get("given_name").and_then(Node::as_str),
+                    Some("John"),
+                    "{source}: the other credential presents"
+                );
             }
         }
     }

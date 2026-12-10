@@ -6,7 +6,7 @@
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use engine_adapter_sdk::registration::{register_credential, StoredCredential};
+use engine_adapter_sdk::registration::{register_credential, Registration, StoredCredential};
 use engine_host_match::{register, store_wallet, Provisioned, Resolved, StoreCredential};
 use serde_json::{json, Value};
 use siros_openid4vp::host::Timestamp;
@@ -166,8 +166,13 @@ fn the_export_registers_as_the_formats_and_the_store_projection_do() {
             Some(record.clone()),
             NOW,
         )
-        .unwrap_or_else(|e| panic!("{}: {e}", row.name))
-        .unwrap_or_else(|| panic!("{}: the core path reads the format", row.name));
+        .unwrap_or_else(|e| panic!("{}: {e}", row.name));
+        let Some(Registration::Registered {
+            credential: exported,
+        }) = exported
+        else {
+            panic!("{}: the format registers, got {exported:?}", row.name)
+        };
 
         let stored = StoreCredential {
             store_id: "held".to_owned(),
@@ -176,18 +181,22 @@ fn the_export_registers_as_the_formats_and_the_store_projection_do() {
             binding_kid: Some("key-1".to_owned()),
         };
         let internal = match row.type_metadata {
-            None => store_wallet(std::slice::from_ref(&stored), provisioned)
-                .expect("the store registers")
-                .pop(),
-            Some(text) => register(
+            None => {
+                let projection = store_wallet(std::slice::from_ref(&stored), provisioned);
+                assert!(projection.unusable.is_empty(), "{}: the store", row.name);
+                projection.credentials.into_iter().next()
+            }
+            Some(text) => match register(
                 &stored,
                 &Resolved {
                     type_metadata: Some(text),
                     ..Resolved::default()
                 },
                 provisioned,
-            )
-            .expect("the host registers"),
+            ) {
+                Some(engine_host_match::Registration::Registered(registered)) => Some(registered),
+                other => panic!("{}: the host registers, got {other:?}", row.name),
+            },
         }
         .expect("the format registers");
         assert_eq!(
