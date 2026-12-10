@@ -678,6 +678,7 @@ fn each_federation_rule_refuses_its_request() {
     let private = jwk(&VERIFIER_SECRET, "sig-1", "sig").replacen('{', r#"{"d":"AA","#, 1);
     let absent = || FederationRefusal::MetadataAbsent {
         entity: ENTITY.to_owned(),
+        entity_type: "openid_credential_verifier".to_owned(),
     };
     let resolving = |trust_metadata: Option<String>| service(trust_metadata, TestTrust::default());
     let rule = |rule| Refused::Rule("A6", rule);

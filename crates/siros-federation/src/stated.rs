@@ -66,6 +66,7 @@ impl<'d> FederationMetadata<'d> {
             .map(|metadata| Self { entity, metadata })
             .ok_or_else(|| FederationRefusal::MetadataAbsent {
                 entity: entity.to_owned(),
+                entity_type: entity_type.to_owned(),
             })
     }
 

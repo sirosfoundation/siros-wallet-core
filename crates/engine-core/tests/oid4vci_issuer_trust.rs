@@ -906,6 +906,7 @@ async fn a_federation_key_that_breaks_a_rule_is_refused() {
             ),
             SignedMetadataRefusal::Federation(FederationRefusal::MetadataAbsent {
                 entity: ISSUER.to_owned(),
+                entity_type: "openid_credential_issuer".to_owned(),
             }),
         ),
         (
@@ -916,6 +917,7 @@ async fn a_federation_key_that_breaks_a_rule_is_refused() {
             }}})),
             SignedMetadataRefusal::Federation(FederationRefusal::MetadataAbsent {
                 entity: ISSUER.to_owned(),
+                entity_type: "openid_credential_issuer".to_owned(),
             }),
         ),
         (

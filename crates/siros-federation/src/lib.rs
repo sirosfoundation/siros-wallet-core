@@ -131,13 +131,16 @@ mod signed {
         #[error("the Request Object holds no exp")]
         #[explain(id = "exp")]
         Exp,
-        /// A6: the trust decision states no `openid_credential_verifier` member under
-        /// `trust_metadata.metadata`. That member is the Verifier's final metadata (§5.9.3).
-        #[error("the trust decision on {entity} states no openid_credential_verifier metadata")]
+        /// A6: the trust decision states no member of the Entity Type read under
+        /// `trust_metadata.metadata`. The prefix reads `openid_credential_verifier`, the
+        /// Verifier's final metadata (§5.9.3).
+        #[error("the trust decision on {entity} states no {entity_type} metadata")]
         #[explain(id = "metadata_absent")]
         MetadataAbsent {
             /// The Entity Identifier.
             entity: String,
+            /// The Entity Type whose metadata the reader looked for.
+            entity_type: String,
         },
         /// A6: the resolved metadata holds no `jwks`, `jwks_uri` or `signed_jwks_uri`. OpenID
         /// Federation for Wallet Architectures §6.4.1: Wallets "MUST use the keys obtained from
