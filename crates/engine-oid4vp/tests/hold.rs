@@ -145,3 +145,38 @@ async fn a_declined_act_dismisses_and_a_failed_ask_is_an_error_on_both_paths() {
         assert_eq!(posts(&failed.log), 0, "{path:?}: {:?}", failed.log);
     }
 }
+
+/// Catches a held error that leaves without the End-User's act (§15.4.1): on `main`'s path an
+/// endpoint without a host names no recipient the End-User can act on, so the flow ends with an
+/// error and sends nothing.
+#[tokio::test]
+async fn an_endpoint_without_a_host_ends_mains_path_with_an_error() {
+    let log = Arc::new(Log::default());
+    let http = Arc::new(Http::new(Arc::clone(&log), Vec::new()));
+    let host = Arc::new(WalletHost::legacy(
+        Arc::clone(&log),
+        "1985-05-05",
+        Acts::Return,
+    ));
+    let ctx = context(Arc::clone(&host), http, Arc::new(Sink::default()));
+    let params = json!({
+        "client_id": "https://verifier.example",
+        "response_type": "vp_token",
+        "response_mode": "direct_post",
+        "response_uri": "urn:example:post",
+        "nonce": "n-1",
+        "dcql_query": {"credentials": [{"id": "pid", "format": "dc+sd-jwt",
+            "meta": {"vct_values": ["urn:eudi:pid:1"]},
+            "claims": [{"path": ["birthdate"], "values": ["1990-01-01"]}]}]},
+    });
+    let ended = Oid4vpFlow::new(Some(Arc::new(Trust::permitting(Arc::clone(&log)))))
+        .start_flow(&ctx, &start(params))
+        .await;
+    let lines = log.lines();
+    assert!(ended.is_err(), "{lines:?}");
+    assert!(lines.contains(&"match".to_owned()), "{lines:?}");
+    assert!(
+        !lines.iter().any(|line| line.starts_with("http POST")),
+        "{lines:?}"
+    );
+}
