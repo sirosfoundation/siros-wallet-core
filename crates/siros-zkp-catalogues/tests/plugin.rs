@@ -305,7 +305,7 @@ fn rp_session() -> Session {
     let client_id = ClientId::parse(format!("x509_san_dns:{RP}")).unwrap();
     let nonce = Nonce::parse(NONCE).unwrap();
     let response_uri = format!("https://{RP}/response");
-    let thumbprint = siros_zkp_catalogues::request_object::ec_jwk_thumbprint(&encryption_jwk());
+    let thumbprint = siros_zkp_catalogues::request_object::jwk_thumbprint(&encryption_jwk());
     let transcript = SessionTranscript::of(&Handover::Redirect {
         client_id: &client_id,
         nonce: &nonce,

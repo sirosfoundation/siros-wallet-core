@@ -259,11 +259,7 @@ pub trait PeerContext: Send + Sync {
     ) -> DispatchResult;
 
     /// The session with this identifier, if the peer holds one.
-    ///
-    /// # Errors
-    ///
-    /// The store's error when it fails to answer.
-    fn session(&self, id: &str) -> Result<Option<Session>, crate::session::StoreError>;
+    fn session(&self, id: &str) -> Option<Session>;
 
     /// The session the peer's static identity names, which stamps the
     /// messages that name none (go-wmp reaches this by interface
@@ -294,12 +290,8 @@ pub trait PeerContext: Send + Sync {
     /// The protocol version negotiated for a session (go-wmp reaches this
     /// through an unexported interface assertion on the peer); the default
     /// is the crate's version.
-    ///
-    /// # Errors
-    ///
-    /// `-32603` when the peer's session store fails to answer.
-    fn version_for(&self, _session_id: &str) -> Result<String, HandlerError> {
-        Ok(crate::version::VERSION.to_string())
+    fn version_for(&self, _session_id: &str) -> String {
+        crate::version::VERSION.to_string()
     }
 
     /// The capabilities this profile provides to a session, as negotiated.

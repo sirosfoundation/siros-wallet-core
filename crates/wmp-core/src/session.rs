@@ -11,7 +11,7 @@ use crate::types::{Capabilities, OrderedMap, SecurityMode};
 
 /// Why a store operation failed — the analogue of go-wmp's sentinel errors,
 /// distinct from the numeric JSON-RPC codes.
-#[derive(Debug, thiserror::Error, PartialEq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum StoreError {
     /// The session does not exist or has expired.
     #[error("wmp: no such session")]
@@ -30,20 +30,27 @@ pub enum StoreError {
     /// The presented token is current but its own expiry has passed.
     #[error("wmp: resumption token expired")]
     TokenExpired,
-    /// The store does not implement this optional operation.
+    /// The store does not implement this optional operation — the only
+    /// meaning `Unsupported` carries; the service's fallback paths key on
+    /// it, so a failure must never wear it.
     #[error("wmp: store does not support this operation")]
     Unsupported,
-    /// The store failed: a lock holder panicked, or the file or the
-    /// backend refused the operation.
+    /// The store backend failed, so the record's existence is not known:
+    /// a poisoned lock, file IO, a Valkey connection. Never read as
+    /// [`StoreError::NoSuchSession`] (`-31000`, which tells a client its
+    /// session does not exist and sends it to §4.5's recreation path) —
+    /// the JSON-RPC surface answers `-32603` Internal error instead
+    /// (wmp-core §3.8).
     #[error("wmp: the session store failed: {0}")]
     Backend(String),
 }
 
-impl StoreError {
-    /// The refusal of a lock whose holder panicked.
-    pub fn poisoned<T>(_: T) -> Self {
-        Self::Backend("a lock holder panicked".to_owned())
-    }
+/// A poisoned store lock, as every store's failure mapping reads it: the
+/// store cannot answer, which is a backend failure
+/// ([`StoreError::Backend`]) and never "operation unsupported" — the
+/// fallback paths key on `Unsupported` and must not run on one.
+fn poisoned<T>(_poison: std::sync::PoisonError<T>) -> StoreError {
+    StoreError::Backend("the store's lock is poisoned".to_owned())
 }
 
 /// The state of an active WMP session.
@@ -81,13 +88,6 @@ pub struct Session {
 }
 
 impl Session {
-    /// Whether an invitation bootstrapped the session (wmp-invitation §5.2):
-    /// its owner is a [`Principal::invitee`](crate::principal::Principal::invitee).
-    pub fn invitation_bootstrapped(&self) -> bool {
-        self.owner
-            .starts_with(crate::principal::INVITATION_OWNER_PREFIX)
-    }
-
     /// Whether the session is bound to `owner_key`. An empty key never
     /// matches, so an unauthenticated caller cannot claim an unowned session
     /// by presenting an empty owner.
@@ -114,69 +114,38 @@ impl Session {
     }
 }
 
-/// A resumption-token rotation whose replacement keeps the token single-use
-/// (core §4.5.2: the token "is rotated on each successful resume (one-time
-/// use)"). Every store applies it through [`Rotation::apply`].
-#[derive(Debug, Clone, Copy)]
-pub struct Rotation<'t> {
-    now: i64,
-    old_token: &'t str,
-    new_token: &'t str,
-    expires_at: Option<i64>,
-}
-
-impl<'t> Rotation<'t> {
-    /// The rotation at `now` (unix seconds) from `old_token` to `new_token`.
-    /// The new token expires at `expires_at`.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidNewToken`] when `new_token` is empty or equals
-    /// `old_token`.
-    pub fn new(
-        now: i64,
-        old_token: &'t str,
-        new_token: &'t str,
-        expires_at: Option<i64>,
-    ) -> Result<Self, StoreError> {
-        if new_token.is_empty() || tokens_equal(new_token, old_token) {
-            return Err(StoreError::InvalidNewToken);
-        }
-        Ok(Self {
-            now,
-            old_token,
-            new_token,
-            expires_at,
-        })
+/// The session `id` names when the store holds it and `principal` owns it.
+///
+/// The one session-ownership gate every session-scoped method answers
+/// through (the review's S2/S3/S4/S13, #275): wmp-core §8.7.1 — "a
+/// credential for a different principal is refused **as for an unknown
+/// session**" — makes a session the store does not hold and one owned by
+/// another principal indistinguishable, both answering `None`, so no
+/// caller learns that a session exists (wmp-transport §4.3.1: "A server
+/// MUST NOT reveal that a session ID exists to a principal that does not
+/// own it").
+///
+/// A request method that needs the session maps the `None` to the
+/// `-31000` (Session not found) refusal — the refusal itself carries no
+/// hint of which case it was; a notification drops the message silently.
+/// An unauthenticated principal (an empty [`Principal::key`](crate::principal::Principal::key)) owns
+/// nothing, so the gate fails closed for it too.
+pub fn owned_session(
+    store: &dyn SessionStore,
+    principal: &crate::principal::Principal,
+    id: &str,
+) -> Result<Option<Session>, StoreError> {
+    let key = principal.key();
+    if key.is_empty() {
+        return Ok(None);
     }
-
-    /// The session after the rotation.
-    ///
-    /// # Errors
-    ///
-    /// - [`StoreError::NoSuchSession`] when the session has expired.
-    /// - [`StoreError::TokenMismatch`] when the old token is empty or is not
-    ///   the session's token. [`tokens_equal`] compares them in constant time.
-    /// - [`StoreError::TokenExpired`] when the old token has passed its own
-    ///   expiry.
-    pub fn apply(&self, session: &Session) -> Result<Session, StoreError> {
-        if session.is_expired(self.now) {
-            return Err(StoreError::NoSuchSession);
-        }
-        if self.old_token.is_empty() || !tokens_equal(&session.resumption_token, self.old_token) {
-            return Err(StoreError::TokenMismatch);
-        }
-        if session
-            .resumption_token_expires_at
-            .is_some_and(|expires| self.now > expires)
-        {
-            return Err(StoreError::TokenExpired);
-        }
-        let mut updated = session.clone();
-        updated.resumption_token = self.new_token.to_owned();
-        updated.resumption_token_expires_at = self.expires_at;
-        Ok(updated)
-    }
+    // A store that cannot answer fails the caller (#228): the read's own
+    // error propagates — it must not read as "not owned" (the -31000
+    // refusal would drive the client's session-loss recovery into a
+    // re-create over an outage).
+    store
+        .get(id)
+        .map(|session| session.filter(|session| session.owned_by(&key)))
 }
 
 /// The store that persists sessions.
@@ -193,14 +162,13 @@ pub trait SessionStore: Send + Sync {
     /// Stores `session`, overwriting any session with the same identifier.
     fn create(&self, session: Session) -> Result<(), StoreError>;
 
-    /// Returns a copy of the session with this identifier, if stored.
-    /// Expiry is not checked here; the caller decides with
+    /// Returns a copy of the session with this identifier: `Ok(None)` when
+    /// the store holds no such record, [`StoreError::Backend`] when the
+    /// store cannot answer. A backend failure is never a not-found — the
+    /// caller answers `-32603` (wmp-core §3.8), never `-31000`, or a
+    /// client following §4.5.4 drops its live session state over a store
+    /// outage (#228). Expiry is not checked here; the caller decides with
     /// [`Session::is_expired`].
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::Backend`] when the store fails to answer. The caller
-    /// must not read that failure as an absent session.
     fn get(&self, id: &str) -> Result<Option<Session>, StoreError>;
 
     /// Replaces the stored session with `session`.
@@ -221,19 +189,25 @@ pub trait SessionStore: Send + Sync {
     /// many were removed.
     fn cleanup(&self, now: i64) -> Result<usize, StoreError>;
 
-    /// Applies `rotation` to the session `id` atomically: at most one of any
-    /// number of concurrent callers that present the same old token
-    /// succeeds. Returns the stored session.
+    /// Rotates the resumption token atomically: succeeds for at most one of
+    /// any number of concurrent callers presenting the same old token.
     ///
-    /// # Errors
-    ///
-    /// [`StoreError::NoSuchSession`] when the session is absent, and the
-    /// refusals of [`Rotation::apply`].
+    /// Returns the updated session, [`StoreError::NoSuchSession`] if the
+    /// session is absent or expired, [`StoreError::TokenMismatch`] if
+    /// `old_token` is empty or not the current token,
+    /// [`StoreError::TokenExpired`] if it is current but past its expiry, or
+    /// [`StoreError::InvalidNewToken`] if `new_token` is empty or equals
+    /// `old_token`. The comparison must be constant-time
+    /// ([`crate::token::tokens_equal`]).
     fn rotate_resumption_token(
         &self,
-        _id: &str,
-        _rotation: &Rotation<'_>,
+        now: i64,
+        id: &str,
+        old_token: &str,
+        new_token: &str,
+        expires_at: Option<i64>,
     ) -> Result<Session, StoreError> {
+        let _ = (now, id, old_token, new_token, expires_at);
         Err(StoreError::Unsupported)
     }
 
@@ -276,33 +250,26 @@ impl SessionStore for MemorySessionStore {
     fn create(&self, session: Session) -> Result<(), StoreError> {
         self.sessions
             .write()
-            .map_err(StoreError::poisoned)?
+            .map_err(poisoned)?
             .insert(session.id.clone(), session);
         Ok(())
     }
 
     fn get(&self, id: &str) -> Result<Option<Session>, StoreError> {
-        Ok(self
-            .sessions
-            .read()
-            .map_err(StoreError::poisoned)?
-            .get(id)
-            .cloned())
+        let sessions = self.sessions.read().map_err(poisoned)?;
+        Ok(sessions.get(id).cloned())
     }
 
     fn update(&self, session: Session) -> Result<(), StoreError> {
         self.sessions
             .write()
-            .map_err(StoreError::poisoned)?
+            .map_err(poisoned)?
             .insert(session.id.clone(), session);
         Ok(())
     }
 
     fn delete(&self, id: &str) -> Result<(), StoreError> {
-        self.sessions
-            .write()
-            .map_err(StoreError::poisoned)?
-            .remove(id);
+        self.sessions.write().map_err(poisoned)?.remove(id);
         Ok(())
     }
 
@@ -312,7 +279,7 @@ impl SessionStore for MemorySessionStore {
         key: &str,
         value: &str,
     ) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
+        let sessions = self.sessions.read().map_err(poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| {
@@ -323,7 +290,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn list(&self, now: i64) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
+        let sessions = self.sessions.read().map_err(poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| !sess.is_expired(now))
@@ -332,7 +299,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn cleanup(&self, now: i64) -> Result<usize, StoreError> {
-        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
         let expired: Vec<String> = sessions
             .iter()
             .filter(|(_, sess)| sess.is_expired(now))
@@ -347,18 +314,38 @@ impl SessionStore for MemorySessionStore {
 
     fn rotate_resumption_token(
         &self,
+        now: i64,
         id: &str,
-        rotation: &Rotation<'_>,
+        old_token: &str,
+        new_token: &str,
+        expires_at: Option<i64>,
     ) -> Result<Session, StoreError> {
-        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
-        let session = sessions.get_mut(id).ok_or(StoreError::NoSuchSession)?;
-        let updated = rotation.apply(session)?;
-        *session = updated.clone();
+        if new_token.is_empty() || tokens_equal(new_token, old_token) {
+            return Err(StoreError::InvalidNewToken);
+        }
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
+        let sess = sessions.get(id).ok_or(StoreError::NoSuchSession)?;
+        if sess.is_expired(now) {
+            return Err(StoreError::NoSuchSession);
+        }
+        if old_token.is_empty() || !tokens_equal(&sess.resumption_token, old_token) {
+            return Err(StoreError::TokenMismatch);
+        }
+        if sess
+            .resumption_token_expires_at
+            .is_some_and(|expires| now > expires)
+        {
+            return Err(StoreError::TokenExpired);
+        }
+        let mut updated = sess.clone();
+        updated.resumption_token = new_token.to_owned();
+        updated.resumption_token_expires_at = expires_at;
+        sessions.insert(id.to_owned(), updated.clone());
         Ok(updated)
     }
 
     fn create_if_absent(&self, session: Session) -> Result<(), StoreError> {
-        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
         if sessions.contains_key(&session.id) {
             return Err(StoreError::SessionExists);
         }
@@ -367,7 +354,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn update_if_present(&self, session: Session) -> Result<(), StoreError> {
-        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
         if !sessions.contains_key(&session.id) {
             return Err(StoreError::NoSuchSession);
         }
@@ -376,7 +363,7 @@ impl SessionStore for MemorySessionStore {
     }
 
     fn list_expired(&self, now: i64) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
+        let sessions = self.sessions.read().map_err(poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| sess.is_expired(now))
@@ -388,8 +375,9 @@ impl SessionStore for MemorySessionStore {
 // ─── The file-backed store (#109) ───────────────────────────────────────────
 
 /// A file-backed [`SessionStore`] (#109): the sessions persist across
-/// restarts as a single JSON file, loaded on construction, atomically
-/// rewritten (tmp + rename) on every mutation. The engine's
+/// restarts as a single JSON file, loaded on construction, rewritten on
+/// every mutation so that a power loss leaves the old file or the new one
+/// whole (tmp, sync, rename, directory sync; #231). The engine's
 /// `ENGINE_PERSISTENCE_PATH` wires it; the memory store stays the default
 /// (an empty path).
 ///
@@ -406,7 +394,9 @@ impl FileSessionStore {
     /// # Errors
     ///
     /// [`StoreError::Backend`], naming the path, for a file that does not
-    /// read or does not parse. The next flush would overwrite it.
+    /// read or does not parse. The next flush would overwrite it, so a
+    /// corrupt persistence file is a deployment error the operator must
+    /// see (#231).
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
         let sessions = crate::persistence::read_map(&path)
@@ -419,12 +409,12 @@ impl FileSessionStore {
 
     /// Runs `body` on a copy of the sessions under the write lock. A changed
     /// copy replaces the sessions once the file holds it, so the memory
-    /// never holds a state that the file lacks.
+    /// never holds a state that the file lacks (#231).
     fn commit<T>(
         &self,
         body: impl FnOnce(&mut FxHashMap<String, Session>) -> Result<Edit<T>, StoreError>,
     ) -> Result<T, StoreError> {
-        let mut sessions = self.sessions.write().map_err(StoreError::poisoned)?;
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
         let mut next = sessions.clone();
         let answer = match body(&mut next)? {
             Edit::Unchanged(answer) => return Ok(answer),
@@ -461,12 +451,8 @@ impl SessionStore for FileSessionStore {
     }
 
     fn get(&self, id: &str) -> Result<Option<Session>, StoreError> {
-        Ok(self
-            .sessions
-            .read()
-            .map_err(StoreError::poisoned)?
-            .get(id)
-            .cloned())
+        let sessions = self.sessions.read().map_err(poisoned)?;
+        Ok(sessions.get(id).cloned())
     }
 
     fn update(&self, session: Session) -> Result<(), StoreError> {
@@ -487,7 +473,7 @@ impl SessionStore for FileSessionStore {
         key: &str,
         value: &str,
     ) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
+        let sessions = self.sessions.read().map_err(poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| {
@@ -498,7 +484,7 @@ impl SessionStore for FileSessionStore {
     }
 
     fn list(&self, now: i64) -> Result<Vec<Session>, StoreError> {
-        let sessions = self.sessions.read().map_err(StoreError::poisoned)?;
+        let sessions = self.sessions.read().map_err(poisoned)?;
         Ok(sessions
             .values()
             .filter(|sess| !sess.is_expired(now))
@@ -514,18 +500,39 @@ impl SessionStore for FileSessionStore {
         })
     }
 
-    /// Rotates under the write lock. A failed write keeps the old token,
-    /// the one that the file holds.
     fn rotate_resumption_token(
         &self,
+        now: i64,
         id: &str,
-        rotation: &Rotation<'_>,
+        old_token: &str,
+        new_token: &str,
+        expires_at: Option<i64>,
     ) -> Result<Session, StoreError> {
+        if new_token.is_empty() || tokens_equal(new_token, old_token) {
+            return Err(StoreError::InvalidNewToken);
+        }
+        // The rotation runs under the write lock. A failed write keeps the
+        // old token, the one that the file holds (#231).
         self.commit(|sessions| {
+            // An absent session answers the session's own not-found — never
+            // `Unsupported`, which the service reads as "run the fallback
+            // path": a not-found must be answered directly (#228).
             let session = sessions.get_mut(id).ok_or(StoreError::NoSuchSession)?;
-            let updated = rotation.apply(session)?;
-            *session = updated.clone();
-            Ok(Edit::Changed(updated))
+            if session.is_expired(now) {
+                return Err(StoreError::NoSuchSession);
+            }
+            if old_token.is_empty() || !tokens_equal(&session.resumption_token, old_token) {
+                return Err(StoreError::TokenMismatch);
+            }
+            if session
+                .resumption_token_expires_at
+                .is_some_and(|expires| now > expires)
+            {
+                return Err(StoreError::TokenExpired);
+            }
+            session.resumption_token = new_token.to_owned();
+            session.resumption_token_expires_at = expires_at;
+            Ok(Edit::Changed(session.clone()))
         })
     }
 }

@@ -35,7 +35,7 @@ use crate::presenter::Session;
 use crate::prover::{
     ProofFailure, ProofJob, ProofOutput, ProofVerifier, Prover, ProverFailure, Statement,
 };
-use crate::request_object::{check_request, ec_jwk_thumbprint, Channel, Signing};
+use crate::request_object::{check_request, jwk_thumbprint, Channel, Signing};
 use crate::rulebook::NymAuthRulebook;
 use crate::signature::{Signature as HostSignature, SignatureAlgorithm};
 use crate::system::NymAuthSystem;
@@ -367,7 +367,7 @@ pub fn session(query: &Value, nonce: &str) -> Session {
         &registry(),
     )
     .unwrap();
-    let thumbprint = ec_jwk_thumbprint(&encryption_jwk()).unwrap();
+    let thumbprint = jwk_thumbprint(&encryption_jwk()).unwrap();
     Session {
         transcript: checked.transcript(thumbprint).unwrap(),
         verifier_id: VerifierId::x509_san_dns(checked.client_id(), Intermediary::Absent).unwrap(),

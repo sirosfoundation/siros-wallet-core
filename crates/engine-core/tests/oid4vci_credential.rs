@@ -1086,6 +1086,97 @@ async fn the_proof_header_identifies_the_key_with_the_jwk_and_the_thumbprint_kid
     assert_eq!(claims["iat"], 1_000);
 }
 
+/// A host that answers a signing key of a key type RFC 7638 §3.2 gives
+/// no thumbprint members for: the request REFUSES — never a proof whose
+/// key is named by an empty `kid` (#350, the #270 family rule: the
+/// algorithm and the identity are data, never defaulted). The
+/// `kty`-less shape is the one that reaches the derivation today: a
+/// named-but-unknown `kty` (an `AKP` key say) is already refused by the
+/// #272 algorithm gate first.
+#[tokio::test]
+async fn a_proof_key_of_an_unknown_key_type_refuses_the_request() {
+    let host = KeyHost {
+        jwk: serde_json::json!({
+            "crv": "P-256",
+            "x": "yD-oreWV0aEuPH94c_DGCtOvqIvFujzIoloNCcfjZyY",
+            "y": "HO-K1-uhDZXpdSn3U6sxr0792PwurIcGraTFIV4x51k",
+        }),
+        asks: std::sync::Mutex::new(Vec::new()),
+    };
+    let http = FakeHttp {
+        status: 200,
+        body: br#"{"credential":"jwt-1"}"#.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    assert!(
+        matches!(
+            request_credential(
+                &http,
+                &host,
+                &test_metadata(),
+                &test_token(),
+                "X",
+                "flow-1",
+                None,
+                Some("nonce-1"),
+            )
+            .await,
+            Err(CredentialError::Thumbprint(_))
+        ),
+        "a JWK with no key type has no RFC 7638 thumbprint, so no kid"
+    );
+    // And nothing reached the issuer: the refusal precedes the POST.
+    assert!(
+        http.sent.lock().expect("lock").is_empty(),
+        "no request body was sent to the issuer"
+    );
+}
+
+/// A host that answers an EC key MISSING a §3.2 member (no `y`): the
+/// #272 algorithm gate passes it (it reads `kty` and `crv`), and the
+/// kid derivation refuses — never a thumbprint over the members that
+/// remain, which would name the key with a kid no other
+/// implementation computes (#350).
+#[tokio::test]
+async fn a_proof_key_missing_a_thumbprint_member_refuses_the_request() {
+    let host = KeyHost {
+        jwk: serde_json::json!({
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "yD-oreWV0aEuPH94c_DGCtOvqIvFujzIoloNCcfjZyY",
+        }),
+        asks: std::sync::Mutex::new(Vec::new()),
+    };
+    let http = FakeHttp {
+        status: 200,
+        body: br#"{"credential":"jwt-1"}"#.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    assert!(
+        matches!(
+            request_credential(
+                &http,
+                &host,
+                &test_metadata(),
+                &test_token(),
+                "X",
+                "flow-1",
+                None,
+                Some("nonce-1"),
+            )
+            .await,
+            Err(CredentialError::Thumbprint(_))
+        ),
+        "an EC JWK without its y coordinate has no RFC 7638 thumbprint"
+    );
+    assert!(
+        http.sent.lock().expect("lock").is_empty(),
+        "no request body was sent to the issuer"
+    );
+}
+
 #[tokio::test]
 async fn a_bearer_token_does_not_carry_a_dpop_proof() {
     struct HeaderHttp {
@@ -1342,6 +1433,9 @@ async fn a_client_held_key_opens_the_response_through_the_decrypt_ask() {
             enc_values: vec!["A256GCM".to_owned()],
             required: true,
         },
+        // The issuer's flag alone: no delivery advertisement in this
+        // fixture, so required is the flag (WMP OpenID4x 3.1.5.1).
+        true,
     )
     .await
     .expect("negotiate");
@@ -1418,6 +1512,9 @@ async fn a_refusing_host_keeps_the_engine_held_pair() {
             enc_values: vec!["A256GCM".to_owned()],
             required: true,
         },
+        // The issuer's flag alone: no delivery advertisement in this
+        // fixture, so required is the flag (WMP OpenID4x 3.1.5.1).
+        true,
     )
     .await
     .expect("negotiate");

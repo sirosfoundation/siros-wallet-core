@@ -15,7 +15,9 @@ use wmp_mls::OpenMlsProvider;
 
 /// A adds B to a freshly created 0x0001 group; the Welcome answers.
 fn welcome_for_b(a: &OpenMlsProvider, b: &OpenMlsProvider) -> (String, String) {
-    let (group_id, _) = a.create_group(0x0001, &[]).expect("A creates the group");
+    let (group_id, _) = a
+        .create_group(0x0001, "", &[])
+        .expect("A creates the group");
     let package = b.generate_key_package(0x0001).expect("B's package");
     let (_commit, welcome) = a
         .add_member(&group_id, &package.key_package)
@@ -36,7 +38,7 @@ fn a_welcome_for_another_group_refuses_and_commits_nothing() {
     let (group_id, welcome) = welcome_for_b(&a, &b);
     // The declaration the misdelivery carries: another group's id.
     let (other_id, _) = a
-        .create_group(0x0001, &[])
+        .create_group(0x0001, "", &[])
         .expect("A creates the second group");
     assert_ne!(group_id, other_id, "two groups mint two ids");
 
@@ -68,7 +70,7 @@ fn a_welcome_for_another_group_refuses_and_commits_nothing() {
         let missing = b
             .encrypt(id, b"probe")
             .expect_err("the refused join committed nothing");
-        assert_eq!(missing.to_rpc().code, wmp_core::error::ERR_MLS_ERROR);
+        assert_eq!(missing.to_rpc().code, wmp_core::error::ERR_GROUP_NOT_FOUND);
     }
 
     // The refusal is not sticky: the group joins cleanly once declared
@@ -106,7 +108,7 @@ fn the_staged_split_holds_the_join_uncommitted() {
     let missing = b
         .encrypt(&group_id, b"probe")
         .expect_err("the staged join commits nothing");
-    assert_eq!(missing.to_rpc().code, wmp_core::error::ERR_MLS_ERROR);
+    assert_eq!(missing.to_rpc().code, wmp_core::error::ERR_GROUP_NOT_FOUND);
 
     // Committed: the group answers the round trip.
     let (joined, _epoch) = b.commit_staged(staged).expect("the commit lands");

@@ -2,6 +2,13 @@
 //! model (RFC 9449) — a compact JWS whose payload binds the request to the
 //! session. The proof travels as `Authorization: DPoP <proof-jws>` when the
 //! HTTPS transport cannot carry the client's credential at the TLS level.
+//!
+//! Two forms reach a receiver (RFC 9449 §7.1, wmp-core §4.4.8):
+//! the proof alone in the `Authorization` header (WMP's session-bound
+//! form), or — a standard RFC 9449 client — an access token under the
+//! `DPoP` scheme in `Authorization` with the proof in the `DPoP` header,
+//! in which case the proof MUST carry the `ath` hash of that token
+//! (RFC 9449 §4.2, §4.3 step 12).
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +27,14 @@ pub struct ProofPayload {
     /// authentication on `session.create` messages, mandatory otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sid: Option<String>,
+    /// The hash of the access token the proof is presented with (`ath`),
+    /// REQUIRED in that form (RFC 9449 §4.2: the base64url encoding of
+    /// the SHA-256 hash of the access token's ASCII; checked at
+    /// §4.3 step 12). Absent when the proof travels alone — the
+    /// `Authorization: DPoP <proof-jws>` form of §4.4.8, which binds
+    /// the request to the session through `sid` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ath: Option<String>,
 }
 
 impl ProofPayload {
@@ -31,6 +46,7 @@ impl ProofPayload {
             iat,
             jti: jti.to_owned(),
             sid: Some(sid.to_owned()),
+            ath: None,
         }
     }
 
@@ -43,6 +59,7 @@ impl ProofPayload {
             iat,
             jti: jti.to_owned(),
             sid: None,
+            ath: None,
         }
     }
 
@@ -51,18 +68,21 @@ impl ProofPayload {
         serde_json::to_vec(self).map_err(|_| ProofError::MalformedJws)
     }
 
-    /// Whether the proof's session binding is valid for this request
-    /// (§4.4.8). A `session.create` proof omits `sid`. Every other proof
-    /// carries the `sid` of the session the request names.
+    /// Whether the proof's session binding is valid for this request.
+    /// `session.create` carries no session id (PR #46), so `sid` is optional
+    /// there; every other request MUST carry it and it MUST match the
+    /// session the request names.
     pub fn session_binding_matches(
         &self,
         session_id: Option<&str>,
         is_session_create: bool,
     ) -> bool {
+        if is_session_create {
+            return true;
+        }
         match (&self.sid, session_id) {
-            (None, None) => is_session_create,
-            (Some(expected), Some(actual)) => !is_session_create && expected == actual,
-            (Some(_), None) | (None, Some(_)) => false,
+            (Some(expected), Some(actual)) => expected == actual,
+            _ => false,
         }
     }
 }
@@ -81,6 +101,14 @@ pub struct ProofHeader {
     /// The DID Document key id (for DID-authenticated sessions).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kid: String,
+    /// The client's public key in JWK form (RFC 9449 §4.2's `jwk`): the
+    /// standard DPoP proof's key material, whose private counterpart the
+    /// proof's signature demonstrates possession of (RFC 9449 §4.3
+    /// step 6). MUST NOT carry private material (step 7). The WMP form
+    /// carries `x5c` or `kid` instead (§4.4.8); the access-token form
+    /// (RFC 9449 §7) accepts either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwk: Option<serde_json::Value>,
 }
 
 /// The proof: a compact JWS (header.payload.signature).
@@ -92,89 +120,35 @@ pub struct Proof {
     pub payload: ProofPayload,
 }
 
-/// The proof's `typ` header (§4.4.8).
-pub const PROOF_TYPE: &str = "wmp-proof+jwt";
-
-/// Why a proof failed verification. Each variant is one check of §4.4.8.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+/// Why a proof failed verification.
+#[derive(Debug, PartialEq)]
 pub enum ProofError {
-    /// The receiver holds no trust anchor or no public URL, so it cannot
-    /// check the chain or the `htu`.
-    #[error("the receiver cannot check DPoP proofs")]
-    Unconfigured,
-    /// The proof is not a compact JWS with a JSON header and payload.
-    #[error("the proof is not a valid JWS")]
+    /// The proof is not a valid JWS.
     MalformedJws,
-    /// The `typ` header is not [`PROOF_TYPE`].
-    #[error("the proof type is not wmp-proof+jwt")]
-    ProofType,
-    /// The algorithm is not ES256, or the leaf's key does not take it.
-    #[error("the algorithm is not supported")]
+    /// The algorithm is not supported.
     UnsupportedAlgorithm,
-    /// The header carries no `x5c` chain.
-    #[error("the proof carries no certificate chain")]
-    NoCertificateChain,
-    /// An `x5c` entry is not standard base64 (RFC 7515 §4.1.6) of a DER
-    /// certificate.
-    #[error("the certificate chain does not parse")]
-    MalformedChain,
-    /// The signature does not verify under the leaf's key.
-    #[error("the signature is invalid")]
+    /// The signature is invalid.
     InvalidSignature,
-    /// The `x5c` chain holds more certificates than the receiver checks.
-    #[error("the certificate chain is too long")]
-    ChainTooLong,
-    /// The chain has no path to a trust anchor.
-    #[error("the certificate chain is untrusted")]
-    UntrustedChain,
-    /// The leaf's keyUsage or extKeyUsage excludes signing a client's
-    /// request (RFC 5280 §4.2.1.3, §4.2.1.12).
-    #[error("the leaf certificate's purpose excludes client signatures")]
-    LeafPurpose,
-    /// The leaf names no SAN URI, or more than one.
-    #[error("the leaf certificate names no single SAN URI")]
-    NoSubject,
     /// The session id does not match.
-    #[error("the session id does not match")]
     SessionMismatch,
     /// The HTTP method or URI does not match.
-    #[error("the HTTP method or URI does not match")]
     RequestMismatch,
     /// The timestamp is outside the skew tolerance.
-    #[error("the timestamp is outside the skew tolerance")]
     TimestampInvalid,
     /// The proof was already seen (replay).
-    #[error("the proof was already seen")]
     Replay,
-    /// The leaf's subject is not the principal the session is bound to.
-    #[error("the identity does not match the session's")]
+    /// The certificate chain is untrusted.
+    UntrustedChain,
+    /// The identity does not match.
     IdentityMismatch,
-}
-
-impl ProofError {
-    /// A stable identifier: the `error_description` of the RFC 9449 §7.1
-    /// challenge.
-    #[must_use]
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Unconfigured => "unconfigured",
-            Self::MalformedJws => "malformed_jws",
-            Self::ProofType => "proof_type",
-            Self::UnsupportedAlgorithm => "unsupported_algorithm",
-            Self::NoCertificateChain => "no_certificate_chain",
-            Self::MalformedChain => "malformed_chain",
-            Self::InvalidSignature => "invalid_signature",
-            Self::ChainTooLong => "chain_too_long",
-            Self::UntrustedChain => "untrusted_chain",
-            Self::LeafPurpose => "leaf_purpose",
-            Self::NoSubject => "no_subject",
-            Self::SessionMismatch => "session_mismatch",
-            Self::RequestMismatch => "request_mismatch",
-            Self::TimestampInvalid => "timestamp_invalid",
-            Self::Replay => "replay",
-            Self::IdentityMismatch => "identity_mismatch",
-        }
-    }
+    /// The `ath` claim does not hash the presented access token
+    /// (RFC 9449 §4.3 step 12: the proof's `ath` MUST equal the
+    /// base64url SHA-256 of the access token's ASCII).
+    AthMismatch,
+    /// The access token is not bound to the proof's public key
+    /// (RFC 9449 §4.3 step 12: the key the token's `cnf.jkt` names MUST
+    /// be the proof's key).
+    TokenKeyMismatch,
 }
 
 /// The parsed Authorization header's scheme.
@@ -217,7 +191,10 @@ impl<'a> ParsedAuth<'a> {
         if matches!(scheme, AuthScheme::Unknown) {
             return None;
         }
-        let (_, credential) = value.split_once(' ')?;
+        let credential = value
+            .split_once(' ')
+            .map(|(_, rest)| rest)
+            .unwrap_or_default();
         Some(Self { scheme, credential })
     }
 }

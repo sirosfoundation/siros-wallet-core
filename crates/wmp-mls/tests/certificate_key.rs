@@ -167,7 +167,7 @@ fn the_leaf_signs_with_the_certificates_own_key() {
         )
         .expect("the provider mints from the certificate's key");
         let (group_id, _) = provider
-            .create_group(case.suite, &[])
+            .create_group(case.suite, "", &[])
             .expect("the group mints");
         let info = provider
             .export_group_info(&group_id)
@@ -259,7 +259,7 @@ fn a_certificate_signed_member_runs_the_full_group_lifecycle() {
     )
     .expect("B mints from its own P-256 key");
     let (group_id, _) = a
-        .create_group(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM, &[])
+        .create_group(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM, "", &[])
         .expect("A creates on the P-256 suite");
     let package = b
         .generate_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
@@ -279,6 +279,21 @@ fn a_certificate_signed_member_runs_the_full_group_lifecycle() {
     assert_eq!(decrypted, plaintext, "the round trip answers the plaintext");
 }
 
+/// A key of an algorithm the suites do not carry (P-384) refuses the MLS
+/// error — fail closed, never a fresh-key fallback that would sign beside
+/// the certificate.
+#[test]
+fn an_unsupported_key_algorithm_refuses() {
+    let refused = OpenMlsProvider::for_identity_with_certificate_and_key(
+        "wallet-a",
+        Some(vec![P256_CERT_DER.to_vec()]),
+        Some(P384_KEY_PKCS8.to_vec()),
+    )
+    .map(|provider| provider.identity().to_owned())
+    .expect_err("a P-384 key refuses");
+    assert_eq!(refused.to_rpc().code, wmp_core::error::ERR_MLS_ERROR);
+}
+
 /// RFC 9420 §5.3: the leaf certificate's key is the LeafNode's
 /// `signature_key`. The provider refuses, with the MLS error, each key
 /// that is not the leaf's: never a fresh key that signs beside the
@@ -287,12 +302,6 @@ fn a_certificate_signed_member_runs_the_full_group_lifecycle() {
 fn the_provider_refuses_a_key_that_is_not_the_leafs() {
     let chain = || vec![P256_CERT_DER.to_vec()];
     let refusals = [
-        (
-            "a P-384 key",
-            chain(),
-            Some(P384_KEY_PKCS8.to_vec()),
-            wmp_core::binding::BindingError::PrivateKey.to_string(),
-        ),
         (
             "another P-256 key",
             chain(),
@@ -402,46 +411,118 @@ fn a_certificate_bound_members_package_carries_the_chain_and_the_signers_key() {
     );
 }
 
-/// RFC 9420 §5.3 writes the X.509 credential as `Certificate
-/// certificates<V>`, each certificate an `opaque cert_data<V>`. Each length
-/// prefix is RFC 9420 §2.1.2's variable-size integer: one byte to 63, two
-/// bytes to 16383, four bytes to 2^30 - 1. The chain's entries after the
-/// leaf are opaque bytes of each boundary length.
-#[test]
-fn the_x509_credential_prefixes_each_certificate_with_its_rfc_9420_length() {
-    let blob = |len: usize| vec![0xa5_u8; len];
-    // The leaf: 332 bytes, the two-byte form 0x4000 | 332.
-    let rows: [(Vec<u8>, &[u8]); 5] = [
-        (P256_CERT_DER.to_vec(), &[0x41, 0x4c]),
-        (blob(63), &[0x3f]),
-        (blob(64), &[0x40, 0x40]),
-        (blob(16383), &[0x7f, 0xff]),
-        (blob(16384), &[0x80, 0x00, 0x40, 0x00]),
-    ];
-    let mut expected = Vec::new();
-    for (cert, prefix) in &rows {
-        expected.extend_from_slice(prefix);
-        expected.extend_from_slice(cert);
-    }
+// ─── The chain's length prefixes: the RFC 9420 §2.1.2 varint ────────────────
+
+/// The credential content of a member configured with `chain`, read
+/// back through openmls's own wire decoder (the oracle walk above). The
+/// chain's leaf is the P-256 fixture, whose key the member signs with
+/// (RFC 9420 §5.3); the entries after the leaf are opaque bytes.
+fn credential_content(chain: Vec<Vec<u8>>) -> Vec<u8> {
     let provider = OpenMlsProvider::for_identity_with_certificate_and_key(
         "wallet-a",
-        Some(rows.iter().map(|(cert, _)| cert.clone()).collect()),
+        Some(chain),
         Some(P256_KEY_PKCS8.to_vec()),
     )
-    .expect("the provider mints from the certificate's key");
+    .expect("the provider mints from the leaf's P-256 key");
     let package = provider
         .generate_key_package(wmp_core::mls::CIPHER_SUITE_P256_AES128_GCM)
-        .expect("the package mints");
+        .expect("the P-256 signer serves the 0x0002 suite");
     use openmls::prelude::tls_codec::Deserialize as _;
+    use openmls_traits::OpenMlsProvider as _;
+    let crypto = openmls_rust_crypto::OpenMlsRustCrypto::default();
     let package_in = openmls::key_packages::KeyPackageIn::tls_deserialize_exact(
         decode(&package.key_package).as_slice(),
     )
     .expect("the package parses off the wire");
-    let content = package_in
-        .unverified_credential()
-        .credential
+    let parsed = package_in
+        .validate(
+            crypto.crypto(),
+            openmls::versions::ProtocolVersion::default(),
+        )
+        .expect("the package validates");
+    parsed
+        .leaf_node()
+        .credential()
         .serialized_content()
-        .to_vec();
-    assert_eq!(content.len(), expected.len(), "the content's length");
-    assert!(content == expected, "the content is the prefixed chain");
+        .to_vec()
+}
+
+/// Each certificate's length rides the MLS varint (RFC 9420 §2.1.2,
+/// Table 1) — the exact prefix bytes for each boundary, straight off
+/// the RFC's own worked examples and table:
+///
+/// - `0x25` = 37 (the RFC's own single-byte example);
+/// - `0x7bbd` = 15293 (the RFC's own two-byte example);
+/// - `0x43 0x36` = 822 (the interop's live case);
+/// - 63/64 the one- and two-byte boundary; 16383/16384 the two- and
+///   four-byte boundary — the capped write (#291) answered 16383's
+///   prefix for every longer chain, and 64-127 took the one-byte form,
+///   which decodes as a two-byte prefix eating the first DER byte.
+#[test]
+fn the_chain_lengths_ride_the_rfc9420_varint() {
+    let cases: &[(usize, &[u8])] = &[
+        (37, &[0x25]),
+        (63, &[0x3F]),
+        (64, &[0x40, 0x40]),
+        (127, &[0x40, 0x7F]),
+        (128, &[0x40, 0x80]),
+        (822, &[0x43, 0x36]),
+        (15293, &[0x7B, 0xBD]),
+        (16383, &[0x7F, 0xFF]),
+        (16384, &[0x80, 0x00, 0x40, 0x00]),
+        (20000, &[0x80, 0x00, 0x4E, 0x20]),
+    ];
+    for &(len, prefix) in cases {
+        let cert = vec![0xA5; len];
+        let content = credential_content(vec![P256_CERT_DER.to_vec(), cert.clone()]);
+        let expected = [&[0x41, 0x4C][..], P256_CERT_DER, prefix, cert.as_slice()].concat();
+        assert_eq!(
+            content, expected,
+            "a {len}-byte certificate takes the RFC 9420 §2.1.2 varint's exact form",
+        );
+    }
+}
+
+/// A chain is the RFC 9420 §5.3 `Certificate certificates<V>` VECTOR:
+/// each member its own varint length, concatenated in order — the
+/// 332-byte fixture followed by a 16384-byte member crosses the varint's
+/// two- and four-byte forms in one chain.
+#[test]
+fn a_chain_prefixes_each_certificate_in_order() {
+    let long = vec![0x5C; 16384];
+    let content = credential_content(vec![P256_CERT_DER.to_vec(), long.clone()]);
+    let expected = [
+        &[0x41, 0x4C][..],
+        P256_CERT_DER,
+        &[0x80, 0x00, 0x40, 0x00][..],
+        long.as_slice(),
+    ]
+    .concat();
+    assert_eq!(content, expected);
+}
+
+/// The chain arrives WITH its leaf's private key or not at all (#291,
+/// RFC 9420 §5.3: the end-entity certificate's subjectPublicKeyInfo
+/// MUST be the credential's signature key): a chain without the key
+/// refuses — never a fresh Ed25519 pair minted beside the chain,
+/// signing with a key the certificate never certified.
+#[test]
+fn a_chain_without_its_key_refuses() {
+    let refused = OpenMlsProvider::for_identity_with_certificate(
+        "wallet-a",
+        Some(vec![P256_CERT_DER.to_vec()]),
+    )
+    .map(|provider| provider.identity().to_owned())
+    .expect_err("the chain without its key refuses");
+    assert_eq!(refused.to_rpc().code, wmp_core::error::ERR_MLS_ERROR);
+    let data = refused.to_rpc().data.expect("the refusal names the key");
+    let data: serde_json::Value = serde_json::from_str(data.get()).expect("JSON data");
+    assert!(
+        data.to_string().contains("private key"),
+        "the refusal says the key is missing: {data}",
+    );
+    // The no-chain form still mints (the basic credential's own fresh
+    // key — coherent without a certificate to bind).
+    OpenMlsProvider::for_identity_with_certificate("wallet-a", None)
+        .expect("the no-chain form still mints");
 }

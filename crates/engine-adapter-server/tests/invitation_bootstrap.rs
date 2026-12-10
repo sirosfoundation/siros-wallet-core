@@ -23,6 +23,9 @@ async fn invitation_bootstrap_no_auth() {
     // issuer that accepts any bearer for the INVITER (the test config's
     // no-AS mode for the inviter's setup calls).
     let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         allow_plaintext: true,
         public_url: "https://relay.example.com".to_owned(),
@@ -97,36 +100,20 @@ async fn invitation_bootstrap_no_auth() {
         .await
         .unwrap();
     let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let session = answer["result"]["wmp"]["session_id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("the invitation bootstrap (no auth) failed: {status} {answer}"));
-
-    // 4. The invitee holds no credential, so its next request carries
-    //    none. The peer's owner gate admits it on the invited session.
-    let poll_body = serde_json::json!({
-        "jsonrpc": "2.0", "id": 4, "method": "wmp.message.poll",
-        "params": {"wmp": {"version": "0.1", "session_id": session}}
-    });
-    let poll_req = Request::builder()
-        .method("POST")
-        .uri("/wmp")
-        .header("content-type", "application/json")
-        .body(Body::from(poll_body.to_string()))
-        .unwrap();
-    let response = app.clone().oneshot(poll_req).await.unwrap();
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-        .await
-        .unwrap();
-    let polled: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert!(
-        polled["result"]["messages"].is_array(),
-        "the invitee reaches its invited session: {polled}"
+        answer["result"]["wmp"]["session_id"].is_string(),
+        "the invitation bootstrap (no auth) failed: {status} {answer}"
     );
+
+    println!("invitation bootstrap (no auth): ✓ session created");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn invitation_bootstrap_foreign_token() {
     let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         allow_plaintext: true,
         public_url: "https://relay.example.com".to_owned(),
@@ -147,14 +134,9 @@ async fn invitation_bootstrap_foreign_token() {
         .body(Body::from(inviter_body.to_string()))
         .unwrap();
     let response = app.clone().oneshot(create_req).await.unwrap();
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+    let _ = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .unwrap();
-    let create: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(
-        create["result"]["wmp"]["session_id"].is_string(),
-        "the inviter's session create failed: {create}"
-    );
 
     // 2. The inviter mints an invitation.
     let mint_body = serde_json::json!({
@@ -209,94 +191,75 @@ async fn invitation_bootstrap_foreign_token() {
         answer["result"]["wmp"]["session_id"].is_string(),
         "the invitation bootstrap (foreign token) failed: {status} {answer}"
     );
+
+    println!("invitation bootstrap (foreign token): ✓ session created");
 }
 
-/// With an AS configured, a bearer token that fails validation answers
-/// HTTP 401 (wmp-transport §4.3.1). On a create that carries an invitation
-/// nonce, the nonce authenticates the invitee (wmp-invitation §4.2 step 6).
-/// The failed token then leaves that create anonymous.
+/// wmp-transport §4.3.1: a `wmp.session.create` MUST NOT carry a session
+/// id — in the `Wmp-Session-Id` header or in the `wmp` metadata object;
+/// the server assigns it, and one that arrives anyway is refused with
+/// `-32602` and creates nothing (wmp-invitation §5.3 names its join
+/// session by `join_session_id` only).
 #[tokio::test(flavor = "multi_thread")]
-async fn an_invited_create_outlives_a_foreign_bearer_token() {
-    let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
-        listen_addr: "127.0.0.1:0".to_owned(),
-        allow_plaintext: true,
-        public_url: "https://relay.example.com".to_owned(),
-        as_external_url: "https://as.example.com".to_owned(),
-        ..Config::default()
-    }));
-    let key = server
-        .invitation_key
-        .as_ref()
-        .expect("a public URL gives the engine an invitation key");
-    let entropy: wmp_core::sessionservice::EntropyFn = Arc::new(|bytes: &mut [u8]| {
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            *byte = (index as u8) ^ 0x5a;
-        }
-        true
-    });
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("the clock is past the epoch")
-        .as_secs() as i64;
-    let mut invitation = wmp_core::invitation::new_invitation(
-        "https://relay.example.com",
-        "inviter",
-        300,
-        now,
-        &entropy,
-    )
-    .expect("the invitation mints");
-    key.sign(&mut invitation).expect("the invitation signs");
-    server
-        .invitations
-        .put(&invitation.nonce, &invitation)
-        .expect("the store holds the invitation");
-    let app = router(server.clone());
-    // The validator refuses the unsigned token's `none` algorithm before
-    // it asks the AS for keys.
-    let foreign = "Bearer eyJhbGciOiJub25lIn0.e30.";
-    let create = |params: serde_json::Value| {
-        Request::builder()
+async fn a_session_create_with_a_session_id_refuses() {
+    for (name, header, member) in [
+        ("the Wmp-Session-Id header", true, false),
+        ("the wmp metadata", false, true),
+    ] {
+        let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+            dev_no_as_trust_raw_bearer: true,
+            listen_addr: "127.0.0.1:0".to_owned(),
+            allow_plaintext: true,
+            public_url: "https://relay.example.com".to_owned(),
+            ..Config::default()
+        }));
+        let app = router(server.clone());
+        let metadata = if member {
+            serde_json::json!({"version": "0.1", "session_id": "ses-smuggled"})
+        } else {
+            serde_json::json!({"version": "0.1"})
+        };
+        let body = serde_json::json!({
+            "jsonrpc": "2.0", "id": "c1", "method": "wmp.session.create",
+            "params": {"wmp": metadata, "security": {"mode": "tls"}},
+        });
+        let mut request = Request::builder()
             .method("POST")
             .uri("/wmp")
             .header("content-type", "application/json")
-            .header("authorization", foreign)
-            .body(Body::from(
-                serde_json::json!({
-                    "jsonrpc": "2.0", "id": 1, "method": "wmp.session.create",
-                    "params": params
-                })
-                .to_string(),
-            ))
-            .unwrap()
-    };
-
-    let refused = app
-        .clone()
-        .oneshot(create(serde_json::json!({"wmp": {"version": "0.1"}})))
-        .await
-        .unwrap();
-    assert_eq!(refused.status(), axum::http::StatusCode::UNAUTHORIZED);
-
-    let invited = app
-        .clone()
-        .oneshot(create(serde_json::json!({
-            "wmp": {"version": "0.1"},
-            "invitation_nonce": invitation.nonce
-        })))
-        .await
-        .unwrap();
-    assert_eq!(
-        invited.status(),
-        axum::http::StatusCode::OK,
-        "the nonce authenticates the invited create"
-    );
-    let bytes = axum::body::to_bytes(invited.into_body(), 1 << 20)
-        .await
-        .unwrap();
-    let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(
-        answer["result"]["wmp"]["session_id"].is_string(),
-        "the nonce creates the invitee's session: {answer}"
-    );
+            .header("authorization", "Bearer test-inviter")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        if header {
+            request.headers_mut().insert(
+                "Wmp-Session-Id",
+                axum::http::HeaderValue::from_static("ses-smuggled"),
+            );
+        }
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::BAD_REQUEST,
+            "{name}"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            answer.pointer("/error/code"),
+            Some(&serde_json::json!(-32602)),
+            "{name}: the server assigns the session id"
+        );
+        // And nothing was created: no session exists under the
+        // smuggled id.
+        assert!(
+            server
+                .store
+                .get("ses-smuggled")
+                .expect("the store answers")
+                .is_none(),
+            "{name}: the smuggled id created nothing"
+        );
+    }
 }

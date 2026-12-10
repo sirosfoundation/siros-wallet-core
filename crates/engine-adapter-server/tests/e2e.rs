@@ -293,6 +293,9 @@ async fn the_engine_serves_an_issuance_and_its_notification_end_to_end() {
 
     // ── The engine server, wired to the scripted world ─────────────────
     let server = Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         allow_plaintext: true,
         pdp_url: pdp,
@@ -343,6 +346,7 @@ async fn the_engine_serves_an_issuance_and_its_notification_end_to_end() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer e2e-test")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -840,6 +844,9 @@ async fn the_engine_serves_a_client_held_encrypted_issuance_end_to_end() {
 
     // ── The engine server, wired to the scripted world ───────────────
     let server = Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         allow_plaintext: true,
         pdp_url: pdp,
@@ -882,6 +889,7 @@ async fn the_engine_serves_a_client_held_encrypted_issuance_end_to_end() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer e2e-test")
                 .body(Body::empty())
                 .expect("build"),
         )

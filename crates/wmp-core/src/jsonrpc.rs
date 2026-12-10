@@ -60,60 +60,6 @@ impl Request {
             Some(id) => id.get() == "null",
         }
     }
-
-    /// The session the request names: `params.wmp.session_id`, and on
-    /// `wmp.session.resume` also `params.session_id` (wmp-core §3.2,
-    /// §4.5.1). An empty or `null` member names no session.
-    ///
-    /// `params` and `wmp` must be objects (wmp-core §3.1, §3.2). serde
-    /// reads a JSON array into a struct by position, so an array would
-    /// name a session that this reading does not see.
-    ///
-    /// # Errors
-    ///
-    /// `-32602` when `params` or `wmp` is not an object, when a session
-    /// member is not a string, or when two members name different sessions
-    /// (wmp-transport §4.5).
-    pub fn named_session(&self) -> Result<Option<String>, RpcError> {
-        let refuse = |reason: &str| {
-            RpcError::new(
-                crate::error::ERR_INVALID_PARAMS,
-                Some(serde_json::json!({ "reason": reason })),
-            )
-        };
-        let params: serde_json::Value = match &self.params {
-            Some(params) => {
-                serde_json::from_str(params.get()).map_err(|_| refuse("params is not JSON"))?
-            }
-            None => serde_json::Value::Null,
-        };
-        let params = match params {
-            serde_json::Value::Object(params) => params,
-            serde_json::Value::Null => return Ok(None),
-            _ => return Err(refuse("params is not an object")),
-        };
-        let session =
-            |holder: &serde_json::Map<String, serde_json::Value>| match holder.get("session_id") {
-                None | Some(serde_json::Value::Null) => Ok(None),
-                Some(serde_json::Value::String(id)) if id.is_empty() => Ok(None),
-                Some(serde_json::Value::String(id)) => Ok(Some(id.clone())),
-                Some(_) => Err(refuse("session_id is not a string")),
-            };
-        let in_metadata = match params.get("wmp") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(serde_json::Value::Object(wmp)) => session(wmp)?,
-            Some(_) => return Err(refuse("wmp is not an object")),
-        };
-        if self.method != crate::methods::METHOD_SESSION_RESUME {
-            return Ok(in_metadata);
-        }
-        match (in_metadata, session(&params)?) {
-            (Some(first), Some(second)) if first != second => {
-                Err(refuse("the request names two sessions"))
-            }
-            (first, second) => Ok(first.or(second)),
-        }
-    }
 }
 
 /// A JSON-RPC 2.0 response.

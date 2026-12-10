@@ -190,11 +190,10 @@ impl McpToolProfile {
         if !self.enabled {
             return Err(not_supported("this engine answers no MCP tools"));
         }
-        let named = match params.pointer("/wmp/session_id") {
-            None | Some(serde_json::Value::Null) => "",
-            Some(serde_json::Value::String(id)) => id.as_str(),
-            Some(_) => return Err(HandlerError::Rpc(RpcError::code(ERR_INVALID_PARAMS))),
-        };
+        let named = params
+            .pointer("/wmp/session_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
         let Some(session) = ctx.session.as_ref() else {
             if named.is_empty() {
                 return Err(not_supported(
@@ -210,7 +209,7 @@ impl McpToolProfile {
             )));
         };
         if let Some(clock) = &self.clock {
-            if session.is_expired(wmp_core::sessionservice::read_clock(clock)?) {
+            if session.is_expired(clock()) {
                 return Err(HandlerError::Rpc(RpcError::new(
                     ERR_SESSION_EXPIRED,
                     Some(serde_json::json!({
@@ -368,28 +367,31 @@ impl McpToolProfile {
     fn status_report(&self) -> serde_json::Value {
         let sessions = match &self.state {
             Some(state) => {
-                let now = match &self.clock {
-                    Some(clock) => clock(),
-                    None => wmp_core::sessionservice::system_now(),
-                };
-                // A clock that cannot read the time counts nothing.
-                match now.map(|now| state.store.list(now)) {
+                let now = self
+                    .clock
+                    .as_ref()
+                    .map(|clock| clock())
+                    .unwrap_or_else(|| crate::handler::system_clock()());
+                match state.store.list(now) {
                     // The live sessions, never a stale count: the read is
                     // the probe the readiness route reads.
-                    Ok(Ok(sessions)) => serde_json::json!(sessions.len()),
-                    Ok(Err(_)) | Err(_) => serde_json::json!(UNAVAILABLE),
+                    Ok(sessions) => serde_json::json!(sessions.len()),
+                    Err(_) => serde_json::json!(UNAVAILABLE),
                 }
             }
             None => serde_json::json!(UNAVAILABLE),
         };
         let outbox_backlog = match &self.state {
-            Some(state) => {
-                let backlog = state.outbox.backlog();
-                serde_json::json!({
+            Some(state) => match state.outbox.backlog() {
+                Ok(backlog) => serde_json::json!({
                     "session_logs": backlog.session_logs,
                     "retained_events": backlog.retained_events,
-                })
-            }
+                }),
+                // A poisoned log is UNAVAILABLE (issue #237): the debug
+                // tool never reports a stale fill level as if it were
+                // read — the same honest shape as the store's Err above.
+                Err(crate::PoisonedLock) => serde_json::json!(UNAVAILABLE),
+            },
             None => serde_json::json!(UNAVAILABLE),
         };
         serde_json::json!({

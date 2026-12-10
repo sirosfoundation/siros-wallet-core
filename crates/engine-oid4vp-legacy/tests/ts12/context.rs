@@ -322,7 +322,7 @@ pub(crate) fn test_context(host: Arc<WalletHost>, http: Arc<ScriptedHttp>) -> Fl
             )
             .expect("session service"),
         ),
-        Arc::new(|| Ok(0)),
+        Arc::new(|| 0),
     ));
     let peer = wmp_core::peer::PeerBuilder::new(handler)
         .session_store(store)

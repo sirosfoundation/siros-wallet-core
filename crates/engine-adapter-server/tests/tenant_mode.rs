@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::Request;
 use engine_adapter_server::config::Config;
 use engine_adapter_server::EngineServer;
 use tower::ServiceExt;
@@ -134,85 +134,79 @@ async fn tenant_server(
     (Arc::new(EngineServer::new(config)), base)
 }
 
-/// A JSON-RPC request with the bearer token, answering the HTTP response.
-async fn send_wmp(
-    server: &Arc<EngineServer>,
-    token: &str,
-    body: serde_json::Value,
-) -> axum::response::Response {
+/// `wmp.session.create` with the bearer token, answering the session id
+/// (empty on a refusal). The flow starts below name their session —
+/// core §3.2's no-session rule (spec #80) and the engine's own
+/// session-ownership gate (#276) both demand one the caller owns.
+async fn create_session(server: &Arc<EngineServer>, token: &str) -> String {
     let app = engine_adapter_server::transport::router(server.clone());
     let request = Request::builder()
         .method("POST")
         .uri("/wmp")
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {token}"))
-        .body(Body::from(body.to_string()))
+        .body(Body::from(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": "req-create",
+                "method": "wmp.session.create",
+                "params": {
+                    "wmp": { "version": "0.1" },
+                    "security": { "mode": "tls" },
+                }
+            })
+            .to_string(),
+        ))
         .expect("build request");
-    app.oneshot(request).await.expect("serve")
-}
-
-/// A JSON-RPC request with the bearer token, answering the JSON-RPC reply.
-async fn post_wmp(
-    server: &Arc<EngineServer>,
-    token: &str,
-    body: serde_json::Value,
-) -> serde_json::Value {
-    let response = send_wmp(server, token, body).await;
+    let response = app.oneshot(request).await.expect("serve");
     let body = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .expect("read body");
-    serde_json::from_slice(&body).unwrap_or_default()
-}
-
-/// The session the token's principal creates. The flow starts name it,
-/// because the peer's owner gate admits a start only on an owned session.
-async fn create_session(server: &Arc<EngineServer>, token: &str) -> String {
-    let reply = post_wmp(
-        server,
-        token,
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": "req-create",
-            "method": "wmp.session.create",
-            "params": {
-                "wmp": { "version": "0.1" },
-                "capabilities_offered": { "flows": {} },
-                "security": { "mode": "tls" }
-            }
-        }),
-    )
-    .await;
+    let reply: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
     reply
         .pointer("/result/wmp/session_id")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or_else(|| panic!("the token creates a session: {reply}"))
+        .unwrap_or_default()
         .to_owned()
 }
 
-/// The `wmp.flow.start` request in `session`.
-fn flow_start(session: &str, flow_type: &str) -> serde_json::Value {
-    serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": "req-flow",
-        "method": "wmp.flow.start",
-        "params": {
-            "wmp": { "version": "0.1", "session_id": session },
-            "flow_id": "flow-gate-1",
-            "flow_type": flow_type,
-            "params": {},
-        }
-    })
-}
-
-/// `wmp.flow.start` in `session` with the bearer token, answering the
-/// JSON-RPC reply.
+/// `wmp.flow.start` with the bearer token, naming `session`, answering
+/// the JSON-RPC reply.
 async fn post_flow_start(
     server: &Arc<EngineServer>,
     token: &str,
     session: &str,
     flow_type: &str,
 ) -> serde_json::Value {
-    post_wmp(server, token, flow_start(session, flow_type)).await
+    let app = engine_adapter_server::transport::router(server.clone());
+    let request = Request::builder()
+        .method("POST")
+        .uri("/wmp")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": "req-flow",
+                "method": "wmp.flow.start",
+                "params": {
+                    // Core §3.2's no-session rule (spec #80): the flow
+                    // start names its session — one the caller owns
+                    // (#276's ownership gate).
+                    "wmp": { "version": "0.1", "session_id": session },
+                    "flow_id": "flow-gate-1",
+                    "flow_type": flow_type,
+                    "params": {},
+                }
+            })
+            .to_string(),
+        ))
+        .expect("build request");
+    let response = app.oneshot(request).await.expect("serve");
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("read body");
+    serde_json::from_slice(&body).unwrap_or_default()
 }
 
 /// The error code a WMP refusal answers, `None` for a result.
@@ -245,6 +239,7 @@ async fn a_fresh_tenant_token_passes_the_flow_start_gate() {
         (now, None),
     );
     let session = create_session(&server, &token).await;
+    assert!(!session.is_empty(), "the fresh token creates its session");
     let reply = post_flow_start(&server, &token, &session, "test.unregistered").await;
     assert_eq!(
         error_code(&reply),
@@ -271,9 +266,23 @@ async fn a_stale_tenant_token_starts_no_flow() {
         "ri",
         (1000, Some(2000)),
     );
-    // The cut-off gates the flow start alone, so the stale token still
-    // creates the session it starts in.
-    let session = create_session(&server, &token).await;
+    // The tenant's own session, minted by a fresh sibling token: the
+    // stale token's refusal is the transport's own (it fires before any
+    // session resolves), and the start still names one its tenant owns.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default();
+    let fresh = access_token(
+        &private,
+        &base,
+        "pseudonym-alpha",
+        "acme",
+        "jti-2-fresh",
+        "ri",
+        (now, None),
+    );
+    let session = create_session(&server, &fresh).await;
     let reply = post_flow_start(&server, &token, &session, "test.unregistered").await;
     assert_eq!(
         error_code(&reply),
@@ -319,8 +328,11 @@ async fn a_pseudonym_rotation_passes_the_flow_start_gate() {
         "ri",
         (now, None),
     );
-    // The tenant owns the session, so the successor pseudonym reaches it.
     let session = create_session(&server, &first).await;
+    assert!(
+        !session.is_empty(),
+        "the pseudonym's token creates the session"
+    );
     for token in [&first, &second] {
         let reply = post_flow_start(&server, token, &session, "test.unregistered").await;
         assert_eq!(
@@ -332,10 +344,8 @@ async fn a_pseudonym_rotation_passes_the_flow_start_gate() {
 }
 
 /// A revoked `jti` refuses every later bearer (G2's per-token
-/// revocation): the blacklist is consulted on each bearer validation.
-/// The token that passed a moment ago now answers HTTP 401, because a
-/// request with no valid credentials gets that answer (wmp-transport
-/// §4.3.1).
+/// revocation): the blacklist is consulted on each bearer validation,
+/// so the token that passed a moment ago now answers as anonymous.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_jti_starts_no_flow() {
     let private = jose_rs::jwk::generate::generate_ec("P-256").expect("key");
@@ -356,6 +366,7 @@ async fn a_revoked_jti_starts_no_flow() {
     );
 
     let session = create_session(&server, &token).await;
+    assert!(!session.is_empty(), "the token creates its session");
     let before = post_flow_start(&server, &token, &session, "test.unregistered").await;
     assert_eq!(
         error_code(&before),
@@ -364,15 +375,11 @@ async fn a_revoked_jti_starts_no_flow() {
     );
 
     server.revoke_jti("jti-revoked");
-    let after = send_wmp(&server, &token, flow_start(&session, "test.unregistered")).await;
-    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+    let after = post_flow_start(&server, &token, &session, "test.unregistered").await;
     assert_eq!(
-        after
-            .headers()
-            .get("www-authenticate")
-            .and_then(|value| value.to_str().ok()),
-        Some("Bearer error=\"invalid_token\""),
-        "the refusal challenges the bearer token (RFC 6750 §3.1)"
+        error_code(&after),
+        Some(-31002),
+        "the revoked token answers as anonymous: {after}"
     );
 }
 
@@ -398,6 +405,7 @@ async fn user_mode_gate_is_unchanged() {
         (now, None),
     );
     let session = create_session(&server, &token).await;
+    assert!(!session.is_empty(), "the fresh token creates its session");
     let reply = post_flow_start(&server, &token, &session, "test.unregistered").await;
     assert_eq!(
         error_code(&reply),
@@ -414,6 +422,8 @@ async fn user_mode_gate_is_unchanged() {
         "ri",
         (1000, Some(2000)),
     );
+    // The stale token's refusal is the transport's own staleness gate,
+    // which fires before any session resolves.
     let reply = post_flow_start(&server, &stale, &session, "test.unregistered").await;
     assert_eq!(
         error_code(&reply),

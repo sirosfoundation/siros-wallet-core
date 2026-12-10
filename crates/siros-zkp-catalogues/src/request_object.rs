@@ -149,21 +149,18 @@ impl CheckedRequest {
     }
 
     /// The SessionTranscript of this request's `Handover` (OpenID4VP 1.0, B.2.6), for the
-    /// response-encryption key whose JWK SHA-256 Thumbprint is `jwk_thumbprint` (Section 8.3
+    /// response-encryption key whose JWK SHA-256 Thumbprint is `thumbprint` (Section 8.3
     /// picks the key).
     ///
     /// # Errors
     ///
     /// [`HandoverError::KeyNotInRequest`] when no encryption key has that thumbprint: the
     /// session binds only values of the validated Request Object and its Verifier's metadata.
-    pub fn transcript(
-        &self,
-        jwk_thumbprint: Thumbprint,
-    ) -> Result<SessionTranscript, HandoverError> {
+    pub fn transcript(&self, thumbprint: Thumbprint) -> Result<SessionTranscript, HandoverError> {
         let known = self
             .encryption_keys
             .iter()
-            .any(|key| ec_jwk_thumbprint(key) == Some(jwk_thumbprint));
+            .any(|key| jwk_thumbprint(key) == Some(thumbprint));
         if !known {
             return Err(HandoverError::KeyNotInRequest(KeyNotInRequest));
         }
@@ -171,12 +168,12 @@ impl CheckedRequest {
             Endpoint::Origin(origin) => Handover::DcApi {
                 origin,
                 nonce: &self.nonce,
-                thumbprint: Some(jwk_thumbprint),
+                thumbprint: Some(thumbprint),
             },
             Endpoint::ResponseUri(uri) => Handover::Redirect {
                 client_id: &self.client_id,
                 nonce: &self.nonce,
-                thumbprint: Some(jwk_thumbprint),
+                thumbprint: Some(thumbprint),
                 response_uri: HandoverUri::new(uri),
             },
         };
@@ -195,13 +192,11 @@ pub enum HandoverError {
     Cbor(#[source] CborError),
 }
 
-/// The JWK SHA-256 Thumbprint (RFC 7638) of an EC public key `jwk` the wallet can agree a key
-/// with, its `kid` present (OpenID4VP 1.0, Section 5.1): `None` for another key.
+/// The JWK SHA-256 Thumbprint (RFC 7638) of a public key `jwk` the wallet can agree a key with,
+/// its `kid` present (OpenID4VP 1.0, Section 5.1): an EC key (RFC 7638, Section 3.2) or an OKP
+/// key (RFC 8037, Section 2). `None` for another key.
 #[must_use]
-pub fn ec_jwk_thumbprint(jwk: &Value) -> Option<Thumbprint> {
-    if jwk.get("kty").and_then(Value::as_str) != Some("EC") {
-        return None;
-    }
+pub fn jwk_thumbprint(jwk: &Value) -> Option<Thumbprint> {
     let written = jwk.to_string();
     let node = Node::parse(&written).ok()?;
     Thumbprint::of(&AgreeableKey::of(&node)?)

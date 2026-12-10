@@ -348,10 +348,7 @@ impl FlowContext {
         sub: &Arc<SubFlow>,
         timeout: Duration,
     ) -> SubFlowResult {
-        let mut meta = match self.meta_of() {
-            Ok(meta) => meta,
-            Err(err) => return SubFlowResult::Send(err),
-        };
+        let mut meta = self.meta_of();
         meta.session_id = sub.session_id.clone();
         let start = FlowStartParams {
             wmp: meta,
@@ -411,14 +408,9 @@ impl FlowContext {
     /// after the answer to the start arrived, so the cancel cannot overtake
     /// a start that is still on its way.
     fn cancel_sub_flow(&self, peer: &Arc<dyn PeerContext>, sub: &Arc<SubFlow>) {
-        // A cancel without its metadata cannot go out, like one the peer
-        // cannot take: the cancel is best effort.
-        let Ok(own) = self.meta_of() else {
-            return;
-        };
         let meta = Metadata {
             session_id: sub.session_id.clone(),
-            ..own
+            ..self.meta_of()
         };
         let cancel = FlowCancelParams {
             wmp: meta,
@@ -465,7 +457,7 @@ impl FlowContext {
         });
     }
 
-    fn meta_of(&self) -> Result<Metadata, HandlerError> {
+    fn meta_of(&self) -> Metadata {
         self.meta()
     }
 }

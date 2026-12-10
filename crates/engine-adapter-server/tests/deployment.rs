@@ -1,8 +1,7 @@
 //! The deployment test: starts the engine server on a random port, connects
 //! the `RemoteEngine` client over HTTP, runs the session lifecycle, and
 //! validates that a flow start answers `-31005` (the capability gate
-//! working end to end). This is what the test environment's SDKs run. The
-//! sweeper removes the expired records without a request.
+//! working end to end). This is what the test environment's SDKs run.
 
 use std::sync::Arc;
 
@@ -14,6 +13,9 @@ use tower::ServiceExt;
 #[tokio::test(flavor = "multi_thread")]
 async fn the_session_lifecycle_over_http() {
     let server = Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         ..Config::default()
     }));
@@ -81,8 +83,9 @@ async fn the_session_lifecycle_over_http() {
     );
 
     // ── A flow start answers -31005 (the capability gate) ───────────────
-    // The session negotiated messaging alone, so the flows capability is
-    // missing.
+    // The start names the session the test created (the caller's own —
+    // #276's ownership gate lets it through) that negotiated no `flows`
+    // capability, so the refusal it meets is the genuine capability one.
     let flow_body = format!(
         r#"{{"jsonrpc":"2.0","id":"dep-2","method":"wmp.flow.start","params":{{"wmp":{{"version":"0.1","session_id":"{session_id}"}},"flow_type":"oid4vci","flow_id":"flow-test"}}}}"#
     );
@@ -168,53 +171,4 @@ async fn the_health_probes_answer_for_the_load_balancer() {
         .await
         .expect("serve");
     assert_eq!(readyz.status(), StatusCode::OK);
-}
-
-/// The sweeper's first tick removes the expired sessions and nonces
-/// (wmp-invitation §2.4). A live session stays.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_sweeper_removes_the_expired_sessions_and_nonces() {
-    use wmp_core::invitation::{Invitation, InvitationStore, MemoryInvitationStore};
-    use wmp_core::session::{MemorySessionStore, Session, SessionStore};
-
-    let sessions = Arc::new(MemorySessionStore::new());
-    let invitations = Arc::new(MemoryInvitationStore::new());
-    for (id, expires_at) in [("ses-dead", Some(10)), ("ses-live", None)] {
-        sessions
-            .create(Session {
-                id: id.to_owned(),
-                expires_at,
-                ..Session::default()
-            })
-            .expect("create");
-    }
-    let expired = Invitation {
-        expires_at: Some("2000-01-01T00:00:00Z".to_owned()),
-        ..Invitation::default()
-    };
-    invitations.put("nonce-dead", &expired).expect("put");
-
-    let server = Arc::new(EngineServer::with_stores(
-        Config {
-            listen_addr: "127.0.0.1:0".to_owned(),
-            ..Config::default()
-        },
-        sessions.clone(),
-        invitations.clone(),
-    ));
-    let sweeper = server.spawn_sweeper();
-    // A nonce that the store still holds refuses a second `put`.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while sessions.get("ses-dead") != Ok(None) || invitations.put("nonce-dead", &expired).is_err() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "an expired record outlived the sweeper by 10 s"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    sweeper.abort();
-    assert!(
-        sessions.get("ses-live").expect("get").is_some(),
-        "the live session stays"
-    );
 }

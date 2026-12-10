@@ -19,6 +19,7 @@ use engine_ports::{
 use crate::policy::ConsentPolicy;
 use crate::store::SealedStore;
 use crate::wscd::Wscd;
+use siros_wscd_manager::Algorithm;
 
 /// The engine asks this host to sign with the named key; the WSCD signs,
 /// the private key never leaves it.
@@ -85,18 +86,27 @@ impl Host for HeadlessHost {
         &self,
         params: SigningKeyParams,
     ) -> Result<SigningKeyResult, HostError> {
-        // The headless WSCD generates ES256 keys only: siros-wscd-manager has no ES384 yet
-        // (siros-wscd-manager#169). Another algorithm is refused, never answered with a P-256
-        // key.
-        if params.algorithm != "ES256" {
+        // The key must be of the algorithm the engine asked for: another algorithm is refused,
+        // never answered with a key of a different curve.
+        let kid = params.key_id.as_deref().unwrap_or_default();
+        let requested = Algorithm::from_name(&params.algorithm).ok_or_else(|| {
+            HostError::Cannot(format!("unknown key algorithm {}", params.algorithm))
+        })?;
+        let held = self
+            .wscd
+            .key_algorithm(kid)
+            .await
+            .map_err(|e| HostError::Cannot(e.to_string()))?;
+        if held != requested {
             return Err(HostError::Cannot(format!(
-                "the headless WSCD holds no {} key",
-                params.algorithm
+                "the headless WSCD holds no {} key {kid} (it is {})",
+                params.algorithm,
+                held.as_str()
             )));
         }
         let jwk = self
             .wscd
-            .public_jwk(params.key_id.as_deref().unwrap_or_default())
+            .public_jwk(kid)
             .await
             .map_err(|e| HostError::Cannot(e.to_string()))?;
         Ok(SigningKeyResult { jwk })

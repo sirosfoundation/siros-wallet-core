@@ -4,8 +4,6 @@
 //! ```sh
 //! cargo run -p wmp-mls --example echo_message -- <key_package_b64> <plaintext>
 //! ```
-//! The member's certificate chain is `/tmp/opencode/device-round-cert.pem`,
-//! and its PKCS#8 key is `/tmp/opencode/device-round-key.pem`.
 //! Prints, on separate lines: the group id, the commit, the welcome, the
 //! ciphertext, the epoch — the WMP calls' fields.
 
@@ -27,47 +25,57 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The X.509 credential (the interop fix): the subscriber certificate
     // chain carries the MLS credential for certificate-backed schemes —
     // Echo's MLS finds the member by certificate and DECRYPTS the message.
-    // Parse the PEM chain to DER (leaf first, then the CA).
-    let cert_chain: Vec<Vec<u8>> = {
-        let pem =
-            std::fs::read_to_string("/tmp/opencode/device-round-cert.pem").unwrap_or_default();
-        use base64::Engine;
-        pem.split("-----END CERTIFICATE-----")
-            .filter(|block| block.contains("BEGIN CERTIFICATE"))
+    // RFC 9420 §5.3: the credential's key IS the certificate's, so the
+    // chain and the leaf's private key arrive together (#291) — the
+    // chain-without-key constructor refuses the incoherent pairing.
+    // Parse the PEM chain to DER (leaf first, then the CA), the key
+    // from its PKCS#8 PEM.
+    let read_pem = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let der_blocks = |pem: &str, tag: &str| {
+        pem.split(&format!("-----END {tag}-----"))
+            .filter(|block| block.contains(&format!("BEGIN {tag}")))
             .filter_map(|block| {
                 let body = block
-                    .split("-----BEGIN CERTIFICATE-----")
+                    .split(&format!("-----BEGIN {tag}-----"))
                     .nth(1)
                     .unwrap_or_default();
                 let clean: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+                use base64::Engine;
                 base64::engine::general_purpose::STANDARD.decode(clean).ok()
             })
             .filter(|bytes| !bytes.is_empty())
-            .collect()
+            .collect::<Vec<Vec<u8>>>()
     };
+    let cert_pem = read_pem("/tmp/opencode/device-round-cert.pem");
+    let key_pem = read_pem("/tmp/opencode/device-round-key.pem");
+    let cert_chain: Vec<Vec<u8>> = der_blocks(&cert_pem, "CERTIFICATE");
+    let key_der: Option<Vec<u8>> = der_blocks(&key_pem, "PRIVATE KEY").into_iter().next();
     eprintln!(
-        "the cert chain: {} cert(s), leaf {} bytes",
+        "the cert chain: {} cert(s), leaf {} bytes; the key: {}",
         cert_chain.len(),
-        cert_chain.first().map_or(0, <Vec<u8>>::len)
+        cert_chain.first().map_or(0, <Vec<u8>>::len),
+        if key_der.is_some() {
+            "present"
+        } else {
+            "absent"
+        }
     );
-    // The leaf's PKCS#8 key: RFC 9420 §5.3 makes it the member's signer.
-    let key = std::fs::read_to_string("/tmp/opencode/device-round-key.pem")
-        .ok()
-        .and_then(|pem| {
-            use base64::Engine;
-            let body = pem
-                .split("-----BEGIN PRIVATE KEY-----")
-                .nth(1)?
-                .split("-----END PRIVATE KEY-----")
-                .next()?;
-            let clean: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-            base64::engine::general_purpose::STANDARD.decode(clean).ok()
-        });
-    let provider = if cert_chain.is_empty() {
-        OpenMlsProvider::for_identity(identity)?
-    } else {
-        OpenMlsProvider::for_identity_with_certificate_and_key(identity, Some(cert_chain), key)?
-    };
+    if !cert_chain.is_empty() && key_der.is_none() {
+        return Err(
+            "the certificate chain needs the leaf's private key (device-round-key.pem) — \
+             the MLS credential's key must be the certificate's (RFC 9420 §5.3)"
+                .into(),
+        );
+    }
+    let provider = OpenMlsProvider::for_identity_with_certificate_and_key(
+        identity,
+        if cert_chain.is_empty() {
+            None
+        } else {
+            Some(cert_chain)
+        },
+        key_der,
+    )?;
 
     let (kp_bytes, echo_suite) = {
         use openmls::prelude::tls_codec::Deserialize as _;
@@ -105,7 +113,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // The group (spec 3.1): ours, on the ADDED member's suite, no
     // initial participants — members join by the add flow.
-    let (group_id, _welcomes) = provider.create_group(suite_id, &[])?;
+    let (group_id, _welcomes) = provider.create_group(suite_id, "", &[])?;
 
     // The add (spec 3.3): stage Echo's KeyPackage — the commit for the
     // group, the Welcome for Echo. Their published "key_package" rides

@@ -251,17 +251,20 @@ impl WasmEngine {
             ),
         });
 
+        // wmp-core's session clock is infallible, so a read that fails cannot refuse through it.
+        // The failure is named on the console and the service sees unix time 0, as the server's
+        // clock does (main's 790b7c1e).
         let clock: wmp_core::sessionservice::Clock = match now {
             Some(now) => std::sync::Arc::new(move || {
                 now.call0(&JsValue::NULL)
                     .ok()
                     .and_then(|value| value.as_f64())
                     .and_then(unix_seconds)
-                    .ok_or(wmp_core::sessionservice::ClockError)
+                    .unwrap_or_else(|| unreadable_clock("the page's now() answers no unix second"))
             }),
             None => std::sync::Arc::new(|| {
                 unix_seconds(js_sys::Date::now() / 1000.0)
-                    .ok_or(wmp_core::sessionservice::ClockError)
+                    .unwrap_or_else(|| unreadable_clock("Date.now() answers no unix second"))
             }),
         };
 
@@ -333,6 +336,25 @@ impl WasmEngine {
 
 /// A JSON-RPC error object for the rejections — plain-object shaped
 /// through the same JSON round-trip.
+/// The session clock's answer to a read that fails: `reason` goes to `console.error`, and the
+/// answer is unix time 0.
+fn unreadable_clock(reason: &str) -> i64 {
+    let message = format!("engine-adapter-wasm: {reason}; the session service sees unix time 0");
+    let console = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("console"));
+    let error = console
+        .as_ref()
+        .ok()
+        .and_then(|console| js_sys::Reflect::get(console, &JsValue::from_str("error")).ok())
+        .and_then(|error| error.dyn_into::<js_sys::Function>().ok());
+    if let (Ok(console), Some(error)) = (console, error) {
+        // The console is the one place this read can report to; a console that throws hides it.
+        if error.call1(&console, &JsValue::from_str(&message)).is_err() {
+            return 0;
+        }
+    }
+    0
+}
+
 /// Whole unix seconds from a JavaScript number. `None` for a value that is
 /// not finite, or that lies outside `i64`.
 fn unix_seconds(seconds: f64) -> Option<i64> {

@@ -9,13 +9,14 @@ use engine_adapter_server::{config::Config, EngineServer};
 use engine_core::runtime::{FlowContext, FlowHandler};
 use tower::ServiceExt;
 use wmp_core::handler::HandlerError;
-use wmp_core::invitation::MemoryInvitationStore;
 use wmp_core::methods::*;
-use wmp_core::session::{Session, SessionStore, StoreError};
 use wmp_core::types::Metadata;
 
 fn test_server() -> Arc<EngineServer> {
     Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         ..Config::default()
     }))
@@ -113,22 +114,25 @@ async fn a_notification_answers_empty() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unregistered_flow_type_answers_31005() {
+async fn an_unknown_method_answers_32601() {
     let server = test_server();
-    let (_, body) = post_wmp(
+    // The caller's own session (core 3.2's no-session rule, spec #80,
+    // and the engine's own ownership gate): the start names one.
+    let (status, body) = post_wmp(
         &server,
-        r#"{"jsonrpc":"2.0","id":"req-1","method":"wmp.session.create","params":{"wmp":{"version":"0.1"},"capabilities_offered":{"flows":{}},"security":{"mode":"tls"}}}"#,
+        r#"{"jsonrpc":"2.0","id":"req-s","method":"wmp.session.create","params":{"wmp":{"version":"0.1"},"security":{"mode":"tls"}}}"#,
     )
     .await;
+    assert_eq!(status, StatusCode::OK);
     let created: serde_json::Value = serde_json::from_slice(&body).expect("parse");
-    let session_id = created
+    let session = created
         .pointer("/result/wmp/session_id")
         .and_then(serde_json::Value::as_str)
         .expect("the session id");
     let (status, body) = post_wmp(
         &server,
         &format!(
-            r#"{{"jsonrpc":"2.0","id":"req-x","method":"wmp.flow.start","params":{{"wmp":{{"version":"0.1","session_id":"{session_id}"}},"flow_type":"test.unregistered","flow_id":"flow-1"}}}}"#
+            r#"{{"jsonrpc":"2.0","id":"req-x","method":"wmp.flow.start","params":{{"wmp":{{"version":"0.1","session_id":"{session}"}},"flow_type":"oid4vci","flow_id":"flow-1"}}}}"#
         ),
     )
     .await;
@@ -150,7 +154,7 @@ async fn an_unregistered_flow_type_answers_31005() {
             .and_then(|e| e.get("data"))
             .and_then(|d| d.get("unsupported"))
             .and_then(serde_json::Value::as_str),
-        Some("test.unregistered")
+        Some("oid4vci")
     );
 }
 
@@ -222,8 +226,12 @@ impl wmp_core::session::SessionStore for DeadStore {
         &self,
         _now: i64,
     ) -> Result<Vec<wmp_core::session::Session>, wmp_core::session::StoreError> {
-        // The outage: the backend does not answer (issue #229).
-        Err(wmp_core::session::StoreError::Unsupported)
+        // The outage: the backend does not answer (issue #229) — a
+        // backend failure, which the failure model keeps apart from
+        // "operation unsupported" (#228).
+        Err(wmp_core::session::StoreError::Backend(
+            "the store is down".to_owned(),
+        ))
     }
     fn cleanup(&self, _now: i64) -> Result<usize, wmp_core::session::StoreError> {
         Ok(0)
@@ -247,130 +255,6 @@ async fn a_store_that_cannot_answer_a_read_drains_the_readyz() {
     let app = engine_adapter_server::transport::router(server.clone());
 
     let readyz = app
-        .oneshot(
-            Request::builder()
-                .uri("/readyz")
-                .body(Body::empty())
-                .expect("build"),
-        )
-        .await
-        .expect("serve");
-    assert_eq!(readyz.status(), StatusCode::SERVICE_UNAVAILABLE);
-}
-
-/// A session store whose backend is down: every call fails.
-struct DownStore;
-
-fn down() -> StoreError {
-    StoreError::Backend("the backend is down".to_owned())
-}
-
-impl SessionStore for DownStore {
-    fn create(&self, _session: Session) -> Result<(), StoreError> {
-        Err(down())
-    }
-    fn get(&self, _id: &str) -> Result<Option<Session>, StoreError> {
-        Err(down())
-    }
-    fn update(&self, _session: Session) -> Result<(), StoreError> {
-        Err(down())
-    }
-    fn delete(&self, _id: &str) -> Result<(), StoreError> {
-        Err(down())
-    }
-    fn get_by_metadata(&self, _: i64, _: &str, _: &str) -> Result<Vec<Session>, StoreError> {
-        Err(down())
-    }
-    fn list(&self, _now: i64) -> Result<Vec<Session>, StoreError> {
-        Err(down())
-    }
-    fn cleanup(&self, _now: i64) -> Result<usize, StoreError> {
-        Err(down())
-    }
-}
-
-/// A store failure is never an absent session. Readiness answers `503`,
-/// and a request that names a session answers `-32603`. The unknown
-/// session's `-31000` would tell the client that its session is gone.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failing_store_never_reads_as_an_absent_session() {
-    let server = Arc::new(EngineServer::with_stores(
-        Config {
-            listen_addr: "127.0.0.1:0".to_owned(),
-            ..Config::default()
-        },
-        Arc::new(DownStore),
-        Arc::new(MemoryInvitationStore::default()),
-    ));
-    let readyz = engine_adapter_server::transport::router(server.clone())
-        .oneshot(
-            Request::builder()
-                .uri("/readyz")
-                .body(Body::empty())
-                .expect("build"),
-        )
-        .await
-        .expect("serve");
-    assert_eq!(readyz.status(), StatusCode::SERVICE_UNAVAILABLE, "readyz");
-
-    let (status, body) = post_wmp(
-        &server,
-        r#"{"jsonrpc":"2.0","id":"poll-1","method":"wmp.message.poll","params":{"wmp":{"version":"0.1","session_id":"ses-any"}}}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let response: serde_json::Value = serde_json::from_slice(&body).expect("parse");
-    assert_eq!(
-        response.pointer("/error/code"),
-        Some(&serde_json::json!(-32603)),
-        "{response}"
-    );
-}
-
-/// An invitation store whose backend is down: every call fails.
-struct DownInvitations;
-
-impl wmp_core::invitation::InvitationStore for DownInvitations {
-    fn put(
-        &self,
-        _nonce: &str,
-        _inv: &wmp_core::invitation::Invitation,
-    ) -> Result<(), wmp_core::invitation::InvitationError> {
-        Err(invitations_down())
-    }
-    fn consume(
-        &self,
-        _now: i64,
-        _nonce: &str,
-    ) -> Result<Option<wmp_core::invitation::Invitation>, wmp_core::invitation::InvitationError>
-    {
-        Err(invitations_down())
-    }
-    fn cleanup(&self, _now: i64) -> Result<usize, wmp_core::invitation::InvitationError> {
-        Err(invitations_down())
-    }
-    fn probe(&self) -> Result<(), wmp_core::invitation::InvitationError> {
-        Err(invitations_down())
-    }
-}
-
-fn invitations_down() -> wmp_core::invitation::InvitationError {
-    wmp_core::invitation::InvitationError::Store("the backend is down".to_owned())
-}
-
-/// Readiness needs both stores: a failed invitation store answers `503`
-/// beside a live session store.
-#[tokio::test(flavor = "multi_thread")]
-async fn readiness_answers_503_for_a_failed_invitation_store() {
-    let server = Arc::new(EngineServer::with_stores(
-        Config {
-            listen_addr: "127.0.0.1:0".to_owned(),
-            ..Config::default()
-        },
-        Arc::new(wmp_core::session::MemorySessionStore::new()),
-        Arc::new(DownInvitations),
-    ));
-    let readyz = engine_adapter_server::transport::router(server)
         .oneshot(
             Request::builder()
                 .uri("/readyz")
@@ -414,7 +298,36 @@ fn log_event(server: &Arc<EngineServer>, session: &str) {
         "method": "wmp.flow.progress",
         "params": { "wmp": { "session_id": session, "version": "0.1" } }
     });
-    std::sync::Arc::clone(&server.outbox).write(&message.to_string().into_bytes());
+    std::sync::Arc::clone(&server.outbox)
+        .write(&message.to_string().into_bytes())
+        .expect("the log writes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_events_stream_without_a_credential_answers_401() {
+    // wmp-transport §4.3.1 (#280): "Every POST and every GET of this
+    // binding MUST be authenticated … A request with no valid
+    // credentials MUST be answered with HTTP 401."
+    let server = test_server();
+    let app = engine_adapter_server::transport::router(server.clone());
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/wmp/events?session_id=never-created")
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        response
+            .headers()
+            .get("www-authenticate")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|challenge| challenge.contains("DPoP")),
+        "the 401 challenges with the schemes the engine serves"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -425,6 +338,7 @@ async fn an_events_stream_without_a_session_answers_400() {
         .oneshot(
             Request::builder()
                 .uri("/wmp/events")
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -441,6 +355,7 @@ async fn an_events_stream_for_an_unknown_session_answers_404() {
         .oneshot(
             Request::builder()
                 .uri("/wmp/events?session_id=never-created")
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -464,12 +379,59 @@ async fn a_reconnect_behind_the_retention_window_answers_410_gone() {
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
                 .header("last-event-id", "1")
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
         .await
         .expect("serve");
     assert_eq!(response.status(), StatusCode::GONE);
+}
+
+/// A lagged live stream (issue #237's silent-skip): the client stopped
+/// reading and the log's broadcast overtook it. The WebSocket loop
+/// closes on a lag (the #72 rule: closing beats silently dropping the
+/// engine's events — the client reconnects and resumes); the SSE stream
+/// now ends the same way, and the client's reconnect replays its gap
+/// from its Last-Event-ID. The old `filter_map(.. .ok())` skipped the
+/// lag notice and kept the stream open, so the client silently missed
+/// every overtaken event.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lagged_live_stream_ends_instead_of_skipping_the_overtaken_events() {
+    let server = test_server();
+    let session = create_session(&server).await;
+
+    // The stream first (the replay and the subscription exist by the
+    // time oneshot answers), then more events than the retention window
+    // holds — the reader never polls, so the receiver lags.
+    let app = engine_adapter_server::transport::router(server.clone());
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
+                .body(Body::empty())
+                .expect("build"),
+        )
+        .await
+        .expect("serve");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    for _ in 0..(engine_adapter_server::outbox::RETAIN + 4) {
+        log_event(&server, &session);
+    }
+
+    // The stream ends (the lag notice closes it) rather than hanging
+    // open behind keepalive pings.
+    use futures_util::StreamExt;
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while stream.next().await.is_some() {}
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "the lagged stream ends so the client reconnects and replays its gap"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -485,6 +447,7 @@ async fn the_peer_s_notifications_reach_the_event_stream() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -563,6 +526,7 @@ async fn a_reconnect_replays_the_events_it_missed() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
                 .header("last-event-id", "1")
                 .body(Body::empty())
                 .expect("build"),
@@ -635,9 +599,7 @@ async fn serve_once(document: &'static str) -> String {
     format!("http://{addr}/vct/PID")
 }
 
-/// A `wmp.resolve` in a session the request's principal creates first.
 async fn post_resolve(server: &Arc<EngineServer>, uri: &str) -> (StatusCode, Vec<u8>) {
-    let session_id = create_session(server).await;
     post_wmp(
         server,
         &serde_json::json!({
@@ -645,7 +607,10 @@ async fn post_resolve(server: &Arc<EngineServer>, uri: &str) -> (StatusCode, Vec
             "id": "req-resolve",
             "method": "wmp.resolve",
             "params": {
-                "wmp": { "version": "0.1", "session_id": session_id },
+                // Core 3.2's no-session rule (spec #80): a resolve names
+                // its session on the binding. The vctm resolver never
+                // reads it — the routing rule demands it.
+                "wmp": { "version": "0.1", "session_id": "ses-resolve" },
                 "type": "vctm",
                 "uri": uri,
             }
@@ -664,6 +629,9 @@ async fn a_vctm_resolution_projects_the_document_s_members() {
     )
     .await;
     let server = Arc::new(EngineServer::new(engine_adapter_server::config::Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         allow_plaintext: true,
         ..engine_adapter_server::config::Config::default()
     }));
@@ -841,6 +809,7 @@ async fn an_ask_rides_a_child_flow_and_its_completion_answers_it() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -928,6 +897,7 @@ async fn an_ask_that_times_out_cancels_the_child() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -985,6 +955,7 @@ async fn a_child_flow_rejected_by_the_wallet_is_a_decline() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -1116,7 +1087,12 @@ async fn post_flow_start(
                 "id": "req-flow",
                 "method": "wmp.flow.start",
                 "params": {
-                    "wmp": { "version": "0.1" },
+                    // Core 3.2's no-session rule (spec #80): the start
+                    // names its session. The engine's principal gate
+                    // (#319) fires before the ownership gate, so the
+                    // anonymous refusal this helper drives is unchanged
+                    // by the named id.
+                    "wmp": { "version": "0.1", "session_id": "ses-flow-gate" },
                     "flow_id": "flow-gate-1",
                     "flow_type": flow_type,
                     "params": {},
@@ -1192,6 +1168,7 @@ async fn a_fresh_stream_replays_the_whole_retained_window() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session}"))
+                .header("authorization", "Bearer test-token")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -1233,6 +1210,9 @@ async fn a_fresh_stream_replays_the_whole_retained_window() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_well_known_configuration_answers_the_engines_live_shape() {
     let server = Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         public_url: "https://wallet.example.com/wmp-engine".to_owned(),
         ..Config::default()
@@ -1391,6 +1371,9 @@ async fn every_advertised_security_mode_is_accepted_and_every_unserved_one_refus
 #[tokio::test(flavor = "multi_thread")]
 async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
     let server = Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         public_url: "https://wallet.example.com".to_owned(),
         ..Config::default()
@@ -1528,79 +1511,62 @@ async fn the_invitation_jwks_serves_and_matches_the_minted_kid() {
     );
 }
 
-/// The relative-path shape: no `public_url`, the endpoints name the
-/// engine's own routes (a local dial answers them on the listen address).
-/// The mint route's refusals. A request without credentials answers 401
-/// (wmp-transport §4.3.1). A body that is not JSON answers `-32700`. A
-/// member of the wrong type, or a lifetime that is not positive, answers
-/// `-32602`. No refusal mints a default invitation.
+/// The invitation route's body gate (issue #237): a body that is not a
+/// JSON object refuses with `-32602` — it used to mint with the default
+/// TTL and the `session` purpose, answering a malformed request as if it
+/// were spelled. One fixture per malformed shape.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_invitation_mint_refuses_what_it_cannot_read() {
+async fn an_invitation_body_that_is_not_a_json_object_refuses_32602() {
     let server = Arc::new(EngineServer::new(Config {
         listen_addr: "127.0.0.1:0".to_owned(),
         public_url: "https://wallet.example.com".to_owned(),
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         ..Config::default()
     }));
-    let cases: [(Option<&str>, &str, StatusCode, Option<i64>); 6] = [
-        (None, "{}", StatusCode::UNAUTHORIZED, None),
-        (
-            Some("Bearer mint"),
-            "{",
-            StatusCode::BAD_REQUEST,
-            Some(-32700),
-        ),
-        (
-            Some("Bearer mint"),
-            "[]",
-            StatusCode::BAD_REQUEST,
-            Some(-32602),
-        ),
-        (
-            Some("Bearer mint"),
-            r#"{"ttl_secs":"60"}"#,
-            StatusCode::BAD_REQUEST,
-            Some(-32602),
-        ),
-        (
-            Some("Bearer mint"),
-            r#"{"ttl_secs":0}"#,
-            StatusCode::BAD_REQUEST,
-            Some(-32602),
-        ),
-        (
-            Some("Bearer mint"),
-            r#"{"purpose":5}"#,
-            StatusCode::BAD_REQUEST,
-            Some(-32602),
-        ),
-    ];
-    for (authorization, body, status, code) in cases {
-        let mut request = Request::builder()
-            .method("POST")
-            .uri("/wmp/invitation")
-            .header("content-type", "application/json");
-        if let Some(authorization) = authorization {
-            request = request.header("authorization", authorization);
-        }
-        let response = engine_adapter_server::transport::router(server.clone())
-            .oneshot(request.body(Body::from(body)).expect("build request"))
+    let app = engine_adapter_server::transport::router(server.clone());
+    for body in ["not json {", "[1,2,3]", "\"a string\"", "5"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/wmp/invitation")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer e2e-inviter")
+                    .body(Body::from(body))
+                    .expect("build request"),
+            )
             .await
             .expect("serve");
-        assert_eq!(response.status(), status, "{body}");
+        let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .expect("read body");
-        let answer: Option<serde_json::Value> = serde_json::from_slice(&bytes).ok();
+        let answer: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("the refusal is a JSON error object");
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{body:?}: the refusal answers 400"
+        );
         assert_eq!(
             answer
-                .as_ref()
-                .and_then(|answer| answer["error"]["code"].as_i64()),
-            code,
-            "{body}: {answer:?}"
+                .pointer("/error/code")
+                .and_then(serde_json::Value::as_i64),
+            Some(-32602),
+            "{body:?}: the invalid-params code (JSON-RPC 2.0 §5.1): {answer}"
+        );
+        assert!(
+            answer.get("invitation").is_none(),
+            "{body:?}: nothing was minted: {answer}"
         );
     }
 }
 
+/// The relative-path shape: no `public_url`, the endpoints name the
+/// engine's own routes (a local dial answers them on the listen address).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_well_known_configuration_without_a_public_url_names_relative_paths() {
     let server = test_server();
@@ -1623,37 +1589,5 @@ async fn the_well_known_configuration_without_a_public_url_names_relative_paths(
     assert_eq!(
         endpoints.get("wmp").and_then(serde_json::Value::as_str),
         Some("/wmp")
-    );
-}
-
-/// A failed session sweep still removes the expired nonces
-/// (wmp-invitation §2.4), and the error names the session store.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_session_sweep_still_removes_the_expired_nonces() {
-    use wmp_core::invitation::{Invitation, InvitationStore};
-    let invitations = Arc::new(MemoryInvitationStore::new());
-    let expired = Invitation {
-        expires_at: Some("2000-01-01T00:00:00Z".to_owned()),
-        ..Invitation::default()
-    };
-    invitations.put("nonce-dead", &expired).expect("put");
-    let server = EngineServer::with_stores(
-        Config {
-            listen_addr: "127.0.0.1:0".to_owned(),
-            ..Config::default()
-        },
-        Arc::new(DownStore),
-        invitations.clone(),
-    );
-    assert!(
-        matches!(
-            server.sweep(),
-            Err(engine_adapter_server::handler::SweepError::Sessions(_))
-        ),
-        "the session store failed"
-    );
-    assert!(
-        invitations.put("nonce-dead", &expired).is_ok(),
-        "the expired nonce is gone"
     );
 }

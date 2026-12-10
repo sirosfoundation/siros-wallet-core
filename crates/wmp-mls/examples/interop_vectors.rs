@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let a = OpenMlsProvider::for_identity("wallet-a")?;
     let b = OpenMlsProvider::for_identity("wallet-b")?;
 
-    let (group_id, _) = a.create_group(CIPHER_SUITE, &[])?;
+    let (group_id, _) = a.create_group(CIPHER_SUITE, "", &[])?;
     let package = b.generate_key_package(CIPHER_SUITE)?;
     let (_commit, welcome) = a.add_member(&group_id, &package.key_package)?;
 

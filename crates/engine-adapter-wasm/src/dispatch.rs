@@ -226,7 +226,7 @@ impl Dispatcher {
     ///
     /// # Errors
     ///
-    /// `-32603` when the store or the clock fails to answer.
+    /// `-32603` when the store fails to answer.
     async fn save(&self, id: &str) -> Result<(), DispatchError> {
         let key = session_key(id);
         let internal = || HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR));
@@ -234,7 +234,7 @@ impl Dispatcher {
             self.kv.delete(&key).await;
             return Ok(());
         };
-        let now = (self.clock)().map_err(|_| internal())?;
+        let now = (self.clock)();
         let ttl_secs = match session.expires_at {
             None => None,
             Some(expires) => match u64::try_from(expires.saturating_sub(now)) {

@@ -47,7 +47,7 @@ fn counter_entropy() -> wmp_core::sessionservice::EntropyFn {
 
 /// A fixed clock: the service never reads the wall clock.
 fn fixed_clock() -> wmp_core::sessionservice::Clock {
-    Arc::new(|| Ok(1_730_000_000))
+    Arc::new(|| 1_730_000_000)
 }
 
 /// A profile whose every flow requires the `flows` capability (the gate
@@ -91,7 +91,8 @@ impl Profile for GatedProfile {
         _ctx: &RequestContext,
         params: &FlowStartParams,
     ) -> Result<FlowStartResult, HandlerError> {
-        self.starts
+        let _ = self
+            .starts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(FlowStartResult {
             wmp: Metadata::default(),
@@ -229,10 +230,9 @@ fn ctx() -> RequestContext {
 /// A start naming a session the store no longer holds — the engine-restart
 /// shape (#48's repro: the in-memory store emptied, the wallet's session id
 /// naming nothing) — answers `-31000` Session not found, with data naming
-/// the session, and never reaches the profile: the client's session
-/// recovery can re-create and retry, instead of reading a capability
-/// refusal into it. The peer's owner gate answers it, before the flow's
-/// capability is known.
+/// the session and the capability, and never reaches the profile: the
+/// client's session recovery can re-create and retry, instead of reading a
+/// capability refusal into it.
 #[test]
 fn a_start_on_a_session_the_store_no_longer_holds_answers_session_not_found() {
     // The wallet's session, created against the pre-restart store.
@@ -256,6 +256,10 @@ fn a_start_on_a_session_the_store_no_longer_holds_answers_session_not_found() {
     assert_eq!(
         answer["error"]["data"]["session_id"], session_id,
         "the data names the gone session"
+    );
+    assert_eq!(
+        answer["error"]["data"]["capability"], "flows",
+        "the data names the capability the flow needed"
     );
     assert_eq!(
         profile.starts.load(std::sync::atomic::Ordering::SeqCst),
@@ -288,19 +292,25 @@ fn a_start_on_a_live_session_without_the_capability_answers_31005() {
     );
 }
 
-/// A start that names no session at all (the peer's own) keeps the
-/// fail-closed `-31005`: nothing counts as negotiated there (core §10.3),
-/// and the client lost no session it could re-create.
+/// A start that names no session at all is refused before anything runs
+/// (core §3.2's no-session rule, spec #80, PR #100): the responder does
+/// not choose a session for it — not even when the principal owns
+/// exactly one — so the fail-closed `-31005` the capability gate kept
+/// for the peer's own sessionless starts is never reached by a request.
 #[test]
-fn a_start_that_names_no_session_fails_closed_with_31005() {
+fn a_start_that_names_no_session_refuses_before_the_capability_gate() {
     let (peer, _store, profile) = gated_peer();
     let ctx = ctx();
 
     let answer = start_flow(&peer, &ctx, "").expect_err("the start refuses");
 
     assert_eq!(
-        answer["error"]["code"], -31005,
-        "the peer-own start fails closed, unchanged"
+        answer["error"]["code"], -32602,
+        "a session-scoped request that names no session is invalid params"
+    );
+    assert_eq!(
+        answer["error"]["data"]["reason"], "session id required",
+        "the refusal names the rule"
     );
     assert_eq!(profile.starts.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
@@ -338,7 +348,7 @@ fn a_start_on_an_expired_session_answers_session_expired() {
     let now = Arc::new(std::sync::atomic::AtomicI64::new(1000));
     let peer_clock: wmp_core::sessionservice::Clock = {
         let now = now.clone();
-        Arc::new(move || Ok(now.load(std::sync::atomic::Ordering::SeqCst)))
+        Arc::new(move || now.load(std::sync::atomic::Ordering::SeqCst))
     };
 
     let (peer, store, profile) = gated_peer_with_clock(Some(peer_clock));
@@ -346,8 +356,9 @@ fn a_start_on_an_expired_session_answers_session_expired() {
     let session_id = create_session_ttl(&peer, &ctx, true, Some(2));
 
     // The store still holds the record — expiry does not remove it.
+    // The store still holds the record — expiry does not remove it.
     assert!(
-        store.get(&session_id).expect("get").is_some(),
+        store.get(&session_id).expect("the store answers").is_some(),
         "the record is present"
     );
 

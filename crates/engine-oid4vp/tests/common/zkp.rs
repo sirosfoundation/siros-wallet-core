@@ -17,7 +17,7 @@ use siros_testkit::fixtures::Held;
 use siros_testkit::TestRequestDecryption;
 use siros_zkp_catalogues::plugin::{Registered, DOCUMENT};
 use siros_zkp_catalogues::presenter::Session;
-use siros_zkp_catalogues::request_object::ec_jwk_thumbprint;
+use siros_zkp_catalogues::request_object::jwk_thumbprint;
 use siros_zkp_catalogues::testing::v07::Vector;
 use siros_zkp_catalogues::verifier_id::{Intermediary, VerifierId};
 
@@ -178,7 +178,7 @@ pub fn verifier_session() -> Session {
     let transcript = SessionTranscript::of(&Handover::Redirect {
         client_id: &client_id,
         nonce: &nonce,
-        thumbprint: ec_jwk_thumbprint(&verifier_key()),
+        thumbprint: jwk_thumbprint(&verifier_key()),
         response_uri: HandoverUri::new(RESPONSE_URI),
     })
     .expect("the transcript");

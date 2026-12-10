@@ -211,7 +211,7 @@ fn vet_context(mode: ConsentCheckMode, telemetry: Arc<RecordingTelemetry>) -> Fl
             )
             .unwrap_or_else(|_| panic!("session service")),
         ),
-        Arc::new(|| Ok(0)),
+        Arc::new(|| 0),
     ));
     let transport = Arc::new(CaptureTransport {
         written: Mutex::new(Vec::new()),
@@ -279,7 +279,7 @@ fn flow_context(
             )
             .unwrap_or_else(|_| panic!("session service")),
         ),
-        Arc::new(|| Ok(0)),
+        Arc::new(|| 0),
     ));
     let transport = Arc::new(CaptureTransport {
         written: Mutex::new(Vec::new()),

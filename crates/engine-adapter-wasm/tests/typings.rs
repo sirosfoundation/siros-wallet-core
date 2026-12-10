@@ -212,6 +212,7 @@ fn each_interface_declares_the_members_serde_writes_and_reads() {
             credential_configuration_id: text(),
             alg: "ECDH-ES".to_owned(),
             enc: "A128GCM".to_owned(),
+            required: true,
         },
     );
     check(

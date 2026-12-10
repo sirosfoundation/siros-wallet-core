@@ -13,7 +13,7 @@ use wmp_core::flowcontext::AsyncFlowProfile;
 use wmp_core::handler::HandlerError;
 use wmp_core::methods::*;
 use wmp_core::profile::{DispatchResult, PeerContext, Profile};
-use wmp_core::session::{Session, StoreError};
+use wmp_core::session::Session;
 use wmp_core::types::{Capabilities, Metadata};
 use wmp_core::version::VERSION;
 
@@ -69,12 +69,12 @@ impl PeerContext for RecordingPeer {
         Err(HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))
     }
 
-    fn session(&self, _id: &str) -> Result<Option<Session>, StoreError> {
-        Ok(None)
+    fn session(&self, _id: &str) -> Option<Session> {
+        None
     }
 
-    fn version_for(&self, _session_id: &str) -> Result<String, HandlerError> {
-        Ok(VERSION.to_string())
+    fn version_for(&self, _session_id: &str) -> String {
+        VERSION.to_string()
     }
 
     fn capabilities(&self) -> Capabilities {

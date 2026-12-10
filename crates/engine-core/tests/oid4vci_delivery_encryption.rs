@@ -336,6 +336,15 @@ impl engine_ports::Telemetry for NoopTelemetry {
 
 /// The flow context over the scripted ports.
 fn test_context(metadata: serde_json::Value) -> (FlowContext, Arc<ScriptedHttp>) {
+    test_context_with_host(metadata, Arc::new(SigningHost))
+}
+
+/// The flow context over the scripted ports, with the caller's host —
+/// the key-ask recording host of the §3.1.5.1 tests.
+fn test_context_with_host(
+    metadata: serde_json::Value,
+    host: Arc<dyn Host>,
+) -> (FlowContext, Arc<ScriptedHttp>) {
     let store = Arc::new(wmp_core::session::MemorySessionStore::new());
     let handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
         Arc::new(
@@ -353,7 +362,7 @@ fn test_context(metadata: serde_json::Value) -> (FlowContext, Arc<ScriptedHttp>)
             )
             .unwrap_or_else(|_| panic!("session service")),
         ),
-        Arc::new(|| Ok(0)),
+        Arc::new(|| 0),
     ));
     let peer = wmp_core::peer::PeerBuilder::new(handler)
         .session_store(store)
@@ -370,7 +379,7 @@ fn test_context(metadata: serde_json::Value) -> (FlowContext, Arc<ScriptedHttp>)
             http: http.clone(),
             clock: Arc::new(FakeClock),
             rng: Arc::new(FakeRng),
-            host: Arc::new(SigningHost),
+            host,
             pdp: Arc::new(TrustedPdp),
             kv: Arc::new(MemKv(Mutex::new(rustc_hash::FxHashMap::default()))),
             telemetry: Arc::new(NoopTelemetry),
@@ -612,4 +621,152 @@ async fn a_per_credential_member_overrides_the_issuer_level() {
         request["credential_response_encryption"]["enc"], "A256GCM",
         "the per-credential member wins for its configuration"
     );
+}
+
+// ─── The ask's `required` member (WMP OpenID4x 3.1.5.1, spec #32) ──────────
+
+/// A host that answers the response-encryption key ask, recording the
+/// asks' params — the `required` member the engine must carry: `true`
+/// when the issuer requires encryption, or when the configuration's
+/// `auxiliary_data_supported.to_wallet` lists a Secret Values type
+/// (Credential Auxiliary Data 7.1); `false` otherwise, and the client
+/// may decline the key. It holds the pair it generated, so the decrypt
+/// ask (#59's client-held custody) opens the issuer's JWE on the host.
+struct KeyAskHost {
+    asks: Mutex<Vec<bool>>,
+    private: Mutex<Option<jose_rs::jwk::Jwk>>,
+}
+
+#[async_trait::async_trait]
+impl Host for KeyAskHost {
+    async fn request_sign(&self, _p: SignParams) -> Result<SignResult, HostError> {
+        Ok(SignResult {
+            signature: vec![1, 2, 3, 4],
+        })
+    }
+    async fn request_response_encryption_key(
+        &self,
+        params: engine_ports::ResponseEncryptionKeyParams,
+    ) -> Result<engine_ports::ResponseEncryptionKeyResult, HostError> {
+        self.asks.lock().expect("lock").push(params.required);
+        let private = jose_rs::jwk::generate::generate_ec("P-256")
+            .map_err(|_| HostError::Cannot("the host cannot generate a pair".to_owned()))?;
+        let public: serde_json::Value = serde_json::from_str(
+            &private
+                .to_public_jwk()
+                .to_json()
+                .map_err(|_| HostError::Cannot("the public JWK".to_owned()))?,
+        )
+        .map_err(|_| HostError::Cannot("the public JWK is not JSON".to_owned()))?;
+        *self.private.lock().expect("lock") = Some(private);
+        Ok(engine_ports::ResponseEncryptionKeyResult { public_jwk: public })
+    }
+    async fn request_decrypt_credential_response(
+        &self,
+        params: engine_ports::DecryptCredentialResponseParams,
+    ) -> Result<engine_ports::DecryptCredentialResponseResult, HostError> {
+        let private = self
+            .private
+            .lock()
+            .expect("lock")
+            .clone()
+            .ok_or_else(|| HostError::Cannot("no pair was generated".to_owned()))?;
+        let mut private = private;
+        private.alg = Some("ECDH-ES".to_owned());
+        let plaintext = jose_rs::jwe::compact::decrypt_with_jwk(&private, &params.jwe)
+            .map_err(|err| HostError::Cannot(format!("the host decrypt failed: {err}")))?;
+        let response: serde_json::Value = serde_json::from_slice(&plaintext)
+            .map_err(|_| HostError::Cannot("the plaintext is not JSON".to_owned()))?;
+        Ok(engine_ports::DecryptCredentialResponseResult { response })
+    }
+    async fn request_match(
+        &self,
+        _params: engine_ports::MatchParams,
+    ) -> Result<MatchResult, HostError> {
+        Ok(MatchResult::default())
+    }
+    async fn request_consent(&self, _p: ConsentParams) -> Result<ConsentResult, HostError> {
+        Ok(ConsentResult { consented: true })
+    }
+    async fn request_tx_code(&self, _f: &str) -> Result<String, HostError> {
+        Ok("1234".to_owned())
+    }
+    async fn open_authorization(&self, _f: &str, _url: &str) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn progress(&self, _f: &str, _s: &str, _d: Option<String>) {}
+}
+
+/// The key ask's `required` is the combined flag (WMP OpenID4x
+/// §3.1.5.1, spec #32): the delivery plan forces it `true` despite the
+/// issuer's `encryption_required: false` (#51's rule carried to the
+/// host ask), the issuer's flag alone forces it too, and neither leaves
+/// the client free to decline.
+#[tokio::test]
+async fn the_key_ask_carries_the_combined_required_flag() {
+    struct Case {
+        name: &'static str,
+        configuration: serde_json::Value,
+        encryption: serde_json::Value,
+        required: bool,
+    }
+    let cases = [
+        Case {
+            name: "a to_wallet secret despite the issuer's false flag",
+            configuration: to_wallet_configuration(),
+            encryption: serde_json::json!({
+                "alg_values_supported": ["ECDH-ES"],
+                "enc_values_supported": ["A256GCM"],
+                "encryption_required": false,
+            }),
+            required: true,
+        },
+        Case {
+            name: "the issuer's flag alone",
+            configuration: serde_json::json!({
+                "format": "dc+sd-jwt",
+                "proof_types_supported": {"jwt": {}},
+            }),
+            encryption: serde_json::json!({
+                "alg_values_supported": ["ECDH-ES"],
+                "enc_values_supported": ["A256GCM"],
+                "encryption_required": true,
+            }),
+            required: true,
+        },
+        Case {
+            name: "neither: the client may decline the key",
+            configuration: serde_json::json!({
+                "format": "dc+sd-jwt",
+                "proof_types_supported": {"jwt": {}},
+            }),
+            encryption: serde_json::json!({
+                "alg_values_supported": ["ECDH-ES"],
+                "enc_values_supported": ["A256GCM"],
+                "encryption_required": false,
+            }),
+            required: false,
+        },
+    ];
+    for case in cases {
+        let host = Arc::new(KeyAskHost {
+            asks: Mutex::new(Vec::new()),
+            private: Mutex::new(None),
+        });
+        let (ctx, _http) = test_context_with_host(
+            issuer_metadata_issuer_level(case.encryption, case.configuration),
+            host.clone(),
+        );
+        let flow = Oid4vciFlow;
+        flow.start_flow(&ctx, &start_params())
+            .await
+            .expect("the flow completes");
+        let asks = host.asks.lock().expect("lock");
+        assert_eq!(
+            asks.as_slice(),
+            [case.required],
+            "{}: the key ask's required member",
+            case.name
+        );
+    }
 }

@@ -169,7 +169,7 @@ impl FlowContext {
         payload: &impl serde::Serialize,
     ) -> Result<(), HandlerError> {
         let params = FlowProgressParams {
-            wmp: self.meta()?,
+            wmp: self.meta(),
             flow_id: self.flow_id.clone(),
             step: step.to_owned(),
             payload: raw_of(payload),
@@ -202,7 +202,7 @@ impl FlowContext {
     /// Sends a `wmp.flow.complete` notification and marks the flow as done.
     pub fn complete(&self, result: &impl serde::Serialize) -> Result<(), HandlerError> {
         let params = FlowCompleteParams {
-            wmp: self.meta()?,
+            wmp: self.meta(),
             flow_id: self.flow_id.clone(),
             result: raw_of(result),
         };
@@ -221,7 +221,7 @@ impl FlowContext {
         data: &impl serde::Serialize,
     ) -> Result<(), HandlerError> {
         let params = FlowErrorParams {
-            wmp: self.meta()?,
+            wmp: self.meta(),
             flow_id: self.flow_id.clone(),
             code,
             message: message.to_owned(),
@@ -291,26 +291,18 @@ impl FlowContext {
     /// and the originating session. Set here, not only by the peer's
     /// stamping: a peer without an identity does not stamp, and the message
     /// would then carry an empty `wmp.version`, which core §2.2.3 forbids.
-    ///
-    /// # Errors
-    ///
-    /// `-32603` when the peer's session store fails to answer, or a holder
-    /// of the peer's lock panicked.
-    pub(crate) fn meta(&self) -> Result<Metadata, HandlerError> {
-        let peer = self
+    pub(crate) fn meta(&self) -> Metadata {
+        let version = self
             .peer
             .lock()
-            .map_err(|_| HandlerError::Rpc(RpcError::code(ERR_INTERNAL_ERROR)))?
-            .clone();
-        let version = match peer {
-            Some(peer) => peer.version_for(&self.session_id)?,
-            None => VERSION.to_string(),
-        };
-        Ok(Metadata {
+            .ok()
+            .and_then(|peer| peer.as_ref().map(|p| p.version_for(&self.session_id)))
+            .unwrap_or_else(|| VERSION.to_string());
+        Metadata {
             version,
             session_id: self.session_id(),
             ..Metadata::default()
-        })
+        }
     }
 
     /// Routes an incoming flow.action to the waiting worker.
@@ -509,9 +501,6 @@ impl Profile for AsyncFlowProfile {
             profile: Mutex::new(Weak::new()),
             stop: CancelToken::new(),
         });
-        // The start answers the flow's version, read before the worker
-        // starts so a failed read starts no worker.
-        let version = flow.meta()?.version;
         if let Ok(mut profile_ref) = flow.profile.lock() {
             if let Some(profile) = self.self_ref.lock().ok().and_then(|r| r.upgrade()) {
                 *profile_ref = Arc::downgrade(&profile);
@@ -552,6 +541,7 @@ impl Profile for AsyncFlowProfile {
             }
         });
 
+        let version = flow.meta().version;
         Ok(FlowStartResult {
             wmp: Metadata {
                 version,

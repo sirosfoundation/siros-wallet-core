@@ -3,7 +3,7 @@
 //! to end, with the world asserting every fetch and every host ask.
 
 use engine_conformance::runner::{run_vector, Verdict};
-use engine_conformance::script::VectorFile;
+use engine_conformance::script::{Capability, VectorFile};
 use engine_conformance::{load, schema_path};
 
 /// A minimal valid generator block (the schema requires the repo, the
@@ -359,6 +359,52 @@ fn an_unexpected_fetch_fails_the_vector() {
     }
 }
 
+/// Runs a vector on the multi-threaded runtime the flow bridge needs.
+fn run(vector: &VectorFile) -> Verdict {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|err| panic!("build the tokio runtime: {err}"));
+    runtime.block_on(async { run_vector(vector) })
+}
+
+fn capabilities(names: &[&str]) -> Vec<Capability> {
+    names.iter().map(|name| Capability::new(*name)).collect()
+}
+
+#[test]
+fn a_vector_requiring_an_unsupported_capability_is_not_run() {
+    // The runner contract: a runner skips, and reports, a vector whose
+    // `requires` it cannot satisfy, naming what it lacks. The script is
+    // the passing pre-authorized transcript, so a runner that ignored
+    // `requires` would return Pass here.
+    let mut vector = vector(
+        "selftest.requires.es384.001",
+        "spec",
+        preauth_setup(),
+        preauth_script(),
+    );
+    vector.requires = capabilities(&["alg:ES384", "alg:ES256", "crv:P-384"]);
+    assert_eq!(
+        run(&vector),
+        Verdict::Unsupported(vec!["alg:ES384".to_owned(), "crv:P-384".to_owned()])
+    );
+}
+
+#[test]
+fn a_vector_requiring_only_supported_capabilities_runs() {
+    // ES256 over P-256 is what the engine signs the transcript's proof
+    // with; requiring it must not skip the vector.
+    let mut vector = vector(
+        "selftest.requires.es256.001",
+        "spec",
+        preauth_setup(),
+        preauth_script(),
+    );
+    vector.requires = capabilities(&["alg:ES256", "alg:ESP256", "crv:P-256"]);
+    assert_eq!(run(&vector), Verdict::Pass);
+}
+
 #[test]
 fn a_go_observed_vector_past_its_review_refuses_to_gate() {
     let today = std::time::SystemTime::now()
@@ -381,9 +427,12 @@ fn a_go_observed_vector_past_its_review_refuses_to_gate() {
         review_reason: None,
         spec_refs: None,
         known_divergence: None,
+        requires: vec![],
         config: None,
         setup: Some(setup),
-        script: vec![],
+        script: Some(vec![]),
+        input: None,
+        expected_error: None,
         notes: None,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -452,13 +501,38 @@ fn the_repository_vector_runs() {
         .enable_all()
         .build()
         .unwrap_or_else(|err| panic!("build the tokio runtime: {err}"));
+    let mut report = engine_conformance::runner::Report::default();
+    let mut problems = Vec::new();
     for vector in &vectors {
         let verdict = runtime.block_on(async { run_vector(vector) });
-        assert_eq!(
-            verdict,
-            Verdict::Pass,
-            "the repository vector {} must pass",
-            vector.id
-        );
+        match &verdict {
+            Verdict::Pass => {}
+            // A capability skip is only possible for a vector that
+            // declares `requires`; every other vector must pass, as
+            // before the gate existed.
+            Verdict::Unsupported(_) if !vector.requires.is_empty() => {}
+            // The runner contract's own sentence (§The JSON-RPC
+            // vectors): "A runner that cannot build a state a vector
+            // names does not run the vector and reports it as not run,
+            // naming what it lacks." A named reason is a legal verdict
+            // for a requires-nothing vector too — the rpc runner's
+            // `setup.flows` seeding is the case today.
+            Verdict::Unsupported(missing) if !missing.is_empty() => {}
+            Verdict::Unsupported(_) => problems.push(format!(
+                "the repository vector {} was not run although it requires nothing",
+                vector.id
+            )),
+            other => problems.push(format!(
+                "the repository vector {} must pass, got {other:?}",
+                vector.id
+            )),
+        }
+        report.record(&vector.id, &vector.provenance, verdict);
     }
+    // The summary first, written past the test harness's capture, so
+    // every run (a failing one too) shows how many vectors did not run
+    // and why.
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{}", report.summary());
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

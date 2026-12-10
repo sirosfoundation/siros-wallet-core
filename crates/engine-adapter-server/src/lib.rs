@@ -24,10 +24,15 @@
         clippy::disallowed_methods
     )
 )]
+// The clippy disallowed-types rule (std HashMap/HashSet, the WASI
+// random_get seed) is matcher.wasm's: this server crate never links into
+// it (a native tokio process, WASI-capable), and jose-rs's Claims.extra
+// is a std HashMap - the tests' token mint fills one. Allowed here.
+#![allow(clippy::disallowed_types)]
 
 pub mod circuits;
 pub mod config;
-mod dpop;
+pub mod dpop;
 pub mod groups;
 pub mod handler;
 pub mod host_bridge;
@@ -37,11 +42,11 @@ pub mod mcp_tools;
 pub mod outbox;
 pub mod participant;
 pub mod ports;
+pub mod ratelimit;
+pub mod retention;
 pub mod shared_outbox;
 pub mod token;
 pub mod transport;
-#[cfg(feature = "valkey")]
-mod valkey;
 #[cfg(feature = "valkey")]
 pub mod valkey_outbox;
 #[cfg(feature = "valkey")]
@@ -53,12 +58,20 @@ use std::sync::Arc;
 use crate::outbox::Outbox;
 use wmp_core::peer::Peer;
 
+/// A `std::sync` lock is poisoned: a holder panicked mid-mutation and the
+/// guarded state may be half-written. The engine never reads through a
+/// poison (issue #237's rule, as the session service treats a poisoned
+/// store): a request answers `-32603`, a notification names the drop in
+/// the log — the half-written state is never served as if it were
+/// consistent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the lock is poisoned; a holder died mid-mutation")]
+pub struct PoisonedLock;
+
 /// The running engine server: everything the routes need.
 pub struct EngineServer {
     /// The WMP peer the POST handler dispatches through.
     pub peer: Arc<Peer>,
-    /// The peer's handler. [`EngineServer::sweep`] sweeps its stores.
-    handler: Arc<handler::EngineHandler>,
     /// The session store the engine and the health probe share.
     pub store: Arc<dyn wmp_core::session::SessionStore>,
     /// The token validator both transport paths authenticate through.
@@ -71,6 +84,11 @@ pub struct EngineServer {
     /// from it, and `wmp.session.resume` counts its missed messages from
     /// it.
     pub outbox: Arc<Outbox>,
+    /// The DPoP proof verifier (#274): the per-request proof's
+    /// cryptographic checks plus the shared `jti` replay cache. One
+    /// instance for the process — the cache is what makes a replayed
+    /// proof refusable by the NEXT route that sees it.
+    pub dpop: dpop::DpopVerifier,
     /// The engine's per-token revocation list (engine-parity.md §8 G2):
     /// `revoke` a `jti` and every later bearer of that token is refused.
     pub revocation: Arc<token::JtiBlacklist>,
@@ -81,14 +99,27 @@ pub struct EngineServer {
     /// ES256 pair the create endpoint signs with and the consume path
     /// verifies. None when `public_url` is unset (the endpoint refuses).
     pub invitation_key: Option<Arc<crate::invitation::InvitationKey>>,
+    /// The session service the session methods run on (#283): the
+    /// lifecycle sweep's target — `SessionService::sweep` removes the
+    /// expired sessions and runs the expire hooks, each one the
+    /// [`retention`](Self::retention)'s release.
+    pub session_service: Arc<wmp_core::sessionservice::SessionService>,
+    /// The engine's retention (#282): the per-session release paths —
+    /// the mailbox, the outbox's session logs, the group registry —
+    /// driven by the expire hooks, the close path, and the lifecycle
+    /// sweep's orphan pass.
+    pub retention: Arc<crate::retention::Retention>,
+    /// The invitation mint limiter (#283): the per-principal cap on
+    /// `POST /wmp/invitation` (wmp-core §8.6's "Implementations SHOULD
+    /// enforce rate limits per participant"), refusing with `-31007`
+    /// (§3.8's code set) past the cap.
+    pub mint_limiter: Arc<crate::ratelimit::MintLimiter>,
     /// The participant's signing credential (issue #100): the
     /// certificate chain + signer the well-known's signed form rides —
     /// the PEM pair from the config, or a PKCS#11 token (CS-15 §8.4's
     /// WSCA/QSCD) when the deployment carries one. `None` when
     /// unconfigured (the signed form answers `406`).
     pub participant_credential: Option<Arc<dyn crate::participant::ParticipantCredential>>,
-    /// The verifier of DPoP per-request proofs (wmp-core §4.4.8).
-    pub(crate) dpop: dpop::DpopVerifier,
     /// The engine's configuration.
     pub config: config::Config,
 }
@@ -105,10 +136,14 @@ impl EngineServer {
     /// verification requires (wmp-core §12.2; found live in the
     /// Cleverbase interop: the key signed but nothing published it).
     pub fn invitation_jwks(&self) -> Option<serde_json::Value> {
-        // The entry's kid is the thumbprint, the same string as each
-        // invitation header's `kid`. A verifier matches it exactly.
         let key = self.invitation_key.as_ref()?;
-        Some(serde_json::json!({ "keys": [key.jwk()] }))
+        let mut jwk: serde_json::Value = serde_json::from_str(&key.public_jwk_json().ok()?).ok()?;
+        let kid = key.thumbprint().ok()?;
+        if let serde_json::Value::Object(map) = &mut jwk {
+            map.insert("kid".to_owned(), serde_json::json!(kid));
+            map.insert("use".to_owned(), serde_json::json!("sig"));
+        }
+        Some(serde_json::json!({ "keys": [jwk] }))
     }
 
     /// Builds the server from `config`: the token validator, the flow
@@ -144,6 +179,9 @@ impl EngineServer {
             token::TokenValidator::from_config(&config).with_revocation(revocation.clone()),
         );
         let outbox = Arc::new(Outbox::new());
+        // The flow→session notes: each flow's start records its session,
+        // and the host bridge starts the flow's asks under it.
+        let flows = crate::host_bridge::FlowSessions::new();
 
         // The ports the engine core runs on. The server adapter supplies:
         // the HTTP client (the flow families' fetches; reqwest with rustls
@@ -151,7 +189,7 @@ impl EngineServer {
         // RNG, the remote wallet (the WMP client) as the Host — its asks
         // ride child flows through the host bridge — the PDP client, the
         // in-memory KV store, and a no-op telemetry.
-        let remote_host = Arc::new(crate::ports::RemoteHost::new());
+        let remote_host = Arc::new(crate::ports::RemoteHost::new(flows.clone()));
         let ports = Arc::new(engine_core::Ports {
             http: Arc::new(crate::ports::ServerHttpClient::new(&config)),
             clock: Arc::new(crate::ports::SystemClock),
@@ -187,22 +225,24 @@ impl EngineServer {
         let _peer_validator = validator.clone();
         let peer_outbox = outbox.clone();
         // The invitation service (issue #77): the caller-provided store,
-        // the key when the provider's public URL is configured. A key that
-        // does not generate stops the start, as a family that does not
-        // register does below.
-        let invitation_key = (!config.public_url.is_empty()).then(|| {
-            crate::invitation::InvitationKey::generate()
-                .map(Arc::new)
-                .unwrap_or_else(|err| {
-                    eprintln!("engine-server: {err}");
-                    std::process::exit(1);
-                })
-        });
-        let (peer, runtime, handler) = build_peer(
+        // the key when the provider's public URL is configured.
+        let invitation_key = (!config.public_url.is_empty())
+            .then(|| {
+                crate::invitation::InvitationKey::generate()
+                    .map(Arc::new)
+                    .map_err(|err| {
+                        eprintln!("engine-server: {err}");
+                        err
+                    })
+                    .ok()
+            })
+            .flatten();
+        let (peer, runtime, session_service, retention) = build_peer(
             &peer_config,
             &peer_store,
             ports.clone(),
             peer_outbox,
+            flows,
             invitations.clone(),
             invitation_key.as_ref(),
         );
@@ -245,16 +285,20 @@ impl EngineServer {
 
         Self {
             peer,
-            handler,
             store,
             validator,
             runtime,
             outbox,
+            dpop: dpop::DpopVerifier::new(),
             revocation,
             invitations,
             invitation_key,
+            session_service,
+            retention,
+            mint_limiter: Arc::new(crate::ratelimit::MintLimiter::new(
+                config.invitation_mint_limit,
+            )),
             participant_credential: crate::participant::from_config(&config),
-            dpop: dpop::DpopVerifier::from_config(&config),
             config,
         }
     }
@@ -279,6 +323,7 @@ impl EngineServer {
             token::TokenValidator::from_config(&config).with_revocation(revocation.clone()),
         );
         let outbox = Arc::new(Outbox::new());
+        let flows = crate::host_bridge::FlowSessions::new();
         let ports = Arc::new(engine_core::Ports {
             http: Arc::new(crate::ports::ServerHttpClient::new(&config)),
             clock: Arc::new(crate::ports::SystemClock),
@@ -315,11 +360,12 @@ impl EngineServer {
                     .ok()
             })
             .flatten();
-        let (peer, runtime, handler) = build_peer(
+        let (peer, runtime, session_service, retention) = build_peer(
             &peer_config,
             &peer_store,
             ports.clone(),
             peer_outbox,
+            flows,
             invitations.clone(),
             invitation_key.as_ref(),
         );
@@ -343,16 +389,20 @@ impl EngineServer {
         }
         Self {
             peer,
-            handler,
             store,
             validator,
             runtime,
             outbox,
+            dpop: dpop::DpopVerifier::new(),
             revocation,
             invitations,
             invitation_key,
+            session_service,
+            retention,
+            mint_limiter: Arc::new(crate::ratelimit::MintLimiter::new(
+                config.invitation_mint_limit,
+            )),
             participant_credential: crate::participant::from_config(&config),
-            dpop: dpop::DpopVerifier::from_config(&config),
             config,
         }
     }
@@ -372,40 +422,6 @@ impl EngineServer {
         self
     }
 
-    /// Removes the sessions and the nonces that expired by the system
-    /// clock. Each call blocks on the stores.
-    ///
-    /// # Errors
-    ///
-    /// An unreadable clock, or each store that failed.
-    pub fn sweep(&self) -> Result<handler::Swept, handler::SweepError> {
-        self.handler.sweep(wmp_core::sessionservice::system_now()?)
-    }
-
-    /// Runs [`EngineServer::sweep`] every `config.sweep_interval_secs` on
-    /// the current Tokio runtime, until the task is aborted. A failed sweep
-    /// is logged. The next tick retries it, and `/readyz` reports a store
-    /// that stays down. A deployment that builds the server through
-    /// [`EngineServer::with_stores`] calls this once.
-    #[must_use = "dropping the handle detaches the sweeper; abort it to stop the sweeps"]
-    pub fn spawn_sweeper(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
-        let server = Arc::clone(self);
-        let period = std::time::Duration::from_secs(self.config.sweep_interval_secs.get());
-        tokio::spawn(async move {
-            let mut ticks = tokio::time::interval(period);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                ticks.tick().await;
-                let sweeper = Arc::clone(&server);
-                match tokio::task::spawn_blocking(move || sweeper.sweep()).await {
-                    Ok(Ok(_swept)) => {}
-                    Ok(Err(err)) => eprintln!("engine-server: sweep: {err}"),
-                    Err(err) => eprintln!("engine-server: the sweep task failed: {err}"),
-                }
-            }
-        })
-    }
-
     /// Revokes the token identified by `jti` (engine-parity.md §8 G2):
     /// every later bearer validation of that token refuses it. The
     /// tenant-bound deployment's per-token revocation, paired with its
@@ -421,9 +437,9 @@ impl EngineServer {
 /// bringing its own persistence calls [`EngineServer::with_stores`]
 /// directly and never runs this.
 ///
-/// A directory that cannot be created, or a store file that does not
-/// load, stops the start: the engine would otherwise overwrite the file
-/// at its first write.
+/// A directory that cannot be created, or a session store file that does
+/// not load, stops the start: the engine would otherwise overwrite the
+/// file at its first write (#231).
 fn stores_from_config(
     config: &config::Config,
 ) -> (
@@ -449,13 +465,12 @@ fn stores_from_config(
                 eprintln!("engine-server: open the session store: {err}");
                 std::process::exit(1);
             });
-        let invitations =
-            wmp_core::invitation::FileInvitationStore::open(dir.join("invitations.json"))
-                .unwrap_or_else(|err| {
-                    eprintln!("engine-server: open the invitation store: {err}");
-                    std::process::exit(1);
-                });
-        (Arc::new(sessions), Arc::new(invitations))
+        (
+            Arc::new(sessions),
+            Arc::new(wmp_core::invitation::FileInvitationStore::open(
+                dir.join("invitations.json").to_str().unwrap_or_default(),
+            )),
+        )
     }
 }
 
@@ -464,12 +479,14 @@ fn build_peer(
     store: &Arc<dyn wmp_core::session::SessionStore>,
     ports: Arc<engine_core::Ports>,
     outbox: Arc<Outbox>,
+    flows: Arc<crate::host_bridge::FlowSessions>,
     invitations: Arc<dyn wmp_core::invitation::InvitationStore>,
     invitation_key: Option<&Arc<crate::invitation::InvitationKey>>,
 ) -> (
     Arc<Peer>,
     Arc<engine_core::runtime::FlowRuntime>,
-    Arc<handler::EngineHandler>,
+    Arc<wmp_core::sessionservice::SessionService>,
+    Arc<crate::retention::Retention>,
 ) {
     // The peer needs a handler; the handler needs the runtime; the runtime
     // needs the peer. Break the cycle: build the runtime over a
@@ -489,11 +506,19 @@ fn build_peer(
         config,
         store,
         &outbox,
+        &flows,
         &runtime,
         invitations,
         invitation_key,
     );
-    let peer = wmp_core::peer::PeerBuilder::new(handler.clone())
+    // #283/#282: the sweep's targets leave the handler with the server —
+    // the session service the lifecycle sweep drives, and the retention
+    // whose release paths the sweep and the expire hooks run. The peer
+    // keeps the handler; these two live on the server so the periodic
+    // task and the routes address the same instances.
+    let session_service = handler.session_service().clone();
+    let retention = handler.retention().clone();
+    let peer = wmp_core::peer::PeerBuilder::new(handler)
         .session_store(store.clone())
         .transport(Arc::new(crate::outbox::OutboxTransport::new(
             outbox.clone(),
@@ -502,7 +527,7 @@ fn build_peer(
         // #48: the flow-start capability gate's session-expiry check —
         // a start naming an expired session answers -31001 instead of
         // running against a dead record.
-        .clock(wmp_core::sessionservice::system_clock())
+        .clock(handler::system_clock())
         // #76: the MCP tool surface — `tools/list`/`tools/call` behind the
         // negotiated `mcp` capability, on the registry's custom-method
         // dispatch. A registration collision would be a programming error
@@ -514,7 +539,7 @@ fn build_peer(
         // outbox, the config this builder holds.
         .profile(Arc::new(
             crate::mcp_tools::McpToolProfile::new(config.mcp_tools)
-                .with_clock(wmp_core::sessionservice::system_clock())
+                .with_clock(handler::system_clock())
                 .with_state(crate::mcp_tools::DebugState {
                     store: store.clone(),
                     outbox: outbox.clone(),
@@ -539,8 +564,16 @@ fn build_peer(
                 std::process::exit(1);
             }
         };
-        let handler = wmp_mls::EngineMlsHandler::new(provider);
-        match peer.profile(wmp_core::mls::MlsProfile::new(Arc::new(handler))) {
+        let handler = Arc::new(wmp_mls::EngineMlsHandler::new(provider));
+        // The §3.8.0 directory (spec #80/#83): the engine answers its
+        // sessions' groups and members, so the profile refuses a
+        // group-acting method itself when the session holds no group,
+        // when the request names one it does not hold, or when the
+        // sender is not a member.
+        match peer.profile(wmp_core::mls::MlsProfile::new_with_directory(
+            handler.clone(),
+            handler.clone(),
+        )) {
             Ok(peer) => peer,
             Err(err) => {
                 eprintln!("engine-server: register the mls profile: {err}");
@@ -550,7 +583,7 @@ fn build_peer(
     };
     let peer = peer.build();
     runtime.set_peer(peer.clone());
-    (peer, runtime, handler)
+    (peer, runtime, session_service, retention)
 }
 
 /// A placeholder handler that answers every request with `-32601`,
@@ -574,18 +607,121 @@ pub fn main_entry() {
     runtime.block_on(async_main());
 }
 
+/// The lifecycle sweep period (#283): sixty seconds — the design-line
+/// port's own sweep period, the established shape the review's fix
+/// direction names.
+pub const SWEEP_PERIOD_SECS: u64 = 60;
+
+/// What one pass of the lifecycle sweeps did (#283). Each count is
+/// `None` when that step's store errored — the pass logs it loudly and
+/// the next tick retries; expired state persists only until the store
+/// answers again.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SweepReport {
+    /// The expired sessions the session sweep removed (whose expire
+    /// hooks released each one's mailbox box, outbox log and group
+    /// memberships — the retention, #282).
+    pub expired_sessions: Option<usize>,
+    /// The expired invitation nonces the cleanup removed.
+    pub cleaned_nonces: Option<usize>,
+    /// The session ids whose per-session state the orphan pass released
+    /// (#282): ids the store no longer counts live — the state a
+    /// deliver minted for an id that never was a session, and the state
+    /// a store without expire hooks leaves behind.
+    pub released_orphans: Option<usize>,
+}
+
+/// One pass of the lifecycle sweeps (#283, #282): the expired sessions
+/// ([`SessionService::sweep`](wmp_core::sessionservice::SessionService::sweep)
+/// — whose expire hooks release each ended session's state), the expired
+/// invitation nonces
+/// ([`InvitationStore::cleanup`](wmp_core::invitation::InvitationStore::cleanup)),
+/// and the per-session state whose session the store no longer holds
+/// (the retention's orphan release).
+///
+/// Failing loud: a step whose store errors is printed to stderr — a
+/// stuck sweep means expired state persists, and the operator must see
+/// it every tick until the store answers. The pass never aborts the
+/// server; the next tick retries.
+pub fn run_lifecycle_sweeps(now: i64, server: &EngineServer) -> SweepReport {
+    let mut report = SweepReport::default();
+    match server.session_service.sweep(now) {
+        Ok(count) => report.expired_sessions = Some(count),
+        Err(err) => eprintln!(
+            "engine-server: the session sweep failed ({err}); expired sessions persist until the store answers"
+        ),
+    }
+    match server.invitations.cleanup(now) {
+        Ok(count) => report.cleaned_nonces = Some(count),
+        Err(err) => eprintln!(
+            "engine-server: the invitation nonce cleanup failed ({err}); expired nonces persist until the store answers"
+        ),
+    }
+    match server.retention.release_orphans(now) {
+        Ok(count) => report.released_orphans = Some(count),
+        Err(err) => eprintln!(
+            "engine-server: the retention orphan release failed ({err}); ended sessions' state persists until the store answers"
+        ),
+    }
+    report
+}
+
+/// Spawns the lifecycle sweeps on the runtime (#283): a task that runs
+/// [`run_lifecycle_sweeps`] every [`SWEEP_PERIOD_SECS`] ticks, reading
+/// the time from `clock` (the standalone server passes the system
+/// clock; an embedder may inject its own). The first tick fires
+/// immediately — a restart sweeps the state the previous process left.
+pub fn spawn_lifecycle_sweeps(
+    server: Arc<EngineServer>,
+    clock: wmp_core::sessionservice::Clock,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(SWEEP_PERIOD_SECS));
+        loop {
+            tick.tick().await;
+            run_lifecycle_sweeps((clock)(), &server);
+        }
+    })
+}
+
 async fn async_main() {
     // The full-fidelity form first: `ENGINE_CONFIG` names a JSON file.
     // Then the container's form: the `ENGINE_*` variables over the
-    // defaults. Both empty: the defaults (the dev engine).
-    let config: config::Config = std::env::var("ENGINE_CONFIG")
-        .ok()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(config::Config::from_env);
+    // defaults. A MISSING or CORRUPT `ENGINE_CONFIG` is a startup
+    // error (#281, the review's S8): the old `.ok()` chain fell back
+    // to the environment defaults — whose empty `as_external_url`
+    // trusted every bearer — so an operator whose config path was
+    // wrong booted a permissive server without one word in the log.
+    // The failure is loud now: the process names the file and the
+    // reason, and refuses to start.
+    let config: config::Config = match std::env::var("ENGINE_CONFIG") {
+        Ok(path) if !path.trim().is_empty() => {
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(err) => {
+                    eprintln!("engine-server: cannot read ENGINE_CONFIG {path}: {err}");
+                    std::process::exit(1);
+                }
+            };
+            match serde_json::from_str(&text) {
+                Ok(config) => config,
+                Err(err) => {
+                    eprintln!("engine-server: ENGINE_CONFIG {path} is not valid JSON: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => config::Config::from_env(),
+    };
 
     let server = Arc::new(EngineServer::new(config.clone()));
-    let sweeper = server.spawn_sweeper();
+
+    // #283: the lifecycle sweeps on the server's runtime — the periodic
+    // task that runs the session sweep, the invitation-nonce cleanup and
+    // the retention's orphan release every tick, so expired state ends
+    // with its session instead of outliving the process.
+    spawn_lifecycle_sweeps(server.clone(), crate::handler::system_clock());
+
     let app = transport::router(server);
 
     let listener = tokio::net::TcpListener::bind(&config.listen_addr)
@@ -618,11 +754,10 @@ async fn async_main() {
         }
     };
 
-    let served = axum::serve(listener, app)
+    if let Err(err) = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
-        .await;
-    sweeper.abort();
-    if let Err(err) = served {
+        .await
+    {
         eprintln!("engine-server: {err}");
         std::process::exit(1);
     }

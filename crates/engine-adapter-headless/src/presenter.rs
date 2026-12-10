@@ -15,13 +15,41 @@ use siros_sdjwt::{
     Audience, Binding, KbNonce, KbSignature, NumericDate, Presentation, SdJwt, SdJwtVc, SigningAlg,
 };
 
+use siros_wscd_manager::Algorithm;
+
 use crate::host::Amr;
 use crate::legacy::{self, Ts12Claims};
 use crate::store::SealedStore;
 use crate::wscd::Wscd;
 
-/// The octets of an ES256 signature: R and S, 32 each (RFC 7518 §3.4).
-const ES256_OCTETS: usize = 64;
+/// The JWS algorithm a WSCD key signs a Key Binding JWT with, and the octets of its signature.
+struct KbAlgorithm {
+    /// The `alg` (RFC 7518 §3.1).
+    name: &'static str,
+    /// R and S, each the curve's size (RFC 7518 §3.4).
+    octets: usize,
+}
+
+impl KbAlgorithm {
+    /// The algorithm of a key the WSCD generated for `algorithm`. A key of an algorithm without
+    /// a JWS mapping here is refused.
+    fn of(algorithm: Algorithm) -> Result<Self, HostError> {
+        match algorithm {
+            Algorithm::ES256 => Ok(Self {
+                name: "ES256",
+                octets: 64,
+            }),
+            Algorithm::ES384 => Ok(Self {
+                name: "ES384",
+                octets: 96,
+            }),
+            other => Err(HostError::Cannot(format!(
+                "the headless holder signs no {} holder JWT",
+                other.as_str()
+            ))),
+        }
+    }
+}
 
 /// The extra claims of a Key Binding JWT.
 type Claims = Vec<(Cow<'static, str>, Node<'static>)>;
@@ -72,9 +100,15 @@ pub(crate) async fn present(
     let iat = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| HostError::Cannot("the clock is before the epoch".to_owned()))?;
-    // The headless WSCD's keys are ES256 keys (`Wscd::generate_key`).
-    let alg = SigningAlg::parse("ES256")
-        .ok_or_else(|| HostError::Cannot("ES256 is no signing algorithm".to_owned()))?;
+    // The KB-JWT is signed in the binding key's own algorithm.
+    let key_algorithm = wscd
+        .key_algorithm(&record.binding_kid)
+        .await
+        .map_err(|e| HostError::Cannot(e.to_string()))?;
+    let kb_algorithm = KbAlgorithm::of(key_algorithm)?;
+    let alg = SigningAlg::parse(kb_algorithm.name).ok_or_else(|| {
+        HostError::Cannot(format!("{} is no signing algorithm", kb_algorithm.name))
+    })?;
     let binding = Binding {
         alg: &alg,
         iat: NumericDate(iat.as_secs()),
@@ -88,10 +122,12 @@ pub(crate) async fn present(
         .sign(&record.binding_kid, key_binding.signing_input().as_bytes())
         .await
         .map_err(|e| HostError::Cannot(e.to_string()))?;
-    if signature.len() != ES256_OCTETS {
+    if signature.len() != kb_algorithm.octets {
         return Err(HostError::Cannot(format!(
-            "the KB signature holds {} octets; ES256 signs 64 (RFC 7518 §3.4)",
-            signature.len()
+            "the KB signature holds {} octets; {} signs {} (RFC 7518 §3.4)",
+            signature.len(),
+            kb_algorithm.name,
+            kb_algorithm.octets
         )));
     }
     let sd_jwt_kb = key_binding.assemble(KbSignature::new(&signature));

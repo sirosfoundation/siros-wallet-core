@@ -28,6 +28,11 @@ pub struct VectorFile {
     /// A recorded disagreement between the engines.
     #[serde(default)]
     pub known_divergence: Option<String>,
+    /// The capabilities the vector needs from the runner, such as
+    /// `alg:ES384` or `crv:P-384`. A runner that lacks one skips the
+    /// vector and reports it; a vector without `requires` always runs.
+    #[serde(default)]
+    pub requires: Vec<Capability>,
     /// The engine configuration the scenario runs under.
     #[serde(default)]
     pub config: Option<serde_json::Value>,
@@ -35,11 +40,34 @@ pub struct VectorFile {
     /// time.
     #[serde(default)]
     pub setup: Option<serde_json::Value>,
-    /// The script of steps, in order.
-    pub script: Vec<Step>,
+    /// The script of steps, in order — present on a transcript vector.
+    #[serde(default)]
+    pub script: Option<Vec<Step>>,
+    /// `input`: the JSON-RPC envelope the wallet host sends into the
+    /// engine, exactly as sent — present on a JSON-RPC vector (the
+    /// `rpc` kind the bundle shares with the `wmp` repository: one
+    /// request in, one refusal out; the runner contract's §The
+    /// JSON-RPC vectors).
+    #[serde(default)]
+    pub input: Option<serde_json::Value>,
+    /// `expected_error`: the JSON-RPC error response the engine MUST
+    /// answer `input` with — the same correlation `id`, the same
+    /// `code`, the `message` of the code, and the `data` members
+    /// compared by presence and value (extra members allowed).
+    #[serde(default)]
+    pub expected_error: Option<serde_json::Value>,
     /// Free text carried forward with a run's report.
     #[serde(default)]
     pub notes: Option<String>,
+}
+
+impl VectorFile {
+    /// Whether this is a JSON-RPC vector (the `rpc` kind): `input` and
+    /// `expected_error` in place of a `script`.
+    #[must_use]
+    pub fn is_rpc(&self) -> bool {
+        self.input.is_some() && self.expected_error.is_some()
+    }
 }
 
 /// Where a vector was generated from, at which commit.
@@ -206,4 +234,23 @@ pub struct WmpOutExpect {
     /// engine-generated values.
     #[serde(default)]
     pub params: Option<serde_json::Value>,
+}
+
+/// A capability a vector requires from the runner: `<namespace>:<name>`
+/// in the open vocabulary of the runner contract (`alg:ES384`,
+/// `crv:P-384`). The schema checks the form; the runner only compares.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(transparent)]
+pub struct Capability(String);
+
+impl Capability {
+    /// A capability with the given name.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    /// The capability's name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }

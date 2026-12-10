@@ -7419,7 +7419,7 @@ read it. Another CBOR tag's content shows as RFC 8949 §6.1 converts it.
 | `error_code::ErrorCode` | The open `ErrorCode` (section 6, commit 2). |
 | `jws_rules::JwsRule`: JSON serialization signatures, the protected header, `alg`, `crit`, the signature's length, `typ` | The core's `jose` and `envelope` (U10, U16, §5's `typ`); A7 over `Haip::verifies`. |
 | `request`: `TransactionDataItem`, `ResponseMode`, `RequestSignature`, `AttestationFormat` | `request::entry`, the registered modes, the envelope's signatures, `verifier_info` as received. |
-| `handover`: `Handover`, `JwkThumbprint`, `ec_jwk_thumbprint`, `HandoverInvalid` | siros-mdoc: B.2.6's handover and `Thumbprint::of` (section 6, commit 6). |
+| `handover`: `Handover`, `JwkThumbprint`, `jwk_thumbprint`, `HandoverInvalid` | siros-mdoc: B.2.6's handover and `Thumbprint::of` (section 6, commit 6). |
 | `semantic`: `SemanticIdentifier`, `Person`, `SemanticIdError` (ETSI TS 119 475 §5.1.3, §5.1.5) | siros-zkp-catalogues, its only user (section 10.5). |
 | `intake`: `IntakeState`, `Effect`, `EffectResult`, `Step` (P1) | The typestate: `Fetch`, `Received`, `Envelope`, `Pending`, `Authenticated`. |
 | `intake::dc_api` | `Received::dc_api`. |
@@ -7881,7 +7881,7 @@ maps onto the plan's crates:
 | `siros_oid4vp::UnverifiedRequest` | siros-zkp-catalogues `policy` | `Received::dc_api` and `Envelope` |
 | `siros_oid4vp::{ClientId, ClientIdError, ClientIdPrefix}` | siros-zkp-catalogues `request_object`, `verifier_id`, `policy` | `ids::ClientId` and the registered prefix's `PrefixName` |
 | `siros_oid4vp::{Protocol, ResponseMode, AttestationFormat}` | siros-zkp-catalogues `request`, `policy` | The DC API protocols of `arrival`; the accepted mode's `ModeName`; `verifier_info` as received |
-| `siros_oid4vp::{Handover, JwkThumbprint, ec_jwk_thumbprint, Nonce, Origin}` | siros-zkp-catalogues `request_object`, `presenter`, `testing` | The core's `session` handover and thumbprint, siros-mdoc's from section 6's commit 6; `ids::{Nonce, Origin}` |
+| `siros_oid4vp::{Handover, JwkThumbprint, jwk_thumbprint, Nonce, Origin}` | siros-zkp-catalogues `request_object`, `presenter`, `testing` | The core's `session` handover and thumbprint, siros-mdoc's from section 6's commit 6; `ids::{Nonce, Origin}` |
 | `siros_oid4vp::{SemanticIdentifier, SemanticIdError}` | siros-zkp-catalogues `verifier_id` | siros-zkp-catalogues' own `semantic` module, moved. Its input is `Verifier::facts()`, where the trust service states the semantics identifiers of reading 22's contract. |
 | `siros_oid4vp::{Effect, EffectResult, IntakeState, Step, TrustAnswer}` | siros-zkp-catalogues `testing` | The core's `Fetch`, `Envelope::questions`, `Pending::authenticate` and `Decision`, over `siros_testkit::x509`'s certificates |
 | `siros_mdoc::{Mdoc, MdocError, IssuerSignedItem, ElementIdentifier, DigestAlgorithm, CoseAlgorithm, SigStructure, P256Key, PointError}` | siros-zkp-catalogues `mdoc`, `attestation`, tests | siros-mdoc's stored-mdoc reader (section 10.3) |
@@ -8152,7 +8152,7 @@ taking the `&Query`, and `point.as_bytes()` over `P256Point` in `attestation.rs`
 siros-zkp-req keeps what the core's API changes force on the existing crate: its `Prover` module,
 `QueryContext`, `AllOf` refusals, an empty `wallet_formats`, `placement` `None`, and the core's
 `cbor`. siros-zkp-catalogues keeps its forced edges: the core's `cbor`, `dc-api` and `uri`; a
-public `Handover` it builds itself; `ec_jwk_thumbprint` returning `None` for a JWK the wallet
+public `Handover` it builds itself; `jwk_thumbprint` returning `None` for a JWK the wallet
 cannot agree a key with (no `kid`, `use` other than `enc`), as `Thumbprint::of(&AgreeableKey)`
 reads only such keys and the wallet chooses only such keys; and `verifier_id::prefix`'s own
 `split_once(':')`, which no API of the core forces onto `ClientId::prefixed`.

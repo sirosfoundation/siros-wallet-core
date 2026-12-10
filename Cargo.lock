@@ -1464,9 +1464,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "sha2 0.11.3",
- "siros-openid4vp",
- "siros-trust",
+ "sha2 0.10.9",
  "siros-zkp-catalogues",
  "thiserror 2.0.21",
  "tokio",
@@ -1474,10 +1472,9 @@ dependencies = [
  "tokio-tungstenite 0.24.0",
  "tower",
  "ureq",
- "url",
  "wmp-core",
  "wmp-mls",
- "x509-cert 0.3.0",
+ "x509-cert 0.2.5",
 ]
 
 [[package]]
@@ -5163,8 +5160,8 @@ dependencies = [
 
 [[package]]
 name = "siros-wscd-manager"
-version = "0.14.2"
-source = "git+https://github.com/sirosfoundation/siros-wscd-manager?branch=main#f965ebf352715a4ac47e7d9ec75033a5b18dbd11"
+version = "0.15.1"
+source = "git+https://github.com/sirosfoundation/siros-wscd-manager?tag=v0.15.1#690563688e5b20335f33d70cfcc42f82a04914de"
 dependencies = [
  "async-trait",
  "base64ct",
@@ -5172,6 +5169,7 @@ dependencies = [
  "getrandom 0.4.3",
  "log",
  "p256 0.14.0",
+ "p384 0.14.0",
  "rand 0.10.4",
  "serde",
  "serde_json",

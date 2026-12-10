@@ -219,7 +219,8 @@ fn engine(
     // them).
     let entropy: wmp_core::sessionservice::EntropyFn =
         Arc::new(|bytes: &mut [u8]| engine_ports::Rng::fill(&OsRng, bytes));
-    let clock = wmp_core::sessionservice::system_clock();
+    let clock: wmp_core::sessionservice::Clock =
+        Arc::new(|| <SystemClock as engine_ports::Clock>::now_unix(&SystemClock));
     let supported = session_capabilities(config.max_concurrent_flows);
 
     let service = match wmp_core::sessionservice::SessionService::new(

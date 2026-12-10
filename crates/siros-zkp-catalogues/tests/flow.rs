@@ -193,9 +193,7 @@ fn a_federation_verifiers_transcript_binds_the_key_its_trust_decision_states() {
     use siros_testkit::render::Language;
     use siros_testkit::{TestFormat, TestHost, TestTrust};
     use siros_zkp_catalogues::request::NymAuthRequest;
-    use siros_zkp_catalogues::request_object::{
-        check_request, ec_jwk_thumbprint, Channel, Signing,
-    };
+    use siros_zkp_catalogues::request_object::{check_request, jwk_thumbprint, Channel, Signing};
     use siros_zkp_catalogues::verifier_id::VerifierIdForm;
 
     // OpenID4VP 1.0 §5.9.3: under openid_federation the request's client_metadata "MUST be
@@ -282,7 +280,7 @@ fn a_federation_verifiers_transcript_binds_the_key_its_trust_decision_states() {
         &registry,
     )
     .unwrap()
-    .transcript(ec_jwk_thumbprint(&encryption_jwk()).unwrap())
+    .transcript(jwk_thumbprint(&encryption_jwk()).unwrap())
     .unwrap();
     assert_eq!(request.session().transcript, expected);
 }

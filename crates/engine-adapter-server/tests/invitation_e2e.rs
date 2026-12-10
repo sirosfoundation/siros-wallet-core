@@ -73,6 +73,9 @@ async fn next_message(
 async fn the_invitation_flow_and_message_passing_end_to_end() {
     // ── The engine, with the invitation endpoint configured ───────────
     let server = Arc::new(engine_adapter_server::EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         allow_plaintext: true,
         public_url: "https://wallet.example.com".to_owned(),
@@ -139,6 +142,9 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
             "params": {
                 "wmp": { "version": "0.1" },
                 "invitation_nonce": nonce,
+                // Core 5.1/10.3: the in-group delivery this session
+                // receives needs the messaging capability negotiated.
+                "capabilities_offered": { "messaging": {} },
                 "security": { "mode": "tls" }
             }
         })
@@ -167,6 +173,9 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
             "params": {
                 "wmp": { "version": "0.1" },
                 "invitation_nonce": nonce,
+                // Core 5.1/10.3: the in-group delivery this session
+                // receives needs the messaging capability negotiated.
+                "capabilities_offered": { "messaging": {} },
                 "security": { "mode": "tls" }
             }
         })
@@ -189,6 +198,7 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session_b_id}"))
+                .header("authorization", "Bearer e2e-test")
                 .body(Body::empty())
                 .expect("build"),
         )
@@ -207,6 +217,9 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
             "method": "wmp.session.create",
             "params": {
                 "wmp": { "version": "0.1" },
+                // Core 5.1/10.3: A's deliver to B needs the messaging
+                // capability negotiated on A's own session.
+                "capabilities_offered": { "messaging": {} },
                 "security": { "mode": "tls" }
             }
         })
@@ -220,6 +233,27 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
         .unwrap_or_default()
         .to_owned();
     assert!(!session_a_id.is_empty());
+
+    // The W2W pairing's registration (core 5.1, spec #74: a deliver's
+    // recipients are participant identifiers of the session it rides —
+    // never bare session ids): each session's participants name its
+    // counterparty. The pairing is the deployment's own registration —
+    // here the store the test owns carries it, as the group registry
+    // carries the group fan-out's.
+    for (session, counterparty) in [
+        (&session_a_id, &session_b_id),
+        (&session_b_id, &session_a_id),
+    ] {
+        let mut record = server
+            .store
+            .get(session)
+            .expect("the store answers")
+            .expect("the pairing session lives");
+        if !record.participants.iter().any(|p| p == counterparty) {
+            record.participants.push(counterparty.clone());
+            server.store.update(record).expect("the pairing registers");
+        }
+    }
 
     // A's deliver to B: a notification (204), the mailbox + the outbox.
     let (deliver_status, _) = post_wmp(
@@ -316,6 +350,7 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
         .oneshot(
             Request::builder()
                 .uri(format!("/wmp/events?session_id={session_a_id}"))
+                .header("authorization", "Bearer e2e-test")
                 .body(Body::empty())
                 .expect("build"),
         )

@@ -28,6 +28,10 @@ pub enum Verdict {
     Fail(String),
     /// The vector was skipped, with the reason.
     Skip(String),
+    /// The vector requires capabilities the runner does not support;
+    /// it did not run. Carries the missing capabilities, in the order
+    /// the vector lists them.
+    Unsupported(Vec<String>),
 }
 
 /// The summary of a whole run.
@@ -39,6 +43,9 @@ pub struct Report {
     pub failed: Vec<(String, String)>,
     /// The vectors skipped, with the reasons.
     pub skipped: Vec<(String, String)>,
+    /// The vectors not run because the runner lacks a capability they
+    /// require, with the missing capabilities.
+    pub unsupported: Vec<(String, Vec<String>)>,
     /// The counts by provenance.
     pub by_provenance: Vec<(String, usize)>,
 }
@@ -58,7 +65,28 @@ impl Report {
             Verdict::Pass => self.passed.push(id.to_owned()),
             Verdict::Fail(reason) => self.failed.push((id.to_owned(), reason)),
             Verdict::Skip(reason) => self.skipped.push((id.to_owned(), reason)),
+            Verdict::Unsupported(missing) => self.unsupported.push((id.to_owned(), missing)),
         }
+    }
+
+    /// One line per outcome class with its count, then one line per
+    /// vector not run for a missing capability, naming the capabilities.
+    pub fn summary(&self) -> String {
+        let mut out = format!(
+            "engine-vectors: {} passed, {} failed, {} skipped, {} not run for missing capabilities (runner supports: {})",
+            self.passed.len(),
+            self.failed.len(),
+            self.skipped.len(),
+            self.unsupported.len(),
+            crate::capabilities::SUPPORTED.join(", "),
+        );
+        for (id, missing) in &self.unsupported {
+            out.push_str(&format!(
+                "\n  not run: {id} requires {}",
+                missing.join(", ")
+            ));
+        }
+        out
     }
 }
 
@@ -66,6 +94,26 @@ impl Report {
 /// service configured to grant the `flows` capability, the runtime
 /// with both flow families registered, and the scripted world's ports.
 pub fn run_vector(vector: &VectorFile) -> Verdict {
+    // The JSON-RPC vectors (the `rpc` kind the bundle shares with the
+    // `wmp` repository: one request in, one refusal out) run their own
+    // shape — no script, the whole envelope dispatched once, the error
+    // response asserted (the runner contract, §The JSON-RPC vectors).
+    if vector.is_rpc() {
+        return run_rpc_vector(vector);
+    }
+    // The capability gate: a vector that requires what the runner does
+    // not support is reported, never run and never passed. A vector
+    // without `requires` always runs.
+    let missing = crate::capabilities::missing(&vector.requires);
+    if !missing.is_empty() {
+        return Verdict::Unsupported(
+            missing
+                .iter()
+                .map(|capability| capability.as_str().to_owned())
+                .collect(),
+        );
+    }
+
     // The go-observed sunset: a vector past its review date refuses to
     // gate unless it carries a written reason.
     if vector.provenance == "go-observed" {
@@ -94,7 +142,8 @@ pub fn run_vector(vector: &VectorFile) -> Verdict {
         .and_then(Value::as_u64)
         .unwrap_or(0x5eed);
 
-    let world = World::new(vector.script.clone(), setup.clone(), now_unix);
+    let script = vector.script.clone().unwrap_or_default();
+    let world = World::new(script.clone(), setup.clone(), now_unix);
 
     // The peer ↔ runtime cycle, broken with an interior-mutable slot:
     // the peer exists first (the runtime needs it for the flow
@@ -127,7 +176,7 @@ pub fn run_vector(vector: &VectorFile) -> Verdict {
     };
     let session_handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
         Arc::new(service),
-        Arc::new(move || Ok(now_unix)),
+        Arc::new(move || now_unix),
     ));
 
     let outgoing: Arc<Mutex<VecDeque<Value>>> = Arc::new(Mutex::new(VecDeque::new()));
@@ -222,7 +271,7 @@ pub fn run_vector(vector: &VectorFile) -> Verdict {
     let mut request_id = 2u64;
     let mut last_response: Option<Value> = None;
 
-    for (index, step) in vector.script.iter().enumerate() {
+    for (index, step) in script.iter().enumerate() {
         // A step that expects an event the engine never produced fails
         // before the next wmp step advances.
         if matches!(step, Step::WmpIn { .. } | Step::WmpOut { .. }) {
@@ -443,6 +492,339 @@ fn days_since_epoch(date: &str) -> Result<u64, ()> {
     } else {
         Ok(days as u64)
     }
+}
+
+// ─── The JSON-RPC vectors (the `rpc` kind) ──────────────────────────────────
+
+/// Runs one JSON-RPC vector (the runner contract, §The JSON-RPC
+/// vectors): `setup` builds the world the engine answers from, `input`
+/// is delivered whole — the envelope exactly as the wallet host sends
+/// it — on `handle_request_sync`, and the engine answers the JSON-RPC
+/// error response `expected_error`: the same correlation `id`, the same
+/// `code`, the `message` of the code, and the `data` members compared by
+/// presence and value (extra members allowed). A setup naming a state
+/// this runner cannot build does not run the vector and reports what it
+/// lacks (the contract's own sentence).
+fn run_rpc_vector(vector: &VectorFile) -> Verdict {
+    let setup = vector.setup.clone().unwrap_or(Value::Null);
+    let now_unix = setup
+        .get("time")
+        .and_then(Value::as_i64)
+        .unwrap_or(1_700_000_000);
+
+    // The invitation store: `invitation_store` seeds the nonces and
+    // their states — `reserved` (issued, live) or `consumed` (the
+    // §2.4 tombstone) — and a `session_id` the invitation names (the
+    // §5.3 join shape).
+    let invitations = Arc::new(wmp_core::invitation::MemoryInvitationStore::new());
+    if let Some(store) = setup.get("invitation_store") {
+        use wmp_core::invitation::InvitationStore as _;
+        let Some(records) = store.as_object() else {
+            return Verdict::Unsupported(vec![
+                "setup.invitation_store is not an object of nonce records".to_owned(),
+            ]);
+        };
+        for (nonce, record) in records {
+            let state = record
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let expires_at = record
+                .get("expires_at")
+                .and_then(Value::as_i64)
+                .unwrap_or(now_unix + 3600);
+            let mut invitation = wmp_core::invitation::Invitation {
+                nonce: nonce.clone(),
+                expires_at: Some(wmp_core::invitation::unix_to_rfc3339(expires_at)),
+                ..wmp_core::invitation::Invitation::default()
+            };
+            if let Some(session_id) = record.get("session_id").and_then(Value::as_str) {
+                invitation.purpose = wmp_core::invitation::INVITATION_PURPOSE_JOIN.to_owned();
+                invitation.session_id = session_id.to_owned();
+            }
+            if invitations.put(now_unix, nonce, &invitation).is_err() {
+                return Verdict::Unsupported(vec![format!(
+                    "setup.invitation_store.{nonce} does not seed"
+                )]);
+            }
+            match state.as_str() {
+                // The §2.4 tombstone: consumed by an earlier create,
+                // kept until expires_at.
+                "consumed" => {
+                    if matches!(
+                        invitations.reserve(now_unix, nonce),
+                        Ok(wmp_core::invitation::ReserveOutcome::Valid(_))
+                    ) {
+                        let _ = invitations.consume(nonce);
+                    }
+                }
+                // Issued and live: the state a create may proceed from.
+                "reserved" | "live" => {}
+                other => {
+                    return Verdict::Unsupported(vec![format!(
+                        "setup.invitation_store.{nonce} names the unknown state {other:?}"
+                    )]);
+                }
+            }
+        }
+    }
+
+    // A setup naming `flows` (the flows a session already ran) names a
+    // state this runner does not build — the transcript runner's world
+    // builds them from a script, and the rpc shape has no script to
+    // seed them from. Report what it lacks, per the contract.
+    if setup.get("flows").is_some() {
+        return Verdict::Unsupported(vec![
+            "setup.flows: the rpc runner does not seed flows the session already ran".to_owned(),
+        ]);
+    }
+
+    // The session store the peer answers from: `session` seeds the
+    // session records — the negotiated capabilities, the participants,
+    // the principal it is bound to (WMP Core §8.7.1) — and the
+    // invitation gate's join sessions.
+    let store: Arc<wmp_core::session::MemorySessionStore> =
+        Arc::new(wmp_core::session::MemorySessionStore::new());
+    if let Some(sessions) = setup.get("session") {
+        use wmp_core::session::SessionStore as _;
+        let Some(records) = sessions.as_object() else {
+            return Verdict::Unsupported(vec![
+                "setup.session is not an object of session records".to_owned()
+            ]);
+        };
+        for (id, record) in records {
+            let principal = record
+                .get("principal")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let mut session = wmp_core::session::Session {
+                id: id.clone(),
+                owner: wmp_core::principal::Principal::new(&principal, "").key(),
+                ..wmp_core::session::Session::default()
+            };
+            if let Some(participants) = record.get("participants").and_then(Value::as_array) {
+                session.participants = participants
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+            }
+            if let Some(security) = record.get("security") {
+                session.security = serde_json::from_value(security.clone()).unwrap_or_default();
+            }
+            if let Some(capabilities) = record
+                .get("capabilities_negotiated")
+                .and_then(Value::as_array)
+            {
+                session.capabilities = wmp_core::types::Capabilities(
+                    capabilities
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|name| {
+                            // A negotiated name alone: the capability's
+                            // own parameters are not the vector's
+                            // business — "{}" is the neutral value the
+                            // presence check reads.
+                            let neutral = serde_json::value::RawValue::from_string("{}".to_owned())
+                                .unwrap_or_else(|_| {
+                                    serde_json::value::RawValue::from_string("null".to_owned())
+                                        .map_err(|_| ())
+                                        .ok()
+                                        .unwrap_or_default()
+                                });
+                            (name.to_owned(), neutral)
+                        })
+                        .collect(),
+                );
+            }
+            if store.create(session).is_err() {
+                return Verdict::Unsupported(vec![format!("setup.session.{id} does not seed")]);
+            }
+        }
+    }
+
+    // The engine: the session handler over the seeded store, the flow
+    // runtime's families registered (the engine's own surface), the
+    // invitation gate wired as the §5.2 responder (the invitation
+    // vectors reach it).
+    let service = match wmp_core::sessionservice::SessionService::new(
+        wmp_core::sessionservice::SessionServiceConfig {
+            store: Some(store.clone()),
+            supported: match flows_capability(16) {
+                Ok(capabilities) => capabilities,
+                Err(reason) => return Verdict::Fail(reason),
+            },
+            entropy: Some(Arc::new(|bytes: &mut [u8]| {
+                for (i, b) in bytes.iter_mut().enumerate() {
+                    *b = i as u8;
+                }
+                true
+            })),
+            ..wmp_core::sessionservice::SessionServiceConfig::default()
+        },
+    ) {
+        Ok(service) => service,
+        Err(err) => return Verdict::Fail(format!("session service config: {err}")),
+    };
+    let session_handler = Arc::new(wmp_core::sessionservice::SessionHandler::new(
+        Arc::new(service),
+        Arc::new(move || now_unix),
+    ));
+    let runtime_slot: Arc<RuntimeSlot> = Arc::new(RuntimeSlot::default());
+    let handler = Arc::new(EngineHandler {
+        session: session_handler,
+        runtime: runtime_slot.clone(),
+    });
+    let gate = wmp_core::invitation_gate::InvitationGate::new(
+        wmp_core::invitation_gate::InvitationGateConfig {
+            store: invitations,
+            sessions: Some(store.clone()),
+            clock: Arc::new(move || now_unix),
+            entropy: Some(Arc::new(|bytes: &mut [u8]| {
+                for (i, b) in bytes.iter_mut().enumerate() {
+                    *b = i as u8;
+                }
+                true
+            })),
+            ..wmp_core::invitation_gate::InvitationGateConfig::new(Arc::new(
+                wmp_core::invitation::MemoryInvitationStore::new(),
+            ))
+        },
+    );
+    let peer = wmp_core::peer::PeerBuilder::new(handler)
+        .session_store(store)
+        .build();
+    peer.use_middleware(gate.middleware());
+    let ports = Arc::new(engine_core::Ports {
+        http: Arc::new(crate::world::ScriptedHttp::new(World::new(
+            Vec::new(),
+            Value::Null,
+            now_unix,
+        ))),
+        clock: Arc::new(FixedClock::new(now_unix)),
+        rng: Arc::new(SeededRng::new(0x5eed)),
+        host: Arc::new(crate::world::ScriptedHost::new(World::new(
+            Vec::new(),
+            Value::Null,
+            now_unix,
+        ))),
+        pdp: Arc::new(crate::world::ScriptedPdp::new(&Value::Null)),
+        kv: Arc::new(MemoryKv::new()),
+        telemetry: Arc::new(NoTelemetry),
+        consent_check: engine_ports::ConsentCheckMode::Warn,
+        registration_policy: engine_ports::RegistrationPolicyMode::Notify,
+        require_authorization_response_issuer: false,
+        metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+        request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+        issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
+        notifications: std::sync::Arc::new(
+            engine_core::oid4vci::notification::NotificationContexts::default(),
+        ),
+    });
+    let runtime = Arc::new(engine_core::runtime::FlowRuntime::new(ports, peer.clone()));
+    if let Err(err) = runtime.register(Arc::new(engine_core::oid4vci::Oid4vciFlow)) {
+        return Verdict::Fail(format!("register the oid4vci family: {err}"));
+    }
+    if let Err(err) = runtime.register(Arc::new(
+        engine_core::oid4vci::notification::CredentialNotificationFlow,
+    )) {
+        return Verdict::Fail(format!(
+            "register the credential_notification family: {err}"
+        ));
+    }
+    if let Err(err) = runtime.register(Arc::new(engine_oid4vp::Oid4vpFlow::new(Some(Arc::new(
+        engine_oid4vp::PdpTrust,
+    ))))) {
+        return Verdict::Fail(format!("register the oid4vp family: {err}"));
+    }
+    runtime_slot.set(runtime);
+
+    // `input` is delivered whole, with the principal `setup` names: the
+    // `transport.client_certificate` is the TLS credential the
+    // connection presented (null: none — §5.4's
+    // invitation-credential case rides an anonymous context); else the
+    // session record's `principal` — what the session is bound to
+    // (WMP Core §8.7.1), the credential the responder's world holds.
+    let principal_of_setup = setup
+        .pointer("/transport/client_certificate")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            setup
+                .pointer("/session")
+                .and_then(|sessions| sessions.as_object())
+                .and_then(|records| {
+                    // One session record: its principal. Several: the
+                    // request's own `session_id` names which (the
+                    // vectors hold one).
+                    if records.len() == 1 {
+                        records
+                            .values()
+                            .next()
+                            .and_then(|record| record.get("principal"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    } else {
+                        None
+                    }
+                })
+        });
+    let ctx = match principal_of_setup {
+        Some(principal) => wmp_core::context::RequestContext {
+            principal: Some(wmp_core::principal::Principal::new(&principal, "")),
+            ..wmp_core::context::RequestContext::default()
+        },
+        None => wmp_core::context::RequestContext::default(),
+    };
+    let input = vector.input.clone().unwrap_or(Value::Null);
+    let Ok(bytes) = serde_json::to_vec(&input) else {
+        return Verdict::Fail("serialize the input".to_owned());
+    };
+    let response: Vec<u8> = match peer.handle_request_sync(&ctx, &bytes) {
+        Ok(Some(response)) => response,
+        Ok(None) => {
+            return Verdict::Fail(format!(
+                "the engine answered no response to a request: {}",
+                truncate(&input)
+            ))
+        }
+        // The refusal rides the JSON-RPC error response the peer
+        // builds; a HandlerError escapes only on a transport failure,
+        // which a sync in-process dispatch does not hit.
+        Err(err) => {
+            let rpc = err.to_rpc();
+            serde_json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "id": input.get("id").cloned().unwrap_or(Value::Null),
+                "error": { "code": rpc.code, "message": rpc.message }
+            }))
+            .unwrap_or_default()
+        }
+    };
+    let actual: Value = serde_json::from_slice(&response).unwrap_or(Value::Null);
+    let expected = vector.expected_error.clone().unwrap_or(Value::Null);
+
+    // The correlation: the answer carries the request's own `id`.
+    let actual_id = actual.get("id").cloned().unwrap_or(Value::Null);
+    let expected_id = expected.get("id").cloned().unwrap_or(Value::Null);
+    if actual_id != expected_id {
+        return Verdict::Fail(format!(
+            "the correlation id {} is not the request's {}",
+            truncate(&actual_id),
+            truncate(&expected_id)
+        ));
+    }
+    // The error members: the code, the message of the code, and the
+    // `data` members by presence and value (extra allowed).
+    let actual_error = actual.get("error").cloned().unwrap_or(Value::Null);
+    let expected_error = expected.get("error").cloned().unwrap_or(Value::Null);
+    let mut bindings = crate::matchers::Bindings::default();
+    if let Err(mismatch) = matches(&expected_error, &actual_error, &mut bindings) {
+        return Verdict::Fail(mismatch.to_string());
+    }
+    Verdict::Pass
 }
 
 /// The flows capability the runner grants.

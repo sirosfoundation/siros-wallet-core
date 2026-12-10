@@ -659,7 +659,7 @@ mod flow_tests {
                 )
                 .unwrap_or_else(|_| panic!("session service")),
             ),
-            Arc::new(|| Ok(0)),
+            Arc::new(|| 0),
         ));
         let peer = wmp_core::peer::PeerBuilder::new(handler)
             .session_store(store)

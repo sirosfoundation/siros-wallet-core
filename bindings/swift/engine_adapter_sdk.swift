@@ -4442,6 +4442,14 @@ public struct ResponseEncryptionKeyParams {
      * The negotiated content-encryption method.
      */
     public var enc: String
+    /**
+     * Whether the client may decline the key (WMP OpenID4x §3.1.5.1,
+     * spec #32): true when the issuer requires encryption, or when
+     * the configuration's `auxiliary_data_supported.to_wallet` lists
+     * a Secret Values type (Credential Auxiliary Data §7.1); false
+     * otherwise.
+     */
+    public var required: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4461,11 +4469,19 @@ public struct ResponseEncryptionKeyParams {
          */alg: String, 
         /**
          * The negotiated content-encryption method.
-         */enc: String) {
+         */enc: String, 
+        /**
+         * Whether the client may decline the key (WMP OpenID4x §3.1.5.1,
+         * spec #32): true when the issuer requires encryption, or when
+         * the configuration's `auxiliary_data_supported.to_wallet` lists
+         * a Secret Values type (Credential Auxiliary Data §7.1); false
+         * otherwise.
+         */required: Bool) {
         self.flowId = flowId
         self.credentialConfigurationId = credentialConfigurationId
         self.alg = alg
         self.enc = enc
+        self.required = required
     }
 }
 
@@ -4485,6 +4501,9 @@ extension ResponseEncryptionKeyParams: Equatable, Hashable {
         if lhs.enc != rhs.enc {
             return false
         }
+        if lhs.required != rhs.required {
+            return false
+        }
         return true
     }
 
@@ -4493,6 +4512,7 @@ extension ResponseEncryptionKeyParams: Equatable, Hashable {
         hasher.combine(credentialConfigurationId)
         hasher.combine(alg)
         hasher.combine(enc)
+        hasher.combine(required)
     }
 }
 
@@ -4507,7 +4527,8 @@ public struct FfiConverterTypeResponseEncryptionKeyParams: FfiConverterRustBuffe
                 flowId: FfiConverterString.read(from: &buf), 
                 credentialConfigurationId: FfiConverterString.read(from: &buf), 
                 alg: FfiConverterString.read(from: &buf), 
-                enc: FfiConverterString.read(from: &buf)
+                enc: FfiConverterString.read(from: &buf), 
+                required: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4516,6 +4537,7 @@ public struct FfiConverterTypeResponseEncryptionKeyParams: FfiConverterRustBuffe
         FfiConverterString.write(value.credentialConfigurationId, into: &buf)
         FfiConverterString.write(value.alg, into: &buf)
         FfiConverterString.write(value.enc, into: &buf)
+        FfiConverterBool.write(value.required, into: &buf)
     }
 }
 

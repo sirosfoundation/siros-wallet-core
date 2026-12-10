@@ -4541,7 +4541,15 @@ data class ResponseEncryptionKeyParams (
     /**
      * The negotiated content-encryption method.
      */
-    var `enc`: kotlin.String
+    var `enc`: kotlin.String, 
+    /**
+     * Whether the client may decline the key (WMP OpenID4x §3.1.5.1,
+     * spec #32): true when the issuer requires encryption, or when
+     * the configuration's `auxiliary_data_supported.to_wallet` lists
+     * a Secret Values type (Credential Auxiliary Data §7.1); false
+     * otherwise.
+     */
+    var `required`: kotlin.Boolean
 ) {
     
     companion object
@@ -4557,6 +4565,7 @@ public object FfiConverterTypeResponseEncryptionKeyParams: FfiConverterRustBuffe
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -4564,7 +4573,8 @@ public object FfiConverterTypeResponseEncryptionKeyParams: FfiConverterRustBuffe
             FfiConverterString.allocationSize(value.`flowId`) +
             FfiConverterString.allocationSize(value.`credentialConfigurationId`) +
             FfiConverterString.allocationSize(value.`alg`) +
-            FfiConverterString.allocationSize(value.`enc`)
+            FfiConverterString.allocationSize(value.`enc`) +
+            FfiConverterBoolean.allocationSize(value.`required`)
     )
 
     override fun write(value: ResponseEncryptionKeyParams, buf: ByteBuffer) {
@@ -4572,6 +4582,7 @@ public object FfiConverterTypeResponseEncryptionKeyParams: FfiConverterRustBuffe
             FfiConverterString.write(value.`credentialConfigurationId`, buf)
             FfiConverterString.write(value.`alg`, buf)
             FfiConverterString.write(value.`enc`, buf)
+            FfiConverterBoolean.write(value.`required`, buf)
     }
 }
 

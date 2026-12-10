@@ -30,6 +30,7 @@
     )
 )]
 
+pub mod capabilities;
 pub mod matchers;
 pub mod runner;
 pub mod schema;

@@ -168,15 +168,33 @@ async fn an_empty_audience_list_accepts_every_audience() {
         .expect("every audience is accepted");
 }
 
-/// No AS configured: the validator trusts the bearer (the dev engine's
-/// shape — the same way the engine without a PDP treats trust).
+/// #281: with no AS configured, the validator REFUSES every bearer —
+/// a token nobody can verify must not run as a principal (the old
+/// silent fallback accepted any bearer string, so a missing or corrupt
+/// `ENGINE_CONFIG` booted a server that trusted every caller).
 #[tokio::test(flavor = "multi_thread")]
-async fn no_as_configured_trusts_the_bearer() {
+async fn no_as_configured_refuses_every_bearer() {
     let config = Config::default();
+    let validator = TokenValidator::from_config(&config);
+    assert!(
+        validator.validate("any-bearer-at-all").is_err(),
+        "the fail-closed default: no AS means no verification"
+    );
+}
+
+/// #281's loud opt-in: the explicit no-AS dev mode keeps the raw
+/// acceptance — a deployment that CHOOSES it gets the bearer string as
+/// the subject; the default does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_explicit_no_as_dev_mode_trusts_the_raw_bearer() {
+    let config = Config {
+        dev_no_as_trust_raw_bearer: true,
+        ..Config::default()
+    };
     let validator = TokenValidator::from_config(&config);
     let validated = validator
         .validate("any-bearer-at-all")
-        .expect("the dev engine trusts the bearer");
+        .expect("the explicit dev mode trusts the bearer");
     assert_eq!(validated.subject, "any-bearer-at-all");
 }
 

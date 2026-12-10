@@ -112,6 +112,12 @@ pub enum CredentialError {
     /// algorithm than the one agreed (#272).
     #[error("oid4vci: the proof algorithm: {0}")]
     ProofAlgorithm(String),
+    /// The proof key's JWK has no RFC 7638 thumbprint: a key type whose required members no
+    /// thumbprint names (an unknown or absent `kty`), a member of its type's set that is
+    /// missing, or a canonical form no serializer writes. The `kid` names the key: the
+    /// request fails, never a proof whose key is named by an empty string (#350).
+    #[error("oid4vci: the RFC 7638 thumbprint of the JWK failed: {0}")]
+    Thumbprint(String),
     /// The credential endpoint answered a non-200.
     #[error("oid4vci: credential endpoint answered {0}")]
     Status(u16),
@@ -409,8 +415,13 @@ pub async fn request_credential(
                             algorithm.jose_name()
                         )));
                     }
+                    // The public JWK rides the header with its thumbprint
+                    // `kid`; a JWK whose kid cannot be derived refuses the
+                    // request — never a proof whose key is named by an empty
+                    // string (#350).
+                    let public_jwk = public_jwk_for_header(&answer.jwk)?;
                     if let Some(header) = proof_header.as_object_mut() {
-                        header.insert("jwk".to_owned(), public_jwk_for_header(&answer.jwk));
+                        header.insert("jwk".to_owned(), public_jwk);
                     }
                     answer_kid = answer
                         .jwk
@@ -1062,10 +1073,13 @@ fn base64url(bytes: &[u8]) -> String {
 /// The public JWK as a proof header carries it: the public members
 /// only (no private material ever crosses the port boundary twice),
 /// the RFC 7638 thumbprint as the `kid` (no `key_ops` - the Go engine's
-/// verification) — the SDK's proof-header shape.
-fn public_jwk_for_header(jwk: &Value) -> Value {
+/// verification) — the SDK's proof-header shape. A JWK whose thumbprint
+/// cannot be derived refuses the request: the `kid` names the key, and
+/// a name the engine cannot compute is an error, never an empty
+/// string (#350).
+fn public_jwk_for_header(jwk: &Value) -> Result<Value, CredentialError> {
     let Some(object) = jwk.as_object() else {
-        return jwk.clone();
+        return Ok(jwk.clone());
     };
     // The private members (RFC 7518 §6) never ride a proof header.
     const PRIVATE: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "k", "oth"];
@@ -1075,7 +1089,7 @@ fn public_jwk_for_header(jwk: &Value) -> Value {
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     let mut jwk = Value::Object(public);
-    let kid = rfc7638_thumbprint(&jwk);
+    let kid = rfc7638_thumbprint(&jwk)?;
     // The members are inserted, never indexed into: the JWK is an
     // object by construction, and indexing panics.
     if let Some(object) = jwk.as_object_mut() {
@@ -1089,7 +1103,7 @@ fn public_jwk_for_header(jwk: &Value) -> Value {
         // resolution (the branch predated 1b78321); removed again
         // 2026-11-17 with the rest of the sweep's casualties here.
     }
-    jwk
+    Ok(jwk)
 }
 
 /// The RFC 7638 JWK thumbprint (SHA-256, base64url): the hash of the
@@ -1097,40 +1111,18 @@ fn public_jwk_for_header(jwk: &Value) -> Value {
 /// lexicographic order, with no whitespace — the SDK's
 /// `jose.calculateJwkThumbprint(jwk, "sha256")` convention. The `kid`
 /// is always this thumbprint, never a random or conventional name.
-fn rfc7638_thumbprint(jwk: &Value) -> String {
-    // The required members per key type (RFC 7638 §3.2).
-    let kty = jwk.get("kty").and_then(Value::as_str).unwrap_or_default();
-    let required: Vec<&str> = match kty {
-        "EC" => vec!["crv", "kty", "x", "y"],
-        "OKP" => vec!["crv", "kty", "x"],
-        "RSA" => vec!["e", "kty", "n"],
-        _ => Vec::new(),
-    };
-    if required.is_empty() {
-        return String::new();
-    }
-    // The canonical form: the required members, sorted, no whitespace.
-    let mut members: Vec<(&str, &Value)> = required
-        .into_iter()
-        .filter_map(|name| jwk.get(name).map(|value| (name, value)))
-        .collect();
-    members.sort_by_key(|(name, _)| *name);
-    let canonical = format!(
-        "{{{}}}",
-        members
-            .iter()
-            .map(|(name, value)| format!(
-                "{}:{}",
-                serde_json::to_string(name).unwrap_or_default(),
-                serde_json::to_string(value).unwrap_or_default()
-            ))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    let digest =
-        kryptering::digest::digest(kryptering::HashAlgorithm::Sha256, canonical.as_bytes())
-            .unwrap_or_default();
-    base64url(&digest)
+///
+/// The members are [`crate::jwk_thumbprint`]'s — EC, RSA and
+/// `oct` (RFC 7638 §3.2), OKP (RFC 8037 §2) and AKP (RFC 9964 §6, the
+/// ML-DSA thumbprint, #351) — and a JWK has this thumbprint only when
+/// its key type's members are named and every one of them is present.
+/// Anything else refuses: the `kid` is data, and a key the engine
+/// cannot name must fail the request, never carry an empty string for
+/// a `kid` (#350).
+fn rfc7638_thumbprint(jwk: &Value) -> Result<String, CredentialError> {
+    let digest = crate::jwk_thumbprint::rfc7638_thumbprint(jwk)
+        .map_err(|fault| CredentialError::Thumbprint(fault.to_string()))?;
+    Ok(base64url(&digest))
 }
 
 /// The engine-held key of a [super::encryption::ResponseKey], for the

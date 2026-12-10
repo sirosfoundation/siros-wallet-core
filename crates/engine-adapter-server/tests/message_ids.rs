@@ -14,6 +14,9 @@ use tower::ServiceExt;
 
 fn test_server() -> std::sync::Arc<EngineServer> {
     std::sync::Arc::new(EngineServer::new(Config {
+        // The explicit no-AS dev mode (#281): this suite rides
+        // raw bearers as distinct principals.
+        dev_no_as_trust_raw_bearer: true,
         listen_addr: "127.0.0.1:0".to_owned(),
         ..Config::default()
     }))
@@ -41,7 +44,7 @@ async fn post_wmp(server: &std::sync::Arc<EngineServer>, body: String) -> (Statu
 async fn create_session(server: &std::sync::Arc<EngineServer>) -> String {
     let (status, body) = post_wmp(
         server,
-        r#"{"jsonrpc":"2.0","id":"req-1","method":"wmp.session.create","params":{"wmp":{"version":"0.1"},"security":{"mode":"tls"}}}"#.to_owned(),
+        r#"{"jsonrpc":"2.0","id":"req-1","method":"wmp.session.create","params":{"wmp":{"version":"0.1"},"capabilities_offered":{"messaging":{}},"security":{"mode":"tls"}}}"#.to_owned(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

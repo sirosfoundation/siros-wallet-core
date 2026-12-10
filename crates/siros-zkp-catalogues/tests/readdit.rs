@@ -24,7 +24,7 @@ use siros_zkp_catalogues::key::EcKey;
 use siros_zkp_catalogues::layout::Attested;
 use siros_zkp_catalogues::presenter::Prepared;
 use siros_zkp_catalogues::prover::ProofOutput;
-use siros_zkp_catalogues::request_object::ec_jwk_thumbprint;
+use siros_zkp_catalogues::request_object::jwk_thumbprint;
 use siros_zkp_catalogues::system::NymAuthSystem;
 use siros_zkp_catalogues::verifier_id::PseudonymValue;
 use siros_zkp_req::ZkProof;
@@ -106,7 +106,7 @@ fn prepared_for(facts: &Value, system: NymAuthSystem) -> Prepared {
     assert_eq!(proof_time(facts).unix(), NOW);
     assert_eq!(
         unhex(&inputs["jwk_thumbprint"]),
-        ec_jwk_thumbprint(&encryption_jwk())
+        jwk_thumbprint(&encryption_jwk())
             .unwrap()
             .as_bytes()
             .to_vec()

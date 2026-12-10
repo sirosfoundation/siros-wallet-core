@@ -30,7 +30,7 @@ use engine_adapter_server::outbox::Outbox;
 /// A fixed clock (the session service's `now`).
 fn fixed_clock() -> wmp_core::sessionservice::Clock {
     let now = std::sync::atomic::AtomicI64::new(1_000_000);
-    Arc::new(move || Ok(now.load(std::sync::atomic::Ordering::SeqCst)))
+    Arc::new(move || now.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 /// Deterministic "randomness" (the session id entropy): a counter.
@@ -147,17 +147,25 @@ fn create_session(peer: &Arc<Peer>, offer_mcp: bool) -> (String, RequestContext)
 }
 
 /// One request against the peer, answering the parsed result or the
-/// JSON-RPC error object. A context that carries a session names it in the
-/// request's `wmp` metadata, where the peer's owner gate reads it
-/// (wmp-core §8.7.1).
+/// JSON-RPC error object. A request whose context holds a session names
+/// it (core §3.2's no-session rule, spec #80: a session-scoped request
+/// names its session on every binding) unless its params already do.
 fn request(
     peer: &Arc<Peer>,
     ctx: &RequestContext,
     method: &str,
-    mut params: Value,
+    params: Value,
 ) -> Result<Value, Value> {
-    if let Some(session) = &ctx.session {
-        params["wmp"] = json!({ "version": "0.1", "session_id": session.id });
+    let mut params = params;
+    if let (Some(session), None) = (&ctx.session, params.get("wmp")) {
+        let mut named = params;
+        if let Some(map) = named.as_object_mut() {
+            map.insert(
+                "wmp".to_owned(),
+                json!({"version": "0.1", "session_id": session.id}),
+            );
+        }
+        params = named;
     }
     let body = json!({
         "jsonrpc": "2.0",
@@ -229,9 +237,14 @@ fn a_call_naming_no_session_refuses() {
     let _ = create_session(&peer, true);
     let err =
         request(&peer, &ctx(), "tools/list", json!({})).expect_err("the no-session call refuses");
+    // The no-session rule of core §3.2 (spec #80): a session-scoped
+    // request that names no session is refused -32602 and is not run —
+    // the responder does not choose a session for it, so the capability's
+    // own -31005 gate is never reached.
+    assert_eq!(err["error"]["code"], wmp_core::error::ERR_INVALID_PARAMS);
     assert_eq!(
-        err["error"]["code"],
-        wmp_core::error::ERR_CAPABILITY_NOT_SUPPORTED
+        err.pointer("/error/data/reason"),
+        Some(&json!("session id required"))
     );
 }
 
@@ -244,14 +257,12 @@ fn a_call_naming_no_session_refuses() {
 #[test]
 fn a_call_naming_a_session_the_store_lost_answers_the_sessions_own_not_found() {
     let peer = mcp_peer(true);
-    // The peer's owner gate answers a named session that the store does
-    // not hold with -31000 and the session id, before the profile runs
-    // (wmp-core §8.7.1).
+    let _ = create_session(&peer, true);
     let err = request(
         &peer,
         &ctx(),
         "tools/list",
-        json!({ "wmp": { "version": "0.1", "session_id": "ses-lost-in-the-restart" } }),
+        json!({ "wmp": { "session_id": "ses-lost-in-the-restart" } }),
     )
     .expect_err("the lost-session call refuses");
     assert_eq!(
@@ -263,6 +274,10 @@ fn a_call_naming_a_session_the_store_lost_answers_the_sessions_own_not_found() {
         err["error"]["data"]["session_id"], "ses-lost-in-the-restart",
         "the refusal names the lost session: {err}"
     );
+    assert_eq!(
+        err["error"]["data"]["capability"], CAPABILITY_MCP,
+        "the refusal names the capability the recovery re-negotiates: {err}"
+    );
 }
 
 /// Issue #104, the #48 mirror: a resolved but expired record answers
@@ -270,28 +285,22 @@ fn a_call_naming_a_session_the_store_lost_answers_the_sessions_own_not_found() {
 /// instead of running the tool against a dead record.
 #[test]
 fn an_expired_sessions_tools_call_answers_session_expired() {
-    let store = Arc::new(MemorySessionStore::new());
-    let peer = peer_over(true, store.clone(), None);
-    // A session the store resolves but whose TTL the clock has passed:
-    // the fixed clock reads 1_000_000, the record expired at 999_000. The
-    // owner gate admits it, because the request's principal owns it.
-    let owner = ctx().principal.expect("the test principal").key();
-    wmp_core::session::SessionStore::create(
-        &*store,
-        wmp_core::session::Session {
-            id: "ses-expired".to_owned(),
-            owner,
-            expires_at: Some(999_000),
-            capabilities: Capabilities::default(),
-            ..Default::default()
-        },
-    )
-    .expect("the store holds the expired record");
+    let peer = mcp_peer(true);
+    let _ = create_session(&peer, true);
+    // A session the store resolved but whose TTL the clock has passed:
+    // the fixed clock reads 1_000_000, the record expired at 999_000.
+    let mut expired_ctx = ctx();
+    expired_ctx.session = Some(wmp_core::session::Session {
+        id: "ses-expired".to_owned(),
+        expires_at: Some(999_000),
+        capabilities: Capabilities::default(),
+        ..Default::default()
+    });
     let err = request(
         &peer,
-        &ctx(),
+        &expired_ctx,
         "tools/list",
-        json!({ "wmp": { "version": "0.1", "session_id": "ses-expired" } }),
+        json!({ "wmp": { "session_id": "ses-expired" } }),
     )
     .expect_err("the expired-session call refuses");
     assert_eq!(
@@ -381,8 +390,8 @@ fn the_status_tool_answers_the_live_state() {
         "params": { "wmp": { "session_id": session_id, "version": "0.1" } }
     })
     .to_string();
-    outbox.write(event.as_bytes());
-    outbox.write(event.as_bytes());
+    outbox.write(event.as_bytes()).expect("the log writes");
+    outbox.write(event.as_bytes()).expect("the log writes");
 
     let report = call_report(&peer, &session_ctx, "wallet.debug.status");
     // One session created, two events written — the known answers, read

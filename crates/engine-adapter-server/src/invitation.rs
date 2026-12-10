@@ -32,8 +32,6 @@ pub struct InvitationKey {
     private: jose_rs::jwk::Jwk,
     /// The public JWK (verification / the JWKS entry).
     public: jose_rs::jwk::Jwk,
-    /// The key's JWKS entry: the public JWK with its `kid` and `use`.
-    jwk: serde_json::Map<String, serde_json::Value>,
 }
 
 impl InvitationKey {
@@ -61,20 +59,7 @@ impl InvitationKey {
             .map_err(|err| format!("the invitation public JWK failed: {err}"))?;
         let public: jose_rs::jwk::Jwk = serde_json::from_str(&public_json)
             .map_err(|err| format!("the invitation public JWK parse failed: {err}"))?;
-        let thumbprint = jose_rs::jwk::thumbprint::thumbprint_sha256(&public)
-            .map_err(|err| format!("the invitation key thumbprint failed: {err}"))?;
-        let serde_json::Value::Object(mut jwk) = serde_json::from_str(&public_json)
-            .map_err(|err| format!("the invitation public JWK parse failed: {err}"))?
-        else {
-            return Err("the invitation public JWK is not a JSON object".to_owned());
-        };
-        jwk.insert("kid".to_owned(), thumbprint.into());
-        jwk.insert("use".to_owned(), "sig".into());
-        Ok(Self {
-            private,
-            public,
-            jwk,
-        })
+        Ok(Self { private, public })
     }
 
     /// Signs an invitation (wmp-invitation §2.3): the JCS payload as a
@@ -198,12 +183,6 @@ impl InvitationKey {
         self.public
             .to_json()
             .map_err(|err| InvitationError::Key(err.to_string()))
-    }
-
-    /// The key's JWKS entry (RFC 7517 §4): the public JWK, its `kid` and
-    /// `use: sig`, built once with the key.
-    pub fn jwk(&self) -> &serde_json::Map<String, serde_json::Value> {
-        &self.jwk
     }
 }
 

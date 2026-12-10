@@ -10,6 +10,7 @@ fn payload(sid: Option<&str>) -> ProofPayload {
         iat: 1_795_526_400,
         jti: "proof-1".to_owned(),
         sid: sid.map(str::to_owned),
+        ath: None,
     }
 }
 
@@ -31,7 +32,7 @@ fn session_create_omits_sid_from_the_canonical_payload() {
     ));
     assert!(
         payload.session_binding_matches(None, true),
-        "the create proof omits sid"
+        "sid is optional on session.create"
     );
 }
 
@@ -63,4 +64,24 @@ fn dpop_and_bearer_parse_independently() {
     assert_eq!(bearer.credential, "abc.def.ghi");
 
     assert!(ParsedAuth::parse("Basic abc").is_none());
+}
+
+/// RFC 9449 §4.2: the `ath` claim rides only the access-token form —
+/// the proof-alone form (§4.4.8's) omits it. The value below is
+/// RFC 9449 §7.1's own example (Figures 13–14: the `ath` of the
+/// access token `Kz~8mXK1EalYznwH-LC-1fBAo.4Ljp~zsPE_NeO.gxU`).
+#[test]
+fn the_ath_claim_is_carried_only_in_the_access_token_form() {
+    let mut proof = payload(Some("ses-a1b2c3d4"));
+    let alone = String::from_utf8(proof.canonical_bytes().expect("canonical bytes")).unwrap();
+    assert!(
+        !alone.contains("\"ath\""),
+        "the proof-alone form carries no ath: {alone}"
+    );
+    proof.ath = Some("fUHyO2r2Z3DZ53EsNrWBb0xWXoaNy59IiKCAqksmQEo".to_owned());
+    let with_token = String::from_utf8(proof.canonical_bytes().expect("canonical bytes")).unwrap();
+    assert!(
+        with_token.contains("\"ath\":\"fUHyO2r2Z3DZ53EsNrWBb0xWXoaNy59IiKCAqksmQEo\""),
+        "the access-token form carries ath: {with_token}"
+    );
 }

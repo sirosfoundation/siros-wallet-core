@@ -984,6 +984,12 @@ pub struct ResponseEncryptionKeyParams {
     pub alg: String,
     /// The negotiated content-encryption method.
     pub enc: String,
+    /// Whether the client may decline the key (WMP OpenID4x §3.1.5.1,
+    /// spec #32): true when the issuer requires encryption, or when
+    /// the configuration's `auxiliary_data_supported.to_wallet` lists
+    /// a Secret Values type (Credential Auxiliary Data §7.1); false
+    /// otherwise.
+    pub required: bool,
 }
 
 /// The response-encryption key answer: the public JWK of the pair the

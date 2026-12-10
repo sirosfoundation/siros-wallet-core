@@ -38,7 +38,7 @@ fn dispatcher(script: serde_json::Value) -> Dispatcher {
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
         }),
-        Arc::new(|| Ok(1_700_000_000)),
+        Arc::new(|| 1_700_000_000),
         Arc::new(|bytes: &mut [u8]| {
             for (i, b) in bytes.iter_mut().enumerate() {
                 *b = i as u8;

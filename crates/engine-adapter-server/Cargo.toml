@@ -10,8 +10,7 @@ publish = false
 description = "The standalone container host of the Rust WMP engine: HTTP+SSE transport, session management, health probes — the drop-in replacement for go-wallet-backend --mode=engine"
 
 [dependencies]
-# `binding`: the participant key proves that it holds its leaf certificate's key.
-wmp-core = { path = "../wmp-core", features = ["binding"] }
+wmp-core = { path = "../wmp-core" }
 # The MLS provider (the `mls` feature): the OpenMLS-backed cryptography.
 wmp-mls = { path = "../wmp-mls", optional = true }
 engine-core = { path = "../engine-core" }
@@ -27,25 +26,24 @@ jose-rs = { version = "0.13.1", default-features = false }
 # standard-alphabet base64 DER (RFC 7515 §4.1.6), and the PEM chain
 # parse is a base64 body decode.
 base64 = "0.23"
-# The DPoP proof's chain (wmp-core §4.4.8 step 5): RFC 5280 path validation
-# to the configured anchors, and the leaf's SAN URI.
-siros-trust = { workspace = true }
-# The validation time, the core's `Timestamp` that siros-trust takes.
-siros-openid4vp = { workspace = true }
+# The DPoP verifier (#274): the leaf certificate's SAN URIs and
+# validity window (RFC 5280 §4.2.1.6/§6.1.3 g) read from the x5c DER —
+# the same parser engine-core reads the SAN entries with (issue #129).
+x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
+# The DPoP ath claim's digest (#297, RFC 9449 §4.2): the SHA-256 of the
+# access token's ASCII.
+sha2 = "0.10.9"
 # The circuit pins and `Sources`, for the file store of the hosts that prove natively.
 siros-zkp-catalogues = { workspace = true }
-x509-cert = { workspace = true }
-# The DPoP `htu` comparison after RFC 3986 normalization (RFC 9449 §4.3).
-url = "2.5.8"
 ureq = { version = "2", features = ["json"] }
-# The participant key's signer, which proves that it holds its leaf's key.
-# The default build keeps the workspace's rustcrypto-only kryptering pin.
-# The `pkcs11` feature turns kryptering's pkcs11 module on: the token-backed
-# signer of issue #100, CS-15 §8.4's WSCA/QSCD, whose key never leaves the
-# token.
+# The PKCS#11 credential (issue #100, the `pkcs11` feature): kryptering's
+# token-backed signer — CS-15 §8.4's WSCA/QSCD, the key never leaves the
+# token. Optional and off by default, so the default build keeps the
+# workspace's rustcrypto-only kryptering pin; the pkcs11 feature turns
+# kryptering's own pkcs11 module on for this build.
 kryptering = { version = "0.7", default-features = false, features = [
     "rustcrypto",
-] }
+], optional = true }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 parking_lot = "0.12"
 async-trait = "0.1"
@@ -58,7 +56,7 @@ dashmap = { version = "6", optional = true }
 # The Valkey client (issue #65): "an async client for Redis and Valkey" -
 # RESP-compatible either way; Valkey is the open source store this
 # deployment targets. Feature-gated behind `valkey`.
-fred = { version = "10", default-features = false, features = ["enable-rustls", "i-pubsub", "subscriber-client", "i-lists", "i-hashes", "i-keys", "i-sorted-sets", "i-scripts"], optional = true }
+fred = { version = "10", default-features = false, features = ["enable-rustls", "i-pubsub", "i-lists", "i-hashes", "i-keys", "i-sets", "i-scripts"], optional = true }
 
 [[bin]]
 name = "engine-server"
@@ -68,8 +66,10 @@ path = "src/main.rs"
 # The well-known signed-form tests (issue #100): real self-signed
 # participant certificates to sign the document under.
 rcgen = "0.14"
-# The file store's test: the SHA-256 of the obtained file, computed apart from the pin check.
-sha2 = { workspace = true }
+# The lifecycle sweep tests (#283): tokio's paused clock — the tick is
+# driven by `advance`, never a slept wall clock (test-util gates
+# `tokio::time::pause`/`advance` and `#[tokio::test(start_paused)]`).
+tokio = { version = "1", features = ["test-util", "macros"] }
 
 [features]
 # The Valkey-backed shared outbox (issue #65): a multi-replica deployment
@@ -84,7 +84,7 @@ mls = ["dep:wmp-mls"]
 # The PKCS#11 participant credential (issue #100): the signing key lives
 # on a token — CS-15 §8.4's WSCA/QSCD — and kryptering's Pkcs11Signer
 # signs through the same jose-rs JWS layer the software credential rides.
-pkcs11 = ["kryptering/pkcs11"]
+pkcs11 = ["dep:kryptering", "kryptering/pkcs11"]
 
 [lints]
 workspace = true

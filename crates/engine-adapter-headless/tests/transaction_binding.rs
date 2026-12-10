@@ -20,8 +20,11 @@ use engine_adapter_headless::host::{parse_amr_factors, Amr, HeadlessHost};
 use engine_adapter_headless::store::{SealedStore, StoredRecord};
 use engine_adapter_headless::wscd::Wscd;
 use engine_adapter_headless::JweSeal;
-use engine_ports::{Host as _, VpParams, VpResult, VpSelection, VpVerifiedRequest};
+use engine_ports::{
+    Host as _, SigningKeyParams, VpParams, VpResult, VpSelection, VpVerifiedRequest,
+};
 use siros_ts12::AmrMethod;
+use siros_wscd_manager::Algorithm;
 
 /// The SCA Attestation query the verifier's TS12 deployment arms (EC
 /// TS12 v1.0.1 §1.2: this version covers SD-JWT VC), with a second
@@ -83,8 +86,22 @@ fn owf_payment_entry() -> String {
 /// The host over a fresh store and WSCD holding one SCA-shaped SD-JWT
 /// VC, its TS12 presentations claiming `amr` when the policy parses.
 async fn host(dir: &std::path::Path, amr: Option<Amr>) -> (HeadlessHost, String) {
+    let (host, credential_id, _) = host_with_key(dir, amr, Algorithm::ES256).await;
+    (host, credential_id)
+}
+
+/// [`host`] with a binding key of `algorithm`; also answers the key's
+/// `kid` and public JWK.
+async fn host_with_key(
+    dir: &std::path::Path,
+    amr: Option<Amr>,
+    algorithm: Algorithm,
+) -> (HeadlessHost, String, (String, Value)) {
     let wscd = Arc::new(Wscd::softkey(dir.join("wscd.json")).expect("the wscd"));
-    let (kid, holder_public) = wscd.generate_key().await.expect("the binding key mints");
+    let (kid, holder_public) = wscd
+        .generate_key(algorithm)
+        .await
+        .expect("the binding key mints");
     // The SCA attestation's stand-in: an issuer JWT holder-bound to the
     // WSCD's key, in the key-binding form (the trailing `~`, RFC 9901
     // §4.1). The issuer signature leg is each side's own tested surface;
@@ -119,13 +136,13 @@ async fn host(dir: &std::path::Path, amr: Option<Amr>) -> (HeadlessHost, String)
             credential: format!("{issuer_jwt}~"),
             credential_type: "https://psd2.standard.org/payment_account".to_owned(),
             display_name: Some("SCA Attestation".to_owned()),
-            binding_kid: kid,
+            binding_kid: kid.clone(),
             stored_at: 0,
         })
         .expect("the record stores");
     let policy = Arc::new(engine_adapter_headless::policy::ConsentPolicy::new("", ""));
     let host = HeadlessHost::with_amr(store, wscd, policy, amr);
-    (host, record.id)
+    (host, record.id, (kid, holder_public))
 }
 
 /// The presentation ask over `entries`: the SCA credential answering the
@@ -408,4 +425,59 @@ fn the_standing_amr_policy_parses_at_load() {
         inherence.factors(),
         &[AmrMethod::FaceDevice, AmrMethod::OtherKnowledge],
     );
+}
+
+/// The KB-JWT is signed in the binding key's own algorithm: an ES384 key
+/// gives an `ES384` header and a signature that verifies under its P-384
+/// JWK.
+#[tokio::test]
+async fn an_es384_binding_key_signs_an_es384_kb_jwt() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let (host, credential_id, (_, holder_public)) =
+        host_with_key(dir.path(), None, Algorithm::ES384).await;
+    let vp = host
+        .request_vp(ask(&[], sca_query(false), &credential_id))
+        .await
+        .expect("the presentation signs");
+    assert_eq!(vp.refusal, None);
+    let kb = vp.vp_token.rsplit('~').next().unwrap_or_default();
+    let header = jose_rs::base64url::decode(kb.split('.').next().unwrap_or_default())
+        .expect("the KB header decodes");
+    let header: Value = serde_json::from_slice(&header).expect("the KB header is JSON");
+    assert_eq!(header["alg"], "ES384");
+    let jwk: jose_rs::jwk::Jwk = serde_json::from_value(holder_public).expect("the holder JWK");
+    jose_rs::jws::compact::verify_with_jwk(&jwk, kb).expect("the KB verifies under the P-384 key");
+}
+
+fn signing_key_ask(kid: &str, algorithm: &str) -> SigningKeyParams {
+    SigningKeyParams {
+        flow_id: "flow-key".to_owned(),
+        credential_configuration_id: None,
+        key_id: Some(kid.to_owned()),
+        fresh: false,
+        algorithm: algorithm.to_owned(),
+    }
+}
+
+/// The signing-key ask answers the named key only when it is of the
+/// requested algorithm; another algorithm, or an unknown name, is
+/// refused.
+#[tokio::test]
+async fn the_signing_key_answers_only_its_own_algorithm() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let (host, _, (kid, holder_public)) = host_with_key(dir.path(), None, Algorithm::ES384).await;
+    let answer = host
+        .request_signing_key(signing_key_ask(&kid, "ES384"))
+        .await
+        .expect("the ES384 key answers");
+    assert_eq!(answer.jwk, holder_public);
+    assert_eq!(answer.jwk["crv"], "P-384");
+    for refused in ["ES256", "RS256"] {
+        assert!(
+            host.request_signing_key(signing_key_ask(&kid, refused))
+                .await
+                .is_err(),
+            "an {refused} ask for an ES384 key is refused"
+        );
+    }
 }

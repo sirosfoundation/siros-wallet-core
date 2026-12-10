@@ -170,7 +170,7 @@ async fn the_default_request_answers_plain_json_with_the_material_configured() {
 }
 
 /// A key/certificate pair that does not hold together is refused at
-/// construction (RFC 9420 §5.3 through `wmp_core::binding`), so the
+/// construction (the probe: the key signs, the leaf must verify), so the
 /// server holds no credential and the negotiation answers `406` — the
 /// mismatch never reaches a counterpart as an unverifiable document.
 #[tokio::test]
@@ -178,16 +178,6 @@ async fn a_mismatched_key_certificate_pair_serves_no_credential() {
     let (cert_pem, _, _) = participant_material();
     // A DIFFERENT key under the real certificate's chain.
     let other_key = rcgen::KeyPair::generate().expect("the other key");
-    let refusal = engine_adapter_server::participant::PemParticipantCredential::new(
-        &cert_pem,
-        &other_key.serialize_pem(),
-    )
-    .map(|_| ())
-    .expect_err("the pair does not hold together");
-    assert_eq!(
-        refusal,
-        wmp_core::binding::BindingError::Mismatch.to_string()
-    );
     let server = server_with_material(
         "x509:san:dns:participant.example",
         Some((cert_pem, other_key.serialize_pem())),

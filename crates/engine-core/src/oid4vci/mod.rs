@@ -1656,6 +1656,11 @@ async fn issue_the_set(
         // reaches the wallet and only the wallet). The legacy host
         // (the ask's default refusal) falls back to the engine-held
         // ephemeral pair inside `negotiate_with_host`.
+        //
+        // The ask's `required` is the combined flag (WMP OpenID4x
+        // §3.1.5.1, spec #32): the issuer's requirement OR the
+        // delivery's — the host may decline the key only when neither
+        // asks for it.
         let negotiated_encryption =
             match encryption_config_for(issuer_metadata, Some(&configuration)) {
                 Some(config) => {
@@ -1664,6 +1669,7 @@ async fn issue_the_set(
                         flow_id,
                         configuration_id,
                         &config,
+                        encryption_required,
                     )
                     .await
                 }

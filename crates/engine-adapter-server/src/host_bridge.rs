@@ -86,6 +86,48 @@ enum Outcome {
     Cancelled,
 }
 
+/// The flow→session notes: which session each engine flow runs in, so the
+/// host bridge starts a flow's asks under the flow's own session. Recorded
+/// by the handler at the flow start (the start's `wmp.session_id`); the
+/// completion-side forget arrives with the OpenID4x translation (which
+/// owns the flow lifecycle events) — until then a cancelled flow's entry
+/// goes at its cancel.
+#[derive(Default)]
+pub struct FlowSessions(std::sync::Mutex<rustc_hash::FxHashMap<String, String>>);
+
+impl FlowSessions {
+    /// An empty note.
+    pub fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self::default())
+    }
+
+    /// Records a flow's session. A poisoned map refuses (issue #295): a
+    /// flow whose note silently did not happen would run its asks under
+    /// no session — the caller refuses the start instead.
+    pub fn note(&self, flow_id: &str, session_id: &str) -> Result<(), crate::PoisonedLock> {
+        let mut sessions = self.0.lock().map_err(|_| crate::PoisonedLock)?;
+        sessions.insert(flow_id.to_owned(), session_id.to_owned());
+        Ok(())
+    }
+
+    /// Forgets a flow (its cancel). A poisoned map refuses (issue #295):
+    /// the caller names the leftover note — a leak, not a broken flow.
+    pub fn forget(&self, flow_id: &str) -> Result<(), crate::PoisonedLock> {
+        let mut sessions = self.0.lock().map_err(|_| crate::PoisonedLock)?;
+        sessions.remove(flow_id);
+        Ok(())
+    }
+
+    /// The flow's session, when it was noted. A poisoned map refuses
+    /// (issue #295): an unreadable note never silently reads as "no
+    /// session" — the ask would leave under the empty key and the client
+    /// could not group it.
+    pub fn session_of(&self, flow_id: &str) -> Result<Option<String>, crate::PoisonedLock> {
+        let sessions = self.0.lock().map_err(|_| crate::PoisonedLock)?;
+        Ok(sessions.get(flow_id).cloned())
+    }
+}
+
 /// The pending ask: the channel that resolves when the client answers.
 struct Pending {
     sender: tokio::sync::oneshot::Sender<Outcome>,
@@ -143,6 +185,14 @@ impl WmpHostBridge {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst);
         let child = format!("{parent}::{flow_type}::{seq}");
 
+        // The ask's parameters as raw JSON: an ask that cannot carry its
+        // params refuses here (issue #237's family in #295's file) — a
+        // `params`-less start would ask the client something it cannot
+        // answer.
+        let raw_params = raw_of(params).ok_or_else(|| {
+            HostBridgeError::Invalid("the ask's parameters do not serialize".to_owned())
+        })?;
+
         // The route: the child's completion reaches this bridge through
         // the same registry the dispatch routes through.
         let claim = self
@@ -152,10 +202,15 @@ impl WmpHostBridge {
             .ok_or_else(|| HostBridgeError::Invalid("the ask's route is taken".to_owned()))?;
 
         // The channel, registered before the start goes out: the client's
-        // answer may race the notification's tail.
+        // answer may race the notification's tail. A poisoned pending map
+        // refuses the ask BEFORE the start is sent (issue #295) — the
+        // client never sees an ask nobody waits for.
         let (sender, receiver) = tokio::sync::oneshot::channel();
         {
-            let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            let mut pending = self
+                .pending
+                .lock()
+                .map_err(|_| HostBridgeError::Unreadable)?;
             pending.insert(child.clone(), Pending { sender, claim });
         }
 
@@ -170,13 +225,21 @@ impl WmpHostBridge {
             },
             flow_id: child.clone(),
             flow_type: flow_type.to_owned(),
-            params: raw_of(params),
+            params: Some(raw_params),
             timeout: None,
         };
         let start_wmp = start.wmp.clone();
         let sent = self.peer.notify(ctx, METHOD_FLOW_START, &start);
         if sent.is_err() {
-            self.take(&child);
+            // The claim and the waiter come back out; a poison names the
+            // leftover (issue #295) — its route claim stays held until
+            // the registry recovers.
+            if let Err(crate::PoisonedLock) = self.take(&child) {
+                eprintln!(
+                    "engine-server: the host bridge's pending map is poisoned; the route \
+                     claim of child flow {child} stays held"
+                );
+            }
             return Err(HostBridgeError::Send);
         }
 
@@ -198,7 +261,17 @@ impl WmpHostBridge {
                     flow_id: child.clone(),
                     reason: "the ask timed out".to_owned(),
                 };
-                let _ = self.peer.notify(ctx, METHOD_FLOW_CANCEL, &cancel);
+                // The failed cancel notify is named, never dropped
+                // (issue #295): the client must hear the ask is off, and
+                // a dropped notify leaves it rendering an ask that will
+                // never resolve. The ask still answers Timeout to its
+                // caller — the wait is over either way.
+                if let Err(err) = self.peer.notify(ctx, METHOD_FLOW_CANCEL, &cancel) {
+                    eprintln!(
+                        "engine-server: the timeout cancel for child flow {child} could not \
+                         be sent ({err}); the client is not told the ask is off"
+                    );
+                }
                 Err(HostBridgeError::Timeout)
             }
         }
@@ -233,18 +306,29 @@ impl WmpHostBridge {
         self.peer.notify(ctx, METHOD_FLOW_PROGRESS, &params)
     }
 
-    /// Takes the pending ask for `child`, ending its route claim.
-    fn take(&self, child: &str) -> Option<Pending> {
-        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
-        pending.remove(child)
+    /// Takes the pending ask for `child`, ending its route claim. A
+    /// poisoned map refuses (issue #295): the caller names what it could
+    /// not take.
+    fn take(&self, child: &str) -> Result<Option<Pending>, crate::PoisonedLock> {
+        let mut pending = self.pending.lock().map_err(|_| crate::PoisonedLock)?;
+        Ok(pending.remove(child))
     }
 
     /// Delivers an outcome to the pending ask for `child`. A completion
     /// for an ask nobody waits for (a late answer, a cancel after the
-    /// timeout) is dropped: the ask already resolved.
+    /// timeout) is dropped: the ask already resolved. A poisoned map
+    /// names the dropped outcome in the log (issue #295) — the
+    /// notification handlers can do nothing else.
     fn deliver(&self, child: &str, outcome: Outcome) {
-        if let Some(pending) = self.take(child) {
-            let _ = pending.sender.send(outcome);
+        match self.take(child) {
+            Ok(Some(pending)) => {
+                let _ = pending.sender.send(outcome);
+            }
+            Ok(None) => {}
+            Err(crate::PoisonedLock) => eprintln!(
+                "engine-server: the host bridge's pending map is poisoned; the outcome for \
+                 child flow {child} was dropped"
+            ),
         }
     }
 }
@@ -341,6 +425,11 @@ pub enum HostBridgeError {
     /// The ask timed out.
     #[error("the ask timed out")]
     Timeout,
+    /// The bridge's pending registry could not be read or written — a
+    /// poisoned lock (issue #295): the ask never started, or its
+    /// outcome could not be routed.
+    #[error("the ask registry is unreadable")]
+    Unreadable,
 }
 
 impl HostBridgeError {
@@ -358,6 +447,9 @@ impl HostBridgeError {
             }
             Self::Cancelled => engine_ports::HostError::Cannot("the ask was cancelled".to_owned()),
             Self::Timeout => engine_ports::HostError::Cannot("the ask timed out".to_owned()),
+            Self::Unreadable => {
+                engine_ports::HostError::Cannot("the ask registry is unreadable".to_owned())
+            }
         }
     }
 }
@@ -369,7 +461,9 @@ fn empty_object() -> Box<RawValue> {
         .unwrap_or_else(|_| Box::<RawValue>::default())
 }
 
-/// The raw JSON of a serializable value.
+/// The raw JSON of a serializable value. The ask's parameters: a value
+/// that cannot be carried refuses the ask (the caller checks), never a
+/// `params`-less start the client cannot answer.
 fn raw_of(value: &impl serde::Serialize) -> Option<Box<RawValue>> {
     serde_json::to_string(value)
         .ok()

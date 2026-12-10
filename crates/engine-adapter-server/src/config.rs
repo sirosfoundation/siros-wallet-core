@@ -4,6 +4,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The default per-principal invitation mint cap per 60-second window
+/// (#283): ten — a principal bootstrapping sessions mints a handful;
+/// a script minting without bound is the flood the cap exists for.
+pub const DEFAULT_INVITATION_MINT_LIMIT: usize = 10;
+
 /// The engine server's configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -125,21 +130,16 @@ pub struct Config {
     /// found by label, so the deployment names the algorithm.
     #[serde(default)]
     pub pkcs11_alg: String,
-    /// The trust anchors of DPoP proofs, PEM
-    /// (`ENGINE_DPOP_TRUST_ANCHORS_PEM`): one or more `BEGIN CERTIFICATE`
-    /// blocks. A proof's `x5c` chain must have a path to one of them
-    /// (wmp-core §4.4.8 step 5, §7.4). Empty refuses every DPoP proof.
-    #[serde(default)]
-    pub dpop_trust_anchors_pem: String,
     /// The invitation TTL in seconds when a create carries none
     /// (`ENGINE_INVITATION_TTL_SECS`, issue #77). Default 900.
     pub invitation_ttl_secs: i64,
-    /// The period in seconds of the sweep that removes expired sessions
-    /// and nonces (`ENGINE_SWEEP_INTERVAL_SECS`). Default 60.
-    /// [`EngineServer::spawn_sweeper`](crate::EngineServer::spawn_sweeper)
-    /// runs it.
-    #[serde(default = "default_sweep_interval_secs")]
-    pub sweep_interval_secs: std::num::NonZeroU64,
+    /// The per-principal cap on invitation mints per 60-second window
+    /// (`ENGINE_INVITATION_MINT_LIMIT`, #283): `POST /wmp/invitation`
+    /// refuses past the cap with `-31007` Rate limited (wmp-core §3.8)
+    /// over HTTP `429` — §8.6's "Implementations SHOULD enforce rate
+    /// limits per participant". Default 10; zero or less keeps the
+    /// default (a misconfigured scaler's pod mints, it does not brick).
+    pub invitation_mint_limit: usize,
     /// The persistence path (`ENGINE_PERSISTENCE_PATH`): when non-empty,
     /// the session and invitation stores persist as JSON files under this
     /// directory (`sessions.json` and `invitations.json`), surviving
@@ -158,11 +158,16 @@ pub struct Config {
     /// invitations, the mailbox, the SSE outbox, the well-known, MCP
     /// tools. `ENGINE_RELAY_MODE`.
     pub relay_mode: bool,
-}
-
-/// The sweep period: 60 seconds.
-fn default_sweep_interval_secs() -> std::num::NonZeroU64 {
-    std::num::NonZeroU64::MIN.saturating_add(59)
+    /// The explicit no-AS dev mode (#281, the review's S8): when no
+    /// authorization server is configured (`as_external_url` empty), a
+    /// raw bearer string is accepted as the subject verbatim, so
+    /// distinct bearers are distinct principals. This is the test and
+    /// dev posture ONLY — it must never be reached by a silent default
+    /// (#281: a missing or corrupt `ENGINE_CONFIG` is a startup error;
+    /// the validator without an AS refuses every bearer otherwise).
+    /// `ENGINE_DEV_NO_AS_TRUST_RAW_BEARER`.
+    #[serde(default)]
+    pub dev_no_as_trust_raw_bearer: bool,
 }
 
 impl Default for Config {
@@ -191,12 +196,12 @@ impl Default for Config {
             pkcs11_pin: String::new(),
             pkcs11_key_label: String::new(),
             pkcs11_alg: "ES256".to_owned(),
-            dpop_trust_anchors_pem: String::new(),
             invitation_ttl_secs: 900,
-            sweep_interval_secs: default_sweep_interval_secs(),
+            invitation_mint_limit: DEFAULT_INVITATION_MINT_LIMIT,
             persistence_path: String::new(),
             mcp_tools: true,
             relay_mode: false,
+            dev_no_as_trust_raw_bearer: false,
         }
     }
 }
@@ -309,17 +314,19 @@ impl Config {
         if let Some(value) = text("ENGINE_PKCS11_ALG") {
             config.pkcs11_alg = value;
         }
-        if let Some(value) = text("ENGINE_DPOP_TRUST_ANCHORS_PEM") {
-            config.dpop_trust_anchors_pem = value;
-        }
         if let Some(value) = text("ENGINE_INVITATION_TTL_SECS") {
             if let Ok(parsed) = value.trim().parse() {
                 config.invitation_ttl_secs = parsed;
             }
         }
-        if let Some(value) = text("ENGINE_SWEEP_INTERVAL_SECS") {
-            if let Ok(parsed) = value.trim().parse() {
-                config.sweep_interval_secs = parsed;
+        if let Some(value) = text("ENGINE_INVITATION_MINT_LIMIT") {
+            if let Ok(parsed) = value.trim().parse::<i64>() {
+                // Zero or negative keeps the default — the cap is a
+                // limit, never an off switch.
+                config.invitation_mint_limit = usize::try_from(parsed)
+                    .ok()
+                    .filter(|limit| *limit > 0)
+                    .unwrap_or(DEFAULT_INVITATION_MINT_LIMIT);
             }
         }
         if let Some(value) = text("ENGINE_PERSISTENCE_PATH") {
@@ -327,6 +334,14 @@ impl Config {
         }
         if let Some(value) = text("ENGINE_RELAY_MODE") {
             config.relay_mode = matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on"
+            );
+        }
+        // The explicit no-AS dev mode (#281): an opt-in, never a default —
+        // the same truthy forms the other booleans read.
+        if let Some(value) = text("ENGINE_DEV_NO_AS_TRUST_RAW_BEARER") {
+            config.dev_no_as_trust_raw_bearer = matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "true" | "1" | "yes" | "on"
             );

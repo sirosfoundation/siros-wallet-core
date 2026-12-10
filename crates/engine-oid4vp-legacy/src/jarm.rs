@@ -243,6 +243,11 @@ pub async fn submit_jarm_error_response(
 /// transcript — empty for the other response modes and for any key
 /// that cannot be extracted (the Go engine's
 /// `computeVerifierJWKThumbprint`, which logs and continues).
+///
+/// The digest is [`engine_core::jwk_thumbprint`]'s, over the JWK's
+/// JSON value: whatever key type RFC 7638 §3.2, RFC 8037 §2 or
+/// RFC 9964 §6 names members for, the key is named the same way
+/// everywhere (#351).
 pub fn verifier_jwk_thumbprint(auth_req: &super::types::AuthorizationRequest) -> String {
     if auth_req.response_mode != super::types::ResponseMode::DirectPostJwt {
         return String::new();
@@ -253,7 +258,13 @@ pub fn verifier_jwk_thumbprint(auth_req: &super::types::AuthorizationRequest) ->
     let Ok(jwk) = select_verifier_jwk(metadata) else {
         return String::new();
     };
-    jose_rs::jwk::thumbprint::thumbprint_sha256(&jwk).unwrap_or_default()
+    let Ok(value) = serde_json::to_value(&jwk) else {
+        return String::new();
+    };
+    match engine_core::jwk_thumbprint::rfc7638_thumbprint(&value) {
+        Ok(digest) => jose_rs::base64url::encode(&digest),
+        Err(_) => String::new(),
+    }
 }
 
 /// Selects the verifier's encryption JWK from the client metadata's

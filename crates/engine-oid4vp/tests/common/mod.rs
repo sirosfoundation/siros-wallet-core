@@ -646,7 +646,7 @@ pub fn context_at(
             )
             .expect("the session service"),
         ),
-        Arc::new(|| Ok(0)),
+        Arc::new(|| 0),
     ));
     let peer = wmp_core::peer::PeerBuilder::new(handler)
         .session_store(store)

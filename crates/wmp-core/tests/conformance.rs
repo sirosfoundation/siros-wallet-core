@@ -11,15 +11,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use wmp_core::context::RequestContext;
 use wmp_core::error::RpcError;
 use wmp_core::handler::{Handler, HandlerError};
+use wmp_core::invitation::{
+    new_invitation, Invitation, InvitationStore, MemoryInvitationStore, INVITATION_PURPOSE_JOIN,
+};
 use wmp_core::methods::*;
-use wmp_core::peer::{Authorizer, Peer, PeerBuilder, Validator};
+use wmp_core::peer::{Authorizer, OrchestratorMessageOptions, Peer, PeerBuilder, Validator};
 use wmp_core::principal::Principal;
-use wmp_core::session::{MemorySessionStore, SessionStore};
+use wmp_core::session::{MemorySessionStore, Session, SessionStore};
 use wmp_core::sessionservice::{SessionHandler, SessionService, SessionServiceConfig};
 use wmp_core::types::Capabilities;
 use wmp_core::version::Version;
@@ -107,7 +110,7 @@ fn known_error(code: i64) -> bool {
     const KNOWN: &[i64] = &[
         -32700, -32600, -32601, -32602, -32603, -31000, -31001, -31002, -31003, -31004, -31005,
         -31006, -31007, -31008, -31009, -31010, -31011, -31012, -31013, -31014, -31015, -31016,
-        -31017, -31018, -31019, -31020,
+        -31017, -31018, -31019, -31020, -31022,
     ];
     KNOWN.contains(&code)
 }
@@ -339,6 +342,36 @@ impl Authorizer for StaticAuthorizer {
     }
 }
 
+/// Adds a session_id to a vector input that predates WMP Core §3.2's
+/// no-session rule (spec #80): the live interop.json still holds entries
+/// whose requests name no session, which a conforming responder now
+/// refuses with `-32602` and does not run. The rule post-dates those
+/// vectors; this names a session for them until the spec checkout
+/// catches up — and is a no-op the day it does (a vector that carries
+/// its own session id is left untouched), at which point it can be
+/// deleted. The substitution is logged so the drift stays visible in
+/// every run, not silent.
+fn name_session_for_vector(vector_id: &str, input: &Value) -> Value {
+    if input
+        .pointer("/params/wmp/session_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty())
+    {
+        return input.clone();
+    }
+    eprintln!(
+        "vector {vector_id} predates core 3.2's no-session rule: naming a session for it (spec #80 vs interop.json)"
+    );
+    let mut named = input.clone();
+    if let Some(wmp) = named
+        .pointer_mut("/params/wmp")
+        .and_then(Value::as_object_mut)
+    {
+        wmp.insert("session_id".to_owned(), json!("ses-interop"));
+    }
+    named
+}
+
 #[test]
 fn interop_vectors() {
     for vector in load_vectors("interop.json") {
@@ -355,7 +388,8 @@ fn interop_vectors() {
             }
         }
         let peer = builder.build();
-        let data = serde_json::to_vec(&vector.input).expect("serialize input");
+        let input = name_session_for_vector(&vector.id, &vector.input);
+        let data = serde_json::to_vec(&input).expect("serialize input");
         let response = peer
             .handle_request_sync(&RequestContext::default(), &data)
             .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id));
@@ -433,7 +467,7 @@ fn counter_entropy() -> wmp_core::sessionservice::EntropyFn {
 
 /// A fixed clock: the service never reads the wall clock.
 fn fixed_clock() -> wmp_core::sessionservice::Clock {
-    Arc::new(|| Ok(1_730_000_000))
+    Arc::new(|| 1_730_000_000)
 }
 
 fn service_peer_with_versions(versions: Vec<Version>) -> (Arc<Peer>, Arc<dyn SessionStore>) {
@@ -576,17 +610,21 @@ fn session_create_vectors() {
 
 /// The `wmp.session.create` vectors of errors.json: an offer no supported
 /// version answers is `-31013` whose `data` lists every supported version,
-/// and a malformed offer is `-32602` (core §2.2.2).
+/// and a malformed offer is `-32602` (core §2.2.2). The invitation
+/// vectors run their §5.2/§5.4/§5.3 refusals against the gate's own
+/// harness ([`invitation_vectors`]).
 #[test]
 fn session_create_version_errors() {
-    let ctx = RequestContext {
-        principal: Some(Principal::new("alice", "")),
-        ..RequestContext::default()
-    };
     let vectors: Vec<TestVector> = load_vectors("errors.json")
         .into_iter()
         .filter(|vector| {
             vector.input.get("method").and_then(Value::as_str) == Some(METHOD_SESSION_CREATE)
+                && vector
+                    .input
+                    .pointer("/params/invitation_nonce")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .is_empty()
         })
         .collect();
     assert!(
@@ -600,10 +638,20 @@ fn session_create_version_errors() {
             .and_then(|expected| expected.get("error"))
             .unwrap_or_else(|| panic!("{}: expected_error.error missing", vector.id));
         let (peer, _store) = service_peer_with_versions(setup_versions(&vector));
+        // The vectors-README contract for errors.json is the `rpc` kind:
+        // "structural checks of each message today; an implementation
+        // MAY also run the vector against a peer" — this harness chooses
+        // to run them, and the choice makes each vector's precondition
+        // (the state its notes describe, which no vector JSON carries)
+        // the harness's to arrange.
+        let ctx = RequestContext {
+            principal: Some(Principal::new("alice", "")),
+            ..RequestContext::default()
+        };
         let data = serde_json::to_vec(&vector.input).expect("serialize input");
         let response = peer
             .handle_request_sync(&ctx, &data)
-            .unwrap_or_else(|err| panic!("{}: {err}", vector.id))
+            .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id))
             .unwrap_or_else(|| panic!("{}: expected a response", vector.id));
         let actual: Value =
             serde_json::from_slice(&response).unwrap_or_else(|e| panic!("{}: {e}", vector.id));
@@ -620,6 +668,447 @@ fn session_create_version_errors() {
             );
         }
     }
+}
+
+/// The invited-create vectors of errors.json (wmp-invitation §5.2, §5.3,
+/// §5.4), run against the peer the gate serves — the reference
+/// responder-side lifecycle, the mirror of go-wmp #85's harness: a
+/// replayed nonce answers `invitation_consumed` (the §2.4 tombstone,
+/// kept until `expires_at` so the replay is told from an unknown nonce);
+/// a create whose inline credential is missing answers
+/// `invitation_credential_invalid` and never runs anonymously; a join
+/// create whose `join_session_id` differs from the session stored with
+/// the invitation answers the nonce's own reason, spent.
+///
+/// Each vector's notes describe the responder state it needs, which the
+/// harness seeds: a tombstone, a live nonce with no client certificate
+/// on the connection, a live nonce naming `ses-join001` with the
+/// invitee's certificate verified.
+#[test]
+fn invitation_vectors() {
+    let mut ran = 0;
+    for vector in load_vectors("errors.json") {
+        if !vector.id.starts_with("error-invitation-") {
+            continue;
+        }
+        let expected = vector
+            .expected_error
+            .as_ref()
+            .and_then(|expected| expected.get("error"))
+            .unwrap_or_else(|| panic!("{}: expected_error.error missing", vector.id));
+        ran += 1;
+        let nonce = vector
+            .input
+            .pointer("/params/invitation_nonce")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{}: the vector names no nonce", vector.id))
+            .to_owned();
+        let sender = vector
+            .input
+            .pointer("/params/wmp/sender")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+
+        // The state each vector's notes describe (the responder a real
+        // transport would have established when the request arrived).
+        let invitations: Arc<MemoryInvitationStore> = Arc::new(MemoryInvitationStore::new());
+        let invitation;
+        let mut ctx = RequestContext::default();
+        match vector.id.as_str() {
+            // "A nonce that an earlier create consumed": the tombstone is
+            // kept until expires_at (§2.4, §5.2).
+            "error-invitation-consumed" => {
+                invitation = seeded_invitation(&nonce, None);
+                invitations
+                    .put(1_730_000_000, &nonce, &invitation)
+                    .expect("the precondition seeds");
+                use wmp_core::invitation::InvitationStore as _;
+                assert!(matches!(
+                    invitations.reserve(1_730_000_000, &nonce),
+                    Ok(wmp_core::invitation::ReserveOutcome::Valid(_))
+                ));
+                invitations
+                    .consume(&nonce)
+                    .expect("the earlier create consumed");
+            }
+            // "The TLS connection presented no client certificate"
+            // (§5.4): a live nonce, and no authenticated principal.
+            "error-invitation-credential-invalid" => {
+                invitation = seeded_invitation(&nonce, None);
+                invitations
+                    .put(1_730_000_000, &nonce, &invitation)
+                    .expect("the precondition seeds");
+            }
+            // "The invitation stored with the nonce names session
+            // ses-join001 and the TLS client certificate verifies"
+            // (§5.3): a live join invitation naming that session, riding
+            // the principal the verified certificate establishes.
+            "error-invitation-join-session-mismatch" => {
+                invitation = seeded_invitation(&nonce, Some("ses-join001"));
+                invitations
+                    .put(1_730_000_000, &nonce, &invitation)
+                    .expect("the precondition seeds");
+                ctx = RequestContext {
+                    principal: Some(Principal::new(&sender, "")),
+                    ..RequestContext::default()
+                };
+            }
+            other => panic!("{other}: no precondition arranged for its invitation nonce"),
+        }
+
+        // The gate peer: the service's own session handler under the
+        // reference invited-create lifecycle (the go #85 harness's
+        // shape).
+        let (peer, store) = service_peer();
+        let gate = wmp_core::invitation_gate::InvitationGate::new(
+            wmp_core::invitation_gate::InvitationGateConfig {
+                store: invitations,
+                sessions: Some(store),
+                clock: fixed_clock(),
+                ..wmp_core::invitation_gate::InvitationGateConfig::new(Arc::new(
+                    MemoryInvitationStore::new(),
+                ))
+            },
+        );
+        peer.use_middleware(gate.middleware());
+
+        let data = serde_json::to_vec(&vector.input).expect("serialize input");
+        let response = peer
+            .handle_request_sync(&ctx, &data)
+            .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id))
+            .unwrap_or_else(|| panic!("{}: expected a response", vector.id));
+        let actual: Value =
+            serde_json::from_slice(&response).unwrap_or_else(|e| panic!("{}: {e}", vector.id));
+        let error = actual
+            .get("error")
+            .unwrap_or_else(|| panic!("{}: expected an error, got {actual}", vector.id));
+        for member in ["code", "data"] {
+            assert_eq!(
+                error.get(member),
+                expected.get(member),
+                "{}: error {member}",
+                vector.id
+            );
+        }
+    }
+    assert!(ran >= 3, "errors.json holds no invitation vector");
+}
+
+/// A live invitation for `nonce`, valid at the fixed clock's instant —
+/// naming `session_id` when the vector's notes say the stored invitation
+/// names one (the §5.3 join shape, purpose `join` per §2.1).
+fn seeded_invitation(nonce: &str, session_id: Option<&str>) -> Invitation {
+    let mut invitation = new_invitation(
+        "x509:san:dns:inviter.example.com",
+        "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+        3600,
+        1_730_000_000,
+        &counter_entropy(),
+    )
+    .expect("the fixture mints");
+    invitation.nonce = nonce.to_owned();
+    if let Some(session_id) = session_id {
+        invitation.purpose = INVITATION_PURPOSE_JOIN.to_owned();
+        invitation.session_id = session_id.to_owned();
+    }
+    invitation
+}
+
+/// The orchestrator deliver vectors of errors.json (WMP Core §5.1,
+/// spec #29): a `wmp.message.deliver` request to a responder that only
+/// orchestrates flows is `-31005` with `data` `{"unsupported":
+/// "messaging"}` when the session did not negotiate `messaging`
+/// (§3.8.1, §10.3), and `-31008` when it did and has no recipient. The
+/// sessions the vectors describe (Core §5.1, each vector's notes) are
+/// pre-seeded in the store: `ses-orch001` negotiated flows and sign
+/// only; `ses-orch002` negotiated messaging.
+#[test]
+fn orchestrator_deliver_vectors() {
+    struct NoopHandler;
+    impl Handler for NoopHandler {}
+
+    let mut ran = 0;
+    for vector in load_vectors("errors.json") {
+        if !vector.id.starts_with("error-deliver-to-orchestrator-") {
+            continue;
+        }
+        let Some(expected) = vector.expected_error.as_ref().and_then(|e| e.get("error")) else {
+            panic!("{}: expected_error.error missing", vector.id);
+        };
+        ran += 1;
+        let session_id = vector
+            .input
+            .pointer("/params/wmp/session_id")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{}: the vector names no session", vector.id));
+        let capabilities: Capabilities = if vector.id.ends_with("-no-recipient") {
+            // The notes: ses-orch002 negotiated messaging and holds no
+            // participant the message can be delivered to.
+            serde_json::from_value(serde_json::json!({
+                "messaging": {"max_size": 65536},
+            }))
+            .expect("the messaging capability parses")
+        } else {
+            // The notes: ses-orch001 is a tls session whose only
+            // participant is the wallet; it negotiated flows and sign
+            // but not messaging.
+            serde_json::from_value(serde_json::json!({
+                "flows": {"max_concurrent": 10},
+                "sign": {"proof_types": ["jwt"]},
+            }))
+            .expect("the flows and sign capabilities parse")
+        };
+        let store = Arc::new(MemorySessionStore::new());
+        store
+            .create(Session {
+                id: session_id.to_owned(),
+                capabilities,
+                security: serde_json::from_value(serde_json::json!({"mode": "tls"}))
+                    .expect("the tls mode parses"),
+                ..Session::default()
+            })
+            .expect("the precondition seeds");
+        let peer = PeerBuilder::new(Arc::new(NoopHandler))
+            .session_store(store)
+            .orchestrator_messages(OrchestratorMessageOptions::default())
+            .build();
+        let data = serde_json::to_vec(&vector.input).expect("serialize input");
+        let response = peer
+            .handle_request_sync(&RequestContext::default(), &data)
+            .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id))
+            .unwrap_or_else(|| panic!("{}: expected an error response", vector.id));
+        let actual: Value =
+            serde_json::from_slice(&response).unwrap_or_else(|e| panic!("{}: {e}", vector.id));
+        let error = actual
+            .get("error")
+            .unwrap_or_else(|| panic!("{}: expected an error, got {actual}", vector.id));
+        // The code and the data are the contract; the message is the
+        // code's fixed wording.
+        assert_eq!(
+            error.get("code"),
+            expected.get("code"),
+            "{}: error code",
+            vector.id
+        );
+        assert_eq!(
+            error.get("data"),
+            expected.get("data"),
+            "{}: error data",
+            vector.id
+        );
+    }
+    assert!(ran >= 2, "errors.json holds no orchestrator deliver vector");
+}
+
+/// The match flow's result is the closed set of WMP OpenID4x §3.3.2
+/// (spec #30): `satisfiable` (boolean, required), `satisfiable_query_ids`
+/// (strings, unique, each an id of the verifier's query) and `code`
+/// (`no_match`, `insufficient`, `error`, required exactly when
+/// `satisfiable` is false) — nothing else, "in any member or at any
+/// depth" (§3.3.3). The vector referee picks the closed set by the flow
+/// type the start step recorded for the `flow_id`, never by the
+/// result's members: a result that omits `satisfiable` is refused like
+/// any other, and a completion of another flow type that carries a
+/// stray `satisfiable` is none of this rule's business.
+#[test]
+fn match_flow_results_are_the_closed_set() {
+    /// What the referee knows about one flow: its recorded type, and
+    /// the ids of the verifier's credential queries (OpenID4x §3.3.1:
+    /// the start's `dcql_query` is validated by the orchestrator, so
+    /// the wallet's result may only name its ids).
+    #[derive(Default)]
+    struct Seen {
+        flow_type: String,
+        query_ids: Vec<String>,
+    }
+
+    let mut violations: Vec<String> = Vec::new();
+    let mut checked = 0;
+    for vector in load_vectors("flow-lifecycle.json") {
+        let steps = match &vector.input {
+            Value::Array(steps) => steps.clone(),
+            single => vec![single.clone()],
+        };
+        let mut flows: rustc_hash::FxHashMap<String, Seen> = Default::default();
+        for step in &steps {
+            // A step wraps its message; a single-message vector IS the
+            // message (the harness's structural walk treats both).
+            let message = step.get("message").unwrap_or(step);
+            let method = message.get("method").and_then(Value::as_str);
+            let params = message.get("params").cloned().unwrap_or_default();
+            let flow_id = params
+                .get("flow_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            match method {
+                Some("wmp.flow.start") => {
+                    let flow_type = params
+                        .get("flow_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let query_ids = params
+                        .pointer("/params/dcql_query/credentials")
+                        .and_then(Value::as_array)
+                        .map(|queries| {
+                            queries
+                                .iter()
+                                .filter_map(|q| q.get("id").and_then(Value::as_str))
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    flows.insert(
+                        flow_id,
+                        Seen {
+                            flow_type,
+                            query_ids,
+                        },
+                    );
+                }
+                Some("wmp.flow.complete") => {
+                    // The rule runs only for a flow whose RECORDED type
+                    // is `match` (spec #30): never for a result that
+                    // merely carries `satisfiable`.
+                    let Some(seen) = flows.get(&flow_id) else {
+                        continue;
+                    };
+                    if seen.flow_type != "match" {
+                        continue;
+                    }
+                    checked += 1;
+                    let result = params
+                        .get("result")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    if let Err(reason) = check_match_result(&result, &seen.query_ids) {
+                        violations.push(format!("{}: {reason}", vector.id));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(checked > 0, "flow-lifecycle.json holds no match flow");
+    assert!(
+        violations.is_empty(),
+        "match results that violate the closed set: {violations:#?}"
+    );
+}
+
+/// Checks one match result against the closed set of WMP OpenID4x
+/// §3.3.2/§3.3.3 (spec #30). `query_ids` are the ids of the verifier's
+/// credential queries in the start: every `satisfiable_query_ids`
+/// element must be one of them, at most once.
+fn check_match_result(result: &Value, query_ids: &[String]) -> Result<(), String> {
+    let Some(satisfiable) = result.get("satisfiable").and_then(Value::as_bool) else {
+        return Err("a match result cannot omit satisfiable (it is required)".to_owned());
+    };
+    // §3.3.2: code is `no_match`, `insufficient` or `error`, required
+    // exactly when satisfiable is false.
+    let code = result.get("code").and_then(Value::as_str);
+    match (code, satisfiable) {
+        (None, false) => return Err("code is required when satisfiable is false".to_owned()),
+        (Some(_), true) => return Err("code is present while satisfiable is true".to_owned()),
+        (None, true) => {}
+        (Some("no_match" | "insufficient" | "error"), false) => {}
+        (Some(_), false) => return Err("code is not one of the listed values".to_owned()),
+    }
+    // §3.3.2: every satisfiable_query_ids element is a string, an id
+    // of the query, at most once.
+    if let Some(ids) = result.get("satisfiable_query_ids") {
+        let Some(ids) = ids.as_array() else {
+            return Err("satisfiable_query_ids is not an array".to_owned());
+        };
+        let mut seen = rustc_hash::FxHashSet::default();
+        for id in ids {
+            let Some(id) = id.as_str() else {
+                return Err("a satisfiable_query_ids element is not a string".to_owned());
+            };
+            if !seen.insert(id.to_owned()) {
+                return Err(format!("satisfiable_query_ids repeats {id:?}"));
+            }
+            if !query_ids.iter().any(|known| known == id) {
+                return Err(format!(
+                    "satisfiable_query_ids names {id:?}, which is not an id of the query"
+                ));
+            }
+        }
+    }
+    // §3.3.3: the closed set — nothing but the three members may ride
+    // along, "in any member or at any depth".
+    const CLOSED: [&str; 3] = ["satisfiable", "satisfiable_query_ids", "code"];
+    if let Some(map) = result.as_object() {
+        for member in map.keys() {
+            if !CLOSED.contains(&member.as_str()) {
+                return Err(format!(
+                    "a match result must not carry {member:?} (the closed set of Section 3.3.2)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The refusal rules of the match closed set (WMP OpenID4x §3.3.2,
+/// §3.3.3, spec #30), one fixture per rule; the passing shapes are the
+/// vector `flow-match-satisfiable`'s own and the §3.3.2 table's.
+#[test]
+fn match_result_refusal_rules() {
+    let pass = |result: Value, query_ids: &[&str]| {
+        let query_ids: Vec<String> = query_ids.iter().map(|id| id.to_string()).collect();
+        check_match_result(&result, &query_ids)
+    };
+    // §3.3.2's table: satisfiable required, code exactly when false.
+    assert!(pass(json!({"satisfiable": true}), &[]).is_ok());
+    assert!(pass(
+        json!({"satisfiable": true, "satisfiable_query_ids": ["pid"]}),
+        &["pid"]
+    )
+    .is_ok());
+    assert!(pass(json!({"satisfiable": false, "code": "no_match"}), &[]).is_ok());
+    assert!(pass(json!({"satisfiable": false, "code": "insufficient"}), &[]).is_ok());
+    assert!(pass(json!({"satisfiable": false, "code": "error"}), &[]).is_ok());
+    // A result that omits satisfiable is refused like any other — the
+    // closed set is chosen by the flow type, never by the members.
+    assert!(pass(json!({}), &[]).is_err());
+    assert!(pass(json!({"credentials": []}), &[]).is_err());
+    assert!(pass(json!({"satisfiable": "yes"}), &[]).is_err());
+    // code: never with satisfiable true, never absent with false, and
+    // only the listed values.
+    assert!(pass(json!({"satisfiable": true, "code": "no_match"}), &[]).is_err());
+    assert!(pass(json!({"satisfiable": false}), &[]).is_err());
+    assert!(pass(json!({"satisfiable": false, "code": "not-a-code"}), &[]).is_err());
+    // §3.3.3: nothing but the closed set rides along — no claim,
+    // disclosure, credential, credential id, format, count or free
+    // text, at any member.
+    assert!(pass(json!({"satisfiable": true, "credentials": []}), &[]).is_err());
+    assert!(pass(json!({"satisfiable": true, "text": "hi"}), &[]).is_err());
+    assert!(pass(json!({"satisfiable": true, "matched": 1}), &[]).is_err());
+    // §3.3.2: each satisfiable_query_ids element is an id of the
+    // query, at most once.
+    assert!(pass(
+        json!({"satisfiable": true, "satisfiable_query_ids": ["nope"]}),
+        &["pid"]
+    )
+    .is_err());
+    assert!(pass(
+        json!({"satisfiable": true, "satisfiable_query_ids": ["pid", "pid"]}),
+        &["pid"]
+    )
+    .is_err());
+    assert!(pass(
+        json!({"satisfiable": true, "satisfiable_query_ids": "pid"}),
+        &["pid"]
+    )
+    .is_err());
+    assert!(pass(
+        json!({"satisfiable": true, "satisfiable_query_ids": [1]}),
+        &["pid"]
+    )
+    .is_err());
 }
 
 /// Generated ids and create results satisfy the shape the schema demands,
@@ -646,4 +1135,182 @@ fn session_create_result_has_capabilities() {
             .unwrap_or_else(|| panic!("capabilities missing: {actual}"));
         assert!(capabilities.is_object(), "capabilities must be an object");
     }
+}
+
+/// The sender/flows vectors of errors.json (WMP Core §5.1 and §6.1, spec
+/// #74 and #83), the mirror of go-wmp #86's harness:
+///
+/// - a deliver whose `wmp.sender` is not the participant identifier of
+///   the authenticated principal the session is bound to (§8.7.1) is
+///   refused `-31002` and neither stored nor forwarded;
+/// - a `wmp.flow.start` whose flow_id the session already used — live or
+///   ended — is refused `-31006`
+///   `{"reason": "flow_id_in_use", "retryable": false}` and the flow
+///   that holds the id is untouched.
+#[test]
+fn sender_and_flow_id_vectors() {
+    /// A profile that starts any flow and keeps it live, recording the
+    /// starts it was asked.
+    struct LiveFlowProfile {
+        starts: std::sync::atomic::AtomicUsize,
+    }
+    impl wmp_core::profile::Profile for LiveFlowProfile {
+        fn name(&self) -> String {
+            "live-flows".to_owned()
+        }
+        fn capabilities(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn init(
+            &self,
+            _ctx: std::sync::Arc<dyn wmp_core::profile::PeerContext>,
+        ) -> Result<(), HandlerError> {
+            Ok(())
+        }
+        fn flow_types(&self) -> Vec<String> {
+            vec!["oid4vp".to_owned()]
+        }
+        fn start_flow(
+            &self,
+            _ctx: &RequestContext,
+            ps: &FlowStartParams,
+        ) -> Result<FlowStartResult, HandlerError> {
+            self.starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(FlowStartResult {
+                wmp: wmp_core::types::Metadata {
+                    version: wmp_core::version::VERSION.to_string(),
+                    session_id: ps.wmp.session_id.clone(),
+                    ..wmp_core::types::Metadata::default()
+                },
+                flow_id: ps.flow_id.clone(),
+                flow_type: ps.flow_type.clone(),
+            })
+        }
+    }
+
+    let mut ran = 0;
+    for vector in load_vectors("errors.json") {
+        if !vector.id.starts_with("error-deliver-sender-")
+            && !vector.id.starts_with("error-flow-start-id-")
+        {
+            continue;
+        }
+        let expected = vector
+            .expected_error
+            .as_ref()
+            .and_then(|expected| expected.get("error"))
+            .unwrap_or_else(|| panic!("{}: expected_error.error missing", vector.id));
+        ran += 1;
+        let session_id = vector
+            .input
+            .pointer("/params/wmp/session_id")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{}: the vector names no session", vector.id))
+            .to_owned();
+
+        // Session ses-a1b2c3d4 of the vector's notes (core §8.7.1): the
+        // principal it is bound to is alice, and bob is its other
+        // participant.
+        let (peer, store) = service_peer();
+        store
+            .create(Session {
+                id: session_id.clone(),
+                // The vector's notes: the session is BOUND to alice
+                // (core 8.7.1) — the ownership key the deliver's sender
+                // check reads the session by.
+                owner: Principal::new("x509:san:dns:alice.example.com", "").key(),
+                participants: vec![
+                    "x509:san:dns:alice.example.com".to_owned(),
+                    "x509:san:dns:bob.example.com".to_owned(),
+                ],
+                capabilities: serde_json::from_value(serde_json::json!({
+                    "messaging": {"max_size": 65536},
+                }))
+                .expect("the messaging capability parses"),
+                security: serde_json::from_value(serde_json::json!({"mode": "tls"}))
+                    .expect("the tls mode parses"),
+                ..Session::default()
+            })
+            .expect("the vector's session seeds");
+        let ctx = RequestContext {
+            principal: Some(Principal::new("x509:san:dns:alice.example.com", "")),
+            ..RequestContext::default()
+        };
+
+        if vector.id.starts_with("error-flow-start-id-") {
+            // flow-1 is live in the session: the profile starts any
+            // oid4vp flow and stays live.
+            let profile = Arc::new(LiveFlowProfile {
+                starts: std::sync::atomic::AtomicUsize::new(0),
+            });
+            peer.use_profile(profile.clone())
+                .expect("the profile registers");
+            let first = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": "flow-1-first",
+                "method": METHOD_FLOW_START,
+                "params": {
+                    "wmp": {
+                        "version": "0.1",
+                        "session_id": session_id,
+                        "sender": "x509:san:dns:alice.example.com",
+                    },
+                    "flow_type": "oid4vp",
+                    "flow_id": "flow-1",
+                },
+            });
+            let data = serde_json::to_vec(&first).expect("serialize the first start");
+            let _ = peer
+                .handle_request_sync(&ctx, &data)
+                .expect("the first start answers");
+            let data = serde_json::to_vec(&vector.input).expect("serialize input");
+            let response = peer
+                .handle_request_sync(&ctx, &data)
+                .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id))
+                .unwrap_or_else(|| panic!("{}: expected a response", vector.id));
+            let actual: Value =
+                serde_json::from_slice(&response).unwrap_or_else(|e| panic!("{}: {e}", vector.id));
+            let error = actual
+                .get("error")
+                .unwrap_or_else(|| panic!("{}: expected an error, got {actual}", vector.id));
+            for member in ["code", "data"] {
+                assert_eq!(
+                    error.get(member),
+                    expected.get(member),
+                    "{}: error {member}",
+                    vector.id
+                );
+            }
+            assert_eq!(
+                profile.starts.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "{}: the refused restart touched the flow",
+                vector.id
+            );
+            continue;
+        }
+
+        // error-deliver-sender-not-principal: the deliver of a sender the
+        // session's principal is not (core §5.1, spec #74).
+        let data = serde_json::to_vec(&vector.input).expect("serialize input");
+        let response = peer
+            .handle_request_sync(&ctx, &data)
+            .unwrap_or_else(|err| panic!("{}: handle_request_sync failed: {err}", vector.id))
+            .unwrap_or_else(|| panic!("{}: expected a response", vector.id));
+        let actual: Value =
+            serde_json::from_slice(&response).unwrap_or_else(|e| panic!("{}: {e}", vector.id));
+        let error = actual
+            .get("error")
+            .unwrap_or_else(|| panic!("{}: expected an error, got {actual}", vector.id));
+        for member in ["code", "data"] {
+            assert_eq!(
+                error.get(member),
+                expected.get(member),
+                "{}: error {member}",
+                vector.id
+            );
+        }
+    }
+    assert!(ran >= 2, "errors.json holds no sender or flow-id vector");
 }

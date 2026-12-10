@@ -91,7 +91,7 @@ async fn status(State(api): State<Api>) -> Json<serde_json::Value> {
 async fn generate_key(State(api): State<Api>) -> Result<Json<serde_json::Value>, ApiError> {
     let (kid, jwk) = api
         .wscd
-        .generate_key()
+        .generate_key(siros_wscd_manager::Algorithm::ES256)
         .await
         .map_err(|e| internal(e.to_string()))?;
     Ok(Json(json!({
@@ -101,9 +101,10 @@ async fn generate_key(State(api): State<Api>) -> Result<Json<serde_json::Value>,
     })))
 }
 
-/// The signing surface: the raw ES256 over the given bytes with the named
-/// WSCD-held key (the keys never leave the plugin — the custodian's
-/// contract is signatures and public keys out). The external
+/// The signing surface: the raw signature, in the key's own algorithm, over
+/// the given bytes with the named WSCD-held key (the keys never leave the
+/// plugin — the custodian's contract is signatures and public keys out).
+/// The response's `alg` names that algorithm. The external
 /// orchestration's OID4VCI client assembles the OpenID4VCI 1.0 §7.5.1
 /// proof JWT itself — the header naming the key, the issuer-bound payload
 /// — and needs exactly this one custodian operation: the signature over
@@ -129,6 +130,11 @@ async fn sign(
             format!("the data does not decode as base64url: {e}"),
         )
     })?;
+    let algorithm = api
+        .wscd
+        .key_algorithm(&body.kid)
+        .await
+        .map_err(|e| internal(format!("the sign failed: {e}")))?;
     let signature = api
         .wscd
         .sign(&body.kid, &data)
@@ -136,7 +142,7 @@ async fn sign(
         .map_err(|e| internal(format!("the sign failed: {e}")))?;
     Ok(Json(json!({
         "kid": body.kid,
-        "alg": "ES256",
+        "alg": algorithm.as_str(),
         "signature": URL_SAFE_NO_PAD.encode(&signature),
     })))
 }
@@ -281,11 +287,11 @@ impl Api {
     /// through the peer's own entry (`handle_request_sync`, the same one
     /// the conformance harness uses), never a hand-rolled session record.
     async fn engine_session(&self) -> Result<Session, ApiError> {
-        // The cached id first: the common path is one store read.
+        // The cached id first: the common path is one store read. A store
+        // that cannot answer falls through to a fresh create, which the
+        // same store answers loudly.
         if let Some(id) = self.session_id.lock().await.clone() {
-            if let Some(session) = SessionStore::get(&*self.server.store, &id)
-                .map_err(|err| internal(format!("the session store failed: {err}")))?
-            {
+            if let Ok(Some(session)) = SessionStore::get(&*self.server.store, &id) {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
@@ -344,8 +350,12 @@ impl Api {
             })?
             .to_owned();
         *self.session_id.lock().await = Some(id.clone());
+        // A record the store cannot read back — absent or unreadable — is
+        // the create's own failure: both answer the internal error, never
+        // a half-created session.
         SessionStore::get(&*self.server.store, &id)
-            .map_err(|err| internal(format!("the session store failed: {err}")))?
+            .ok()
+            .flatten()
             .ok_or_else(|| internal("the internal session did not persist".to_owned()))
     }
 }

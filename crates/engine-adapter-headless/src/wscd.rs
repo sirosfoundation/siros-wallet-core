@@ -76,24 +76,42 @@ impl Wscd {
         })
     }
 
-    /// Generates a fresh ES256 key, answering its `kid` and public JWK.
-    pub async fn generate_key(&self) -> Result<(String, serde_json::Value), WscdError> {
+    /// Generates a fresh key for `algorithm`, answering its `kid` and public
+    /// JWK. An algorithm the softkey plugin cannot make is refused.
+    pub async fn generate_key(
+        &self,
+        algorithm: Algorithm,
+    ) -> Result<(String, serde_json::Value), WscdError> {
         let generated = self
             .plugin
-            .generate_key(Algorithm::ES256, &NoneAuth, &NoneProgress)
+            .generate_key(algorithm, &NoneAuth, &NoneProgress)
             .await
             .map_err(|e| WscdError::Plugin(format!("the key generation: {e}")))?;
         Ok((generated.kid.0.clone(), generated.public_key_jwk))
     }
 
-    /// Signs `data` with the named key (the ES256 signature, raw).
+    /// The algorithm the named key was generated for.
+    pub async fn key_algorithm(&self, kid: &str) -> Result<Algorithm, WscdError> {
+        self.plugin
+            .list_keys()
+            .await
+            .map_err(|e| WscdError::Plugin(format!("the key list: {e}")))?
+            .into_iter()
+            .find(|k| k.kid.0 == kid)
+            .map(|k| k.algorithm)
+            .ok_or_else(|| WscdError::UnknownKey(kid.to_owned()))
+    }
+
+    /// Signs `data` with the named key, in the key's own algorithm (the raw
+    /// `r || s` for ECDSA).
     pub async fn sign(&self, kid: &str, data: &[u8]) -> Result<Vec<u8>, WscdError> {
+        let algorithm = self.key_algorithm(kid).await?;
         let manager = self.manager.lock().await;
         let signature = manager
             .sign(
                 &KeyId(kid.to_owned()),
                 data,
-                Algorithm::ES256,
+                algorithm,
                 &NoneAuth,
                 &NoneProgress,
             )
@@ -119,12 +137,41 @@ mod tests {
     async fn a_key_generates_and_signs() {
         let dir = tempfile::tempdir().expect("dir");
         let wscd = Wscd::softkey(dir.path().join("keys.json")).expect("wscd");
-        let (kid, jwk) = wscd.generate_key().await.expect("generate");
+        let (kid, jwk) = wscd.generate_key(Algorithm::ES256).await.expect("generate");
         assert!(!kid.is_empty());
         assert_eq!(jwk.get("kty").and_then(|v| v.as_str()), Some("EC"));
         let signature = wscd.sign(&kid, b"hello").await.expect("sign");
         assert!(!signature.is_empty(), "the signature comes back");
         let public = wscd.public_jwk(&kid).await.expect("public jwk");
         assert_eq!(public.get("kty").and_then(|v| v.as_str()), Some("EC"));
+    }
+
+    #[tokio::test]
+    async fn each_key_keeps_the_algorithm_it_was_generated_for() {
+        let dir = tempfile::tempdir().expect("dir");
+        let wscd = Wscd::softkey(dir.path().join("keys.json")).expect("wscd");
+        let (es256, _) = wscd.generate_key(Algorithm::ES256).await.expect("es256");
+        let (es384, jwk) = wscd.generate_key(Algorithm::ES384).await.expect("es384");
+        assert_eq!(jwk.get("crv").and_then(|v| v.as_str()), Some("P-384"));
+        assert_eq!(
+            wscd.key_algorithm(&es256).await.expect("alg"),
+            Algorithm::ES256
+        );
+        assert_eq!(
+            wscd.key_algorithm(&es384).await.expect("alg"),
+            Algorithm::ES384
+        );
+        assert_eq!(wscd.sign(&es256, b"hello").await.expect("sign").len(), 64);
+        assert_eq!(wscd.sign(&es384, b"hello").await.expect("sign").len(), 96);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_key_has_no_algorithm() {
+        let dir = tempfile::tempdir().expect("dir");
+        let wscd = Wscd::softkey(dir.path().join("keys.json")).expect("wscd");
+        assert!(matches!(
+            wscd.key_algorithm("nope").await,
+            Err(WscdError::UnknownKey(_))
+        ));
     }
 }

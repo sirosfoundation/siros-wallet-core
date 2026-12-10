@@ -34,6 +34,13 @@ pub struct ValidatedToken {
     /// gate's stateless half — the store-backed check lives in the
     /// [`TokenGate`] the backend adapter implements).
     pub auth_invalid_before: Option<i64>,
+    /// The JWK SHA-256 thumbprint the token is DPoP-bound to
+    /// (`cnf.jkt`, RFC 9449 §6.1): the base64url thumbprint of the public
+    /// key that must sign the DPoP proof presented with this token
+    /// (RFC 9449 §4.3 step 12's second bullet). `None` when the token
+    /// carries no `cnf` confirmation — a bearer token, which the DPoP
+    /// scheme refuses (RFC 9449 §7: the scheme serves DPoP-bound tokens).
+    pub cnf_jkt: Option<String>,
 }
 
 /// Why a token was refused.
@@ -168,6 +175,11 @@ pub struct TokenValidator {
     revocation: Arc<dyn RevocationChecker>,
     #[allow(dead_code)] // jose-rs's Validation carries the leeway; kept for the config
     leeway: Duration,
+    // The explicit no-AS dev mode (#281): without an AS configured, a
+    // raw bearer string is accepted as the subject verbatim — an
+    // opt-in the tests and dev deployments carry, never a silent
+    // default (the issue's defect was exactly that default).
+    dev_no_as: bool,
 }
 
 impl TokenValidator {
@@ -199,6 +211,7 @@ impl TokenValidator {
             audiences: config.as_audiences.clone(),
             revocation: Arc::new(NoRevocation),
             leeway: Duration::from_secs(5),
+            dev_no_as: config.dev_no_as_trust_raw_bearer,
         }
     }
 
@@ -208,13 +221,22 @@ impl TokenValidator {
         self
     }
 
-    /// Validates a raw JWT and answers the claims the engine uses. Without
-    /// a configured `as_external_url` the validator falls back to accepting
-    /// any bearer token as a subject — the no-AS mode, for tests and
-    /// environments where the engine runs without an authorization server
-    /// behind it. Production deployments always configure the AS.
+    /// Validates a raw JWT and answers the claims the engine uses.
+    ///
+    /// Without a configured `as_external_url` the validator refuses every
+    /// bearer (`NoJwks`): no issuer means no verification, and a token
+    /// nobody verifies must not run as a principal (#281 — the review's
+    /// S8; the old silent fallback accepted any bearer string as a
+    /// subject, so a missing or corrupt `ENGINE_CONFIG` booted a server
+    /// that trusted every caller). The explicit no-AS dev mode
+    /// (`Config::dev_no_as_trust_raw_bearer`, the tests and dev
+    /// deployments' opt-in) keeps the old raw acceptance — loud, never
+    /// a default.
     pub fn validate(&self, raw_token: &str) -> Result<ValidatedToken, TokenError> {
         if self.issuer.is_empty() {
+            if !self.dev_no_as {
+                return Err(TokenError::NoJwks);
+            }
             return Ok(ValidatedToken {
                 subject: raw_token.to_owned(),
                 ..ValidatedToken::default()
@@ -296,6 +318,14 @@ impl TokenValidator {
         let auth_invalid_before = claims_value
             .get("auth_invalid_before")
             .and_then(serde_json::Value::as_i64);
+        // The DPoP key confirmation (RFC 9449 §6.1): the `cnf` claim's
+        // `jkt` member — the JWK SHA-256 thumbprint of the key the token
+        // is bound to. Read here so the DPoP proof's check (RFC 9449
+        // §4.3 step 12) compares against what the token actually claims.
+        let cnf_jkt = claims_value
+            .pointer("/cnf/jkt")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
 
         // Revocation check.
         if !jti.is_empty() && self.revocation.is_revoked(&jti) {
@@ -309,6 +339,7 @@ impl TokenValidator {
             tac,
             iat,
             auth_invalid_before,
+            cnf_jkt,
         })
     }
 }
@@ -359,7 +390,7 @@ fn base64url_decode(encoded: &str) -> Option<Vec<u8>> {
 /// `User.AuthInvalidBefore` at the WebSocket handshake **and at each flow
 /// start** (an instance revoked mid-token must not start new flows); the
 /// Rust adapter replicates the flow-start half here (the handshake half is
-/// the transport's `request_principal`, which refuses an invalid token
+/// the transport's `bearer_principal`, which refuses an invalid token
 /// outright).
 ///
 /// The two halves of the check:

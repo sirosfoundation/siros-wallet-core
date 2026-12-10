@@ -18,30 +18,44 @@ use crate::config::Config;
 /// address policy and the limits the core declares. The TEE adapter replaces
 /// this with its own client (TLS inside the trusted binary).
 pub struct ServerHttpClient {
-    client: reqwest::Client,
+    /// The built client, or `None` when the builder refused (issue
+    /// #237's `unwrap_or_default()` family: reqwest's own `Default` is
+    /// `Client::new()` — an `expect`. A failed build must not panic the
+    /// server; the fetches refuse through the empty client by name).
+    client: Option<reqwest::Client>,
     allow_plaintext: bool,
 }
 
 impl ServerHttpClient {
     /// Builds the client from the config.
     pub fn new(config: &Config) -> Self {
+        let client = reqwest::Client::builder()
+            .use_rustls_tls()
+            // A UA-less request reads as a bot to verifier-side WAFs
+            // (found on-device 2026-11-16: accredify's UAT answered
+            // 403 to the request-object fetch while a UA-carrying
+            // curl passed to the app's own 404; Spherity's API has no
+            // such rule, which is why their presentations worked).
+            // reqwest sends no UA unless one is configured.
+            .user_agent(concat!(
+                "SIROS-Wallet-Engine/",
+                env!("CARGO_PKG_VERSION"),
+                " (+https://github.com/sirosfoundation/siros-wallet-core)"
+            ))
+            .timeout(std::time::Duration::from_secs(30))
+            .build();
+        if let Err(err) = &client {
+            // #237's `unwrap_or_default()` family: the default client is
+            // reqwest's `Client::new()` — an `expect` — so the failure is
+            // named here and every fetch refuses through the empty
+            // client, never a panic and never a silent default.
+            eprintln!(
+                "engine-server: the HTTP client cannot be built ({err}); every fetch \
+                 refuses until the process restarts"
+            );
+        }
         Self {
-            client: reqwest::Client::builder()
-                .use_rustls_tls()
-                // A UA-less request reads as a bot to verifier-side WAFs
-                // (found on-device 2026-11-16: accredify's UAT answered
-                // 403 to the request-object fetch while a UA-carrying
-                // curl passed to the app's own 404; Spherity's API has no
-                // such rule, which is why their presentations worked).
-                // reqwest sends no UA unless one is configured.
-                .user_agent(concat!(
-                    "SIROS-Wallet-Engine/",
-                    env!("CARGO_PKG_VERSION"),
-                    " (+https://github.com/sirosfoundation/siros-wallet-core)"
-                ))
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .unwrap_or_default(),
+            client: client.ok(),
             allow_plaintext: config.allow_plaintext,
         }
     }
@@ -62,11 +76,19 @@ impl HttpClient for ServerHttpClient {
             }
         }
 
+        // The client that never built refuses by name (issue #237): the
+        // startup log carries the build failure, and the fetch says what
+        // it could not do.
+        let Some(client) = self.client.as_ref() else {
+            return Err(HttpError::Transport(
+                "the HTTP client is not built (the startup log names the failure)".to_owned(),
+            ));
+        };
+
         let method = reqwest::Method::from_bytes(request.method.as_bytes())
             .map_err(|_| HttpError::Transport("invalid method".to_owned()))?;
 
-        let mut builder = self
-            .client
+        let mut builder = client
             .request(method, &request.url)
             .timeout(std::time::Duration::from_millis(request.timeout_ms));
 
@@ -122,10 +144,20 @@ pub struct SystemClock;
 #[async_trait::async_trait]
 impl Clock for SystemClock {
     fn now_unix(&self) -> i64 {
+        // The [`Clock`] port is infallible, so a failed read cannot
+        // refuse through it: the failure is named in the log (issue
+        // #237's rule — never a silent unix time 0) and the engine
+        // core's flows see 0.
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
-            .unwrap_or_default()
+            .unwrap_or_else(|err| {
+                eprintln!(
+                    "engine-server: the system clock reads before the epoch ({err}); \
+                     the engine core sees unix time 0"
+                );
+                0
+            })
     }
 
     async fn sleep(&self, duration_ms: u64) {
@@ -163,23 +195,20 @@ impl Rng for OsRng {
 /// runtime, the runtime the ports), so the host starts empty and is
 /// wired once the peer exists. Before the wiring, every ask refuses —
 /// the engine's flows see a host that cannot answer, never a panic.
-///
-/// Each host asks the client of one session. The runtime gives each flow
-/// the host of the flow's session ([`Host::for_session`]), since wmp-core
-/// §6.2 scopes a flow id to its session. The host of the empty session
-/// asks for the flows that run in no session.
-#[derive(Default)]
 pub struct RemoteHost {
-    /// The bridge, which the host of every session shares.
-    bridge: Arc<std::sync::OnceLock<Arc<crate::host_bridge::WmpHostBridge>>>,
-    /// The session whose client this host asks, empty for none.
-    session: String,
+    bridge: std::sync::OnceLock<Arc<crate::host_bridge::WmpHostBridge>>,
+    /// The flow→session notes the handler keeps (the flow start's
+    /// `wmp.session_id`): the asks start under their flow's session.
+    sessions: Arc<crate::host_bridge::FlowSessions>,
 }
 
 impl RemoteHost {
     /// An unwired host: every ask refuses until the bridge is set.
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(sessions: Arc<crate::host_bridge::FlowSessions>) -> Self {
+        Self {
+            bridge: std::sync::OnceLock::new(),
+            sessions,
+        }
     }
 
     /// Wires the bridge. Idempotent; the first wiring wins.
@@ -193,6 +222,21 @@ impl RemoteHost {
             HostError::Cannot("the remote host is not wired to the transport".to_owned())
         })
     }
+
+    /// The session a flow's asks start under: the flow's own, else the
+    /// empty key (the asks still route — the child ids are unique, and
+    /// the session names the envelope). A poisoned note map refuses the
+    /// ask (issue #295): an ask that cannot name its session would
+    /// leave under the empty key and the client could not group it —
+    /// never silently.
+    fn session(&self, flow_id: &str) -> Result<String, HostError> {
+        match self.sessions.session_of(flow_id) {
+            Ok(session) => Ok(session.unwrap_or_default()),
+            Err(crate::PoisonedLock) => Err(HostError::Cannot(
+                "the flow's session notes are unreadable".to_owned(),
+            )),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -200,11 +244,12 @@ impl Host for RemoteHost {
     async fn request_sign(&self, params: SignParams) -> Result<SignResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &self.session,
+                &session,
                 "sign",
                 &params,
                 crate::host_bridge::ask::SIGN,
@@ -221,11 +266,12 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::SigningKeyResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &self.session,
+                &session,
                 "signing_key",
                 &params,
                 crate::host_bridge::ask::MATCH,
@@ -242,6 +288,7 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::ResponseEncryptionKeyResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
+        let session = self.session(&params.flow_id)?;
         // Issue #59: the host's key generation is fast (a local pair);
         // the MATCH bound (30 s) is the Go ask-family's short one.
         // Issue #72's diagnostics: the ask's round-trip (start + outcome)
@@ -250,7 +297,7 @@ impl Host for RemoteHost {
             .request(
                 &ctx,
                 &params.flow_id,
-                &self.session,
+                &session,
                 "response_encryption_key",
                 &params,
                 // Issue #72: the DELIVERY bound (the transport blackout
@@ -280,6 +327,7 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::DecryptCredentialResponseResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
+        let session = self.session(&params.flow_id)?;
         // Issue #59: the decrypt is local to the host (its own key, one
         // JWE); the MATCH bound (30 s) covers it.
         // Issue #72's diagnostics: the ask's round-trip (start + outcome).
@@ -287,7 +335,7 @@ impl Host for RemoteHost {
             .request(
                 &ctx,
                 &params.flow_id,
-                &self.session,
+                &session,
                 "decrypt_credential_response",
                 &params,
                 // Issue #72: the DELIVERY bound (the transport blackout
@@ -317,11 +365,12 @@ impl Host for RemoteHost {
     ) -> Result<MatchResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &self.session,
+                &session,
                 "match",
                 &params,
                 crate::host_bridge::ask::MATCH,
@@ -335,11 +384,12 @@ impl Host for RemoteHost {
     async fn request_consent(&self, params: ConsentParams) -> Result<ConsentResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &self.session,
+                &session,
                 "consent",
                 &params,
                 crate::host_bridge::ask::CONSENT,
@@ -353,11 +403,12 @@ impl Host for RemoteHost {
     async fn request_tx_code(&self, flow_id: &str) -> Result<String, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
+        let session = self.session(flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
                 flow_id,
-                &self.session,
+                &session,
                 "tx_code",
                 &serde_json::json!({ "flow_id": flow_id }),
                 crate::host_bridge::ask::TX_CODE,
@@ -383,6 +434,7 @@ impl Host for RemoteHost {
     async fn open_authorization(&self, flow_id: &str, url: &str) -> Result<(), HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
+        let session = self.session(flow_id)?;
         // The authorization ask: the client navigates, and the redirect's
         // answer comes back through its own flow action — the ask itself
         // completes when the client took the URL (the redirect is the
@@ -391,7 +443,7 @@ impl Host for RemoteHost {
             .request(
                 &ctx,
                 flow_id,
-                &self.session,
+                &session,
                 "authorization",
                 &serde_json::json!({ "flow_id": flow_id, "url": url }),
                 crate::host_bridge::ask::AUTHORIZATION,
@@ -407,11 +459,12 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::VpResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &self.session,
+                &session,
                 "presentation",
                 &params,
                 crate::host_bridge::ask::PRESENTATION,
@@ -428,11 +481,12 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::DpopProofResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &self.session,
+                &session,
                 "dpop_proof",
                 &params,
                 crate::host_bridge::ask::DPOP_PROOF,
@@ -449,11 +503,12 @@ impl Host for RemoteHost {
     ) -> Result<engine_ports::AttestationResult, HostError> {
         let bridge = self.bridge()?;
         let ctx = wmp_core::context::RequestContext::default();
+        let session = self.session(&params.flow_id)?;
         let answer = bridge
             .request(
                 &ctx,
                 &params.flow_id,
-                &self.session,
+                &session,
                 "attestation",
                 &params,
                 crate::host_bridge::ask::ATTESTATION,
@@ -464,23 +519,34 @@ impl Host for RemoteHost {
             .map_err(|_| HostError::Cannot("the attestation answer does not parse".to_owned()))
     }
 
-    fn for_session(&self, session: &str) -> Option<Arc<dyn Host>> {
-        Some(Arc::new(Self {
-            bridge: self.bridge.clone(),
-            session: session.to_owned(),
-        }))
-    }
-
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>) {
         // Fire and forget: the progress notification rides the peer's
         // transport (the outbox), the client's UI hears the step. The
         // bridge is not needed for it — but the peer is only reachable
-        // through it, so an unwired host drops the step.
+        // through it, so an unwired host drops the step. A step that
+        // cannot name its session, or a send that fails, is named in
+        // the log (issue #237's let _ =): the UI misses the step, never
+        // silently.
         let Some(bridge) = self.bridge.get() else {
             return;
         };
         let ctx = wmp_core::context::RequestContext::default();
-        let _ = bridge.progress(&ctx, flow_id, &self.session, step, detail);
+        let session = match self.session(flow_id) {
+            Ok(session) => session,
+            Err(err) => {
+                eprintln!(
+                    "engine-server: the progress step {step} for flow {flow_id} cannot name \
+                     its session ({err}); the step was dropped"
+                );
+                return;
+            }
+        };
+        if let Err(err) = bridge.progress(&ctx, flow_id, &session, step, detail) {
+            eprintln!(
+                "engine-server: the progress step {step} for flow {flow_id} was not sent \
+                 ({err}); the step was dropped"
+            );
+        }
     }
 }
 
@@ -491,7 +557,12 @@ impl Host for RemoteHost {
 /// remote; what the server adapter talks to when the engine is the
 /// backend's own engine.
 pub struct BackendProxyPdp {
-    client: reqwest::Client,
+    /// The built client, or `None` when the builder refused (issue
+    /// #237's `unwrap_or_default()` family: reqwest's own `Default` is
+    /// `Client::new()` — an `expect`. A failed build must not panic the
+    /// server; the evaluations and resolves refuse through the empty
+    /// client by name, and the engine fails closed).
+    client: Option<reqwest::Client>,
     proxy_url: String,
     token: Option<String>,
 }
@@ -503,11 +574,19 @@ impl BackendProxyPdp {
     /// engine fails closed. `pdp_token` is the bearer the proxy's
     /// routes validate (an AS-issued token with `tac` covering `r`).
     pub fn new(config: &Config) -> Self {
+        let client = reqwest::Client::builder().use_rustls_tls().build();
+        if let Err(err) = &client {
+            // #237's `unwrap_or_default()` family: the default client is
+            // reqwest's `Client::new()` — an `expect` — so the failure is
+            // named here and the PDP answers through the empty client,
+            // never a panic (the engine fails closed on a PDP error).
+            eprintln!(
+                "engine-server: the PDP client cannot be built ({err}); every evaluation \
+                 and resolve refuses — the engine fails closed"
+            );
+        }
         Self {
-            client: reqwest::Client::builder()
-                .use_rustls_tls()
-                .build()
-                .unwrap_or_default(),
+            client: client.ok(),
             proxy_url: config.pdp_url.clone(),
             token: if config.pdp_token.is_empty() {
                 None
@@ -563,7 +642,14 @@ impl Pdp for BackendProxyPdp {
             "context": request.context,
         });
         let url = format!("{}/v1/evaluate", self.proxy_url);
-        let mut builder = self.client.post(&url).json(&body);
+        // The client that never built refuses by name (issue #237): the
+        // engine fails closed on the error.
+        let Some(client) = self.client.as_ref() else {
+            return Err(PdpError::Error(
+                "the PDP client is not built (the startup log names the failure)".to_owned(),
+            ));
+        };
+        let mut builder = client.post(&url).json(&body);
         if let Some(token) = &self.token {
             builder = builder.bearer_auth(token);
         }
@@ -581,6 +667,8 @@ impl Pdp for BackendProxyPdp {
             .json()
             .await
             .map_err(|err| PdpError::Error(err.to_string()))?;
+        // §5.5: a REQUIRED boolean `decision`. An answer without one is a
+        // PDP failure, never a denial or a permit.
         let verdict = wmp_core::authzen::Decision::parse(&answer)
             .map_err(|err| PdpError::Error(err.to_string()))?;
         Ok(EvaluationResponse {
@@ -592,7 +680,7 @@ impl Pdp for BackendProxyPdp {
                 .map(str::to_owned),
             // The PDP's context, verbatim — display_name (the registry's own
             // name for the subject) rides it to the verifier info.
-            context: verdict.context.map(serde_json::Value::Object),
+            context: answer.get("context").cloned(),
         })
     }
 
@@ -601,6 +689,13 @@ impl Pdp for BackendProxyPdp {
         // resource_type (+ credential_types) and returns the resolved
         // metadata under context.trust_metadata.
         let url = format!("{}/v1/resolve", self.proxy_url);
+        // The client that never built refuses by name (issue #237): the
+        // engine fails closed on the error.
+        let Some(client) = self.client.as_ref() else {
+            return Err(PdpError::Error(
+                "the PDP client is not built (the startup log names the failure)".to_owned(),
+            ));
+        };
         // The wire shape the wallet FRONTEND's AuthZENClient sends
         // (wallet-common): subject_id + subject_type, and the
         // resource_type ONLY when the caller named one - the proxy
@@ -621,10 +716,7 @@ impl Pdp for BackendProxyPdp {
                 serde_json::json!(request.resource_type),
             );
         }
-        let mut builder = self
-            .client
-            .post(&url)
-            .json(&serde_json::Value::Object(body));
+        let mut builder = client.post(&url).json(&serde_json::Value::Object(body));
         if let Some(token) = &self.token {
             builder = builder.bearer_auth(token);
         }
@@ -647,7 +739,19 @@ impl Pdp for BackendProxyPdp {
                 .pointer("/context/trust_metadata")
                 .or_else(|| answer.get("metadata"))
                 .cloned()
-                .and_then(|metadata| serde_json::to_vec(&metadata).ok())
+                .map(|metadata| {
+                    // A `Value` serialises infallibly, so this branch is
+                    // unreachable — but the impossible failure is named
+                    // (issue #237's `.ok()` family), never a silent
+                    // empty member the caller reads as "no metadata".
+                    serde_json::to_vec(&metadata).unwrap_or_else(|err| {
+                        eprintln!(
+                            "engine-server: the resolved trust metadata does not \
+                             serialise ({err}); the resolve answers without it"
+                        );
+                        Vec::new()
+                    })
+                })
                 .unwrap_or_default(),
             trust_info: None,
         })

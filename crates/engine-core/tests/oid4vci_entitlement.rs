@@ -263,7 +263,7 @@ fn test_context(pdp: Arc<dyn Pdp>) -> (FlowContext, Arc<CaptureTransport>) {
             )
             .unwrap_or_else(|_| panic!("session service")),
         ),
-        Arc::new(|| Ok(0)),
+        Arc::new(|| 0),
     ));
     let transport = Arc::new(CaptureTransport {
         written: Mutex::new(Vec::new()),

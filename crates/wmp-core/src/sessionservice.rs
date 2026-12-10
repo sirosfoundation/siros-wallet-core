@@ -3,7 +3,7 @@
 //! binding to the authenticated principal, and single-use rotating
 //! resumption tokens.
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 use crate::context::RequestContext;
 use crate::error::{
@@ -15,8 +15,8 @@ use crate::methods::{
     SessionCloseParams, SessionCreateParams, SessionCreateResult, SessionResumeParams,
     SessionResumeResult,
 };
-use crate::session::{Rotation, Session, SessionStore, StoreError};
-use crate::token::{new_resumption_token, RESUMPTION_TOKEN_BYTES};
+use crate::session::{Session, SessionStore, StoreError};
+use crate::token::{new_resumption_token, tokens_equal, RESUMPTION_TOKEN_BYTES};
 use crate::types::{Capabilities, Metadata, SecurityMode};
 use crate::version::{
     negotiate_version, offered_version, version_not_supported, Version, VersionError,
@@ -151,11 +151,6 @@ pub struct SessionService {
     locks: Vec<Mutex<()>>,
     /// The lock `lock_for` falls back to; unreachable while the stripes exist.
     zero: Mutex<()>,
-    /// Keeps a sweep's cleanup out of a fallback rotation's read and write.
-    /// Each fallback rotation holds it shared, and the cleanup holds it
-    /// alone. No other operation takes it, so a store that rotates by
-    /// itself lets no request wait on a sweep.
-    rotations: RwLock<()>,
 }
 
 struct NormalizedConfig {
@@ -217,7 +212,6 @@ impl SessionService {
             },
             locks: (0..SESSION_LOCK_STRIPES).map(|_| Mutex::new(())).collect(),
             zero: Mutex::new(()),
-            rotations: RwLock::new(()),
         })
     }
 
@@ -294,7 +288,17 @@ impl SessionService {
         }
         let mut session = Session {
             id: id.clone(),
-            participants: p.participants.clone(),
+            // The session is its own participant: its own id addresses
+            // its own stream (the self-addressing deliver — the group
+            // fan-out's `to: [group]` shape, core §5.1's participant
+            // rule applied to the one recipient every session has).
+            participants: {
+                let mut participants = p.participants.clone();
+                if !participants.iter().any(|participant| participant == &id) {
+                    participants.push(id.clone());
+                }
+                participants
+            },
             capabilities: self.negotiate_capabilities(p.capabilities_offered.as_ref()),
             security: SecurityMode {
                 mode,
@@ -343,32 +347,30 @@ impl SessionService {
             .ok_or_else(|| RpcError::code(ERR_NOT_AUTHORIZED))?;
         let offered = offered_version(&p.wmp.version)?;
         let negotiated = negotiate_version(offered, &self.cfg.versions)?;
-        let stored = self
-            .cfg
-            .store
-            .get(&p.session_id)
-            .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
-        let session = match stored {
-            Some(session) if session.owned_by(&principal.key()) => session,
-            _ => return Err(RpcError::code(ERR_SESSION_NOT_FOUND).into()),
+        // A session the store cannot answer for is NOT a session that does
+        // not exist: `-31000` tells the client to drop its session state
+        // (§4.5.4), which a store outage must never cause, so the outage
+        // answers `-32603` (wmp-core §3.8, #228).
+        let session = match self.cfg.store.get(&p.session_id) {
+            Ok(Some(session)) if session.owned_by(&principal.key()) => session,
+            Ok(_) => return Err(RpcError::code(ERR_SESSION_NOT_FOUND).into()),
+            Err(_) => return Err(RpcError::code(ERR_INTERNAL_ERROR).into()),
         };
         if session.is_expired(now) {
-            self.expire(now, &session)
-                .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
+            self.expire(now, &session);
             return Err(RpcError::code(ERR_SESSION_EXPIRED).into());
         }
         // All messages of a session use the version negotiated at create.
         let version = self.session_version(&session, offered, negotiated)?;
 
         let new_token = self.new_resumption_token()?;
-        let rotated = match Rotation::new(
+        let rotated = match self.rotate(
             now,
+            &p.session_id,
             &p.resumption_token,
             &new_token,
             self.token_expiry(now, session.expires_at),
-        )
-        .and_then(|rotation| self.rotate(&p.session_id, &rotation))
-        {
+        ) {
             Ok(rotated) => rotated,
             Err(StoreError::TokenExpired) => return Err(RpcError::code(ERR_SESSION_EXPIRED).into()),
             Err(StoreError::NoSuchSession) => {
@@ -417,9 +419,10 @@ impl SessionService {
         let Ok(_guard) = self.lock_for(&p.wmp.session_id) else {
             return;
         };
-        // A store that fails to answer closes nothing; the peer reads the
-        // store after the close and answers its failure.
-        let Ok(Some(session)) = self.cfg.store.get(&p.wmp.session_id) else {
+        // A store failure leaves the record standing: a close is fail-closed
+        // (a session that cannot be read cannot be owned-checked or
+        // deleted), and the client's next read answers loudly.
+        let Some(session) = self.cfg.store.get(&p.wmp.session_id).ok().flatten() else {
             return;
         };
         if !session.owned_by(&principal.key()) {
@@ -439,25 +442,25 @@ impl SessionService {
             Ok(expired) => expired,
             Err(StoreError::Unsupported) => {
                 // Cleanup must not run between a fallback rotation's read
-                // and write.
-                let _alone = self
-                    .rotations
-                    .write()
-                    .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
-                return self
+                // and write, so hold every stripe.
+                let guards: Vec<_> = self
+                    .locks
+                    .iter()
+                    .filter_map(|lock| lock.lock().ok())
+                    .collect();
+                let count = self
                     .cfg
                     .store
                     .cleanup(now)
-                    .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR).into());
+                    .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?;
+                drop(guards);
+                return Ok(count);
             }
             Err(_) => return Err(RpcError::code(ERR_INTERNAL_ERROR).into()),
         };
         let mut removed = 0;
         for session in expired {
-            if self
-                .expire(now, &session)
-                .map_err(|_| RpcError::code(ERR_INTERNAL_ERROR))?
-            {
+            if self.expire(now, &session) {
                 removed += 1;
             }
         }
@@ -469,28 +472,29 @@ impl SessionService {
     /// deleted before the hooks run, so concurrent sweeps and resume attempts
     /// in this process run the hooks at most once per session. Reports
     /// whether this call expired the session.
-    ///
-    /// # Errors
-    ///
-    /// The store's error when it fails to read or delete the session, or
-    /// when a holder of the stripe lock panicked.
-    fn expire(&self, now: i64, session: &Session) -> Result<bool, StoreError> {
+    fn expire(&self, now: i64, session: &Session) -> bool {
         let current = {
-            let _guard = self.lock_for(&session.id)?;
-            let Some(current) = self.cfg.store.get(&session.id)? else {
-                return Ok(false);
+            let Ok(_guard) = self.lock_for(&session.id) else {
+                return false;
+            };
+            // A store failure keeps the record and runs no hooks: the next
+            // sweep retries, and nothing is reported removed that is not.
+            let Some(current) = self.cfg.store.get(&session.id).ok().flatten() else {
+                return false;
             };
             if !current.is_expired(now) {
-                return Ok(false);
+                return false;
             }
-            self.cfg.store.delete(&session.id)?;
+            if self.cfg.store.delete(&session.id).is_err() {
+                return false;
+            }
             current
         };
         // The stripe is released before the hooks run, as in go-wmp.
         for hook in &self.cfg.expire_hooks {
             hook.on_session_expire(&current);
         }
-        Ok(true)
+        true
     }
 
     /// Maps a rotation that found no live session. If the caller's own
@@ -503,6 +507,8 @@ impl SessionService {
         principal: &crate::principal::Principal,
         id: &str,
     ) -> HandlerError {
+        // The same distinction as the resume itself: a session the store
+        // cannot answer for is not a missing session (#228).
         let session = match self.cfg.store.get(id) {
             Ok(Some(session)) => session,
             Ok(None) => return RpcError::code(ERR_SESSION_NOT_FOUND).into(),
@@ -511,10 +517,10 @@ impl SessionService {
         if !session.owned_by(&principal.key()) || !session.is_expired(now) {
             return RpcError::code(ERR_SESSION_NOT_FOUND).into();
         }
-        match self.expire(now, &session) {
-            Ok(true) => RpcError::code(ERR_SESSION_EXPIRED).into(),
-            Ok(false) | Err(_) => RpcError::code(ERR_INTERNAL_ERROR).into(),
+        if !self.expire(now, &session) {
+            return RpcError::code(ERR_INTERNAL_ERROR).into();
         }
+        RpcError::code(ERR_SESSION_EXPIRED).into()
     }
 
     /// The version to use on resume: the one stored at create, provided the
@@ -550,9 +556,16 @@ impl SessionService {
             Err(StoreError::Unsupported) => {}
             other => return other,
         }
-        let _guard = self.lock_for(&session.id)?;
-        if self.cfg.store.get(&session.id)?.is_some() {
-            return Err(StoreError::SessionExists);
+        let Ok(_guard) = self.lock_for(&session.id) else {
+            return Err(StoreError::Unsupported);
+        };
+        // The fallback reads the store once: a record the store cannot
+        // answer for is NOT an absent record — creating over an unreadable
+        // store would silently replace another session (#228).
+        match self.cfg.store.get(&session.id) {
+            Ok(Some(_)) => return Err(StoreError::SessionExists),
+            Ok(None) => {}
+            Err(err) => return Err(err),
         }
         self.cfg.store.create(session)
     }
@@ -560,15 +573,49 @@ impl SessionService {
     /// Swaps the resumption token atomically through the store's rotation;
     /// for a store without one, under a per-session stripe lock, which is
     /// not enough across replicas sharing the store.
-    fn rotate(&self, id: &str, rotation: &Rotation<'_>) -> Result<Session, StoreError> {
-        match self.cfg.store.rotate_resumption_token(id, rotation) {
+    fn rotate(
+        &self,
+        now: i64,
+        id: &str,
+        old_token: &str,
+        new_token: &str,
+        expires_at: Option<i64>,
+    ) -> Result<Session, StoreError> {
+        match self
+            .cfg
+            .store
+            .rotate_resumption_token(now, id, old_token, new_token, expires_at)
+        {
             Err(StoreError::Unsupported) => {}
             other => return other,
         }
-        let _shared = self.rotations.read().map_err(StoreError::poisoned)?;
-        let _guard = self.lock_for(id)?;
-        let session = self.cfg.store.get(id)?.ok_or(StoreError::NoSuchSession)?;
-        let updated = rotation.apply(&session)?;
+        let Ok(_guard) = self.lock_for(id) else {
+            return Err(StoreError::Unsupported);
+        };
+        // The fallback reads the session: a session the store cannot answer
+        // for is not a missing one, and its token is not mismatched — the
+        // store's own error propagates and the resume answers `-32603`,
+        // never `-31000` (#228).
+        let session = match self.cfg.store.get(id) {
+            Ok(Some(session)) => session,
+            Ok(None) => return Err(StoreError::NoSuchSession),
+            Err(err) => return Err(err),
+        };
+        if session.is_expired(now) {
+            return Err(StoreError::NoSuchSession);
+        }
+        if old_token.is_empty() || !tokens_equal(&session.resumption_token, old_token) {
+            return Err(StoreError::TokenMismatch);
+        }
+        if session
+            .resumption_token_expires_at
+            .is_some_and(|expires| now > expires)
+        {
+            return Err(StoreError::TokenExpired);
+        }
+        let mut updated = session;
+        updated.resumption_token = new_token.to_owned();
+        updated.resumption_token_expires_at = expires_at;
         self.cfg.store.update(updated.clone())?;
         Ok(updated)
     }
@@ -621,7 +668,7 @@ impl SessionService {
             .get(stripe)
             .unwrap_or(&self.zero)
             .lock()
-            .map_err(StoreError::poisoned)
+            .map_err(|_| StoreError::Unsupported)
     }
 
     fn new_session_id(&self) -> Result<String, HandlerError> {
@@ -643,7 +690,7 @@ impl SessionService {
 }
 
 /// Lower-case hex, for the default session identifier.
-fn hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     /// The lower-case hex digit for a value below 16.
     fn hex_digit(v: u8) -> char {
         if v < 10 {
@@ -662,43 +709,7 @@ fn hex_lower(bytes: &[u8]) -> String {
 
 /// A clock: the current time, unix seconds. go-wmp reads `time.Now` inside
 /// the service; the mirror injects the clock so tests are deterministic.
-/// A clock that cannot read the time answers [`ClockError`].
-pub type Clock = Arc<dyn Fn() -> Result<i64, ClockError> + Send + Sync>;
-
-/// The clock cannot read the current time in unix seconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("wmp: the clock cannot read the current time")]
-pub struct ClockError;
-
-/// The system time in unix seconds.
-///
-/// # Errors
-///
-/// [`ClockError`] when the system clock reads before the unix epoch, or
-/// past `i64` seconds.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn system_now() -> Result<i64, ClockError> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .ok_or(ClockError)
-}
-
-/// The [`Clock`] that reads [`system_now`].
-#[cfg(not(target_arch = "wasm32"))]
-pub fn system_clock() -> Clock {
-    Arc::new(system_now)
-}
-
-/// Reads `clock` for a request. An unreadable clock answers `-32603`.
-///
-/// # Errors
-///
-/// [`HandlerError::Internal`] with the [`ClockError`].
-pub fn read_clock(clock: &Clock) -> Result<i64, HandlerError> {
-    clock().map_err(|err| HandlerError::Internal(Box::new(err)))
-}
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 /// A [`Handler`](crate::handler::Handler) whose session methods run a
 /// [`SessionService`].
@@ -757,8 +768,7 @@ impl crate::handler::Handler for SessionHandler {
         ctx: &RequestContext,
         params: &SessionCreateParams,
     ) -> Result<SessionCreateResult, HandlerError> {
-        self.service
-            .session_create(read_clock(&self.clock)?, ctx, params)
+        self.service.session_create((self.clock)(), ctx, params)
     }
 
     fn session_resume(
@@ -766,17 +776,11 @@ impl crate::handler::Handler for SessionHandler {
         ctx: &RequestContext,
         params: &SessionResumeParams,
     ) -> Result<SessionResumeResult, HandlerError> {
-        self.service
-            .session_resume(read_clock(&self.clock)?, ctx, params)
+        self.service.session_resume((self.clock)(), ctx, params)
     }
 
     fn session_close(&self, ctx: &RequestContext, params: &SessionCloseParams) {
-        // The close is a notification (core §4.3): a clock that cannot read
-        // the time closes nothing, as the service's other refusals do.
-        let Ok(now) = read_clock(&self.clock) else {
-            return;
-        };
-        self.service.session_close(now, ctx, params)
+        self.service.session_close((self.clock)(), ctx, params)
     }
 
     fn session_store(&self) -> Option<Arc<dyn SessionStore>> {

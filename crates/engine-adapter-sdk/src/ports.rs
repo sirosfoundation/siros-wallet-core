@@ -222,6 +222,7 @@ impl engine_ports::Host for HostBridge {
                 credential_configuration_id: params.credential_configuration_id,
                 alg: params.alg,
                 enc: params.enc,
+                required: params.required,
             })
             .await
             .map_err(host_error)?;

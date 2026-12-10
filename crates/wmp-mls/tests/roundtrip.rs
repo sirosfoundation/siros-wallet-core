@@ -10,6 +10,13 @@
 use wmp_core::mls::MlsProvider;
 use wmp_mls::OpenMlsProvider;
 
+/// base64url, unpadded — the `id` wire form (wmp-mls 2.3): the
+/// test-side twin of the provider's own encoder, so the oracle's raw
+/// ref bytes compare against the provider's string id.
+fn encode(bytes: &[u8]) -> String {
+    wmp_core::token::base64url_unpadded(bytes)
+}
+
 /// base64url decode (the test-side twin of the provider's own codec — the
 /// assertions parse what the provider serialized).
 fn decode(encoded: &str) -> Vec<u8> {
@@ -41,14 +48,46 @@ fn a_key_package_serializes_the_wmp_wire_shape() {
     let package = provider
         .generate_key_package(0x0001)
         .expect("the signer's own suite builds");
-    assert!(
-        package.id.starts_with("kp-"),
-        "the id is minted: {}",
-        package.id
-    );
     assert_eq!(package.cipher_suite, 0x0001);
     let bytes = decode(&package.key_package);
     assert!(!bytes.is_empty(), "the package carries bytes");
+    // The id is the KeyPackageRef (RFC 9420 §5.2, wmp-mls §2.3, spec
+    // #63) — computed from the package's own bytes, never a
+    // provider-local mint. The oracle is openmls itself:
+    // MakeKeyPackageRef over the wire bytes, with the suite the
+    // package names.
+    {
+        use openmls::prelude::tls_codec::Deserialize as _;
+        use openmls_traits::OpenMlsProvider as _;
+        let crypto = openmls_rust_crypto::OpenMlsRustCrypto::default();
+        let package_in =
+            openmls::key_packages::KeyPackageIn::tls_deserialize_exact(bytes.as_slice())
+                .expect("the package parses off the wire");
+        let parsed = package_in
+            .validate(
+                crypto.crypto(),
+                openmls::versions::ProtocolVersion::default(),
+            )
+            .expect("the package validates");
+        let oracle = openmls::ciphersuite::hash_ref::make_key_package_ref(
+            &bytes,
+            parsed.ciphersuite(),
+            crypto.crypto(),
+        )
+        .expect("openmls computes the ref");
+        assert_eq!(
+            package.id,
+            crate::encode(oracle.as_slice()),
+            "the id is the KeyPackageRef openmls itself computes (spec #63)"
+        );
+        // And the wire-side recomputation agrees — the rule a
+        // recipient applies to a published list (wmp-mls §2.3).
+        assert_eq!(
+            package.id,
+            wmp_core::mls::key_package_ref(&bytes).expect("the ref computes"),
+            "wmp-core recomputes the same KeyPackageRef"
+        );
+    }
     // 0x0002 (the SHOULD suite) names P-256 signatures: the Ed25519
     // identity signer cannot serve it, and the mint refuses loudly —
     // never a fresh per-suite key beside the identity advertising a
@@ -78,7 +117,7 @@ fn a_key_package_serializes_the_wmp_wire_shape() {
 #[test]
 fn a_created_group_mints_and_holds() {
     let provider = OpenMlsProvider::for_identity("wallet-a").expect("the provider");
-    let (group_id, welcomes) = provider.create_group(0x0001, &[]).expect("the create");
+    let (group_id, welcomes) = provider.create_group(0x0001, "", &[]).expect("the create");
     // The id is the group's own MLS GroupId (base64url) — NOT a
     // provider-local mint: every member's copy of the group answers the
     // SAME id (the shared GroupContext), so the creator's id addresses
@@ -96,13 +135,13 @@ fn a_created_group_mints_and_holds() {
     // arrive) — the create refuses the not-yet-wired form, never mints
     // placeholder Welcomes.
     let refused = provider
-        .create_group(0x0001, &["wallet-b".to_owned()])
+        .create_group(0x0001, "", &["wallet-b".to_owned()])
         .expect_err("a create naming participants refuses until the packages ride");
     assert_eq!(refused.to_rpc().code, wmp_core::error::ERR_INTERNAL_ERROR);
 }
 
 #[test]
-fn an_unknown_group_refuses_the_mls_error() {
+fn an_unknown_group_refuses_group_not_found() {
     let provider = OpenMlsProvider::for_identity("wallet-a").expect("the provider");
     let add = provider.add_member("grp-none", "kp").map(|_| ());
     let update = provider.self_update("grp-none").map(|_| ());
@@ -110,7 +149,11 @@ fn an_unknown_group_refuses_the_mls_error() {
     let decrypt = provider.decrypt("grp-none", "ciphertext").map(|_| ());
     for result in [add, update, encrypt, decrypt] {
         let err = result.expect_err("an unknown group refuses");
-        assert_eq!(err.to_rpc().code, wmp_core::error::ERR_MLS_ERROR);
+        // -31022 Group not found (wmp-core §3.8): the member holds no
+        // state for the group named — the spec's own code for the case
+        // (spec PR #57: "today the only fit is the generic -31004 MLS
+        // error"), not the generic MLS error.
+        assert_eq!(err.to_rpc().code, wmp_core::error::ERR_GROUP_NOT_FOUND);
     }
 }
 
@@ -122,7 +165,7 @@ fn a_member_set_grows_and_shrinks_by_commit() {
     // advancing.
     let a = OpenMlsProvider::for_identity("wallet-a").expect("the provider");
     let b = OpenMlsProvider::for_identity("wallet-b").expect("the provider");
-    let (group_id, _) = a.create_group(0x0001, &[]).expect("the create");
+    let (group_id, _) = a.create_group(0x0001, "", &[]).expect("the create");
 
     // B joins by their key package (the add flow).
     let package = b.generate_key_package(0x0001).expect("B's package");
@@ -165,7 +208,7 @@ fn a_message_round_trips_across_members() {
     // provider cannot decrypt its own message; the recipient's answers).
     let a = OpenMlsProvider::for_identity("wallet-a").expect("the provider");
     let b = OpenMlsProvider::for_identity("wallet-b").expect("the provider");
-    let (group_id, _) = a.create_group(0x0001, &[]).expect("the create");
+    let (group_id, _) = a.create_group(0x0001, "", &[]).expect("the create");
     let package = b.generate_key_package(0x0001).expect("B's package");
     let (_commit, welcome) = a
         .add_member(&group_id, &package.key_package)
@@ -203,7 +246,7 @@ fn a_welcome_for_another_member_refuses_fail_closed() {
     let a = OpenMlsProvider::for_identity("wallet-a").expect("the provider");
     let b = OpenMlsProvider::for_identity("wallet-b").expect("the provider");
     let c = OpenMlsProvider::for_identity("wallet-c").expect("the provider");
-    let (group_id, _) = a.create_group(0x0001, &[]).expect("the create");
+    let (group_id, _) = a.create_group(0x0001, "", &[]).expect("the create");
     let package = b.generate_key_package(0x0001).expect("B's package");
     let (_commit, welcome) = a
         .add_member(&group_id, &package.key_package)

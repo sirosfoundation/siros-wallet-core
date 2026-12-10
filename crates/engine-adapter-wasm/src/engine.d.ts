@@ -205,6 +205,12 @@ export interface ResponseEncryptionKeyParams {
   credential_configuration_id: string;
   alg: string;
   enc: string;
+  /**
+   * `true` when the issuer requires encryption, or when the configuration's
+   * `auxiliary_data_supported.to_wallet` lists a Secret Values type (WMP OpenID4x §3.1.5.1).
+   * Absent or `false` lets the host answer no key.
+   */
+  required?: boolean;
 }
 
 export interface ResponseEncryptionKeyResult {
