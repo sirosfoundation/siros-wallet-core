@@ -7702,6 +7702,9 @@ its contract and ends the flow with an error.
   Trusted Authorities values from the app's trust store, its binding and its validity at a time.
   The app may add the display metadata it resolved: SD-JWT VC Type Metadata and `extends`, and
   OpenID4VCI's display. The answer is one member of `WalletResult::credentials`.
+- engine-adapter-sdk exports the wire of an app's prover: `decode_proof_job` reads and checks a
+  job as `ProofJob::decode` does, and `encode_proof_answer` writes the answer as
+  `ProofAnswer::encode` does. An unreadable job gives the refusal the app's prover answers.
 - engine-conformance gives `setup.wallet`. The `host_ask` kinds `core_consent`, `authentication`
   and `act` script the other asks.
 - engine-adapter-server registers `main`'s flow (decision O1).

@@ -1436,6 +1436,7 @@ dependencies = [
  "siros-testkit",
  "siros-trust",
  "siros-zkp-catalogues",
+ "siros-zkp-req",
  "tokio",
  "uniffi 0.28.3",
  "wmp-core",

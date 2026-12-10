@@ -55,6 +55,10 @@ All notable changes to this workspace. The format follows
   it as `register_credential` over UniFFI, and engine-adapter-wasm as `registerCredential`. Each
   answers engine-ports' `RegisteredCredential`, or none for a format the core path holds no
   plug-in for. A nym_auth mdoc registers under `zkp_req`.
+- engine-adapter-sdk exports the wire of an app's `zkp_req` prover over UniFFI.
+  `decode_proof_job` reads the job of `ProofHost::request_proof` into a `ProofJob` record, each
+  value checked as siros-zkp-catalogues' `ProofJob::decode` checks it. `encode_proof_answer`
+  writes a `ProofAnswer`, a proof or a `ProverRefusal`, as `ProofAnswer::encode` writes it.
 - engine-host-match registers a host's stored credentials as the core path's wallet, the
   credentials of its `request_wallet` answer. `store_wallet` reads a credential store and
   `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).

@@ -41,6 +41,7 @@ pub mod engine;
 #[cfg(feature = "mls")]
 pub mod mls;
 pub mod ports;
+pub mod proving;
 pub mod registration;
 
 // ─── UniFFI-compatible types (mirror the engine-ports types) ─────────────
