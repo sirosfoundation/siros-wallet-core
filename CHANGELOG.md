@@ -54,6 +54,39 @@ All notable changes to this workspace. The format follows
   the request's `client_metadata.jwks`, which no signature binds to the Verifier. A PDP that
   judged such a Verifier by that key judges its `client_id` alone.
 
+### WMP changes for Leif Johansson
+
+Leif Johansson owns WMP. These changes touch WMP code or a WMP adapter, and each needs his
+agreement:
+- engine-adapter-wasm keeps each WMP session's record in the page's `kv`. After a page reload,
+  `wmp.session.resume` restores the session and its flows (G12). `main`'s dispatcher ended the
+  session with the page: "a page reload is a new wallet session; the resumption path is the
+  client's to persist".
+- #336 stays open on engine-adapter-server, which runs `main`'s OpenID4VP path until the WMP
+  replay decision O1.
+- An empty `sessions.json` stops the server's start, as a file that does not parse does. `main`
+  read it as the empty store (`wmp-core/src/persistence.rs`).
+- wmp-mls refuses a certificate chain given as `Some(vec![])`. `main` built a basic credential
+  for it.
+- wmp-member drops `key_public`, `leaf_public_key` and `PublicKey`. The binding comes from the
+  provider.
+- The Valkey session store's token rotation keeps the session's TTL, and it checks the new token
+  before the compare-and-set.
+- The server's PDP client (`BackendProxyPdp`) changes three readings, all G1's:
+  - the IACA certificates of an mdoc issuer go in their own slot, `mdoc_iacas`, as an `x5c`
+    resource;
+  - a key id written as a JSON string is a `kid` resource, a DID URL or not. `main` sent only a
+    `did:` string as `kid`, and any other as `x5c`;
+  - a JWK Set gives its `keys`, each a JWK of the resource's `key` array.
+- `FileInvitationStore::consume` keeps a consumed nonce's tombstone in memory when the rename put
+  it in the file and the directory sync then failed (#231's durable write).
+- `wmp.session.close` reports each store read that fails as the dispatch's error. The notification
+  still answers nothing, and the fail-safe holds: no hook runs, and the record stays. A close sent
+  as a request with an id answers `-32603` in that case, where it answered `{}`.
+- `main`'s `FileInvitationStore::put` and `cleanup` keep a changed record in memory when the write
+  leaves the old file (`wmp-core/src/invitation.rs:820`, `:916`; `main`'s `:822`, `:918`). Memory
+  and file then differ until a restart. This change leaves them as `main` has them.
+
 ### Security
 
 - A delivered nym_auth seed that the receipt check cannot judge is an error (privatedata-spec
@@ -164,6 +197,9 @@ All notable changes to this workspace. The format follows
   - On the core path, only the consent or the End-User's act on a held error releases a reply.
   - The legacy flow holds its registration refusal, its unmatched query and its consent policy's
     refusal until the End-User acts, when the host answers `request_act`.
+  - #336 stays open on engine-adapter-server. The server runs `main`'s path (decision O1), and
+    its host bridge answers no `request_act`, so the three refusals leave at once. The server
+    moves when Leif Johansson decides the WMP replay (O1).
 - **The legacy OpenID4VP flow authenticates what it trusts**:
   - The PDP receives only a key that the request's signature verified under. An unsigned request
     gives no key, and the PDP judges its identifier alone. A signed request whose prefix yields no
@@ -1305,7 +1341,8 @@ All notable changes to this workspace. The format follows
 
 - `crates/legacy/`: `main`'s 13 presentation crates, which no crate links. Their architecture
   document moves to `docs/legacy/wallet-core-architecture.md`.
-- engine-host-match's matching on the legacy port, by the repository owner's decision:
+- engine-host-match's matching on the legacy port, under decision D-M (a), pending Leif
+  Johansson's agreement:
   `EngineMatchRequest`, `match_request`, `match_store`, `parse_entries`, `Match`, `MatchConfig`,
   `MatchError`, `PickError`, `NoTransactions`, `now`, and the re-exports of `main`'s presentation
   types. A host matches on the core path through the engine.
@@ -1315,7 +1352,7 @@ All notable changes to this workspace. The format follows
   replace them.
 - `siros-codec`, `siros-dcql` and `siros-oid4vp`: `siros-openid4vp` reads
   DCQL, CBOR, JSON and requests, and the crates that read them name it.
-  `direct_post.cwt` waits for the `zkp_req` plug-in (the design's Appendix A).
+  siros-zkp-req's `DirectPostCwt` answers `direct_post.cwt`.
   crates.io's `siros-dcql` stays as siros-dc-matcher published it.
 - `siros-credential`, `siros-display`, `siros-transaction-data` and
   `siros-presentation`. `docs/wallet-core-design.md`, section 10.3, names the

@@ -7180,6 +7180,22 @@ lives in the SD-JWT plug-in, outside siros-openid4vp's rules. Any other `typ` is
 registration as unusable (with its reason), so other credentials keep working". engine-host-match
 applies that rule to every refusal of a registration (section 10.3).
 
+**The milestone decisions.** The engine milestones cite these decisions by name:
+- **O1, the WMP replay** (Leif Johansson, open). Whether a host reached over WMP replays the core's
+  asks, and whether it answers an End-User-act ask. Until he decides, engine-adapter-server
+  registers `main`'s OpenID4VP flow, and #336 stays open there (section 10.4).
+- **O5, `zkp_req` on the core** (the repository owner, 2026-12-10). `zkp_req` is a core `Format`
+  plug-in: siros-zkp-catalogues' `plugin` (section 10.5).
+- **O8, `owf_payment_initiation`** (the repository owner, 2026-12-10). The type is a deployment's
+  PaSO metadata document under siros-paso's `scheme`, registered for that one type, binding
+  OpenID4VP's hashes as `main` does (section 10.4).
+- **O9, emandate's dates** (the repository owner, 2026-12-10). `start_date` and `end_date` show
+  as written.
+- **D-M (a), engine-host-match's matching on the legacy port** (the repository owner, pending Leif
+  Johansson's agreement). The matching API retires with `main`'s presentation crates. A host
+  matches on the core path through the engine, and `register` writes its credentials' registrations
+  (section 10.3).
+
 ## 10. The repository
 
 This plan governs the presentation core of sirosfoundation/siros-wallet-core. The branch `flows`
@@ -7764,6 +7780,10 @@ and a federation plug-in wait for the PDP mapping:
 On `main`'s path the registration refusal, the unmatched query and the consent policy's refusal
 wait the same way, and the act ask's answers read the same. A host that answers no act port gets
 them at once, as `main` sends them. An endpoint without a host ends the flow with an error.
+
+#336 stays open on engine-adapter-server. The server registers `main`'s flow (decision O1), and
+its host bridge answers no `request_act`, so the three refusals leave at once there. The server
+moves when Leif Johansson decides the WMP replay (O1).
 
 **R5.** Gate R5 counts the names of the table above in the sources of engine-core and
 engine-oid4vp, and it is 0. R5-legacy counts them in engine-oid4vp-legacy's sources, and it may
