@@ -122,7 +122,7 @@ source of truth.
 | 3 | The KV path for the stash retires; the sealed path is the only one | one release later |
 | 4 | The sealed session (Shape 2) — `SealedSessionStore`, the notification contexts sealed | the TEE milestone |
 | 5 | The outbox position (Shape 3): documented downgrade + sticky sessions on the deployment | the TEE milestone |
-| 6 | The wasm page (`wallet.js`) is the reference consumer: its `kv` already IS client-held (localStorage) — the browser path is Shape-1-native today | with step 2 |
+| 6 | The wasm page (`wallet.js`) is the reference consumer: its `kv` already IS client-held (localStorage) — the browser path is Shape-1-native today. The wasm dispatcher keeps each session's record in that `kv`, and `wmp.session.resume` restores it after a reload (G12) | with step 2 |
 
 **The SDK note**: the sealed blob is opaque to the SDKs (they relay it,
 never read it) — no SDK release needed for any step except the hand-off

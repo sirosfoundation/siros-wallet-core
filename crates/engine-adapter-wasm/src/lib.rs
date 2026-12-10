@@ -76,9 +76,13 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 ///   DID document of a DID-identified Verifier, as the trust proxy's
 ///   `/v1/resolve` answers it. Without `resolve`, a DID-identified
 ///   Verifier's request is refused.
-/// - `kv` (optional): `{get, put, del}` — the flow stash; without it
-///   the stash is in-memory and the authorization-code resume does
-///   not survive a page reload.
+/// - `kv` (optional): `{get, put, del}` — the flow stash and the WMP
+///   sessions' records; `put(key, value, ttlSecs)` gives each entry's time
+///   to live. After a page reload, `wmp.session.resume` with the session's
+///   id and resumption token restores the session, and an
+///   authorization-code flow of that session resumes with
+///   `wmp.flow.action`. Without `kv` both live in memory and end with the
+///   page.
 /// - `wording` (optional, with the mini host): `{locales, sources}`, the
 ///   wording of the presentation core's screens. The mini host gives its
 ///   wallet to the core path only with it.

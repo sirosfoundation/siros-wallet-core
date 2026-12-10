@@ -1168,7 +1168,7 @@ async fn resume_authorization_code(
         )
         .await;
 
-    let token = auth_code::exchange_authorization_code_with_attestation(
+    let exchanged = auth_code::exchange_authorization_code_with_attestation(
         ctx.http().as_ref(),
         ctx.host().as_ref(),
         &as_metadata,
@@ -1187,8 +1187,16 @@ async fn resume_authorization_code(
             now_unix: ctx.clock().now_unix(),
         },
     )
-    .await
-    .map_err(|err| flow_error(err.to_string()))?;
+    .await;
+    // The exchange spent the code: an authorization code is single use (RFC 6749 §4.1.2), so
+    // the stash and its state index, the PKCE verifier included, go with it.
+    ctx.kv()
+        .delete(&stash_key(ctx.session_id(), &params.flow_id))
+        .await;
+    ctx.kv()
+        .delete(&authorization_state_key(&stash.state))
+        .await;
+    let token = exchanged.map_err(|err| flow_error(err.to_string()))?;
 
     let _ = ctx
         .progress(

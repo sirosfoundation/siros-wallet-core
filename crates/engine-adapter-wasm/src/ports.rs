@@ -576,10 +576,11 @@ fn web_stub_set_timeout(resolve: &js_sys::Function, duration_ms: u64) {
 }
 
 /// The flow stash behind optional JS callbacks: `get(key) ->
-/// Promise<string?>`, `put(key, value)`, `del(key)` — the
-/// authorization-code resume survives a same-tab redirect when the
-/// page persists (localStorage); without the callbacks the stash is
-/// in-memory.
+/// Promise<string?>`, `put(key, value, ttlSecs)`, `del(key)` — the
+/// authorization-code resume and the session records survive a page
+/// reload when the page persists them. `ttlSecs` is the entry's time to
+/// live in seconds, `undefined` for none: the page drops the entry once
+/// it passes. Without the callbacks the stash is in-memory.
 pub struct JsKeyValue {
     #[allow(missing_docs)]
     pub get: Option<js_sys::Function>,
@@ -643,10 +644,14 @@ impl KeyValue for JsKeyValue {
             let value = String::from_utf8(entry.value)
                 .ok()
                 .and_then(|value| serde_wasm_bindgen::to_value(&value).ok());
+            let ttl = match entry.ttl_secs {
+                Some(seconds) => JsValue::from_f64(seconds as f64),
+                None => JsValue::UNDEFINED,
+            };
             if let (Ok(key), Some(value)) = (key, value) {
                 let put = put.clone();
                 let _ = await_js(spawn_js(async move {
-                    if let Ok(promise) = put.call2(&JsValue::NULL, &key, &value) {
+                    if let Ok(promise) = put.call3(&JsValue::NULL, &key, &value, &ttl) {
                         let _ =
                             wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(promise))
                                 .await;

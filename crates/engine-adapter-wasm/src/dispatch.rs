@@ -25,20 +25,31 @@ use engine_core::runtime::FlowRuntime;
 const PRINCIPAL: &str = "wasm-wallet";
 
 /// The engine behind the JS surface: the session service, the runtime
-/// with both flow families registered, and the session store they
-/// share.
+/// with both flow families registered, the session store they share, and
+/// the page's persistence beneath that store.
 pub struct Dispatcher {
     sessions: Arc<wmp_core::sessionservice::SessionHandler>,
     runtime: Arc<FlowRuntime>,
     store: Arc<dyn SessionStore>,
+    /// The page's `kv`: each session's record outlives a page reload in it.
+    kv: Arc<dyn engine_ports::KeyValue>,
+    /// The clock that dates a session record's time to live.
+    clock: wmp_core::sessionservice::Clock,
+}
+
+/// The `kv` key of the record of session `id`.
+fn session_key(id: &str) -> String {
+    format!("wmp:session:{id}")
 }
 
 impl Dispatcher {
     /// Builds the dispatcher over the given ports, with the page's
     /// clock and entropy closures (the browser's `Date.now` and
     /// `crypto.getRandomValues`; the tests inject fixed ones). The
-    /// session store is the in-memory one — a page reload is a new
-    /// wallet session; the resumption path is the client's to persist.
+    /// session store is in memory, and each session's record also lives in
+    /// the ports' `kv`. After a page reload, `wmp.session.resume` reads the
+    /// record back (stateless-resume.md, the wasm page), so the flows that
+    /// the session's id keys resume with it.
     ///
     /// `outgoing` receives the engine's peer notifications — the
     /// `wmp.flow.progress`/`complete`/`error` messages — the wasm
@@ -85,6 +96,7 @@ impl Dispatcher {
         }
         let peer = peer_builder.build();
 
+        let kv = ports.kv.clone();
         let runtime = Arc::new(FlowRuntime::new(ports, peer));
         runtime
             .register(Arc::new(engine_core::oid4vci::Oid4vciFlow))
@@ -104,6 +116,8 @@ impl Dispatcher {
             sessions: session_handler,
             runtime,
             store,
+            kv,
+            clock,
         })
     }
 
@@ -117,36 +131,51 @@ impl Dispatcher {
         method: &str,
         params: &serde_json::Value,
     ) -> Result<serde_json::Value, DispatchError> {
+        // A resume after a page reload names a session the memory store lost: its record comes
+        // back from the page's kv before anything reads the store.
+        let resume = match method {
+            "wmp.session.resume" => Some(Self::typed::<SessionResumeParams>(params)?),
+            _ => None,
+        };
+        if let Some(resume) = &resume {
+            self.restore(&resume.session_id).await?;
+        }
         let ctx = self.context_for(params)?;
 
-        match method {
-            "wmp.session.create" => {
+        match (method, resume) {
+            ("wmp.session.create", _) => {
                 let params: SessionCreateParams = Self::typed(params)?;
-                self.sessions
-                    .session_create(&ctx, &params)
+                let result = self.sessions.session_create(&ctx, &params)?;
+                self.save(&result.wmp.session_id).await?;
+                Ok(serde_json::to_value(&result).unwrap_or_default())
+            }
+            ("wmp.session.resume", Some(params)) => {
+                let result = self.sessions.session_resume(&ctx, &params);
+                // The rotated token, or the removal of an expired session.
+                self.save(&params.session_id).await?;
+                result
                     .map(|result| serde_json::to_value(&result).unwrap_or_default())
                     .map_err(DispatchError::from)
             }
-            "wmp.session.resume" => {
-                let params: SessionResumeParams = Self::typed(params)?;
-                self.sessions
-                    .session_resume(&ctx, &params)
-                    .map(|result| serde_json::to_value(&result).unwrap_or_default())
-                    .map_err(DispatchError::from)
-            }
-            "wmp.session.close" => {
+            ("wmp.session.close", _) => {
                 let params: SessionCloseParams = Self::typed(params)?;
                 self.sessions.session_close(&ctx, &params);
+                if let Some(session) = &ctx.session {
+                    self.save(&session.id).await?;
+                }
                 Ok(serde_json::Value::Null)
             }
-            "wmp.session.authenticate" => {
+            ("wmp.session.authenticate", _) => {
                 let params: SessionAuthenticateParams = Self::typed(params)?;
-                self.sessions
-                    .session_authenticate(&ctx, &params)
+                let result = self.sessions.session_authenticate(&ctx, &params);
+                if let Some(session) = &ctx.session {
+                    self.save(&session.id).await?;
+                }
+                result
                     .map(|result| serde_json::to_value(&result).unwrap_or_default())
                     .map_err(DispatchError::from)
             }
-            "wmp.flow.start" => {
+            ("wmp.flow.start", _) => {
                 let params: FlowStartParams = Self::typed(params)?;
                 self.runtime
                     .start_flow(&ctx, &params)
@@ -154,7 +183,7 @@ impl Dispatcher {
                     .map(|result| serde_json::to_value(&result).unwrap_or_default())
                     .map_err(DispatchError::from)
             }
-            "wmp.flow.action" => {
+            ("wmp.flow.action", _) => {
                 let params: FlowActionParams = Self::typed(params)?;
                 self.runtime
                     .handle_action(&ctx, &params)
@@ -162,7 +191,7 @@ impl Dispatcher {
                     .map(|result| serde_json::to_value(&result).unwrap_or_default())
                     .map_err(DispatchError::from)
             }
-            "wmp.flow.cancel" => {
+            ("wmp.flow.cancel", _) => {
                 let params: FlowCancelParams = Self::typed(params)?;
                 self.runtime
                     .handle_cancel(&ctx, &params)
@@ -173,23 +202,79 @@ impl Dispatcher {
             // The notifications the wallet host sends back: no result,
             // and the flow registry's hygiene (a completion, an error
             // or a cancel unregisters the flow).
-            "wmp.flow.progress" => {
+            ("wmp.flow.progress", _) => {
                 let params: FlowProgressParams = Self::typed(params)?;
                 self.runtime.handle_progress(&ctx, &params).await;
                 Ok(serde_json::Value::Null)
             }
-            "wmp.flow.complete" => {
+            ("wmp.flow.complete", _) => {
                 let params: FlowCompleteParams = Self::typed(params)?;
                 self.runtime.handle_complete(&ctx, &params).await;
                 Ok(serde_json::Value::Null)
             }
-            "wmp.flow.error" => {
+            ("wmp.flow.error", _) => {
                 let params: FlowErrorParams = Self::typed(params)?;
                 self.runtime.handle_error(&ctx, &params).await;
                 Ok(serde_json::Value::Null)
             }
-            other => Err(DispatchError::MethodNotFound(other.to_owned())),
+            (other, _) => Err(DispatchError::MethodNotFound(other.to_owned())),
         }
+    }
+
+    /// Writes the record of session `id` to the page's kv, for as long as the session lives. A
+    /// session the store no longer holds loses its record.
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the store or the clock fails to answer.
+    async fn save(&self, id: &str) -> Result<(), DispatchError> {
+        let key = session_key(id);
+        let internal = || HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR));
+        let Some(session) = self.store.get(id).map_err(|_| internal())? else {
+            self.kv.delete(&key).await;
+            return Ok(());
+        };
+        let now = (self.clock)().map_err(|_| internal())?;
+        let ttl_secs = match session.expires_at {
+            None => None,
+            Some(expires) => match u64::try_from(expires.saturating_sub(now)) {
+                Ok(left) if left > 0 => Some(left),
+                // An expired session keeps no record.
+                _ => {
+                    self.kv.delete(&key).await;
+                    return Ok(());
+                }
+            },
+        };
+        let value = serde_json::to_vec(&session).map_err(|_| internal())?;
+        self.kv
+            .put(&key, engine_ports::KeyValueEntry { value, ttl_secs })
+            .await;
+        Ok(())
+    }
+
+    /// Puts the record of session `id` from the page's kv back into the store, when the store
+    /// lost the session in a page reload. The resume then checks the record's owner, expiry and
+    /// resumption token, as for a session the store never lost (core §4.5.2).
+    ///
+    /// # Errors
+    ///
+    /// `-32603` when the store fails to answer, or the record is no session.
+    async fn restore(&self, id: &str) -> Result<(), DispatchError> {
+        let internal = || HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR));
+        if id.is_empty() || self.store.get(id).map_err(|_| internal())?.is_some() {
+            return Ok(());
+        }
+        let Some(record) = self.kv.get(&session_key(id)).await else {
+            return Ok(());
+        };
+        let session: wmp_core::session::Session =
+            serde_json::from_slice(&record.value).map_err(|_| internal())?;
+        if session.id != id {
+            return Err(internal().into());
+        }
+        self.store.create(session).map_err(|_| internal())?;
+        Ok(())
     }
 
     /// Deserializes the typed params, refusing malformed input the way

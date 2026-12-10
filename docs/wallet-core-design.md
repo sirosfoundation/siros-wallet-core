@@ -7695,6 +7695,11 @@ its contract and ends the flow with an error.
 - engine-adapter-wasm's optional `credentialSelection` callback answers
   `request_credential_selection`: the End-User's subset of the offered configurations under the
   `user_selects` policy. A page without it fails such an offer closed.
+- engine-adapter-wasm keeps each WMP session's record in the page's `kv`, with the session's
+  lifetime as its time to live. After a page reload, `wmp.session.resume` restores the session
+  from it, and checks the record's owner, expiry and resumption token. The flows its id keys then
+  resume: an authorization-code flow completes with `wmp.flow.action`. The code exchange deletes
+  the flow's stash, since an authorization code is single use (RFC 6749 §4.1.2).
 - engine-adapter-wasm reads the deployment policies from the config's `policy` member. Each member
   is a setting of the Go engine, with its values and its default: `metadataType`,
   `requireAuthorizationResponseIssuer`, `opportunisticRequestEncryption`, `consentCheck`,

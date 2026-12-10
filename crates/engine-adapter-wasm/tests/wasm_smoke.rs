@@ -725,3 +725,35 @@ async fn a_did_without_a_resolved_key_is_refused() {
         assert_eq!(recorded_text(&format!("{record}-key")), "", "{record}");
     }
 }
+
+/// The page's `kv` receives each entry's time to live, so it drops the entry once it passes
+/// (the auth-code stash, a session's record): `put(key, value, ttlSecs)`, with `undefined` for
+/// an entry that lives on.
+#[wasm_bindgen_test]
+async fn the_pages_kv_receives_each_entrys_time_to_live() {
+    use engine_adapter_wasm::ports::JsKeyValue;
+    use engine_ports::{KeyValue, KeyValueEntry};
+    let put = js_sys::Function::new_with_args(
+        "key, value, ttl",
+        r#"(globalThis.__kv_ttls = globalThis.__kv_ttls || []).push(key + "=" + String(ttl));
+        return Promise.resolve();"#,
+    );
+    let kv = JsKeyValue::new(None, Some(put), None);
+    kv.put(
+        "lives",
+        KeyValueEntry {
+            value: b"1".to_vec(),
+            ttl_secs: Some(600),
+        },
+    )
+    .await;
+    kv.put(
+        "stays",
+        KeyValueEntry {
+            value: b"2".to_vec(),
+            ttl_secs: None,
+        },
+    )
+    .await;
+    assert_eq!(recorded("__kv_ttls"), ["lives=600", "stays=undefined"]);
+}
