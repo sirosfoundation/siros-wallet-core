@@ -194,7 +194,10 @@ impl PeerBuilder {
 
     /// Makes the peer behave as a tls-mode orchestrator (a party that runs
     /// flows and relays nothing) for inbound `wmp.message.*`: a deliver
-    /// request is answered with `-31008`, and acks and statuses are observed,
+    /// request is answered with the refusal of wmp-core §5.1 — `-31005`
+    /// with `data` `{"unsupported": "messaging"}` when the session did
+    /// not negotiate `messaging` (§3.8.1, §10.3), and `-31008` when it
+    /// did and has no recipient — and acks and statuses are observed,
     /// never routed to the handler. Without this option the peer is
     /// peer-to-peer: all three are dispatched to the handler.
     pub fn orchestrator_messages(mut self, opts: OrchestratorMessageOptions) -> Self {
@@ -682,9 +685,32 @@ impl Peer {
             observer.observe_inbound_message(ctx, method, refused);
         }
         if refused {
-            return Err(RpcError::code(ERR_PARTICIPANT_NOT_FOUND).into());
+            return Err(self.orchestrator_deliver_refusal(ctx).into());
         }
         Ok(true)
+    }
+
+    /// The refusal a flow-orchestrating responder answers a
+    /// `wmp.message.deliver` request with: it has no participant to
+    /// deliver to (wmp-core §5.1). The session's negotiated capabilities
+    /// pick the code (spec #29): `-31005` with `data`
+    /// `{"unsupported": "messaging"}` when the session did not negotiate
+    /// `messaging` (§3.8.1, §10.3), and `-31008` when it did and no
+    /// recipient is there. The session is the one the request context
+    /// resolved — a session the store has no record of negotiated
+    /// nothing.
+    fn orchestrator_deliver_refusal(&self, ctx: &RequestContext) -> RpcError {
+        if ctx
+            .session
+            .as_ref()
+            .is_some_and(|session| session.has_capability("messaging"))
+        {
+            return RpcError::code(ERR_PARTICIPANT_NOT_FOUND);
+        }
+        RpcError::new(
+            ERR_CAPABILITY_NOT_SUPPORTED,
+            Some(serde_json::json!({ "unsupported": "messaging" })),
+        )
     }
 
     /// The dispatch table: one method at a time, mirroring go-wmp's

@@ -15,6 +15,28 @@ fn member(identity: &str) -> WmpMls {
     WmpMls::new(identity.to_owned()).expect("the provider mints")
 }
 
+/// base64url decode (the test-side twin of the provider's codec): the
+/// KeyPackageRef comparison reads the package's wire bytes back.
+fn decode(encoded: &str) -> Vec<u8> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = Vec::with_capacity(encoded.len() * 3 / 4);
+    let mut buffer: u32 = 0;
+    let mut bits = 0u32;
+    for byte in encoded.bytes() {
+        if byte == b'=' {
+            break;
+        }
+        let value = ALPHABET.iter().position(|&a| a == byte).unwrap() as u32;
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buffer >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
 #[test]
 fn a_create_adds_a_member_who_joins_and_reads_the_epoch() {
     let alice = member("alice");
@@ -39,10 +61,19 @@ fn a_create_adds_a_member_who_joins_and_reads_the_epoch() {
         "the export is base64url wire bytes, not an id: {info}"
     );
 
-    // Bob's KeyPackage (spec §2.3) — the add flow's input.
+    // Bob's KeyPackage (spec §2.3) — the add flow's input. The id is
+    // the KeyPackageRef of the package's own bytes (RFC 9420 §5.2,
+    // spec #63) — computed by wmp-core's ref of the decoded package,
+    // never a provider-local mint (a `kp-` prefix asserted the old
+    // counter mint).
     let package = bob.generate_key_package(SUITE).expect("the package mints");
     assert!(package.key_package.len() > 32);
-    assert!(package.id.starts_with("kp-"));
+    let package_bytes = decode(&package.key_package);
+    assert_eq!(
+        package.id,
+        wmp_core::mls::key_package_ref(&package_bytes).expect("the ref computes"),
+        "the id is the package's KeyPackageRef (spec #63)"
+    );
 
     // The add (spec §3.3): the commit merged into Alice's group, the
     // Welcome for Bob.

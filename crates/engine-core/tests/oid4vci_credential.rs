@@ -1393,6 +1393,9 @@ async fn a_client_held_key_opens_the_response_through_the_decrypt_ask() {
             enc_values: vec!["A256GCM".to_owned()],
             required: true,
         },
+        // The issuer's flag alone: no delivery advertisement in this
+        // fixture, so required is the flag (WMP OpenID4x 3.1.5.1).
+        true,
     )
     .await
     .expect("negotiate");
@@ -1463,6 +1466,9 @@ async fn a_refusing_host_keeps_the_engine_held_pair() {
             enc_values: vec!["A256GCM".to_owned()],
             required: true,
         },
+        // The issuer's flag alone: no delivery advertisement in this
+        // fixture, so required is the flag (WMP OpenID4x 3.1.5.1).
+        true,
     )
     .await
     .expect("negotiate");

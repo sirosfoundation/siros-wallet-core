@@ -204,6 +204,212 @@ pub struct KeyPackagesResponse {
     pub key_packages: Vec<KeyPackage>,
 }
 
+/// The `RefHash` label of a KeyPackageRef (RFC 9420 §5.2):
+/// `MakeKeyPackageRef(value) = RefHash("MLS 1.0 KeyPackage Reference", value)`.
+const KEY_PACKAGE_REF_LABEL: &[u8] = b"MLS 1.0 KeyPackage Reference";
+
+/// The header every encoded KeyPackage opens with (RFC 9420 §10):
+/// `version` and `cipher_suite`, one `uint16` each.
+const KEY_PACKAGE_HEADER_LEN: usize = 4;
+
+/// Computes the KeyPackageRef of an encoded MLS KeyPackage (RFC 9420
+/// §5.2): the hash, over the varint-framed label and the encoded
+/// KeyPackage, of the cipher suite the KeyPackage itself names (its
+/// second TLS field). The result is base64url without padding — the
+/// `id` member a published KeyPackage list carries (wmp-mls §2.3,
+/// spec #63), the same value a Welcome names the KeyPackage by.
+///
+/// A KeyPackage shorter than its own header, or naming a cipher suite
+/// whose hash this crate does not implement, is an error: the caller
+/// refuses the entry (wmp-mls §2.3).
+pub fn key_package_ref(key_package: &[u8]) -> Result<String, HandlerError> {
+    let suite = key_package_cipher_suite(key_package)?;
+    // RefHash (RFC 9420 §5.2): the hash of the KeyPackage's own cipher
+    // suite over `append_tls_vector(label) || append_tls_vector(value)`.
+    Ok(crate::token::base64url_unpadded(
+        &suite.hash.ref_hash(KEY_PACKAGE_REF_LABEL, key_package),
+    ))
+}
+
+/// Builds one published KeyPackage entry from an encoded MLS KeyPackage
+/// (wmp-mls §2.3, spec #63): the cipher suite is the one the package
+/// itself names, and the `id` is computed from it — the KeyPackageRef
+/// (RFC 9420 §5.2), base64url without padding.
+pub fn new_key_package(encoded: &[u8]) -> Result<KeyPackage, HandlerError> {
+    let suite = key_package_cipher_suite(encoded)?;
+    Ok(KeyPackage {
+        id: key_package_ref(encoded)?,
+        cipher_suite: suite.number,
+        key_package: crate::token::base64url_unpadded(encoded),
+        expires: String::new(),
+    })
+}
+
+/// Checks a list of published KeyPackages the way wmp-mls §2.3 (spec
+/// #63) requires of a recipient: recompute each entry's KeyPackageRef
+/// from its `key_package` — never trusting the `id` the list carries —
+/// and treat an entry whose `id` differs as invalid. An entry whose
+/// `key_package` does not decode, or names a cipher suite this crate
+/// cannot hash, is invalid too.
+///
+/// The refusal is `-32602`: an invalid entry makes the params of the
+/// resolve or the body of the well-known document invalid, which is
+/// invalid params' business (wmp-core §3.8).
+pub fn validate_key_packages(key_packages: &[KeyPackage]) -> Result<(), HandlerError> {
+    for (index, entry) in key_packages.iter().enumerate() {
+        if entry.key_package.is_empty() {
+            return Err(key_package_refusal(format!(
+                "key_packages entry {index} has no key_package"
+            )));
+        }
+        let Ok(raw) = decode_base64url(&entry.key_package) else {
+            return Err(key_package_refusal(format!(
+                "key_packages entry {index} has an undecodable key_package"
+            )));
+        };
+        let recomputed = key_package_ref(&raw)?;
+        if entry.id != recomputed {
+            return Err(key_package_refusal(format!(
+                "key_packages entry {index} has an id that is not its key_package's KeyPackageRef"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The cipher suite an encoded KeyPackage names, with the hash that
+/// suite's KeyPackageRef uses (RFC 9420 §5.2: the RefHash hash is the
+/// suite's own).
+struct KeySuite {
+    number: i64,
+    hash: SuiteHash,
+}
+
+/// The hash function of a cipher suite (RFC 9420 §5.1): the DHKEM
+/// X25519/P-256 family hashes with SHA-256, the X448/P-521 family with
+/// SHA-512, the P-384 family with SHA-384.
+enum SuiteHash {
+    Sha256,
+    Sha512,
+    Sha384,
+}
+
+impl SuiteHash {
+    /// `RefHash(label, value)` (RFC 9420 §5.2): the suite's hash over
+    /// the varint-framed label and the varint-framed value.
+    fn ref_hash(&self, label: &[u8], value: &[u8]) -> Vec<u8> {
+        fn hash_with<D: sha2::Digest>(framed: &[u8]) -> Vec<u8> {
+            let mut digest = D::new();
+            digest.update(framed);
+            digest.finalize().to_vec()
+        }
+        let mut framed = tls_vector(label);
+        framed.extend_from_slice(&tls_vector(value));
+        match self {
+            Self::Sha256 => hash_with::<sha2::Sha256>(&framed),
+            Self::Sha512 => hash_with::<sha2::Sha512>(&framed),
+            Self::Sha384 => hash_with::<sha2::Sha384>(&framed),
+        }
+    }
+}
+
+/// Reads the cipher suite out of the encoded KeyPackage (version and
+/// cipher_suite, two `uint16`s each, RFC 9420 §10).
+fn key_package_cipher_suite(key_package: &[u8]) -> Result<KeySuite, HandlerError> {
+    if key_package.len() < KEY_PACKAGE_HEADER_LEN {
+        return Err(key_package_refusal(format!(
+            "the KeyPackage is {} bytes, shorter than its {}-byte header",
+            key_package.len(),
+            KEY_PACKAGE_HEADER_LEN
+        )));
+    }
+    let suite = u16::from_be_bytes(
+        key_package
+            .get(2..KEY_PACKAGE_HEADER_LEN)
+            .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
+            .ok_or_else(|| {
+                key_package_refusal("the KeyPackage carries no cipher suite".to_owned())
+            })?,
+    );
+    let hash = match suite {
+        0x0001..=0x0003 => SuiteHash::Sha256,
+        0x0004..=0x0006 => SuiteHash::Sha512,
+        0x0007 => SuiteHash::Sha384,
+        _ => {
+            return Err(key_package_refusal(format!(
+                "the KeyPackage names unknown cipher suite 0x{suite:04x}"
+            )))
+        }
+    };
+    Ok(KeySuite {
+        number: i64::from(suite),
+        hash,
+    })
+}
+
+/// The RFC 9420 §2.1.2 encoding of `value`: its length as a
+/// variable-sized integer (1, 2 or 4 bytes, the two high bits of the
+/// first byte) followed by the bytes.
+fn tls_vector(value: &[u8]) -> Vec<u8> {
+    let n = value.len();
+    let mut out = match n {
+        0..=63 => vec![n as u8],
+        64..=16_383 => vec![0x40 | (n >> 8) as u8, n as u8],
+        _ => vec![
+            0x80 | (n >> 24) as u8,
+            (n >> 16) as u8,
+            (n >> 8) as u8,
+            n as u8,
+        ],
+    };
+    out.extend_from_slice(value);
+    out
+}
+
+/// Decodes base64url (RFC 4648 §5, padded or not) — the `key_package`
+/// member's wire form (wmp-mls §2.3).
+fn decode_base64url(encoded: &str) -> Result<Vec<u8>, ()> {
+    fn value(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'-' => Some(62),
+            b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = encoded.bytes().filter(|&b| b != b'=').collect();
+    if bytes.len() % 4 == 1 {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for &b in &bytes {
+        let Some(v) = value(b) else {
+            return Err(());
+        };
+        buffer = (buffer << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buffer >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// The `-32602` a published KeyPackage list's consumer answers for an
+/// entry it must refuse (wmp-mls §2.3, spec #63): `data` names the
+/// rule, never the entry's content.
+fn key_package_refusal(reason: String) -> HandlerError {
+    HandlerError::Rpc(RpcError::new(
+        ERR_INVALID_PARAMS,
+        Some(serde_json::json!({ "reason": reason })),
+    ))
+}
+
 /// An MLS-encrypted message carried in the standard JSON-RPC envelope: the
 /// method stays in plaintext, the content is in the ciphertext.
 #[derive(Debug, Clone, Serialize, Deserialize)]

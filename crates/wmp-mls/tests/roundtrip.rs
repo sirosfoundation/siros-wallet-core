@@ -10,6 +10,13 @@
 use wmp_core::mls::MlsProvider;
 use wmp_mls::OpenMlsProvider;
 
+/// base64url, unpadded — the `id` wire form (wmp-mls 2.3): the
+/// test-side twin of the provider's own encoder, so the oracle's raw
+/// ref bytes compare against the provider's string id.
+fn encode(bytes: &[u8]) -> String {
+    wmp_core::token::base64url_unpadded(bytes)
+}
+
 /// base64url decode (the test-side twin of the provider's own codec — the
 /// assertions parse what the provider serialized).
 fn decode(encoded: &str) -> Vec<u8> {
@@ -41,14 +48,46 @@ fn a_key_package_serializes_the_wmp_wire_shape() {
     let package = provider
         .generate_key_package(0x0001)
         .expect("the signer's own suite builds");
-    assert!(
-        package.id.starts_with("kp-"),
-        "the id is minted: {}",
-        package.id
-    );
     assert_eq!(package.cipher_suite, 0x0001);
     let bytes = decode(&package.key_package);
     assert!(!bytes.is_empty(), "the package carries bytes");
+    // The id is the KeyPackageRef (RFC 9420 §5.2, wmp-mls §2.3, spec
+    // #63) — computed from the package's own bytes, never a
+    // provider-local mint. The oracle is openmls itself:
+    // MakeKeyPackageRef over the wire bytes, with the suite the
+    // package names.
+    {
+        use openmls::prelude::tls_codec::Deserialize as _;
+        use openmls_traits::OpenMlsProvider as _;
+        let crypto = openmls_rust_crypto::OpenMlsRustCrypto::default();
+        let package_in =
+            openmls::key_packages::KeyPackageIn::tls_deserialize_exact(bytes.as_slice())
+                .expect("the package parses off the wire");
+        let parsed = package_in
+            .validate(
+                crypto.crypto(),
+                openmls::versions::ProtocolVersion::default(),
+            )
+            .expect("the package validates");
+        let oracle = openmls::ciphersuite::hash_ref::make_key_package_ref(
+            &bytes,
+            parsed.ciphersuite(),
+            crypto.crypto(),
+        )
+        .expect("openmls computes the ref");
+        assert_eq!(
+            package.id,
+            crate::encode(oracle.as_slice()),
+            "the id is the KeyPackageRef openmls itself computes (spec #63)"
+        );
+        // And the wire-side recomputation agrees — the rule a
+        // recipient applies to a published list (wmp-mls §2.3).
+        assert_eq!(
+            package.id,
+            wmp_core::mls::key_package_ref(&bytes).expect("the ref computes"),
+            "wmp-core recomputes the same KeyPackageRef"
+        );
+    }
     // 0x0002 (the SHOULD suite) names P-256 signatures: the Ed25519
     // identity signer cannot serve it, and the mint refuses loudly —
     // never a fresh per-suite key beside the identity advertising a
