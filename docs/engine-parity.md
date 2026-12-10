@@ -232,7 +232,7 @@ proceeds.
 | **#432** | WMP routing and replay state shared across engine replicas (follow-up to #163) | **Open — tracked:** siros-wallet-core **#65**. The outbox (`outbox.rs`) is per-process in-memory today; a multi-replica deployment needs shared state for the event log (replay) and the flow registry (routing), or sticky sessions. The `Outbox` and `Registry` are the traits to back; a shared (Redis) implementation with a defined failure model (replica loss, lease expiry, resume elsewhere, duplicate delivery) is the plan there. Until then: session affinity keyed by the WMP session id, warned at startup when more than one replica is configured. |
 | **#441** | OID4VP error responses aren't JARM-encoded for `direct_post.jwt` | **Fixed.** `submit_error_response` (`crates/engine-core/src/oid4vp/response.rs`) dispatches `ResponseMode::DirectPostJwt` to `jarm::submit_jarm_error_response` (`jarm.rs`) — the same key selection as the success path. Pinned: `a_direct_post_jwt_error_rides_the_response_parameter_as_jarm` (`crates/engine-core/tests/oid4vp_response.rs`). |
 | **#478** | `flow_start` accepts a client-generated flow id | Legacy WS protocol — retires with the engine. (The WMP `flow_id` is client-supplied by design; the flow-route claim and the registry's generation counter are the WMP-native collision guards.) |
-| **#502** | Credential-data-free consent shape (WMP spec #27) | **Open — the engine still relays `credential_id`/`disclosed_claims`.** W6 shipped the DCQL vetting and the `selection_handle` pass-through, not the removal. Tracked: siros-wallet-core **#64** (`VpSelection`/`MatchResult` reduced to `credential_query_id` + handle; the vetting moves wallet-side; the SDK adapters change together). |
+| **#502** | Credential-data-free consent shape (WMP spec #27) | **Open — the engine still relays `credential_id`/`disclosed_claims`.** W6 shipped the DCQL vetting, not the removal. Tracked: siros-wallet-core **#64** (`VpSelection`/`MatchResult` reduced to `credential_query_id`; the vetting moves wallet-side; the SDK adapters change together). |
 | **#511** | The offer's `authorization_server` hint is ignored (MUST NOT proceed on mismatch) | **Fixed.** `select_as_url` (`crates/engine-core/src/oid4vci/mod.rs`) reads the grant-level hint, requires an exact match with an advertised `authorization_servers` entry (fail closed otherwise), before AS discovery. Pinned: `a_matching_hint_selects_the_hinted_as`, `a_mismatched_hint_fails_closed`, `no_hint_keeps_the_first_advertised`, `the_hint_is_read_from_either_grant` (`crates/engine-core/tests/oid4vci_flow.rs`). |
 | **#521** | "Last connection wins" is per replica | WS-session-specific — stays backend/legacy. |
 | **#530** | Failed DPoP signing burns the notification context | Covered: **W7** (#527/#528 — the spend-after-contact semantics land with the flow). |
@@ -452,9 +452,7 @@ three refusals (unusable, required-without-proof-type, plain-secret).
    alone, never a claim name) and proceeds; enforce answers the
    verifier `access_denied` before the consent UI is asked — the
    two-ask split vets at the match answer, where the Go single ask
-   vets after. The transport's selection handle (OpenID4x 3.2.3.1)
-   rides `MatchResult.handle` into `VpParams.selection_handle`,
-   unchanged. `oid4vci/selection.rs` — the `awaiting_selection` step
+   vets after. `oid4vci/selection.rs` — the `awaiting_selection` step
    and the host ask (`Host::request_credential_selection`, default
    refusal): exactly one resolvable configuration auto-selects (no
    progress, no ask); more emits the progress with the

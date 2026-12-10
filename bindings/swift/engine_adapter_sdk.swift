@@ -3449,24 +3449,14 @@ public struct MatchResult {
      * The selected credentials; empty means nothing matched.
      */
     public var selections: [VpSelection]
-    /**
-     * The transport's opaque selection handle (WMP OpenID4x 3.2.3.1),
-     * when it issued one; the engine passes it through unchanged.
-     */
-    public var handle: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(
         /**
          * The selected credentials; empty means nothing matched.
-         */selections: [VpSelection], 
-        /**
-         * The transport's opaque selection handle (WMP OpenID4x 3.2.3.1),
-         * when it issued one; the engine passes it through unchanged.
-         */handle: String?) {
+         */selections: [VpSelection]) {
         self.selections = selections
-        self.handle = handle
     }
 }
 
@@ -3477,15 +3467,11 @@ extension MatchResult: Equatable, Hashable {
         if lhs.selections != rhs.selections {
             return false
         }
-        if lhs.handle != rhs.handle {
-            return false
-        }
         return true
     }
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(selections)
-        hasher.combine(handle)
     }
 }
 
@@ -3497,14 +3483,12 @@ public struct FfiConverterTypeMatchResult: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MatchResult {
         return
             try MatchResult(
-                selections: FfiConverterSequenceTypeVpSelection.read(from: &buf), 
-                handle: FfiConverterOptionString.read(from: &buf)
+                selections: FfiConverterSequenceTypeVpSelection.read(from: &buf)
         )
     }
 
     public static func write(_ value: MatchResult, into buf: inout [UInt8]) {
         FfiConverterSequenceTypeVpSelection.write(value.selections, into: &buf)
-        FfiConverterOptionString.write(value.handle, into: &buf)
     }
 }
 
@@ -5654,11 +5638,6 @@ public struct VpParams {
      */
     public var dcqlQuery: String?
     /**
-     * The transport's selection handle, as the match answer carried
-     * it (WMP OpenID4x 3.2.3.1): passed through unchanged.
-     */
-    public var selectionHandle: String?
-    /**
      * The request as the engine verified it — the wallet's ZK policy
      * gate and the JARM audience read it. Absent for a request the
      * engine did not verify. Mirrors `engine_ports::VpVerifiedRequest`.
@@ -5712,10 +5691,6 @@ public struct VpParams {
          * credential_ids against it (wmp-openid4x §3.2.5).
          */dcqlQuery: String?, 
         /**
-         * The transport's selection handle, as the match answer carried
-         * it (WMP OpenID4x 3.2.3.1): passed through unchanged.
-         */selectionHandle: String?, 
-        /**
          * The request as the engine verified it — the wallet's ZK policy
          * gate and the JARM audience read it. Absent for a request the
          * engine did not verify. Mirrors `engine_ports::VpVerifiedRequest`.
@@ -5739,7 +5714,6 @@ public struct VpParams {
         self.verifierSessionId = verifierSessionId
         self.transactionData = transactionData
         self.dcqlQuery = dcqlQuery
-        self.selectionHandle = selectionHandle
         self.verifiedRequest = verifiedRequest
         self.responseEncryption = responseEncryption
         self.origin = origin
@@ -5777,9 +5751,6 @@ extension VpParams: Equatable, Hashable {
         if lhs.dcqlQuery != rhs.dcqlQuery {
             return false
         }
-        if lhs.selectionHandle != rhs.selectionHandle {
-            return false
-        }
         if lhs.verifiedRequest != rhs.verifiedRequest {
             return false
         }
@@ -5802,7 +5773,6 @@ extension VpParams: Equatable, Hashable {
         hasher.combine(verifierSessionId)
         hasher.combine(transactionData)
         hasher.combine(dcqlQuery)
-        hasher.combine(selectionHandle)
         hasher.combine(verifiedRequest)
         hasher.combine(responseEncryption)
         hasher.combine(origin)
@@ -5826,7 +5796,6 @@ public struct FfiConverterTypeVpParams: FfiConverterRustBuffer {
                 verifierSessionId: FfiConverterString.read(from: &buf), 
                 transactionData: FfiConverterSequenceString.read(from: &buf), 
                 dcqlQuery: FfiConverterOptionString.read(from: &buf), 
-                selectionHandle: FfiConverterOptionString.read(from: &buf), 
                 verifiedRequest: FfiConverterOptionTypeVpVerifiedRequest.read(from: &buf), 
                 responseEncryption: FfiConverterOptionTypeVpResponseEncryption.read(from: &buf), 
                 origin: FfiConverterString.read(from: &buf)
@@ -5843,7 +5812,6 @@ public struct FfiConverterTypeVpParams: FfiConverterRustBuffer {
         FfiConverterString.write(value.verifierSessionId, into: &buf)
         FfiConverterSequenceString.write(value.transactionData, into: &buf)
         FfiConverterOptionString.write(value.dcqlQuery, into: &buf)
-        FfiConverterOptionString.write(value.selectionHandle, into: &buf)
         FfiConverterOptionTypeVpVerifiedRequest.write(value.verifiedRequest, into: &buf)
         FfiConverterOptionTypeVpResponseEncryption.write(value.responseEncryption, into: &buf)
         FfiConverterString.write(value.origin, into: &buf)

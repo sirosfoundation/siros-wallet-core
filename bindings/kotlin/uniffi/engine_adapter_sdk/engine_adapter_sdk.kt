@@ -4078,12 +4078,7 @@ data class MatchResult (
     /**
      * The selected credentials; empty means nothing matched.
      */
-    var `selections`: List<VpSelection>, 
-    /**
-     * The transport's opaque selection handle (WMP OpenID4x 3.2.3.1),
-     * when it issued one; the engine passes it through unchanged.
-     */
-    var `handle`: kotlin.String?
+    var `selections`: List<VpSelection>
 ) {
     
     companion object
@@ -4096,18 +4091,15 @@ public object FfiConverterTypeMatchResult: FfiConverterRustBuffer<MatchResult> {
     override fun read(buf: ByteBuffer): MatchResult {
         return MatchResult(
             FfiConverterSequenceTypeVpSelection.read(buf),
-            FfiConverterOptionalString.read(buf),
         )
     }
 
     override fun allocationSize(value: MatchResult) = (
-            FfiConverterSequenceTypeVpSelection.allocationSize(value.`selections`) +
-            FfiConverterOptionalString.allocationSize(value.`handle`)
+            FfiConverterSequenceTypeVpSelection.allocationSize(value.`selections`)
     )
 
     override fun write(value: MatchResult, buf: ByteBuffer) {
             FfiConverterSequenceTypeVpSelection.write(value.`selections`, buf)
-            FfiConverterOptionalString.write(value.`handle`, buf)
     }
 }
 
@@ -5220,11 +5212,6 @@ data class VpParams (
      */
     var `dcqlQuery`: kotlin.String?, 
     /**
-     * The transport's selection handle, as the match answer carried
-     * it (WMP OpenID4x 3.2.3.1): passed through unchanged.
-     */
-    var `selectionHandle`: kotlin.String?, 
-    /**
      * The request as the engine verified it — the wallet's ZK policy
      * gate and the JARM audience read it. Absent for a request the
      * engine did not verify. Mirrors `engine_ports::VpVerifiedRequest`.
@@ -5262,7 +5249,6 @@ public object FfiConverterTypeVpParams: FfiConverterRustBuffer<VpParams> {
             FfiConverterString.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
-            FfiConverterOptionalString.read(buf),
             FfiConverterOptionalTypeVpVerifiedRequest.read(buf),
             FfiConverterOptionalTypeVpResponseEncryption.read(buf),
             FfiConverterString.read(buf),
@@ -5279,7 +5265,6 @@ public object FfiConverterTypeVpParams: FfiConverterRustBuffer<VpParams> {
             FfiConverterString.allocationSize(value.`verifierSessionId`) +
             FfiConverterSequenceString.allocationSize(value.`transactionData`) +
             FfiConverterOptionalString.allocationSize(value.`dcqlQuery`) +
-            FfiConverterOptionalString.allocationSize(value.`selectionHandle`) +
             FfiConverterOptionalTypeVpVerifiedRequest.allocationSize(value.`verifiedRequest`) +
             FfiConverterOptionalTypeVpResponseEncryption.allocationSize(value.`responseEncryption`) +
             FfiConverterString.allocationSize(value.`origin`)
@@ -5295,7 +5280,6 @@ public object FfiConverterTypeVpParams: FfiConverterRustBuffer<VpParams> {
             FfiConverterString.write(value.`verifierSessionId`, buf)
             FfiConverterSequenceString.write(value.`transactionData`, buf)
             FfiConverterOptionalString.write(value.`dcqlQuery`, buf)
-            FfiConverterOptionalString.write(value.`selectionHandle`, buf)
             FfiConverterOptionalTypeVpVerifiedRequest.write(value.`verifiedRequest`, buf)
             FfiConverterOptionalTypeVpResponseEncryption.write(value.`responseEncryption`, buf)
             FfiConverterString.write(value.`origin`, buf)

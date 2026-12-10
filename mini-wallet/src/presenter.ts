@@ -170,7 +170,6 @@ export interface VpAskParams {
   verifier_jwk_thumbprint: string;
   verifier_session_id: string;
   transaction_data: string[];
-  selection_handle?: string | null;
   verified_request?: {
     client_id: string;
     client_id_scheme?: string;
@@ -757,7 +756,6 @@ export class ZkpPresenterPort {
    *  claims the query names. Returns null when the page answered. */
   async match(flowId: string, params: MatchAskParams): Promise<{
     selections: Array<{ credential_query_id: string; credential_id: string; disclosed_claims: string[] }>;
-    handle: string | null;
   } | null> {
     // The raw-JSON members arrive as Maps, NESTED ones included (see
     // fromEngineJson): the query objects inside credentials are Maps too.
@@ -812,7 +810,7 @@ export class ZkpPresenterPort {
           : [],
       });
     }
-    return { selections, handle: null };
+    return { selections };
   }
 
   /** The sign refusal with its cause — the wallet surfaces the cause as

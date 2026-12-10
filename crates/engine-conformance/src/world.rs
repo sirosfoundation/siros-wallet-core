@@ -624,10 +624,7 @@ impl engine_ports::Host for ScriptedHost {
                             .collect()
                     })
                     .unwrap_or_default();
-                Ok(engine_ports::MatchResult {
-                    selections,
-                    // The scripted conformance host has no transport
-                })
+                Ok(engine_ports::MatchResult { selections })
             }
             Err(reason) => {
                 self.world.fail(reason);

@@ -1391,6 +1391,12 @@ agreement:
   generated Unicode tables and `scripts/gen_unicode_tables.py` leave with them.
 - `docs/wallet-core-architecture.md`: `docs/wallet-core-design.md` is the
   contract of the presentation core.
+- The selection handle, with `main`'s #363. WMP OpenID4x 3.2.3.1 keys the selection record on the
+  flow id. The handle leaves these surfaces:
+  - engine-ports' `MatchResult.handle` and `VpParams.selection_handle`;
+  - the SDK's records, and their Kotlin and Swift bindings;
+  - engine-adapter-wasm's `engine.d.ts`;
+  - the mini-wallet's `match` answer and `vp` ask.
 
 ### Fixed
 
