@@ -95,7 +95,8 @@ impl<'k, M> DeviceAuth<'k, M> {
             |id: i64| allowed.is_some_and(|allowed| allowed.contains(&Node::integer(id.into())));
         let reader = reader_key(device, keys);
         let mac = reader
-            .and_then(|_| crate::cose::mac_row(device.curve()))
+            .and_then(|_| device.curve())
+            .and_then(crate::cose::mac_row)
             .is_some_and(|row| {
                 lists(row)
                     || lists(crate::cose::HMAC_256_256)

@@ -326,7 +326,8 @@ pub enum DeviceKeyFault {
     #[error("`deviceKeyInfo` has no `deviceKey`")]
     #[explain(id = "stored.device_key_fault.absent")]
     Absent,
-    /// `kty` (label 1) is not the curve's: 2, EC2, or 1, OKP.
+    /// `kty` (label 1) is not the curve's: 2, EC2, or 1, OKP. A key of `kty` 7, AKP, names no
+    /// curve (RFC 9964 §8.1.2).
     #[error("`kty` (label 1) is not the curve's")]
     #[explain(id = "stored.device_key_fault.key_type")]
     KeyType,
@@ -334,17 +335,24 @@ pub enum DeviceKeyFault {
     #[error("`crv` (label -1) names no curve of Table 22")]
     #[explain(id = "stored.device_key_fault.curve")]
     Curve,
-    /// A P-256 key's `x` (label -2) or `y` (label -3) is not a 32-byte string.
+    /// The key's `x` (label -2) is no byte string of its curve's size, or an EC2 key's `y`
+    /// (label -3) is neither one nor a boolean (RFC 9053 §7.1.1, §7.2).
     #[error(
-        "a P-256 key's `x` (label -2) is not a 32-byte string, or its `y` (label -3) neither one nor a boolean"
+        "the key's `x` (label -2) is no byte string of its curve's size, or its `y` (label -3) neither one nor a boolean"
     )]
     #[explain(id = "stored.device_key_fault.coordinate")]
     Coordinate,
     /// `alg` (label 3) is a signature algorithm the curve does not make (RFC 9052 §7.1; RFC 9053
-    /// §2.1, §2.2, §7.1; RFC 9864 §2).
-    #[error("`alg` (label 3) is a signature algorithm the curve does not make")]
+    /// §2.1, §2.2, §7.1; RFC 9864 §2). An AKP key's `alg` is absent or no ML-DSA parameter set
+    /// (RFC 9964 §8.1.1).
+    #[error("`alg` (label 3) is a signature algorithm the key does not make")]
     #[explain(id = "stored.device_key_fault.algorithm")]
     Algorithm,
+    /// An AKP key's `pub` (label -1) is no byte string of its parameter set's size (RFC 9964 §5,
+    /// §8.1.3).
+    #[error("an AKP key's `pub` (label -1) is no byte string of its parameter set's size")]
+    #[explain(id = "stored.device_key_fault.public")]
+    Public,
 }
 
 /// Why a list of names in `keyAuthorizations` is refused.

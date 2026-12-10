@@ -48,21 +48,21 @@ fn embedded(bytes: Vec<u8>) -> Value {
     Value::Tag(24, Box::new(Value::Bytes(bytes)))
 }
 
-/// RFC 9053 §7.1's key type and curve of a curve name the view states, as a COSE_Key, with the
-/// algorithm the view states.
+/// RFC 9053 §7.1's key type and curve of a curve name the view states, as a COSE_Key with
+/// members of the curve's size (RFC 9053 §7.1.1, §7.2), and the algorithm the view states.
 fn device_key(curve: &str, alg: Option<i64>) -> Result<Vec<(Value, Value)>, IssueError> {
-    let (kty, crv) = match curve {
-        "P-256" => (iana::KeyType::EC2, iana::EllipticCurve::P_256),
-        "P-384" => (iana::KeyType::EC2, iana::EllipticCurve::P_384),
-        "P-521" => (iana::KeyType::EC2, iana::EllipticCurve::P_521),
-        "X25519" => (iana::KeyType::OKP, iana::EllipticCurve::X25519),
-        "X448" => (iana::KeyType::OKP, iana::EllipticCurve::X448),
-        "Ed25519" => (iana::KeyType::OKP, iana::EllipticCurve::Ed25519),
-        "Ed448" => (iana::KeyType::OKP, iana::EllipticCurve::Ed448),
-        "brainpoolP256r1" => (iana::KeyType::EC2, iana::EllipticCurve::BrainpoolP256R1),
-        "brainpoolP320r1" => (iana::KeyType::EC2, iana::EllipticCurve::BrainpoolP320R1),
-        "brainpoolP384r1" => (iana::KeyType::EC2, iana::EllipticCurve::BrainpoolP384R1),
-        "brainpoolP512r1" => (iana::KeyType::EC2, iana::EllipticCurve::BrainpoolP512R1),
+    let (kty, crv, size) = match curve {
+        "P-256" => (iana::KeyType::EC2, iana::EllipticCurve::P_256, 32),
+        "P-384" => (iana::KeyType::EC2, iana::EllipticCurve::P_384, 48),
+        "P-521" => (iana::KeyType::EC2, iana::EllipticCurve::P_521, 66),
+        "X25519" => (iana::KeyType::OKP, iana::EllipticCurve::X25519, 32),
+        "X448" => (iana::KeyType::OKP, iana::EllipticCurve::X448, 56),
+        "Ed25519" => (iana::KeyType::OKP, iana::EllipticCurve::Ed25519, 32),
+        "Ed448" => (iana::KeyType::OKP, iana::EllipticCurve::Ed448, 57),
+        "brainpoolP256r1" => (iana::KeyType::EC2, iana::EllipticCurve::BrainpoolP256R1, 32),
+        "brainpoolP320r1" => (iana::KeyType::EC2, iana::EllipticCurve::BrainpoolP320R1, 40),
+        "brainpoolP384r1" => (iana::KeyType::EC2, iana::EllipticCurve::BrainpoolP384R1, 48),
+        "brainpoolP512r1" => (iana::KeyType::EC2, iana::EllipticCurve::BrainpoolP512R1, 64),
         _ => {
             return Err(IssueError::View {
                 member: "device_curve",
@@ -73,13 +73,13 @@ fn device_key(curve: &str, alg: Option<i64>) -> Result<Vec<(Value, Value)>, Issu
     let mut key = vec![
         (int(1), int(kty.to_i64())),
         (int(-1), int(crv.to_i64())),
-        (int(-2), Value::Bytes(vec![0; 32])),
+        (int(-2), Value::Bytes(vec![0; size])),
     ];
     if let Some(alg) = alg {
         key.push((int(3), int(alg)));
     }
     if kty == iana::KeyType::EC2 {
-        key.push((int(-3), Value::Bytes(vec![0; 32])));
+        key.push((int(-3), Value::Bytes(vec![0; size])));
     }
     Ok(key)
 }

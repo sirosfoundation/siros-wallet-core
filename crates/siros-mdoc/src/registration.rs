@@ -118,7 +118,7 @@ impl Registered {
     }
 
     /// The view: `{"type", "metadata", "values", "byte_strings"?, "dates"?, "issuer_display"?,
-    /// "issuer"?, "issuer_alg", "issuer_curve"?, "device_alg"?, "device_curve",
+    /// "issuer"?, "issuer_alg", "issuer_curve"?, "device_alg"?, "device_curve"?,
     /// "key_authorizations", "validity"}`.
     #[must_use]
     pub fn view(&self) -> ViewBytes<'_> {
@@ -280,7 +280,7 @@ fn view(mdoc: &StoredMdoc, resolved: &Resolved<'_>) -> Result<Node<'static>, Reg
         "issuer_alg" => Some(cose(mdoc.issuer_auth().algorithm().value())),
         "issuer_curve" => resolved.issuer_curve.map(|curve| text(curve.name())),
         "device_alg" => device.algorithm().map(|alg| cose(alg.value())),
-        "device_curve" => Some(text(device.curve().name())),
+        "device_curve" => device.curve().map(|curve| text(curve.name())),
         "key_authorizations" => Some(key_authorizations(mdoc)),
         "validity" => Some(Node::Object(known_object! {
             "not_before" => seconds(validity.valid_from()),

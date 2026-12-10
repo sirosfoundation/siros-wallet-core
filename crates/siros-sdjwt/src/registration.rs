@@ -212,6 +212,7 @@ fn view(sd_jwt: &SdJwt, resolved: &Resolved<'_>) -> Result<Node<'static>, Regist
     };
     let curve = issuer_curve(sd_jwt.signing_alg(), resolved.issuer_curve)?;
     let (key_alg, key_curve) = holder_key(claims)?.unzip();
+    let key_curve = key_curve.flatten();
     let extends = (!resolved.extends.is_empty()).then(|| {
         Node::Array(
             resolved
@@ -316,8 +317,9 @@ impl KeyShape {
 
 /// `cnf.jwk`'s algorithm and curve (RFC 7800 §3.1, §3.2): its `alg`, else its curve's; `None`
 /// without a `cnf`. No other confirmation method names a key the Key Binding JWT's signature
-/// answers to (SD-JWT VC §3.2.2.2).
-fn holder_key(claims: &Object) -> Result<Option<(&str, &str)>, HolderKeyFault> {
+/// answers to (SD-JWT VC §3.2.2.2). An AKP key names its algorithm and no curve
+/// ([`akp_algorithm`]).
+fn holder_key(claims: &Object) -> Result<Option<(&str, Option<&str>)>, HolderKeyFault> {
     let Some(cnf) = claims.get("cnf") else {
         return Ok(None);
     };
@@ -328,6 +330,9 @@ fn holder_key(claims: &Object) -> Result<Option<(&str, &str)>, HolderKeyFault> {
     let ClaimValue::Object(jwk) = jwk.value() else {
         return Err(HolderKeyFault::Jwk);
     };
+    if string(jwk.get("kty")) == Some("AKP") {
+        return akp_algorithm(jwk).map(|alg| Some((alg, None)));
+    }
     let curve = string(jwk.get("crv")).ok_or(HolderKeyFault::Curve)?;
     let shape = KeyShape::of(curve).ok_or(HolderKeyFault::Curve)?;
     if string(jwk.get("kty")) != Some(shape.kty) {
@@ -346,7 +351,26 @@ fn holder_key(claims: &Object) -> Result<Option<(&str, &str)>, HolderKeyFault> {
             .filter(|alg| *alg == shape.alg || fixed_curve(alg) == Some(curve))
             .ok_or(HolderKeyFault::Alg)?,
     };
-    Ok(Some((alg, curve)))
+    Ok(Some((alg, Some(curve))))
+}
+
+/// An AKP key's algorithm (RFC 9964 §3): its required `alg`, an ML-DSA parameter set, whose public
+/// key `pub` is base64url of the size RFC 9964 §5's Table 1 gives the set.
+fn akp_algorithm(jwk: &Object) -> Result<&str, HolderKeyFault> {
+    let alg = string(jwk.get("alg")).ok_or(HolderKeyFault::Alg)?;
+    let size = match alg {
+        "ML-DSA-44" => 1312,
+        "ML-DSA-65" => 1952,
+        "ML-DSA-87" => 2592,
+        _ => return Err(HolderKeyFault::Alg),
+    };
+    let public = string(jwk.get("pub")).and_then(|text| URL_SAFE_NO_PAD.decode(text).ok());
+    if public.is_none_or(|bytes| bytes.len() != size) {
+        return Err(HolderKeyFault::Coordinate {
+            coordinate: JwkCoordinate::Pub,
+        });
+    }
+    Ok(alg)
 }
 
 /// `{"not_before": nbf, "not_after": exp}`, each a NumericDate as the issuer wrote it (SD-JWT VC

@@ -6024,13 +6024,13 @@ code blocks: `HashAlgorithm`, `HashesError`, `MemberValue` and `Item`.
 | `SdJwtKb` | `sdjwt::key_binding` | The presentation as sent | Holds: private; only `KeyBinding::assemble` makes one |
 | `HandoverUri` | `mdoc` | A `response_uri` as B.2.6.1 hashes it | Boundary: any text, since B.2.6.1 hashes it as written; `From<&ResponseUri>` |
 | `HandoverUriApi` | `mdoc` | Makes and reads a `HandoverUri` | Holds: the inherent methods of `HandoverUri` |
-| `Curve` | `mdoc::stored` | A curve of ISO/IEC 18013-5 Table 22 | Holds: an enum whose every variant is such a curve |
+| `Curve` | `mdoc::stored` | A curve of ISO/IEC 18013-5 Table 22, and the size of a key's members on it: `key_length` | Holds: an enum whose every variant is such a curve |
 | `SignatureAlgorithm` | `mdoc::cose` | A COSE signature algorithm a device key makes | Holds: an enum whose every variant signs |
-| `SignatureAlgorithmApi` | `mdoc::cose` | Parses a COSE identifier and gives it back | Holds: the public inherent methods of `SignatureAlgorithm` |
+| `SignatureAlgorithmApi` | `mdoc::cose` | Parses a COSE identifier and gives it back, and the public key size of an ML-DSA set: `akp_public_length` | Holds: the public inherent methods of `SignatureAlgorithm` |
 | `SignatureAlgorithmCrateApi` | `mdoc::cose` | Whether a key on a curve makes the algorithm: `made_on` | Holds: crate-private; the crate-private inherent method of `SignatureAlgorithm` |
-| `DeviceKey` | `mdoc::stored` | The MSO's device key, a stated algorithm its curve makes | Holds: private fields; only the stored reader makes one, refusing with `DeviceKeyFault::Algorithm` |
+| `DeviceKey` | `mdoc::stored` | The MSO's device key, a stated algorithm its curve makes; or an AKP key of an ML-DSA set, without a curve (RFC 9964 §8.1) | Holds: private fields; only the stored reader makes one, refusing with `DeviceKeyFault::Algorithm` |
 | `DeviceKeyApi` | `mdoc::stored` | Reads the curve and the algorithm | Holds: the inherent methods of `DeviceKey` |
-| `DeviceKeyView` | `mdoc::cose` | A device key as the view states it | Holds: crate-private fields; `new -> Option` applies `made_on` |
+| `DeviceKeyView` | `mdoc::cose` | A device key as the view states it | Holds: crate-private fields; `new -> Option` applies `made_on`, and takes a key without a curve only with an ML-DSA algorithm |
 | `DeviceKeyFault` | `mdoc::stored::device_key` | What an MSO holds that names no device key | Holds: a refusal enum, one variant per rule |
 | `DeviceAuthRefused` | `mdoc::presentation` | Why a device key cannot authenticate for a Verifier | Holds: a refusal enum, one variant per rule |
 | `IssuerName` | `mdoc::registration` | The issuer's name from `x5chain` | Holds: private text in its role |
@@ -7317,7 +7317,10 @@ the signature's bytes held as text. Milestone 6 carries over the issued SD-JWT's
 `Registered::of` holds SD-JWT VC's rules over S1: `typ` is `dc+sd-jwt` or the legacy `vc+sd-jwt`
 (reading 31), which `Registered::typ` gives; no disclosure reveals a registered claim or its
 sub-claims (`SelectivelyDisclosed(PermanentClaim)`); `cnf` is an object whose `jwk` has its
-curve's `kty`, coordinate sizes and an `alg` the curve signs under, each breach a `HolderKeyFault`; `nbf` and `exp` are finite. The view writes each number as the issuer did.
+curve's `kty`, coordinate sizes and an `alg` the curve signs under, each breach a `HolderKeyFault`.
+An AKP `jwk` (RFC 9964 §3) instead names an ML-DSA parameter set as its `alg` and holds a `pub` of
+that set's size; its view states `key_alg` and no `key_curve`. `nbf` and `exp` are finite. The
+view writes each number as the issuer did.
 `Registered::holder` gives `Facts::holder`, and `PresentFault::Holder` refuses a credential whose
 fact and document disagree. `SigningAlg` holds the `alg` of the Issuer-signed JWT and of the Key
 Binding JWT: `none` and the MAC algorithms make no value.

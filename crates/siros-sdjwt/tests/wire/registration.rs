@@ -194,7 +194,8 @@ fn the_issuer_signed_typ() {
 
 /// `cnf`'s shape (RFC 7800 §3.1, §3.2), the JWK of its curve (RFC 7518 §6.2, RFC 8037 §2) and an
 /// `alg` it signs under (RFC 7518 §3.4, RFC 9901 §4.3); each key form the JOSE registries give
-/// registers, with its algorithm.
+/// registers, with its algorithm. An AKP key (RFC 9964 §3) states an ML-DSA parameter set and a
+/// `pub` of its size (§5, Table 1), and registers with that algorithm and no curve.
 #[test]
 fn the_holder_key() {
     let (x, y) = (b64(&[1; 32]), b64(&[2; 32]));
@@ -264,6 +265,36 @@ fn the_holder_key() {
             format!(r#"{{"jwk":{}}}"#, p256(r#","alg":"ES384""#)),
             HolderKeyFault::Alg,
         ),
+        (
+            "an AKP key without alg",
+            format!(r#"{{"jwk":{{"kty":"AKP","pub":"{}"}}}}"#, b64(&[4; 1312])),
+            HolderKeyFault::Alg,
+        ),
+        (
+            "an AKP key of no ML-DSA parameter set",
+            format!(
+                r#"{{"jwk":{{"kty":"AKP","alg":"ES256","pub":"{}"}}}}"#,
+                b64(&[4; 1312])
+            ),
+            HolderKeyFault::Alg,
+        ),
+        (
+            "an AKP key without pub",
+            r#"{"jwk":{"kty":"AKP","alg":"ML-DSA-44"}}"#.to_owned(),
+            HolderKeyFault::Coordinate {
+                coordinate: JwkCoordinate::Pub,
+            },
+        ),
+        (
+            "an ML-DSA-65 pub under ML-DSA-44",
+            format!(
+                r#"{{"jwk":{{"kty":"AKP","alg":"ML-DSA-44","pub":"{}"}}}}"#,
+                b64(&[4; 1952])
+            ),
+            HolderKeyFault::Coordinate {
+                coordinate: JwkCoordinate::Pub,
+            },
+        ),
     ];
     for (case, cnf, cause) in refusals {
         assert_eq!(
@@ -306,9 +337,26 @@ fn the_holder_key() {
             "{cnf}"
         );
     }
+    // (alg, pub): RFC 9964 A.1's ML-DSA-44 key, and each parameter set's size of Table 1.
+    let akp_keys = [
+        ("ML-DSA-44", RFC9964_ML_DSA_44_PUB.to_owned()),
+        ("ML-DSA-65", b64(&[5; 1952])),
+        ("ML-DSA-87", b64(&[6; 2592])),
+    ];
+    for (alg, public) in akp_keys {
+        let cnf = format!(r#"{{"jwk":{{"kty":"AKP","alg":"{alg}","pub":"{public}"}}}}"#);
+        let registered = registered(&cnf).unwrap_or_else(|e| panic!("{alg}: {e}"));
+        assert_eq!(registered.holder(), Holder::Bound);
+        let view = Node::parse(std::str::from_utf8(registered.view().as_bytes()).unwrap()).unwrap();
+        assert_eq!(view.get("key_alg").and_then(Node::as_str), Some(alg));
+        assert_eq!(view.get("key_curve"), None, "{alg}");
+    }
     let keyless = Registered::of(&compact(r#"{"vct":"t"}"#, &[]), &Resolved::default()).unwrap();
     assert_eq!(keyless.holder(), Holder::Unbound);
 }
+
+/// The ML-DSA-44 public key of RFC 9964, Appendix A.1: the example's `pub` member.
+const RFC9964_ML_DSA_44_PUB: &str = "unH59k4RuutY-pxvu24U5h8YZD2rSVtHU5qRZsoBmBMcRPgmu9VuNOVdteXi1zNIXjnqJg_GAAxepLqA00Vc3lO0bzRIKu39VFD8Lhuk8l0V-cFEJC-zm7UihxiQMMUEmOFxe3x1ixkKZ0jqmqP3rKryx8tSbtcXyfea64QhT6XNje2SoMP6FViBDxLHBQo2dwjRls0k5a-XSQSu2OTOiHLoaWsLe8pQ5FLNfTDqmkrawDEdZyxr3oSWJAsHQxRjcIiVzZuvwxYy1zl2STiP2vy_fTBaPemkleynQzqPg7oPCyXEE8bjnJbrfWkbNNN8438e6tHPIX4l7zTuzz98YPhLjt_d6EBdT4MldsYe-Y4KLyjaGHcAlTkk9oa5RhRwW89T0z_t1DSO3dvfKLUGXh8gd1BD6Fz5MfgpF5NjoafnQEqDjsAAhrCXY4b-Y3yYJEdX4_dp3dRGdHG_rWcPmgX4JG7lCnser4f8QGnDriqiAzJYEXeS8LzUngg_0bx0lqv_KcyU5IaLISFO0xZSU5mmEPvdSoDnyAcV8pV44qhLtAvd29n0ehG259oRihtljTWeiu9V60a1N2tbZVl5mEqSK-6_xZvNYA1TCdzNctvweH24unV7U3wer9XA9Q6kvJWDVJ4oKaQsKMrCSMlteBJMRxWbGK7ddUq6F7GdQw-3j2M-qdJvVKm9UPjY9rc1lPgol25-oJxTu7nxGlbJUH-4m5pevAN6NyZ6lfhbjWTKlxkrEKZvQXs_Yf6cpXEwpI_ZJeriq1UC1XHIpRkDwdOY9MH3an4RdDl2r9vGl_IwlKPNdh_5aF3jLgn7PCit1FNJAwC8fIncAXgAlgcXIpRXdfJk4bBiO89GGccSyDh2EgXYdpG3XvNgGWy7npuSoNTE7WIyblAk13UQuO4sdCbMIuriCdyfE73mvwj15xgb07RZRQtFGlFTmnFcIdZ90zDrWXDbANntv7KCKwNvoTuv64bY3HiGbj-NQ-U9eMylWVpvr4hrXcES8c9K3PqHWADZC0iIOvlzFv4VBoc_wVflcOrL_SIoaNFCNBAZZq-2v5lAgpJTqVOtqJ_HVraoSfcKy5g45p-qULunXj6Jwq21fobQiKubBKKOZwcJFyJD7F4ACKXOrz-HIvSHMCWW_9dVrRuCpJw0s0aVFbRqopDNhu446nqb4_EDYQM1tTHMozPd_jKxRRD0sH75X8ZoToxFSpLBDbtdWcenxj-zBf6IGWfZnmaetjKEBYJWC7QDQx1A91pJVJCEgieCkoIfTqkeQuePpIyu48g2FG3P1zjRF-kumhUTfSjo5qS0YiZQy0E1BMs6M11EvuxXRsHClLHoy5nLYI2Sj4zjVjYyxSHyPRPGGo9hwB34yWxzYNtPPGiqXS_dNCpi_zRZwRY4lCGrQ-hYTEWIK1Dm5OlttvC4_eiQ1dv63NiGkLRJ5kJA3bICN0fzCDY-MBqnd1cWn8YVBijVkgtaoascjL9EywDgJdeHnXK0eeOvUxHHhXJVkNqcibn8O4RQdpVU60TSA-uiu675ytIjcBHC6kTv8A8pmkj_4oypPd-F92YIJC741swkYQoeIHj8rE-ThcMUkF7KqC5VORbZTRp8HsZSqgiJcIPaouuxd1-8Rxrid3fXkE6p8bkrysPYoxWEJgh7ZFsRCPDWX-yTeJwFN0PKFP1j0F6YtlLfK5wv-c4F8ZQHA_-yc_gODicy7KmWDZgbTP07e7gEWzw4MFRrndjbDQ";
 
 /// A curve the JWS algorithm rules out makes no view (RFC 7518 §3.4).
 #[test]

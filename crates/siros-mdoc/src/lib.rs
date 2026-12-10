@@ -8,7 +8,8 @@
 //!
 //! A credential's view is the claims kit's (`type`, `metadata`, `values`, `issuer`) with
 //! `issuer_alg` and `issuer_curve`, IssuerAuth's COSE algorithm and key curve; `device_alg` and
-//! `device_curve`, the device key's; and `key_authorizations`, `{"namespaces": [...],
+//! `device_curve`, the device key's, without `device_curve` for an AKP key (RFC 9964 §8.1); and
+//! `key_authorizations`, `{"namespaces": [...],
 //! "elements": {namespace: [...]}}`; and `validity`, `not_before` and `not_after` from the MSO's
 //! `validityInfo`. Its `values` hold the issuer-signed data elements by name space; its
 //! `byte_strings` and `dates` state which of their strings hold a byte string or a date.
@@ -340,7 +341,9 @@ impl ClaimsPlugin for Mdoc {
     ) -> Result<Vec<Constraint<'v>>, Fault> {
         let members = MdocMembers::of(view);
         let device = members.device_key()?;
-        let mac = reader_key(device, keys).and_then(|_| cose::mac_row(device.curve()));
+        let mac = reader_key(device, keys)
+            .and_then(|_| device.curve())
+            .and_then(cose::mac_row);
         let identifiers =
             |ids: Vec<i64>| ids.into_iter().map(|id| Node::integer(id.into())).collect();
         Ok(vec![
@@ -427,13 +430,16 @@ where
 
 /// The first Verifier key on the device key's curve: OpenID4VP §5.1 `jwks` holds the keys the
 /// wallet needs to make a presentation, here to agree the device MAC key (ISO/IEC 18013-5
-/// §9.1.3.5).
+/// §9.1.3.5). An AKP device key has no curve, so it agrees no key.
 fn reader_key<'k>(
     device: DeviceKeyView,
     keys: impl IntoIterator<Item = &'k AgreeableKey<'k>>,
 ) -> Option<&'k AgreeableKey<'k>> {
-    keys.into_iter()
-        .find(|key| key.curve().as_str() == device.curve().name())
+    keys.into_iter().find(|key| {
+        device
+            .curve()
+            .is_some_and(|curve| key.curve().as_str() == curve.name())
+    })
 }
 
 /// The claims kit's statements of the credential's card.

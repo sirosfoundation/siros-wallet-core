@@ -81,12 +81,15 @@ claim_names! {
         /// `exp`.
         Exp => "exp",
     }
-    /// A coordinate of a holder key's JWK (RFC 7518 §6.2.1.2, RFC 8037 §2).
+    /// A byte member of a holder key's JWK: a coordinate (RFC 7518 §6.2.1.2, RFC 8037 §2), or an
+    /// AKP key's public key (RFC 9964 §3).
     JwkCoordinate {
         /// `x`.
         X => "x",
         /// `y`.
         Y => "y",
+        /// `pub`.
+        Pub => "pub",
     }
 }
 
@@ -368,15 +371,17 @@ pub enum HolderKeyFault {
     #[error("its kty is not the key type of its curve")]
     #[explain(id = "holder_key.key_type")]
     KeyType,
-    /// This coordinate is no base64url of the curve's coordinate size (RFC 7518 §6.2.1.2).
-    #[error("its {coordinate} is no base64url of the curve's coordinate size")]
+    /// This member is no base64url of its size: the curve's coordinate size (RFC 7518 §6.2.1.2),
+    /// or the public key size of an AKP key's parameter set (RFC 9964 §5).
+    #[error("its {coordinate} is no base64url of the size its key gives it")]
     #[explain(id = "holder_key.coordinate")]
     Coordinate {
         /// The coordinate.
         coordinate: JwkCoordinate,
     },
     /// `alg` is no algorithm the curve signs under: `none` and the MAC algorithms among them
-    /// (RFC 9901 §4.3).
+    /// (RFC 9901 §4.3). An AKP key's `alg` is absent or no ML-DSA parameter set (RFC 9964 §3,
+    /// §5).
     #[error("its alg is no algorithm its curve signs under")]
     #[explain(id = "holder_key.alg")]
     Alg,

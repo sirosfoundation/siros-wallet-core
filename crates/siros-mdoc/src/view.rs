@@ -65,9 +65,13 @@ impl<'a, 'v> MdocMembers<'a, 'v> {
     }
 
     /// The device key: `device_curve` and `device_alg`, a signature algorithm its curve makes,
-    /// absent on a key that signs nothing.
+    /// absent on a key that signs nothing. An AKP key states no `device_curve` and an ML-DSA
+    /// `device_alg` (RFC 9964 §8.1).
     pub(crate) fn device_key(&self) -> Result<DeviceKeyView, Fault> {
-        let curve = self.curve("device")?;
+        let curve = match self.view.json().get("device_curve") {
+            None => None,
+            Some(_) => Some(self.curve("device")?),
+        };
         let alg = self
             .algorithm("device")?
             .map(|alg| {
@@ -76,7 +80,7 @@ impl<'a, 'v> MdocMembers<'a, 'v> {
             })
             .transpose()?;
         DeviceKeyView::new(alg, curve)
-            .ok_or_else(|| self.fault("device", "_alg is no signature algorithm of its curve"))
+            .ok_or_else(|| self.fault("device", "_alg is no signature algorithm of its key"))
     }
 
     /// The MSO's KeyAuthorizations (ISO/IEC 18013-5 §9.1.2.4): `key_authorizations`, an object

@@ -67,12 +67,30 @@ impl Curve {
             Self::BrainpoolP512r1 => "brainpoolP512r1",
         }
     }
+
+    /// The bytes of a `COSE_Key`'s `x` (label -2) on the curve, and of an EC2 key's `y`
+    /// (label -3): the field size of an EC2 curve (SEC 2 §2.4, §2.5; RFC 5639 §3), the public
+    /// key of an OKP curve (RFC 7748 §5; RFC 8032 §5.1.5, §5.2.5). RFC 9053 §7.1.1 and §7.2 carry
+    /// each as a byte string.
+    #[cfg(feature = "resolve")]
+    #[must_use]
+    pub const fn key_length(self) -> usize {
+        match self {
+            Self::P256 | Self::BrainpoolP256r1 | Self::X25519 | Self::Ed25519 => 32,
+            Self::BrainpoolP320r1 => 40,
+            Self::P384 | Self::BrainpoolP384r1 => 48,
+            Self::X448 => 56,
+            Self::Ed448 => 57,
+            Self::BrainpoolP512r1 => 64,
+            Self::P521 => 66,
+        }
+    }
 }
 
 /// A signature algorithm a device key states: the polymorphic ECDSA and EdDSA identifiers (RFC 9053
-/// §2.1, §2.2) and their fully-specified forms on the curves of ISO/IEC 18013-5 Table 22 (RFC 9864
-/// §2). An identifier outside them, an ECDH one for instance, restricts its key to something other
-/// than signing (RFC 9052 §7.1).
+/// §2.1, §2.2), their fully-specified forms on the curves of ISO/IEC 18013-5 Table 22 (RFC 9864
+/// §2), and the ML-DSA parameter sets of an AKP key (RFC 9964 §8.1.1). An identifier outside them,
+/// an ECDH one for instance, restricts its key to something other than signing (RFC 9052 §7.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SignatureAlgorithm {
     /// ES256.
@@ -101,10 +119,16 @@ pub enum SignatureAlgorithm {
     Ed25519,
     /// Ed448.
     Ed448,
+    /// ML-DSA-44.
+    MlDsa44,
+    /// ML-DSA-65.
+    MlDsa65,
+    /// ML-DSA-87.
+    MlDsa87,
 }
 
 impl SignatureAlgorithm {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 16] = [
         Self::Es256,
         Self::Es384,
         Self::Es512,
@@ -118,6 +142,9 @@ impl SignatureAlgorithm {
         Self::Esb512,
         Self::Ed25519,
         Self::Ed448,
+        Self::MlDsa44,
+        Self::MlDsa65,
+        Self::MlDsa87,
     ];
 
     /// The algorithm of a COSE identifier; `None` for an identifier of anything else.
@@ -145,6 +172,9 @@ impl SignatureAlgorithm {
             Self::Esb512 => "ESB512",
             Self::Ed25519 => "Ed25519",
             Self::Ed448 => "Ed448",
+            Self::MlDsa44 => "ML-DSA-44",
+            Self::MlDsa65 => "ML-DSA-65",
+            Self::MlDsa87 => "ML-DSA-87",
         }
     }
 
@@ -165,6 +195,21 @@ impl SignatureAlgorithm {
             Self::Esb512 => -268,
             Self::Ed25519 => -19,
             Self::Ed448 => -53,
+            Self::MlDsa44 => -48,
+            Self::MlDsa65 => -49,
+            Self::MlDsa87 => -50,
+        }
+    }
+
+    /// The bytes of the public key of an AKP key that signs with this algorithm (RFC 9964 §5,
+    /// Table 1); `None` for an algorithm a key on a curve makes.
+    #[must_use]
+    pub const fn akp_public_length(self) -> Option<usize> {
+        match self {
+            Self::MlDsa44 => Some(1312),
+            Self::MlDsa65 => Some(1952),
+            Self::MlDsa87 => Some(2592),
+            _ => None,
         }
     }
 
@@ -176,6 +221,7 @@ impl SignatureAlgorithm {
     /// - ESP256, ESP384, ESP512, ESB256, ESB320, ESB384, ESB512: the one curve of its name
     ///   (RFC 9864 §2.1; IANA's COSE Algorithms).
     /// - Ed25519, Ed448: the curve of its name (RFC 9864 §2.2; IANA's COSE Algorithms).
+    /// - ML-DSA-44, ML-DSA-65, ML-DSA-87: no curve. An AKP key makes them (RFC 9964 §8.1).
     ///
     /// X25519 and X448 make none: RFC 9053 §7.1 keeps them "for use w/ ECDH only".
     pub(crate) const fn made_on(self, curve: Curve) -> bool {
@@ -200,6 +246,7 @@ impl SignatureAlgorithm {
             Self::Esb512 => matches!(curve, Curve::BrainpoolP512r1),
             Self::Ed25519 => matches!(curve, Curve::Ed25519),
             Self::Ed448 => matches!(curve, Curve::Ed448),
+            Self::MlDsa44 | Self::MlDsa65 | Self::MlDsa87 => false,
         }
     }
 }
@@ -225,19 +272,24 @@ pub(crate) fn mac_row(curve: Curve) -> Option<i64> {
     }
 }
 
-/// A device key as the view states it: the `alg` it signs with, when it signs, and its curve.
+/// A device key as the view states it: the `alg` it signs with, when it signs, and its curve. An
+/// AKP key has no curve and signs with an ML-DSA parameter set (RFC 9964 §8.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DeviceKeyView {
     alg: Option<SignatureAlgorithm>,
-    curve: Curve,
+    curve: Option<Curve>,
 }
 
 impl DeviceKeyView {
     /// The key of `curve` signing with `alg`; `None` for an algorithm the curve does not make
-    /// ([`SignatureAlgorithm::made_on`]).
-    pub(crate) fn new(alg: Option<SignatureAlgorithm>, curve: Curve) -> Option<Self> {
-        alg.is_none_or(|alg| alg.made_on(curve))
-            .then_some(Self { alg, curve })
+    /// ([`SignatureAlgorithm::made_on`]). A key without a curve is an AKP key, whose `alg` is an
+    /// ML-DSA parameter set.
+    pub(crate) fn new(alg: Option<SignatureAlgorithm>, curve: Option<Curve>) -> Option<Self> {
+        let made = match curve {
+            Some(curve) => alg.is_none_or(|alg| alg.made_on(curve)),
+            None => alg.is_some_and(|alg| alg.akp_public_length().is_some()),
+        };
+        made.then_some(Self { alg, curve })
     }
 
     /// The algorithm; `None` for a key that signs nothing.
@@ -246,20 +298,23 @@ impl DeviceKeyView {
         self.alg
     }
 
-    /// The key's curve.
-    pub(crate) const fn curve(self) -> Curve {
+    /// The key's curve; `None` for an AKP key.
+    pub(crate) const fn curve(self) -> Option<Curve> {
         self.curve
     }
 
-    /// The identifiers a device signature matches; none for a key that signs nothing.
+    /// The identifiers a device signature matches; none for a key that signs nothing. An ML-DSA
+    /// identifier is fully specified (RFC 9964 §8.1.1), so it matches itself alone.
     pub(crate) fn signature_identifiers(self) -> Vec<i64> {
-        self.alg.map_or_else(Vec::new, |alg| {
-            Signer {
+        match (self.alg, self.curve) {
+            (None, _) => Vec::new(),
+            (Some(alg), Some(curve)) => Signer {
                 alg: alg.value(),
-                curve: self.curve,
+                curve,
             }
-            .identifiers()
-        })
+            .identifiers(),
+            (Some(alg), None) => vec![alg.value()],
+        }
     }
 }
 
@@ -326,6 +381,9 @@ pub(crate) const fn registered(alg: SignatureAlgorithm) -> iana::Algorithm {
         SignatureAlgorithm::Esb512 => iana::Algorithm::ESB512,
         SignatureAlgorithm::Ed25519 => iana::Algorithm::Ed25519,
         SignatureAlgorithm::Ed448 => iana::Algorithm::Ed448,
+        SignatureAlgorithm::MlDsa44 => iana::Algorithm::ML_DSA_44,
+        SignatureAlgorithm::MlDsa65 => iana::Algorithm::ML_DSA_65,
+        SignatureAlgorithm::MlDsa87 => iana::Algorithm::ML_DSA_87,
     }
 }
 

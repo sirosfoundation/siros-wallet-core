@@ -1,5 +1,5 @@
 //! The device key of the MSO: a `COSE_Key` on a curve of ISO/IEC 18013-5 Table 22 (RFC 9053,
-//! Section 7.1).
+//! Section 7.1), or an AKP key of an ML-DSA parameter set (RFC 9964 §8.1).
 
 use siros_openid4vp::cbor::Value;
 
@@ -10,7 +10,7 @@ use crate::cose::{Curve, SignatureAlgorithm};
 use super::error::DeviceKeyFault;
 
 /// The device key: its curve, the algorithm it signs with, and its point on P-256, which may be
-/// in compressed form.
+/// in compressed form. An AKP key has no curve and signs with its ML-DSA parameter set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DeviceKey {
     point: DevicePoint,
@@ -22,15 +22,20 @@ enum DevicePoint {
     P256(P256Key),
     P256Compressed(CompressedP256),
     Other(Curve),
+    /// An AKP key (RFC 9964 §8.1): no curve; its algorithm is the key's.
+    Akp,
 }
 
-/// `kty` (RFC 9053, Section 7.1): 2 for an EC2 key, 1 for an OKP key.
+/// `kty` (RFC 9053, Section 7.1): 2 for an EC2 key, 1 for an OKP key; 7 for an AKP key (RFC 9964
+/// §8.1.2).
 const EC2: i64 = 2;
 const OKP: i64 = 1;
+const AKP: i64 = 7;
 
 impl DeviceKey {
-    /// `COSE_Key` of a Table 22 curve: `{1: kty, -1: crv, ? 3: alg, ...}`, with the 32-byte `x` of
-    /// a P-256 key and its `y`: 32 bytes, or the sign bit as a boolean (RFC 9053 §7.1.1).
+    /// `COSE_Key` of a Table 22 curve: `{1: kty, -1: crv, ? 3: alg, ...}`, with the `x` of the
+    /// curve's [`Curve::key_length`] and, for an EC2 key, its `y`: as many bytes, or the sign bit
+    /// as a boolean (RFC 9053 §7.1.1).
     /// ISO/IEC 18013-5 §9.1.2.4 defines `deviceKey` as an RFC 8152 `COSE_Key`, which admits both. `alg` restricts the key (RFC 9052 §7.1): one of no signature algorithm
     /// leaves it signing nothing, and a signature algorithm its curve does not make is refused
     /// ([`SignatureAlgorithm::made_on`]). Without it the curve's signature algorithm holds, and
@@ -38,6 +43,9 @@ impl DeviceKey {
     pub(crate) fn read(key: Option<&Value>) -> Result<Self, DeviceKeyFault> {
         let key = key.ok_or(DeviceKeyFault::Absent)?;
         let int = |label: i64| key.get_int(label).and_then(|v| v.as_int());
+        if int(1) == Some(AKP) {
+            return Self::akp(key);
+        }
         let (curve, kty) = match int(-1) {
             Some(1) => (Curve::P256, EC2),
             Some(2) => (Curve::P384, EC2),
@@ -64,6 +72,15 @@ impl DeviceKey {
                 _ => DevicePoint::P256(P256Key::read(key)?),
             }
         } else {
+            let sized = |label: i64| {
+                key.get_int(label)
+                    .and_then(|v| v.bytes())
+                    .is_some_and(|bytes| bytes.len() == curve.key_length())
+            };
+            let y = kty == OKP || sized(-3) || matches!(key.get_int(-3), Some(Value::Bool(_)));
+            if !sized(-2) || !y {
+                return Err(DeviceKeyFault::Coordinate);
+            }
             DevicePoint::Other(curve)
         };
         let alg = match key.get_int(3) {
@@ -76,12 +93,35 @@ impl DeviceKey {
         Ok(Self { point, alg })
     }
 
+    /// An AKP `COSE_Key` (RFC 9964 §8.1): `{1: 7, 3: alg, -1: pub}`. `alg` is required and names
+    /// the ML-DSA parameter set the key signs with (§8.1.1). `pub` holds the public key, of the
+    /// size §5's Table 1 gives the set.
+    fn akp(key: &Value) -> Result<Self, DeviceKeyFault> {
+        let alg = key
+            .get_int(3)
+            .and_then(|v| v.as_int())
+            .and_then(SignatureAlgorithm::parse)
+            .ok_or(DeviceKeyFault::Algorithm)?;
+        let size = alg.akp_public_length().ok_or(DeviceKeyFault::Algorithm)?;
+        let public = key
+            .get_int(-1)
+            .and_then(|v| v.bytes())
+            .ok_or(DeviceKeyFault::Public)?;
+        if public.len() != size {
+            return Err(DeviceKeyFault::Public);
+        }
+        Ok(Self {
+            point: DevicePoint::Akp,
+            alg: Some(alg),
+        })
+    }
+
     /// The point, on P-256 with both coordinates.
     #[must_use]
     pub fn p256(&self) -> Option<&P256Key> {
         match &self.point {
             DevicePoint::P256(key) => Some(key),
-            DevicePoint::P256Compressed(_) | DevicePoint::Other(_) => None,
+            DevicePoint::P256Compressed(_) | DevicePoint::Other(_) | DevicePoint::Akp => None,
         }
     }
 
@@ -90,16 +130,17 @@ impl DeviceKey {
     pub fn p256_compressed(&self) -> Option<&CompressedP256> {
         match &self.point {
             DevicePoint::P256Compressed(key) => Some(key),
-            DevicePoint::P256(_) | DevicePoint::Other(_) => None,
+            DevicePoint::P256(_) | DevicePoint::Other(_) | DevicePoint::Akp => None,
         }
     }
 
-    /// The curve.
+    /// The curve; `None` for an AKP key.
     #[must_use]
-    pub fn curve(&self) -> Curve {
+    pub fn curve(&self) -> Option<Curve> {
         match self.point {
-            DevicePoint::P256(_) | DevicePoint::P256Compressed(_) => Curve::P256,
-            DevicePoint::Other(curve) => curve,
+            DevicePoint::P256(_) | DevicePoint::P256Compressed(_) => Some(Curve::P256),
+            DevicePoint::Other(curve) => Some(curve),
+            DevicePoint::Akp => None,
         }
     }
 

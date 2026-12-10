@@ -8,7 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 use siros_mdoc::registration::{Registered, RegistrationError, Resolved};
 use siros_mdoc::stored::{
-    AlgorithmFault, CborError, CoseFault, DeviceKeyFault, DigestId, DocTypeFault,
+    AlgorithmFault, CborError, CoseFault, Curve, DeviceKeyFault, DigestId, DocTypeFault,
     ElementIdentifier, EnvelopeFault, IssuerAuthFault, ItemFault, ItemMember,
     KeyAuthorizationsFault, MdocError, MemberFault, NameFault, NameSpace, NameSpacesFault,
     PayloadFault, StoredMdoc, ValidityFault, ValueDigestsFault,
@@ -27,6 +27,25 @@ const PARTLY: &str = "org.example.partly.1";
 
 fn text(s: &str) -> Value {
     Value::Text(s.to_owned())
+}
+
+/// Puts the fixture's device key on the curve `crv` of key type `kty`, with `x` and `y` of the
+/// curve's size (SEC 2 §2.4, §2.5; RFC 5639 §3; RFC 7748 §5; RFC 8032 §5.1.5, §5.2.5).
+fn on_curve(parts: &mut Parts, kty: i64, crv: i64) {
+    let size = match crv {
+        1 | 4 | 6 | 256 => 32,
+        257 => 40,
+        2 | 258 => 48,
+        5 => 56,
+        7 => 57,
+        259 => 64,
+        3 => 66,
+        other => panic!("crv {other} is no curve of Table 22"),
+    };
+    parts.device_key[0].1 = int(kty);
+    parts.device_key[1].1 = int(crv);
+    parts.device_key[2].1 = Value::Bytes(vec![0x01; size]);
+    parts.device_key[3].1 = Value::Bytes(vec![0x02; size]);
 }
 
 fn int(n: i64) -> Value {
@@ -308,6 +327,56 @@ fn each_rule_refuses_its_fixture() {
             MdocError::DeviceKey(DeviceKeyFault::Coordinate),
         ),
         (
+            // RFC 8032 §5.2.5: an Ed448 public key is 57 bytes.
+            "device_key_okp_size",
+            edited(|p| {
+                p.device_key = vec![
+                    (int(1), int(1)),
+                    (int(-1), int(7)),
+                    (int(-2), Value::Bytes(vec![0; 32])),
+                ];
+            }),
+            MdocError::DeviceKey(DeviceKeyFault::Coordinate),
+        ),
+        (
+            // SEC 2 §2.5.1: a P-384 coordinate is 48 bytes.
+            "device_key_ec2_size",
+            edited(|p| p.device_key[1].1 = int(2)),
+            MdocError::DeviceKey(DeviceKeyFault::Coordinate),
+        ),
+        (
+            // RFC 9964 §8.1.1: -47 is no ML-DSA parameter set.
+            "device_key_akp_alg",
+            edited(|p| {
+                p.device_key = vec![
+                    (int(1), int(7)),
+                    (int(3), int(-47)),
+                    (int(-1), Value::Bytes(vec![0; 1312])),
+                ];
+            }),
+            MdocError::DeviceKey(DeviceKeyFault::Algorithm),
+        ),
+        (
+            // RFC 9964 §8.1.1: an AKP key states its algorithm.
+            "device_key_akp_no_alg",
+            edited(|p| {
+                p.device_key = vec![(int(1), int(7)), (int(-1), Value::Bytes(vec![0; 1312]))];
+            }),
+            MdocError::DeviceKey(DeviceKeyFault::Algorithm),
+        ),
+        (
+            // RFC 9964 §5, Table 1: an ML-DSA-44 public key is 1312 bytes.
+            "device_key_akp_size",
+            edited(|p| {
+                p.device_key = vec![
+                    (int(1), int(7)),
+                    (int(3), int(-48)),
+                    (int(-1), Value::Bytes(vec![0; 32])),
+                ];
+            }),
+            MdocError::DeviceKey(DeviceKeyFault::Public),
+        ),
+        (
             "key_authorizations",
             edited(|p| {
                 p.key_authorizations = map(vec![
@@ -430,14 +499,16 @@ fn each_table_22_curve_reads_with_its_algorithm() {
     ];
     for (crv, kty, name, alg) in rows {
         let mut parts = honest();
-        parts.device_key[0].1 = int(kty);
-        parts.device_key[1].1 = int(crv);
+        on_curve(&mut parts, kty, crv);
         let data = assemble(&parts);
         let mdoc = StoredMdoc::parse(&data).unwrap_or_else(|e| panic!("{name}: {e}"));
         let key = mdoc.mso().device_key();
         assert_eq!(
-            (key.curve().name(), key.algorithm().map(|a| a.value())),
-            (name, alg)
+            (
+                key.curve().map(Curve::name),
+                key.algorithm().map(|a| a.value())
+            ),
+            (Some(name), alg)
         );
         let registered = Registered::of(&data, &Resolved::default()).unwrap();
         let view = Node::parse(std::str::from_utf8(registered.view().as_bytes()).unwrap()).unwrap();
@@ -457,8 +528,7 @@ fn each_table_22_curve_reads_with_its_algorithm() {
         (4, 1, -25, None),
     ] {
         let mut parts = honest();
-        parts.device_key[0].1 = int(kty);
-        parts.device_key[1].1 = int(crv);
+        on_curve(&mut parts, kty, crv);
         parts.device_key.push((int(3), int(label)));
         let data = assemble(&parts);
         let mdoc = StoredMdoc::parse(&data).unwrap();
@@ -467,6 +537,36 @@ fn each_table_22_curve_reads_with_its_algorithm() {
         let registered = Registered::of(&data, &Resolved::default()).unwrap();
         let view = Node::parse(std::str::from_utf8(registered.view().as_bytes()).unwrap()).unwrap();
         assert_eq!(view.get("device_alg").is_some(), alg.is_some(), "{label}");
+    }
+}
+
+/// RFC 9964 §8.1: an AKP device key `{1: 7, 3: alg, -1: pub}` reads with its ML-DSA parameter set
+/// and no curve, its `pub` of the set's size (§5, Table 1). Its view states `device_alg` and no
+/// `device_curve`.
+#[test]
+fn an_akp_device_key_reads_with_its_parameter_set() {
+    for (alg, size) in [(-48, 1312), (-49, 1952), (-50, 2592)] {
+        let mut parts = honest();
+        parts.device_key = vec![
+            (int(1), int(7)),
+            (int(3), int(alg)),
+            (int(-1), Value::Bytes(vec![0x37; size])),
+        ];
+        let data = assemble(&parts);
+        let mdoc = StoredMdoc::parse(&data).unwrap_or_else(|e| panic!("{alg}: {e}"));
+        let key = mdoc.mso().device_key();
+        assert_eq!(
+            (key.curve(), key.algorithm().map(|a| a.value())),
+            (None, Some(alg))
+        );
+        let registered = Registered::of(&data, &Resolved::default()).unwrap();
+        let view = Node::parse(std::str::from_utf8(registered.view().as_bytes()).unwrap()).unwrap();
+        assert_eq!(
+            view.get("device_alg")
+                .map(|alg| alg.json_compact().to_string()),
+            Some(alg.to_string())
+        );
+        assert_eq!(view.get("device_curve"), None, "{alg}");
     }
 }
 
@@ -487,8 +587,7 @@ fn a_stated_signature_algorithm_reads_only_on_a_curve_that_makes_it() {
     ];
     for (crv, kty, stated, read) in rows {
         let mut parts = honest();
-        parts.device_key[0].1 = int(kty);
-        parts.device_key[1].1 = int(crv);
+        on_curve(&mut parts, kty, crv);
         parts
             .device_key
             .extend(stated.map(|alg| (int(3), int(alg))));
