@@ -434,7 +434,7 @@ impl FlowRuntime {
     }
 
     /// Handles a `wmp.flow.progress`. A notification answers nothing, so a registry the
-    /// runtime cannot read goes to the telemetry port ([`FlowRuntime::notify_failure`]).
+    /// runtime cannot read goes to the telemetry port as the event `kv_failure`.
     pub async fn handle_progress(&self, ctx: &RequestContext, params: &FlowProgressParams) {
         let key = FlowKey::of(ctx, &params.flow_id);
         match self.handler_of_flow(&key).await {
