@@ -211,6 +211,13 @@ All notable changes to this workspace. The format follows
   - The Go engine's `org.siros.secret_seed` and `org.siros.holder_commitments` with `psc` carry
     over, with the `PSC_CONFLICT` relay. engine-ports adds `Host::request_holder_commitment`
     (G4).
+  - A configuration whose `org.siros.secret_seed` advertisement is malformed is not offered
+    (privatedata-spec 2.5, §5A.3). A malformed `org.siros.holder_commitments` advertisement keeps
+    its configuration, whose request fails with the advertisement's error.
+  - A `proof_types_supported` that is neither an object (OpenID4VCI 1.0 §12.2.4) nor an array of
+    strings (draft 12 §10.2.3) refuses its configuration's request. The array form names the
+    types. The engine read any other form as absent and sent a `jwt` proof. An `attestation`
+    proof type whose `proof_signing_alg_values_supported` holds a non-string refuses too.
 - engine-host-match registers a host's stored credentials as the core path's wallet, the
   credentials of its `request_wallet` answer. `store_wallet` reads a credential store and
   `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).

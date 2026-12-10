@@ -921,15 +921,28 @@ async fn attestation_proof(
         .configuration
         .get("proof_types_supported")
         .and_then(|types| types.get("attestation"));
-    let signing_algorithms: Option<Vec<String>> = proof_type
+    // OpenID4VCI 1.0 Appendix F.3, §12.2.4: `proof_signing_alg_values_supported` is an array of
+    // case sensitive strings.
+    let signing_algorithms: Option<Vec<String>> = match proof_type
         .and_then(|proof_type| proof_type.get("proof_signing_alg_values_supported"))
-        .and_then(Value::as_array)
-        .map(|names| {
-            names
-                .iter()
-                .filter_map(|name| name.as_str().map(str::to_owned))
-                .collect()
-        });
+    {
+        None => None,
+        Some(member) => Some(
+            member
+                .as_array()
+                .and_then(|names| {
+                    names
+                        .iter()
+                        .map(|name| name.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or_else(|| {
+                    CredentialError::ProofType(format!(
+                        "the attestation proof type's proof_signing_alg_values_supported is no array of strings: {member}"
+                    ))
+                })?,
+        ),
+    };
     let answer = host
         .request_key_attestation(engine_ports::KeyAttestationParams {
             flow_id: ask.flow_id.to_owned(),

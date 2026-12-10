@@ -196,7 +196,8 @@ impl FlowHandler for Oid4vciFlow {
         )
         .await
         .map_err(|err| flow_error(err.to_string()))?;
-        // A configuration with a malformed SIROS advertisement is not offered.
+        // A configuration with a malformed `org.siros.secret_seed` advertisement is not offered
+        // (privatedata-spec 2.5, §5A.3).
         let mut issuer_metadata = issuer_metadata;
         privatedata::drop_malformed(&mut issuer_metadata);
 
@@ -1064,7 +1065,8 @@ async fn resume_authorization_code(
     )
     .await
     .map_err(|err| flow_error(err.to_string()))?;
-    // A configuration with a malformed SIROS advertisement is not offered.
+    // A configuration with a malformed `org.siros.secret_seed` advertisement is not offered
+    // (privatedata-spec 2.5, §5A.3).
     privatedata::drop_malformed(&mut issuer_metadata);
 
     // The issuer's keys, again: the resume reads and fetches them anew.

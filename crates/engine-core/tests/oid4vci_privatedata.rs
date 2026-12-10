@@ -113,10 +113,13 @@ fn the_holder_commitments_advertisement_reads_as_the_go_engine_reads_it() {
     }
 }
 
-/// privatedata-spec 5A.3: a configuration whose advertisement is malformed is not offered, and
-/// the others stay (Go's `TestCredentialConfigurations_MalformedSeedAdvertisementNotOffered`).
+/// privatedata-spec 2.5, §5A.3: a configuration whose `org.siros.secret_seed` advertisement is
+/// malformed is not offered, and the others stay (Go's
+/// `TestCredentialConfigurations_MalformedSeedAdvertisementNotOffered`). No specification drops a
+/// malformed `org.siros.holder_commitments` advertisement: its configuration stays, and its
+/// advertisement refuses where the request reads it.
 #[test]
-fn a_configuration_with_a_malformed_advertisement_is_not_offered() {
+fn a_configuration_with_a_malformed_seed_advertisement_is_not_offered() {
     let mut metadata: IssuerMetadata = serde_json::from_value(json!({
         "credential_issuer": "https://issuer.example",
         "credential_configurations_supported": {
@@ -135,7 +138,11 @@ fn a_configuration_with_a_malformed_advertisement_is_not_offered() {
         .map(|configurations| configurations.keys().collect())
         .unwrap_or_default();
     offered.sort();
-    assert_eq!(offered, ["good", "none"]);
+    assert_eq!(offered, ["good", "none", "psc"]);
+    assert_eq!(
+        advertisement_of(&metadata.credential_configurations["psc"]),
+        Err(Malformed::HolderCommitments)
+    );
 }
 
 /// Go's `verifyProofCarriesPSC`: the canonical unpadded base64url of exactly 32 bytes.
