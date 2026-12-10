@@ -146,7 +146,6 @@ impl FlowHandler for Oid4vpFlow {
         trust::evaluate_verifier_trust(
             ctx.pdp().as_ref(),
             &auth_req,
-            client_metadata.as_ref(),
             &mut verifier,
             ctx.clock().now_unix(),
         )

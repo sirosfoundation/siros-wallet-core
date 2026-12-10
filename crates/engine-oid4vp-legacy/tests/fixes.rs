@@ -872,7 +872,7 @@ async fn authenticate(pdp: &ScriptedPdp, params: Value) -> Result<(), Refusal> {
         .await
         .map_err(Refusal::Request)?;
     let mut verifier = build_verifier_info(&request, None);
-    evaluate_verifier_trust(pdp, &request, None, &mut verifier, NOW)
+    evaluate_verifier_trust(pdp, &request, &mut verifier, NOW)
         .await
         .map_err(Refusal::Trust)
 }

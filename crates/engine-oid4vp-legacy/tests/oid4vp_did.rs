@@ -158,7 +158,7 @@ async fn run(pdp: &RecordingPdp, request: &AuthorizationRequest) -> Result<bool,
         trust_context: None,
         registration: None,
     };
-    evaluate_verifier_trust(pdp, request, None, &mut verifier, NOW).await?;
+    evaluate_verifier_trust(pdp, request, &mut verifier, NOW).await?;
     Ok(verifier.trusted)
 }
 
@@ -523,7 +523,7 @@ async fn an_unsigned_did_mls_request_refuses() {
         trust_context: None,
         registration: None,
     };
-    let err = evaluate_verifier_trust(&pdp, &request, None, &mut verifier, NOW).await;
+    let err = evaluate_verifier_trust(&pdp, &request, &mut verifier, NOW).await;
     assert!(
         err.is_err(),
         "an unsigned did:mls request refuses — the chain carried no signature"
@@ -560,7 +560,7 @@ async fn a_non_mls_did_method_still_resolves() {
         trust_context: None,
         registration: None,
     };
-    let _ = evaluate_verifier_trust(&pdp, &request, None, &mut verifier, NOW).await;
+    let _ = evaluate_verifier_trust(&pdp, &request, &mut verifier, NOW).await;
     let _ = jwk;
 
     assert_eq!(

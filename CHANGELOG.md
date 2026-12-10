@@ -29,6 +29,9 @@ All notable changes to this workspace. The format follows
   The proxy must allow the action `verifier-attestation`. go-wallet-backend's default SPOCP rules
   refuse it with 403, so every `verifier_attestation` presentation fails until the deployment
   allows it. Design section 10.4 states the request.
+- The legacy OpenID4VP flow sends the PDP no `key_material` for an unsigned request (#332). It sent
+  the request's `client_metadata.jwks`, which no signature binds to the Verifier. A PDP that
+  judged such a Verifier by that key judges its `client_id` alone.
 
 ### Security
 
@@ -125,8 +128,9 @@ All notable changes to this workspace. The format follows
   - The legacy flow holds its registration refusal, its unmatched query and its consent policy's
     refusal until the End-User acts, when the host answers `request_act`.
 - **The legacy OpenID4VP flow authenticates what it trusts**:
-  - The PDP receives only a key that the request's signature verified under. A signed request
-    whose prefix yields no key is refused, and so is a DID request whose resolution fails (#332).
+  - The PDP receives only a key that the request's signature verified under. An unsigned request
+    gives no key, and the PDP judges its identifier alone. A signed request whose prefix yields no
+    key is refused, and so is a DID request whose resolution fails (#332).
   - A signed request under a bare `http(s)` client id is refused. A request that declares
     `client_id_scheme=redirect_uri` must use its client id as its endpoint (#333).
   - A Verifier Attestation must carry §12's `typ`, be inside `exp`, `iat` and `nbf`, list the
