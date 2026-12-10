@@ -35,6 +35,7 @@
 pub mod dispatch;
 pub mod mini;
 pub mod ports;
+pub mod register;
 
 pub use ports::decode_b64url;
 

@@ -8,8 +8,9 @@ rust-version.workspace = true
 
 [dependencies]
 engine-ports = { path = "../engine-ports" }
-# The registration of each format the core reads: SD-JWT VC, mdoc, and nym_auth under zkp_req.
-siros-openid4vp = { workspace = true, features = ["resolve"] }
+# The registration of each format the core reads: SD-JWT VC, mdoc, and nym_auth under zkp_req;
+# the claims kit's display metadata the host resolved beside a credential.
+siros-openid4vp = { workspace = true, features = ["resolve", "claims"] }
 siros-sdjwt = { workspace = true }
 siros-mdoc = { workspace = true }
 siros-zkp-catalogues = { workspace = true, features = ["plugin"] }

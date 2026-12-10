@@ -50,6 +50,11 @@ All notable changes to this workspace. The format follows
 
 ### Added
 
+- The registration of an app's stored credential, as `request_wallet` answers it: engine-host-match's
+  `register`, with the display metadata the app resolved (`Resolved`). engine-adapter-sdk exports
+  it as `register_credential` over UniFFI, and engine-adapter-wasm as `registerCredential`. Each
+  answers engine-ports' `RegisteredCredential`, or none for a format the core path holds no
+  plug-in for. A nym_auth mdoc registers under `zkp_req`.
 - engine-host-match registers a host's stored credentials as the core path's wallet, the
   credentials of its `request_wallet` answer. `store_wallet` reads a credential store and
   `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).

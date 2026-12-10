@@ -4830,6 +4830,197 @@ public func FfiConverterTypeSigningKeyResult_lower(_ value: SigningKeyResult) ->
 
 
 /**
+ * A credential as the app stores it, with what the app resolved beside it.
+ */
+public struct StoredCredential {
+    /**
+     * The app's id of the credential: its id in the wallet the core reads.
+     */
+    public var id: String
+    /**
+     * The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
+     * or `mso_mdoc`. A nym_auth mdoc registers under `zkp_req` alone (nym_auth rulebook,
+     * "Non-disclosure").
+     */
+    public var format: String
+    /**
+     * The credential in its stored form: the compact SD-JWT, or the base64url of an mdoc's
+     * IssuerSigned, Document or one-document DeviceResponse.
+     */
+    public var data: String
+    /**
+     * The id of the key the credential binds, when the app holds it. A credential without one
+     * registers unbound.
+     */
+    public var keyId: String?
+    /**
+     * An SD-JWT VC's effective Type Metadata (SD-JWT VC §6), a JSON object, its `extends`
+     * resolved.
+     */
+    public var typeMetadata: String?
+    /**
+     * Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
+     */
+    public var extends: [String]
+    /**
+     * The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4), a JSON array.
+     */
+    public var issuerDisplay: String?
+    /**
+     * The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4), a
+     * JSON object.
+     */
+    public var configuration: String?
+    /**
+     * The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3), a JSON object.
+     */
+    public var response: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The app's id of the credential: its id in the wallet the core reads.
+         */id: String, 
+        /**
+         * The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
+         * or `mso_mdoc`. A nym_auth mdoc registers under `zkp_req` alone (nym_auth rulebook,
+         * "Non-disclosure").
+         */format: String, 
+        /**
+         * The credential in its stored form: the compact SD-JWT, or the base64url of an mdoc's
+         * IssuerSigned, Document or one-document DeviceResponse.
+         */data: String, 
+        /**
+         * The id of the key the credential binds, when the app holds it. A credential without one
+         * registers unbound.
+         */keyId: String?, 
+        /**
+         * An SD-JWT VC's effective Type Metadata (SD-JWT VC §6), a JSON object, its `extends`
+         * resolved.
+         */typeMetadata: String? = nil, 
+        /**
+         * Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
+         */extends: [String] = [], 
+        /**
+         * The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4), a JSON array.
+         */issuerDisplay: String? = nil, 
+        /**
+         * The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4), a
+         * JSON object.
+         */configuration: String? = nil, 
+        /**
+         * The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3), a JSON object.
+         */response: String? = nil) {
+        self.id = id
+        self.format = format
+        self.data = data
+        self.keyId = keyId
+        self.typeMetadata = typeMetadata
+        self.extends = extends
+        self.issuerDisplay = issuerDisplay
+        self.configuration = configuration
+        self.response = response
+    }
+}
+
+
+
+extension StoredCredential: Equatable, Hashable {
+    public static func ==(lhs: StoredCredential, rhs: StoredCredential) -> Bool {
+        if lhs.id != rhs.id {
+            return false
+        }
+        if lhs.format != rhs.format {
+            return false
+        }
+        if lhs.data != rhs.data {
+            return false
+        }
+        if lhs.keyId != rhs.keyId {
+            return false
+        }
+        if lhs.typeMetadata != rhs.typeMetadata {
+            return false
+        }
+        if lhs.extends != rhs.extends {
+            return false
+        }
+        if lhs.issuerDisplay != rhs.issuerDisplay {
+            return false
+        }
+        if lhs.configuration != rhs.configuration {
+            return false
+        }
+        if lhs.response != rhs.response {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(format)
+        hasher.combine(data)
+        hasher.combine(keyId)
+        hasher.combine(typeMetadata)
+        hasher.combine(extends)
+        hasher.combine(issuerDisplay)
+        hasher.combine(configuration)
+        hasher.combine(response)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStoredCredential: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StoredCredential {
+        return
+            try StoredCredential(
+                id: FfiConverterString.read(from: &buf), 
+                format: FfiConverterString.read(from: &buf), 
+                data: FfiConverterString.read(from: &buf), 
+                keyId: FfiConverterOptionString.read(from: &buf), 
+                typeMetadata: FfiConverterOptionString.read(from: &buf), 
+                extends: FfiConverterSequenceString.read(from: &buf), 
+                issuerDisplay: FfiConverterOptionString.read(from: &buf), 
+                configuration: FfiConverterOptionString.read(from: &buf), 
+                response: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StoredCredential, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.format, into: &buf)
+        FfiConverterString.write(value.data, into: &buf)
+        FfiConverterOptionString.write(value.keyId, into: &buf)
+        FfiConverterOptionString.write(value.typeMetadata, into: &buf)
+        FfiConverterSequenceString.write(value.extends, into: &buf)
+        FfiConverterOptionString.write(value.issuerDisplay, into: &buf)
+        FfiConverterOptionString.write(value.configuration, into: &buf)
+        FfiConverterOptionString.write(value.response, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStoredCredential_lift(_ buf: RustBuffer) throws -> StoredCredential {
+    return try FfiConverterTypeStoredCredential.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStoredCredential_lower(_ value: StoredCredential) -> RustBuffer {
+    return FfiConverterTypeStoredCredential.lower(value)
+}
+
+
+/**
  * The verifier info the consent UI shows. Mirrors
  * `engine_ports::VerifierInfo`.
  */
@@ -6589,6 +6780,93 @@ public func FfiConverterTypeRedirectPolicy_lower(_ value: RedirectPolicy) -> Rus
 extension RedirectPolicy: Equatable, Hashable {}
 
 
+
+
+/**
+ * Why a credential gave no registration.
+ */
+public enum RegistrationError {
+
+    
+    
+    /**
+     * The trust store is no siros-trust record: the reason.
+     */
+    case TrustStore(String
+    )
+    /**
+     * `now` lies before the Unix epoch.
+     */
+    case BeforeEpoch(Int64
+    )
+    /**
+     * The credential, or a document resolved beside it, does not register: the reason.
+     */
+    case Refused(String
+    )
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRegistrationError: FfiConverterRustBuffer {
+    typealias SwiftType = RegistrationError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RegistrationError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .TrustStore(
+            try FfiConverterString.read(from: &buf)
+            )
+        case 2: return .BeforeEpoch(
+            try FfiConverterInt64.read(from: &buf)
+            )
+        case 3: return .Refused(
+            try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RegistrationError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .TrustStore(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(v1, into: &buf)
+            
+        
+        case let .BeforeEpoch(v1):
+            writeInt(&buf, Int32(2))
+            FfiConverterInt64.write(v1, into: &buf)
+            
+        
+        case let .Refused(v1):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(v1, into: &buf)
+            
+        }
+    }
+}
+
+
+extension RegistrationError: Equatable, Hashable {}
+
+extension RegistrationError: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
 
 
 /**
@@ -9070,6 +9348,30 @@ public func ping()async  -> String {
         )
 }
 /**
+ * The registration of `credential` as the core reads it: engine-ports' `RegisteredCredential`
+ * as JSON text, one member of the `credentials` of the app's `request_wallet` answer. `None`
+ * for a format the core path holds no plug-in for: the app leaves that credential out, and so
+ * does it a credential its status check revokes.
+ *
+ * `trust_store` is the app's trust store of credential issuers, siros-trust's record: an array
+ * of `{type, value, certificates}`. Without it, no issuer chain reaches a Trusted List. `now`
+ * is the time in seconds since the Unix epoch, at which the issuer chain and the credential's
+ * validity resolve.
+ *
+ * # Errors
+ *
+ * [`RegistrationError`]: the trust store, the time, or the credential's first refusal.
+ */
+public func registerCredential(credential: StoredCredential, trustStore: String?, now: Int64)throws  -> String? {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeRegistrationError.lift) {
+    uniffi_engine_adapter_sdk_fn_func_register_credential(
+        FfiConverterTypeStoredCredential.lower(credential),
+        FfiConverterOptionString.lower(trustStore),
+        FfiConverterInt64.lower(now),$0
+    )
+})
+}
+/**
  * Drives one flow through both ports, end to end. This is the P0.4
  * smoke's target — the engine core's calling shape.
  */
@@ -9116,6 +9418,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_ping() != 18660) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_func_register_credential() != 51896) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow() != 61542) {

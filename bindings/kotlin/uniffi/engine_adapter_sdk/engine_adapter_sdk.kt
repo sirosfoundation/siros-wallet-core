@@ -1054,6 +1054,8 @@ internal open class UniffiVTableCallbackInterfaceProofHost(
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1144,6 +1146,8 @@ internal interface UniffiLib : Library {
     ): Pointer
     fun uniffi_engine_adapter_sdk_fn_func_ping(
     ): Long
+    fun uniffi_engine_adapter_sdk_fn_func_register_credential(`credential`: RustBuffer.ByValue,`trustStore`: RustBuffer.ByValue,`now`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_engine_adapter_sdk_fn_func_run_pre_authorized_flow(`http`: Long,`host`: Long,`issuerUrl`: RustBuffer.ByValue,
     ): Long
     fun ffi_engine_adapter_sdk_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1268,6 +1272,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_ping(
     ): Short
+    fun uniffi_engine_adapter_sdk_checksum_func_register_credential(
+    ): Short
     fun uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow(
     ): Short
     fun uniffi_engine_adapter_sdk_checksum_method_wmpengine_is_ready(
@@ -1386,6 +1392,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_ping() != 18660.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_engine_adapter_sdk_checksum_func_register_credential() != 51896.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_engine_adapter_sdk_checksum_func_run_pre_authorized_flow() != 61542.toShort()) {
@@ -4701,6 +4710,102 @@ public object FfiConverterTypeSigningKeyResult: FfiConverterRustBuffer<SigningKe
 
 
 /**
+ * A credential as the app stores it, with what the app resolved beside it.
+ */
+data class StoredCredential (
+    /**
+     * The app's id of the credential: its id in the wallet the core reads.
+     */
+    var `id`: kotlin.String, 
+    /**
+     * The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
+     * or `mso_mdoc`. A nym_auth mdoc registers under `zkp_req` alone (nym_auth rulebook,
+     * "Non-disclosure").
+     */
+    var `format`: kotlin.String, 
+    /**
+     * The credential in its stored form: the compact SD-JWT, or the base64url of an mdoc's
+     * IssuerSigned, Document or one-document DeviceResponse.
+     */
+    var `data`: kotlin.String, 
+    /**
+     * The id of the key the credential binds, when the app holds it. A credential without one
+     * registers unbound.
+     */
+    var `keyId`: kotlin.String?, 
+    /**
+     * An SD-JWT VC's effective Type Metadata (SD-JWT VC §6), a JSON object, its `extends`
+     * resolved.
+     */
+    var `typeMetadata`: kotlin.String? = null, 
+    /**
+     * Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
+     */
+    var `extends`: List<kotlin.String> = listOf(), 
+    /**
+     * The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4), a JSON array.
+     */
+    var `issuerDisplay`: kotlin.String? = null, 
+    /**
+     * The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4), a
+     * JSON object.
+     */
+    var `configuration`: kotlin.String? = null, 
+    /**
+     * The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3), a JSON object.
+     */
+    var `response`: kotlin.String? = null
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeStoredCredential: FfiConverterRustBuffer<StoredCredential> {
+    override fun read(buf: ByteBuffer): StoredCredential {
+        return StoredCredential(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: StoredCredential) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`format`) +
+            FfiConverterString.allocationSize(value.`data`) +
+            FfiConverterOptionalString.allocationSize(value.`keyId`) +
+            FfiConverterOptionalString.allocationSize(value.`typeMetadata`) +
+            FfiConverterSequenceString.allocationSize(value.`extends`) +
+            FfiConverterOptionalString.allocationSize(value.`issuerDisplay`) +
+            FfiConverterOptionalString.allocationSize(value.`configuration`) +
+            FfiConverterOptionalString.allocationSize(value.`response`)
+    )
+
+    override fun write(value: StoredCredential, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`format`, buf)
+            FfiConverterString.write(value.`data`, buf)
+            FfiConverterOptionalString.write(value.`keyId`, buf)
+            FfiConverterOptionalString.write(value.`typeMetadata`, buf)
+            FfiConverterSequenceString.write(value.`extends`, buf)
+            FfiConverterOptionalString.write(value.`issuerDisplay`, buf)
+            FfiConverterOptionalString.write(value.`configuration`, buf)
+            FfiConverterOptionalString.write(value.`response`, buf)
+    }
+}
+
+
+
+/**
  * The verifier info the consent UI shows. Mirrors
  * `engine_ports::VerifierInfo`.
  */
@@ -5782,6 +5887,119 @@ public object FfiConverterTypeRedirectPolicy : FfiConverterRustBuffer<RedirectPo
 }
 
 
+
+
+
+
+
+/**
+ * Why a credential gave no registration.
+ */
+sealed class RegistrationException: kotlin.Exception() {
+    
+    /**
+     * The trust store is no siros-trust record: the reason.
+     */
+    class TrustStore(
+        
+        val v1: kotlin.String
+        ) : RegistrationException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    /**
+     * `now` lies before the Unix epoch.
+     */
+    class BeforeEpoch(
+        
+        val v1: kotlin.Long
+        ) : RegistrationException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+    /**
+     * The credential, or a document resolved beside it, does not register: the reason.
+     */
+    class Refused(
+        
+        val v1: kotlin.String
+        ) : RegistrationException() {
+        override val message
+            get() = "v1=${ v1 }"
+    }
+    
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<RegistrationException> {
+        override fun lift(error_buf: RustBuffer.ByValue): RegistrationException = FfiConverterTypeRegistrationError.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRegistrationError : FfiConverterRustBuffer<RegistrationException> {
+    override fun read(buf: ByteBuffer): RegistrationException {
+        
+
+        return when(buf.getInt()) {
+            1 -> RegistrationException.TrustStore(
+                FfiConverterString.read(buf),
+                )
+            2 -> RegistrationException.BeforeEpoch(
+                FfiConverterLong.read(buf),
+                )
+            3 -> RegistrationException.Refused(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: RegistrationException): ULong {
+        return when(value) {
+            is RegistrationException.TrustStore -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+            is RegistrationException.BeforeEpoch -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterLong.allocationSize(value.v1)
+            )
+            is RegistrationException.Refused -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.v1)
+            )
+        }
+    }
+
+    override fun write(value: RegistrationException, buf: ByteBuffer) {
+        when(value) {
+            is RegistrationException.TrustStore -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+            is RegistrationException.BeforeEpoch -> {
+                buf.putInt(2)
+                FfiConverterLong.write(value.v1, buf)
+                Unit
+            }
+            is RegistrationException.Refused -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.v1, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
 
 
 
@@ -7883,6 +8101,31 @@ public object FfiConverterSequenceTypeVpSelection: FfiConverterRustBuffer<List<V
         UniffiNullRustCallStatusErrorHandler,
     )
     }
+
+        /**
+         * The registration of `credential` as the core reads it: engine-ports' `RegisteredCredential`
+         * as JSON text, one member of the `credentials` of the app's `request_wallet` answer. `None`
+         * for a format the core path holds no plug-in for: the app leaves that credential out, and so
+         * does it a credential its status check revokes.
+         *
+         * `trust_store` is the app's trust store of credential issuers, siros-trust's record: an array
+         * of `{type, value, certificates}`. Without it, no issuer chain reaches a Trusted List. `now`
+         * is the time in seconds since the Unix epoch, at which the issuer chain and the credential's
+         * validity resolve.
+         *
+         * # Errors
+         *
+         * [`RegistrationError`]: the trust store, the time, or the credential's first refusal.
+         */
+    @Throws(RegistrationException::class) fun `registerCredential`(`credential`: StoredCredential, `trustStore`: kotlin.String?, `now`: kotlin.Long): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCallWithError(RegistrationException) { _status ->
+    UniffiLib.INSTANCE.uniffi_engine_adapter_sdk_fn_func_register_credential(
+        FfiConverterTypeStoredCredential.lower(`credential`),FfiConverterOptionalString.lower(`trustStore`),FfiConverterLong.lower(`now`),_status)
+}
+    )
+    }
+    
 
         /**
          * Drives one flow through both ports, end to end. This is the P0.4

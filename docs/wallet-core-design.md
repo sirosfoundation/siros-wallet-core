@@ -7697,6 +7697,11 @@ its contract and ends the flow with an error.
   `request_seed` and `request_proof`; a page with both proves. The proving module's
   `ZkpProvers.answer` turns a job on the wire into the answer on the wire, in the page's Web
   Worker.
+- engine-adapter-sdk exports `register_credential`, and engine-adapter-wasm `registerCredential`.
+  Each is engine-host-match's `register` over one stored credential: its view and document, its
+  Trusted Authorities values from the app's trust store, its binding and its validity at a time.
+  The app may add the display metadata it resolved: SD-JWT VC Type Metadata and `extends`, and
+  OpenID4VCI's display. The answer is one member of `WalletResult::credentials`.
 - engine-conformance gives `setup.wallet`. The `host_ask` kinds `core_consent`, `authentication`
   and `act` script the other asks.
 - engine-adapter-server registers `main`'s flow (decision O1).

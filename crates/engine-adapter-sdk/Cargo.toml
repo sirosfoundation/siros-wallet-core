@@ -40,6 +40,10 @@ wmp-core = { path = "../wmp-core" }
 wmp-mls = { path = "../wmp-mls", optional = true }
 # The circuit pins and `Sources`, without `credential`: the app's prover takes the pinned file.
 siros-zkp-catalogues = { workspace = true }
+# The registration of the app's stored credentials, and the trust store and time it reads.
+engine-host-match = { path = "../engine-host-match" }
+siros-trust = { workspace = true }
+siros-openid4vp = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -64,3 +68,7 @@ siros-testkit = { workspace = true }
 siros-openid4vp = { workspace = true, features = ["request-decryption"] }
 base64 = { workspace = true }
 serde_urlencoded = { workspace = true }
+# The registration test's oracles: each format's own registration, and nym_auth 0.7's vectors.
+siros-sdjwt = { workspace = true }
+siros-mdoc = { workspace = true }
+siros-zkp-catalogues = { workspace = true, features = ["plugin", "test-fixtures"] }
