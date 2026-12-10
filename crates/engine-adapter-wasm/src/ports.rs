@@ -18,7 +18,8 @@ use engine_ports::{
     AttestationParams, AttestationResult, ConsentParams, ConsentResult, DpopProofParams,
     DpopProofResult, EvaluationRequest, EvaluationResponse, Host, HostError, HttpClient, HttpError,
     HttpRequest, HttpResponse, KeyValue, KeyValueEntry, MatchParams, MatchResult, Pdp, PdpError,
-    Rng, SignParams, SignResult, SigningKeyParams, SigningKeyResult, VpParams, VpResult,
+    ProofParams, ProofResult, Rng, SeedParams, SeedResult, SignParams, SignResult,
+    SigningKeyParams, SigningKeyResult, VpParams, VpResult,
 };
 
 /// Spawns a non-Send (JS) future on the JS event loop and hands its
@@ -238,6 +239,13 @@ pub struct PresentationCallbacks {
     pub authentication: Option<js_sys::Function>,
     /// `act(params) -> Promise<{act}>`: the End-User's act on a held error.
     pub act: Option<js_sys::Function>,
+    /// `seed(params) -> Promise<{secret_seed}>`: the `secret_seed` of a credential the wallet
+    /// holds under the `zkp_req` format, base64url.
+    pub seed: Option<js_sys::Function>,
+    /// `prove(params) -> Promise<{answer}>`: the answer of the page's prover, such as the
+    /// proving module in its Web Worker, to the job on siros-zkp-catalogues' wire, both
+    /// base64url. The page answers once the proof is made; the engine awaits it.
+    pub prove: Option<js_sys::Function>,
 }
 
 impl JsHost {
@@ -389,6 +397,19 @@ impl Host for JsHost {
         params: engine_ports::ActParams,
     ) -> Result<engine_ports::ActResult, HostError> {
         Self::optional(self.presentation.act.as_ref(), &params).await
+    }
+
+    /// Whether the page gave both `seed` and `prove`.
+    fn proves(&self) -> bool {
+        self.presentation.seed.is_some() && self.presentation.prove.is_some()
+    }
+
+    async fn request_seed(&self, params: SeedParams) -> Result<SeedResult, HostError> {
+        Self::optional(self.presentation.seed.as_ref(), &params).await
+    }
+
+    async fn request_proof(&self, params: ProofParams) -> Result<ProofResult, HostError> {
+        Self::optional(self.presentation.prove.as_ref(), &params).await
     }
 
     fn progress(&self, flow_id: &str, step: &str, detail: Option<String>) {

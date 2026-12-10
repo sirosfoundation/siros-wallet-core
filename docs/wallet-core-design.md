@@ -7688,7 +7688,10 @@ its contract and ends the flow with an error.
   `request_seed` and `request_proof` in the same form. An engine with a `ProofHost` proves.
 - engine-adapter-wasm reads the optional callbacks `wallet`, `coreConsent`, `authentication` and
   `act`. Its mini host answers them when the page gives `wording`. The mini host registers its PID
-  and its mDL through siros-sdjwt and siros-mdoc.
+  and its mDL through siros-sdjwt and siros-mdoc. The optional callbacks `seed` and `prove` answer
+  `request_seed` and `request_proof`; a page with both proves. The proving module's
+  `ZkpProvers.answer` turns a job on the wire into the answer on the wire, in the page's Web
+  Worker.
 - engine-conformance gives `setup.wallet`. The `host_ask` kinds `core_consent`, `authentication`
   and `act` script the other asks.
 - engine-adapter-server registers `main`'s flow (decision O1).
@@ -8025,6 +8028,10 @@ siros-zkp-catalogues' `plugin` implements `Format` and `FormatHost` for `zkp_req
 - the proof as an effect of phase 2 (D2): once the device key signs, the presentation waits on a
   `FormatAsk` whose input is the prover's job on the wire of siros-zkp-catalogues' `wire` module.
   The host's prover answers it with its answer on the wire, at once or later;
+- the engine's host API (section 10.4): `Host::proves`, `request_seed` and `request_proof` in
+  engine-ports, the SDK's `ProofHost`, and the browser's `seed` and `prove` callbacks. The engine
+  registers the format for a host that proves. A host that does not prove keeps `main`'s path for
+  a request with a `zkp_req` query;
 - nym_auth's `verifier_id` from the authenticated `Verifier` (decision 7's nym_auth parts);
 - the wallet side of `Handover::of(&Session)`, through siros-mdoc's.
 
