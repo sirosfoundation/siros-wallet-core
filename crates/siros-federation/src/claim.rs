@@ -17,10 +17,10 @@ use siros_openid4vp::effects::{
 use siros_openid4vp::host::Timestamp;
 use siros_openid4vp::jose::Skew;
 use siros_openid4vp::json::{Node, Object};
-use siros_openid4vp::request::MetadataError;
 use siros_openid4vp::uri::ResponseUri;
 
 use crate::FederationRefusal;
+use crate::stated::{FederationMetadata, TrustChain};
 
 const HTTPS: &Scheme = Scheme::new_or_panic("https");
 /// The Trust Registry Profile's subject type for a resolution: a DID or a URL.
@@ -56,7 +56,7 @@ fn entity_identifier(text: &str) -> bool {
 pub(crate) struct FederationClaim<'c> {
     claim: ClientClaim<'c>,
     entity: EntityId,
-    trust_chain: Option<Node<'static>>,
+    trust_chain: Option<TrustChain>,
     kid: Option<EntityId>,
 }
 
@@ -90,17 +90,7 @@ impl<'c> FederationClaim<'c> {
             (Some(chain), _) | (None, Some(chain)) => Some(chain),
             (None, None) => None,
         };
-        let trust_chain = chain
-            .map(|chain| {
-                chain
-                    .as_array()
-                    .filter(|statements| {
-                        !statements.is_empty() && statements.iter().all(|s| s.as_str().is_some())
-                    })
-                    .map(|_| chain.clone().into_owned())
-                    .ok_or(FederationRefusal::TrustChain)
-            })
-            .transpose()?;
+        let trust_chain = chain.map(TrustChain::read).transpose()?;
         let kid = header
             .kid()
             .map(|kid| EntityId::parse(kid.as_str().to_owned()).ok_or(FederationRefusal::Kid))
@@ -127,73 +117,27 @@ impl<'c> FederationClaim<'c> {
     /// `trust_metadata.metadata.openid_credential_verifier` member. A resolution's `Permit`
     /// grants nothing (AuthZEN Trust Registry Profile), so the metadata comes from the decision
     /// that grants.
-    fn metadata<'d>(&self, trust: &'d Decision) -> Result<&'d Node<'static>, Unbound> {
-        trust
-            .context
-            .as_ref()
-            .and_then(|context| context.get("trust_metadata"))
-            .and_then(|trust| trust.get("metadata"))
-            .and_then(|metadata| metadata.get(VERIFIER_METADATA))
-            .ok_or_else(|| {
-                broken(FederationRefusal::MetadataAbsent {
-                    entity: self.entity.as_str().to_owned(),
-                })
-            })
-    }
-
-    /// The keys of the metadata's `jwks`. A `jwks` that is no JWK Set breaks C6, which the
-    /// core's reading of the metadata finds first (`Decided::metadata`).
-    fn jwks<'m>(&self, metadata: &'m Node<'static>) -> Result<&'m [Node<'static>], Unbound> {
-        match metadata.get("jwks") {
-            Some(jwks) => jwks
-                .get("keys")
-                .and_then(Node::as_array)
-                .ok_or_else(|| Unbound::Rule(Box::new(MetadataError::Jwks))),
-            None if metadata.get("jwks_uri").is_some() => Err(broken(FederationRefusal::JwksUri)),
-            None if metadata.get("signed_jwks_uri").is_some() => {
-                Err(broken(FederationRefusal::SignedJwksUri))
-            }
-            None => Err(broken(FederationRefusal::JwksAbsent {
-                entity: self.entity.as_str().to_owned(),
-            })),
-        }
+    fn metadata<'d>(&'d self, trust: &'d Decision) -> Result<FederationMetadata<'d>, Unbound> {
+        FederationMetadata::read(
+            trust.context.as_ref(),
+            self.entity.as_str(),
+            VERIFIER_METADATA,
+        )
+        .map_err(broken)
     }
 
     /// The metadata's `jwks` key the `kid` names, for signatures. Without a `kid`, its one key
     /// that is not for encryption. The core binds it from the trust decision.
-    fn key(&self, decided: &Decided<'_>, metadata: &Node<'static>) -> Result<BoundKey, Unbound> {
-        let keys = self.jwks(metadata)?;
-        let Some(kid) = &self.kid else {
-            let signing: Vec<&Node<'static>> = keys
-                .iter()
-                .filter(|key| text(key, "use") != Some("enc"))
-                .collect();
-            let [key] = signing.as_slice() else {
-                return Err(broken(FederationRefusal::Key { kid: None }));
-            };
-            return decided.stated(key);
-        };
-        let named: Vec<&Node<'static>> = keys
-            .iter()
-            .filter(|key| text(key, "kid") == Some(kid.as_str()))
-            .collect();
-        let [key] = named.as_slice() else {
-            return Err(broken(FederationRefusal::Key {
-                kid: Some(kid.as_str().to_owned()),
-            }));
-        };
-        if text(key, "use") == Some("enc") {
-            return Err(broken(FederationRefusal::KeyUse {
-                kid: kid.as_str().to_owned(),
-            }));
-        }
+    fn key(
+        &self,
+        decided: &Decided<'_>,
+        metadata: &FederationMetadata<'_>,
+    ) -> Result<BoundKey, Unbound> {
+        let key = metadata
+            .signing_key(self.kid.as_ref().map(EntityId::as_str))
+            .map_err(broken)?;
         decided.stated(key)
     }
-}
-
-/// A JWK's string member.
-fn text<'k>(key: &'k Node<'static>, name: &str) -> Option<&'k str> {
-    key.get(name).and_then(Node::as_str)
 }
 
 /// The strings of a metadata member, when present.
@@ -231,7 +175,7 @@ impl PrefixClaim for FederationClaim<'_> {
     fn questions(&self) -> Vec<Evaluation> {
         let chained = |mut context: Object<'static>| {
             if let Some(chain) = &self.trust_chain {
-                context.set(Cow::Borrowed("trust_chain"), chain.clone());
+                context.set(Cow::Borrowed("trust_chain"), chain.node().clone());
             }
             context
         };
@@ -293,9 +237,10 @@ impl PrefixClaim for FederationClaim<'_> {
         _verifying: Verifying<'_>,
     ) -> Result<ClientBinding, Unbound> {
         let trust = trust(&decided)?;
-        let metadata = self.metadata(trust)?;
+        let stated = self.metadata(trust)?;
+        let metadata = stated.node();
         let resolved = decided.metadata(metadata)?;
-        let key = self.key(&decided, metadata)?;
+        let key = self.key(&decided, &stated)?;
         if let ClaimChannel::Uri { request_uri, .. } = self.claim.channel() {
             let listed = uris(metadata, "request_uris").map_err(broken)?;
             if listed.is_some_and(|uris| !uris.contains(&request_uri.as_str())) {
@@ -327,7 +272,7 @@ impl PrefixClaim for FederationClaim<'_> {
         response_uri: &ResponseUri,
     ) -> Result<EndpointBasis, Unbound> {
         let trust = trust(&decided)?;
-        let listed = uris(self.metadata(trust)?, "response_uris").map_err(broken)?;
+        let listed = uris(self.metadata(trust)?.node(), "response_uris").map_err(broken)?;
         let resolved = listed.map(|uris| uris.contains(&response_uri.as_str()));
         if resolved == Some(false) {
             return Err(Unbound::Endpoint);

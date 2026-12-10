@@ -48,12 +48,16 @@
 
 #[cfg(feature = "signed")]
 mod claim;
+#[cfg(feature = "signed")]
+mod stated;
 
 use siros_openid4vp::ids::PrefixName;
 use siros_openid4vp::plugins::{ClientPrefix, MetadataSource};
 
 #[cfg(feature = "signed")]
 pub use signed::FederationRefusal;
+#[cfg(feature = "signed")]
+pub use stated::{FederationMetadata, TrustChain};
 
 #[cfg(feature = "signed")]
 siros_explain::scope!("federation");

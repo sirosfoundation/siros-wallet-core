@@ -2924,6 +2924,14 @@ it.
   (`oidfed_registry.go:1302-1315`, `extractMetadata`). It needs to state the leaf's final
   metadata by Entity Type there, with the policies applied. Until it does, every request under
   the prefix is A6 (`MetadataAbsent`). PR-federation.md lists the other changes go-trust needs.
+- **Readers.** Two public types carry the claim's reading of the trust service, under `signed`:
+  - `TrustChain::read` admits a non-empty array of strings (`TrustChain`).
+  - `FederationMetadata::read` takes the final metadata of one Entity Type from a decision's
+    context (`MetadataAbsent`). `FederationMetadata::signing_key` picks the key of its `jwks` by
+    `kid`, with the refusals of the binding above.
+
+  The claim reads through them. engine-core's OpenID4VCI client reads the key of a signed
+  Credential Issuer Metadata through them too (section 10.4), so no second reader exists.
 
 ### 4.5 Rules
 
