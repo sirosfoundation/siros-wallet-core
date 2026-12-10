@@ -517,7 +517,7 @@ impl Profile for SchemeProfile {
         }
     }
 
-    /// OpenID4VP §8.4: every entry naming the credential's query binds ([`every_match`]); a
+    /// OpenID4VP §8.4: every entry naming the credential's query binds (`every_match`); a
     /// scheme's types are no PaSO-targeted entries, whose first match is Core §7.4.2's. A
     /// presentation that cannot carry the scheme's response members supports none of its types
     /// (OpenID4VP B.2).
