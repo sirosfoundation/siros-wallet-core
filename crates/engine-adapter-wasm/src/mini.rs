@@ -117,22 +117,27 @@ fn issue_mini_pid(
 
     // The issuer JWT: the fixture claims are undisclosed; the device
     // key binds the holder (§4.2's cnf).
-    let mut header = serde_json::json!({
-        "typ": "dc+sd-jwt",
-        "alg": "ES256",
-        "kid": issuer_key.kid.clone().unwrap_or_else(|| "mini-pid-issuer".to_owned()),
-    });
+    let mut header = serde_json::Map::new();
+    header.insert("typ".to_owned(), "dc+sd-jwt".into());
+    header.insert("alg".to_owned(), "ES256".into());
+    header.insert(
+        "kid".to_owned(),
+        issuer_key
+            .kid
+            .clone()
+            .unwrap_or_else(|| "mini-pid-issuer".to_owned())
+            .into(),
+    );
     // The HAIP form (HAIP-6.1.1): the credential's X.509 chain rides
     // the header (RFC 7515 §4.1.6 — standard base64 DER, unlike the
     // JOSE segments' base64url), so the verifier can validate it
     // against the profile's trust anchor.
-    if let Some(chain) = pid_signing.and_then(|key| key.extra.get("x5c")) {
-        // Inserted as a member, never indexed: the header is an object
-        // by construction.
-        if let Some(object) = header.as_object_mut() {
-            object.insert("x5c".to_owned(), chain.clone());
+    if let Some(key) = pid_signing {
+        if let (Some(_), Some(chain)) = (x5c_chain(key)?, key.extra.get("x5c")) {
+            header.insert("x5c".to_owned(), chain.clone());
         }
     }
+    let header = serde_json::Value::Object(header);
     let payload = serde_json::json!({
         "iss": "https://mini-wallet.example",
         "iat": now,
@@ -427,6 +432,40 @@ fn tdate(unix: i64) -> Result<Cbor, String> {
     Ok(Cbor::Tag(0, Box::new(Cbor::Text(time))))
 }
 
+/// The PID signing key's `x5c` chain, each certificate's DER (RFC 7515
+/// §4.1.6): `None` when the key carries no `x5c`.
+///
+/// # Errors
+///
+/// An `x5c` that is no array of one or more standard-base64 strings,
+/// naming the entry that does not decode.
+fn x5c_chain(key: &jose_rs::jwk::Jwk) -> Result<Option<Vec<Vec<u8>>>, String> {
+    let Some(x5c) = key.extra.get("x5c") else {
+        return Ok(None);
+    };
+    let entries = x5c
+        .as_array()
+        .ok_or("the PID signing key's x5c is no array (RFC 7515 §4.1.6)")?;
+    if entries.is_empty() {
+        return Err("the PID signing key's x5c holds no certificate (RFC 7515 §4.1.6)".to_owned());
+    }
+    // Standard base64, unlike the JOSE segments' base64url.
+    entries
+        .iter()
+        .enumerate()
+        .map(|(at, der)| {
+            der.as_str()
+                .and_then(|encoded| STANDARD.decode(encoded).ok())
+                .ok_or_else(|| {
+                    format!(
+                        "the PID signing key's x5c[{at}] is no standard-base64 DER (RFC 7515 §4.1.6)"
+                    )
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
 /// Issues the mini host's held mDL: an `IssuerSigned` (ISO/IEC
 /// 18013-5, 8.3.2.1.2.2) with the MSO (9.1.2) the fixture issuer
 /// signs, its `valueDigests` listing the items, the device key bound
@@ -439,25 +478,13 @@ fn issue_mini_mdl(
     device_public: &serde_json::Value,
     issuer_signing: Option<&jose_rs::jwk::Jwk>,
 ) -> Result<Option<MiniMdl>, String> {
-    // The x5c entries are standard-base64 DER (RFC 7515 §4.1.6),
-    // unlike the JOSE segments' base64url.
-    let chained = issuer_signing.and_then(|key| {
-        let certificates: Vec<Cbor> = key
-            .extra
-            .get("x5c")?
-            .as_array()?
-            .iter()
-            .filter_map(|der| {
-                der.as_str()
-                    .and_then(|encoded| STANDARD.decode(encoded).ok())
-            })
-            .map(Cbor::Bytes)
-            .collect();
-        (!certificates.is_empty()).then_some((key, certificates))
-    });
-    let Some((issuer_key, certificates)) = chained else {
+    let Some(issuer_key) = issuer_signing else {
         return Ok(None);
     };
+    let Some(chain) = x5c_chain(issuer_key)? else {
+        return Ok(None);
+    };
+    let certificates: Vec<Cbor> = chain.into_iter().map(Cbor::Bytes).collect();
     let now = (js_sys::Date::now() / 1000.0) as i64;
     // The device key's COSE_Key coordinates (EC2: {1: 2, -1: 1, -2: x,
     // -3: y}, RFC 9053 §2): the 32-byte big-endian coordinates of the
@@ -783,8 +810,11 @@ impl MiniHost {
                 // The public form: the private member never leaves the
                 // host (the engine only ever sees the public JWK).
                 let public = jwk.to_public_jwk();
-                let text = public.to_json().unwrap_or_default();
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                let text = public
+                    .to_json()
+                    .map_err(|err| format!("the client key's public JWK: {err}"))?;
+                let value: serde_json::Value = serde_json::from_str(&text)
+                    .map_err(|err| format!("the client key's public JWK: {err}"))?;
                 (Some(p256_signer(&jwk)?), kid, Some(value))
             }
             None => (None, None, None),
@@ -805,9 +835,11 @@ impl MiniHost {
 
         // The held PID: the device key's public JWK binds the holder.
         let public = key.to_public_jwk();
-        let public_text = public.to_json().unwrap_or_default();
-        let device_public: serde_json::Value =
-            serde_json::from_str(&public_text).unwrap_or_default();
+        let public_text = public
+            .to_json()
+            .map_err(|err| format!("the device key's public JWK: {err}"))?;
+        let device_public: serde_json::Value = serde_json::from_str(&public_text)
+            .map_err(|err| format!("the device key's public JWK: {err}"))?;
         let pid = issue_mini_pid(&device_public, pid_signing.as_ref())?;
         // The held mDL: a harness with no PID signing key (no x5c chain
         // for the issuerAuth) holds no mdoc; the mso_mdoc queries then

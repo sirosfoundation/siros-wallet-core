@@ -1383,6 +1383,9 @@ agreement:
 
 ### Fixed
 
+- engine-adapter-wasm's mini host refuses a PID signing key whose `x5c` is no array of one or
+  more standard-base64 strings, and names the entry (RFC 7515 §4.1.6). It dropped such an entry,
+  so the mDL's `issuerAuth` carried a shorter chain, and a non-array `x5c` issued no mDL.
 - engine-adapter-headless refuses a selection text that names no claims path, and names the
   text (OpenID4VP 1.0 §7.1). It skipped the text, as `main` did, so the presentation lacked a
   claim the selection named. Headless's own match answers no selection text, so no flow of

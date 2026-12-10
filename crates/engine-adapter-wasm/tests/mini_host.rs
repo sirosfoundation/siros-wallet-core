@@ -286,6 +286,29 @@ async fn the_key_binding_covers_the_presented_disclosures() {
     }
 }
 
+/// A PID signing key whose `x5c` is no array of standard-base64 DER fails the construction,
+/// naming the entry (RFC 7515 §4.1.6). A dropped entry would sign the credentials under a
+/// shorter chain.
+#[wasm_bindgen_test]
+fn a_pid_signing_key_whose_x5c_does_not_decode_fails_the_construction() {
+    let key = |x5c: &str| {
+        format!(
+            r#"{{"kty": "EC", "crv": "P-256", "x": "vbralm3AYpmqPjRNS-r91bxdJMoBIwGMfX9wBFs_j5g", "y": "GxYJ_Mi0seMhvJ7bpavbL_lJKN0SCwHKcWUbZh78AcA", "d": "ms8Mq5Zd4EfJvAnvrFhJgikMWvsti4YYUiAF--d12EI", "kid": "mini-pid-signing-1", "x5c": {x5c}}}"#
+        )
+    };
+    for (x5c, named) in [
+        (r#"["MIIB", "not base64!"]"#, "x5c[1]"),
+        (r#"[7]"#, "x5c[0]"),
+        (r#""MIIB""#, "no array"),
+        ("[]", "no certificate"),
+    ] {
+        match MiniHost::new("123456".to_owned(), None, Some(key(x5c)), None) {
+            Err(reason) => assert!(reason.contains(named), "{x5c}: {reason}"),
+            Ok(_) => panic!("{x5c}: the construction fails"),
+        }
+    }
+}
+
 /// The core path's wallet: the PID and the mDL register through siros-sdjwt and siros-mdoc, and
 /// their views hold the claims the fixture issuer issued (the PID's family name Smith, the mDL's
 /// given name Alice). Without the page's wording the host gives no wallet, so the presentation runs
