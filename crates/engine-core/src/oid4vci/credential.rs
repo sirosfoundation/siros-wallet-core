@@ -105,6 +105,10 @@ pub enum CredentialError {
     /// The transport failed.
     #[error("oid4vci: credential request failed: {0}")]
     Fetch(String),
+    /// The request body could not be built: it must be encrypted to the issuer's key, and cannot
+    /// be (OpenID4VCI 1.0 §11.3).
+    #[error(transparent)]
+    RequestBody(#[from] super::encryption::RequestBodyError),
     /// The response body is not a credential response.
     #[error("oid4vci: credential response is not JSON")]
     NotJson,
@@ -184,6 +188,8 @@ pub struct CredentialRequestAux<'a> {
     pub key_preference: Option<&'a super::key_algorithm::KeyPreference>,
     /// The Clock port's now (the proof's `iat`).
     pub now_unix: i64,
+    /// The deployment's request-encryption policy.
+    pub request_encryption: super::encryption::RequestEncryptionPolicy,
 }
 
 /// Requests a credential from the issuer's credential endpoint, with the
@@ -449,40 +455,17 @@ pub async fn request_credential(
         // FAILS the request — never the plain body the issuer would
         // refuse; when not required, an unusable config softens to the
         // plain body (the issuer takes it or leaves it).
-        let mut content_type = "application/json".to_owned();
-        let request_bytes: Vec<u8> = match metadata
-            .credential_request_encryption
-            .as_ref()
-            .and_then(|raw| {
-                serde_json::from_value::<super::encryption::RequestEncryptionConfig>(raw.clone())
-                    .ok()
-            })
-            .filter(|config| !config.jwks.is_null() && !config.enc_values.is_empty())
-        {
-            Some(config) => match super::encryption::encrypt_request_body(&config, &request_body) {
-                Ok(jwe) => {
-                    content_type = "application/jwt".to_owned();
-                    jwe.into_bytes()
-                }
-                Err(err) if config.required => {
-                    return Err(CredentialError::Decrypt(err.to_string()));
-                }
-                Err(_unbuildable) => {
-                    // Not required and unbuildable: the plain body, the
-                    // issuer's own choice to accept.
-                    eprintln!(
-                        "engine: credential request for {} rides plain: the §11.3 config cannot be satisfied",
-                        configuration_id
-                    );
-                    serde_json::to_vec(&request_body).map_err(|_| CredentialError::NotJson)?
-                }
+        let request = super::encryption::request_body(
+            metadata,
+            &request_body,
+            super::encryption::RequestEncryptionNeed {
+                policy: aux.map(|aux| aux.request_encryption).unwrap_or_default(),
+                response_encrypted: encryption.is_some(),
             },
-            // No §11.3 configuration: the plain body.
-            None => serde_json::to_vec(&request_body).map_err(|_| CredentialError::NotJson)?,
-        };
+        )?;
 
         let mut headers = vec![
-            ("content-type".to_owned(), content_type),
+            ("content-type".to_owned(), request.content_type.to_owned()),
             ("accept".to_owned(), "application/json".to_owned()),
             ("authorization".to_owned(), authorization.clone()),
         ];
@@ -514,7 +497,7 @@ pub async fn request_credential(
                 method: "POST".to_owned(),
                 url: credential_endpoint.clone(),
                 headers,
-                body: request_bytes,
+                body: request.bytes,
                 purpose: FetchPurpose::Credential,
                 max_response_bytes: MAX_CREDENTIAL_BYTES,
                 redirects: RedirectPolicy::None,

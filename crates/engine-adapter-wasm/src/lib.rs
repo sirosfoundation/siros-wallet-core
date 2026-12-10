@@ -34,6 +34,7 @@
 
 pub mod dispatch;
 pub mod mini;
+pub mod policy;
 pub mod ports;
 
 pub use ports::decode_b64url;
@@ -77,6 +78,9 @@ use ports::{JsClock, JsFetchHttp, JsKeyValue, JsPdp, JsRng, NoTelemetry};
 /// - `now` (optional): `() -> unix seconds` — for a fixed clock in
 ///   tests. A call that throws or answers no finite number fails the
 ///   request with `-32603`.
+/// - `policy` (optional): the deployment policies, each a setting of the Go
+///   engine ([`policy`]). An absent member keeps its default; an unknown
+///   member or value fails the construction.
 #[wasm_bindgen]
 pub struct WasmEngine {
     dispatcher: Dispatcher,
@@ -181,6 +185,17 @@ impl WasmEngine {
 
         let now = optional(&config, "now");
 
+        let policy = member(&config, "policy")?;
+        let policy: serde_json::Value = if policy.is_undefined() || policy.is_null() {
+            serde_json::Value::Null
+        } else {
+            serde_wasm_bindgen::from_value(policy).map_err(|err| {
+                JsValue::from_str(&format!("the engine config's policy is no object: {err}"))
+            })?
+        };
+        let policy =
+            policy::Policy::parse(&policy).map_err(|err| JsValue::from_str(&err.to_string()))?;
+
         let ports = std::sync::Arc::new(engine_core::Ports {
             http: std::sync::Arc::new(JsFetchHttp::new(fetch)),
             clock: std::sync::Arc::new(JsClock),
@@ -189,9 +204,12 @@ impl WasmEngine {
             pdp: std::sync::Arc::new(JsPdp::new(required(&pdp, "evaluate")?)),
             kv: std::sync::Arc::new(JsKeyValue::new(kv_get, kv_put, kv_del)),
             telemetry: std::sync::Arc::new(NoTelemetry),
-            consent_check: engine_ports::ConsentCheckMode::Warn,
-            registration_policy: engine_ports::RegistrationPolicyMode::Notify,
-            require_authorization_response_issuer: false,
+            consent_check: policy.consent_check,
+            registration_policy: policy.registration_policy,
+            require_authorization_response_issuer: policy.require_authorization_response_issuer,
+            metadata_type: policy.metadata_type,
+            request_encryption: policy.request_encryption,
+            issuance_selection: policy.issuance_selection,
             notifications: std::sync::Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),

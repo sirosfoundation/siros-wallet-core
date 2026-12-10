@@ -1,4 +1,5 @@
 use engine_core::oid4vci::deferred::*;
+use engine_core::oid4vci::encryption::RequestEncryptionNeed;
 use engine_core::oid4vci::token::TokenResponse;
 use engine_core::oid4vci::types::IssuerMetadata;
 use engine_ports::{Clock, FetchPurpose, Host, HttpClient, HttpError, HttpRequest};
@@ -142,6 +143,7 @@ async fn polls_until_the_credential_is_ready() {
         "flow-1",
         None,
         "UniversityDegree",
+        RequestEncryptionNeed::default(),
     )
     .await
     .expect("credential");
@@ -165,6 +167,7 @@ async fn times_out_after_the_max_attempts() {
         "flow-1",
         None,
         "UniversityDegree",
+        RequestEncryptionNeed::default(),
     )
     .await
     .expect_err("timeout");
@@ -193,6 +196,7 @@ async fn a_non_200_non_202_is_terminal() {
             "flow-1",
             None,
             "UniversityDegree",
+            RequestEncryptionNeed::default(),
         )
         .await,
         Err(DeferredError::Status(404))

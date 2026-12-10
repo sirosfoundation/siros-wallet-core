@@ -366,6 +366,10 @@ fn test_context(
             consent_check: engine_ports::ConsentCheckMode::Warn,
             registration_policy: mode,
             require_authorization_response_issuer: false,
+            metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+            request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
+            ),
+            issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
             notifications: Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),

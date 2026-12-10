@@ -57,6 +57,12 @@ const engine = new WasmEngine({
   // The trust decisions (the go-trust AuthZEN shape).
   pdp: { evaluate: async (request) => ({ trusted: true }) },
 
+  // The deployment policies (optional), each a setting of the Go engine:
+  // metadataType, requireAuthorizationResponseIssuer,
+  // opportunisticRequestEncryption, consentCheck, registrationPolicy and
+  // issuanceSelection. An unknown member or value fails the constructor.
+  policy: { metadataType: 'prefer-signed', consentCheck: 'warn' },
+
   // The flow stash — localStorage keeps the authorization-code resume
   // across a page reload.
   kv: {

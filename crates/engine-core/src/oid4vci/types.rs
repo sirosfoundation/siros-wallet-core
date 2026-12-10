@@ -49,10 +49,12 @@ pub enum OfferError {
 
 // ─── Issuer Metadata (OpenID4VCI §11.2) ───────────────────────────────────
 
-/// The `metadata_type` policy: how the engine negotiates signed vs unsigned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The `metadata_type` policy: how the engine negotiates signed vs unsigned. Deployment
+/// policy: the Go engine's `http_client.metadata_type`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MetadataType {
     /// Try signed first; fall back to unsigned on HTTP 406 (default).
+    #[default]
     PreferSigned,
     /// Only signed; a 406 or verification failure is terminal.
     RequireSigned,
@@ -65,26 +67,39 @@ pub enum MetadataType {
 }
 
 impl MetadataType {
-    /// Parses the config string. Unknown values answer `PreferSigned`.
-    pub fn from_config(config: &str) -> Self {
-        match config {
-            "require-signed" => Self::RequireSigned,
-            "prefer-unsigned" => Self::PreferUnsigned,
-            "require-unsigned" => Self::RequireUnsigned,
-            "any" => Self::Any,
-            _ => Self::PreferSigned,
+    /// The policy a deployment names: one of the Go engine's `http_client.metadata_type` values.
+    /// `None` for another name, which a deployment's configuration refuses.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "prefer-signed" => Some(Self::PreferSigned),
+            "require-signed" => Some(Self::RequireSigned),
+            "prefer-unsigned" => Some(Self::PreferUnsigned),
+            "require-unsigned" => Some(Self::RequireUnsigned),
+            "any" => Some(Self::Any),
+            _ => None,
         }
     }
 
-    /// The `Accept` header for the first attempt.
+    /// Whether the policy admits a document served signed (`true`) or unsigned (`false`).
+    /// `require-signed` refuses an unsigned document, and `require-unsigned` a signed one
+    /// (OpenID4VCI 1.0 §12.2.2; the Go engine's `http_client.metadata_type`).
+    #[must_use]
+    pub fn admits(&self, signed: bool) -> bool {
+        match self {
+            Self::RequireSigned => signed,
+            Self::RequireUnsigned => !signed,
+            Self::PreferSigned | Self::PreferUnsigned | Self::Any => true,
+        }
+    }
+
+    /// The `Accept` header for the first attempt. A `require-*` policy asks for its form alone.
     pub fn accept_header(&self) -> &str {
         match self {
-            Self::PreferSigned | Self::RequireSigned => {
-                "application/openid-credential-issuer+jwt, application/json"
-            }
-            Self::PreferUnsigned | Self::RequireUnsigned => {
-                "application/json, application/openid-credential-issuer+jwt"
-            }
+            Self::PreferSigned => "application/openid-credential-issuer+jwt, application/json",
+            Self::RequireSigned => "application/openid-credential-issuer+jwt",
+            Self::PreferUnsigned => "application/json, application/openid-credential-issuer+jwt",
+            Self::RequireUnsigned => "application/json",
             Self::Any => "application/json, application/openid-credential-issuer+jwt, */*",
         }
     }
@@ -216,6 +231,15 @@ pub enum IssuerMetadataError {
         expected: String,
         /// What the document said.
         actual: String,
+    },
+    /// The issuer served the form the `metadata_type` policy refuses: `signed` is the served
+    /// form.
+    #[error("oid4vci: the metadata_type policy {policy:?} refuses metadata served {}", if *signed { "signed" } else { "unsigned" })]
+    FormRefused {
+        /// The deployment's policy.
+        policy: MetadataType,
+        /// Whether the issuer served the document signed.
+        signed: bool,
     },
     /// A signed document failed verification (terminal; never a fallback).
     #[error("oid4vci: signed metadata verification failed")]

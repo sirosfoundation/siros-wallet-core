@@ -267,6 +267,9 @@ fn engine(
         consent_check: engine_ports::ConsentCheckMode::parse(&config.consent_check),
         registration_policy: engine_ports::RegistrationPolicyMode::Notify,
         require_authorization_response_issuer: false,
+        metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+        request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+        issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
         notifications: Arc::new(
             engine_core::oid4vci::notification::NotificationContexts::default(),
         ),
@@ -350,6 +353,9 @@ fn fallback_engine(
         consent_check: engine_ports::ConsentCheckMode::Warn,
         registration_policy: engine_ports::RegistrationPolicyMode::Notify,
         require_authorization_response_issuer: false,
+        metadata_type: engine_core::oid4vci::types::MetadataType::default(),
+        request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(),
+        issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
         notifications: Arc::new(
             engine_core::oid4vci::notification::NotificationContexts::default(),
         ),

@@ -76,6 +76,15 @@ pub async fn resolve_issuer_metadata(
                 let mut metadata = parse_metadata(&response.body, &response.headers)
                     .map_err(|_| IssuerMetadataError::NotAnObject)?;
 
+                // The deployment's `metadata_type` policy: a `require-*` policy refuses the
+                // other form (OpenID4VCI 1.0 §12.2.2).
+                if !metadata_type.admits(metadata.is_signed) {
+                    return Err(IssuerMetadataError::FormRefused {
+                        policy: metadata_type,
+                        signed: metadata.is_signed,
+                    });
+                }
+
                 // Exact identity: `credential_issuer` must equal the
                 // identifier as received.
                 if metadata.credential_issuer != credential_issuer {

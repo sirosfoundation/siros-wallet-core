@@ -28,7 +28,6 @@ use wmp_core::methods::*;
 use trust::TrustError;
 
 use crate::runtime::{FlowContext, FlowHandler};
-use types::MetadataType;
 
 /// The OID4VCI flow handler: the full S1+S2 issuance flow — parse the
 /// offer, resolve the issuer metadata, discover the AS, exchange the
@@ -181,11 +180,10 @@ impl FlowHandler for Oid4vciFlow {
             )
             .await;
 
-        let metadata_type = MetadataType::PreferSigned;
         let issuer_metadata = issuer::resolve_issuer_metadata(
             ctx.http().as_ref(),
             &offer.credential_issuer,
-            metadata_type,
+            ctx.ports.metadata_type,
             false,
         )
         .await
@@ -307,11 +305,14 @@ impl FlowHandler for Oid4vciFlow {
                     .collect()
             })
             .unwrap_or_default();
-        let policy = selection::SelectionPolicy::parse(
-            offer_params
-                .get("issuance_selection_policy")
-                .and_then(|v| v.as_str()),
-        );
+        // The flow start's policy, else the deployment's.
+        let policy = match offer_params
+            .get("issuance_selection_policy")
+            .and_then(|v| v.as_str())
+        {
+            Some(named) => selection::SelectionPolicy::parse(Some(named)),
+            None => ctx.ports.issuance_selection,
+        };
         let selection = selection::select_configurations(
             ctx,
             &params.flow_id,
@@ -1029,7 +1030,7 @@ async fn resume_authorization_code(
     let issuer_metadata = issuer::resolve_issuer_metadata(
         ctx.http().as_ref(),
         &offer.credential_issuer,
-        MetadataType::PreferSigned,
+        ctx.ports.metadata_type,
         false,
     )
     .await
@@ -1812,6 +1813,7 @@ async fn request_and_deliver(
         reissuance_kid: deliver.reissuance_kid,
         key_preference: Some(deliver.key_preference),
         now_unix: ctx.clock().now_unix(),
+        request_encryption: ctx.ports.request_encryption,
     };
     let credential = credential::request_credential_with_retry(
         ctx.http().as_ref(),
@@ -1860,6 +1862,10 @@ async fn request_and_deliver(
             // (issue #59: the JWE opens on the key's holder).
             aux.encryption,
             configuration_id,
+            encryption::RequestEncryptionNeed {
+                policy: ctx.ports.request_encryption,
+                response_encrypted: aux.encryption.is_some(),
+            },
         )
         .await
         .map_err(|err| flow_error(err.to_string()))?;

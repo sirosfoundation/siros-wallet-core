@@ -7689,6 +7689,11 @@ its contract and ends the flow with an error.
   `request_seed` and `request_proof`; a page with both proves. The proving module's
   `ZkpProvers.answer` turns a job on the wire into the answer on the wire, in the page's Web
   Worker.
+- engine-adapter-wasm reads the deployment policies from the config's `policy` member. Each member
+  is a setting of the Go engine, with its values and its default: `metadataType`,
+  `requireAuthorizationResponseIssuer`, `opportunisticRequestEncryption`, `consentCheck`,
+  `registrationPolicy` and `issuanceSelection`. The engine refuses an unknown member or value at
+  construction, as the Go engine refuses one at startup.
 - engine-conformance gives `setup.wallet`. The `host_ask` kinds `core_consent`, `authentication`
   and `act` script the other asks.
 - engine-adapter-server registers `main`'s flow (decision O1).

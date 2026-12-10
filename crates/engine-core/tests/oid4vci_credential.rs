@@ -283,6 +283,7 @@ async fn an_encrypted_batch_shaped_answer_is_the_credential() {
             auxiliary_data_to_wallet: &[],
             key_preference: None,
             now_unix: 1_000,
+            request_encryption: Default::default(),
         }),
         Some("nonce-1"),
     )
@@ -444,6 +445,7 @@ async fn an_encrypted_answer_to_the_offer_decrypts() {
             reissuance_kid: None,
             key_preference: None,
             now_unix: 1_000,
+            request_encryption: Default::default(),
         }),
         Some("nonce-1"),
     )
@@ -482,6 +484,7 @@ async fn a_plain_answer_after_the_offer_refuses() {
                 reissuance_kid: None,
                 key_preference: None,
                 now_unix: 1_000,
+                request_encryption: Default::default(),
             }),
             Some("nonce-1"),
         )
@@ -815,6 +818,7 @@ async fn a_dpop_bound_token_authorizes_the_credential_request_with_a_proof() {
             now_unix: 1_000,
             dpop_nonce: None,
         }),
+        request_encryption: Default::default(),
     };
     request_credential(
         &http,
@@ -915,6 +919,7 @@ async fn a_dpop_nonce_demand_on_the_credential_endpoint_is_retried_with_the_fres
             now_unix: 1_000,
             dpop_nonce: None,
         }),
+        request_encryption: Default::default(),
     };
     let response = request_credential(
         &http,
@@ -997,6 +1002,7 @@ async fn the_proof_header_identifies_the_key_with_the_jwk_and_the_thumbprint_kid
         key_preference: None,
         now_unix: 1_000,
         dpop: None,
+        request_encryption: Default::default(),
     };
     request_credential(
         &http,
@@ -1101,6 +1107,7 @@ async fn a_bearer_token_does_not_carry_a_dpop_proof() {
             now_unix: 1_000,
             dpop_nonce: None,
         }),
+        request_encryption: Default::default(),
     };
     // A Bearer token: the Bearer scheme, and no DPoP header even
     // with the key available.
@@ -1327,6 +1334,7 @@ async fn a_client_held_key_opens_the_response_through_the_decrypt_ask() {
             reissuance_kid: None,
             key_preference: None,
             now_unix: 1_000,
+            request_encryption: Default::default(),
         }),
         Some("nonce-1"),
     )
@@ -1395,6 +1403,7 @@ async fn a_refusing_host_keeps_the_engine_held_pair() {
             reissuance_kid: None,
             key_preference: None,
             now_unix: 1_000,
+            request_encryption: Default::default(),
         }),
         Some("nonce-1"),
     )
@@ -1655,4 +1664,97 @@ async fn an_unimplemented_alg_list_is_not_negotiated_around() {
         http.sent.lock().expect("lock").is_empty(),
         "nothing was sent to the issuer"
     );
+}
+
+// ─── The request-encryption policy (G8) ───────────────────────────────────
+
+/// The issuer's request-encryption metadata, with a usable P-256 key.
+fn request_encryption(required: bool) -> serde_json::Value {
+    serde_json::json!({
+        "jwks": { "keys": [{
+            "kty": "EC", "crv": "P-256",
+            "x": "PrFW9c4Y65Xu5lpKLRCpWs09L-0Ncls6CzjsbLphBeE",
+            "y": "pwtQj6DVTT2vH87uqzLmRBhGlVVeK7Pk9iu5liBzttw",
+            "kid": "test-issuer-key", "use": "enc", "alg": "ECDH-ES"
+        }]},
+        "enc_values_supported": ["A256GCM"],
+        "encryption_required": required
+    })
+}
+
+/// The Go engine encrypts a Credential Request when the issuer requires it, when the request
+/// asks for an encrypted response, or when opportunistic encryption is on
+/// (go-wallet-backend `internal/engine/oid4vci.go:3254`,
+/// `features.disable_opportunistic_request_encryption`).
+#[test]
+fn the_request_encryption_policy_encrypts_as_the_go_engine_does() {
+    use engine_core::oid4vci::encryption::{
+        request_body, RequestEncryptionNeed, RequestEncryptionPolicy,
+    };
+    use RequestEncryptionPolicy::{Opportunistic, WhenNeeded};
+    // (policy, required, response encrypted, the content type sent)
+    let rows = [
+        (Opportunistic, false, false, "application/jwt"),
+        (Opportunistic, true, false, "application/jwt"),
+        (Opportunistic, false, true, "application/jwt"),
+        (WhenNeeded, false, false, "application/json"),
+        (WhenNeeded, true, false, "application/jwt"),
+        (WhenNeeded, false, true, "application/jwt"),
+    ];
+    let body = serde_json::json!({ "credential_configuration_id": "UniversityDegree" });
+    for (policy, required, response_encrypted, sent) in rows {
+        let mut metadata = test_metadata();
+        metadata.credential_request_encryption = Some(request_encryption(required));
+        let request = request_body(
+            &metadata,
+            &body,
+            RequestEncryptionNeed {
+                policy,
+                response_encrypted,
+            },
+        )
+        .expect("a usable key encrypts");
+        assert_eq!(
+            request.content_type, sent,
+            "{policy:?}, required {required}, response encrypted {response_encrypted}"
+        );
+        let jwe = request.bytes.split(|byte| *byte == b'.').count() == 5;
+        assert_eq!(
+            jwe,
+            sent == "application/jwt",
+            "{policy:?}: the body follows its type"
+        );
+    }
+}
+
+/// The deployment's policy reaches the Credential Request: under `WhenNeeded`, an issuer that
+/// publishes request encryption without requiring it gets the plain body.
+#[tokio::test]
+async fn the_credential_request_follows_the_deployments_policy() {
+    let mut metadata = test_metadata();
+    metadata.credential_request_encryption = Some(request_encryption(false));
+    let http = FakeHttp {
+        status: 200,
+        body: br#"{"credential":"plain-credential-1"}"#.to_vec(),
+        sent: std::sync::Mutex::new(Vec::new()),
+        last_headers: std::sync::Mutex::new(Vec::new()),
+    };
+    let aux = CredentialRequestAux {
+        request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::WhenNeeded,
+        ..CredentialRequestAux::default()
+    };
+    request_credential(
+        &http,
+        &FakeHost,
+        &metadata,
+        &test_token(),
+        "UniversityDegree",
+        "flow-1",
+        Some(&aux),
+        Some("nonce-1"),
+    )
+    .await
+    .expect("the plain request");
+    let sent = String::from_utf8_lossy(&http.last_sent()).into_owned();
+    assert!(sent.starts_with('{'), "the plain body is JSON: {sent}");
 }

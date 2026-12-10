@@ -165,6 +165,13 @@ impl EngineServer {
             // The FAPI `iss` knob (ENGINE_REQUIRE_AUTHORIZATION_RESPONSE_ISSUER,
             // go-wallet-backend#551's WALLET_SECURITY_* twin): off by default.
             require_authorization_response_issuer: config.require_authorization_response_issuer,
+            // ENGINE_METADATA_TYPE. An unrecognised name is the default, like the rest of the
+            // container's variables (`Config::from_env`).
+            metadata_type: engine_core::oid4vci::types::MetadataType::parse(&config.metadata_type)
+                .unwrap_or_default(),
+            request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
+            ),
+            issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
             notifications: std::sync::Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),
@@ -283,6 +290,13 @@ impl EngineServer {
             consent_check: engine_ports::ConsentCheckMode::Warn,
             registration_policy: engine_ports::RegistrationPolicyMode::Notify,
             require_authorization_response_issuer: config.require_authorization_response_issuer,
+            // ENGINE_METADATA_TYPE. An unrecognised name is the default, like the rest of the
+            // container's variables (`Config::from_env`).
+            metadata_type: engine_core::oid4vci::types::MetadataType::parse(&config.metadata_type)
+                .unwrap_or_default(),
+            request_encryption: engine_core::oid4vci::encryption::RequestEncryptionPolicy::default(
+            ),
+            issuance_selection: engine_core::oid4vci::selection::SelectionPolicy::default(),
             notifications: std::sync::Arc::new(
                 engine_core::oid4vci::notification::NotificationContexts::default(),
             ),

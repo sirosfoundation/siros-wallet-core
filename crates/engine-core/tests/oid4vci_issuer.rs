@@ -185,3 +185,104 @@ async fn refuses_a_non_200_answer() {
         Err(IssuerMetadataError::Status(500))
     ));
 }
+
+/// An issuer that serves one form, and records the `Accept` header of each request.
+struct OneFormIssuer {
+    signed: bool,
+    accepts: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl HttpClient for OneFormIssuer {
+    async fn send(&self, request: HttpRequest) -> Result<engine_ports::HttpResponse, HttpError> {
+        let accept = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("accept"))
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        self.accepts.lock().expect("lock").push(accept);
+        let document = serde_json::json!({
+            "credential_issuer": "https://issuer.example",
+            "credential_configurations_supported": {}
+        });
+        let (content_type, body) = if self.signed {
+            // A compact JWS of the document: header, payload and a signature segment.
+            let encode = |value: &serde_json::Value| {
+                use base64::Engine;
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+            };
+            let header =
+                serde_json::json!({ "alg": "ES256", "typ": "openid-credential-issuer+jwt" });
+            (
+                "application/openid-credential-issuer+jwt",
+                format!("{}.{}.c2ln", encode(&header), encode(&document)).into_bytes(),
+            )
+        } else {
+            ("application/json", document.to_string().into_bytes())
+        };
+        Ok(engine_ports::HttpResponse {
+            status: 200,
+            headers: vec![("content-type".to_owned(), content_type.to_owned())],
+            body,
+        })
+    }
+}
+
+/// The `metadata_type` policy of the Go engine's `http_client.metadata_type`
+/// (go-wallet-backend `pkg/config/config.go:522-545`): `require-signed` asks for the signed form
+/// alone and refuses unsigned metadata, `require-unsigned` asks for `application/json` alone and
+/// refuses signed metadata, and the other policies admit both forms.
+#[tokio::test]
+async fn the_metadata_type_policy_asks_for_and_admits_its_forms() {
+    const JWT: &str = "application/openid-credential-issuer+jwt";
+    const JSON: &str = "application/json";
+    // (policy name, the form served, admitted, the Accept header's media types)
+    let rows: [(&str, bool, bool, &[&str]); 10] = [
+        ("prefer-signed", true, true, &[JWT, JSON]),
+        ("prefer-signed", false, true, &[JWT, JSON]),
+        ("require-signed", true, true, &[JWT]),
+        ("require-signed", false, false, &[JWT]),
+        ("prefer-unsigned", true, true, &[JSON, JWT]),
+        ("prefer-unsigned", false, true, &[JSON, JWT]),
+        ("require-unsigned", true, false, &[JSON]),
+        ("require-unsigned", false, true, &[JSON]),
+        ("any", true, true, &[JSON, JWT]),
+        ("any", false, true, &[JSON, JWT]),
+    ];
+    for (name, signed, admitted, types) in rows {
+        let policy = MetadataType::parse(name).expect("a policy the Go engine names");
+        let http = OneFormIssuer {
+            signed,
+            accepts: std::sync::Mutex::new(Vec::new()),
+        };
+        let resolved =
+            resolve_issuer_metadata(&http, "https://issuer.example", policy, false).await;
+        match (admitted, resolved) {
+            (true, Ok(metadata)) => assert_eq!(metadata.is_signed, signed, "{name}"),
+            (false, Err(IssuerMetadataError::FormRefused { signed: served, .. })) => {
+                assert_eq!(served, signed, "{name}");
+            }
+            (admitted, other) => {
+                panic!("{name} over signed={signed}: admitted {admitted}, resolved {other:?}")
+            }
+        }
+        let accepts = http.accepts.lock().expect("lock").clone();
+        let first: Vec<&str> = accepts
+            .first()
+            .map(|accept| {
+                accept
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.starts_with("*/"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(first, types, "{name}: the Accept header {accepts:?}");
+    }
+    assert_eq!(
+        MetadataType::parse("signed"),
+        None,
+        "an unknown policy name"
+    );
+}

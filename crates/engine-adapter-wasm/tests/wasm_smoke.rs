@@ -52,6 +52,11 @@ fn scripted_fetch() -> js_sys::Function {
 
 /// Builds the engine over the mock page.
 fn engine() -> WasmEngine {
+    WasmEngine::new(config().into()).expect("the engine builds over the mock page")
+}
+
+/// The mock page's config: the fetch, the host, the PDP and the clock.
+fn config() -> js_sys::Object {
     let host = js_sys::Object::new();
     js_sys::Reflect::set(
         &host,
@@ -85,8 +90,15 @@ fn engine() -> WasmEngine {
         &js_sys::Function::new_with_args("", "return 1700000000;"),
     )
     .expect("set the clock");
+    config
+}
 
-    WasmEngine::new(config.into()).expect("the engine builds over the mock page")
+/// The mock page's config with the `policy` member `policy`, JSON text.
+fn config_with_policy(policy: &str) -> JsValue {
+    let config = config();
+    let policy = js_sys::JSON::parse(policy).expect("the test policy is JSON");
+    js_sys::Reflect::set(&config, &JsValue::from_str("policy"), &policy).expect("set the policy");
+    config.into()
 }
 
 async fn call(engine: &WasmEngine, method: &str, params: JsValue) -> Result<JsValue, JsValue> {
@@ -310,5 +322,70 @@ async fn the_host_asks_cross_as_plain_objects_never_maps() {
     assert!(
         ver.contains("$serde_json::private::Number"),
         "the raw number rides the arbitrary_precision tag today (documented): {ver}"
+    );
+}
+
+/// The page's policy reaches the engine: under `require-signed` the flow refuses the mock
+/// issuer's unsigned metadata (the Go engine's `http_client.metadata_type`), and the default
+/// policy issues from the same issuer (the test above).
+#[wasm_bindgen_test]
+async fn the_pages_metadata_policy_refuses_unsigned_metadata() {
+    let engine = WasmEngine::new(config_with_policy(r#"{"metadataType": "require-signed"}"#))
+        .expect("the engine builds over the policy");
+    let session = call(
+        &engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect("the session creates");
+    let session_id = session_id_of(&session);
+    let err = call(
+        &engine,
+        "wmp.flow.start",
+        params(&format!(
+            r#"{{
+                "wmp": {{"session_id": "{session_id}", "version": "0.1"}},
+                "flow_id": "flow-js-policy-1", "flow_type": "oid4vci",
+                "params": {{
+                    "credential_issuer": "https://issuer.example",
+                    "credential_configuration_ids": ["UniversityDegree"],
+                    "grants": {{"urn:ietf:params:oauth:grant-type:pre-authorized_code": {{
+                        "pre-authorized_code": "preauth-js-policy-1"
+                    }}}}
+                }}
+            }}"#
+        )),
+    )
+    .await
+    .expect_err("require-signed refuses unsigned metadata");
+    let detail: serde_json::Value = serde_wasm_bindgen::from_value(err).unwrap_or_default();
+    let reason = detail
+        .pointer("/data/reason")
+        .and_then(|reason| reason.as_str())
+        .unwrap_or_default();
+    assert!(
+        reason.contains("metadata_type policy RequireSigned refuses metadata served unsigned"),
+        "the refusal was {detail}"
+    );
+}
+
+/// The Go engine refuses an unknown policy value at startup; the page's engine refuses it at
+/// construction.
+#[wasm_bindgen_test]
+fn an_unknown_policy_value_fails_the_construction() {
+    let refused = WasmEngine::new(config_with_policy(r#"{"consentCheck": "strict"}"#))
+        .err()
+        .and_then(|err| err.as_string())
+        .unwrap_or_default();
+    assert!(
+        refused.contains("policy.consentCheck"),
+        "the construction answered {refused:?}"
     );
 }

@@ -109,6 +109,18 @@ pub struct Ports {
     /// `authorization_response_iss_parameter_supported`. Advertised
     /// support always requires `iss`, regardless of this knob.
     pub require_authorization_response_issuer: bool,
+    /// The `metadata_type` policy (the Go `http_client.metadata_type`): which form of the issuer
+    /// metadata the engine asks for and admits. Deployment policy; the default is
+    /// prefer-signed.
+    pub metadata_type: crate::oid4vci::types::MetadataType,
+    /// When the engine encrypts a Credential Request that the issuer does not require encrypted
+    /// (the Go `features.disable_opportunistic_request_encryption`). Deployment policy; the
+    /// default is opportunistic.
+    pub request_encryption: crate::oid4vci::encryption::RequestEncryptionPolicy,
+    /// Who selects the configurations of a multi-configuration offer when the flow start names
+    /// no `issuance_selection_policy` (the Go `server.engine_issuance_selection_policy`).
+    /// Deployment policy; the default is issue_all.
+    pub issuance_selection: crate::oid4vci::selection::SelectionPolicy,
     /// The notification context registry (#527/#528): the ephemeral,
     /// in-process store the OID4VCI completions register their
     /// issuance contexts in and the `credential_notification` flows
