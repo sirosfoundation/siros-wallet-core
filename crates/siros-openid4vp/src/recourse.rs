@@ -274,7 +274,12 @@ pub enum DcApiErrors {
 
 /// What the caller does with an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::large_enum_variant, reason = "consumed where it is returned")]
+// `Delivery` outgrows `Cancel` by clippy's 200 bytes on a 64-bit target alone: a wasm32 build's
+// pointers and lengths take half the room.
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(clippy::large_enum_variant, reason = "consumed where it is returned")
+)]
 pub enum Reply {
     /// Delivers it.
     Deliver(Delivery),

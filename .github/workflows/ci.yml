@@ -202,6 +202,9 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # A lint can fire on one target alone: a type's size, or a std type's Drop.
+      - name: Clippy on the browser's target
+        run: cargo clippy --locked -p engine-adapter-wasm --target wasm32-unknown-unknown -- -D warnings
       - name: Install wasm-pack
         run: curl -sSLf https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
       - name: The browser smoke (Node's JS event loop)
