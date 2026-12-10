@@ -406,10 +406,11 @@ export interface RegisteredCredential {
 }
 
 /**
- * `registerCredential`'s answer for a format the core path reads: the registration, or the
- * reason the credential is unusable. The page leaves an unusable credential out of `wallet`.
+ * `registerCredential`'s answer for a format the core path reads: the credential under each
+ * format it registers under, or the reason the credential is unusable. The page puts each
+ * registered form in `wallet`, and leaves an unusable credential out.
  */
-export type Registration = { registered: RegisteredCredential } | { unusable: string };
+export type Registration = { registered: RegisteredCredential[] } | { unusable: string };
 
 export interface RegisteredDocument {
   key: string;

@@ -202,7 +202,7 @@ a Digital Credentials API request.
 ask:
 
 ```kotlin
-val credentials = store.all().mapNotNull { held ->
+val credentials = store.all().flatMap { held ->
     val registration = registerCredential(
         StoredCredential(
             id = held.id,                 // the id requestSign's key_id names
@@ -215,9 +215,9 @@ val credentials = store.all().mapNotNull { held ->
         Instant.now().epochSecond,
     )
     when (registration) {
-        is Registration.Registered -> registration.credential
-        is Registration.Unusable -> null  // registration.reason names the broken rule
-        null -> null
+        is Registration.Registered -> registration.credentials
+        is Registration.Unusable -> emptyList()  // registration.reason names the broken rule
+        null -> emptyList()
     }
 }
 ```
@@ -227,7 +227,12 @@ val credentials = store.all().mapNotNull { held ->
 - `Unusable` marks a credential that does not register, with the reason. An Issuer-signed `typ`
   other than `dc+sd-jwt` and `vc+sd-jwt` is one case. The app leaves that credential out, and
   the other credentials register.
-- A nym_auth mdoc registers under `zkp_req`. No `mso_mdoc` query then presents it.
+- `Registered` holds the credential under each format it presents in, all of one id (nym_auth
+  rulebook, "Non-disclosure"):
+  - a credential of the nym_auth `docType` under `zkp_req` alone, so no `mso_mdoc` query
+    presents it;
+  - an item-layout mdoc of another `docType`, such as a PID with `bsc` and `psc`, under
+    `mso_mdoc` and `zkp_req`. An `mso_mdoc` query for `bsc` or `psc` is refused.
 - The registration computes `bound`, the Trusted Authorities values and `usable`. The trust store
   is siros-trust's record: an array of `{type, value, certificates}`.
 - The display metadata the app resolved is optional: SD-JWT VC Type Metadata and `extends`, and

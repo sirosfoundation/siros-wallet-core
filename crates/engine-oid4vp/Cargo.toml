@@ -72,6 +72,9 @@ siros-testkit = { workspace = true, features = ["paso"] }
 # nym_auth 0.7's vectors, the test prover and its verifier, and the Verifier's checks.
 siros-zkp-catalogues = { workspace = true, features = ["plugin", "test-fixtures"] }
 serde_urlencoded = { workspace = true }
+# A host's registration of the item-layout PID under both its formats (nym_auth rulebook,
+# "Non-disclosure").
+engine-host-match = { path = "../engine-host-match" }
 
 [lints]
 workspace = true

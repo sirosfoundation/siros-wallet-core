@@ -1579,6 +1579,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "engine-core",
+ "engine-host-match",
  "engine-oid4vp-legacy",
  "engine-ports",
  "engine-trust-map",

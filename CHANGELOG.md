@@ -142,8 +142,14 @@ All notable changes to this workspace. The format follows
   it as `register_credential` over UniFFI, and engine-adapter-wasm as `registerCredential`. Each
   answers engine-ports' `RegisteredCredential`, or none for a format the core path holds no
   plug-in for. A credential that does not register is unusable: the answer gives the reason,
-  and the app's other credentials register (design decision 22). A nym_auth mdoc registers under
-  `zkp_req`.
+  and the app's other credentials register (design decision 22). A credential registers under
+  each format it presents in, all of one id (nym_auth rulebook, "Non-disclosure"):
+  - a credential of the nym_auth `docType` under `zkp_req` alone;
+  - an item-layout mdoc of another `docType`, such as a PID with `bsc` and `psc`, under
+    `mso_mdoc` and `zkp_req`. A plain `mso_mdoc` query presents its other data elements, as
+    `main` did.
+  The core's wallet holds each id once under each format, and the seed ask names only a
+  credential that a `zkp_req` query chose.
 - The npm package declares its JS surface in TypeScript: `WasmEngineConfig`, the host's
   callbacks with each ask and answer in engine-ports' serde shapes, the PDP, the flow stash,
   the fetch request and answer, and `registerCredential`'s `StoredCredential` and
@@ -183,8 +189,8 @@ All notable changes to this workspace. The format follows
   credentials of its `request_wallet` answer. `store_wallet` reads a credential store and
   `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).
   Each credential carries siros-trust's Trusted Authorities values from its issuer chain, and
-  whether the host holds its key and it is valid now. A nym_auth mdoc registers under `zkp_req`.
-  Each answer is a `Projection`: a credential that does not register is unusable, listed with its
+  whether the host holds its key and it is valid now. A nym_auth mdoc registers under `zkp_req`,
+  and an item-layout mdoc of another `docType` under `mso_mdoc` too. Each answer is a `Projection`: a credential that does not register is unusable, listed with its
   reason, and the others register.
 - The engine presents `zkp_req` on the core path for a host that proves (design §10.4, decision
   D2):

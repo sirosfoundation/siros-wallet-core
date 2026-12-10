@@ -58,7 +58,7 @@ fn the_page_registers_as_the_host_projection_does() {
             now: Timestamp(1_796_860_800),
         },
     ) {
-        Some(Registration::Registered(host)) => host,
+        Some(Registration::Registered(forms)) => forms.into_iter().collect::<Vec<_>>(),
         other => panic!("the host registers, got {other:?}"),
     };
     assert_eq!(

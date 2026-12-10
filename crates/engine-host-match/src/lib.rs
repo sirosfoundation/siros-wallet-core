@@ -5,8 +5,12 @@
 //!
 //! Each credential registers through its format's plug-in, as the core reads it:
 //! - `dc+sd-jwt`, and `vc+sd-jwt` as wallet states name it: siros-sdjwt's registration;
-//! - `mso_mdoc` holding a nym_auth attestation: the `zkp_req` plug-in's registration, under the
+//! - `mso_mdoc` of the nym_auth `docType`: the `zkp_req` plug-in's registration, under the
 //!   format `zkp_req` alone (nym_auth rulebook, "Non-disclosure");
+//! - an item-layout `mso_mdoc` of another `docType`, such as a PID that carries `bsc` and `psc`:
+//!   siros-mdoc's registration and the `zkp_req` plug-in's, both under the store's id. The
+//!   rulebook lets it present its other data elements in its own format, and siros-mdoc refuses
+//!   a query for `bsc` or `psc`;
 //! - any other `mso_mdoc`: siros-mdoc's registration.
 //!
 //! The core holds no plug-in for another format, so no such credential registers. A credential of
@@ -98,12 +102,36 @@ pub struct Resolved<'a> {
     pub response: Option<&'a str>,
 }
 
+/// A stored credential as the core reads it, under each format it registers under. Each form is
+/// one member of the `credentials` of the host's `request_wallet` answer, all of the store's id.
+#[derive(Debug, Clone)]
+pub struct Forms {
+    /// The credential under the format its plug-in reads it in: `dc+sd-jwt`, `mso_mdoc`, or
+    /// `zkp_req` for a credential of the nym_auth `docType`.
+    pub credential: RegisteredCredential,
+    /// The same credential under `zkp_req`, beside its `mso_mdoc` form: an item-layout
+    /// credential of another `docType` (the module documentation).
+    pub zkp_req: Option<RegisteredCredential>,
+}
+
+impl IntoIterator for Forms {
+    type Item = RegisteredCredential;
+    type IntoIter = std::iter::Chain<
+        std::iter::Once<RegisteredCredential>,
+        std::option::IntoIter<RegisteredCredential>,
+    >;
+
+    /// The forms, the credential's own first.
+    fn into_iter(self) -> Self::IntoIter {
+        std::iter::once(self.credential).chain(self.zkp_req)
+    }
+}
+
 /// What the registration makes of a stored credential of a format the core holds a plug-in for.
 #[derive(Debug)]
 pub enum Registration {
-    /// The credential as the core reads it: one member of the `credentials` of the host's
-    /// `request_wallet` answer.
-    Registered(RegisteredCredential),
+    /// The credential as the core reads it, under each format it registers under.
+    Registered(Forms),
     /// The registration refuses the credential, so it is unusable. The refusal names the
     /// credential and gives the reason. The host leaves it out of its answer.
     Unusable(ProjectionError),
@@ -112,7 +140,7 @@ pub enum Registration {
 impl Registration {
     /// The registration of a credential that `registered` registered, refused, or left to no
     /// plug-in.
-    fn of(registered: Result<Option<RegisteredCredential>, ProjectionError>) -> Option<Self> {
+    fn of(registered: Result<Option<Forms>, ProjectionError>) -> Option<Self> {
         match registered {
             Ok(registered) => registered.map(Self::Registered),
             Err(refusal) => Some(Self::Unusable(refusal)),
@@ -123,7 +151,8 @@ impl Registration {
 /// A host's stored credentials as the registration reads them, each in the store's order.
 #[derive(Debug, Default)]
 pub struct Projection {
-    /// The credentials that register: the `credentials` of the host's `request_wallet` answer.
+    /// The credentials that register, each under each format it registers under: the
+    /// `credentials` of the host's `request_wallet` answer.
     pub credentials: Vec<RegisteredCredential>,
     /// The credentials the registration refuses, each with its reason.
     pub unusable: Vec<ProjectionError>,
@@ -134,7 +163,7 @@ impl FromIterator<Registration> for Projection {
         let mut projection = Self::default();
         for registration in registrations {
             match registration {
-                Registration::Registered(credential) => projection.credentials.push(credential),
+                Registration::Registered(forms) => projection.credentials.extend(forms),
                 Registration::Unusable(refusal) => projection.unusable.push(refusal),
             }
         }
@@ -233,11 +262,17 @@ pub fn state_wallet(state: &WalletState, provisioned: Provisioned<'_>) -> Projec
         .collect()
 }
 
-/// A registration's parts: its format, view and document, and what its stored form states.
-struct Parts {
+/// One format's registration of a credential: the format, the view and the document.
+struct Form {
     format: &'static str,
     view: Vec<u8>,
     document: (&'static str, Vec<u8>),
+}
+
+/// A registration's parts: its forms, and what its stored form states.
+struct Parts {
+    form: Form,
+    zkp_req: Option<Form>,
     holder: Holder,
     chain: Option<IssuerChain>,
     validity: (Option<f64>, Option<f64>),
@@ -270,7 +305,7 @@ fn registered(
     key: bool,
     resolved: &Resolved<'_>,
     provisioned: Provisioned<'_>,
-) -> Result<Option<RegisteredCredential>, ProjectionError> {
+) -> Result<Option<Forms>, ProjectionError> {
     let registration = match format {
         SD_JWT_VC | "vc+sd-jwt" => sd_jwt(id, data, resolved)?,
         MSO_MDOC => mdoc(id, data, resolved)?,
@@ -288,7 +323,7 @@ fn registered(
     .facts(holder);
     let kinds = std::iter::once("aki")
         .chain([StoreType::EtsiTl, StoreType::OpenidFederation].map(StoreType::as_str));
-    let authorities = kinds
+    let authorities: Vec<HeldAuthority> = kinds
         .filter_map(|kind| facts.authority(&AuthorityType::of(kind)))
         .map(|held| HeldAuthority {
             kind: held.kind.to_string(),
@@ -298,22 +333,28 @@ fn registered(
     let now = provisioned.now.0 as f64;
     let (not_before, not_after) = registration.validity;
     let usable = !not_before.is_some_and(|at| now < at) && !not_after.is_some_and(|at| now >= at);
-    let view = String::from_utf8(registration.view).map_err(|e| ProjectionError::View {
-        credential: id.to_owned(),
-        cause: e.to_string(),
-    })?;
-    let (key, document) = registration.document;
-    Ok(Some(RegisteredCredential {
-        id: id.to_owned(),
-        format: registration.format.to_owned(),
-        view,
-        documents: vec![RegisteredDocument {
-            key: key.to_owned(),
-            content: URL_SAFE_NO_PAD.encode(document),
-        }],
-        bound: holder == Holder::Bound,
-        authorities,
-        usable,
+    let credential = |form: Form| -> Result<RegisteredCredential, ProjectionError> {
+        let view = String::from_utf8(form.view).map_err(|e| ProjectionError::View {
+            credential: id.to_owned(),
+            cause: e.to_string(),
+        })?;
+        let (key, document) = form.document;
+        Ok(RegisteredCredential {
+            id: id.to_owned(),
+            format: form.format.to_owned(),
+            view,
+            documents: vec![RegisteredDocument {
+                key: key.to_owned(),
+                content: URL_SAFE_NO_PAD.encode(document),
+            }],
+            bound: holder == Holder::Bound,
+            authorities: authorities.clone(),
+            usable,
+        })
+    };
+    Ok(Some(Forms {
+        credential: credential(registration.form)?,
+        zkp_req: registration.zkp_req.map(credential).transpose()?,
     }))
 }
 
@@ -391,22 +432,27 @@ fn sd_jwt(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projec
     let view = registered.view().as_bytes().to_vec();
     let validity = view_validity(id, &view)?;
     Ok(Parts {
-        format: SD_JWT_VC,
-        document: (
-            siros_sdjwt::DOCUMENT,
-            registered.document().as_bytes().to_vec(),
-        ),
-        view,
+        form: Form {
+            format: SD_JWT_VC,
+            document: (
+                siros_sdjwt::DOCUMENT,
+                registered.document().as_bytes().to_vec(),
+            ),
+            view,
+        },
+        zkp_req: None,
         holder: registered.holder(),
         chain,
         validity,
     })
 }
 
-/// The mdoc registration: the `zkp_req` plug-in's for a nym_auth attestation, else siros-mdoc's;
-/// the MSO's validity and the `x5chain`. An mdoc binds its device key (ISO/IEC 18013-5 §9.1.2.4).
-/// SD-JWT VC's Type Metadata and `extends` belong to no mdoc. A nym_auth credential's view holds
-/// its docType alone, so no display metadata registers with it.
+/// The mdoc registration (the module documentation): the `zkp_req` plug-in's for a nym_auth
+/// attestation, siros-mdoc's for every mdoc that may present in its own format; the MSO's
+/// validity and the `x5chain`. An mdoc binds its device key (ISO/IEC 18013-5 §9.1.2.4). SD-JWT
+/// VC's Type Metadata and `extends` belong to no mdoc. The `zkp_req` view holds the docType
+/// alone, so the display metadata registers with the `mso_mdoc` form, and a credential of the
+/// nym_auth `docType` takes none.
 fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, ProjectionError> {
     let misplaced = |member: &'static str| ProjectionError::Resolved {
         credential: id.to_owned(),
@@ -429,60 +475,72 @@ fn mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Parts, Projecti
         Some(validity.valid_until().seconds() as f64),
     );
     let chain = chain(id, stored.issuer_auth().x5chain().certificates())?;
-    let (format, view, document) =
-        match nym_auth::Registered::of(data) {
-            Ok(nym) => {
-                let displayed = [
-                    ("issuer_display", resolved.issuer_display),
-                    ("configuration", resolved.configuration),
-                    ("response", resolved.response),
-                ];
-                if let Some((member, _)) = displayed.iter().find(|(_, text)| text.is_some()) {
-                    return Err(ProjectionError::Resolved {
-                        credential: id.to_owned(),
-                        member,
-                        cause: "display metadata, given for a nym_auth credential".to_owned(),
-                    });
-                }
-                (
-                    ZKP_REQ,
-                    nym.view().as_bytes().to_vec(),
-                    (nym_auth::DOCUMENT, nym.document().as_bytes().to_vec()),
-                )
-            }
-            Err(nym_auth::RegistrationError::NoLayout) => {
-                let resolved = siros_mdoc::registration::Resolved {
-                    issued: issued(id, resolved)?,
-                    ..siros_mdoc::registration::Resolved::default()
-                };
-                let registered = siros_mdoc::registration::Registered::of(data, &resolved)
-                    .map_err(|cause| ProjectionError::Mdoc {
-                        credential: id.to_owned(),
-                        cause,
-                    })?;
-                let document = registered.document().as_bytes().to_vec();
-                let key = siros_mdoc::issuer_signed::DOCUMENT;
-                (
-                    MSO_MDOC,
-                    registered.view().as_bytes().to_vec(),
-                    (key, document),
-                )
-            }
-            Err(cause) => {
-                return Err(ProjectionError::NymAuth {
+    let (form, zkp_req) = match nym_auth::Registered::of(data) {
+        Ok(nym) if nym.registers_in_own_format() => {
+            (own_mdoc(id, data, resolved)?, Some(nym_form(&nym)))
+        }
+        Ok(nym) => {
+            let displayed = [
+                ("issuer_display", resolved.issuer_display),
+                ("configuration", resolved.configuration),
+                ("response", resolved.response),
+            ];
+            if let Some((member, _)) = displayed.iter().find(|(_, text)| text.is_some()) {
+                return Err(ProjectionError::Resolved {
                     credential: id.to_owned(),
-                    cause,
-                })
+                    member,
+                    cause: "display metadata, given for a nym_auth credential".to_owned(),
+                });
             }
-        };
+            (nym_form(&nym), None)
+        }
+        Err(nym_auth::RegistrationError::NoLayout) => (own_mdoc(id, data, resolved)?, None),
+        Err(cause) => {
+            return Err(ProjectionError::NymAuth {
+                credential: id.to_owned(),
+                cause,
+            })
+        }
+    };
     Ok(Parts {
-        format,
-        view,
-        document,
+        form,
+        zkp_req,
         holder: Holder::Bound,
         chain,
         validity,
     })
+}
+
+/// siros-mdoc's registration of the mdoc, with the display metadata the host resolved.
+fn own_mdoc(id: &str, data: &str, resolved: &Resolved<'_>) -> Result<Form, ProjectionError> {
+    let resolved = siros_mdoc::registration::Resolved {
+        issued: issued(id, resolved)?,
+        ..siros_mdoc::registration::Resolved::default()
+    };
+    let registered =
+        siros_mdoc::registration::Registered::of(data, &resolved).map_err(|cause| {
+            ProjectionError::Mdoc {
+                credential: id.to_owned(),
+                cause,
+            }
+        })?;
+    Ok(Form {
+        format: MSO_MDOC,
+        view: registered.view().as_bytes().to_vec(),
+        document: (
+            siros_mdoc::issuer_signed::DOCUMENT,
+            registered.document().as_bytes().to_vec(),
+        ),
+    })
+}
+
+/// The `zkp_req` plug-in's registration of a nym_auth credential.
+fn nym_form(nym: &nym_auth::Registered) -> Form {
+    Form {
+        format: ZKP_REQ,
+        view: nym.view().as_bytes().to_vec(),
+        document: (nym_auth::DOCUMENT, nym.document().as_bytes().to_vec()),
+    }
 }
 
 /// The issuer chain of `certificates`, the signer's first; `None` without one.
