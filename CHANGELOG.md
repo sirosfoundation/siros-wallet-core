@@ -1077,6 +1077,13 @@ agreement:
 
 ### Changed
 
+- engine-oid4vp keeps each answer to the core with the ask it answers, and finds it by the ask:
+  the trust decisions, phase 2's fetches, and each round's signatures and format outputs. It
+  matched them by position. A round that answered and left a listed ask unasked ends the flow.
+  siros-openid4vp's `Evaluation`, `Entity` and `Action` derive `PartialEq`.
+- siros-zkp-catalogues reads a nym_auth query's core options from the nym_auth query in one
+  constructor (`NymQuery::new`), and siros-i18n's format call keeps each option's text beside
+  its choice.
 - siros-sdjwt registers an SD-JWT whose Issuer-signed `typ` is the legacy `vc+sd-jwt`, as `main`
   does (SD-JWT VC -18 §2.2.1's transition note; design decision 22).
   - `Registered::typ` gives the `SdJwtVcTyp` the credential carries.
