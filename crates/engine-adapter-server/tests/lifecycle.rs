@@ -64,6 +64,9 @@ async fn create_session(app: &axum::Router, id: &str, ttl: i64) -> String {
             "method": "wmp.session.create",
             "params": {
                 "wmp": { "version": "0.1" },
+                // Core 5.1/10.3: the deliveries this suite drives need
+                // the messaging capability negotiated.
+                "capabilities_offered": { "messaging": {} },
                 "security": { "mode": "tls" },
                 "ttl": ttl
             }

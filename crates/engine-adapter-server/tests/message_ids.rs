@@ -44,7 +44,7 @@ async fn post_wmp(server: &std::sync::Arc<EngineServer>, body: String) -> (Statu
 async fn create_session(server: &std::sync::Arc<EngineServer>) -> String {
     let (status, body) = post_wmp(
         server,
-        r#"{"jsonrpc":"2.0","id":"req-1","method":"wmp.session.create","params":{"wmp":{"version":"0.1"},"security":{"mode":"tls"}}}"#.to_owned(),
+        r#"{"jsonrpc":"2.0","id":"req-1","method":"wmp.session.create","params":{"wmp":{"version":"0.1"},"capabilities_offered":{"messaging":{}},"security":{"mode":"tls"}}}"#.to_owned(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

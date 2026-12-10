@@ -793,6 +793,17 @@ impl Peer {
         ) else {
             return Ok(());
         };
+        // §3.8.1 item 1 with §10.3: a deliver needs the `messaging`
+        // capability negotiated for the session — the refusal of
+        // §5.1's first arm, for every responder (the orchestrator option
+        // intercepts it first when enabled).
+        if !session.has_capability("messaging") {
+            return Err(RpcError::new(
+                ERR_CAPABILITY_NOT_SUPPORTED,
+                Some(serde_json::json!({ "unsupported": "messaging" })),
+            )
+            .into());
+        }
         if !ps.wmp.sender.is_empty() && ps.wmp.sender != self.participant_identifier(principal) {
             return Err(RpcError::code(ERR_NOT_AUTHORIZED).into());
         }

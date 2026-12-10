@@ -142,6 +142,9 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
             "params": {
                 "wmp": { "version": "0.1" },
                 "invitation_nonce": nonce,
+                // Core 5.1/10.3: the in-group delivery this session
+                // receives needs the messaging capability negotiated.
+                "capabilities_offered": { "messaging": {} },
                 "security": { "mode": "tls" }
             }
         })
@@ -170,6 +173,9 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
             "params": {
                 "wmp": { "version": "0.1" },
                 "invitation_nonce": nonce,
+                // Core 5.1/10.3: the in-group delivery this session
+                // receives needs the messaging capability negotiated.
+                "capabilities_offered": { "messaging": {} },
                 "security": { "mode": "tls" }
             }
         })
@@ -211,6 +217,9 @@ async fn the_invitation_flow_and_message_passing_end_to_end() {
             "method": "wmp.session.create",
             "params": {
                 "wmp": { "version": "0.1" },
+                // Core 5.1/10.3: A's deliver to B needs the messaging
+                // capability negotiated on A's own session.
+                "capabilities_offered": { "messaging": {} },
                 "security": { "mode": "tls" }
             }
         })

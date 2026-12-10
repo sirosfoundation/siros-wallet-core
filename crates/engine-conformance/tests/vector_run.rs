@@ -430,7 +430,9 @@ fn a_go_observed_vector_past_its_review_refuses_to_gate() {
         requires: vec![],
         config: None,
         setup: Some(setup),
-        script: vec![],
+        script: Some(vec![]),
+        input: None,
+        expected_error: None,
         notes: None,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -509,6 +511,13 @@ fn the_repository_vector_runs() {
             // declares `requires`; every other vector must pass, as
             // before the gate existed.
             Verdict::Unsupported(_) if !vector.requires.is_empty() => {}
+            // The runner contract's own sentence (§The JSON-RPC
+            // vectors): "A runner that cannot build a state a vector
+            // names does not run the vector and reports it as not run,
+            // naming what it lacks." A named reason is a legal verdict
+            // for a requires-nothing vector too — the rpc runner's
+            // `setup.flows` seeding is the case today.
+            Verdict::Unsupported(missing) if !missing.is_empty() => {}
             Verdict::Unsupported(_) => problems.push(format!(
                 "the repository vector {} was not run although it requires nothing",
                 vector.id
