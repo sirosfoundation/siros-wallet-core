@@ -161,7 +161,8 @@ crates in WASM; the engine core joins them in the same module.
 
 `create_engine_with_presentation` runs each presentation on the presentation core's path (design
 §10.4). `create_engine_with_proofs` adds the `zkp_req` format. An engine built with
-`create_engine` keeps every presentation on the engine's own flow.
+`create_engine` keeps every presentation on the engine's own flow. Each constructor throws
+`SdkException.Cannot` when the engine cannot be built, such as for an unknown `consent_check`.
 
 ```kotlin
 val engine = createEngineWithPresentation(EngineConfig(...), http, host, pdp, AppPresentationHost())
@@ -203,7 +204,7 @@ a Digital Credentials API request.
 ask:
 
 ```kotlin
-val credentials = store.all().mapNotNull { held ->
+val credentials = store.all().flatMap { held ->
     val registration = registerCredential(
         StoredCredential(
             id = held.id,                 // the id requestSign's key_id names
@@ -216,9 +217,9 @@ val credentials = store.all().mapNotNull { held ->
         Instant.now().epochSecond,
     )
     when (registration) {
-        is Registration.Registered -> registration.credential
-        is Registration.Unusable -> null  // registration.reason names the broken rule
-        null -> null
+        is Registration.Registered -> registration.credentials
+        is Registration.Unusable -> emptyList()  // registration.reason names the broken rule
+        null -> emptyList()
     }
 }
 ```
@@ -228,7 +229,12 @@ val credentials = store.all().mapNotNull { held ->
 - `Unusable` marks a credential that does not register, with the reason. An Issuer-signed `typ`
   other than `dc+sd-jwt` and `vc+sd-jwt` is one case. The app leaves that credential out, and
   the other credentials register.
-- A nym_auth mdoc registers under `zkp_req`. No `mso_mdoc` query then presents it.
+- `Registered` holds the credential under each format it presents in, all of one id (nym_auth
+  rulebook, "Non-disclosure"):
+  - a credential of the nym_auth `docType` under `zkp_req` alone, so no `mso_mdoc` query
+    presents it;
+  - an item-layout mdoc of another `docType`, such as a PID with `bsc` and `psc`, under
+    `mso_mdoc` and `zkp_req`. An `mso_mdoc` query for `bsc` or `psc` is refused.
 - The registration computes `bound`, the Trusted Authorities values and `usable`. The trust store
   is siros-trust's record: an array of `{type, value, certificates}`.
 - The display metadata the app resolved is optional: SD-JWT VC Type Metadata and `extends`, and
@@ -364,12 +370,25 @@ final class AppProofHost: ProofHost {
     }
 }
 
-let engine = createEngineWithProofs(config: config, http: http, host: host, pdp: pdp,
-                                    presentation: presentation, proofs: AppProofHost())
+let engine = try createEngineWithProofs(config: config, http: http, host: host, pdp: pdp,
+                                        presentation: presentation, proofs: AppProofHost())
 ```
 
 An engine created without a `ProofHost` runs a request with a `zkp_req` query on the engine's own
 flow, which asks the app's `requestVp` as before.
+
+### The issuance asks
+
+An `IssuanceHost`, given as a constructor's optional `issuance` argument, answers three issuance
+asks. Each ask and answer is JSON text in engine-ports' serde shape:
+- `requestKeyAttestation`: the Key Attestation of fresh WSCD keys for an `attestation` key proof
+  (OpenID4VCI 1.0 Appendix F.3);
+- `requestHolderCommitment`: the `psc` of the SIROS `org.siros.holder_commitments` extension;
+- `requestAuxiliaryData`: the values of the `to_issuer` Credential Auxiliary Data entries, such
+  as nym_auth's `psc` commitment.
+
+An engine without an `IssuanceHost` answers each ask `Unsupported`. A configuration that needs
+the answer then fails, and an optional auxiliary-data entry goes unsent.
 
 ## What the SDKs need from us
 

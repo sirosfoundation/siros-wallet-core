@@ -632,7 +632,10 @@ fn picked<'p, H: CoreHost>(
     let credential = wallet
         .credentials()
         .iter()
-        .find(|credential| credential.id == candidate.credential.id)
+        .find(|credential| {
+            credential.id == candidate.credential.id
+                && credential.format == candidate.credential.format
+        })
         .ok_or_else(|| fault(detail!("a candidate the wallet does not hold")))?;
     let query = request
         .query(view.pick.query)

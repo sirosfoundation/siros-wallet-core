@@ -729,6 +729,59 @@ fn the_wallet_state_registers_the_least_used_instance_of_each_batch() {
     assert_eq!(ids, ["12", "21"]);
 }
 
+/// A stored credential whose format names no delivery is unusable, with its reason: `zkp_req`,
+/// a presentation format (`zkp_req` §2), and a wallet-state entry whose format is unknown (the
+/// empty `format`, privatedata 3.1 §6).
+#[test]
+fn a_format_that_names_no_delivery_is_unusable() {
+    let held = Held {
+        label: "pid",
+        mdoc: false,
+        kind: IDC,
+        values: r#"{"given_name": "Jane"}"#,
+    };
+    let trust = TrustStore::parse("[]").expect("the empty store");
+    let provisioned = Provisioned {
+        trust: &trust,
+        now: NOW,
+    };
+    let mut credential = stored(&held, false);
+    credential.format = "zkp_req".to_owned();
+    let projection = store_wallet(std::slice::from_ref(&credential), provisioned);
+    assert!(projection.credentials.is_empty());
+    assert!(
+        matches!(
+            projection.unusable.as_slice(),
+            [ProjectionError::StoredAsZkpReq { .. }]
+        ),
+        "{:?}",
+        projection.unusable
+    );
+
+    let state = WalletState::parse(
+        &json!({
+            "schemaVersion": 4,
+            "credentials": [{"credentialId": 11, "format": "", "data": credential.data, "kid": "key",
+                "instanceId": 0, "batchId": 7, "credentialIssuerIdentifier": "",
+                "credentialConfigurationId": ""}],
+            "keypairs": [],
+            "presentations": [],
+        })
+        .to_string(),
+    )
+    .unwrap_or_else(|_| panic!("the wallet state parses"));
+    let projection = state_wallet(&state, provisioned);
+    assert!(projection.credentials.is_empty());
+    assert!(
+        matches!(
+            projection.unusable.as_slice(),
+            [ProjectionError::NoFormat { .. }]
+        ),
+        "{:?}",
+        projection.unusable
+    );
+}
+
 /// SD-JWT VC -28 §2.2.1: the Issuer-signed JWT's `typ` is `dc+sd-jwt`; -18 §2.2.1 accepts the
 /// legacy `vc+sd-jwt` too (design, reading 31). From the store and from the wallet state, a legacy
 /// credential registers and the core presents it with its Key Binding JWT. Another `typ` makes the
@@ -898,7 +951,11 @@ fn an_sca_attestation_whose_ts12_document_does_not_compose_is_unusable() {
     else {
         panic!("the resolved metadata registers");
     };
-    let keys: Vec<String> = documents(&registered)
+    assert!(
+        registered.zkp_req.is_none(),
+        "an SD-JWT VC has no zkp_req form"
+    );
+    let keys: Vec<String> = documents(&registered.credential)
         .into_iter()
         .map(|(key, _)| key)
         .collect();

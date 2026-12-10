@@ -96,8 +96,11 @@ fn attestation(sca: bool) -> RegisteredCredential {
         now: Timestamp(u64::try_from(common::NOW).expect("seconds")),
     };
     match engine_host_match::register(&stored, &resolved, provisioned) {
-        Some(Registration::Registered(registered)) => registered,
-        other => panic!("the attestation registers: {other:?}"),
+        Some(Registration::Registered(engine_host_match::Forms {
+            credential,
+            zkp_req: None,
+        })) => credential,
+        other => panic!("the attestation registers in its one format: {other:?}"),
     }
 }
 

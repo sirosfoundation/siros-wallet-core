@@ -9,21 +9,28 @@ use crate::cose::{Curve, SignatureAlgorithm};
 
 use super::error::DeviceKeyFault;
 
-/// The device key: its curve, the algorithm it signs with, and its point on P-256, which may be
-/// in compressed form. An AKP key has no curve and signs with its ML-DSA parameter set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The device key: its curve, the algorithm it signs with, and its public key: its point on
+/// P-256, which may be in compressed form, or its public bytes. An AKP key has no curve and signs
+/// with its ML-DSA parameter set.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DeviceKey {
     point: DevicePoint,
     alg: Option<SignatureAlgorithm>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum DevicePoint {
     P256(P256Key),
     P256Compressed(CompressedP256),
-    Other(Curve),
-    /// An AKP key (RFC 9964 §8.1): no curve; its algorithm is the key's.
-    Akp,
+    /// A key on another curve of Table 22, with its public bytes.
+    Other {
+        curve: Curve,
+        public: Vec<u8>,
+    },
+    /// An AKP key (RFC 9964 §8.1): no curve; its algorithm is the key's; its `pub`.
+    Akp {
+        public: Vec<u8>,
+    },
 }
 
 /// `kty` (RFC 9053, Section 7.1): 2 for an EC2 key, 1 for an OKP key; 7 for an AKP key (RFC 9964
@@ -75,13 +82,27 @@ impl DeviceKey {
             let sized = |label: i64| {
                 key.get_int(label)
                     .and_then(|v| v.bytes())
-                    .is_some_and(|bytes| bytes.len() == curve.key_length())
+                    .filter(|bytes| bytes.len() == curve.key_length())
             };
-            let y = kty == OKP || sized(-3) || matches!(key.get_int(-3), Some(Value::Bool(_)));
-            if !sized(-2) || !y {
-                return Err(DeviceKeyFault::Coordinate);
-            }
-            DevicePoint::Other(curve)
+            let x = sized(-2).ok_or(DeviceKeyFault::Coordinate)?;
+            // RFC 9053 §7.2: an OKP key's public key is its `x`. §7.1.1: an EC2 key's is its
+            // point, the SEC 1 encoding of `x` and `y`, or of `x` and the sign bit of `y`.
+            let public = match (kty, key.get_int(-3)) {
+                (OKP, _) => x.to_vec(),
+                (_, Some(Value::Bool(y_odd))) => {
+                    let mut point = vec![if *y_odd { 0x03 } else { 0x02 }];
+                    point.extend_from_slice(x);
+                    point
+                }
+                _ => {
+                    let y = sized(-3).ok_or(DeviceKeyFault::Coordinate)?;
+                    let mut point = vec![0x04];
+                    point.extend_from_slice(x);
+                    point.extend_from_slice(y);
+                    point
+                }
+            };
+            DevicePoint::Other { curve, public }
         };
         let alg = match key.get_int(3) {
             Some(stated) => match stated.as_int().and_then(SignatureAlgorithm::parse) {
@@ -111,7 +132,9 @@ impl DeviceKey {
             return Err(DeviceKeyFault::Public);
         }
         Ok(Self {
-            point: DevicePoint::Akp,
+            point: DevicePoint::Akp {
+                public: public.to_vec(),
+            },
             alg: Some(alg),
         })
     }
@@ -121,7 +144,9 @@ impl DeviceKey {
     pub fn p256(&self) -> Option<&P256Key> {
         match &self.point {
             DevicePoint::P256(key) => Some(key),
-            DevicePoint::P256Compressed(_) | DevicePoint::Other(_) | DevicePoint::Akp => None,
+            DevicePoint::P256Compressed(_)
+            | DevicePoint::Other { .. }
+            | DevicePoint::Akp { .. } => None,
         }
     }
 
@@ -130,17 +155,29 @@ impl DeviceKey {
     pub fn p256_compressed(&self) -> Option<&CompressedP256> {
         match &self.point {
             DevicePoint::P256Compressed(key) => Some(key),
-            DevicePoint::P256(_) | DevicePoint::Other(_) | DevicePoint::Akp => None,
+            DevicePoint::P256(_) | DevicePoint::Other { .. } | DevicePoint::Akp { .. } => None,
         }
     }
 
     /// The curve; `None` for an AKP key.
     #[must_use]
     pub fn curve(&self) -> Option<Curve> {
-        match self.point {
+        match &self.point {
             DevicePoint::P256(_) | DevicePoint::P256Compressed(_) => Some(Curve::P256),
-            DevicePoint::Other(curve) => Some(curve),
-            DevicePoint::Akp => None,
+            DevicePoint::Other { curve, .. } => Some(*curve),
+            DevicePoint::Akp { .. } => None,
+        }
+    }
+
+    /// The public bytes of a key on a curve other than P-256, or of an AKP key: an OKP key's `x`
+    /// (RFC 9053 §7.2), an EC2 key's SEC 1 point (§7.1.1), an AKP key's `pub` (RFC 9964 §8.1).
+    /// `None` for a P-256 key, whose point [`DeviceKey::p256`] and [`DeviceKey::p256_compressed`]
+    /// give.
+    #[must_use]
+    pub fn public_bytes(&self) -> Option<&[u8]> {
+        match &self.point {
+            DevicePoint::P256(_) | DevicePoint::P256Compressed(_) => None,
+            DevicePoint::Other { public, .. } | DevicePoint::Akp { public } => Some(public),
         }
     }
 

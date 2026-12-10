@@ -299,6 +299,63 @@ pub struct VerifierInfo {
     /// a nym_auth pseudonym) and the registry's `display_name` ride it
     /// verbatim. Absent when the PDP answered with no context.
     pub trust_context: Option<String>,
+    /// What the engine decided about the Verifier's registration certificate (issue #194).
+    /// Absent when the request stays within its registration, or when the policy is off.
+    #[uniffi(default = None)]
+    pub registration: Option<RegistrationFinding>,
+}
+
+/// The engine's finding on a Verifier's registration certificate. Mirrors
+/// `engine_ports::RegistrationFinding`.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct RegistrationFinding {
+    /// The finding's code.
+    pub code: RegistrationFindingCode,
+    /// The PDP's over-request report as JSON text, for [`RegistrationFindingCode::OverRequest`]:
+    /// go-trust's `reason.over_request_warnings`.
+    pub over_request: Option<String>,
+    /// The PDP's intended-use report as JSON text, for
+    /// [`RegistrationFindingCode::IntendedUseMismatch`]: go-trust's
+    /// `reason.intended_use_warnings`.
+    pub intended_use: Option<String>,
+}
+
+/// Why the engine recorded a registration finding. Mirrors
+/// `engine_ports::RegistrationFindingCode`.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationFindingCode {
+    /// The request carried no registration certificate (ETSI TS 119 472-2 RO-13).
+    Unregistered,
+    /// The request goes beyond the registration: the PDP reported over-requested claims.
+    OverRequest,
+    /// The request carried a registration certificate that nobody evaluated.
+    NotEvaluated,
+    /// The intended use the request names is not the one its registration certificate
+    /// describes (ETSI TS 119 475 Table 9 `intended_use_id`).
+    IntendedUseMismatch,
+}
+
+impl From<engine_ports::RegistrationFinding> for RegistrationFinding {
+    fn from(f: engine_ports::RegistrationFinding) -> Self {
+        Self {
+            code: match f.code {
+                engine_ports::RegistrationFindingCode::Unregistered => {
+                    RegistrationFindingCode::Unregistered
+                }
+                engine_ports::RegistrationFindingCode::OverRequest => {
+                    RegistrationFindingCode::OverRequest
+                }
+                engine_ports::RegistrationFindingCode::NotEvaluated => {
+                    RegistrationFindingCode::NotEvaluated
+                }
+                engine_ports::RegistrationFindingCode::IntendedUseMismatch => {
+                    RegistrationFindingCode::IntendedUseMismatch
+                }
+            },
+            over_request: f.over_request.map(|report| report.to_string()),
+            intended_use: f.intended_use.map(|report| report.to_string()),
+        }
+    }
 }
 
 impl From<engine_ports::VerifierInfo> for VerifierInfo {
@@ -312,7 +369,8 @@ impl From<engine_ports::VerifierInfo> for VerifierInfo {
             trusted: v.trusted,
             framework: v.framework,
             reason: v.reason,
-            trust_context: v.trust_context.and_then(|c| serde_json::to_string(&c).ok()),
+            trust_context: v.trust_context.map(|context| context.to_string()),
+            registration: v.registration.map(Into::into),
         }
     }
 }
@@ -373,13 +431,11 @@ impl From<engine_ports::MatchParams> for MatchParams {
     fn from(m: engine_ports::MatchParams) -> Self {
         Self {
             flow_id: m.flow_id,
-            dcql_query: m.dcql_query.and_then(|q| serde_json::to_string(&q).ok()),
+            dcql_query: m.dcql_query.map(|query| query.to_string()),
             scope: m.scope,
             verifier: m.verifier.into(),
             transaction_data: m.transaction_data,
-            client_metadata: m
-                .client_metadata
-                .and_then(|c| serde_json::to_string(&c).ok()),
+            client_metadata: m.client_metadata.map(|metadata| metadata.to_string()),
         }
     }
 }
@@ -440,6 +496,11 @@ pub struct VpParams {
     /// direct_post.jwt's JARM). Absent for a plain response mode.
     /// Mirrors `engine_ports::VpResponseEncryption`.
     pub response_encryption: Option<VpResponseEncryption>,
+    /// The Digital Credentials API channel's origin (OpenID4VP 1.0 §8.4): the KB-JWT's `aud`
+    /// and the mdoc `OpenID4VPDCAPIHandover`'s origin (B.2.6.2). Empty for the redirect response
+    /// modes.
+    #[uniffi(default = "")]
+    pub origin: String,
 }
 
 /// The request as the engine VERIFIED it — the embedded mirror of
@@ -489,10 +550,11 @@ impl From<engine_ports::VpParams> for VpParams {
             verifier_jwk_thumbprint: p.verifier_jwk_thumbprint,
             verifier_session_id: p.verifier_session_id,
             transaction_data: p.transaction_data,
-            dcql_query: p.dcql_query.and_then(|q| serde_json::to_string(&q).ok()),
+            dcql_query: p.dcql_query.map(|query| query.to_string()),
             selection_handle: p.selection_handle,
             verified_request: p.verified_request.map(Into::into),
             response_encryption: p.response_encryption.map(Into::into),
+            origin: p.origin,
         }
     }
 }
@@ -514,7 +576,7 @@ impl From<engine_ports::VpVerifiedRequest> for VpVerifiedRequest {
 impl From<engine_ports::VpResponseEncryption> for VpResponseEncryption {
     fn from(e: engine_ports::VpResponseEncryption) -> Self {
         Self {
-            jwk: serde_json::to_string(&e.jwk).unwrap_or_default(),
+            jwk: e.jwk.to_string(),
             alg: e.alg,
             enc: e.enc,
         }
@@ -674,6 +736,15 @@ impl std::fmt::Display for SdkError {
             Self::Internal => "internal",
         };
         write!(f, "engine-adapter-sdk: {text}")
+    }
+}
+
+/// An exception an app's callback raised outside `SdkException`: the host could not answer, for
+/// the exception's text. UniFFI's callback trampoline hands every other exception to this
+/// conversion; without it the engine panics.
+impl From<uniffi::UnexpectedUniFFICallbackError> for SdkError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Cannot(e.reason)
     }
 }
 
@@ -851,6 +922,28 @@ pub trait ProofHost: Send + Sync {
     async fn request_proof(&self, params: String) -> Result<String, SdkError>;
 }
 
+/// The issuance asks a page answers through its optional callbacks `keyAttestation`,
+/// `holderCommitment` and `auxiliaryData`: an optional host, given to a constructor's `issuance`
+/// argument. Each ask and each answer is JSON text in engine-ports' serde shape. An engine
+/// without it answers each ask `Unsupported`, and the issuance proceeds as the engine-ports
+/// defaults state.
+#[uniffi::export(callback_interface)]
+#[async_trait::async_trait]
+pub trait IssuanceHost: Send + Sync {
+    /// The Key Attestation of `count` fresh WSCD keys for an `attestation` key proof
+    /// (OpenID4VCI 1.0 Appendix F.3): `KeyAttestationParams` in, `KeyAttestationResult` out.
+    async fn request_key_attestation(&self, params: String) -> Result<String, SdkError>;
+
+    /// The `psc` commitment of the SIROS `org.siros.holder_commitments` extension:
+    /// `HolderCommitmentParams` in, `HolderCommitmentResult` out.
+    async fn request_holder_commitment(&self, params: String) -> Result<String, SdkError>;
+
+    /// The values of the `to_issuer` Credential Auxiliary Data entries (Credential Auxiliary Data
+    /// §6), such as nym_auth's `psc` commitment: `AuxiliaryDataParams` in, `AuxiliaryDataResult`
+    /// out.
+    async fn request_auxiliary_data(&self, params: String) -> Result<String, SdkError>;
+}
+
 // ─── The smoke test target ───────────────────────────────────────────────
 
 /// Drives one flow through both ports, end to end. This is the P0.4
@@ -955,14 +1048,6 @@ impl From<SigningKeyParams> for engine_ports::SigningKeyParams {
 pub struct SigningKeyResult {
     /// The public JWK as JSON text, public members only.
     pub jwk: String,
-}
-
-impl From<SigningKeyResult> for engine_ports::SigningKeyResult {
-    fn from(r: SigningKeyResult) -> Self {
-        Self {
-            jwk: serde_json::from_str(&r.jwk).unwrap_or_default(),
-        }
-    }
 }
 
 /// The response-encryption key ask (issue #59): the host generates a
@@ -1087,18 +1172,7 @@ impl From<engine_ports::AvailableCredential> for AvailableCredential {
     fn from(a: engine_ports::AvailableCredential) -> Self {
         Self {
             id: a.id,
-            display: a.display.and_then(|d| serde_json::to_string(&d).ok()),
-            format: a.format,
-            vct: a.vct,
-        }
-    }
-}
-
-impl From<AvailableCredential> for engine_ports::AvailableCredential {
-    fn from(a: AvailableCredential) -> Self {
-        Self {
-            id: a.id,
-            display: a.display.and_then(|text| serde_json::from_str(&text).ok()),
+            display: a.display.map(|display| display.to_string()),
             format: a.format,
             vct: a.vct,
         }
@@ -1113,15 +1187,6 @@ pub struct CredentialSelectionParams {
     pub flow_id: String,
     /// The configurations on offer, in the offer's order.
     pub available: Vec<AvailableCredential>,
-}
-
-impl From<CredentialSelectionParams> for engine_ports::CredentialSelectionParams {
-    fn from(p: CredentialSelectionParams) -> Self {
-        Self {
-            flow_id: p.flow_id,
-            available: p.available.into_iter().map(Into::into).collect(),
-        }
-    }
 }
 
 /// The selection answer: the SET of configurations the user chose
@@ -1155,15 +1220,16 @@ pub struct EvaluationRequest {
     pub subject: String,
     /// The key material, as the engine extracted it.
     pub key_material: Vec<u8>,
-    /// The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
-    /// certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
-    /// empty; every other evaluation leaves them empty.
-    pub mdoc_iacas: Vec<String>,
     /// The resource type being resolved, when there is one.
     pub resource_type: Option<String>,
     /// The evaluation's context, as JSON text (the client_id scheme,
     /// the response/redirect URIs, the trust chain, the attestation).
     pub context: String,
+    /// The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
+    /// certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
+    /// empty; every other evaluation leaves them empty.
+    #[uniffi(default = [])]
+    pub mdoc_iacas: Vec<String>,
 }
 
 impl From<engine_ports::EvaluationRequest> for EvaluationRequest {
@@ -1171,9 +1237,9 @@ impl From<engine_ports::EvaluationRequest> for EvaluationRequest {
         Self {
             subject: r.subject,
             key_material: r.key_material,
-            mdoc_iacas: r.mdoc_iacas,
             resource_type: r.resource_type,
             context: r.context.to_string(),
+            mdoc_iacas: r.mdoc_iacas,
         }
     }
 }
@@ -1192,16 +1258,6 @@ pub struct EvaluationResponse {
     /// human-facing name for the subject), consumed by the wallet's consent
     /// surfaces; uninterpreted elsewhere.
     pub context: Option<String>,
-}
-
-impl From<EvaluationResponse> for engine_ports::EvaluationResponse {
-    fn from(r: EvaluationResponse) -> Self {
-        Self {
-            trusted: r.trusted,
-            decision: r.decision,
-            context: r.context.and_then(|text| serde_json::from_str(&text).ok()),
-        }
-    }
 }
 
 /// The metadata resolution request. Mirrors

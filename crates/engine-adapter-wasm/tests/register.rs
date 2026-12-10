@@ -58,7 +58,7 @@ fn the_page_registers_as_the_host_projection_does() {
             now: Timestamp(1_796_860_800),
         },
     ) {
-        Some(Registration::Registered(host)) => host,
+        Some(Registration::Registered(forms)) => forms.into_iter().collect::<Vec<_>>(),
         other => panic!("the host registers, got {other:?}"),
     };
     assert_eq!(
@@ -82,6 +82,20 @@ fn the_page_registers_as_the_host_projection_does() {
     let declared = js_sys::JSON::parse(&declared.to_string()).expect("a JS object");
     engine_adapter_wasm::register::register_credential(declared, None, NOW)
         .expect("every declared member reads");
+
+    // A member `StoredCredential` does not declare is refused: `keyId` for `key_id` would
+    // register the credential unbound.
+    let misnamed = serde_json::json!({
+        "id": "held",
+        "format": "dc+sd-jwt",
+        "data": siros_testkit::sd_jwt_issuer::issue(&view).expect("an SD-JWT"),
+        "keyId": "key-1",
+    });
+    let misnamed = js_sys::JSON::parse(&misnamed.to_string()).expect("a JS object");
+    let refusal = engine_adapter_wasm::register::register_credential(misnamed, None, NOW)
+        .expect_err("an unknown member");
+    let refusal = refusal.as_string().expect("a reason");
+    assert!(refusal.contains("unknown field `keyId`"), "{refusal}");
 
     let unread = serde_json::json!({"id": "held", "format": "jwt_vc_json", "data": "e30"});
     let unread = js_sys::JSON::parse(&unread.to_string()).expect("a JS object");

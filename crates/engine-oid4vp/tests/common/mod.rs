@@ -407,7 +407,7 @@ impl Host for WalletHost {
             factors: vec![
                 AuthenticationFactor::Knowledge {
                     method: KnowledgeMethod::Pin,
-                    length: Some(6),
+                    length: std::num::NonZeroU32::new(6),
                 },
                 AuthenticationFactor::Possession {
                     holder: KeyHolder::LocalNativeWscd,
@@ -665,11 +665,22 @@ struct NoKv;
 
 #[async_trait::async_trait]
 impl engine_ports::KeyValue for NoKv {
-    async fn get(&self, _key: &str) -> Option<engine_ports::KeyValueEntry> {
-        None
+    async fn get(
+        &self,
+        _key: &str,
+    ) -> Result<Option<engine_ports::KeyValueEntry>, engine_ports::KeyValueError> {
+        Ok(None)
     }
-    async fn put(&self, _key: &str, _entry: engine_ports::KeyValueEntry) {}
-    async fn delete(&self, _key: &str) {}
+    async fn put(
+        &self,
+        _key: &str,
+        _entry: engine_ports::KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
+        Ok(())
+    }
+    async fn delete(&self, _key: &str) -> Result<(), engine_ports::KeyValueError> {
+        Ok(())
+    }
 }
 
 struct NoTelemetry;

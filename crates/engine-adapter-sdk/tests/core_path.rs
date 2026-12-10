@@ -317,7 +317,9 @@ fn present(params: Value, declines: bool) -> Presented {
             wallet: wallet(),
             declines,
         }),
-    );
+        None,
+    )
+    .expect("the engine");
     let created = request(
         &engine,
         "1",

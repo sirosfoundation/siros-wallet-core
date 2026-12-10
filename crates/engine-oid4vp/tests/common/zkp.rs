@@ -55,6 +55,12 @@ pub fn zkp_request(vector: &Vector) -> String {
 /// The test Verifier's request by URI for the vector in the Response Mode `mode`, sealed to its
 /// key.
 pub fn zkp_request_in(vector: &Vector, mode: &str) -> String {
+    request_of(&zkp_metadata(vector), &json!([zkp_query(vector)]), mode)
+}
+
+/// The test Verifier's request by URI of `queries` under `client_metadata`, in the Response Mode
+/// `mode` to its Response URI.
+pub fn request_of(client_metadata: &Value, queries: &Value, mode: &str) -> String {
     let payload = json!({
         "client_id": SAN,
         "response_type": "vp_token",
@@ -62,8 +68,8 @@ pub fn zkp_request_in(vector: &Vector, mode: &str) -> String {
         "nonce": NONCE,
         "response_uri": RESPONSE_URI,
         "state": STATE,
-        "client_metadata": zkp_metadata(vector),
-        "dcql_query": {"credentials": [zkp_query(vector)]},
+        "client_metadata": client_metadata,
+        "dcql_query": {"credentials": queries},
     });
     signed_object(&payload.to_string())
 }
@@ -120,18 +126,25 @@ impl Run {
     /// The presentation of the `nym` query in the one POST to the Response URI: the JWE's
     /// plaintext, opened with the Verifier's key, its `vp_token` read (zkp_req §6.1).
     pub fn presentation(&self) -> Vec<u8> {
-        let response = self.answer();
+        self.presentation_of(NYM)
+    }
+
+    /// The presentation of the query `query` in the one POST to the Response URI, its
+    /// `vp_token` read (OpenID4VP 1.0 §8.1).
+    pub fn presentation_of(&self, query: &str) -> Vec<u8> {
+        let response = self.response();
         URL_SAFE_NO_PAD
             .decode(
-                response["vp_token"][NYM][0]
+                response["vp_token"][query][0]
                     .as_str()
                     .expect("zkp_req §6.1: the presentation in base64url"),
             )
             .expect("base64url")
     }
 
-    /// The one POST to the Response URI: the JWE's plaintext, opened with the Verifier's key.
-    pub fn answer(&self) -> Value {
+    /// The Authorization Response of the one POST to the Response URI: the JWE's plaintext,
+    /// opened with the Verifier's key (OpenID4VP 1.0 §8.3.1).
+    pub fn response(&self) -> Value {
         let posted = self.http.posted();
         let [form] = posted.as_slice() else {
             panic!("§8.3.1: one POST to the Response URI, got {posted:?}")
@@ -158,15 +171,17 @@ pub async fn run(log: Arc<Log>, host: WalletHost, vector: &Vector) -> Run {
 
 /// The flow of the test Verifier's request in the Response Mode `mode` over `host`.
 pub async fn run_in(log: Arc<Log>, host: WalletHost, vector: &Vector, mode: &str) -> Run {
+    run_request(log, host, vector, zkp_request_in(vector, mode)).await
+}
+
+/// The flow of the test Verifier's `request` over `host`, its clock at the vector's proof time.
+pub async fn run_request(log: Arc<Log>, host: WalletHost, vector: &Vector, request: String) -> Run {
     let http = Arc::new(Http::new(
         Arc::clone(&log),
         vec![
             (
                 REQUEST_URI.to_owned(),
-                ok(
-                    "application/oauth-authz-req+jwt",
-                    zkp_request_in(vector, mode),
-                ),
+                ok("application/oauth-authz-req+jwt", request),
             ),
             (RESPONSE_URI.to_owned(), ok("application/json", "{}")),
         ],

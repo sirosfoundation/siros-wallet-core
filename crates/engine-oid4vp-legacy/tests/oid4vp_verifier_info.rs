@@ -619,20 +619,35 @@ mod flow_tests {
     struct MemKv(Mutex<rustc_hash::FxHashMap<String, Vec<u8>>>);
     #[async_trait::async_trait]
     impl KeyValue for MemKv {
-        async fn get(&self, key: &str) -> Option<KeyValueEntry> {
-            self.0.lock().ok()?.get(key).map(|value| KeyValueEntry {
-                value: value.clone(),
-                ttl_secs: None,
+        async fn get(
+            &self,
+            key: &str,
+        ) -> Result<Option<KeyValueEntry>, engine_ports::KeyValueError> {
+            Ok({
+                self.0
+                    .lock()
+                    .map_err(|e| engine_ports::KeyValueError(e.to_string()))?
+                    .get(key)
+                    .map(|value| KeyValueEntry {
+                        value: value.clone(),
+                        ttl_secs: None,
+                    })
             })
         }
-        async fn put(&self, key: &str, entry: KeyValueEntry) {
+        async fn put(
+            &self,
+            key: &str,
+            entry: KeyValueEntry,
+        ) -> Result<(), engine_ports::KeyValueError> {
             self.0
                 .lock()
                 .map(|mut store| store.insert(key.to_owned(), entry.value))
                 .ok();
+            Ok(())
         }
-        async fn delete(&self, key: &str) {
+        async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
             self.0.lock().map(|mut store| store.remove(key)).ok();
+            Ok(())
         }
     }
 

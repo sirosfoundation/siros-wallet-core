@@ -1,6 +1,12 @@
 //! The registration of a nym_auth credential under the format `zkp_req`: its view, and its
-//! IssuerSigned as the plug-in's document. A nym_auth credential registers here alone, so no
-//! `mso_mdoc` query presents it (nym_auth rulebook, "Non-disclosure").
+//! IssuerSigned as the plug-in's document. The nym_auth rulebook, "Non-disclosure", decides
+//! where else it registers:
+//! - a credential of the nym_auth `docType` registers here alone: "A Wallet Unit MUST NOT present
+//!   a credential of docType eu.europa.ec.eudi.nym_auth.1 other than in zkp_req";
+//! - an item-layout credential of another `docType`, such as a PID, also registers in its own
+//!   format: "A Wallet Unit MAY present the other data elements of an item-layout credential of
+//!   another docType in that credential's own format". siros-mdoc refuses a query for `bsc` or
+//!   `psc`.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -11,6 +17,7 @@ use siros_openid4vp::known_object;
 use siros_openid4vp::wallet::{DocumentBytes, ViewBytes};
 
 use super::json_text;
+use crate::catalogue::MDOC_DOCTYPE;
 use crate::layout::Layout;
 
 /// The document key under which the registration holds a nym_auth credential's IssuerSigned.
@@ -35,6 +42,7 @@ pub enum RegistrationError {
 pub struct Registered {
     view: Vec<u8>,
     document: Vec<u8>,
+    own_format: bool,
 }
 
 impl Registered {
@@ -48,16 +56,25 @@ impl Registered {
     /// attestation.
     pub fn of(stored: &str) -> Result<Self, RegistrationError> {
         let mdoc = StoredMdoc::parse(stored).map_err(RegistrationError::Stored)?;
-        if Layout::of(&mdoc).is_none() {
+        let Some(layout) = Layout::of(&mdoc) else {
             return Err(RegistrationError::NoLayout);
-        }
+        };
+        let own_format = layout == Layout::Item && *mdoc.doc_type() != MDOC_DOCTYPE;
         let view = Node::Object(known_object! {
             "type" => Some(json_text(mdoc.doc_type().as_str())),
         });
         Ok(Self {
             view: view.json_compact().to_string().into_bytes(),
             document: URL_SAFE_NO_PAD.encode(mdoc.issuer_signed()).into_bytes(),
+            own_format,
         })
+    }
+
+    /// Whether the credential also registers in its own format, `mso_mdoc`: an item-layout
+    /// credential of a `docType` other than nym_auth's (the module documentation).
+    #[must_use]
+    pub fn registers_in_own_format(&self) -> bool {
+        self.own_format
     }
 
     /// The view: `{"type": the docType}`.

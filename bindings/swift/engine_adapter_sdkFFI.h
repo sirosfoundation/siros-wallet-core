@@ -364,6 +364,24 @@ typedef void (*UniffiCallbackInterfaceHttpClientMethod0)(uint64_t, RustBuffer, U
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD0
+typedef void (*UniffiCallbackInterfaceIssuanceHostMethod0)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD1
+typedef void (*UniffiCallbackInterfaceIssuanceHostMethod1)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_ISSUANCE_HOST_METHOD2
+typedef void (*UniffiCallbackInterfaceIssuanceHostMethod2)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PDP_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PDP_METHOD0
 typedef void (*UniffiCallbackInterfacePdpMethod0)(uint64_t, RustBuffer, UniffiForeignFutureCompleteRustBuffer _Nonnull, uint64_t, UniffiForeignFuture* _Nonnull
@@ -462,6 +480,16 @@ typedef struct UniffiVTableCallbackInterfaceHttpClient {
     UniffiCallbackInterfaceHttpClientMethod0 _Nonnull send;
     UniffiCallbackInterfaceFree _Nonnull uniffiFree;
 } UniffiVTableCallbackInterfaceHttpClient;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_ISSUANCE_HOST
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_ISSUANCE_HOST
+typedef struct UniffiVTableCallbackInterfaceIssuanceHost {
+    UniffiCallbackInterfaceIssuanceHostMethod0 _Nonnull requestKeyAttestation;
+    UniffiCallbackInterfaceIssuanceHostMethod1 _Nonnull requestHolderCommitment;
+    UniffiCallbackInterfaceIssuanceHostMethod2 _Nonnull requestAuxiliaryData;
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+} UniffiVTableCallbackInterfaceIssuanceHost;
 
 #endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PDP
@@ -614,6 +642,11 @@ void uniffi_engine_adapter_sdk_fn_init_callback_vtable_host(UniffiVTableCallback
 void uniffi_engine_adapter_sdk_fn_init_callback_vtable_httpclient(UniffiVTableCallbackInterfaceHttpClient* _Nonnull vtable
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_ISSUANCEHOST
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_ISSUANCEHOST
+void uniffi_engine_adapter_sdk_fn_init_callback_vtable_issuancehost(UniffiVTableCallbackInterfaceIssuanceHost* _Nonnull vtable
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PDP
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_INIT_CALLBACK_VTABLE_PDP
 void uniffi_engine_adapter_sdk_fn_init_callback_vtable_pdp(UniffiVTableCallbackInterfacePdp* _Nonnull vtable
@@ -636,17 +669,17 @@ RustBuffer uniffi_engine_adapter_sdk_fn_func_circuit_artifact(RustBuffer system_
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE
-void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, RustCallStatus *_Nonnull out_status
+void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, RustBuffer issuance, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PRESENTATION
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PRESENTATION
-void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, uint64_t presentation, RustCallStatus *_Nonnull out_status
+void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, uint64_t presentation, RustBuffer issuance, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PROOFS
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_CREATE_ENGINE_WITH_PROOFS
-void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, uint64_t presentation, uint64_t proofs, RustCallStatus *_Nonnull out_status
+void*_Nonnull uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(RustBuffer config, uint64_t http, uint64_t host, RustBuffer pdp, uint64_t presentation, uint64_t proofs, RustBuffer issuance, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_FN_FUNC_DECODE_PROOF_JOB
@@ -1210,6 +1243,24 @@ uint16_t uniffi_engine_adapter_sdk_checksum_method_host_progress(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_HTTPCLIENT_SEND
 #define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_HTTPCLIENT_SEND
 uint16_t uniffi_engine_adapter_sdk_checksum_method_httpclient_send(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_KEY_ATTESTATION
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_KEY_ATTESTATION
+uint16_t uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_key_attestation(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_HOLDER_COMMITMENT
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_HOLDER_COMMITMENT
+uint16_t uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_holder_commitment(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_AUXILIARY_DATA
+#define UNIFFI_FFIDEF_UNIFFI_ENGINE_ADAPTER_SDK_CHECKSUM_METHOD_ISSUANCEHOST_REQUEST_AUXILIARY_DATA
+uint16_t uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_auxiliary_data(void
     
 );
 #endif

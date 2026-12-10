@@ -168,7 +168,7 @@ fn the_export_registers_as_the_formats_and_the_store_projection_do() {
         )
         .unwrap_or_else(|e| panic!("{}: {e}", row.name));
         let Some(Registration::Registered {
-            credential: exported,
+            credentials: exported,
         }) = exported
         else {
             panic!("{}: the format registers, got {exported:?}", row.name)
@@ -180,11 +180,11 @@ fn the_export_registers_as_the_formats_and_the_store_projection_do() {
             data: row.data.clone(),
             binding_kid: Some("key-1".to_owned()),
         };
-        let internal = match row.type_metadata {
+        let internal: Vec<_> = match row.type_metadata {
             None => {
                 let projection = store_wallet(std::slice::from_ref(&stored), provisioned);
                 assert!(projection.unusable.is_empty(), "{}: the store", row.name);
-                projection.credentials.into_iter().next()
+                projection.credentials
             }
             Some(text) => match register(
                 &stored,
@@ -194,19 +194,26 @@ fn the_export_registers_as_the_formats_and_the_store_projection_do() {
                 },
                 provisioned,
             ) {
-                Some(engine_host_match::Registration::Registered(registered)) => Some(registered),
+                Some(engine_host_match::Registration::Registered(forms)) => {
+                    forms.into_iter().collect()
+                }
                 other => panic!("{}: the host registers, got {other:?}", row.name),
             },
-        }
-        .expect("the format registers");
+        };
+        let internal: Vec<String> = internal
+            .iter()
+            .map(|form| serde_json::to_string(form).expect("JSON"))
+            .collect();
         assert_eq!(
-            exported,
-            serde_json::to_string(&internal).expect("JSON"),
+            exported, internal,
             "{}: the host's projection, byte for byte",
             row.name
         );
 
-        let exported: Value = serde_json::from_str(&exported).expect("JSON");
+        let [exported] = exported.as_slice() else {
+            panic!("{}: one format, got {exported:?}", row.name)
+        };
+        let exported: Value = serde_json::from_str(exported).expect("JSON");
         let (format, view, key, document) = &row.own;
         assert_eq!(exported["format"], json!(format), "{}", row.name);
         assert_eq!(

@@ -16,8 +16,9 @@ pub struct StoredCredential {
     /// The app's id of the credential: its id in the wallet the core reads.
     pub id: String,
     /// The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
-    /// or `mso_mdoc`. A nym_auth mdoc registers under `zkp_req` alone (nym_auth rulebook,
-    /// "Non-disclosure").
+    /// or `mso_mdoc`. The nym_auth rulebook, "Non-disclosure", decides where a nym_auth mdoc
+    /// registers: one of the nym_auth `docType` under `zkp_req` alone, and an item-layout mdoc of
+    /// another `docType` under `mso_mdoc` and `zkp_req`.
     pub format: String,
     /// The credential in its stored form: the compact SD-JWT, or the base64url of an mdoc's
     /// IssuerSigned, Document or one-document DeviceResponse.
@@ -47,11 +48,12 @@ pub struct StoredCredential {
 /// What the registration makes of a credential of a format the core path reads.
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum Registration {
-    /// The credential as the core reads it: engine-ports' `RegisteredCredential` as JSON text,
-    /// one member of the `credentials` of the app's `request_wallet` answer.
+    /// The credential as the core reads it, under each format it registers under, its own
+    /// format's first.
     Registered {
-        /// The registration.
-        credential: String,
+        /// Each form: engine-ports' `RegisteredCredential` as JSON text, one member of the
+        /// `credentials` of the app's `request_wallet` answer.
+        credentials: Vec<String>,
     },
     /// The credential, or a document resolved beside it, does not register, so the credential
     /// is unusable. The app leaves it out of the answer.
@@ -131,11 +133,12 @@ pub fn register_credential(
     };
     register(&store, &resolved, Provisioned { trust: &trust, now })
         .map(|registration| match registration {
-            engine_host_match::Registration::Registered(registered) => {
-                serde_json::to_string(&registered)
-                    .map(|credential| Registration::Registered { credential })
-                    .map_err(|e| RegistrationError::Encoding(e.to_string()))
-            }
+            engine_host_match::Registration::Registered(forms) => forms
+                .into_iter()
+                .map(|form| serde_json::to_string(&form))
+                .collect::<Result<Vec<_>, _>>()
+                .map(|credentials| Registration::Registered { credentials })
+                .map_err(|e| RegistrationError::Encoding(e.to_string())),
             engine_host_match::Registration::Unusable(refusal) => Ok(Registration::Unusable {
                 reason: refusal.to_string(),
             }),

@@ -147,7 +147,7 @@ fn what_cannot_exist_is_refused_at_construction() {
         })
     );
     // The wallet's registration: a credential's facts list a Trusted Authorities type once, its
-    // documents a key once, the wallet a credential id once.
+    // documents a key once, the wallet a credential id once under each format.
     let authority = |kind: &'static str| HeldAuthority {
         kind: AuthorityType::parse(kind).expect("type"),
         values: Vec::new(),
@@ -180,11 +180,21 @@ fn what_cannot_exist_is_refused_at_construction() {
     );
     let held = credential(vec![document("test")]).expect("credential");
     assert_eq!(
-        Wallet::new(vec![held.clone(), held]),
+        Wallet::new(vec![held.clone(), held.clone()]),
         Err(RegistrationError::CredentialTwice {
             credential: "c".to_owned()
         })
     );
+    // One stored credential under a second format (nym_auth rulebook, "Non-disclosure").
+    let other = Credential::new(
+        CredentialId::parse("c").expect("id"),
+        FormatId::parse("other").expect("format"),
+        b"{}",
+        vec![document("test")],
+        Facts::new(Holder::Bound, Vec::new()).expect("facts"),
+    )
+    .expect("credential");
+    assert!(Wallet::new(vec![held, other]).is_ok());
     // Bound entries are a non-empty ascending subset of those offered.
     let offered: Vec<EntryIndex> = request_entries(3);
     assert!(BoundEntries::select(&offered, Vec::new()).is_err());

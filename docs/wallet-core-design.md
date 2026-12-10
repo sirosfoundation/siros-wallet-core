@@ -2609,7 +2609,7 @@ authentication stay calls on the host's modules (section 4.2).
 | The Response URI's answer | after `Delivery::Post` | Hands a body in `application/json` to `ResponseUriAnswer::parse`, shows the End-User the `outcomes()` the registered readers read (under the WE BUILD build the Verifier's error, CS-02 §6.1.7), and sends the user agent to `redirect()` (§8.2, HAIP §5.1). | — |
 | Consent and interaction | phase 1's display; failures | Shows the consent with `Authenticated::verifier()`: its name, its endpoint, and what the decision's facts carry for display (the intermediated Relying Party's Service, CS-13 WU-INT-04; CS-13 §7.5's warnings). Tells the End-User of every refused request, and obtains an interaction before any error leaves (§15.4.1, §15.9.2, RFC 9700 §4.11.2). For an `Unverified` route, tells the End-User the wallet could not verify the site, shows the `response_uri`'s host, and sends the error only when the End-User chooses to return to the site. Renders issuer images in SVG and PNG, from data URIs and https URLs (HAIP §4.1). | the chosen ids |
 | Invocation | the platform | Registers `haip-vp://`, `openid4vp://` and its https app links, and its DC API handler; passes the Origin the platform asserts. | `Received::dc_api`, `Fetch::of` |
-| Credential registration | the wallet's store, beside the flows | Builds each credential's view through siros-sdjwt's `Registered`, siros-mdoc's `registration::Registered` (an mdoc's values as JSON, RFC 8949 §6.1) and siros-zkp-catalogues' `plugin::Registered` (a nym_auth credential under `zkp_req`, never under `mso_mdoc`) and facts (`aki` and Trusted List values), and validates its issuer signature with x5c key resolution (HAIP §6.1.1), before the matcher reads them. | `Wallet` |
+| Credential registration | the wallet's store, beside the flows | Builds each credential's view through siros-sdjwt's `Registered`, siros-mdoc's `registration::Registered` (an mdoc's values as JSON, RFC 8949 §6.1) and siros-zkp-catalogues' `plugin::Registered` (a credential of the nym_auth `docType` under `zkp_req` alone; an item-layout credential of another `docType` under `zkp_req` and `mso_mdoc`, one id under each, nym_auth rulebook "Non-disclosure") and facts (`aki` and Trusted List values), and validates its issuer signature with x5c key resolution (HAIP §6.1.1), before the matcher reads them. | `Wallet` |
 | Host modules | everywhere | `Haip`: its statements (`verifies`, `agreements`), `verify`, `sign`, `encrypt_jwe` (a fresh ephemeral key and IV per message); `Platform`: `now`, `usable`, `authenticate` (an inherence factor with its matching's facts); the modules the build's registrations and plug-ins bound: `RequestDecryption` (the core's), siros-paso's `Paso`, `RandomIds` and `CoseEncrypt`, siros-mdoc's `DeviceMac`, siros-zkp-catalogues' `NymSecrets`. | values |
 | A format's own ask | `Signing::format_asks`: siros-zkp-catalogues' proof job, on the wire of its `wire` module | Answers with the module that serves the format: the zkp prover system proves the job, at once or later (D2). | the format's output, through `answer`'s `format` |
 | Registration | building the registry | Registers the build's formats, profiles, prefixes, response types, modes, response parameters, POST contributions, answer readers, Request Object rules, hash algorithms and scope queries, `RequestPost` when it posts `wallet_metadata` and `EncryptedRequests` when it asks for an encrypted Request Object; `build` refuses a conflict (`RegistryError`). The matcher's and the wallet's registries come from one registration function generic over the host. | `Registry<H>` |
@@ -7803,7 +7803,9 @@ its contract and ends the flow with an error.
 - engine-adapter-sdk adds the callback interface `PresentationHost` and the constructor
   `create_engine_with_presentation`. Each ask and answer is JSON text in engine-ports' serde
   shape. The callback interface `ProofHost` and the constructor `create_engine_with_proofs` add
-  `request_seed` and `request_proof` in the same form. An engine with a `ProofHost` proves.
+  `request_seed` and `request_proof` in the same form. An engine with a `ProofHost` proves. The
+  optional callback interface `IssuanceHost`, each constructor's `issuance` argument, answers
+  `request_key_attestation`, `request_holder_commitment` and `request_auxiliary_data`.
 - engine-adapter-wasm reads the optional callbacks `wallet`, `coreConsent`, `authentication` and
   `act`. Its mini host answers them when the page gives `wording`. The mini host registers its PID
   and its mDL through siros-sdjwt and siros-mdoc. The optional callbacks `seed` and `prove` answer
@@ -7818,7 +7820,8 @@ its contract and ends the flow with an error.
   siros-ts12's `compose` writes for every SCA attestation (TS12 §3, §4.1), so TS12's types present
   on the core path. The app resolves each `claims_uri` and `ui_labels_uri` into its member; a
   member it left unresolved, or a definition that breaks TS12 §3.3, makes the credential
-  `Unusable`. The answer is a registration, one member of `WalletResult::credentials`.
+  `Unusable`. The answer is a registration under each format the credential presents in, each one
+  member of `WalletResult::credentials`.
   A credential that does not register gives `Unusable` with the reason, and the app leaves it out.
 - engine-adapter-sdk exports the wire of an app's prover: `decode_proof_job` reads and checks a
   job as `ProofJob::decode` does, and `encode_proof_answer` writes the answer as

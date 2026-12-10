@@ -1,5 +1,7 @@
 /** Any JSON value (RFC 8259). */
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [member: string]: JsonValue };
+/** A whole number. A value with a fraction is refused. */
+export type Integer = number;
 
 /** The engine's configuration: the page's callbacks behind the engine's ports. */
 export interface WasmEngineConfig {
@@ -13,7 +15,10 @@ export interface WasmEngineConfig {
   kv?: FlowStash;
   /** Each `wmp.flow.progress`, `wmp.flow.complete` and `wmp.flow.error`, as JSON-RPC text. */
   onNotification?(message: string): void;
-  /** The clock in seconds since the Unix epoch, for a fixed clock in tests. */
+  /**
+   * The clock in seconds since the Unix epoch, for a fixed clock in tests. A call that throws or
+   * answers no finite number fails the request with `-32603`.
+   */
   now?(): number;
   /** The mini host's transaction code. */
   txCode?: string;
@@ -76,17 +81,17 @@ export interface EngineHttpRequest {
   body: number[];
   purpose: FetchPurpose;
   /** The most bytes the answer's body may hold. */
-  max_response_bytes: number;
+  max_response_bytes: Integer;
   /** `"none"`, or `"max:N"` for at most N hops. */
   redirects: string;
   /** Whether plain `http` is allowed. */
   allow_plaintext: boolean;
-  timeout_ms: number;
+  timeout_ms: Integer;
 }
 
 /** The answer of the page's `fetch`. */
 export interface EngineHttpResponse {
-  status: number;
+  status: Integer;
   /** The header fields, flat: `[name, value, name, value, ...]`. */
   headers: string[];
   /** The body's bytes. */
@@ -406,10 +411,11 @@ export interface RegisteredCredential {
 }
 
 /**
- * `registerCredential`'s answer for a format the core path reads: the registration, or the
- * reason the credential is unusable. The page leaves an unusable credential out of `wallet`.
+ * `registerCredential`'s answer for a format the core path reads: the credential under each
+ * format it registers under, or the reason the credential is unusable. The page puts each
+ * registered form in `wallet`, and leaves an unusable credential out.
  */
-export type Registration = { registered: RegisteredCredential } | { unusable: string };
+export type Registration = { registered: RegisteredCredential[] } | { unusable: string };
 
 export interface RegisteredDocument {
   key: string;
@@ -436,7 +442,7 @@ export interface PasoState {
 
 export interface SignalMeasurement {
   type: string;
-  collected_at: number;
+  collected_at: Integer;
   reading: SignalReading;
 }
 
@@ -475,7 +481,7 @@ export interface AuthenticationParams {
 
 export interface AuthenticationResult {
   /** Seconds since the Unix epoch. */
-  completed_at: number;
+  completed_at: Integer;
   factors: AuthenticationFactor[];
 }
 
@@ -486,7 +492,8 @@ export type KnowledgeMethod = "pin" | "passphrase" | "pattern" | "unknown";
 export interface KnowledgeFactor {
   category: "knowledge";
   method: KnowledgeMethod;
-  length?: number;
+  /** At least 1. */
+  length?: Integer;
 }
 
 export type KeyHolder =
@@ -510,7 +517,8 @@ export interface InherenceFactor {
   modality: InherenceModality;
   external_sensor: boolean;
   isolation: InherenceIsolation;
-  false_accepts_one_in?: number;
+  /** At least 1. */
+  false_accepts_one_in?: Integer;
   attack_detection: AttackDetectionReport;
 }
 
@@ -590,7 +598,7 @@ export interface KeyAttestationParams {
   credential_issuer: string;
   /** The issuer's `c_nonce`, which the attestation carries. */
   nonce?: string;
-  count: number;
+  count: Integer;
   algorithm: string;
   /** The issuer's `key_attestations_required`, as it wrote it. */
   key_attestations_required?: JsonValue;

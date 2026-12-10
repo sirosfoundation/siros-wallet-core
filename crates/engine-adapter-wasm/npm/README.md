@@ -110,13 +110,15 @@ const registration = registerCredential(
   trustStoreRecord, // siros-trust's record as JSON text, or undefined
   Date.now() / 1000,
 ); // null for a format the core path reads none of
-const credential = registration && 'registered' in registration
-  ? registration.registered // a member of the wallet answer's credentials
-  : null; // registration.unusable names the rule the credential breaks
+const credentials = registration && 'registered' in registration
+  ? registration.registered // members of the wallet answer's credentials
+  : []; // registration.unusable names the rule the credential breaks
 ```
 
-A credential that does not register gives `{ unusable: reason }`. The page leaves it out, and
-the other credentials register.
+`registered` holds the credential under each format it presents in. An item-layout mdoc of a
+`docType` other than nym_auth's registers under `mso_mdoc` and `zkp_req` (nym_auth rulebook,
+"Non-disclosure"). A credential that does not register gives `{ unusable: reason }`. The page
+leaves it out, and the other credentials register.
 
 The engine's notifications (`wmp.flow.progress`, `wmp.flow.complete`,
 `wmp.flow.error`) reach the page through the optional `onNotification`

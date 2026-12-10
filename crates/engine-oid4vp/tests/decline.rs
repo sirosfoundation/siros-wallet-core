@@ -97,7 +97,7 @@ async fn a_declined_authentication_ends_the_core_path_before_the_seed() {
         ["ask consent", "ask authentication Presence"],
         "no seed, signature or proof after the decline"
     );
-    assert_eq!(run.answer()["error"], json!("access_denied"));
+    assert_eq!(run.response()["error"], json!("access_denied"));
 }
 
 /// Catches a restart after the End-User consented: `main`'s path would ask the consent again. A

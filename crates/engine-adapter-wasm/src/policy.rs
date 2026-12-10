@@ -49,13 +49,6 @@ struct Configured {
     issuance_selection: Option<String>,
 }
 
-/// The names of `consentCheck`: the Go engine's `presentation.dcql_consent_check` values.
-const CONSENT_CHECK: [(&str, ConsentCheckMode); 3] = [
-    ("off", ConsentCheckMode::Off),
-    ("warn", ConsentCheckMode::Warn),
-    ("enforce", ConsentCheckMode::Enforce),
-];
-
 /// The names of `registrationPolicy`: the backend proxy's registration policy values.
 const REGISTRATION_POLICY: [(&str, RegistrationPolicyMode); 3] = [
     ("off", RegistrationPolicyMode::Off),
@@ -113,7 +106,7 @@ impl Policy {
             consent_check: named(
                 "consentCheck",
                 configured.consent_check,
-                &CONSENT_CHECK,
+                &ConsentCheckMode::NAMES,
                 defaults.consent_check,
             )?,
             registration_policy: named(

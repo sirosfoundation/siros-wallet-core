@@ -193,8 +193,14 @@ All notable changes to this workspace. The format follows
   it as `register_credential` over UniFFI, and engine-adapter-wasm as `registerCredential`. Each
   answers engine-ports' `RegisteredCredential`, or none for a format the core path holds no
   plug-in for. A credential that does not register is unusable: the answer gives the reason,
-  and the app's other credentials register (design decision 22). A nym_auth mdoc registers under
-  `zkp_req`.
+  and the app's other credentials register (design decision 22). A credential registers under
+  each format it presents in, all of one id (nym_auth rulebook, "Non-disclosure"):
+  - a credential of the nym_auth `docType` under `zkp_req` alone;
+  - an item-layout mdoc of another `docType`, such as a PID with `bsc` and `psc`, under
+    `mso_mdoc` and `zkp_req`. A plain `mso_mdoc` query presents its other data elements, as
+    `main` did.
+  The core's wallet holds each id once under each format, and the seed ask names only a
+  credential that a `zkp_req` query chose.
 - The npm package declares its JS surface in TypeScript: `WasmEngineConfig`, the host's
   callbacks with each ask and answer in engine-ports' serde shapes, the PDP, the flow stash,
   the fetch request and answer, and `registerCredential`'s `StoredCredential` and
@@ -204,6 +210,28 @@ All notable changes to this workspace. The format follows
   `decode_proof_job` reads the job of `ProofHost::request_proof` into a `ProofJob` record, each
   value checked as siros-zkp-catalogues' `ProofJob::decode` checks it. `encode_proof_answer`
   writes a `ProofAnswer`, a proof or a `ProverRefusal`, as `ProofAnswer::encode` writes it.
+- engine-adapter-sdk answers the issuance asks the browser engine answers. The optional callback
+  interface `IssuanceHost` answers `request_key_attestation`, `request_holder_commitment` and
+  `request_auxiliary_data`, each JSON text in engine-ports' shape. Each constructor takes it as
+  `issuance`, which defaults to none; an engine without it answers each ask `Unsupported`.
+- engine-ports' `KeyValue` answers `KeyValueError` when the store fails. The page's `kv` callbacks
+  that throw or reject, and an in-memory store whose lock is poisoned, answer it:
+  - the issuance's authorization-code stash and its state index fail the flow;
+  - the runtime's flow registry answers `-32603` to `wmp.flow.start`, `wmp.flow.action` and
+    `wmp.flow.cancel`, and records the flow before its family runs. A notification reports the
+    failure on the telemetry port as `kv_failure`;
+  - the browser engine's session records answer `-32603` to the session method.
+- engine-adapter-sdk raises each failure where it detects it:
+  - `create_engine`, `create_engine_with_presentation` and `create_engine_with_proofs` throw
+    `SdkException.Cannot` when the engine cannot be built. The fallback engine, which answered
+    every flow `-31005`, is gone. A Swift caller adds `try`.
+  - An unknown `consent_check` fails the construction, as the Go engine refuses it at startup.
+    The empty value is warn. engine-ports' `ConsentCheckMode::parse` answers `None` for it, and
+    the page's `policy.consentCheck` reads through it.
+  - A JSON member of an app's answer that is no JSON fails the ask: a signing key's `jwk`, a
+    response-encryption key's `public_jwk`, a decrypted credential response, and the PDP's
+    `context`.
+  - An exception outside `SdkException` in an app's callback answers `SdkError::Cannot`.
 - The browser engine runs the web wallet's flows that the Go engine runs (the web plan's gaps):
   - engine-adapter-wasm's `policy` member sets the deployment policies, each a setting of the Go
     engine: `metadataType`, `requireAuthorizationResponseIssuer`,
@@ -245,8 +273,8 @@ All notable changes to this workspace. The format follows
   credentials of its `request_wallet` answer. `store_wallet` reads a credential store and
   `state_wallet` the wallet state, of whose batches it registers the least-used instance (C5).
   Each credential carries siros-trust's Trusted Authorities values from its issuer chain, and
-  whether the host holds its key and it is valid now. A nym_auth mdoc registers under `zkp_req`.
-  Each answer is a `Projection`: a credential that does not register is unusable, listed with its
+  whether the host holds its key and it is valid now. A nym_auth mdoc registers under `zkp_req`,
+  and an item-layout mdoc of another `docType` under `mso_mdoc` too. Each answer is a `Projection`: a credential that does not register is unusable, listed with its
   reason, and the others register.
 - The engine presents `zkp_req` on the core path for a host that proves (design §10.4, decision
   D2):

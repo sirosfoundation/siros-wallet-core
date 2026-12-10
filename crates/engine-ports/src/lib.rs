@@ -1325,9 +1325,7 @@ pub trait Pdp: Send + Sync {
 /// compares nothing.
 ///
 /// The default is warn — a consent check that cannot run must never
-/// read as "checked and fine", and an unrecognised configured value
-/// becomes warn, never off, so a typo cannot silently disable the
-/// check (the Go `DCQLConsentCheckMode.Effective()`).
+/// read as "checked and fine" (the Go `DCQLConsentCheckMode.Effective()`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConsentCheckMode {
     /// Records the violation (telemetry) and proceeds.
@@ -1341,16 +1339,26 @@ pub enum ConsentCheckMode {
 }
 
 impl ConsentCheckMode {
-    /// Parses a configured mode name, defaulting to warn — an empty or
-    /// unrecognised value is warn, never off, so a typo cannot
-    /// silently disable the check.
+    /// Each mode with its configured name: the Go engine's `presentation.dcql_consent_check`
+    /// values.
+    pub const NAMES: [(&'static str, Self); 3] = [
+        ("off", Self::Off),
+        ("warn", Self::Warn),
+        ("enforce", Self::Enforce),
+    ];
+
+    /// The mode a configured name names in [`Self::NAMES`]. The empty value, the Go config's
+    /// unset `presentation.dcql_consent_check`, is warn (`Effective()`). `None` for any other
+    /// name, which the Go engine refuses at startup.
     #[must_use]
-    pub fn parse(configured: &str) -> Self {
-        match configured {
-            "off" => Self::Off,
-            "enforce" => Self::Enforce,
-            _ => Self::Warn,
+    pub fn parse(configured: &str) -> Option<Self> {
+        if configured.is_empty() {
+            return Some(Self::Warn);
         }
+        Self::NAMES
+            .iter()
+            .find(|(name, _)| *name == configured)
+            .map(|(_, mode)| *mode)
     }
 
     /// The mode's configured name.
@@ -1846,17 +1854,35 @@ pub struct KeyValueEntry {
     pub ttl_secs: Option<u64>,
 }
 
-/// The optional persistence port.
+/// Why the persistence port failed: the store's reason. It names no entry's value.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the key-value store failed: {0}")]
+pub struct KeyValueError(pub String);
+
+/// The optional persistence port. A store that fails answers [`KeyValueError`], which the caller
+/// raises; a read that finds nothing answers `Ok(None)`.
 #[async_trait::async_trait]
 pub trait KeyValue: Send + Sync {
-    /// Reads the entry with the given key.
-    async fn get(&self, key: &str) -> Option<KeyValueEntry>;
+    /// Reads the entry with the given key: `None` when the store holds none.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyValueError`]: the store failed to answer.
+    async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, KeyValueError>;
 
     /// Writes the entry with the given key.
-    async fn put(&self, key: &str, entry: KeyValueEntry);
+    ///
+    /// # Errors
+    ///
+    /// [`KeyValueError`]: the store failed to write it.
+    async fn put(&self, key: &str, entry: KeyValueEntry) -> Result<(), KeyValueError>;
 
     /// Removes the entry with the given key.
-    async fn delete(&self, key: &str);
+    ///
+    /// # Errors
+    ///
+    /// [`KeyValueError`]: the store failed to remove it.
+    async fn delete(&self, key: &str) -> Result<(), KeyValueError>;
 }
 
 // ─── Telemetry ──────────────────────────────────────────────────────────

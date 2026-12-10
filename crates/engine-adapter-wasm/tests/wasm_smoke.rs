@@ -827,7 +827,8 @@ async fn the_pages_kv_receives_each_entrys_time_to_live() {
             ttl_secs: Some(600),
         },
     )
-    .await;
+    .await
+    .expect("the page stores it");
     kv.put(
         "stays",
         KeyValueEntry {
@@ -835,7 +836,8 @@ async fn the_pages_kv_receives_each_entrys_time_to_live() {
             ttl_secs: None,
         },
     )
-    .await;
+    .await
+    .expect("the page stores it");
     assert_eq!(recorded("__kv_ttls"), ["lives=600", "stays=undefined"]);
 }
 
@@ -1099,4 +1101,101 @@ async fn the_pages_commitments_ride_the_proof() {
         serde_json::json!([{"type": "commitment", "alg": "sha-256",
             "path": ["member_commitment"], "commitment": psc}])
     );
+}
+
+/// The engine's `now` documentation: "A call that throws or answers no finite number fails the
+/// request with -32603." wmp-core's session clock would otherwise read unix time 0, at which no
+/// session expires.
+#[wasm_bindgen_test]
+async fn a_clock_that_fails_answers_an_internal_error() {
+    for body in ["throw new Error('no clock');", "return 'soon';"] {
+        let config = config();
+        js_sys::Reflect::set(
+            &config,
+            &JsValue::from_str("now"),
+            &js_sys::Function::new_with_args("", body),
+        )
+        .expect("set the clock");
+        let engine = WasmEngine::new(config.into()).expect("the engine builds");
+        let refused = call(
+            &engine,
+            "wmp.session.create",
+            params(
+                r#"{
+                    "wmp": {"version": "0.1", "sender": "js-smoke"},
+                    "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                    "security": {"mode": "tls"}
+                }"#,
+            ),
+        )
+        .await
+        .expect_err("the request fails");
+        let code = js_sys::Reflect::get(&refused, &JsValue::from_str("code"))
+            .expect("a JSON-RPC error")
+            .as_f64();
+        assert_eq!(code, Some(-32603.0), "{body}: {refused:?}");
+    }
+}
+
+/// A config member of the wrong type is refused: a page whose callback is misshapen must not run
+/// as one that gave none, whose ask the engine reads as unanswered.
+#[wasm_bindgen_test]
+fn a_member_that_is_no_function_is_refused() {
+    let config = config();
+    let host = js_sys::Reflect::get(&config, &JsValue::from_str("host")).expect("the host");
+    js_sys::Reflect::set(
+        &host,
+        &JsValue::from_str("wallet"),
+        &JsValue::from_str("not a callback"),
+    )
+    .expect("set the wallet member");
+    let refused = WasmEngine::new(config.into())
+        .err()
+        .and_then(|reason| reason.as_string());
+    assert!(
+        refused
+            .as_deref()
+            .is_some_and(|reason| reason.contains("\"wallet\"")),
+        "{refused:?}"
+    );
+}
+
+/// A page `kv` that fails to store the session's record: the session create answers `-32603`.
+/// The record lets `wmp.session.resume` restore the session after a reload, so a write the page
+/// refused would otherwise leave a session that cannot resume, unannounced.
+#[wasm_bindgen_test]
+async fn a_kv_that_fails_to_store_answers_an_internal_error() {
+    let config = config();
+    let kv = js_sys::Object::new();
+    for (name, body) in [
+        ("get", "return Promise.resolve(null);"),
+        ("put", "return Promise.reject(new Error('quota exceeded'));"),
+        ("del", "return Promise.resolve();"),
+    ] {
+        js_sys::Reflect::set(
+            &kv,
+            &JsValue::from_str(name),
+            &js_sys::Function::new_with_args("", body),
+        )
+        .expect("set the kv callback");
+    }
+    js_sys::Reflect::set(&config, &JsValue::from_str("kv"), &kv).expect("set the kv");
+    let engine = WasmEngine::new(config.into()).expect("the engine builds");
+    let refused = call(
+        &engine,
+        "wmp.session.create",
+        params(
+            r#"{
+                "wmp": {"version": "0.1", "sender": "js-smoke"},
+                "capabilities_offered": {"flows": {"max_concurrent": 16}},
+                "security": {"mode": "tls"}
+            }"#,
+        ),
+    )
+    .await
+    .expect_err("the request fails");
+    let code = js_sys::Reflect::get(&refused, &JsValue::from_str("code"))
+        .expect("a JSON-RPC error")
+        .as_f64();
+    assert_eq!(code, Some(-32603.0), "{refused:?}");
 }

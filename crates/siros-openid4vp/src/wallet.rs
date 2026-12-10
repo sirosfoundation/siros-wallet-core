@@ -51,8 +51,8 @@ pub enum RegistrationError {
         /// The key.
         key: String,
     },
-    /// Two credentials with one id.
-    #[error("two credentials have the id {credential}")]
+    /// One credential registered twice under one format.
+    #[error("the credential {credential} registers twice under one format")]
     #[explain(id = "registration.credential_twice")]
     CredentialTwice {
         /// The credential's id.
@@ -228,18 +228,22 @@ impl<'a> Credential<'a> {
     }
 }
 
-/// The wallet's credentials, each id once, in the wallet's order.
+/// The wallet's credentials, in the wallet's order. One stored credential may register under
+/// several formats, each its own [`Credential`] of the same id. The nym_auth rulebook,
+/// "Non-disclosure": an item-layout credential of another `docType` presents under `zkp_req` and
+/// presents its other data elements "in that credential's own format".
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Wallet<'a>(Vec<Credential<'a>>);
 
 impl<'a> Wallet<'a> {
-    /// The credentials, each id once.
+    /// The credentials, each id once under each format.
     pub fn new(credentials: Vec<Credential<'a>>) -> Result<Self, RegistrationError> {
-        if let Some(twice) = credentials
-            .iter()
-            .enumerate()
-            .find_map(|(k, c)| credentials.iter().take(k).find(|d| d.id == c.id))
-        {
+        if let Some(twice) = credentials.iter().enumerate().find_map(|(k, c)| {
+            credentials
+                .iter()
+                .take(k)
+                .find(|d| d.id == c.id && d.format == c.format)
+        }) {
             return Err(RegistrationError::CredentialTwice {
                 credential: twice.id.to_string(),
             });

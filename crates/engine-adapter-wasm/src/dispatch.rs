@@ -9,6 +9,7 @@
 //! plumbing are testable on the host target exactly as they run in the
 //! browser.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use wmp_core::context::RequestContext;
@@ -24,6 +25,9 @@ use engine_core::runtime::FlowRuntime;
 /// authenticated principal to own a session; the browser wallet is it.
 const PRINCIPAL: &str = "wasm-wallet";
 
+/// The page's clock: unix seconds, or why the read failed.
+pub type PageClock = Arc<dyn Fn() -> Result<i64, String> + Send + Sync>;
+
 /// The engine behind the JS surface: the session service, the runtime
 /// with both flow families registered, the session store they share, and
 /// the page's persistence beneath that store.
@@ -33,8 +37,11 @@ pub struct Dispatcher {
     store: Arc<dyn SessionStore>,
     /// The page's `kv`: each session's record outlives a page reload in it.
     kv: Arc<dyn engine_ports::KeyValue>,
-    /// The clock that dates a session record's time to live.
-    clock: wmp_core::sessionservice::Clock,
+    /// The page's clock, read once at the start of each request.
+    page_clock: PageClock,
+    /// The request's read of the page's clock: what the session service, the peer's gate and a
+    /// session record's time to live read.
+    now: Arc<AtomicI64>,
 }
 
 /// The `kv` key of the record of session `id`.
@@ -45,7 +52,10 @@ fn session_key(id: &str) -> String {
 impl Dispatcher {
     /// Builds the dispatcher over the given ports, with the page's
     /// clock and entropy closures (the browser's `Date.now` and
-    /// `crypto.getRandomValues`; the tests inject fixed ones). The
+    /// `crypto.getRandomValues`; the tests inject fixed ones). Each
+    /// request reads the clock first, and a failed read answers `-32603`.
+    /// wmp-core's session clock is infallible, so it reads the request's
+    /// value. The
     /// session store is in memory, and each session's record also lives in
     /// the ports' `kv`. After a page reload, `wmp.session.resume` reads the
     /// record back (stateless-resume.md, the wasm page), so the flows that
@@ -57,11 +67,16 @@ impl Dispatcher {
     /// and the host tests').
     pub fn new(
         ports: Arc<engine_core::Ports>,
-        clock: wmp_core::sessionservice::Clock,
+        page_clock: PageClock,
         entropy: wmp_core::sessionservice::EntropyFn,
         outgoing: Option<std::sync::Arc<dyn wmp_core::transport::Transport>>,
     ) -> Result<Self, String> {
         let store: Arc<dyn SessionStore> = Arc::new(wmp_core::session::MemorySessionStore::new());
+        let now = Arc::new(AtomicI64::new(0));
+        let clock: wmp_core::sessionservice::Clock = {
+            let now = Arc::clone(&now);
+            Arc::new(move || now.load(Ordering::SeqCst))
+        };
 
         let service = SessionService::new(SessionServiceConfig {
             store: Some(store.clone()),
@@ -117,7 +132,8 @@ impl Dispatcher {
             runtime,
             store,
             kv,
-            clock,
+            page_clock,
+            now,
         })
     }
 
@@ -131,6 +147,13 @@ impl Dispatcher {
         method: &str,
         params: &serde_json::Value,
     ) -> Result<serde_json::Value, DispatchError> {
+        let now = (self.page_clock)().map_err(|reason| {
+            HandlerError::Rpc(RpcError::new(
+                wmp_core::error::ERR_INTERNAL_ERROR,
+                Some(serde_json::json!({ "reason": reason })),
+            ))
+        })?;
+        self.now.store(now, Ordering::SeqCst);
         // A resume after a page reload names a session the memory store lost: its record comes
         // back from the page's kv before anything reads the store.
         let resume = match method {
@@ -226,31 +249,36 @@ impl Dispatcher {
     ///
     /// # Errors
     ///
-    /// `-32603` when the store fails to answer.
+    /// `-32603` when the store or the page's kv fails to answer.
     async fn save(&self, id: &str) -> Result<(), DispatchError> {
         let key = session_key(id);
         let internal = || HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR));
-        let Some(session) = self.store.get(id).map_err(|_| internal())? else {
-            self.kv.delete(&key).await;
-            return Ok(());
+        let stored = |result: Result<(), engine_ports::KeyValueError>| {
+            result.map_err(|err| {
+                DispatchError::from(HandlerError::Rpc(RpcError::new(
+                    wmp_core::error::ERR_INTERNAL_ERROR,
+                    Some(serde_json::json!({ "reason": err.to_string() })),
+                )))
+            })
         };
-        let now = (self.clock)();
+        let Some(session) = self.store.get(id).map_err(|_| internal())? else {
+            return stored(self.kv.delete(&key).await);
+        };
+        let now = self.now.load(Ordering::SeqCst);
         let ttl_secs = match session.expires_at {
             None => None,
             Some(expires) => match u64::try_from(expires.saturating_sub(now)) {
                 Ok(left) if left > 0 => Some(left),
                 // An expired session keeps no record.
-                _ => {
-                    self.kv.delete(&key).await;
-                    return Ok(());
-                }
+                _ => return stored(self.kv.delete(&key).await),
             },
         };
         let value = serde_json::to_vec(&session).map_err(|_| internal())?;
-        self.kv
-            .put(&key, engine_ports::KeyValueEntry { value, ttl_secs })
-            .await;
-        Ok(())
+        stored(
+            self.kv
+                .put(&key, engine_ports::KeyValueEntry { value, ttl_secs })
+                .await,
+        )
     }
 
     /// Puts the record of session `id` from the page's kv back into the store, when the store
@@ -259,13 +287,19 @@ impl Dispatcher {
     ///
     /// # Errors
     ///
-    /// `-32603` when the store fails to answer, or the record is no session.
+    /// `-32603` when the store or the page's kv fails to answer, or the record is no session.
     async fn restore(&self, id: &str) -> Result<(), DispatchError> {
         let internal = || HandlerError::Rpc(RpcError::code(wmp_core::error::ERR_INTERNAL_ERROR));
         if id.is_empty() || self.store.get(id).map_err(|_| internal())?.is_some() {
             return Ok(());
         }
-        let Some(record) = self.kv.get(&session_key(id)).await else {
+        let Some(record) = self.kv.get(&session_key(id)).await.map_err(|err| {
+            HandlerError::Rpc(RpcError::new(
+                wmp_core::error::ERR_INTERNAL_ERROR,
+                Some(serde_json::json!({ "reason": err.to_string() })),
+            ))
+        })?
+        else {
             return Ok(());
         };
         let session: wmp_core::session::Session =

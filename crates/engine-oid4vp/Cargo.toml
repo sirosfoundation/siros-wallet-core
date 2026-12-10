@@ -84,7 +84,8 @@ rcgen = "0.14"
 # The Verifier's side of `direct_post.cwt`: HKDF (RFC 5869) written over HMAC, apart from the
 # engine's hkdf.
 hmac = "0.13"
-# The registration an app's stored credential takes (`register`), for the core path's TS12 types.
+# The registration an app's stored credential takes (`register`): the core path's TS12 types, and
+# the item-layout PID under both its formats (nym_auth rulebook, "Non-disclosure").
 engine-host-match = { path = "../engine-host-match" }
 siros-trust = { workspace = true }
 

@@ -120,22 +120,6 @@ pub(crate) struct WalletData {
 }
 
 impl WalletData {
-    /// The credentials of `chosen` that the wallet registered under the format `format`, each
-    /// once, in the order of `chosen`.
-    pub(crate) fn of_format(&self, chosen: &[String], format: &FormatId<'_>) -> Vec<String> {
-        let mut named: Vec<String> = Vec::new();
-        for credential in chosen {
-            let of_format = self
-                .credentials
-                .iter()
-                .any(|held| held.id == *credential && held.format == format.as_str());
-            if of_format && !named.contains(credential) {
-                named.push(credential.clone());
-            }
-        }
-        named
-    }
-
     /// The wallet the host answered, read at `now`.
     ///
     /// # Errors
@@ -264,9 +248,10 @@ impl WalletData {
     }
 
     /// The core's wallet: the credentials the wallet found usable, those `left_out` names left
-    /// out. Phase 1 offers no credential the wallet found unusable, as `main`'s matcher left it
-    /// out before matching; phase 2's `Platform::usable` checks again. `left_out` names those
-    /// phase 2 found it can no longer present, for the re-run of phase 1.
+    /// out under each format they register under. Phase 1 offers no credential the wallet found
+    /// unusable, as `main`'s matcher left it out before matching; phase 2's `Platform::usable`
+    /// checks again. `left_out` names those phase 2 found it can no longer present, for the
+    /// re-run of phase 1.
     pub(crate) fn wallet(&self, left_out: &[String]) -> Result<Wallet<'_>, WalletError> {
         self.offered(|held| self.usable.contains(&held.id) && !left_out.contains(&held.id))
     }

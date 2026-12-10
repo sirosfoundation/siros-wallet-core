@@ -256,15 +256,12 @@ fn authentication(answer: AuthenticationResult) -> Result<Authentication, Handle
         .factors
         .into_iter()
         .map(|factor| match factor {
-            AuthenticationFactor::Knowledge { method, length } => {
-                let length = length.and_then(std::num::NonZeroU32::new);
-                Factor::Knowledge(match method {
-                    engine_ports::KnowledgeMethod::Pin => Knowledge::Pin(length),
-                    engine_ports::KnowledgeMethod::Passphrase => Knowledge::Passphrase(length),
-                    engine_ports::KnowledgeMethod::Pattern => Knowledge::Pattern,
-                    engine_ports::KnowledgeMethod::Unknown => Knowledge::Unknown,
-                })
-            }
+            AuthenticationFactor::Knowledge { method, length } => Factor::Knowledge(match method {
+                engine_ports::KnowledgeMethod::Pin => Knowledge::Pin(length),
+                engine_ports::KnowledgeMethod::Passphrase => Knowledge::Passphrase(length),
+                engine_ports::KnowledgeMethod::Pattern => Knowledge::Pattern,
+                engine_ports::KnowledgeMethod::Unknown => Knowledge::Unknown,
+            }),
             AuthenticationFactor::Possession { holder } => Factor::Possession(match holder {
                 engine_ports::KeyHolder::RemoteWscd => Possession::RemoteWscd,
                 engine_ports::KeyHolder::LocalExternalWscd => Possession::LocalExternalWscd,
@@ -295,9 +292,7 @@ fn authentication(answer: AuthenticationResult) -> Result<Authentication, Handle
                     engine_ports::InherenceIsolation::None => Isolation::None,
                     engine_ports::InherenceIsolation::Unreported => Isolation::Unreported,
                 },
-                false_accepts: false_accepts_one_in
-                    .and_then(std::num::NonZeroU32::new)
-                    .map(FalseAcceptRate::one_in),
+                false_accepts: false_accepts_one_in.map(FalseAcceptRate::one_in),
                 attack_detection: match attack_detection {
                     engine_ports::AttackDetectionReport::Present => AttackDetection::Present,
                     engine_ports::AttackDetectionReport::Absent => AttackDetection::Absent,
@@ -561,12 +556,43 @@ fn fallback(
 
 /// The credential a record id names: its second member (`[query, credential, ...]`).
 fn record_credential(id: &str) -> Result<String, HandlerError> {
-    let record: serde_json::Value = serde_json::from_str(id).map_err(flow_error)?;
+    record_member(id, 1).ok_or_else(|| flow_error("a record id names no credential"))
+}
+
+/// The text member at `position` of the record id `id`, a JSON array.
+fn record_member(id: &str, position: usize) -> Option<String> {
+    let record: serde_json::Value = serde_json::from_str(id).ok()?;
     record
-        .get(1)
+        .get(position)
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| flow_error("a record id names no credential"))
+}
+
+/// The credentials that the chosen records `ids` present under `format`, each once, in the
+/// records' order. A record names its query (`[query, credential, ...]`), and the query its
+/// format. One stored credential may register under several formats: the nym_auth rulebook,
+/// "Non-disclosure", lets an item-layout credential of another `docType` present its other data
+/// elements in its own format.
+fn presented_under(
+    authenticated: &Authenticated<'_>,
+    ids: &[String],
+    format: &FormatId<'_>,
+) -> Result<Vec<String>, HandlerError> {
+    let request = Request::authenticated(authenticated).map_err(flow_error)?;
+    let mut named: Vec<String> = Vec::new();
+    for id in ids {
+        let query = record_member(id, 0).ok_or_else(|| flow_error("a record id names no query"))?;
+        let credential = record_credential(id)?;
+        let asked = request
+            .queries()
+            .iter()
+            .find(|asked| asked.id().as_str() == query)
+            .ok_or_else(|| flow_error("a record names no query of the request"))?;
+        if asked.format() == format && !named.contains(&credential) {
+            named.push(credential);
+        }
+    }
+    Ok(named)
 }
 
 /// A resource a profile revalidates with, GET as the caller fetches it (design §4.2, Effects).
@@ -1204,11 +1230,7 @@ pub(crate) async fn run(
             ));
         }
         let mut seeds = Vec::new();
-        let chosen = ids
-            .iter()
-            .map(|id| record_credential(id))
-            .collect::<Result<Vec<_>, _>>()?;
-        for credential in wallet.of_format(&chosen, &zkp_req) {
+        for credential in presented_under(&authenticated, &ids, &zkp_req)? {
             match secret_seed(ctx, &credential).await? {
                 Some(seed) => seeds.push((credential, seed)),
                 // A cancelled keystore prompt: `access_denied` after the consent, as a cancelled

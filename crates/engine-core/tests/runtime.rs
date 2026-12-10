@@ -168,20 +168,31 @@ fn noop_ports() -> Ports {
     struct MemoryKv(parking_lot::Mutex<FxHashMap<String, Vec<u8>>>);
     #[async_trait::async_trait]
     impl engine_ports::KeyValue for MemoryKv {
-        async fn get(&self, key: &str) -> Option<engine_ports::KeyValueEntry> {
-            self.0
-                .lock()
-                .get(key)
-                .map(|value| engine_ports::KeyValueEntry {
-                    value: value.clone(),
-                    ttl_secs: None,
-                })
+        async fn get(
+            &self,
+            key: &str,
+        ) -> Result<Option<engine_ports::KeyValueEntry>, engine_ports::KeyValueError> {
+            Ok({
+                self.0
+                    .lock()
+                    .get(key)
+                    .map(|value| engine_ports::KeyValueEntry {
+                        value: value.clone(),
+                        ttl_secs: None,
+                    })
+            })
         }
-        async fn put(&self, key: &str, entry: engine_ports::KeyValueEntry) {
+        async fn put(
+            &self,
+            key: &str,
+            entry: engine_ports::KeyValueEntry,
+        ) -> Result<(), engine_ports::KeyValueError> {
             self.0.lock().insert(key.to_owned(), entry.value);
+            Ok(())
         }
-        async fn delete(&self, key: &str) {
+        async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
             self.0.lock().remove(key);
+            Ok(())
         }
     }
     struct NoopTelemetry;
@@ -501,7 +512,8 @@ async fn an_authorization_answer_routes_to_the_flow_the_state_names() {
                 ttl_secs: Some(600),
             },
         )
-        .await;
+        .await
+        .expect("the store holds it");
 
     // The client answers the LOGIN flow; the state names the owner.
     let result = runtime

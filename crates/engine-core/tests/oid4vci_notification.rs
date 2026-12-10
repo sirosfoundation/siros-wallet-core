@@ -178,11 +178,19 @@ struct NoopKv;
 
 #[async_trait::async_trait]
 impl KeyValue for NoopKv {
-    async fn get(&self, _key: &str) -> Option<KeyValueEntry> {
-        None
+    async fn get(&self, _key: &str) -> Result<Option<KeyValueEntry>, engine_ports::KeyValueError> {
+        Ok(None)
     }
-    async fn put(&self, _key: &str, _entry: KeyValueEntry) {}
-    async fn delete(&self, _key: &str) {}
+    async fn put(
+        &self,
+        _key: &str,
+        _entry: KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
+        Ok(())
+    }
+    async fn delete(&self, _key: &str) -> Result<(), engine_ports::KeyValueError> {
+        Ok(())
+    }
 }
 
 struct NoopTelemetry;

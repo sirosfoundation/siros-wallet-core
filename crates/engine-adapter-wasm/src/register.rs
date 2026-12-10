@@ -10,35 +10,35 @@ use wasm_bindgen::prelude::*;
 
 /// A credential as the page stores it, with what the page resolved beside it. Each resolved
 /// document is JSON text, as the page received it.
-#[derive(serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredCredential {
+pub struct StoredCredential {
     /// The page's id of the credential: its id in the wallet the core reads.
-    id: String,
+    pub id: String,
     /// The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
     /// or `mso_mdoc`.
-    format: String,
+    pub format: String,
     /// The compact SD-JWT, or the base64url of an mdoc's IssuerSigned, Document or one-document
     /// DeviceResponse.
-    data: String,
+    pub data: String,
     /// The id of the key the credential binds, when the page holds it.
     #[serde(default)]
-    key_id: Option<String>,
+    pub key_id: Option<String>,
     /// An SD-JWT VC's effective Type Metadata (SD-JWT VC §6).
     #[serde(default)]
-    type_metadata: Option<String>,
+    pub type_metadata: Option<String>,
     /// Each type an SD-JWT VC's type extends, nearest first (SD-JWT VC §6.4).
     #[serde(default)]
-    extends: Vec<String>,
+    pub extends: Vec<String>,
     /// The Credential Issuer Metadata's `display` (OpenID4VCI 1.0 §12.2.4).
     #[serde(default)]
-    issuer_display: Option<String>,
+    pub issuer_display: Option<String>,
     /// The `credential_metadata` of the credential's configuration (OpenID4VCI 1.0 §12.2.4).
     #[serde(default)]
-    configuration: Option<String>,
+    pub configuration: Option<String>,
     /// The Credential Response's `credential_metadata` (OpenID4VCI 1.0 §8.3).
     #[serde(default)]
-    response: Option<String>,
+    pub response: Option<String>,
 }
 
 /// `registerCredential`'s answer for a format the core path reads, as the page receives it:
@@ -46,18 +46,21 @@ struct StoredCredential {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Answer {
-    /// The credential as the core reads it.
-    Registered(RegisteredCredential),
+    /// The credential as the core reads it, under each format it registers under, its own
+    /// format's first.
+    Registered(Vec<RegisteredCredential>),
     /// The credential, or a document resolved beside it, does not register, so the credential
     /// is unusable: the rule the registration found broken.
     Unusable(String),
 }
 
 /// `registerCredential(credential, trustStore, now)`: the registration of the page's stored
-/// credential as the core reads it, `{registered}` with engine-ports' `RegisteredCredential`, or
-/// `{unusable}` with the reason the credential does not register. `null` for a format the core
-/// path holds no plug-in for. The page leaves out each credential that gives no `registered`,
-/// and each credential its status check revokes.
+/// credential as the core reads it, `{registered}` with an array of engine-ports'
+/// `RegisteredCredential`, or `{unusable}` with the reason the credential does not register.
+/// `null` for a format the core path holds no plug-in for. The page puts each registered form in
+/// its `wallet` answer. An item-layout mdoc of a `docType` other than nym_auth's registers under
+/// `mso_mdoc` and `zkp_req` (nym_auth rulebook, "Non-disclosure"). The page leaves out each
+/// credential that gives no `registered`, and each credential its status check revokes.
 ///
 /// - `credential`: `{id, format, data, key_id?, type_metadata?, extends?, issuer_display?,
 ///   configuration?, response?}`, each resolved document JSON text.
@@ -89,7 +92,7 @@ pub fn register_credential(
         issuer_display,
         configuration,
         response,
-    } = serde_wasm_bindgen::from_value(credential)
+    } = crate::ports::from_js_value(&credential)
         .map_err(|e| refused(format!("the stored credential: {e}")))?;
     let trust = TrustStore::parse(trust_store.as_deref().unwrap_or("[]"))
         .map_err(|e| refused(format!("the trust store: {e}")))?;
@@ -111,7 +114,7 @@ pub fn register_credential(
         binding_kid: key_id,
     };
     let answer = match register(&store, &resolved, Provisioned { trust: &trust, now }) {
-        Some(Registration::Registered(registered)) => Answer::Registered(registered),
+        Some(Registration::Registered(forms)) => Answer::Registered(forms.into_iter().collect()),
         Some(Registration::Unusable(refusal)) => Answer::Unusable(refusal.to_string()),
         None => return Ok(JsValue::NULL),
     };

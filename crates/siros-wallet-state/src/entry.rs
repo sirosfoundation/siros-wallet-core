@@ -116,6 +116,36 @@ impl CredentialEntry {
         })
     }
 
+    /// An entry a host builds from its own credential store rather than a parsed wallet state.
+    /// The ids are the caller's to assign. `format` is empty for an unknown format, as the
+    /// wallet state writes it (Section 6.0); `key_id`, `issuer` and `configuration_id` are
+    /// `None` where the store does not know them.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)] // the state's own member set, the explicit context a bundle would hide behind a builder
+    pub fn of(
+        credential_id: CredentialId,
+        format: String,
+        data: String,
+        key_id: Option<KeyId>,
+        instance_id: InstanceId,
+        batch_id: BatchId,
+        issuer: Option<IssuerIdentifier>,
+        configuration_id: Option<ConfigurationId>,
+        metadata: Vec<MetadataEntry>,
+    ) -> Self {
+        Self {
+            credential_id,
+            format: FormatIdentifier::known(format),
+            data: CredentialData(data),
+            key_id,
+            instance_id,
+            batch_id,
+            issuer,
+            configuration_id,
+            metadata,
+        }
+    }
+
     /// `credentialId`.
     pub fn credential_id(&self) -> CredentialId {
         self.credential_id

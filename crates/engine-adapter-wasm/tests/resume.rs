@@ -39,24 +39,32 @@ impl PageKv {
 
 #[async_trait::async_trait]
 impl KeyValue for PageKv {
-    async fn get(&self, key: &str) -> Option<KeyValueEntry> {
-        self.0
-            .lock()
-            .expect("the kv")
-            .get(key)
-            .map(|value| KeyValueEntry {
-                value: value.clone(),
-                ttl_secs: None,
-            })
+    async fn get(&self, key: &str) -> Result<Option<KeyValueEntry>, engine_ports::KeyValueError> {
+        Ok({
+            self.0
+                .lock()
+                .expect("the kv")
+                .get(key)
+                .map(|value| KeyValueEntry {
+                    value: value.clone(),
+                    ttl_secs: None,
+                })
+        })
     }
-    async fn put(&self, key: &str, entry: KeyValueEntry) {
+    async fn put(
+        &self,
+        key: &str,
+        entry: KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
         self.0
             .lock()
             .expect("the kv")
             .insert(key.to_owned(), entry.value);
+        Ok(())
     }
-    async fn delete(&self, key: &str) {
+    async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
         self.0.lock().expect("the kv").remove(key);
+        Ok(())
     }
 }
 
@@ -215,7 +223,7 @@ fn engine(kv: &Arc<PageKv>, host: &Arc<PageHost>, sink: &Arc<Notifications>) -> 
     });
     Dispatcher::new(
         Arc::new(ports),
-        Arc::new(|| NOW),
+        Arc::new(|| Ok(NOW)),
         entropy,
         Some(sink.clone() as Arc<dyn wmp_core::transport::Transport>),
     )

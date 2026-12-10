@@ -2197,7 +2197,8 @@ public struct EngineConfig {
     /**
      * The presentation consent check's mode (`warn`, `enforce`,
      * `off`): how a match answer that does not fit the DCQL query it
-     * was sent is treated. An unrecognised value is warn, never off.
+     * was sent is treated. The empty value is warn; any other value
+     * fails the construction, as the Go engine refuses it at startup.
      */
     public var consentCheck: String
 
@@ -2217,7 +2218,8 @@ public struct EngineConfig {
         /**
          * The presentation consent check's mode (`warn`, `enforce`,
          * `off`): how a match answer that does not fit the DCQL query it
-         * was sent is treated. An unrecognised value is warn, never off.
+         * was sent is treated. The empty value is warn; any other value
+         * fails the construction, as the Go engine refuses it at startup.
          */consentCheck: String) {
         self.maxMessageSize = maxMessageSize
         self.defaultSessionTtlSecs = defaultSessionTtlSecs
@@ -2717,12 +2719,6 @@ public struct EvaluationRequest {
      */
     public var keyMaterial: Data
     /**
-     * The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
-     * certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
-     * empty; every other evaluation leaves them empty.
-     */
-    public var mdocIacas: [String]
-    /**
      * The resource type being resolved, when there is one.
      */
     public var resourceType: String?
@@ -2731,6 +2727,12 @@ public struct EvaluationRequest {
      * the response/redirect URIs, the trust chain, the attestation).
      */
     public var context: String
+    /**
+     * The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
+     * certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
+     * empty; every other evaluation leaves them empty.
+     */
+    public var mdocIacas: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -2742,22 +2744,22 @@ public struct EvaluationRequest {
          * The key material, as the engine extracted it.
          */keyMaterial: Data, 
         /**
-         * The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
-         * certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
-         * empty; every other evaluation leaves them empty.
-         */mdocIacas: [String], 
-        /**
          * The resource type being resolved, when there is one.
          */resourceType: String?, 
         /**
          * The evaluation's context, as JSON text (the client_id scheme,
          * the response/redirect URIs, the trust chain, the attestation).
-         */context: String) {
+         */context: String, 
+        /**
+         * The IACA certificates of an mdoc issuer, each the standard base64 of one DER X.509
+         * certificate. The issuance's evaluation of the IACAs fills them and leaves `key_material`
+         * empty; every other evaluation leaves them empty.
+         */mdocIacas: [String] = []) {
         self.subject = subject
         self.keyMaterial = keyMaterial
-        self.mdocIacas = mdocIacas
         self.resourceType = resourceType
         self.context = context
+        self.mdocIacas = mdocIacas
     }
 }
 
@@ -2771,13 +2773,13 @@ extension EvaluationRequest: Equatable, Hashable {
         if lhs.keyMaterial != rhs.keyMaterial {
             return false
         }
-        if lhs.mdocIacas != rhs.mdocIacas {
-            return false
-        }
         if lhs.resourceType != rhs.resourceType {
             return false
         }
         if lhs.context != rhs.context {
+            return false
+        }
+        if lhs.mdocIacas != rhs.mdocIacas {
             return false
         }
         return true
@@ -2786,9 +2788,9 @@ extension EvaluationRequest: Equatable, Hashable {
     public func hash(into hasher: inout Hasher) {
         hasher.combine(subject)
         hasher.combine(keyMaterial)
-        hasher.combine(mdocIacas)
         hasher.combine(resourceType)
         hasher.combine(context)
+        hasher.combine(mdocIacas)
     }
 }
 
@@ -2802,18 +2804,18 @@ public struct FfiConverterTypeEvaluationRequest: FfiConverterRustBuffer {
             try EvaluationRequest(
                 subject: FfiConverterString.read(from: &buf), 
                 keyMaterial: FfiConverterData.read(from: &buf), 
-                mdocIacas: FfiConverterSequenceString.read(from: &buf), 
                 resourceType: FfiConverterOptionString.read(from: &buf), 
-                context: FfiConverterString.read(from: &buf)
+                context: FfiConverterString.read(from: &buf), 
+                mdocIacas: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
     public static func write(_ value: EvaluationRequest, into buf: inout [UInt8]) {
         FfiConverterString.write(value.subject, into: &buf)
         FfiConverterData.write(value.keyMaterial, into: &buf)
-        FfiConverterSequenceString.write(value.mdocIacas, into: &buf)
         FfiConverterOptionString.write(value.resourceType, into: &buf)
         FfiConverterString.write(value.context, into: &buf)
+        FfiConverterSequenceString.write(value.mdocIacas, into: &buf)
     }
 }
 
@@ -4267,6 +4269,108 @@ public func FfiConverterTypeProofJob_lower(_ value: ProofJob) -> RustBuffer {
 
 
 /**
+ * The engine's finding on a Verifier's registration certificate. Mirrors
+ * `engine_ports::RegistrationFinding`.
+ */
+public struct RegistrationFinding {
+    /**
+     * The finding's code.
+     */
+    public var code: RegistrationFindingCode
+    /**
+     * The PDP's over-request report as JSON text, for [`RegistrationFindingCode::OverRequest`]:
+     * go-trust's `reason.over_request_warnings`.
+     */
+    public var overRequest: String?
+    /**
+     * The PDP's intended-use report as JSON text, for
+     * [`RegistrationFindingCode::IntendedUseMismatch`]: go-trust's
+     * `reason.intended_use_warnings`.
+     */
+    public var intendedUse: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The finding's code.
+         */code: RegistrationFindingCode, 
+        /**
+         * The PDP's over-request report as JSON text, for [`RegistrationFindingCode::OverRequest`]:
+         * go-trust's `reason.over_request_warnings`.
+         */overRequest: String?, 
+        /**
+         * The PDP's intended-use report as JSON text, for
+         * [`RegistrationFindingCode::IntendedUseMismatch`]: go-trust's
+         * `reason.intended_use_warnings`.
+         */intendedUse: String?) {
+        self.code = code
+        self.overRequest = overRequest
+        self.intendedUse = intendedUse
+    }
+}
+
+
+
+extension RegistrationFinding: Equatable, Hashable {
+    public static func ==(lhs: RegistrationFinding, rhs: RegistrationFinding) -> Bool {
+        if lhs.code != rhs.code {
+            return false
+        }
+        if lhs.overRequest != rhs.overRequest {
+            return false
+        }
+        if lhs.intendedUse != rhs.intendedUse {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(code)
+        hasher.combine(overRequest)
+        hasher.combine(intendedUse)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRegistrationFinding: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RegistrationFinding {
+        return
+            try RegistrationFinding(
+                code: FfiConverterTypeRegistrationFindingCode.read(from: &buf), 
+                overRequest: FfiConverterOptionString.read(from: &buf), 
+                intendedUse: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RegistrationFinding, into buf: inout [UInt8]) {
+        FfiConverterTypeRegistrationFindingCode.write(value.code, into: &buf)
+        FfiConverterOptionString.write(value.overRequest, into: &buf)
+        FfiConverterOptionString.write(value.intendedUse, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRegistrationFinding_lift(_ buf: RustBuffer) throws -> RegistrationFinding {
+    return try FfiConverterTypeRegistrationFinding.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRegistrationFinding_lower(_ value: RegistrationFinding) -> RustBuffer {
+    return FfiConverterTypeRegistrationFinding.lower(value)
+}
+
+
+/**
  * The metadata resolution request. Mirrors
  * `engine_ports::ResolveRequest`.
  */
@@ -5118,8 +5222,9 @@ public struct StoredCredential {
     public var id: String
     /**
      * The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
-     * or `mso_mdoc`. A nym_auth mdoc registers under `zkp_req` alone (nym_auth rulebook,
-     * "Non-disclosure").
+     * or `mso_mdoc`. The nym_auth rulebook, "Non-disclosure", decides where a nym_auth mdoc
+     * registers: one of the nym_auth `docType` under `zkp_req` alone, and an item-layout mdoc of
+     * another `docType` under `mso_mdoc` and `zkp_req`.
      */
     public var format: String
     /**
@@ -5163,8 +5268,9 @@ public struct StoredCredential {
          */id: String, 
         /**
          * The Credential Format Identifier the issuer delivered it under: `dc+sd-jwt`, `vc+sd-jwt`
-         * or `mso_mdoc`. A nym_auth mdoc registers under `zkp_req` alone (nym_auth rulebook,
-         * "Non-disclosure").
+         * or `mso_mdoc`. The nym_auth rulebook, "Non-disclosure", decides where a nym_auth mdoc
+         * registers: one of the nym_auth `docType` under `zkp_req` alone, and an item-layout mdoc of
+         * another `docType` under `mso_mdoc` and `zkp_req`.
          */format: String, 
         /**
          * The credential in its stored form: the compact SD-JWT, or the base64url of an mdoc's
@@ -5343,6 +5449,11 @@ public struct VerifierInfo {
      * verbatim. Absent when the PDP answered with no context.
      */
     public var trustContext: String?
+    /**
+     * What the engine decided about the Verifier's registration certificate (issue #194).
+     * Absent when the request stays within its registration, or when the policy is off.
+     */
+    public var registration: RegistrationFinding?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -5376,7 +5487,11 @@ public struct VerifierInfo {
          * `verifier_ids` (the wallet's pseudonym sources read them to scope
          * a nym_auth pseudonym) and the registry's `display_name` ride it
          * verbatim. Absent when the PDP answered with no context.
-         */trustContext: String?) {
+         */trustContext: String?, 
+        /**
+         * What the engine decided about the Verifier's registration certificate (issue #194).
+         * Absent when the request stays within its registration, or when the policy is off.
+         */registration: RegistrationFinding? = nil) {
         self.name = name
         self.clientId = clientId
         self.clientIdScheme = clientIdScheme
@@ -5386,6 +5501,7 @@ public struct VerifierInfo {
         self.framework = framework
         self.reason = reason
         self.trustContext = trustContext
+        self.registration = registration
     }
 }
 
@@ -5420,6 +5536,9 @@ extension VerifierInfo: Equatable, Hashable {
         if lhs.trustContext != rhs.trustContext {
             return false
         }
+        if lhs.registration != rhs.registration {
+            return false
+        }
         return true
     }
 
@@ -5433,6 +5552,7 @@ extension VerifierInfo: Equatable, Hashable {
         hasher.combine(framework)
         hasher.combine(reason)
         hasher.combine(trustContext)
+        hasher.combine(registration)
     }
 }
 
@@ -5452,7 +5572,8 @@ public struct FfiConverterTypeVerifierInfo: FfiConverterRustBuffer {
                 trusted: FfiConverterBool.read(from: &buf), 
                 framework: FfiConverterString.read(from: &buf), 
                 reason: FfiConverterString.read(from: &buf), 
-                trustContext: FfiConverterOptionString.read(from: &buf)
+                trustContext: FfiConverterOptionString.read(from: &buf), 
+                registration: FfiConverterOptionTypeRegistrationFinding.read(from: &buf)
         )
     }
 
@@ -5466,6 +5587,7 @@ public struct FfiConverterTypeVerifierInfo: FfiConverterRustBuffer {
         FfiConverterString.write(value.framework, into: &buf)
         FfiConverterString.write(value.reason, into: &buf)
         FfiConverterOptionString.write(value.trustContext, into: &buf)
+        FfiConverterOptionTypeRegistrationFinding.write(value.registration, into: &buf)
     }
 }
 
@@ -5547,6 +5669,12 @@ public struct VpParams {
      * Mirrors `engine_ports::VpResponseEncryption`.
      */
     public var responseEncryption: VpResponseEncryption?
+    /**
+     * The Digital Credentials API channel's origin (OpenID4VP 1.0 §8.4): the KB-JWT's `aud`
+     * and the mdoc `OpenID4VPDCAPIHandover`'s origin (B.2.6.2). Empty for the redirect response
+     * modes.
+     */
+    public var origin: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -5595,7 +5723,12 @@ public struct VpParams {
          * The verifier's response encryption parameters (the JWK for
          * direct_post.jwt's JARM). Absent for a plain response mode.
          * Mirrors `engine_ports::VpResponseEncryption`.
-         */responseEncryption: VpResponseEncryption?) {
+         */responseEncryption: VpResponseEncryption?, 
+        /**
+         * The Digital Credentials API channel's origin (OpenID4VP 1.0 §8.4): the KB-JWT's `aud`
+         * and the mdoc `OpenID4VPDCAPIHandover`'s origin (B.2.6.2). Empty for the redirect response
+         * modes.
+         */origin: String = "") {
         self.flowId = flowId
         self.audience = audience
         self.nonce = nonce
@@ -5608,6 +5741,7 @@ public struct VpParams {
         self.selectionHandle = selectionHandle
         self.verifiedRequest = verifiedRequest
         self.responseEncryption = responseEncryption
+        self.origin = origin
     }
 }
 
@@ -5651,6 +5785,9 @@ extension VpParams: Equatable, Hashable {
         if lhs.responseEncryption != rhs.responseEncryption {
             return false
         }
+        if lhs.origin != rhs.origin {
+            return false
+        }
         return true
     }
 
@@ -5667,6 +5804,7 @@ extension VpParams: Equatable, Hashable {
         hasher.combine(selectionHandle)
         hasher.combine(verifiedRequest)
         hasher.combine(responseEncryption)
+        hasher.combine(origin)
     }
 }
 
@@ -5689,7 +5827,8 @@ public struct FfiConverterTypeVpParams: FfiConverterRustBuffer {
                 dcqlQuery: FfiConverterOptionString.read(from: &buf), 
                 selectionHandle: FfiConverterOptionString.read(from: &buf), 
                 verifiedRequest: FfiConverterOptionTypeVpVerifiedRequest.read(from: &buf), 
-                responseEncryption: FfiConverterOptionTypeVpResponseEncryption.read(from: &buf)
+                responseEncryption: FfiConverterOptionTypeVpResponseEncryption.read(from: &buf), 
+                origin: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -5706,6 +5845,7 @@ public struct FfiConverterTypeVpParams: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.selectionHandle, into: &buf)
         FfiConverterOptionTypeVpVerifiedRequest.write(value.verifiedRequest, into: &buf)
         FfiConverterOptionTypeVpResponseEncryption.write(value.responseEncryption, into: &buf)
+        FfiConverterString.write(value.origin, into: &buf)
     }
 }
 
@@ -7354,13 +7494,14 @@ extension RedirectPolicy: Equatable, Hashable {}
 public enum Registration {
     
     /**
-     * The credential as the core reads it: engine-ports' `RegisteredCredential` as JSON text,
-     * one member of the `credentials` of the app's `request_wallet` answer.
+     * The credential as the core reads it, under each format it registers under, its own
+     * format's first.
      */
     case registered(
         /**
-         * The registration.
-         */credential: String
+         * Each form: engine-ports' `RegisteredCredential` as JSON text, one member of the
+         * `credentials` of the app's `request_wallet` answer.
+         */credentials: [String]
     )
     /**
      * The credential, or a document resolved beside it, does not register, so the credential
@@ -7384,7 +7525,7 @@ public struct FfiConverterTypeRegistration: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .registered(credential: try FfiConverterString.read(from: &buf)
+        case 1: return .registered(credentials: try FfiConverterSequenceString.read(from: &buf)
         )
         
         case 2: return .unusable(reason: try FfiConverterString.read(from: &buf)
@@ -7398,9 +7539,9 @@ public struct FfiConverterTypeRegistration: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .registered(credential):
+        case let .registered(credentials):
             writeInt(&buf, Int32(1))
-            FfiConverterString.write(credential, into: &buf)
+            FfiConverterSequenceString.write(credentials, into: &buf)
             
         
         case let .unusable(reason):
@@ -7518,6 +7659,101 @@ extension RegistrationError: Foundation.LocalizedError {
         String(reflecting: self)
     }
 }
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Why the engine recorded a registration finding. Mirrors
+ * `engine_ports::RegistrationFindingCode`.
+ */
+
+public enum RegistrationFindingCode {
+    
+    /**
+     * The request carried no registration certificate (ETSI TS 119 472-2 RO-13).
+     */
+    case unregistered
+    /**
+     * The request goes beyond the registration: the PDP reported over-requested claims.
+     */
+    case overRequest
+    /**
+     * The request carried a registration certificate that nobody evaluated.
+     */
+    case notEvaluated
+    /**
+     * The intended use the request names is not the one its registration certificate
+     * describes (ETSI TS 119 475 Table 9 `intended_use_id`).
+     */
+    case intendedUseMismatch
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRegistrationFindingCode: FfiConverterRustBuffer {
+    typealias SwiftType = RegistrationFindingCode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RegistrationFindingCode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .unregistered
+        
+        case 2: return .overRequest
+        
+        case 3: return .notEvaluated
+        
+        case 4: return .intendedUseMismatch
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RegistrationFindingCode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .unregistered:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .overRequest:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .notEvaluated:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .intendedUseMismatch:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRegistrationFindingCode_lift(_ buf: RustBuffer) throws -> RegistrationFindingCode {
+    return try FfiConverterTypeRegistrationFindingCode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRegistrationFindingCode_lower(_ value: RegistrationFindingCode) -> RustBuffer {
+    return FfiConverterTypeRegistrationFindingCode.lower(value)
+}
+
+
+
+extension RegistrationFindingCode: Equatable, Hashable {}
+
+
 
 
 /**
@@ -8741,6 +8977,234 @@ extension FfiConverterCallbackInterfaceHttpClient : FfiConverter {
 
 
 /**
+ * The issuance asks a page answers through its optional callbacks `keyAttestation`,
+ * `holderCommitment` and `auxiliaryData`: an optional host, given to a constructor's `issuance`
+ * argument. Each ask and each answer is JSON text in engine-ports' serde shape. An engine
+ * without it answers each ask `Unsupported`, and the issuance proceeds as the engine-ports
+ * defaults state.
+ */
+public protocol IssuanceHost : AnyObject {
+    
+    /**
+     * The Key Attestation of `count` fresh WSCD keys for an `attestation` key proof
+     * (OpenID4VCI 1.0 Appendix F.3): `KeyAttestationParams` in, `KeyAttestationResult` out.
+     */
+    func requestKeyAttestation(params: String) async throws  -> String
+    
+    /**
+     * The `psc` commitment of the SIROS `org.siros.holder_commitments` extension:
+     * `HolderCommitmentParams` in, `HolderCommitmentResult` out.
+     */
+    func requestHolderCommitment(params: String) async throws  -> String
+    
+    /**
+     * The values of the `to_issuer` Credential Auxiliary Data entries (Credential Auxiliary Data
+     * §6), such as nym_auth's `psc` commitment: `AuxiliaryDataParams` in, `AuxiliaryDataResult`
+     * out.
+     */
+    func requestAuxiliaryData(params: String) async throws  -> String
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceIssuanceHost {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    static var vtable: UniffiVTableCallbackInterfaceIssuanceHost = UniffiVTableCallbackInterfaceIssuanceHost(
+        requestKeyAttestation: { (
+            uniffiHandle: UInt64,
+            params: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<UniffiForeignFuture>
+        ) in
+            let makeCall = {
+                () async throws -> String in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceIssuanceHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.requestKeyAttestation(
+                     params: try FfiConverterString.lift(params)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: String) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: FfiConverterString.lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            let uniffiForeignFuture = uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeSdkError.lower
+            )
+            uniffiOutReturn.pointee = uniffiForeignFuture
+        },
+        requestHolderCommitment: { (
+            uniffiHandle: UInt64,
+            params: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<UniffiForeignFuture>
+        ) in
+            let makeCall = {
+                () async throws -> String in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceIssuanceHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.requestHolderCommitment(
+                     params: try FfiConverterString.lift(params)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: String) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: FfiConverterString.lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            let uniffiForeignFuture = uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeSdkError.lower
+            )
+            uniffiOutReturn.pointee = uniffiForeignFuture
+        },
+        requestAuxiliaryData: { (
+            uniffiHandle: UInt64,
+            params: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<UniffiForeignFuture>
+        ) in
+            let makeCall = {
+                () async throws -> String in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceIssuanceHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.requestAuxiliaryData(
+                     params: try FfiConverterString.lift(params)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: String) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: FfiConverterString.lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureStructRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            let uniffiForeignFuture = uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeSdkError.lower
+            )
+            uniffiOutReturn.pointee = uniffiForeignFuture
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterCallbackInterfaceIssuanceHost.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface IssuanceHost: handle missing in uniffiFree")
+            }
+        }
+    )
+}
+
+private func uniffiCallbackInitIssuanceHost() {
+    uniffi_engine_adapter_sdk_fn_init_callback_vtable_issuancehost(&UniffiCallbackInterfaceIssuanceHost.vtable)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceIssuanceHost {
+    fileprivate static var handleMap = UniffiHandleMap<IssuanceHost>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceIssuanceHost : FfiConverter {
+    typealias SwiftType = IssuanceHost
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+
+
+/**
  * The engine's trust port: the policy decision point the engine
  * evaluates issuer, verifier and entitlement trust through. The
  * Kotlin/Swift implementation is the adapter's `engine_ports::Pdp` —
@@ -9471,6 +9935,30 @@ fileprivate struct FfiConverterOptionData: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeRegistrationFinding: FfiConverterRustBuffer {
+    typealias SwiftType = RegistrationFinding?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRegistrationFinding.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRegistrationFinding.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSignRefusal: FfiConverterRustBuffer {
     typealias SwiftType = SignRefusal?
 
@@ -9607,6 +10095,30 @@ fileprivate struct FfiConverterOptionCallbackInterfaceCircuitFiles: FfiConverter
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterCallbackInterfaceCircuitFiles.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionCallbackInterfaceIssuanceHost: FfiConverterRustBuffer {
+    typealias SwiftType = IssuanceHost?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterCallbackInterfaceIssuanceHost.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterCallbackInterfaceIssuanceHost.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -9959,15 +10471,24 @@ public func circuitArtifact(systemId: String, files: CircuitFiles?, download: Ci
  * key custody;
  * - `pdp`: the trust port, the app's trust stack. `None` is an
  * unconfigured PDP: the engine's trust evaluation fails closed on
- * it, so no flow passes the trust step until the app supplies one.
+ * it, so no flow passes the trust step until the app supplies one;
+ * - `issuance` (optional): the asks of a key attestation, a holder
+ * commitment and auxiliary data. `None` answers each `Unsupported`.
+ *
+ * # Errors
+ *
+ * [`SdkError::Cannot`] names what failed: an unknown `consent_check`,
+ * the async runtime, the session service or a flow family's
+ * registration.
  */
-public func createEngine(config: EngineConfig, http: HttpClient, host: Host, pdp: Pdp?) -> WmpEngine {
-    return try!  FfiConverterTypeWmpEngine.lift(try! rustCall() {
+public func createEngine(config: EngineConfig, http: HttpClient, host: Host, pdp: Pdp?, issuance: IssuanceHost? = nil)throws  -> WmpEngine {
+    return try  FfiConverterTypeWmpEngine.lift(try rustCallWithError(FfiConverterTypeSdkError.lift) {
     uniffi_engine_adapter_sdk_fn_func_create_engine(
         FfiConverterTypeEngineConfig.lower(config),
         FfiConverterCallbackInterfaceHttpClient.lower(http),
         FfiConverterCallbackInterfaceHost.lower(host),
-        FfiConverterOptionCallbackInterfacePdp.lower(pdp),$0
+        FfiConverterOptionCallbackInterfacePdp.lower(pdp),
+        FfiConverterOptionCallbackInterfaceIssuanceHost.lower(issuance),$0
     )
 })
 }
@@ -9976,15 +10497,20 @@ public func createEngine(config: EngineConfig, http: HttpClient, host: Host, pdp
  * answering the presentation core's asks: the wallet's credentials, the
  * core consent, the End-User's authentication and the act on a held
  * error. An engine without it runs every presentation on `main`'s path.
+ *
+ * # Errors
+ *
+ * As [`create_engine`].
  */
-public func createEngineWithPresentation(config: EngineConfig, http: HttpClient, host: Host, pdp: Pdp?, presentation: PresentationHost) -> WmpEngine {
-    return try!  FfiConverterTypeWmpEngine.lift(try! rustCall() {
+public func createEngineWithPresentation(config: EngineConfig, http: HttpClient, host: Host, pdp: Pdp?, presentation: PresentationHost, issuance: IssuanceHost? = nil)throws  -> WmpEngine {
+    return try  FfiConverterTypeWmpEngine.lift(try rustCallWithError(FfiConverterTypeSdkError.lift) {
     uniffi_engine_adapter_sdk_fn_func_create_engine_with_presentation(
         FfiConverterTypeEngineConfig.lower(config),
         FfiConverterCallbackInterfaceHttpClient.lower(http),
         FfiConverterCallbackInterfaceHost.lower(host),
         FfiConverterOptionCallbackInterfacePdp.lower(pdp),
-        FfiConverterCallbackInterfacePresentationHost.lower(presentation),$0
+        FfiConverterCallbackInterfacePresentationHost.lower(presentation),
+        FfiConverterOptionCallbackInterfaceIssuanceHost.lower(issuance),$0
     )
 })
 }
@@ -9993,16 +10519,21 @@ public func createEngineWithPresentation(config: EngineConfig, http: HttpClient,
  * `proofs` answering the `zkp_req` format's asks: the seed of a held
  * nym_auth credential, and the proof of a job the app's prover makes.
  * The presentation core's path then registers the `zkp_req` format.
+ *
+ * # Errors
+ *
+ * As [`create_engine`].
  */
-public func createEngineWithProofs(config: EngineConfig, http: HttpClient, host: Host, pdp: Pdp?, presentation: PresentationHost, proofs: ProofHost) -> WmpEngine {
-    return try!  FfiConverterTypeWmpEngine.lift(try! rustCall() {
+public func createEngineWithProofs(config: EngineConfig, http: HttpClient, host: Host, pdp: Pdp?, presentation: PresentationHost, proofs: ProofHost, issuance: IssuanceHost? = nil)throws  -> WmpEngine {
+    return try  FfiConverterTypeWmpEngine.lift(try rustCallWithError(FfiConverterTypeSdkError.lift) {
     uniffi_engine_adapter_sdk_fn_func_create_engine_with_proofs(
         FfiConverterTypeEngineConfig.lower(config),
         FfiConverterCallbackInterfaceHttpClient.lower(http),
         FfiConverterCallbackInterfaceHost.lower(host),
         FfiConverterOptionCallbackInterfacePdp.lower(pdp),
         FfiConverterCallbackInterfacePresentationHost.lower(presentation),
-        FfiConverterCallbackInterfaceProofHost.lower(proofs),$0
+        FfiConverterCallbackInterfaceProofHost.lower(proofs),
+        FfiConverterOptionCallbackInterfaceIssuanceHost.lower(issuance),$0
     )
 })
 }
@@ -10116,13 +10647,13 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_func_circuit_artifact() != 33987) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_func_create_engine() != 40731) {
+    if (uniffi_engine_adapter_sdk_checksum_func_create_engine() != 5230) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 241) {
+    if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_presentation() != 44083) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 38034) {
+    if (uniffi_engine_adapter_sdk_checksum_func_create_engine_with_proofs() != 5146) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_engine_adapter_sdk_checksum_func_decode_proof_job() != 26155) {
@@ -10242,6 +10773,15 @@ private var initializationResult: InitializationResult = {
     if (uniffi_engine_adapter_sdk_checksum_method_httpclient_send() != 49403) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_key_attestation() != 54804) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_holder_commitment() != 15884) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_engine_adapter_sdk_checksum_method_issuancehost_request_auxiliary_data() != 41735) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_engine_adapter_sdk_checksum_method_pdp_evaluate() != 16147) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -10274,6 +10814,7 @@ private var initializationResult: InitializationResult = {
     uniffiCallbackInitCircuitFiles()
     uniffiCallbackInitHost()
     uniffiCallbackInitHttpClient()
+    uniffiCallbackInitIssuanceHost()
     uniffiCallbackInitPdp()
     uniffiCallbackInitPresentationHost()
     uniffiCallbackInitProofHost()

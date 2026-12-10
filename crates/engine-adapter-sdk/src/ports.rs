@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use crate::{
     AttestationParams, ConsentParams, ConsentResult, CredentialSelectionParams,
     DecryptCredentialResponseParams, DpopProofParams, EvaluationRequest, Host, HttpClient,
-    MatchParams, MatchResult, Pdp, PresentationHost, ProofHost, ResolveRequest,
+    IssuanceHost, MatchParams, MatchResult, Pdp, PresentationHost, ProofHost, ResolveRequest,
     ResponseEncryptionKeyParams, SdkError, SignParams, SignResult, SigningKeyParams, VpParams,
 };
 
@@ -25,6 +25,9 @@ pub struct HostBridge {
     pub(crate) presentation: Option<Box<dyn PresentationHost>>,
     /// The `zkp_req` format's asks; `None` answers each `Unsupported`.
     pub(crate) proofs: Option<Box<dyn ProofHost>>,
+    /// The issuance asks of a key attestation, a holder commitment and auxiliary data; `None`
+    /// answers each `Unsupported`.
+    pub(crate) issuance: Option<Box<dyn IssuanceHost>>,
 }
 
 /// The SDK's `HttpClient` callback as the engine's port: every fetch
@@ -52,6 +55,13 @@ impl HostBridge {
             .as_deref()
             .ok_or(engine_ports::HostError::Unsupported)
     }
+
+    /// The issuance host, or `Unsupported` when the app gave none.
+    fn issuance(&self) -> Result<&dyn IssuanceHost, engine_ports::HostError> {
+        self.issuance
+            .as_deref()
+            .ok_or(engine_ports::HostError::Unsupported)
+    }
 }
 
 /// A presentation ask as JSON text.
@@ -65,8 +75,17 @@ fn answered<T: serde::de::DeserializeOwned>(
     answer: Result<String, SdkError>,
 ) -> Result<T, engine_ports::HostError> {
     let text = answer.map_err(host_error)?;
-    serde_json::from_str(&text).map_err(|err| {
-        engine_ports::HostError::Cannot(format!("the answer is not the engine's shape: {err}"))
+    json_member("the answer", &text)
+}
+
+/// A JSON member of an app's answer, `what` naming it: text that is no JSON of `T`'s shape fails
+/// the ask, as no other answer does.
+fn json_member<T: serde::de::DeserializeOwned>(
+    what: &str,
+    text: &str,
+) -> Result<T, engine_ports::HostError> {
+    serde_json::from_str(text).map_err(|err| {
+        engine_ports::HostError::Cannot(format!("{what} is not the engine's shape: {err}"))
     })
 }
 
@@ -203,7 +222,7 @@ impl engine_ports::Host for HostBridge {
             .await
             .map_err(host_error)?;
         Ok(engine_ports::SigningKeyResult {
-            jwk: serde_json::from_str(&answer.jwk).unwrap_or_default(),
+            jwk: json_member("the signing key's jwk", &answer.jwk)?,
         })
     }
 
@@ -227,7 +246,10 @@ impl engine_ports::Host for HostBridge {
             .await
             .map_err(host_error)?;
         Ok(engine_ports::ResponseEncryptionKeyResult {
-            public_jwk: serde_json::from_str(&answer.public_jwk).unwrap_or_default(),
+            public_jwk: json_member(
+                "the response-encryption key's public_jwk",
+                &answer.public_jwk,
+            )?,
         })
     }
 
@@ -246,8 +268,35 @@ impl engine_ports::Host for HostBridge {
             .await
             .map_err(host_error)?;
         Ok(engine_ports::DecryptCredentialResponseResult {
-            response: serde_json::from_str(&answer.response).unwrap_or_default(),
+            response: json_member("the decrypted credential response", &answer.response)?,
         })
+    }
+
+    async fn request_key_attestation(
+        &self,
+        params: engine_ports::KeyAttestationParams,
+    ) -> Result<engine_ports::KeyAttestationResult, engine_ports::HostError> {
+        let issuance = self.issuance()?;
+        let answer = issuance.request_key_attestation(ask(&params)?).await;
+        answered(answer)
+    }
+
+    async fn request_holder_commitment(
+        &self,
+        params: engine_ports::HolderCommitmentParams,
+    ) -> Result<engine_ports::HolderCommitmentResult, engine_ports::HostError> {
+        let issuance = self.issuance()?;
+        let answer = issuance.request_holder_commitment(ask(&params)?).await;
+        answered(answer)
+    }
+
+    async fn request_auxiliary_data(
+        &self,
+        params: engine_ports::AuxiliaryDataParams,
+    ) -> Result<engine_ports::AuxiliaryDataResult, engine_ports::HostError> {
+        let issuance = self.issuance()?;
+        let answer = issuance.request_auxiliary_data(ask(&params)?).await;
+        answered(answer)
     }
 
     async fn request_match(
@@ -465,18 +514,22 @@ impl engine_ports::Pdp for PdpBridge {
             return Err(engine_ports::PdpError::NotImplemented);
         };
         let request: EvaluationRequest = request.into();
-        pdp.evaluate(request)
-            .await
-            .map(|answer| engine_ports::EvaluationResponse {
-                trusted: answer.trusted,
-                decision: answer.decision,
-                // The FFI record carries the context as JSON text (the
-                // UniFFI convention): parse it into the ports' Value here.
-                context: answer
-                    .context
-                    .and_then(|text| serde_json::from_str(&text).ok()),
+        let answer = pdp.evaluate(request).await.map_err(pdp_error)?;
+        // The FFI record carries the context as JSON text (the UniFFI convention). Text that is
+        // no JSON fails the evaluation.
+        let context = answer
+            .context
+            .map(|text| {
+                serde_json::from_str(&text).map_err(|err| {
+                    engine_ports::PdpError::Error(format!("the PDP's context is no JSON: {err}"))
+                })
             })
-            .map_err(pdp_error)
+            .transpose()?;
+        Ok(engine_ports::EvaluationResponse {
+            trusted: answer.trusted,
+            decision: answer.decision,
+            context,
+        })
     }
 
     async fn resolve(
@@ -585,30 +638,42 @@ impl Default for InMemoryKv {
 
 #[async_trait::async_trait]
 impl engine_ports::KeyValue for InMemoryKv {
-    async fn get(&self, key: &str) -> Option<engine_ports::KeyValueEntry> {
-        self.0
+    async fn get(
+        &self,
+        key: &str,
+    ) -> Result<Option<engine_ports::KeyValueEntry>, engine_ports::KeyValueError> {
+        Ok(self
+            .0
             .lock()
-            .ok()?
+            .map_err(|err| engine_ports::KeyValueError(err.to_string()))?
             .get(key)
             .map(|(value, _)| engine_ports::KeyValueEntry {
                 value: value.clone(),
                 ttl_secs: None,
-            })
+            }))
     }
 
-    async fn put(&self, key: &str, entry: engine_ports::KeyValueEntry) {
-        if let Ok(mut map) = self.0.lock() {
-            map.insert(
+    async fn put(
+        &self,
+        key: &str,
+        entry: engine_ports::KeyValueEntry,
+    ) -> Result<(), engine_ports::KeyValueError> {
+        self.0
+            .lock()
+            .map_err(|err| engine_ports::KeyValueError(err.to_string()))?
+            .insert(
                 key.to_owned(),
                 (entry.value, entry.ttl_secs.map(|secs| secs as i64)),
             );
-        }
+        Ok(())
     }
 
-    async fn delete(&self, key: &str) {
-        if let Ok(mut map) = self.0.lock() {
-            map.remove(key);
-        }
+    async fn delete(&self, key: &str) -> Result<(), engine_ports::KeyValueError> {
+        self.0
+            .lock()
+            .map_err(|err| engine_ports::KeyValueError(err.to_string()))?
+            .remove(key);
+        Ok(())
     }
 }
 
@@ -617,70 +682,4 @@ pub struct NoopTelemetry;
 
 impl engine_ports::Telemetry for NoopTelemetry {
     fn event(&self, _event: engine_ports::TelemetryEvent) {}
-}
-
-// ─── The unused stubs (the fallback engine's) ────────────────────────────
-
-/// The HTTP port that refuses everything — the fallback engine's.
-pub struct UnusedHttp;
-
-#[async_trait::async_trait]
-impl engine_ports::HttpClient for UnusedHttp {
-    async fn send(
-        &self,
-        _request: engine_ports::HttpRequest,
-    ) -> Result<engine_ports::HttpResponse, engine_ports::HttpError> {
-        Err(engine_ports::HttpError::Refused)
-    }
-}
-
-/// The host that answers nothing — the fallback engine's.
-pub struct UnusedHost;
-
-#[async_trait::async_trait]
-impl engine_ports::Host for UnusedHost {
-    async fn request_sign(
-        &self,
-        _params: engine_ports::SignParams,
-    ) -> Result<engine_ports::SignResult, engine_ports::HostError> {
-        Err(engine_ports::HostError::Cannot(
-            "the engine is not wired".to_owned(),
-        ))
-    }
-
-    async fn request_match(
-        &self,
-        _params: engine_ports::MatchParams,
-    ) -> Result<engine_ports::MatchResult, engine_ports::HostError> {
-        Err(engine_ports::HostError::Cannot(
-            "the engine is not wired".to_owned(),
-        ))
-    }
-
-    async fn request_consent(
-        &self,
-        _params: engine_ports::ConsentParams,
-    ) -> Result<engine_ports::ConsentResult, engine_ports::HostError> {
-        Err(engine_ports::HostError::Cannot(
-            "the engine is not wired".to_owned(),
-        ))
-    }
-
-    async fn request_tx_code(&self, _flow_id: &str) -> Result<String, engine_ports::HostError> {
-        Err(engine_ports::HostError::Cannot(
-            "the engine is not wired".to_owned(),
-        ))
-    }
-
-    async fn open_authorization(
-        &self,
-        _flow_id: &str,
-        _url: &str,
-    ) -> Result<(), engine_ports::HostError> {
-        Err(engine_ports::HostError::Cannot(
-            "the engine is not wired".to_owned(),
-        ))
-    }
-
-    fn progress(&self, _flow_id: &str, _step: &str, _detail: Option<String>) {}
 }
