@@ -787,10 +787,17 @@ impl FileInvitationStore {
     /// the disk is the store's own failure, never a nonce failure
     /// (wmp-invitation §2.4's answers are about the nonce; the disk's are
     /// not).
-    fn flush(&self, nonces: &FxHashMap<String, StoredInvitation>) -> Result<(), InvitationError> {
+    fn flush(
+        &self,
+        nonces: &FxHashMap<String, StoredInvitation>,
+    ) -> Result<(), crate::persistence::WriteError> {
         crate::persistence::write_map(&self.path, nonces)
-            .map_err(|e| InvitationError::Store(format!("write: {e}")))
     }
+}
+
+/// A write that cannot reach the disk, as the store's own failure.
+fn unwritten(err: crate::persistence::WriteError) -> InvitationError {
+    InvitationError::Store(format!("write: {err}"))
 }
 
 impl InvitationStore for FileInvitationStore {
@@ -817,7 +824,7 @@ impl InvitationStore for FileInvitationStore {
                 reserved: false,
             },
         );
-        self.flush(&nonces)?;
+        self.flush(&nonces).map_err(unwritten)?;
         Ok(())
     }
 
@@ -872,18 +879,22 @@ impl InvitationStore for FileInvitationStore {
         }
         // The consume persists or it never happened (wmp-invitation §2.4:
         // a nonce MUST be consumed after a *successful* session creation;
-        // §5.2's store failure: the tmp+rename flush is all-or-nothing, so
-        // a failed flush means the consume was NOT recorded): the
-        // tombstone is flushed whole, and a failed flush puts the record
-        // back live — memory and file keep the same truth, and the
-        // invitation is neither burnt (the client may retry once the disk
-        // recovers) nor resurrected after a restart (#231).
+        // §5.2's store failure: a failed flush means the consume was NOT
+        // recorded): the tombstone is flushed whole, and a flush that left
+        // the old file puts the record back live — the invitation is
+        // neither burnt (the client may retry once the disk recovers) nor
+        // resurrected after a restart (#231). A flush whose rename put the
+        // tombstone in place before the directory sync failed leaves it in
+        // memory too: the memory follows the file, and the consume still
+        // answers the store's failure.
         if let Err(err) = self.flush(&nonces) {
-            if let Some(record) = nonces.get_mut(nonce) {
-                record.consumed = false;
-                record.reserved = true;
+            if !err.replaced() {
+                if let Some(record) = nonces.get_mut(nonce) {
+                    record.consumed = false;
+                    record.reserved = true;
+                }
             }
-            return Err(err);
+            return Err(unwritten(err));
         }
         Ok(())
     }
@@ -913,7 +924,7 @@ impl InvitationStore for FileInvitationStore {
         for nonce in &expired {
             nonces.remove(nonce);
         }
-        self.flush(&nonces)?;
+        self.flush(&nonces).map_err(unwritten)?;
         Ok(count)
     }
 }

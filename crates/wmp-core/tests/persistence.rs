@@ -162,6 +162,62 @@ fn a_consume_whose_flush_fails_neither_burns_nor_resurrects_the_nonce() {
     ));
 }
 
+/// A consume whose rename put the tombstone in place, before the directory
+/// sync failed, answers the store's failure and keeps the tombstone in
+/// memory: the memory follows the file (#231), so the nonce reads consumed
+/// before a restart as after it.
+#[cfg(unix)]
+#[test]
+fn a_consume_the_rename_placed_keeps_its_tombstone_in_memory() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("wmp-core-unsynced-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the scratch directory");
+    let path = dir.join("invitations.json").display().to_string();
+    let store = FileInvitationStore::open(&path);
+    let inv = Invitation {
+        provider: "https://relay.example.com".to_owned(),
+        sender: "x509:san:dns:alice.example.com".to_owned(),
+        nonce: "nonce-unsynced".to_owned(),
+        ..Default::default()
+    };
+    store.put(0, "nonce-unsynced", &inv).expect("the put");
+    assert!(matches!(
+        store
+            .reserve(999_999_999_999, "nonce-unsynced")
+            .expect("the store answers"),
+        wmp_core::invitation::ReserveOutcome::Valid(_)
+    ));
+
+    // Write and search, and no read: the rename works, and the directory
+    // does not open for its sync.
+    let mode = |bits| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits));
+    mode(0o300).expect("the directory turns unreadable");
+    let unsynced = store.consume("nonce-unsynced");
+    mode(0o755).expect("the directory turns readable");
+    assert!(
+        matches!(&unsynced, Err(wmp_core::invitation::InvitationError::Store(reason)) if reason.contains("sync the directory")),
+        "the consume answered {unsynced:?}"
+    );
+    for (name, read) in [
+        (
+            "the memory",
+            store.reserve(999_999_999_999, "nonce-unsynced"),
+        ),
+        (
+            "the file",
+            FileInvitationStore::open(&path).reserve(999_999_999_999, "nonce-unsynced"),
+        ),
+    ] {
+        assert!(
+            matches!(
+                read.expect("the store answers"),
+                wmp_core::invitation::ReserveOutcome::Consumed
+            ),
+            "{name} holds the tombstone"
+        );
+    }
+}
+
 /// A session store file that does not read or parse refuses the open, and
 /// the refusal names the path (#231). The next flush would overwrite it.
 #[test]
