@@ -78,8 +78,8 @@ async fn an_engine_host_that_proves_presents_nym_auth_0_7_on_the_core_path() {
         println!("{name}: presentation {} bytes", presentation.len());
         let verified = verify(
             &VerifyInput {
-                query: &zkp_query(),
-                client_metadata: &zkp_metadata(),
+                query: &zkp_query(&vector),
+                client_metadata: &zkp_metadata(&vector),
                 session: &verifier_session(),
                 presentation: &presentation,
                 now: vector.proof_time(),

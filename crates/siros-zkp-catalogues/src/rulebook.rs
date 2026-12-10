@@ -227,11 +227,11 @@ impl Rulebook for NymAuthRulebook {
         }
     }
 
+    /// nym_auth 0.7, "Credential Query": for `mso_mdoc`, `doctype_value` is
+    /// `"eu.europa.ec.eudi.nym_auth.1"`, or any `docType` in the item layout.
     fn form_of(credential_type: &CredentialType) -> Result<Option<Form>, CatalogueRule> {
         match credential_type {
-            CredentialType::MsoMdoc { doctype } => {
-                Ok((doctype.as_str() == Self::DOCTYPE).then_some(Form::Mdoc))
-            }
+            CredentialType::MsoMdoc { .. } => Ok(Some(Form::Mdoc)),
             CredentialType::Profiled {
                 source_format,
                 meta,

@@ -1,7 +1,10 @@
-//! nym_auth 0.7's decoy-digest vectors of the public nym_auth rulebook
-//! (`test-vectors/nym_auth_v0.7/`, branch `zkp-req-split`, commit `8fafd9c`, copied unchanged
-//! into `vectors/nym_auth_v0.7/`): the credential, the opening, both sessions and the expected
-//! values, as the wallet's chain takes them.
+//! nym_auth 0.7's vectors of the public nym_auth rulebook, as the wallet's chain takes them: the
+//! credential, the opening, both sessions and the expected values.
+//!
+//! - The decoy-digest vectors: `test-vectors/nym_auth_v0.7/`, branch `zkp-req-split`, commit
+//!   `8fafd9c`, copied unchanged into `vectors/nym_auth_v0.7/`.
+//! - The honest item-layout vectors: `test-vectors/nym_auth_v0.7_item/`, the same branch at
+//!   commit `f65ebd8`, copied unchanged into `vectors/nym_auth_v0.7_item/`.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -35,6 +38,8 @@ pub struct Vector {
     pub name: &'static str,
     /// Its content.
     pub json: Value,
+    /// The system that reads its layout.
+    system: NymAuthSystem,
 }
 
 /// The channels of a vector's sessions.
@@ -61,6 +66,7 @@ pub fn vectors() -> [Vector; 3] {
     let read = |name: &'static str, text: &str| Vector {
         name,
         json: serde_json::from_str(text).unwrap(),
+        system: NymAuthSystem::LongfellowV07,
     };
     [
         read(
@@ -74,6 +80,30 @@ pub fn vectors() -> [Vector; 3] {
         read(
             "nym_auth_v07_vectors_odd_y.json",
             include_str!("vectors/nym_auth_v0.7/nym_auth_v07_vectors_odd_y.json"),
+        ),
+    ]
+}
+
+/// The honest item-layout vectors: `item_iso` and `item_reordered` of the nym_auth `docType` in
+/// two encodings, and `pid`, a PID that also carries `bsc` and `psc`.
+pub fn item_vectors() -> [Vector; 3] {
+    let read = |name: &'static str, text: &str| Vector {
+        name,
+        json: serde_json::from_str(text).unwrap(),
+        system: NymAuthSystem::LongfellowV07Item,
+    };
+    [
+        read(
+            "vectors_item_iso.json",
+            include_str!("vectors/nym_auth_v0.7_item/vectors_item_iso.json"),
+        ),
+        read(
+            "vectors_item_reordered.json",
+            include_str!("vectors/nym_auth_v0.7_item/vectors_item_reordered.json"),
+        ),
+        read(
+            "vectors_pid.json",
+            include_str!("vectors/nym_auth_v0.7_item/vectors_pid.json"),
         ),
     ]
 }
@@ -111,17 +141,53 @@ impl Vector {
         .unwrap()
     }
 
+    /// The system that reads the vector's layout.
+    pub fn system(&self) -> NymAuthSystem {
+        self.system
+    }
+
+    /// The credential's `docType`: `doc_type`, or the nym_auth `docType` of the decoy-digest
+    /// layout, whose vectors name none.
+    pub fn doc_type(&self) -> &str {
+        self.json["doc_type"].as_str().unwrap_or(DOCTYPE)
+    }
+
+    /// The query for the vector's `docType`: `pseudonym` with `known-offender-matching-ssc` and
+    /// `prf` `aes-128`, returned as `nym`, and `age_check` with `range` when given.
+    pub fn query(&self, range: Option<&str>) -> Value {
+        let mut query = query07(range);
+        query["meta"]["doctype_value"] = json!(self.doc_type());
+        query
+    }
+
+    /// `client_metadata` listing the vector's system on `longfellow-libzk-v1`.
+    pub fn client_metadata(&self) -> Value {
+        json!({
+            "jwks": {"keys": [encryption_jwk()]},
+            "vp_formats_supported": {"zkp_req": {
+                "proof_backend_values": ["longfellow-libzk-v1"],
+                "system_id_values": [self.system.id().as_str()]
+            }}
+        })
+    }
+
     /// The session of `channel`: its transcript and `expected.pseudonym_inputs.verifier_id`, in
-    /// the `x509_san_dns` form.
+    /// the `x509_san_dns` form. The transcript is `[null, null, Handover]`, the `Handover` the
+    /// channel's name and `handover_hash` (OpenID4VP 1.0, B.2.6).
     pub fn session(&self, channel: Channel07) -> Session {
         let verifier_id = self.json["expected"]["pseudonym_inputs"]["verifier_id"]
             .as_str()
             .unwrap();
+        let name: &[u8] = match channel {
+            Channel07::Redirect => b"\x71OpenID4VPHandover",
+            Channel07::DcApi => b"\x76OpenID4VPDCAPIHandover",
+        };
+        let mut transcript = b"\x83\xf6\xf6\x82".to_vec();
+        transcript.extend_from_slice(name);
+        transcript.extend_from_slice(b"\x58\x20");
+        transcript.extend(self.hex(&format!("/sessions/{}/handover_hash", channel.key())));
         Session {
-            transcript: SessionTranscript::decode(
-                self.hex(&format!("/sessions/{}/session_transcript", channel.key())),
-            )
-            .unwrap(),
+            transcript: SessionTranscript::decode(transcript).unwrap(),
             verifier_id: VerifierId::x509_san_dns(
                 &ClientId::parse(verifier_id).unwrap(),
                 Intermediary::Absent,
@@ -144,9 +210,17 @@ impl Vector {
         .unwrap()
     }
 
-    /// `expected.pseudonyms_aes128.known-offender-matching-ssc`.
+    /// The pseudonym of `known-offender-matching-ssc` under `secret_seed`, from the vector's
+    /// AES-128 known answers.
     pub fn pseudonym(&self) -> Vec<u8> {
-        self.hex("/expected/pseudonyms_aes128/known-offender-matching-ssc")
+        let answers = self.json["aes128_kat"]["pseudonym"].as_array().unwrap();
+        let answer = answers
+            .iter()
+            .find(|answer| {
+                answer["config"] == "known-offender-matching-ssc" && answer["seed"] == "secret_seed"
+            })
+            .unwrap();
+        unhex(answer["pseudonym"].as_str().unwrap())
     }
 
     /// `keys.device.d`, the device key's scalar.
@@ -185,7 +259,7 @@ pub fn client_metadata07() -> Value {
 }
 
 /// The answer of `query` with the vector's credential, opened by `seed`, at the vector's proof
-/// time, on 0.7's system.
+/// time, on the vector's system.
 ///
 /// # Errors
 ///
@@ -197,10 +271,10 @@ pub fn answer07<'q>(
     seed: &[u8; 16],
 ) -> Result<Answer<'q>, Presenting> {
     let now = vector.proof_time();
-    let formats = ZkpFormats::from_client_metadata(&client_metadata07()).unwrap();
+    let formats = ZkpFormats::from_client_metadata(&vector.client_metadata()).unwrap();
     let (pairs, refusals): (Vec<_>, Vec<_>) = nym
         .options()
-        .map(|option| option.pair(&formats, NymAuthSystem::LongfellowV07, now.date()))
+        .map(|option| option.pair(&formats, vector.system(), now.date()))
         .partition(Result::is_ok);
     let pair = pairs.into_iter().find_map(Result::ok).ok_or_else(|| {
         Presenting::NoPair(refusals.into_iter().filter_map(Result::err).collect())

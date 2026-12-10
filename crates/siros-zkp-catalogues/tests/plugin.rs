@@ -514,10 +514,12 @@ fn not_listed(holding: &Holding) {
 
 /// The item layout: `bsc` as a data element of `eu.nym_auth.v1` (nym_auth 0.7, "Layouts"). The
 /// registration takes it; no system reads it until its system file pins an artifact.
-/// A `zkp_req` query whose `doctype_value` is no nym_auth `docType`.
+/// A `zkp_req` query for a `bbs_cd` schema of no rulebook of the wallet. An `mso_mdoc` query of
+/// any `docType` is a nym_auth query (nym_auth 0.7, "Credential Query").
 fn other_type(holding: &Holding) {
     let mut query = query(Some("18+"), true);
-    query["meta"]["doctype_value"] = json!("org.example.membership.1");
+    query["meta"] =
+        json!({"source_format": "bbs_cd", "schema_id_value": "org.example.membership.1"});
     excluded_alone(
         &signed_request(&query, NONCE),
         &host(NOW, &[holding]),
