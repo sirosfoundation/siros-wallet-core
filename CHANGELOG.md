@@ -751,7 +751,10 @@ All notable changes to this workspace. The format follows
 - siros-sdjwt registers an SD-JWT whose Issuer-signed `typ` is the legacy `vc+sd-jwt`, as `main`
   does (SD-JWT VC -18 §2.2.1's transition note; design decision 22).
   - `Registered::typ` gives the `SdJwtVcTyp` the credential carries.
-  - `dc+sd-jwt` stays the normal form. Any other `typ` stays refused.
+  - `dc+sd-jwt` stays the normal form. Any other media type stays refused.
+  - The registration compares `typ` as RFC 7515 §4.1.9 says, so `application/dc+sd-jwt` and
+    `DC+SD-JWT` name `dc+sd-jwt`. siros-openid4vp's new `jose::typ_names` holds the comparison,
+    and `ProtectedHeader::typ_is` calls it too.
   - engine-host-match's `store_wallet` and `state_wallet` register such a credential, and the
     core path presents it with its Key Binding JWT.
 - engine-adapter-headless presents through siros-openid4vp, siros-sdjwt and siros-ts12, and links

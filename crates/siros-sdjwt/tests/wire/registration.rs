@@ -162,13 +162,19 @@ fn sd_jwt_vc_refusals() {
 }
 
 /// SD-JWT VC -28 §2.2.1: the Issuer-signed JWT's `typ` is `dc+sd-jwt`. Draft -18 §2.2.1 accepts
-/// the legacy `vc+sd-jwt` beside it. Another `typ`, RFC 9901 A.4's among them, makes no view.
+/// the legacy `vc+sd-jwt` beside it. RFC 7515 §4.1.9 prefixes `application/` to a value without
+/// `/`, and media type names compare case-insensitively. Another media type, RFC 9901 A.4's among
+/// them, makes no view.
 #[test]
 fn the_issuer_signed_typ() {
-    let rows: [(Option<&str>, Result<SdJwtVcTyp, RegistrationError>); 5] = [
+    let rows: [(Option<&str>, Result<SdJwtVcTyp, RegistrationError>); 9] = [
         (Some("dc+sd-jwt"), Ok(SdJwtVcTyp::Dc)),
+        (Some("application/dc+sd-jwt"), Ok(SdJwtVcTyp::Dc)),
+        (Some("DC+SD-JWT"), Ok(SdJwtVcTyp::Dc)),
         (Some("vc+sd-jwt"), Ok(SdJwtVcTyp::LegacyVc)),
+        (Some("application/vc+sd-jwt"), Ok(SdJwtVcTyp::LegacyVc)),
         (Some("example+sd-jwt"), Err(RegistrationError::Typ)),
+        (Some("text/dc+sd-jwt"), Err(RegistrationError::Typ)),
         (Some("JWT"), Err(RegistrationError::Typ)),
         (None, Err(RegistrationError::Typ)),
     ];

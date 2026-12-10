@@ -8,6 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use siros_openid4vp::claims::kit::{IssuedMetadata, IssuedShape, merge_metadata};
 use siros_openid4vp::ids::CredentialType;
+use siros_openid4vp::jose::typ_names;
 use siros_openid4vp::json::{self, JsonError, Node};
 use siros_openid4vp::known_object;
 use siros_openid4vp::request::Curve;
@@ -24,7 +25,8 @@ use crate::tree::{ClaimValue, Element, IssuedClaim, Object};
 /// B.3).
 pub const DOCUMENT: &str = "dc+sd-jwt";
 
-/// An Issuer-signed JWT's `typ` that registers.
+/// An Issuer-signed JWT's `typ` that registers, compared as RFC 7515 §4.1.9 says
+/// ([`siros_openid4vp::jose::typ_names`]).
 ///
 /// SD-JWT VC -28 §2.2.1 (§3.2.1 of -14) states: "The typ value MUST use dc+sd-jwt." Draft -18
 /// §2.2.1 adds that the draft "used vc+sd-jwt as the value of the typ header from its inception in
@@ -40,7 +42,7 @@ pub enum SdJwtVcTyp {
 }
 
 impl SdJwtVcTyp {
-    /// The `typ` text.
+    /// The `typ` value as SD-JWT VC writes it.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -49,11 +51,12 @@ impl SdJwtVcTyp {
         }
     }
 
-    /// The value the header's `typ` names; `None` for another text, and for no `typ`.
+    /// The value the header's `typ` names; `None` for another media type, and for no `typ`.
     fn of(typ: Option<JwtType<'_>>) -> Option<Self> {
+        let typ = typ?;
         [Self::Dc, Self::LegacyVc]
             .into_iter()
-            .find(|value| typ.map(JwtType::as_str) == Some(value.as_str()))
+            .find(|value| typ_names(typ.as_str(), value.as_str()))
     }
 }
 

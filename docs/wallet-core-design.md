@@ -596,8 +596,9 @@ refuses per `JwsError`: an `alg` absent, no string, or `none` (RFC 8725 §3.2); 
 empty, sits outside the protected header, or names a header the wallet does not process (RFC
 7515 §4.1.11). `JsonJws::parse` reads the general and the flattened serialization the same way,
 refuses an empty `signatures` array, and refuses a name in both a signature's protected and
-unprotected header (RFC 7515 §7.2.1). `ProtectedHeader::typ` compares as RFC 7515 §4.1.9 says:
-`application/` prefixed when it holds no `/`, case-insensitively.
+unprotected header (RFC 7515 §7.2.1). `ProtectedHeader::typ_is` compares as RFC 7515 §4.1.9
+says: `application/` prefixed when it holds no `/`, case-insensitively. `jose::typ_names` holds
+that comparison, and siros-sdjwt's registration calls it too (reading 31).
 
 **Algorithms are the modules' capabilities.** The parse reads `alg` as a name, so the matcher,
 which holds no verifying module, parses every JWS a request carries. `Envelope::questions`
@@ -3206,8 +3207,9 @@ registration keeps it (decision 22):
 - `Registered::typ` records which one it carries, as an `SdJwtVcTyp`;
 - the presentation carries the Issuer-signed JWT as issued.
 
-Any other `typ` makes no view (`RegistrationError::Typ`). `main` reads no `typ`, so it registers
-those too.
+The registration compares `typ` as RFC 7515 §4.1.9 says, through `jose::typ_names`. So
+`application/dc+sd-jwt` and `DC+SD-JWT` name `dc+sd-jwt`. Any other media type makes no view
+(`RegistrationError::Typ`). `main` reads no `typ`, so it registers those too.
 
 ### 4.7 Established crates
 
