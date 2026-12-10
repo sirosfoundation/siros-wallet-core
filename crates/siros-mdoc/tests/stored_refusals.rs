@@ -510,6 +510,19 @@ fn each_table_22_curve_reads_with_its_algorithm() {
             ),
             (Some(name), alg)
         );
+        // RFC 9053 §7.2: an OKP key's public key is `x`; §7.1.1: an EC2 key's is its SEC 1
+        // point. A P-256 key gives its point through `p256`.
+        let (Value::Bytes(x), Value::Bytes(y)) = (&parts.device_key[2].1, &parts.device_key[3].1)
+        else {
+            panic!("{name}: the coordinates")
+        };
+        let (x, y) = (x.clone(), y.clone());
+        let public = match (kty, crv) {
+            (_, 1) => None,
+            (1, _) => Some(x),
+            _ => Some([vec![0x04], x, y].concat()),
+        };
+        assert_eq!(key.public_bytes().map(<[u8]>::to_vec), public, "{name}");
         let registered = Registered::of(&data, &Resolved::default()).unwrap();
         let view = Node::parse(std::str::from_utf8(registered.view().as_bytes()).unwrap()).unwrap();
         let stated = view
@@ -555,6 +568,11 @@ fn an_akp_device_key_reads_with_its_parameter_set() {
         let data = assemble(&parts);
         let mdoc = StoredMdoc::parse(&data).unwrap_or_else(|e| panic!("{alg}: {e}"));
         let key = mdoc.mso().device_key();
+        assert_eq!(
+            key.public_bytes(),
+            Some(&[0x37; 2592][..size]),
+            "{alg}: pub"
+        );
         assert_eq!(
             (key.curve(), key.algorithm().map(|a| a.value())),
             (None, Some(alg))
