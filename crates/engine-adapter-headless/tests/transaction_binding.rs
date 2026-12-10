@@ -335,6 +335,25 @@ async fn a_present_without_transaction_data_keeps_the_standard_kb() {
     );
 }
 
+/// A selection text that names no claims path refuses the presentation, naming the text
+/// (OpenID4VP 1.0 §7.1). A skipped text would present a credential without a claim the
+/// selection named.
+#[tokio::test]
+async fn a_selection_that_names_no_claims_path_refuses() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let (host, credential_id) = host(dir.path(), None).await;
+    for text in ["given_name", r#"["a", -1]"#, "{}"] {
+        let mut params = ask(&[], sca_query(false), &credential_id);
+        params.selections[0].disclosed_claims = vec![text.to_owned()];
+        match host.request_vp(params).await {
+            Err(engine_ports::HostError::Cannot(reason)) => {
+                assert!(reason.contains(text), "{text}: {reason}");
+            }
+            other => panic!("{text}: refused, got {other:?}"),
+        }
+    }
+}
+
 /// A TS12 presentation without a standing amr policy refuses
 /// (fail-closed): the holder claims no factor it cannot back, the
 /// refusal is the allowlisted `UNSUPPORTED_TRANSACTION_DATA` — the

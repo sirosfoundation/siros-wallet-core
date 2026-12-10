@@ -138,7 +138,8 @@ pub(crate) async fn present(
 }
 
 /// The presentation disclosing what the selection's claims paths reach, each with its parents
-/// and sub-claims (RFC 9901 §7.2; OpenID4VP 1.0 §7.1). A path that selects nothing is refused.
+/// and sub-claims (RFC 9901 §7.2; OpenID4VP 1.0 §7.1). A text that names no claims path, and a
+/// path that selects nothing, are refused.
 fn disclose(sd_jwt: &SdJwt, selection: &VpSelection) -> Result<Presentation, HostError> {
     let refused = |e: &dyn std::fmt::Display| {
         HostError::Cannot(format!("the disclosure selection failed: {e}"))
@@ -147,9 +148,7 @@ fn disclose(sd_jwt: &SdJwt, selection: &VpSelection) -> Result<Presentation, Hos
     let values = sd_jwt.values();
     let mut paths: Vec<ConcretePath<'static>> = Vec::new();
     for text in &selection.disclosed_claims {
-        let Some(path) = legacy::claim_path(text) else {
-            continue;
-        };
+        let path = legacy::claim_path(text).map_err(|reason| refused(&reason))?;
         let selected = path
             .select_held(&values, |element| format.withheld(element))
             .map_err(|e| refused(&e))?;

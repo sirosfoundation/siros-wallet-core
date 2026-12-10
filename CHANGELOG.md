@@ -1383,6 +1383,10 @@ agreement:
 
 ### Fixed
 
+- engine-adapter-headless refuses a selection text that names no claims path, and names the
+  text (OpenID4VP 1.0 §7.1). It skipped the text, as `main` did, so the presentation lacked a
+  claim the selection named. Headless's own match answers no selection text, so no flow of
+  `main`'s reaches the refusal.
 - engine-adapter-sdk's `HttpResponse` carries the app's header fields as `headers`, its last
   member, empty by default. The core path reads the `Content-Type` of a Request Object (RFC 9101
   §5.2.3). Without it, an SDK app's request by reference failed with "another media type".
